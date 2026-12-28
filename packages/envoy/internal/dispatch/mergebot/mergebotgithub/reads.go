@@ -171,15 +171,16 @@ func (r Reads) PullRequest(ctx context.Context, repo string, number int) (mergeb
 //
 // A file may cover only the configuration-group step (mergebot.FailedTargetsStep),
 // not other work in the job. It explains the job only when explains says the job
-// failed there alone. Every other failed job is a nil entry, so mergebot.FindCause
-// keeps its cause unknown and the group splits. This includes jobs that failed in
+// failed there alone. A one-job build followed by a failed runner memory check
+// retains diagnostic labels only. Its cause stays unknown and the group splits.
+// Other unexplained failures get a nil entry. This includes jobs that failed in
 // other or several steps, had cancelled, timed-out or incomplete steps, had no
 // listed steps, or uploaded no file. A job cancelled while another failed (fail-fast) never ran its tests:
 // it is no entry, and it sets Cancelled, which forbids the group to land. Where no job failed, each
 // cancelled job is a nil entry, an unexplained failure, and Cancelled is set too (the rule is
 // beside mergebot.FailedTargetsStep). An artifact of another attempt's job is no entry.
-// A listed artifact that cannot be read whole is a read error, not a final unexplained
-// job: the bot retries it within its recovery reach.
+// The bot retries a required artifact it cannot read within its recovery reach.
+// A missing diagnostic leaves the two failed steps unexplained.
 func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.GroupRun) (mergebot.RunFailures, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
@@ -190,7 +191,7 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		return mergebot.RunFailures{}, err
 	}
 	var byName map[string]delivery.FetchedArtifact
-	return RunFailuresOf(jobs, r.staging, func() (map[string]bool, error) {
+	failures, err := RunFailuresOf(jobs, r.staging, func() (map[string]bool, error) {
 		artifacts, err := delivery.ListWorkflowRunArtifacts(ctx, r.clock, r.client, owner, name, run.ID, "")
 		if err != nil {
 			return nil, err
@@ -220,6 +221,26 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		}
 		return mergebot.DecodeFailedTargets(data), nil
 	})
+	if err != nil || !onlyCIJob(jobs) || len(failures.Jobs) != 1 || !failedBuildThenMemoryCheck(jobs[0]) {
+		return failures, err
+	}
+	artifact, ok := byName[runner.BazelBEPArtifact]
+	if !ok {
+		return failures, nil
+	}
+	file, err := r.readBEPFailure(ctx, owner, name, run.ID, max(run.Attempt, 1), artifact)
+	if err != nil {
+		// This job already has an unknown cause. Losing an optional diagnostic
+		// must not prevent recording it. Respect cancellation of the caller.
+		return failures, ctx.Err()
+	}
+	if file != nil && file.TargetsOnly && !file.Complete {
+		// The check also fails on unreadable counts. Even a zero in the
+		// artifact cannot turn two step failures into one explained failure.
+		file.Infrastructure = strings.TrimSpace(file.Infrastructure + " The runner memory check failed.")
+		failures.Jobs[0].Evidence.File = file
+	}
+	return failures, nil
 }
 
 // RunFailuresOf keeps one-job failures as work failures, not as a roll-up.
@@ -314,6 +335,27 @@ func failedInSetup(job delivery.FetchedJob, oneJob bool) bool {
 		}
 	}
 	return first != "" && isSetup(first) && !(workRan && laterFailed)
+}
+
+func failedBuildThenMemoryCheck(job delivery.FetchedJob) bool {
+	if job.Status != "completed" || !failedExactly(job.Conclusion) {
+		return false
+	}
+	want := []string{runner.BazelBuildStep, "Check for runner out-of-memory kills"}
+	for _, step := range job.Steps {
+		if step.Status != "completed" || step.Conclusion == nil {
+			return false
+		}
+		switch cievidence.Conclusion(*step.Conclusion).Class() {
+		case cievidence.ClassPass, cievidence.ClassNoResult:
+			continue
+		}
+		if len(want) == 0 || step.Name != want[0] || !failedExactly(step.Conclusion) {
+			return false
+		}
+		want = want[1:]
+	}
+	return len(want) == 0
 }
 
 func explains(job delivery.FetchedJob) bool {

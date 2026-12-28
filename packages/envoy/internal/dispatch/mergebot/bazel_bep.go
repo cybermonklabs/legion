@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"io"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
@@ -46,10 +48,27 @@ type bazelTestEvidence struct {
 // FailedTargetsFromBEP keeps labels for failed tests or failed target builds.
 // Without source inputs, the labels cannot name a member or clear the group.
 func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
+	file, _, err := FailedTargetsForCommand(r, "")
+	return file, err
+}
+
+// FailedTargetsForCommand checks the expected command and returns its failures
+// and start time. Historical single streams accept either command. A missing
+// time leaves the failures intact.
+func FailedTargetsForCommand(r io.Reader, command string) (*FailedTargetsFile, time.Time, error) {
+	var started time.Time
 	tests := map[configuredBazelTest]bazelTestEvidence{}
 	var failedBuilds map[string]FailedTarget
 	var buildFailure bool
 	run, err := runner.ScanBazelBEP[bazelFailedTargetEvent](r, func(event *bazelFailedTargetEvent) error {
+		if start := event.Started; start != nil {
+			if json.Unmarshal(start.StartTime, &started) != nil || started.IsZero() {
+				millis, err := strconv.ParseInt(strings.Trim(string(start.StartTimeMillis), `"`), 10, 64)
+				if err == nil && millis > 0 {
+					started = time.UnixMilli(millis)
+				}
+			}
+		}
 		if id := event.ID.Summary; id != nil && event.Summary != nil {
 			if key, valid := id.normalized(); valid {
 				test := tests[key]
@@ -87,10 +106,10 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
-	if !run.Complete {
-		return nil, runner.ErrIncompleteBazelBEP
+	if !run.Complete || (command != "" && run.Command != command) {
+		return nil, time.Time{}, runner.ErrIncompleteBazelBEP
 	}
 	file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true}
 	failedToBuild := run.ExitCode == 1 && buildFailure
@@ -104,7 +123,7 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 		file.Targets = appendBazelFailedTests(file.Targets, tests)
 	}
 	if len(file.Targets) == 0 {
-		return nil, nil
+		return nil, started, nil
 	}
 	slices.SortFunc(file.Targets, func(a, b FailedTarget) int {
 		if byLabel := strings.Compare(a.Label, b.Label); byLabel != 0 {
@@ -112,7 +131,7 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 		}
 		return strings.Compare(a.Status, b.Status)
 	})
-	return file, nil
+	return file, started, nil
 }
 
 func appendBazelFailedTests(targets []FailedTarget, tests map[configuredBazelTest]bazelTestEvidence) []FailedTarget {

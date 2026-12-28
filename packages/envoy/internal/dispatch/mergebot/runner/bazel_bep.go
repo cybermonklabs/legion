@@ -29,8 +29,10 @@ type BazelRun struct {
 // BazelBEPFrame is the part of each event that describes the invocation's bounds.
 type BazelBEPFrame struct {
 	Started *struct {
-		UUID    string
-		Command string
+		UUID            string
+		Command         string
+		StartTime       json.RawMessage
+		StartTimeMillis json.RawMessage
 	}
 	Finished *struct {
 		ExitCode *struct {
