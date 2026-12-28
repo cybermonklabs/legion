@@ -2552,7 +2552,7 @@ const endedArchitect = {
 };
 const unsubscribeAll = { at: at(20), op: "unsubscribe" as const, topics: null };
 
-test("option 3: the idle and cause_unknown seconds from a cut call to the next Envoy call read may include waits on agents", () => {
+test("option 3: the idle and cause_unknown seconds from a cut call to a read unsubscribe of all topics may include waits on agents", () => {
   const wait = iv("parked", at(0), at(30));
   const over = {
     kind: "worker" as const,
@@ -2607,21 +2607,105 @@ test("option 3: the idle and cause_unknown seconds from a cut call to the next E
   expect(declared.cutCallMs).toBe(6_000);
 });
 
-test("option 3: a session with no cut call carries no such note", () => {
-  const split = splitSession(
-    input([iv("parked", at(0), at(30))], {
-      kind: "worker",
-      legion: endedArchitect,
-      envoyCalls: [unsubscribeAll],
+test("option 3: a cut call's note runs past a read subscribe or unsubscribe of named topics to the session's end, and ends at a read unsubscribe of all topics", () => {
+  const wait = iv("parked", at(0), at(40));
+  const cutAt12 = {
+    kind: "worker" as const,
+    legion: endedArchitect,
+    cutCalls: [{ at: at(12), tool: "eval" as const }],
+  };
+  const past = splitSession(
+    input([wait], {
+      ...cutAt12,
+      envoyCalls: [
+        { at: at(16), op: "subscribe", topics: ["agent.exa.events.>"] },
+        { at: at(20), op: "unsubscribe", topics: ["agent.exa.events.>"] },
+      ],
     }),
     window
   );
-  expect(spans(split)).toEqual([
-    ["cause_unknown", at(0), at(10)],
-    ["idle", at(10), at(30)],
-  ]);
-  expect(split.cutCallMs).toBe(0);
-  expect(split.mayInclude).toEqual([]);
+  expectIdentities(past);
+  expect(members(past)).toEqual({ cause_unknown: 10_000, idle: 30_000 });
+  expect(past.cutCallMs).toBe(28_000);
+  expect(past.mayInclude.map((m) => m.member)).toEqual(["idle"]);
+  const reset = splitSession(
+    input([wait], {
+      ...cutAt12,
+      envoyCalls: [
+        { at: at(16), op: "subscribe", topics: ["agent.exa.events.>"] },
+        { at: at(24), op: "unsubscribe", topics: null },
+      ],
+    }),
+    window
+  );
+  expect(members(reset)).toEqual({ cause_unknown: 10_000, idle: 30_000 });
+  expect(reset.cutCallMs).toBe(12_000);
+  const resetFirst = splitSession(
+    input([wait], { ...cutAt12, envoyCalls: [{ at: at(16), op: "unsubscribe", topics: null }] }),
+    window
+  );
+  expect(resetFirst.cutCallMs).toBe(4_000);
+});
+
+test("option 3: the agent_wait seconds a subscription read before a cut call gives may include idle time, to a read unsubscribe of all topics; a subscription read after the cut call carries no such note", () => {
+  const issue = "dispatch.issue.EXA.EXA-1.>";
+  const wait = iv("parked", at(0), at(30));
+  const cutAt5 = {
+    kind: "worker" as const,
+    legion: endedArchitect,
+    cutCalls: [{ at: at(5), tool: "eval" as const }],
+  };
+  const before = splitSession(
+    input([wait], { ...cutAt5, envoyCalls: [{ at: at(0), op: "subscribe", topics: [issue] }] }),
+    window
+  );
+  expectIdentities(before);
+  expect(members(before)).toEqual({ agent_wait: 30_000 });
+  expect(before.values.agent_wait).toBe(30_000);
+  expect(before.cutAgentWaitMs).toBe(25_000);
+  expect(before.cutCallMs).toBe(0);
+  expect(before.mayInclude.map((m) => m.member)).toEqual(["agent_wait"]);
+  const idleNote = splitSession(input([wait], { ...cutAt5, envoyCalls: [] }), window);
+  expect(idleNote.mayInclude.map((m) => m.member).sort()).toEqual(["cause_unknown", "idle"]);
+  const idleReasons = idleNote.mayInclude.map((m) => m.reason);
+  expect(idleReasons.includes(before.mayInclude[0]?.reason ?? "")).toBe(false);
+  const resubscribed = splitSession(
+    input([wait], {
+      ...cutAt5,
+      envoyCalls: [
+        { at: at(0), op: "subscribe", topics: [issue] },
+        { at: at(15), op: "unsubscribe", topics: null },
+        { at: at(20), op: "subscribe", topics: [issue] },
+      ],
+    }),
+    window
+  );
+  expect(members(resubscribed)).toEqual({ agent_wait: 25_000, idle: 5_000 });
+  expect(resubscribed.cutAgentWaitMs).toBe(10_000);
+  expect(resubscribed.cutCallMs).toBe(0);
+  const after = splitSession(
+    input([wait], { ...cutAt5, envoyCalls: [{ at: at(8), op: "subscribe", topics: [issue] }] }),
+    window
+  );
+  expect(members(after)).toEqual({ cause_unknown: 8_000, agent_wait: 22_000 });
+  expect(after.cutAgentWaitMs).toBe(0);
+  expect(after.cutCallMs).toBe(3_000);
+  expect(after.mayInclude.map((m) => m.member)).toEqual(["cause_unknown"]);
+});
+
+test("option 3: a session with no cut call carries neither note", () => {
+  for (const envoyCalls of [
+    [unsubscribeAll],
+    [{ at: at(0), op: "subscribe" as const, topics: ["dispatch.issue.EXA.EXA-1.>"] }],
+  ]) {
+    const split = splitSession(
+      input([iv("parked", at(0), at(30))], { kind: "worker", legion: endedArchitect, envoyCalls }),
+      window
+    );
+    expect(split.cutCallMs).toBe(0);
+    expect(split.cutAgentWaitMs).toBe(0);
+    expect(split.mayInclude).toEqual([]);
+  }
 });
 
 test("tools: two classes open through one second of tool work get 500 ms of work each", () => {
