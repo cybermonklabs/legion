@@ -11,7 +11,7 @@ When a request ends while one of its statements runs, the server cancels the sta
 Otherwise, or where the cancel's own connection is refused, it closes the connection, as it does at a statement's own deadline.
 Where the statement still runs as its connection closes, the connection keeps its place in the pool until the database has ended the session, for up to 15 s more.
 A statement that runs on past that is no longer counted in the pool, so the process can then hold more sessions than its connection budget allows for.
-A statement on the health probe's pool or the room-appends pool, and a statement that takes a session-level advisory lock, close their connection when their request ends.
+A statement on the health, room-appends, listener or lease pool, and a statement that takes a session-level advisory lock, close their connection when their request ends.
 
 ## Required configuration
 

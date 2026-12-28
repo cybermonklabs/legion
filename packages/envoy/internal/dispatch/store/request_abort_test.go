@@ -346,10 +346,10 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 				return err
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
-			if _, err := tx.Exec(ctx, `set local statement_timeout = '200ms'`); err != nil {
+			if _, err := tx.Exec(ctx, `set local statement_timeout = '1s'`); err != nil {
 				return err
 			}
-			_, err = tx.Exec(ctx, "select pg_sleep(2) /* "+marker+" */")
+			_, err = tx.Exec(ctx, "select pg_sleep(30) /* "+marker+" */")
 			return err
 		})
 		backend := awaitRunning(t, watch, marker, false, 1, request)[0]
@@ -400,9 +400,7 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		proxy.Refuse(t)
 		request.End()
 		err := request.Answer(t, "the sleep whose cancel was refused")
-		if taken := pool.pool.Stat().TotalConns(); taken != 1 {
-			t.Errorf("the pool counts %d connections while the refused cancel's sleep still runs on its backend, want 1", taken)
-		}
+		requirePlacesHeld(t, pool.pool, 1, "while the refused cancel's sleep still runs on its backend")
 		if _, cancelErr := watch.Exec(ctx, `select pg_cancel_backend($1)`, backend); cancelErr != nil {
 			t.Fatalf("end the refused cancel's sleep on its backend: %v", cancelErr)
 		}
@@ -450,9 +448,8 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 		}
 		if again := testwait.Receive(t, "pgx's own cancel of the sleep at the proxy", proxy.Held); again.PID != backend {
 			t.Fatalf("the proxy holds a second cancel for backend %d, want %d", again.PID, backend)
-		} else if taken := pool.pool.Stat().TotalConns(); taken != 1 {
-			t.Errorf("the pool counts %d connections while the sleep still runs on its backend, want 1", taken)
 		} else {
+			requirePlacesHeld(t, pool.pool, 1, "while the sleep still runs on its backend")
 			proxy.Forward(t, again)
 		}
 		if err == nil || !closed {
@@ -548,9 +545,8 @@ func TestAnAbortedRequestKeepsItsPooledConnection(t *testing.T) {
 			}
 			if again := testwait.Receive(t, "pgx's own cancel of the sleep at the proxy", proxy.Held); again.PID != backend {
 				t.Fatalf("the proxy holds a second cancel for backend %d, want %d", again.PID, backend)
-			} else if taken := pool.pool.Stat().TotalConns(); taken != 1 {
-				t.Errorf("the pool counts %d connections while the sleep still runs on its backend, want 1", taken)
 			} else {
+				requirePlacesHeld(t, pool.pool, 1, "while the sleep still runs on its backend")
 				proxy.Forward(t, again)
 			}
 			if err == nil || !closed {
@@ -1015,6 +1011,11 @@ func requirePlacesKeptByTheAbort(t *testing.T, database *Store, name string, sle
 		n := sessions()
 		return n, n > places || len(proxy.Held) == places
 	})
+	watched := time.Now().Add(time.Second)
+	most = max(most, testwait.Until(t, "a session past the pool, or a second to pass", func() (int, bool) {
+		n := sessions()
+		return n, n > places || time.Now().After(watched)
+	}))
 	if most > places {
 		t.Fatalf("a pool of %d holds %d sessions at the database while its given-up statements still run, want at most %d", places, most, places)
 	}
@@ -1084,13 +1085,7 @@ func TestALateErrorOfTheServersCancelLeavesPgxsCloseAlone(t *testing.T) {
 	if err := request.Answer(t, "the batch whose cancel fails late"); err == nil {
 		t.Fatal("the batch whose cancel fails late answered no error")
 	}
-	watched := time.Now().Add(time.Second)
-	if taken := testwait.Until(t, "the pool to free the place, or a second to pass", func() (int32, bool) {
-		taken := pool.pool.Stat().TotalConns()
-		return taken, taken == 0 || time.Now().After(watched)
-	}); taken != 1 {
-		t.Errorf("the pool counts %d connections while the batch's sleep still runs on its backend, want 1", taken)
-	}
+	requirePlacesHeld(t, pool.pool, 1, "while the batch's sleep still runs on its backend")
 	if _, err := watch.Exec(context.Background(), `select pg_cancel_backend($1)`, backend); err != nil {
 		t.Fatalf("end the batch's sleep on its backend: %v", err)
 	}
@@ -1426,6 +1421,18 @@ func requireNotParked(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	if idle := pool.Stat().IdleConns(); idle != 0 {
 		t.Errorf("the pool parks %d idle connections after the abort, want none: a connection the abort did not keep is destroyed at its release, not pinged at a later acquire", idle)
+	}
+}
+
+func requirePlacesHeld(t *testing.T, pool *pgxpool.Pool, places int32, while string) {
+	t.Helper()
+	watched := time.Now().Add(time.Second)
+	taken := testwait.Until(t, "the pool to free a place, or a second to pass", func() (int32, bool) {
+		taken := pool.Stat().TotalConns()
+		return taken, taken != places || time.Now().After(watched)
+	})
+	if taken != places {
+		t.Errorf("the pool counts %d connections %s, want %d", taken, while, places)
 	}
 }
 

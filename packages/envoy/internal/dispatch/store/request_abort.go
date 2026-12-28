@@ -47,13 +47,14 @@ import (
 // (accesslog.ClosedByClient). How it closes depends on whether its statement still runs as the
 // statement's watch ends (HandleUnwatchAfterCancel).
 //
-// Where the statement still runs, a read or a write of it met the bound, and the connection is left
-// to pgx with its deadline in the past. pgx closes it on that error (pgconn's asyncClose): it
-// cancels once more, on a deadline of its own, and it reads the connection until the server closes
-// it, for up to 15 s, before CleanupDone. pgxpool holds the connection's place in the pool until
-// then. Closing the connection here instead would free that place while the backend still works, so
-// a burst of dropped requests on a slow database would run more backends than the pool may open,
-// and more than the connection budget counts.
+// Where the statement still runs, a read or a write of it met its deadline, which is the bound or,
+// where the cancel is refused, the refusal, and the connection is left to pgx with that deadline in
+// the past. pgx closes it on that error (pgconn's asyncClose): it cancels once more, on a deadline
+// of its own, and it reads the connection until the server closes it, for up to 15 s, before
+// CleanupDone. pgxpool holds the connection's place in the pool until then. Closing the connection
+// here instead would free that place while the backend still works, so a burst of dropped requests
+// on a slow database would run more backends than the pool may open, and more than the connection
+// budget counts.
 //
 // pgx can also drop that error: its background reader, which runs beside a slow write, can hold the
 // whole answer and meet the bound on one read more. The statement then ends well, and the
