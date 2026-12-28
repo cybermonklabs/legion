@@ -290,18 +290,18 @@ promoted replica of the component's own instance holds the database and the logi
 generated password. A second Dispatch on an instance that another program owns gets a database
 and a login of its own from that program, and names them with the three inputs.
 
-When `databaseUser` on an `existingDatabaseInstance` lacks `CREATEROLE`, a database administrator must provision `dispatch_app` and `dispatch_row_limited` and grant `SET` membership before the migration Job or first server startup (connected to `databaseName` with psql variable `dispatch_service` set to `databaseUser`):
+When `databaseUser` on an `existingDatabaseInstance` lacks `CREATEROLE`, a database administrator must provision `dispatch_app`, `dispatch_row_limited` and the read role `dispatch_reader`, and grant `SET` membership in `dispatch_app`, before the migration Job or first server startup (connected to `databaseName` with psql variable `dispatch_service` set to `databaseUser`):
 
 ```sql
 BEGIN;
 SELECT format('CREATE ROLE %I NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS %s', role_name, inheritance)
-FROM (VALUES ('dispatch_app', 'NOINHERIT'), ('dispatch_row_limited', 'INHERIT')) AS request_roles (role_name, inheritance)
+FROM (VALUES ('dispatch_app', 'NOINHERIT'), ('dispatch_row_limited', 'INHERIT'), ('dispatch_reader', 'INHERIT')) AS roles (role_name, inheritance)
 WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) \gexec
 SELECT format('GRANT dispatch_app TO %I WITH SET TRUE, INHERIT FALSE', :'dispatch_service') \gexec
 COMMIT;
 ```
 
-Before running that SQL on a server that already has either role, inspect its attributes, memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: `OpenRequestPool` refuses any of those on `dispatch_app` at startup, and does not check `dispatch_row_limited`.
+Before running that SQL on a server that already has `dispatch_app` or `dispatch_row_limited`, inspect its attributes, memberships, `public` schema ownership and `CREATE` grants (including any legacy `PUBLIC` `CREATE` grant on `public`), and `TRUNCATE`, `TRIGGER` or `REFERENCES` grants on row-secured tables: `OpenRequestPool` refuses any of those on `dispatch_app` at startup, and does not check `dispatch_row_limited`.
 
 **More than one Dispatch database on an instance.** `dispatch_app` belongs to the whole instance, and each Dispatch database grants it that database's tables.
 PostgreSQL lets every login connect to every database until `PUBLIC` loses `CONNECT`.
