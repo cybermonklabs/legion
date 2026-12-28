@@ -10,7 +10,7 @@
     "daemon_client_overlay": "packages/daemon/internal/dispatch/composed_previous_reader_test.go",
     "daemon_client_overlay_sha256": "915e0363d4c8f76919eab1ea1687696008518ae6a2ad1b2c98f3d4e22241bc1a",
     "daemon_client_build": "go -C PREVIOUS/packages/daemon test -c -tags e2e ./internal/dispatch",
-    "server": "production_source Dispatch; previous_source Dispatch also creates and migrates the database before production_source migrates it forward, and gives the DOC_NEWER_CONTENT refusal"
+    "server": "production_source Dispatch; previous_source Dispatch also creates and migrates the database before production_source migrates it forward"
   },
   "cases": "readers",
   "forms": "",

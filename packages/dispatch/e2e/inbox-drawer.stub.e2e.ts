@@ -10,9 +10,19 @@
 import { expect } from "@playwright/test";
 
 import { attachShot, drawer, peekTrigger, seedAsk } from "./inbox-drawer";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
 
+const abortsUnanswered = knownMisses({
+  project: "stub-phone",
+  request:
+    "GET //stub/api/v1/reference-reads?read=%2Fapi%2Fv1%2Fasks%2Ff776ed7a-9df4-4e10-8a0e-fd396356cc5e",
+  row: "on a phone the inbox drawer opens from the compact top bar and covers the screen @phone @phone-only",
+});
+
 const test = stubbed(() => seedAsk("Which label for the drawer?"));
+
+test.use({ abortsUnanswered });
 
 const shortcutTest = stubbed(async () => ({
   ...(await seedAsk("Is the shortcut listed?")),
@@ -28,6 +38,12 @@ test("over an issue page the drawer opens from the header, keeps its page, and E
     page.getByTestId("issue-header").getByRole("heading", { level: 1, name: "Drawer issue" })
   ).toBeVisible();
   const trigger = peekTrigger(page);
+  const loaded = page.waitForResponse((response) =>
+    /\/assets\/inbox-surface-[\w-]+\.js$/.test(new URL(response.url()).pathname)
+  );
+  await trigger.hover();
+  expect((await loaded).ok()).toBe(true);
+  await expect(drawer(page)).toHaveCount(0);
   await trigger.click();
   await expect(drawer(page).getByTestId(`ask-${scene.askId}`)).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`/issues/${scene.issueKey}$`));
@@ -67,7 +83,7 @@ shortcutTest(
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
     await page.locator("body").focus();
     await page.keyboard.press("i");
-    await expect(drawer(page)).toBeVisible();
+    await expect(drawer(page).getByTestId(`ask-${scene.askId}`)).toBeVisible();
     await attachShot(page, testInfo, "inbox-drawer-over-agents-list");
     await page.getByRole("button", { name: "Close" }).click();
     await expect(drawer(page)).toHaveCount(0);

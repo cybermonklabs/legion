@@ -6,6 +6,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
+import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import {
   architectureTree,
@@ -52,7 +53,12 @@ export const STATEMENT_WORDS = "The page draws **one** box.\n\nIt sits at the fo
 export const STATEMENT_QUOTE = "The page draws one box. It sits at the foot.";
 export const STATEMENT_REWRITTEN = "The page draws **one** box, at the foot.";
 
-export const SPEC_SOURCE = { id: "artifact-spec", issue: KEY, kind: "artifact" } as const;
+export const SPEC_SOURCE = {
+  document: "artifact-spec",
+  id: "artifact-spec",
+  issue: KEY,
+  kind: "artifact",
+} as const;
 
 export interface BoxReads {
   asks: IssueAskRow[];
@@ -357,7 +363,7 @@ export function answerBoxReads(reads: BoxReads) {
     spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators()),
     spyOn(api, "listUsers").mockResolvedValue([]),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),
-    spyOn(api, "getKnownSessions").mockResolvedValue({ sessions: [] }),
+    stubKnownSessions(),
     spyOn(api, "getCommentBody").mockImplementation(async (id) => {
       const comment = reads.comments.find((row) => row.id === id);
       if (comment === undefined) throw new Error(`no comment ${id} in the reads`);

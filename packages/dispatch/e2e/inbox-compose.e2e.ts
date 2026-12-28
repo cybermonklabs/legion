@@ -26,9 +26,11 @@ import {
 } from "./api";
 import { controlRow, listTrigger } from "./filters";
 import { describeFocus, frameAndTask, holdsFocus } from "./focus";
+import { holdRequests } from "./held-press";
 import { inboxList, inboxPane } from "./inbox-pane";
 import { agentRowId, seedAgentThread } from "./inbox-threads";
 import { answerTo, keptWrites, keyedWrite, pendingWrites } from "./keyed-writes";
+import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { holdPosts } from "./sends";
 import { sessionIds } from "./session-ids";
 import { INBOX_TOP, readBar, resetScroll, topOf } from "./table-controls";
@@ -609,10 +611,25 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     };
 
     await pickUnknownAlone();
+    const reads = await holdRequests(page, "GET", /\/api\/v1\/messages\/[^/]+$/);
     const queuedAnswer = answerTo(page, "POST", `/api/v1/agents/${unknown.session_id}/messages`);
     const queuedReadAnswer = nextMessageRead(page);
     await dialog.getByRole("button", { name: "Send" }).click();
     const queuedMessage = (await (await queuedAnswer).json()) as Message;
+    try {
+      await expect
+        .poll(
+          async () => {
+            const answer = await page.request.get(`/api/v1/messages/${queuedMessage.id}`);
+            expect(answer.ok(), `the message read answered ${answer.status()}`).toBe(true);
+            return ((await answer.json()) as MessageRead).message.deliveries?.at(-1)?.state;
+          },
+          { message: "the server never settled the message", timeout: 20_000 }
+        )
+        .not.toBe("pending");
+    } finally {
+      await reads.release();
+    }
     const queuedReadResponse = await queuedReadAnswer;
     expect(new URL(queuedReadResponse.url()).pathname).toBe(`/api/v1/messages/${queuedMessage.id}`);
     const queuedRead = (await queuedReadResponse.json()) as MessageRead;
@@ -749,7 +766,7 @@ test("Send is held until the answer and Done returns the focus", async ({ browse
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    await page.setViewportSize({ height: 800, width: 1024 });
+    await page.setViewportSize({ height: 800, width: PHONE_LAYOUT_WIDTH });
     await page.goto("/");
     const rows = inboxList(page).locator("[data-inbox-row]");
     await expect(rows).toHaveCount(2);
@@ -937,6 +954,66 @@ test("the drawer opens the same dialog with n", async ({ browser }) => {
   } finally {
     await alice.close();
   }
+});
+
+test("New Message opens with no network, from the Inbox and from the drawer", async ({
+  page,
+  context,
+}) => {
+  await page.goto("/");
+  await expect(newMessage(page)).toBeVisible();
+  await page.waitForLoadState("networkidle");
+  await context.setOffline(true);
+  try {
+    await blurFocus(page);
+    await page.keyboard.press("n");
+    await expect(composeDialog(page).getByRole("button", { name: /^Recipients/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(composeDialog(page)).toHaveCount(0);
+  } finally {
+    await context.setOffline(false);
+  }
+
+  await openAgents(page);
+  await blurFocus(page);
+  await page.keyboard.press("i");
+  const drawer = page.getByTestId("inbox-drawer");
+  await expect(newMessage(drawer)).toBeVisible();
+  await context.setOffline(true);
+  try {
+    await newMessage(drawer).click();
+    await expect(composeDialog(page).getByRole("button", { name: /^Recipients/ })).toBeVisible();
+  } finally {
+    await context.setOffline(false);
+  }
+});
+
+test("a cold drawer stays closed after navigating while its chunk loads", async ({ page }) => {
+  const asset = /\/assets\/inbox-surface-[\w-]+\.js$/;
+  const requested = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(asset, async (route) => {
+    requested.resolve();
+    await release.promise;
+    await route.continue();
+  });
+  await openAgents(page);
+  await blurFocus(page);
+  const loaded = page.waitForResponse((response) => asset.test(response.url()));
+  try {
+    await page.keyboard.press("i");
+    await requested.promise;
+    await page.getByRole("link", { name: "Settings", exact: true }).first().click();
+    await expect(page).toHaveURL(/\/settings/);
+  } finally {
+    release.resolve();
+  }
+  expect((await loaded).ok()).toBe(true);
+  const drawer = page.getByTestId("inbox-drawer");
+  await expect(drawer).toHaveCount(0);
+  await blurFocus(page);
+  await page.keyboard.press("i");
+  await expect(newMessage(drawer)).toBeVisible();
 });
 
 test("Compose keeps a stopped issue comment through recipient changes until Discard", async ({

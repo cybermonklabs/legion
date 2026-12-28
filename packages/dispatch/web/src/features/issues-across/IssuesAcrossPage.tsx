@@ -11,6 +11,7 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { IssueRow } from "../../components/list/IssueRow";
 import { QueryError } from "../../components/QueryError";
 import { ShowMore } from "../../components/ShowMore";
 import { useTableLayout } from "../../components/table-layout";
@@ -27,7 +28,6 @@ import {
   ISSUE_LINK_ATTRIBUTE,
   ISSUE_ROW_ATTRIBUTE,
 } from "../project/issues-table-model";
-import { IssueRow } from "../project/issues-table-rows";
 import { useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -35,7 +35,8 @@ import { IssuesAcrossControls } from "./IssuesAcrossControls";
 import { useIssuesAcrossPreview } from "./IssuesAcrossPreference";
 import { acrossParams, useIssuesAcrossAddress } from "./issues-across-address";
 
-type IssuesPage = Json200<Op<"/api/v2/issues", "get">>;
+type IssuesAnswer = Json200<Op<"/api/v2/issues", "get">>;
+type IssuesPage = IssuesAnswer & { readonly total: number };
 
 const PAGE_SIZE = 100;
 const NEAR_END_ROWS = 20;
@@ -64,6 +65,15 @@ const SHOWN_COLUMNS = new Set<string>(COLUMNS);
 const NO_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_MOVES: ReadonlySet<string> = new Set();
 const ignoreTableChange = () => {};
+
+function countedPage(page: IssuesAnswer): IssuesPage {
+  if (page.total === null) {
+    throw new Error(
+      "the Issues list's page answered no total, which only a changed_after read may"
+    );
+  }
+  return { ...page, total: page.total };
+}
 
 function nextIssuesOffset(page: IssuesPage): number | undefined {
   const shown = (page.items ?? []).length;
@@ -166,6 +176,7 @@ function IssuesAcrossTable({
         renderGroup={() => null}
         renderRow={({ index, measure, row }) => (
           <IssueRow
+            allIn={issues.length === total}
             busy={false}
             index={index}
             measure={measure}
@@ -199,8 +210,15 @@ function IssuesAcross(): ReactNode {
     getNextPageParam: nextIssuesOffset,
     initialPageParam: 0,
     queryKey: ["issues-across", "open-rank", params],
-    queryFn: ({ pageParam, signal }) =>
-      api.get("/api/v2/issues", {}, { limit: PAGE_SIZE, offset: pageParam, ...params }, { signal }),
+    queryFn: async ({ pageParam, signal }) =>
+      countedPage(
+        await api.get(
+          "/api/v2/issues",
+          {},
+          { limit: PAGE_SIZE, offset: pageParam, ...params },
+          { signal }
+        )
+      ),
     refetchOnWindowFocus: false,
     staleTime: 0,
   });
