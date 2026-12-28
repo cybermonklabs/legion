@@ -550,11 +550,14 @@ func TestAStatusQueryGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 // 429 whose errors entry names a secondary limit holds the App's queries and the installation,
 // whole and cut off alike, and a whole refusal is not marked incomplete. A 429 whose top-level
 // message names a secondary limit beside an entry that says the points are spent holds as the
-// secondary limit, cut off after that whole message or not.
+// secondary limit, cut off after that whole message or not. A 429, and a 403, whose entry's
+// secondary-limit message is cut off inside its string beside a spent type hold as the secondary
+// limit too: a refusal at those statuses carries no data, so its bytes name the limit.
 func TestACutOffStatusQueryRefusalIsHeldWhereTheWholeRefusalIsHeld(t *testing.T) {
 	const spent = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]`
 	const secondary = `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]`
 	const worded = `{"message":"You have exceeded a secondary rate limit.","errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation"}]`
+	const insideMessage = `{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit.`
 	reset := strconv.FormatInt(time.Now().Add(time.Minute).Unix(), 10)
 	for _, row := range []struct {
 		name   string
@@ -562,15 +565,20 @@ func TestACutOffStatusQueryRefusalIsHeldWhereTheWholeRefusalIsHeld(t *testing.T)
 		header map[string]string
 		errors string
 		want   []string
+		cut    string
 	}{
 		{"a 429 whose errors say the points are spent", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, spent,
-			[]string{GraphQLInstallationScope(7)}},
+			[]string{GraphQLInstallationScope(7)}, ""},
 		{"a 403 with no points remaining", http.StatusForbidden, map[string]string{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": reset}, spent,
-			[]string{GraphQLInstallationScope(7)}},
+			[]string{GraphQLInstallationScope(7)}, ""},
 		{"a 429 whose errors name a secondary limit", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, secondary,
-			[]string{GraphQLScope, InstallationScope(7)}},
+			[]string{GraphQLScope, InstallationScope(7)}, ""},
 		{"a 429 whose message names a secondary limit beside spent points", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, worded,
-			[]string{GraphQLScope, InstallationScope(7)}},
+			[]string{GraphQLScope, InstallationScope(7)}, ""},
+		{"a 429 whose entry's secondary-limit message is cut inside its string", http.StatusTooManyRequests, map[string]string{"Retry-After": "30"}, secondary,
+			[]string{GraphQLScope, InstallationScope(7)}, insideMessage},
+		{"a 403 whose entry's secondary-limit message is cut inside its string", http.StatusForbidden, map[string]string{"Retry-After": "30"}, secondary,
+			[]string{GraphQLScope, InstallationScope(7)}, insideMessage},
 	} {
 		for _, cut := range []bool{false, true} {
 			name := row.name + ", whole"
@@ -581,6 +589,9 @@ func TestACutOffStatusQueryRefusalIsHeldWhereTheWholeRefusalIsHeld(t *testing.T)
 				body := row.errors + "}"
 				if cut {
 					body = row.errors
+					if row.cut != "" {
+						body = row.cut
+					}
 				}
 				base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
 					for key, value := range row.header {
