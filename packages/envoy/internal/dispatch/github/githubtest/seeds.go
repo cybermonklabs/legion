@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,11 +37,11 @@ func SeedFile(t testing.TB, pool *store.Pool, repository, commit, path, content 
 		len(repository)+len(commit)+len(path)+len(content)+github.SnippetEntryBytes)
 }
 
-// ExpireAccessToken ends the access token of principal's linked account a second ago.
-func ExpireAccessToken(t testing.TB, pool *store.Pool, principal auth.Principal) {
+// ExpireAccessToken ends a second ago the access token of the account that issuer's subject linked.
+func ExpireAccessToken(t testing.TB, pool *store.Pool, issuer, subject string) {
 	t.Helper()
 	if expired := exec(t, pool, `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'
-		where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject); expired != 1 {
+		where issuer = $1 and subject = $2`, issuer, subject); expired != 1 {
 		t.Fatalf("expired the access tokens of %d linked accounts, want one", expired)
 	}
 }

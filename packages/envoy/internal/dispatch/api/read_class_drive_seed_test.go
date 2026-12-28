@@ -233,7 +233,7 @@ func (w *driveWorld) expireLinkedAccount(t *testing.T) {
 	if err := connections.CompleteLink(ctx, claim, githuboauth.User{ID: 7001, Login: "ada-on-github"}, tokens, nil); err != nil {
 		t.Fatalf("complete the link of %s's GitHub account: %v", drivePerson, err)
 	}
-	githubtest.ExpireAccessToken(t, w.raw.Pool, drivePrincipal)
+	githubtest.ExpireAccessToken(t, w.raw.Pool, drivePrincipal.Issuer, drivePrincipal.Subject)
 }
 
 func (w *driveWorld) as(t *testing.T, login, method, target string, body any, want int) *httptest.ResponseRecorder {
