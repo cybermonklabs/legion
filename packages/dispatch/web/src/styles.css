@@ -65,6 +65,12 @@ a {
     border-color 150ms ease;
 }
 
+[data-issue-row]:is(:focus-visible, :has(:focus-visible)) > td:first-child {
+  background-image: linear-gradient(var(--color-focus), var(--color-focus));
+  background-size: 3px 100%;
+  background-repeat: no-repeat;
+}
+
 html[data-issue-page-drawn] {
   /* design-allow spacing: reserve the measured sticky issue-header height. */
   scroll-padding-top: max(var(--issue-identity-height, 0px), var(--issue-view-row-height, 0px));
