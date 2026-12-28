@@ -82,10 +82,12 @@ func TestAnEditDuringTheSettleDelayStartsTheDelayAgain(t *testing.T) {
 	first := fake.Now().Add(service.settle)
 	requireDueAt(t, fake, "the settlement after the first edit", first)
 	editLiveTree(t, service, artifactID, replaceRun("During.", "After."))
-	requireDueAt(t, fake, "the settlement a whole delay after the second edit", fake.Now().Add(service.settle))
-	if slices.ContainsFunc(fake.Armed(), first.Equal) {
-		t.Fatalf("the settlement of the first edit, due at %v, is still pending beside the second edit's", first)
+	const restarted = "the settlement a whole delay after the second edit"
+	second := fake.Now().Add(service.settle)
+	if armed := fake.AwaitArmedAt(t, restarted, second); slices.ContainsFunc(armed, first.Equal) {
+		t.Fatalf("the settlement of the first edit, due at %v, is still pending beside the second edit's (pending: %v)", first, armed)
 	}
+	requireDueAt(t, fake, restarted, second)
 }
 
 func TestACreatedDocumentsSettlementFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
