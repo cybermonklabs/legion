@@ -429,6 +429,10 @@ type Deps struct {
 	ReportTaskText          func(context.Context, Claim, Delivery) string
 	TaskClaim               func(context.Context, claim.Token) (bool, error)
 	TaskProcessHeld         func(context.Context, Claim) (bool, error)
+	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
+	// the claim's task process start (ErrTaskStartPaced), and its turn has come. It runs on the machine, so it
+	// must not wait for the roster's pass. Nil leaves task process starts unpaced.
+	TaskStartDue            func(c Claim)
 	HeldRefreshPending      func(context.Context, string) (bool, error)
 	RetireBoundReports      func(context.Context, Claim) (ReportRetirement, error)
 	ReadReportRetryStart    func(context.Context, Claim) (StartWork, error)
@@ -548,6 +552,8 @@ type Machine struct {
 	onQuiescent     func(*Machine)
 
 	keptPlace wakepace.KeptPlace
+	// taskStartLet says the wake pacing let out the task process start it held; the next start spends it.
+	taskStartLet bool
 
 	timers                map[TimerKind]armed
 	seq                   uint64
@@ -1141,6 +1147,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, mat
 		if err := m.backOff(starting); err != nil {
 			return err
 		}
+	}
+	if err := m.paceTaskStart(); err != nil {
+		return err
 	}
 	var prebuilt *runtime.SpawnSpec
 	if matches != nil {
@@ -2424,6 +2433,10 @@ type launchTry struct {
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
 
+// ErrTaskStartPaced says the wake pacing holds the task process start: the claim keeps its place as a waiting
+// launch wake, and at its turn the wake asks the roster (Deps.TaskStartDue) to start it.
+var ErrTaskStartPaced = wait.New("the task process start waits for its turn in the wake pacing")
+
 var ErrNoReviewPullRequest = errors.New("a reviewer reviews only commits the record holds")
 
 var ErrReviewPullRequestWaits = fmt.Errorf("the reviewer waits for a recorded pull request: %w", ErrLaunchWaits)
@@ -3615,7 +3628,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	}
 	m.disarmAll()
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
-	m.wake = nil
+	m.wake, m.taskStartLet = nil, false
 	if m.sendUnproven() {
 		cleared, _ := m.takeBackConfirmation(m.claim.Pending)
 		m.unsaved = true
