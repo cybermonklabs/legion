@@ -65,7 +65,7 @@ func TestThePodLifecycleKeepsReleasesAndRecoversLive(t *testing.T) {
 	t.Setenv(upgradeCaseEnv, "dirty")
 	p := newPodLife(t)
 	p.arm = arm
-	if strings.HasPrefix(arm, "start-") || strings.HasPrefix(arm, "move-") {
+	if strings.HasPrefix(arm, "start-") || strings.HasPrefix(arm, "move-") || strings.HasPrefix(arm, "pod-round") {
 		p.installGate()
 	}
 	if podLifeRunsTheController(arm) {
@@ -77,6 +77,7 @@ func TestThePodLifecycleKeepsReleasesAndRecoversLive(t *testing.T) {
 	maps.Copy(runs, p.actStepRuns())
 	maps.Copy(runs, p.moveStepRuns())
 	maps.Copy(runs, p.controllerStepRuns())
+	maps.Copy(runs, p.roundStepRuns())
 	for _, name := range plan {
 		run, ok := runs[name]
 		if !ok {
@@ -830,8 +831,12 @@ func (p *podLife) startWriter(s *upgradeStep) {
 	})
 }
 
-func (p *podLife) recordAct(s *upgradeStep, act runtime.RecordedAct, podUID, why string) store.PodReplacement {
-	encoded, err := json.Marshal(replacementRecord{Claim: p.implementer, Why: why})
+func (p *podLife) recordAct(s *upgradeStep, act runtime.RecordedAct, podUID, why string, own ...podLifeOwnStart) store.PodReplacement {
+	var record any = replacementRecord{Claim: p.implementer, Why: why}
+	if len(own) != 0 {
+		record = podLifeOwnRecord{Claim: p.implementer, Generation: own[0].Generation, Start: own[0].Start, Why: why}
+	}
+	encoded, err := json.Marshal(record)
 	if err != nil {
 		s.fail("encode the act's record: %v", err)
 	}
@@ -841,7 +846,7 @@ func (p *podLife) recordAct(s *upgradeStep, act runtime.RecordedAct, podUID, why
 	if err := p.st.RecordPodReplacement(ctx, p.ptoken, recorded); err != nil {
 		s.fail("record the act %+v: %v", act, err)
 	}
-	s.note("recorded act %s on %s %s (pod %s): %s", recorded.Operation, act.Takes, act.Target, podUID, why)
+	s.note("recorded act %s on %s %s (pod %s): %s", recorded.Operation, act.Takes, act.Target, podUID, encoded)
 	return recorded
 }
 

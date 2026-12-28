@@ -73,6 +73,11 @@ var podLifeArms = map[string][]string{
 		"the-settled-act-starts-the-claim-once", "no-controller-took-a-turn"},
 	"act-stopped": {"boot-with-the-first-image", "prepare-the-first-pod", "an-unsettled-act-holds-a-stopped-claim",
 		"the-settled-act-starts-no-stopped-claim", "no-controller-took-a-turn"},
+	"act-forced-own": {"boot-with-the-first-image", "prepare-the-first-pod", "an-unsettled-own-act-holds-a-forced-start",
+		"the-settled-act-starts-the-claim-once", "no-controller-took-a-turn"},
+	"pod-round":                 {"boot-with-the-first-image", "prepare-the-first-pod", "a-round-eviction-ends-only-the-pod-it-judged", "no-controller-took-a-turn"},
+	"pod-round-no-precondition": {"boot-with-the-first-image", "prepare-the-first-pod", "a-round-eviction-ends-only-the-pod-it-judged", "no-controller-took-a-turn"},
+	"pod-round-idle":            {"boot-with-the-first-image", "prepare-the-first-pod", "a-round-eviction-ends-the-judged-idle-pod", "no-controller-took-a-turn"},
 }
 
 func podLifeMoveSteps(step string) []string {
@@ -280,6 +285,13 @@ func tallyPodLifeAudit(events []podLifeAuditEvent) podLifeAuditTally {
 			if daemon {
 				tally.PodReads[ref.Subresource+" "+ref.Name]++
 			}
+		case ref.Resource == "pods" && ref.Subresource == "eviction" && event.Verb == "create":
+			code := 0
+			if event.ResponseStatus != nil {
+				code = event.ResponseStatus.Code
+			}
+			tally.Acts = append(tally.Acts, podLifeAuditAct{At: event.RequestReceived, User: event.User.Username, Verb: event.Verb,
+				Resource: "pods/eviction", Name: ref.Name, Code: code})
 		case ref.Subresource == "" && slices.Contains([]string{"create", "update", "patch", "delete"}, event.Verb):
 			code := 0
 			if event.ResponseStatus != nil {
@@ -329,6 +341,17 @@ func TestThePodLifecycleAuditCountsOnlyTheDaemonsReads(t *testing.T) {
 	}
 	if quiet := tallyPodLifeAudit(events[2:]); quiet.reads() != 0 {
 		t.Errorf("a log without the daemon's exec counts reads %v", quiet.PodReads)
+	}
+	evicted, _, err := parsePodLifeAudit([]byte(event("h", "ResponseComplete", podLifeDaemonUsername, "create", "pods", "eviction", "pod-1", 201) +
+		event("i", "ResponseComplete", podLifeDaemonUsername, "create", "pods", "eviction", "pod-1", 409)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if acts := tallyPodLifeAudit(evicted).actsOn("pods/eviction", "pod-1", "create"); len(acts) != 1 || acts[0].Code != 201 {
+		t.Errorf("the evictions are %+v, want the daemon's one answered 201 and not the refused one", acts)
+	}
+	if acts := tallyPodLifeAudit(evicted).actsOn("pods", "pod-1", "create", "delete"); len(acts) != 0 {
+		t.Errorf("an eviction counts as a pod act %+v", acts)
 	}
 }
 

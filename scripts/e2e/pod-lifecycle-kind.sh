@@ -68,11 +68,11 @@ declare -A control_patch=(
   [dry-run-stops]=automatic-upgrade-kind/controls/dry-run-stops.patch
   [treat-nonbreaking-drift-as-due]=automatic-upgrade-kind/controls/replacement-treat-nonbreaking-drift-as-due.patch
 )
-arms=(lifecycle background writer-ends recovery unknown-outcome act-completion act-boot act-forced act-stopped)
+arms=(lifecycle background writer-ends recovery unknown-outcome act-completion act-boot act-forced act-stopped act-forced-own)
 starts=(start-turn start-writer start-stale start-lost-answer start-lost-answer-no-sweep start-unbound-launcher
   start-unbound-launcher-idle start-stale-unbound start-stale-unbound-idle start-lost-answer-unbound start-lost-answer-unbound-idle
   start-lost-answer-no-sweep-unbound start-lost-answer-no-sweep-unbound-idle start-stale-unbound-controller
-  start-stale-unbound-controller-idle)
+  start-stale-unbound-controller-idle pod-round pod-round-idle pod-round-no-precondition)
 moves=(move-stream-reachable move-stream-disconnected move-stream-idle move-daemon-reachable move-daemon-disconnected move-daemon-idle
   move-envoy-reachable move-envoy-disconnected move-envoy-idle move-nats-reachable move-nats-disconnected move-nats-idle)
 controls=(restore-restamps-turn restore-read restore-helper-read treat-nonbreaking-drift-as-due close-guard close-read close-helper-read

@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -33,6 +34,108 @@ type podLifeUnsettled struct {
 	firstOp   int
 	sandbox   string
 	triggered time.Time
+	began     time.Time
+	own       *podLifeClaimRow
+}
+
+type podLifeStartIdentity struct {
+	Phase      string `json:"phase,omitempty"`
+	Generation uint64 `json:"generation,omitempty"`
+	PlanTask   string `json:"plan_task,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Subject    string `json:"subject,omitempty"`
+	Episode    int64  `json:"episode,omitempty"`
+}
+
+type podLifeOwnRecord struct {
+	Claim      claim.Token           `json:"claim,omitempty"`
+	Generation uint64                `json:"generation,omitempty"`
+	Start      *podLifeStartIdentity `json:"start,omitempty"`
+	Why        string                `json:"why,omitempty"`
+}
+
+type podLifeOwnStart struct {
+	Generation uint64
+	Start      *podLifeStartIdentity
+}
+
+type podLifeClaimRow struct {
+	Generation      int64
+	StartPhase      string
+	StartGeneration int64
+	StartPlanTask   string
+	Obligation      string
+	Kind, Subject   string
+	Episode         int64
+	Launches        int64
+}
+
+func (p *podLife) claimStartRow(s *upgradeStep, token claim.Token) podLifeClaimRow {
+	ctx, cancel := context.WithTimeout(p.t.Context(), 10*time.Second)
+	defer cancel()
+	var row podLifeClaimRow
+	if err := p.st.Pool().QueryRow(ctx, `select c.generation::bigint, coalesce(c.start_phase::text, ''), coalesce(c.start_generation, 0)::bigint,
+		coalesce(c.start_plan_task::text, ''), c.start_obligation::text, coalesce(c.start_obligation->>'kind', ''),
+		coalesce(c.start_obligation->>'subject', ''), coalesce((c.start_obligation->>'episode')::bigint, 0),
+		(select coalesce(max(l.generation), 0) from claim_launches l where l.claim = c.token)::bigint
+		from claims c where c.token = $1`, string(token)).Scan(&row.Generation, &row.StartPhase, &row.StartGeneration, &row.StartPlanTask,
+		&row.Obligation, &row.Kind, &row.Subject, &row.Episode, &row.Launches); err != nil {
+		s.fail("UNKNOWN: read the claim row of %s: %v", token, err)
+	}
+	return row
+}
+
+func (row podLifeClaimRow) own(s *upgradeStep) podLifeOwnStart {
+	obliged := row.Obligation != "{}"
+	if obliged && (row.Kind == "" || row.Subject == "" || row.Episode == 0) {
+		s.fail("UNKNOWN: the claim's start_obligation %s lacks a kind, subject or episode the planted start must carry", row.Obligation)
+	}
+	start := podLifeStartIdentity{Phase: row.StartPhase, Generation: uint64(row.StartGeneration), PlanTask: row.StartPlanTask,
+		Kind: row.Kind, Subject: row.Subject, Episode: row.Episode}
+	own := podLifeOwnStart{Generation: uint64(row.Generation)}
+	if start != (podLifeStartIdentity{}) {
+		own.Start = &start
+	}
+	return own
+}
+
+func (p *podLife) ownActReading(s *upgradeStep) string {
+	planted := p.unsettled.own
+	if planted == nil {
+		return ""
+	}
+	now := p.claimStartRow(s, p.implementer)
+	return fmt.Sprintf("; the planted act's generation is %d and max(claim_launches.generation) of %s was %d at the plant and is %d now, so the record's generation equals the newest launch's: %t; the claim row now %+v",
+		planted.Generation, p.implementer, planted.Launches, now.Launches, planted.Generation == now.Launches, now)
+}
+
+var podLifeStartLines = []string{
+	"workflow: the project release starts a queued claim that owns its issue's phase",
+	podLifeOperatorLine,
+	"supervise: wake ran",
+	podLifeLaunchedLine,
+}
+
+func (p *podLife) startsBefore(s *upgradeStep, since, write time.Time) string {
+	var causes, lines []string
+	for _, line := range p.logged(s, p.currentBoot(), "") {
+		msg, _ := line["msg"].(string)
+		stamp, _ := line["time"].(string)
+		at, err := time.Parse(time.RFC3339Nano, stamp)
+		if err != nil || at.Before(since) || at.After(write) || !slices.Contains(podLifeStartLines, msg) {
+			continue
+		}
+		text := fmt.Sprintf("%s %q claim=%v role=%v route=%v", stamp, msg, line["claim"], line["role"], line["route"])
+		lines = append(lines, text)
+		if msg == podLifeStartLines[0] || msg == podLifeOperatorLine && strings.HasPrefix(fmt.Sprint(line["route"]), "POST ") {
+			causes = append(causes, text)
+		}
+	}
+	if len(causes) == 0 {
+		return fmt.Sprintf("; the start that fired: UNKNOWN, no release start or operator request is logged between %s and the write at %s; start lines %v",
+			since.Format(time.RFC3339Nano), write.Format(time.RFC3339Nano), lines)
+	}
+	return fmt.Sprintf("; the start that fired: %s; the start lines before the write at %s: %v", causes[len(causes)-1], write.Format(time.RFC3339Nano), lines)
 }
 
 func (p *podLife) actStepRuns() map[string]func(*upgradeStep) {
@@ -40,6 +143,7 @@ func (p *podLife) actStepRuns() map[string]func(*upgradeStep) {
 		"an-unsettled-act-holds-the-releases-completion": func(s *upgradeStep) { p.unsettledActHolds(s, "completion") },
 		"an-unsettled-act-holds-the-boot":                func(s *upgradeStep) { p.unsettledActHolds(s, "boot") },
 		"an-unsettled-act-holds-a-forced-start":          func(s *upgradeStep) { p.unsettledActHolds(s, "forced") },
+		"an-unsettled-own-act-holds-a-forced-start":      func(s *upgradeStep) { p.unsettledActHolds(s, "forced-own") },
 		"an-unsettled-act-holds-a-stopped-claim":         func(s *upgradeStep) { p.unsettledActHolds(s, "stopped") },
 		"the-settled-act-starts-the-claim-once":          func(s *upgradeStep) { p.settledActStarts(s, 1) },
 		"the-settled-act-starts-no-stopped-claim":        func(s *upgradeStep) { p.settledActStarts(s, 0) },
@@ -59,14 +163,21 @@ func (p *podLife) unsettledActHolds(s *upgradeStep, trigger string) {
 		s.fail("UNKNOWN: the implementer's turn is not open before the release: %s", read)
 	}
 	u := &p.unsettled
-	u.w, u.firstOp = p.window(), r.kubePosition()
+	u.w, u.firstOp, u.began = p.window(), r.kubePosition(), time.Now().UTC()
 	p.release = p.startCLI(s, false, 3*time.Minute)
 	s.await(time.Minute, "the release to record itself", func() (bool, string) {
 		n := r.releaseRecords(s)
 		return n == 1, fmt.Sprintf("%d releases", n)
 	})
 	u.sandbox = p.sandboxUID(r.pod1.Sandbox)
-	p.acts.Uncertain = p.recordAct(s, runtime.VolumeAct(u.sandbox), r.pod1.UID, "the pod-lifecycle proof's act on the volume of the issue's Sandbox")
+	var own []podLifeOwnStart
+	if trigger == "forced-own" {
+		row := p.claimStartRow(s, r.implementer)
+		u.own = &row
+		own = append(own, row.own(s))
+		s.note("the claim row of %s the act is planted from: %+v", r.implementer, row)
+	}
+	p.acts.Uncertain = p.recordAct(s, runtime.VolumeAct(u.sandbox), r.pod1.UID, "the pod-lifecycle proof's act on the volume of the issue's Sandbox", own...)
 	p.kubectl(p.t, nil, "-n", podLifeNamespace, "patch", "pod", r.pod1.Name, "--type=merge",
 		"-p", `{"metadata":{"finalizers":["`+podLifeHoldFinalizer+`"]}}`)
 	p.t.Cleanup(func() { _ = p.removeHoldFinalizer() })
@@ -91,7 +202,7 @@ func (p *podLife) unsettledActHolds(s *upgradeStep, trigger string) {
 		r.d.stop()
 		p.requireUnsettledHeld(s, "the daemon's stop")
 		r.boot(s, r.images[0])
-	case "forced":
+	case "forced", "forced-own":
 		answered := p.spawnSibling(s)
 		go func() { <-answered }()
 	case "stopped":
@@ -104,14 +215,15 @@ func (p *podLife) unsettledActHolds(s *upgradeStep, trigger string) {
 	u.triggered = time.Now().UTC()
 	until := u.triggered.Add(podLifeUnsettledWindow)
 	what := map[string]string{"completion": "the release's completion", "boot": "the boot after the release", "forced": "the operator's start of the " +
-		string(podLifeSibling), "stopped": "the release's completion and the operator's stop"}[trigger]
+		string(podLifeSibling), "forced-own": "the operator's start of the " + string(podLifeSibling) + " over the claim's own act",
+		"stopped": "the release's completion and the operator's stop"}[trigger]
 	s.await(podLifeUnsettledWindow+time.Minute, "the window after "+what, func() (bool, string) {
 		p.requireUnsettledHeld(s, what)
 		return !time.Now().Before(until), "observing"
 	})
 	p.noRead(s, u.w)
-	s.note("for %s after %s at %s, while act %s stood unsettled, no start suspended Sandbox %s or replaced pod %s",
-		podLifeUnsettledWindow, what, u.triggered.Format(time.RFC3339Nano), p.acts.Uncertain.Operation, r.pod1.Sandbox, r.pod1.UID)
+	s.note("for %s after %s at %s, while act %s stood unsettled, no start suspended Sandbox %s or replaced pod %s%s",
+		podLifeUnsettledWindow, what, u.triggered.Format(time.RFC3339Nano), p.acts.Uncertain.Operation, r.pod1.Sandbox, r.pod1.UID, p.ownActReading(s))
 }
 
 func (p *podLife) unsettledSetup(s *upgradeStep) {
@@ -166,8 +278,15 @@ func (p *podLife) requireUnsettledHeld(s *upgradeStep, when string) {
 			}
 			return len(patches) != 0 || !strings.Contains(broke, "suspension"), "none yet"
 		})
-		s.fail("while act %s stood unsettled, by %s, the daemon suspended Sandbox %s or replaced pod %s: %s; the daemon's audited patches of the Sandbox %v; the act records %s",
-			p.acts.Uncertain.Operation, when, r.pod1.Sandbox, r.pod1.UID, broke, patches, podLifeActLine(p.issueActs(s)))
+		write := time.Now().UTC()
+		for _, op := range p.kubeOpsSince(p.unsettled.firstOp) {
+			if op.Action == "suspend" && strings.HasSuffix(op.Path, "/sandboxes/"+r.pod1.Sandbox) && op.At.Before(write) {
+				write = op.At
+			}
+		}
+		s.fail("while act %s stood unsettled, by %s, the daemon suspended Sandbox %s or replaced pod %s: %s; the daemon's audited patches of the Sandbox %v; the act records %s%s%s",
+			p.acts.Uncertain.Operation, when, r.pod1.Sandbox, r.pod1.UID, broke, patches, podLifeActLine(p.issueActs(s)),
+			p.startsBefore(s, p.unsettled.began, write), p.ownActReading(s))
 	}
 	if r.podGone(s, r.pod1) {
 		s.fail("UNKNOWN: pod %s went while the finalizer %s held it, with no act of the daemon or the controller on it", r.pod1.UID, podLifeHoldFinalizer)

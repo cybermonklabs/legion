@@ -32,16 +32,19 @@ The fixture's own `kubectl exec` uses the cluster's admin account.
 - `unknown-outcome` holds the pod deleting with a finalizer while an act on its Sandbox's volume stands.
   The release cannot tell whether that act was made, and leaves the pod and its Sandbox.
 
-- The four `act-*` arms reproduce a start over an act the release cannot settle.
+- The five `act-*` arms reproduce a start over an act the release cannot settle.
   Each one leaves the pod deleting under the same finalizer as `unknown-outcome`, and lets the release leave the Sandbox.
   `act-completion` then waits only for the release's completion.
   `act-boot` also restarts the daemon.
   `act-forced` also has the operator start the tester.
+  `act-forced-own` does the same as `act-forced`, but its act's record carries the implementer's claim generation and stored start, read from the daemon's store, as a launch writes its own act.
+  Its notes give the planted record, the claim row it was read from, and the newest `claim_launches` generation it is compared with.
   `act-stopped` also has the operator stop the implementer.
   For two minutes after the trigger, nothing may suspend the Sandbox or replace its pod.
   The driver then removes the finalizer, and the act reads as made or not made.
   After that, the implementer must start exactly once with no operator step, or, in `act-stopped`, not at all.
   The run says `UNKNOWN` when the daemon's records do not hold the act on the pod the release judged, or when the act never reads as made or not made.
+  A `FAIL` line names the start that fired: the last release start or operator request the daemon logged before the write.
 
 ## Starts that replace a live pod
 
@@ -80,6 +83,16 @@ The `start-unbound-launcher` arms remove a launcher Secret instead; no added rol
   The run says `UNKNOWN` in its `FAIL` line when no start of the controller reaches a suspension of its pod within five minutes of the stop.
   Its `-idle` control lets the suspension go at once: the pod must go, and the controller must be ready in a new pod.
   Neither arm ends with `no-controller-took-a-turn`, since the controller takes turns.
+
+## The update round's eviction
+
+- `pod-round` lets the issue pod's update round end the pod.
+  The driver binds the implementer's launcher Secret to another pod UID, has the operator stop the implementer and then retry it, and waits for the start to wait for the pod's update round.
+  The round marks the Sandbox with `legion.dev/round-displaced-pod`, and the next try of the start evicts the pod with a UID precondition.
+  The driver's gate holds that eviction, recreates the pod, and lets the eviction go: the newer pod must stay for two minutes, and no eviction or suspension may end it unless it names the newer pod.
+  `pod-round-idle` lets the eviction go at once: the judged pod must go under the daemon's eviction, which the API server answers 2xx.
+  `pod-round-no-precondition` is the arm's planted control: the patch `cases/pod-round-no-precondition.patch` sends the eviction with no UID precondition, and the arm must fail.
+  The run says `UNKNOWN` when no round's eviction reaches the gate within 15 minutes, or when the pod goes before it.
 
 ## Moved addresses
 

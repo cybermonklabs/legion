@@ -48,11 +48,12 @@ func (p *podLife) startStepRuns() map[string]func(*upgradeStep) {
 }
 
 type podLifeGate struct {
-	inner string
-	proxy *httputil.ReverseProxy
-	mu    sync.Mutex
-	rule  *podLifeGateRule
-	seen  []podLifeCaught
+	inner     string
+	proxy     *httputil.ReverseProxy
+	mu        sync.Mutex
+	rule      *podLifeGateRule
+	seen      []podLifeCaught
+	evictions []podLifeCaught
 }
 
 type podLifeGateRule struct {
@@ -124,6 +125,14 @@ func (p *podLife) installGate() {
 }
 
 func (g *podLifeGate) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	if req.Method == http.MethodPost && req.Body != nil && strings.HasSuffix(req.URL.Path, "/eviction") {
+		body, err := io.ReadAll(io.LimitReader(req.Body, 1<<20))
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		if err == nil {
+			g.serveEviction(w, req, body)
+			return
+		}
+	}
 	if req.Method == http.MethodPatch && req.Body != nil && strings.Contains(req.URL.Path, "/sandboxes/") {
 		body, err := io.ReadAll(io.LimitReader(req.Body, 1<<20))
 		req.Body = io.NopCloser(bytes.NewReader(body))
