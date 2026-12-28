@@ -450,10 +450,10 @@ func testJoinedComponentContent(t *testing.T, settleWithoutBot, verificationTimi
 					input := taskAttemptIn(t, standing, check.input.Run)
 					launch := a.LatestLaunch()
 					pass := !runnerWaiting || check.receipt.ID != runnerCheck.ID
-					decision := "pass"
+					decision := report.TaskPass
 					var independent []string
 					if !pass {
-						decision = "waiting"
+						decision = report.TaskWaiting
 					} else if check.attests {
 						independent = []string{input.TaskKey}
 					}

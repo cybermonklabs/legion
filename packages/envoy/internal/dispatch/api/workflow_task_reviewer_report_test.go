@@ -17,10 +17,11 @@ import (
 func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
 	for _, tc := range []struct {
 		verdict, externalReview string
+		decision                report.TaskDecision
 		passStands              bool
 	}{
-		{verdict: "pass", externalReview: "changes_requested", passStands: true},
-		{verdict: "fail", externalReview: "approved"},
+		{verdict: "pass", externalReview: "changes_requested", decision: report.TaskPass, passStands: true},
+		{verdict: "fail", externalReview: "approved", decision: report.TaskFail},
 	} {
 		t.Run(tc.verdict, func(t *testing.T) {
 			f := newTaskSettlementFixture(t, joinedTask(), reviewOfJoin("review"))
@@ -80,7 +81,7 @@ func TestTaskReviewerReportDecidesAtBoundHead(t *testing.T) {
 			}
 			workflow := f.workflow(t)
 			review := taskAttemptIn(t, workflow, attempt)
-			if review.Definition.Role != "reviewer" || review.Decision != tc.verdict || review.PassStands != tc.passStands || review.Report == nil ||
+			if review.Definition.Role != "reviewer" || review.Decision != tc.decision || review.PassStands != tc.passStands || review.Report == nil ||
 				review.Report.ID != receipt.ID || review.Report.Commit != taskWorkflowHead || review.Report.Verdict != tc.verdict {
 				t.Fatalf("review = %+v, want the bound %s decision at %s from receipt %s", review, tc.verdict, taskWorkflowHead, receipt.ID)
 			}

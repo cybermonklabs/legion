@@ -66,7 +66,6 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 
 	runs := r.ownerRuns(tree.coming)
 	notice, _ := queued.Notice.Published(row.ID)
-	key := queued.Notice.PublishKey(row)
 	if row.FirstPublish == nil {
 		active := activeNoticeArchitect(tree.issues, runs)
 		owner, err := record.OwningAncestorArchitect(tree.project, tree.issues, issue, active)
@@ -79,8 +78,12 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 		if err := r.waitForEarlierNotice(row, tree, owner, runs); err != nil {
 			return err
 		}
+		key, err := r.sendKey(ctx, row)
+		if err != nil {
+			return err
+		}
 		topic := notify.RoleTopicPrefix + string(owner)
-		kept, _, err := r.keepFirstPublish(ctx, row, noticeSummary(notice.Kind, row.Issue), notice, key, topic)
+		kept, _, err := r.keepFirstPublish(ctx, row, noticeSummary(notice.Kind, row.Issue), notice, key, topic, nil)
 		if err != nil {
 			return err
 		}
@@ -93,7 +96,7 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 		r.dropClosedChildNotice(row, "first destination is no longer an active workflow ancestor")
 		return nil
 	}
-	_, err = r.publishTo(ctx, row, topic, row.FirstPublish.Message, notice, row.FirstPublish.DedupeKey)
+	_, err = r.publishTo(ctx, row, topic, row.FirstPublish.Message, notice)
 	if err == nil {
 		r.noticePublished(row, queued.Notice, nil, owner)
 	}

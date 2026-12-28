@@ -1020,6 +1020,22 @@ func TestTwoReviewSubmissionsInOneSecondKeepTheirOwnDecisions(t *testing.T) {
 	assertReviewReceipt(t, h, reviewer, second, 42, record.ReviewRequestChanges)
 }
 
+func inReview(t *testing.T, h *harness) liveClaim {
+	t.Helper()
+	owedIssue(t, h)
+	_, tester := implemented(t, h)
+	return tested(t, h, tester)
+}
+
+func reviewerDecision(t *testing.T, h *harness) *record.ReviewDecision {
+	t.Helper()
+	row := phaseRowOf(t, h, "LEGION-208", claim.RoleReviewer)
+	if row == nil {
+		return nil
+	}
+	return row.Decision
+}
+
 func mergeReviewedPullRequest(t *testing.T, h *harness, engine *workflow.Engine) {
 	t.Helper()
 	applyEntryFact(t, h, engine, "merged", intake.PullRequestMerged{Repo: "acme/widgets", Number: 42, Base: "main", HeadSHA: headSHA,
