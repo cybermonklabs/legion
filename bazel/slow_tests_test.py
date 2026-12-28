@@ -29,6 +29,10 @@ ROWS_FILE = "bazel/slow-tests.tsv"  # the path the step must read, written here,
 LAST_EVENT = {"id": {"buildMetrics": {}}, "buildMetrics": {}, "lastMessage": True}
 
 
+def summary(label, status):
+    return {"id": {"testSummary": {"label": label}}, "testSummary": {"overallStatus": status}}
+
+
 def result(label, shard=1, attempt=1, **fields):
     return {"id": {"testResult": {"label": label, "run": 1, "shard": shard, "attempt": attempt}},
             "testResult": {"testActionOutput": [{"name": "test.xml"}], **fields}}
@@ -122,7 +126,7 @@ class CaseTimes(unittest.TestCase):
         status, output = self.judge({"passed/pkg/go_test/test.xml": report, "failed/pkg/go_test/test.xml": report},
                                     bep=[shard(1), shard(2)], dirs=("passed", "failed"))
         self.assertEqual(status, 2)
-        self.assertIn("Bazel names 2 test.xml, and the directories hold 1", output)
+        self.assertIn("attempt (1, 2, 1) wrote a test.xml that the directories do not hold", output)
 
     def test_with_a_build_event_file_an_absent_directory_is_no_error(self):
         result = {"id": {"testResult": {"label": "//pkg:go_test", "run": 1, "shard": 1, "attempt": 1}},
@@ -136,7 +140,7 @@ class CaseTimes(unittest.TestCase):
                   "testResult": {"testActionOutput": None, "executionInfo": None}}
         status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(5, ("TestFast", 5))}, bep=[result])
         self.assertEqual(status, 2)
-        self.assertIn("1 of 1 attempt(s) ran and left no test.xml", output)
+        self.assertIn("attempt (1, 1, 1) ran and left no test.xml", output)
 
     def test_a_build_event_file_without_its_last_event_is_unreadable(self):
         started = {"id": {"started": {}}, "started": {"command": "test"},
@@ -190,18 +194,22 @@ class CaseTimes(unittest.TestCase):
     def test_a_target_whose_report_holds_no_case_is_judged_by_its_time(self):
         empty = {"logs/pkg/go_test/test.xml": "<testsuites></testsuites>"}
         whole = "//pkg:go_test\t*\t75\tINFRA-0 cuts it\n"
-        for millis, rows, expected, line in (("10000", "", 0, "judged by its target time: 10.0 s"),
-                                             ("61000", "", 1, "took 61.0 s as a whole"),
+        for millis, rows, expected, line in (("10000", "", 0, "holds no case; judged by its attempt time: 10.0 s"),
+                                             ("61000", "", 1, "took 61.0 s in one attempt"),
                                              ("61000", whole, 0, "listed in bazel/slow-tests.tsv for 75 s")):
             with self.subTest(millis=millis, rows=rows):
                 status, output = self.judge(empty, rows, bep=[result("//pkg:go_test", testAttemptDurationMillis=millis)])
                 self.assertEqual(status, expected)
                 self.assertIn(line, output)
 
-    def test_a_target_that_ran_and_whose_report_is_missing_is_unreadable(self):
-        status, output = self.judge({"logs/README": ""}, bep=[result("//pkg:go_test", testAttemptDurationMillis="1000")])
-        self.assertEqual(status, 2)
-        self.assertIn("Bazel names 1 test.xml, and the directories hold 0", output)
+    def test_a_passing_target_whose_report_is_missing_is_judged_by_its_attempt_time(self):
+        for millis, expected in (("1000", 0), (None, 2)):
+            with self.subTest(millis=millis):
+                fields = {"testAttemptDurationMillis": millis} if millis else {}
+                status, output = self.judge({"logs/README": ""}, bep=[result("//pkg:go_test", **fields),
+                                                                      summary("//pkg:go_test", "PASSED")])
+                self.assertEqual(status, expected)
+                self.assertIn("wrote a test.xml that the directories do not hold", output)
 
     def test_a_row_matches_its_own_label_not_one_with_the_same_path(self):
         rows = "//pkg:nested/go_test\tTestSlow\t75\tslow\n"
@@ -242,13 +250,71 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn("//pkg:e2e_test a.spec.ts > slow step took 70.5 s", output)
 
+    def test_a_timed_out_target_with_no_report_is_named_not_unreadable(self):
+        timed_out = result("//pkg:go_test", status="TIMEOUT", testActionOutput=[], testAttemptDurationMillis="300000")
+        status, output = self.judge({"logs/README": ""}, bep=[timed_out, summary("//pkg:go_test", "TIMEOUT")])
+        self.assertEqual(status, 0)
+        self.assertIn("//pkg:go_test (TIMEOUT)", output)
+
+    def test_a_failed_target_with_a_case_over_60_s_and_no_row_is_refused(self):
+        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(61, ("TestSlow", 61))},
+                                    bep=[result("//pkg:go_test", status="FAILED"), summary("//pkg:go_test", "FAILED")])
+        self.assertEqual(status, 1)
+        self.assertIn("TestSlow took 61.0 s", output)
+
+    def test_a_flaky_targets_attempt_without_a_report_is_judged_by_its_time(self):
+        for millis, expected in (("61000", 1), ("30000", 0)):
+            with self.subTest(millis=millis):
+                first = result("//pkg:go_test", status="FAILED", testActionOutput=[], testAttemptDurationMillis=millis)
+                second = result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis="5000")
+                status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(5, ("TestFast", 5))},
+                                            bep=[first, second, summary("//pkg:go_test", "FLAKY")])
+                self.assertEqual(status, expected)
+                self.assertIn("attempt (1, 1, 1) ran and left no test.xml", output)
+
+    def test_two_configurations_of_one_attempt_each_need_a_time(self):
+        first, second = result("//pkg:go_test", testAttemptDurationMillis="31000"), result("//pkg:go_test")
+        first["id"]["testResult"]["configuration"], second["id"]["testResult"]["configuration"] = {"id": "a"}, {"id": "b"}
+        files = {f"logs/pkg/go_test/{digit * 64}/test.xml": "<testsuites></testsuites>" for digit in "ab"}
+        status, output = self.judge(files, bep=[first, second, summary("//pkg:go_test", "PASSED")])
+        self.assertEqual(status, 2)
+        self.assertIn("gives no time for attempt(s) (1, 1, 1)", output)
+
+    def test_a_huge_attempt_time_is_unreadable_not_a_crash(self):
+        with self.assertRaisesRegex(ValueError, "no whole number of milliseconds"):  # main() exits 2 on it
+            self.judge({"logs/pkg/go_test/test.xml": "<testsuites></testsuites>"},
+                       bep=[result("//pkg:go_test", testAttemptDurationMillis="9" * 400)])
+
+    def test_one_attempt_with_two_statuses_is_unreadable_unless_bazel_failed_it(self):
+        for final, expected in (("PASSED", 2), ("FAILED", 0)):
+            with self.subTest(final=final):
+                first = result("//pkg:go_test", status="TIMEOUT", testAttemptDurationMillis="42000")
+                second = result("//pkg:go_test", status="PASSED", testAttemptDurationMillis="31000")
+                first["id"]["testResult"]["configuration"], second["id"]["testResult"]["configuration"] = {"id": "a"}, {"id": "b"}
+                files = {f"logs/pkg/go_test/{digit * 64}/test.xml": go_report(3, ("TestFast", 3)) for digit in "ab"}
+                status, output = self.judge(files, bep=[first, second, summary("//pkg:go_test", final)])
+                self.assertEqual(status, expected)
+                self.assertIn("has the statuses PASSED, TIMEOUT", output)
+
+    def test_a_playwright_case_over_60_s_needs_its_row_and_a_skipped_case_is_not_timed(self):
+        report = ('<testsuites id="" name="" tests="2" failures="0" skipped="1" errors="0" time="71.0">'
+                  '<testsuite name="board.e2e.ts" hostname="chromium" tests="2" failures="0" skipped="1" time="70.0" errors="0">'
+                  '<testcase name="[chromium] the board draws" classname="board.e2e.ts" time="70.0"></testcase>'
+                  '<testcase name="[chromium] a later case" classname="board.e2e.ts"><properties></properties><skipped/></testcase>'
+                  '</testsuite></testsuites>')
+        for rows, expected in (("", 1), ("//pkg:e2e_test\tboard.e2e.ts > [chromium] the board draws\t300\tslow\n", 0)):
+            with self.subTest(rows=rows):
+                status, output = self.judge({"logs/pkg/e2e_test/test.xml": report}, rows=rows)
+                self.assertEqual(status, expected)
+                self.assertIn("//pkg:e2e_test board.e2e.ts > [chromium] the board draws took 70.0 s", output)
+
     def test_a_caseless_shard_without_a_time_is_unreadable(self):
         files = {"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": "<testsuites></testsuites>",
                  "logs/pkg/go_test/run-1-shard-2-attempt-1/test.xml": "<testsuites></testsuites>"}
         status, output = self.judge(files, bep=[result("//pkg:go_test", 1, testAttemptDurationMillis="31000"),
                                                 result("//pkg:go_test", 2)])
         self.assertEqual(status, 2)
-        self.assertIn("gives no time for 1 of its 2 attempt(s)", output)
+        self.assertIn("gives no time for attempt(s) (1, 2, 1)", output)
 
     def test_an_attempt_time_that_is_no_whole_number_of_milliseconds_is_unreadable(self):
         for millis in ("-1", True, 60000.9):
@@ -408,6 +474,22 @@ class Limits(unittest.TestCase):
         problems = self.check([rule("//pkg:a_test", "medium", tags=["deadline:250"])],
                               [rule("//pkg:a_test", "medium", tags=["deadline:70"])])
         self.assertEqual(problems, ["//pkg:a_test: its limit rose from 70 s to 250 s (deadline: tag)"])
+
+    def test_a_row_respelled_onto_a_base_rows_path_keeps_that_rows_seconds(self):
+        base = "//pkg:nested/go_test\tTestWait\t75\tslow\n//pkg:nested/go_test\tTestOld\t140\tslow\n"
+        head = "//pkg/nested:go_test\tTestWait\t140\tmoved from //pkg:nested/go_test TestOld\n"
+        problems = self.check([rule("//pkg:go_test", "small")], [rule("//pkg:go_test", "small")], {ROWS_FILE: head},
+                              {ROWS_FILE: base})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("its limit rose from 75 s to 140 s", problems[0])
+
+    def test_a_bazelrc_on_a_continued_line_is_read_with_its_command(self):
+        def files(command):
+            return {".github/workflows/t.yaml": f"      - run: {command} \\\n          --bazelrc=outer.rc test //...\n",
+                    "outer.rc": "test --test_timeout=180\n"}
+        problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")], files("bazel"), files("echo"))
+        self.assertEqual(len(problems), 1)
+        self.assertIn("--bazelrc=outer.rc is new or on a changed line", problems[0])
 
     def test_two_spellings_of_one_report_path_are_refused(self):
         rows = "//pkg:nested/go_test\tTestWait\t75\tslow\n//pkg/nested:go_test\tTestWait\t140\tmoved from //pkg:go_test TestSlow\n"
