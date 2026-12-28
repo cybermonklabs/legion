@@ -161,7 +161,7 @@ func ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migrati
 // leftover is dropped or a watch starts, so the session is left as it was found and nothing is
 // built or dropped.
 func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error) error {
-	return l.execNonTransactional(ctx, conn, migration, signIn, ExecOptions{})
+	return l.ExecNonTransactionalWith(ctx, conn, migration, signIn, ExecOptions{})
 }
 
 // ExecOptions are what ExecNonTransactionalWith does beyond ExecNonTransactional.
@@ -181,11 +181,6 @@ type ExecOptions struct {
 	// build budget, or with bounds and progress checks of its own, can leave that cleanup to a
 	// background job rather than wait in setup before it can bound the build.
 	DeferLeftover bool
-}
-
-// ExecNonTransactionalWith runs migration as ExecNonTransactional does, with what options add.
-func (l Locking) ExecNonTransactionalWith(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, options ExecOptions) error {
-	return l.execNonTransactional(ctx, conn, migration, signIn, options)
 }
 
 // ErrIndexBuildLeftover means an executor deferring leftover cleanup (ExecOptions.DeferLeftover)
@@ -255,7 +250,8 @@ func (l Locking) ExecIndexDrop(ctx context.Context, conn *pgx.Conn, drop IndexDr
 	return err
 }
 
-func (l Locking) execNonTransactional(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, options ExecOptions) error {
+// ExecNonTransactionalWith runs migration as ExecNonTransactional does, with what options add.
+func (l Locking) ExecNonTransactionalWith(ctx context.Context, conn *pgx.Conn, migration Migration, signIn func(context.Context, *pgx.ConnConfig) error, options ExecOptions) error {
 	if err := l.timeoutRefusal(); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}

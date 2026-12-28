@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -54,4 +55,40 @@ func (s *Store) StandingOwableIndexesForTest(ctx context.Context) (owable int, s
 		return 0, nil, fmt.Errorf("read which owable indexes stand: %w", err)
 	}
 	return len(indexes), standing, nil
+}
+
+// DropOwableIndexesForTest drops each index of the store's owable set that stands on its database
+// (StandingOwableIndexesForTest) and no other index, and answers how many it dropped of how many the
+// set holds.
+func (s *Store) DropOwableIndexesForTest(ctx context.Context) (dropped, owable int, err error) {
+	owable, standing, err := s.StandingOwableIndexesForTest(ctx)
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(standing) > 0 {
+		names := make([]string, len(standing))
+		for i, index := range standing {
+			names[i] = index.Sanitize()
+		}
+		if _, err := s.Pool.Exec(ctx, "drop index if exists "+strings.Join(names, ", ")); err != nil {
+			return 0, owable, fmt.Errorf("drop the owable indexes: %w", err)
+		}
+	}
+	return len(standing), owable, nil
+}
+
+// CheckNoOwableIndexStandsForTest answers an error naming, as schema.name, each index of the store's
+// owable set that stands on its database (StandingOwableIndexesForTest), and nil where none does:
+// the check of a test process under DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1, which drops each such
+// index from every template it builds (DropOwableIndexesForTest).
+func (s *Store) CheckNoOwableIndexStandsForTest(ctx context.Context) error {
+	_, standing, err := s.StandingOwableIndexesForTest(ctx)
+	if err != nil || len(standing) == 0 {
+		return err
+	}
+	names := make([]string, len(standing))
+	for i, index := range standing {
+		names[i] = strings.Join(index, ".")
+	}
+	return fmt.Errorf("the owable indexes %s stand on the database, though DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1 drops each from every template", strings.Join(names, ", "))
 }

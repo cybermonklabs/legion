@@ -1,0 +1,99 @@
+# Background index builds
+
+**An index of a marked build that the release path did not build is owed, and a background job of the serving process builds it.**
+The store's owable set (`Store.OwableIndexes`) is each marked build of its migration set, the embedded set or, in a test process, that set joined by the files of `store.WithExtraMigrations`, less those whose index `store.RetiredIndexes` retires, or `store.WithRetiredIndexes` in a test.
+Only retirement takes an index out of that set ([Retired indexes](README.md#retired-indexes)): the store reads no later migration's SQL to find a drop, and the owed set has no filter on whether an index's table stands.
+The owed set (`Store.OwedIndexes`) is each owable index whose version `schema_migrations` records and of whose name the catalog reads no index on its table (`pg_index.indrelid`) as built: valid, ready, live and, for a unique build, unique (`pgmigrate.BuiltIndexSQL`, the test by which the runner's build skips an index).
+So neither a valid index of the name on another table nor a valid index of a unique build's name that is not unique hides an owed build, and the job's build refuses each (`*pgmigrate.IndexNameTakenError`).
+Each is owed since its version's `applied_at`, and its age is read on the database's clock, so a host whose clock is off neither hides nor invents one.
+An index an operator built by hand is not owed where the catalog reads it as built, and one dropped by hand or by its down file is owed again.
+A marked build whose version is not recorded is not owed.
+
+**The job holds a key of its own and builds one index at a time, on one session.**
+`api.RunOwedIndexBuild` starts once the process serves, never before, so it holds neither the boot nor readiness, and runs a round each minute (`api.OwedIndexBuildRetry`) until the process stops.
+Each round calls `Store.BuildOwedIndexes`, which answers at once, taking no key, where nothing is owed.
+Otherwise it tries `store.OwedIndexLockKey` once, session-level, on one connection of the shared pool, and builds nothing where another session holds it (`store.ErrOwedIndexBuildHeld`); it never waits for the key.
+On that session alone it sets `application_name` to `store.IndexBuildApplication` (`dispatch-index-build`) and `statement_timeout` to 0, whatever the role's default, and it runs every build and every drop of the round there.
+The connection never goes back to the pool: the round frees the key and closes the connection, so no pooled session carries the name.
+`store.Open` refuses a connection config that sets `application_name` to that name, from `DATABASE_URL`, `PGAPPNAME` or `PGOPTIONS`, by a parameter of that name in any letter case or by a `-c` or `--` switch of `options`, read as PostgreSQL splits it, so no pooled session carries it either.
+Each build is the migration's own statement, through the runner's concurrent build and its build settings (`pgmigrate.Locking.ExecNonTransactionalWith`), with each lock wait bounded at 2147483647 ms, the largest `lock_timeout` Postgres takes, so a build that waits behind a long transaction keeps its place and its scans.
+It builds in version order, and an index whose build failed in a way a retry may fix goes after the others at each later round until a round builds it, so one failing index holds no later one behind it.
+It logs `dispatch: building an owed index` (`index`, `table`, `owed_since`) right before the build's statement, and `dispatch: built an owed index` (`index`, `table`, `took`).
+A round that another session held off or that deferred an index logs `dispatch: the owed index build waits; trying again later` at INFO, with why.
+
+**A build outlives its process.**
+Once a build's statement is sent, an end of the job's context, as a process's stop ends it, leaves the build running in its backend (`buildOutlivingContext`), which holds the key until the build ends, so the next process finds the key held and leaves the build alone.
+The build is still lost where the server stops, restarts or fails over, where an operator cancels its backend, and where a migration run cancels it (below).
+
+**The job defers to other builds and gives way to a migration run.**
+Before each drop of a leftover and before each build, it reads on its session, in the current database alone: whether a session holds `store.SearchIndexLockKey`, since a search index build, `envoy-dispatch migrate`'s among them, would otherwise wait on the job's partial scan; whether another session builds a partial or expression index (a progress row it cannot read counts as one), whose table scan a concurrent build's last wait would wait for; and whether another session builds an index of its table.
+Any of them defers the index to a later round (`store.ErrIndexBuildDeferred`).
+The build reads them again right before its statement, once the runner has set the session up and looked for a leftover (`pgmigrate.ExecOptions.Before`), since the leftover's drop can wait minutes, and defers the index the same way, as it does where an index of its name arrived in between.
+Each read names the index's table as the migration's statement does, resolved through the session's `search_path`; where that is a relation other than the table the owed set names, the job builds nothing and fails the index (below).
+The search and meaning-vector index builds defer the same way while another session builds a partial or expression index, by a read before the build and a read right before its statement.
+A migration run takes no key the job reads, so the job may start a build between two migrations of one run.
+The run's lock watch cancels the job's session wherever `pg_blocking_pids` names it as blocking a migration's wait for a relation lock, by its build or by its drop (`pgmigrate.Locking.GiveWayTo`), from the watch's first reading, and logs `pgmigrate: cancelled a background index build that blocked the migration, which gives way to it` at WARN (`migration`, `index`, `table`, `pid`, `mode`).
+It cancels nothing at any other wait, so a small build of the run on another table that waits for the job's build to end its scan spends the run's budget and is recorded as owed (above), and the job's build goes on.
+A migration's `NOWAIT` lock, and the vacuum after a baseline, give way the same way where they find their table taken (`pgmigrate.Locking.LockTableGivingWay`, `pgmigrate.Locking.GiveWayOn`).
+A marked drop of the run, or a marked build the step builds with no budget, that deadlocks with the job's session is tried again within the run's retry budget (`*pgmigrate.GiveWayDeadlockError`); a small build under the budget is recorded as owed instead (above).
+The cancel, `pg_cancel_backend`, needs the runner's login to be the job's role or a member of `pg_signal_backend`; where the runner may not cancel the session, Postgres refuses the watch's reading and the wait keeps its own bound.
+
+**The job drops a leftover itself, on its own session, before it builds.**
+An INVALID index of an owed name on its table, left by a build that failed, was cancelled or was cut short by the step's budget, is dropped first with `DROP INDEX CONCURRENTLY` (`pgmigrate.Locking.ExecIndexDrop`), logging `dispatch: dropping the INVALID index of an owed build` and `dispatch: dropped the INVALID index of an owed build`.
+Each of the drop's lock waits is bounded at `pgmigrate.IndexBuildLockTimeout`, five minutes, and its statement at `pgmigrate.IndexBuildStatementTimeout`, ten minutes, as the retirement's drops are.
+The drop's last check, on its session just before it sends the statement, repeats the read above: a refused or timed-out drop defers the index, which that round does not build, and a table that now resolves to a relation other than the owed index's table fails the index (below), with nothing dropped.
+A drop, or its last check, that fails in a class no retry fixes, such as 42501 where the job's login does not own the index, fails the index too.
+A leftover that arrives after the job's read is not dropped by the build's own read: the build defers it to a later round's drop.
+
+**A failure that no retry fixes is told and its index dropped.**
+SQLSTATE classes 22, 23, 42 and 54, `0A000`, and the runner's refusal of a relation of the index's name that is not the index it would build (`*pgmigrate.IndexNameTakenError`) come back as a `*store.IndexBuildFailure`, at which the job writes `dispatch: an index build failed` at ERROR (`index`, `table`, `sqlstate`, empty for the typed refusal, and `error`) and builds that index no more until another process of the job starts.
+A build whose table a later migration dropped or renamed fails so with SQLSTATE 42P01, and one whose column a later migration dropped with 42703.
+So does a failure of those classes of the job's read of the index's state, such as 42501 where the job's login may not use the index's schema, or of the drop of its leftover, and a statement whose table the session resolves to a relation other than the owed index's table, with an empty `sqlstate`: for each, nothing is built or dropped, and at the later rounds of the process, which leave the index alone, the same failure defers it instead.
+The job drops the INVALID index a failed build left, on its session, at once where no other build of the table is in progress, and otherwise at the first round in which none is; until then a failed unique index refuses each write that repeats its key.
+A build that failed before its statement was sent, at its last check or by the runner's refusal, left no index, and nothing is dropped.
+The fix of the typed refusal is a release that declares the same index under a new name in a marked migration of its own and retires the old name ([Retired indexes](README.md#retired-indexes)); no migration renames or drops the other relation.
+Any other failure, a lock timeout, a cancel and a broken connection among them, comes back as a `*store.OwedIndexRetry`, at which the job logs `dispatch: an owed index build did not finish; trying again later` at WARN and tries the index again after the others.
+The job knows an index by its schema and its name held apart (`store.IndexName`), so no quoted name that holds a dot stands for another.
+
+**Every process reports an index owed too long.**
+`api.RunIndexBuildOverdueCheck` reads `Store.OwedIndexes` and `Store.DeclaredIndexes` as the process starts and then once an hour (`api.IndexBuildOverdueEvery`), in every process, whether or not it runs the job.
+At each read it writes `dispatch: an index build is overdue` at ERROR (`index`, `table`, `owed_since`, `building`) once for each index owed for more than six hours (`api.IndexBuildOverdueAfter`), one line where both reads hold the index.
+A read that fails logs `dispatch: reading the owed index builds failed` at ERROR, and the other read's lines are still written.
+The failed and overdue lines are the contract with the deployment's two alert policies, which select a line by its level and its message alone, so their words, fields and rate change only with those policies.
+
+**The declarations outlive a roll back.**
+The runner creates `index_build_declarations` as it prepares `schema_migrations`, beside that table, so every run can write it; `pgmigrate`'s version tables, and so cipherd's, stay as they are.
+The step writes a marked build's row, built in the step or owed, in the transaction that records its version: the version, the index's schema, table and name, `unique_build`, whether the build is unique, and `owed_since`, the version's `applied_at`.
+It writes none for an index that the set it runs retires.
+A row records what a build declared and no state of the build: the catalog decides at each read whether the index is built, so a hand build, a restore or a clone cannot leave the table wrong.
+Each read of the declarations (`Store.DeclaredIndexes`) answers each row of whose index the catalog reads no index on the row's own table as built, by the row's `unique_build`, except a row whose index the reading build retires, and deletes nothing.
+Where the table does not stand, as on a database no migration run of this build has reached yet, which a step-on process reads while it waits for its release prerequisites, the read answers no row and creates nothing, so the process's own owed set still writes its lines.
+A row goes only when a release retires its index: the retirement (`Store.RetireIndexes`) of each process deletes the rows of the indexes its build retires, by schema and name, before its drops; no row goes because its index is built, so a hand drop makes it read again.
+So the overdue check of an earlier build reports an index that only a later build declared and that is not valid, after a roll back onto it, beside a migrating operator command from a newer image, or while a release's new pods never become ready, while only a build whose set declares the index builds it.
+A database migrated from empty starts from the set's baseline, which covers three of the four landed marked builds whose indexes later migrations drop: from empty only `20261206010103` (`issues_in_flight`) runs as a marked build, and the step writes no row for it, since the set retires its index (`TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires`).
+
+**An operator reads a build's progress, and stops it, by its backend.**
+This read-only query shows each build or drop of the job in the database:
+
+```sql
+select a.pid, a.query_start, p.phase, p.relid::regclass as "table", p.index_relid::regclass as index,
+    p.lockers_done, p.lockers_total, p.blocks_done, p.blocks_total, p.tuples_done, p.tuples_total, a.query
+from pg_stat_activity a left join pg_stat_progress_create_index p on p.pid = a.pid
+where a.application_name = 'dispatch-index-build' and a.datname = current_database();
+```
+
+To stop a build, cancel its backend (`select pg_cancel_backend(<pid>)`): the job builds the index again at its next round, its WARN line and, past six hours, the overdue line show it, and only a release that retires the index ends it for good.
+
+**A later migration leaves a marked build's index alone.**
+A later migration names an index of a marked build only through `if exists`, and takes it away only by its retirement ([Retired indexes](README.md#retired-indexes)); no program reads a later migration's SQL.
+`TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` (`owed_set_migrations_test.go`) migrates an empty database, which starts from the set's baseline, and holds back every marked build that the baseline does not cover.
+A later migration that relies on a held build fails to apply there, as it would in production (`TestALaterMigrationThatReliesOnAHeldBuildFails`): a foreign key, `using index` or `on conflict` on a held unique build's key, or an `alter index` of a held index.
+The test then builds the whole owed set, and every index of that set has to be valid, so a later migration that renames or drops a table or a column that a build names fails there.
+On a second database the step builds everything, and the owed set has to be empty, so a drop of a marked build's index without its retirement fails there.
+The test cannot see a function body, or a branch of a `do` body, that no migration runs on an empty database, so the rule of [Migration guardrails](README.md#migration-guardrails), "A unique index on a large table is built concurrently too", covers only those.
+In a deployment, a build whose table or column a later migration took away writes the failed line (above).
+
+**Tests set the bound and the job's times.**
+Under `DISPATCH_TEST_HOOKS=1`, `cmd/dispatch`'s settings table takes `DISPATCH_TEST_LARGE_TABLE_BYTES` (`store.WithLargeTableBytes`), `DISPATCH_TEST_SMALL_INDEX_BUILD_BUDGET` (the budget `store.WithIndexBuildBudget` gives the server's start and `envoy-dispatch migrate` in place of `store.SmallIndexBuildBudget`; the operator's commands keep it) and `DISPATCH_TEST_MIGRATIONS` (`store.WithExtraMigrations`), which reach the store as options, since the store reads no environment.
+It also takes `DISPATCH_TEST_INDEX_BUILD_RETRY`, `DISPATCH_TEST_INDEX_BUILD_OVERDUE` and `DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY`, which shorten the job's minute and the overdue check's age and interval, and `DISPATCH_TEST_INDEX_BUILD_JOB_OFF`, which starts no job in the process.
+A store test shortens the job's lock bounds through the store's unexported fields.

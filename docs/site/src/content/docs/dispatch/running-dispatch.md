@@ -1527,10 +1527,14 @@ A migration that exceeds its timeout fails that run.
 A migrate run or a start runs no marked index build, a migration marked `-- pgmigrate:non-transactional`
 whose statement is `CREATE INDEX CONCURRENTLY`, on a table larger than 64 MiB: it records the build as
 owed and goes on, and a background job of the running servers builds the index, with no statement
-timeout and without holding a release (`packages/envoy/internal/dispatch/store/README.md`,
-"Background index builds").
+timeout and without holding a release (`packages/envoy/internal/dispatch/store/background-index-builds.md`).
+The two builds whose indexes migrations `20261124011837` and `20261124011838` drop are the exception:
+while either drop is still pending in the run, the run builds them whatever their table's size.
 It builds an index on a smaller table within one 30-second budget that the run's builds share, and
 records a build that the budget ends, and each later one, as owed too.
+Every server reads the owed index builds as soon as its database is open, a step-on server while it
+waits for its release prerequisites too, and then each hour, and logs
+`dispatch: an index build is overdue` for each index owed for more than 6 hours.
 Dispatch repairs rows it already holds in release passes or leased background jobs rather than
 in a migration.
 

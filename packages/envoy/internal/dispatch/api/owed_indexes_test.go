@@ -183,13 +183,13 @@ func startOwedIndexBuild(t *testing.T, fake *clocktest.Fake, build ownedBuild, r
 	})
 }
 
-func startOverdueCheck(t *testing.T, fake *clocktest.Fake, read func(context.Context) ([]store.OwedIndex, error), every, after time.Duration) (stop func()) {
+func startOverdueCheck(t *testing.T, fake *clocktest.Fake, reads []func(context.Context) ([]store.OwedIndex, error), every, after time.Duration) (stop func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runIndexBuildOverdueCheckOn(ctx, fake, read, every, after)
+		runIndexBuildOverdueCheckOn(ctx, fake, reads, every, after)
 	}()
 	stop = func() {
 		cancel()
@@ -559,9 +559,10 @@ func TestTheOverdueCheckWritesTheOverdueLineAtEachRead(t *testing.T) {
 	requireOverdueLines(t, records, "public.t3_k", "public.t3", time.Time{}, true, 2, "at the second read")
 }
 
-// A failed read is written at ERROR with its error, and the check goes on: the test's reader fails
-// its first read, so the check writes the read's failed line and no overdue line, and the read
-// after the fake clock moves an hour writes the overdue line of t1_k, owed 7 hours.
+// A failed read is written at ERROR with its error, the other read's lines are still written, and
+// the check goes on: the test fails the first read of the declarations, so the first read writes
+// the read's failed line and, from the owed set, the overdue line of t1_k, owed 7 hours; the read
+// after the fake clock moves an hour writes t1_k's line again and no failed line.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
 func TestTheOverdueCheckGoesOnAfterAFailedRead(t *testing.T) {
@@ -572,17 +573,17 @@ func TestTheOverdueCheckGoesOnAfterAFailedRead(t *testing.T) {
 	since := owedHoursAgo(t, later, 29991231000002, 7)
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
-	readFailure := errors.New("the test's reader fails its first read")
-	reads := 0
-	read := func(ctx context.Context) ([]store.OwedIndex, error) {
-		reads++
-		if reads == 1 {
+	readFailure := errors.New("the test's reader fails the first read of the declarations")
+	declared := 0
+	reads := []func(context.Context) ([]store.OwedIndex, error){later.OwedIndexes, func(ctx context.Context) ([]store.OwedIndex, error) {
+		declared++
+		if declared == 1 {
 			return nil, readFailure
 		}
-		return owedIndexBuildReads(later)(ctx)
-	}
+		return later.DeclaredIndexes(ctx)
+	}}
 	fake := clocktest.New(time.Now())
-	startOverdueCheck(t, fake, read, time.Hour, 6*time.Hour)
+	startOverdueCheck(t, fake, reads, time.Hour, 6*time.Hour)
 	fake.AwaitArmed(t, "the check's wait after its failed read", 1)
 	failed := linesOf(records, slog.LevelError, owedIndexReadFailedLine)
 	if len(failed) != 1 {
@@ -591,12 +592,41 @@ func TestTheOverdueCheckGoesOnAfterAFailedRead(t *testing.T) {
 	if value, ok := attrOf(failed[0], "error"); !ok || !errors.Is(errorOf(value), readFailure) {
 		t.Errorf("the read failed line's error is %v (present %t); want the reader's", value, ok)
 	}
-	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 0, "after the failed read")
+	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 1, "after the failed read of the declarations")
 	fake.Advance(time.Hour)
 	fake.AwaitArmed(t, "the check's wait after its second read", 1)
-	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 1, "after the second read")
+	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 2, "after the second read")
 	if failed := linesOf(records, slog.LevelError, owedIndexReadFailedLine); len(failed) != 1 {
 		t.Errorf("the check wrote %d read failed lines after the second read; want 1", len(failed))
+	}
+}
+
+// A database no migration run of this build has reached has no index_build_declarations, as a
+// step-on process finds it while it waits for its release prerequisites: the check reads no
+// declaration and fails no read, and writes the overdue line of t1_k, owed 7 hours by the process's
+// own set, at each of two reads.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
+func TestTheOverdueCheckWithNoDeclarationsTableWritesItsOwnSetsLines(t *testing.T) {
+	_, later := owingStores(t, map[string]string{
+		"29991231000001_t1.up.sql":   "create table t1 (k integer); insert into t1 select generate_series(1, 10)",
+		"29991231000002_t1_k.up.sql": markedIndexBuild("t1_k", "t1 (k)"),
+	})
+	since := owedHoursAgo(t, later, 29991231000002, 7)
+	if _, err := later.Pool.Exec(context.Background(), "drop table index_build_declarations"); err != nil {
+		t.Fatal(err)
+	}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	fake := clocktest.New(time.Now())
+	startOverdueCheck(t, fake, owedIndexBuildReads(later), time.Hour, 6*time.Hour)
+	fake.AwaitArmed(t, "the check's wait after its first read", 1)
+	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 1, "at the first read")
+	fake.Advance(time.Hour)
+	fake.AwaitArmed(t, "the check's wait after its second read", 1)
+	requireOverdueLines(t, records, "public.t1_k", "public.t1", since, false, 2, "at the second read")
+	if failed := linesOf(records, slog.LevelError, owedIndexReadFailedLine); len(failed) != 0 {
+		t.Errorf("the check wrote %d read failed lines with no declarations table; want none: %v", len(failed), failed)
 	}
 }
 

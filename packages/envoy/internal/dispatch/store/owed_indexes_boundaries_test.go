@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -302,6 +303,51 @@ func TestFailedOwedCleanupStillRechecksBuildProgressAtItsFinalRead(t *testing.T)
 	}
 	if _, _, found := indexValidity(t, database, "t_k"); found {
 		t.Error("the failed index still stands after the other build ended, want it dropped despite the search key")
+	}
+}
+
+// The drop's last check refuses a statement whose table resolves elsewhere, as the build's last
+// check does: an INVALID t_k stands on public.t, where t_k is owed, and the job's search_path is
+// ib_other,public. While the job's drop of t_k waits at its last check (owedFinalDropGate),
+// ib_other.t is made with an INVALID ib_other.t_k, so the statement's unqualified t now resolves to
+// ib_other.t. The call answers an *IndexBuildFailure of public.t_k on public.t with the zero
+// SQLState, naming ib_other.t, and both INVALID indexes stand. The control is a last check with no
+// refusal, which reads ib_other.t_k through the statement's table as the leftover and drops
+// public.t_k.
+func TestOwedDropRefusesATableItsLastCheckResolvesElsewhere(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database, _ := owedStore(t, map[string]string{
+		"0001_t.up.sql":   "create table t (k integer); insert into t values (1), (2); create schema ib_other",
+		"0002_t_k.up.sql": markedSQL("t_k", "t (k)"),
+	})
+	leaveInvalidIndex(t, database, "t_k", "t", "k")
+	gate := owedFinalDropGate()
+	store := storeWithPool(t, database.Pool.Config().ConnString(), func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "ib_other,public"
+		config.ConnConfig.Tracer = gate
+	})
+	store.migrations = database.migrations
+	defer gate.open()
+	answered := startBuildOwedIndexes(ctx, store, nil, nil)
+	testwait.Receive(t, "the drop's last check", gate.arrived)
+	if _, err := database.Pool.Exec(ctx, "create table ib_other.t (k integer); insert into ib_other.t values (1), (2)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, "create unique index concurrently t_k on ib_other.t ((k * 0))"); !ReadSQLState(err).Is(pgerrcode.UniqueViolation) {
+		t.Fatalf("the unique build of ib_other.t_k over shared keys answered %v, want SQLSTATE 23505", err)
+	}
+	gate.open()
+	got := testwait.Receive(t, "the job to answer after its drop's last check", answered)
+	failure := requireFailure(t, got.err, IndexName{"public", "t_k"}, "public.t")
+	if failure.SQLState != (SQLState{}) || !strings.Contains(got.err.Error(), "ib_other.t") {
+		t.Errorf("the failure is %v with SQLState %+v; want the zero SQLState and ib_other.t named", got.err, failure.SQLState)
+	}
+	t.Logf("the failure: %v", got.err)
+	for _, table := range []string{"public.t", "ib_other.t"} {
+		if !invalidOn(t, database, "t_k", table) {
+			t.Errorf("no INVALID t_k stands on %s after the call, want it as it was", table)
+		}
 	}
 }
 

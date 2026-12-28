@@ -132,9 +132,9 @@ const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
 // store's owable set (store.Store.OwableIndexes) once it is built (dropOwableIndexes), under a name
 // of its own (templateSuffix), and has each database Open, OpenFrom, OpenFilled and OpenBuilt hand
 // out read once opened, failing its test where one of those indexes stands
-// (checkNoOwableIndexStands). Such a database is a deployment's while the background job still owes
-// those indexes, on which the reads of their tables, and the migrations after them, must work as
-// they do with the indexes built. The process reads it once, as it starts.
+// (store.Store.CheckNoOwableIndexStandsForTest). Such a database is a deployment's while the
+// background job still owes those indexes, on which the reads of their tables, and the migrations
+// after them, must work as they do with the indexes built. The process reads it once, as it starts.
 const WithoutOwableIndexesEnv = "DISPATCH_TEST_WITHOUT_OWABLE_INDEXES"
 
 var withoutOwableIndexes = os.Getenv(WithoutOwableIndexesEnv) == "1"
@@ -155,7 +155,7 @@ func DropOwableIndexes(t testing.TB, database *store.Store) {
 	if err := dropOwableIndexes(t.Context(), database); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkNoOwableIndexStands(t.Context(), database); err != nil {
+	if err := database.CheckNoOwableIndexStandsForTest(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -238,36 +238,12 @@ func migrateWithThisTree(databaseURL string) error {
 }
 
 func dropOwableIndexes(ctx context.Context, database *store.Store) error {
-	owable, standing, err := database.StandingOwableIndexesForTest(ctx)
+	dropped, owable, err := database.DropOwableIndexesForTest(ctx)
 	if err != nil {
 		return err
 	}
-	if len(standing) > 0 {
-		names := make([]string, len(standing))
-		for i, index := range standing {
-			names[i] = index.Sanitize()
-		}
-		if _, err := database.Pool.Exec(ctx, "drop index if exists "+strings.Join(names, ", ")); err != nil {
-			return fmt.Errorf("drop the owable indexes: %w", err)
-		}
-	}
-	fmt.Fprintf(os.Stderr, "storetest: dropped %d of the %d owable indexes from %s\n", len(standing), owable, database.Pool.Config().ConnConfig.Database)
+	fmt.Fprintf(os.Stderr, "storetest: dropped %d of the %d owable indexes from %s\n", dropped, owable, database.Pool.Config().ConnConfig.Database)
 	return nil
-}
-
-func checkNoOwableIndexStands(ctx context.Context, database *store.Store) error {
-	_, standing, err := database.StandingOwableIndexesForTest(ctx)
-	if err != nil {
-		return err
-	}
-	if len(standing) == 0 {
-		return nil
-	}
-	names := make([]string, len(standing))
-	for i, index := range standing {
-		names[i] = strings.Join(index, ".")
-	}
-	return fmt.Errorf("the owable indexes %s stand on the database, though %s=1 drops each from every template", strings.Join(names, ", "), WithoutOwableIndexesEnv)
 }
 
 func migrateWith(databaseURL string, set fs.FS) error {
@@ -616,7 +592,7 @@ func clone(t testing.TB, template string, again func() (string, error)) *store.S
 	}
 	closeThroughTheSharedWait(t, "the test's database pool", database.Pool)
 	if withoutOwableIndexes {
-		if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
+		if err := database.CheckNoOwableIndexStandsForTest(context.Background()); err != nil {
 			t.Fatalf("storetest: %s, a clone of %s: %v", name, template, err)
 		}
 	}

@@ -111,7 +111,7 @@ func requireRefusal(t *testing.T, err error, index string) {
 			t.Errorf("the refusal with only %s unusable names %s too: %q", index, other, message)
 		}
 	}
-	for _, want := range []string{"the background index build of a serving Dispatch process builds it", `"Background index builds"`} {
+	for _, want := range []string{"the background index build of a serving Dispatch process builds it", "store/background-index-builds.md"} {
 		if !strings.Contains(message, want) {
 			t.Errorf("the refusal with %s unusable is %q, want it to name its remedy: %q", index, message, want)
 		}

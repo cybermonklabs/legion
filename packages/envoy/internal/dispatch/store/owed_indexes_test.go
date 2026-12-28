@@ -366,6 +366,45 @@ func TestTheDeclarationsOutliveTheBuildThatWroteThem(t *testing.T) {
 	}
 }
 
+// DeclaredIndexes reads no declaration where public.index_build_declarations does not stand, as on
+// a database that a build before the table's migrated, and creates nothing: things_kind is recorded
+// owed and declared, its row is copied to ib_shadow.index_build_declarations, and public's table is
+// dropped. The store, and a store whose search_path names ib_shadow first, each answer no row and
+// no error, and public.index_build_declarations still does not stand. The controls: a read with no
+// look for the table answers SQLSTATE 42P01; a look that resolves the table's name through the
+// search_path finds ib_shadow's and then fails the same way.
+func TestDeclaredIndexesReadsNoneWhereItsTableDoesNotStand(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, _ := owedStore(t, map[string]string{
+		"0001_things.up.sql":      thingsRows,
+		"0002_things_kind.up.sql": markedSQL("things_kind", "things (kind)"),
+	})
+	if got := declaredNames(t, database); !slices.Equal(got, []string{"public.things_kind"}) {
+		t.Fatalf("DeclaredIndexes answered %v before the drop, want [public.things_kind]", got)
+	}
+	if _, err := database.Pool.Exec(ctx, `create schema ib_shadow;
+		create table ib_shadow.index_build_declarations (like public.index_build_declarations including all);
+		insert into ib_shadow.index_build_declarations select * from public.index_build_declarations;
+		drop table public.index_build_declarations`); err != nil {
+		t.Fatal(err)
+	}
+	shadowed := openWithSearchPath(t, database, "ib_shadow,public")
+	shadowed.migrations = database.migrations
+	for which, store := range map[string]*Store{"the store": database, "a store whose search_path names ib_shadow first": shadowed} {
+		if declared, err := store.DeclaredIndexes(ctx); err != nil || len(declared) != 0 {
+			t.Errorf("with public.index_build_declarations dropped, %s's DeclaredIndexes answered %+v, %v; want no row and no error", which, declared, err)
+		}
+	}
+	var stands bool
+	if err := database.Pool.QueryRow(ctx, "select to_regclass('public.index_build_declarations') is not null").Scan(&stands); err != nil {
+		t.Fatal(err)
+	}
+	if stands {
+		t.Error("public.index_build_declarations stands after the reads, want none created")
+	}
+}
+
 // A marked build recorded as owed is owed: OwedIndexes answers things_kind, owed since its version's
 // applied_at, with its version, table and migration, and not building. A marked build whose version
 // is not recorded, things_id of 0003 beyond MigrateThrough(2), is not owed. The control is an owed

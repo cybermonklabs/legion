@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -514,17 +515,21 @@ func TestAMigrationFromEmptyDeclaresNoIndexItsSetRetires(t *testing.T) {
 	}
 }
 
-// A version another process records between the run's recheck and the step's record is taken as
-// recorded, as on the first roll onto this build, where a process of the build before it records a
-// marked build it built once it serves: right after the step's build of things_kind
+// A version another process records between the run's recheck and the step's record is judged by
+// the identity it records, as the runner judges a version recorded before its recheck
+// (pgmigrate.RecheckRecorded): right after the step's build of things_kind
 // (afterNonTransactionalStatement) another session records version 2 with an applied_at of its
-// own. Migrate answers nil, schema_migrations holds versions 1 and 2, version 2 as the other session
-// wrote it, and things_kind is valid. The control is a step that fails on any unique violation of
-// its record, whose Migrate answers SQLSTATE 23505.
-func TestAVersionAnotherProcessRecordsBeforeTheStepsRecordIsTakenAsRecorded(t *testing.T) {
+// own. Recorded under things_kind's own identity, as on the first roll onto this build, where a
+// process of the build before it records a marked build it built once it serves, it is taken as
+// recorded: Migrate answers nil. Recorded under another name or another checksum, it is refused as
+// the runner refuses it: Migrate answers a *pgmigrate.Refusal of version 2 after "apply migration 2:
+// check migration:". In each, schema_migrations holds versions 1 and 2, version 2 as the other
+// session wrote it, no declaration is written, and things_kind is valid. The controls: a step that
+// fails on any unique violation of its record, whose Migrate answers SQLSTATE 23505 for its own
+// identity; a step that takes every such violation as recorded, whose Migrate answers nil for the
+// other two.
+func TestAVersionAnotherProcessRecordsBeforeTheStepsRecordIsJudgedByItsIdentity(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	store, _ := openStepTestStore(t)
 	set := fstest.MapFS{
 		"migrations/0001_things.up.sql":      thingsBase["migrations/0001_things.up.sql"],
 		"migrations/0002_things_kind.up.sql": {Data: markedBuildText("things_kind", "things (kind)")},
@@ -533,29 +538,56 @@ func TestAVersionAnotherProcessRecordsBeforeTheStepsRecordIsTakenAsRecorded(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity, otherAppliedAt := migrations[1].RecordedIdentity(), time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
-	builds := 0
-	store.afterNonTransactionalStatement = func(context.Context, *pgx.Conn) error {
-		builds++
-		_, err := store.Pool.Exec(ctx, "insert into schema_migrations (version, applied_at, name, checksum, applied_checksum) values (2, $1, $2, $3, $4)",
-			otherAppliedAt, identity.Name, identity.Checksum, migrations[1].AppliedChecksum())
-		return err
-	}
-	if err := store.migrate(ctx, set); err != nil {
-		t.Fatalf("migrate with version 2 recorded by another session before the step's record = %v, want nil", err)
-	}
-	if builds != 1 {
-		t.Fatalf("the step's build ran %d statements, want things_kind's alone", builds)
-	}
-	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2}) {
-		t.Errorf("schema_migrations records %v, want [1 2]", got)
-	}
-	var appliedAt time.Time
-	if err := store.Pool.QueryRow(ctx, "select applied_at from schema_migrations where version = 2").Scan(&appliedAt); err != nil || !appliedAt.Equal(otherAppliedAt) {
-		t.Errorf("version 2 was applied at %v (%v), want the other session's %v", appliedAt, err, otherAppliedAt)
-	}
-	if _, valid, found := indexValidity(t, store, "things_kind"); !found || !valid {
-		t.Errorf("things_kind found %t, valid %t; want the step's valid index", found, valid)
+	own := migrations[1].RecordedIdentity()
+	for _, row := range []struct {
+		name     string
+		recorded pgmigrate.Identity
+		taken    bool
+	}{
+		{"its own identity", own, true},
+		{"another name", pgmigrate.Identity{Name: "0002_other_kind.up.sql", Checksum: own.Checksum}, false},
+		{"another checksum", pgmigrate.Identity{Name: own.Name, Checksum: strings.Repeat("0", 64)}, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			store, _ := openStepTestStore(t)
+			otherAppliedAt := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+			builds := 0
+			store.afterNonTransactionalStatement = func(context.Context, *pgx.Conn) error {
+				builds++
+				_, err := store.Pool.Exec(ctx, "insert into schema_migrations (version, applied_at, name, checksum, applied_checksum) values (2, $1, $2, $3, $4)",
+					otherAppliedAt, row.recorded.Name, row.recorded.Checksum, migrations[1].AppliedChecksum())
+				return err
+			}
+			err := store.migrate(ctx, set)
+			var refusal *pgmigrate.Refusal
+			switch {
+			case row.taken && err != nil:
+				t.Fatalf("migrate with version 2 recorded under its own identity by another session before the step's record = %v, want nil", err)
+			case !row.taken && (!errors.As(err, &refusal) || refusal.Recorded.Version != 2 || !strings.Contains(err.Error(), "apply migration 2: check migration:")):
+				t.Fatalf("migrate with version 2 recorded as %s by another session before the step's record = %v; want the runner's refusal of version 2", row.recorded, err)
+			}
+			t.Logf("migrate answered %v", err)
+			if builds != 1 {
+				t.Fatalf("the step's build ran %d statements, want things_kind's alone", builds)
+			}
+			if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2}) {
+				t.Errorf("schema_migrations records %v, want [1 2]", got)
+			}
+			var appliedAt time.Time
+			var recorded pgmigrate.Identity
+			if err := store.Pool.QueryRow(ctx, "select applied_at, name, checksum from schema_migrations where version = 2").Scan(&appliedAt, &recorded.Name, &recorded.Checksum); err != nil ||
+				!appliedAt.Equal(otherAppliedAt) || recorded != row.recorded {
+				t.Errorf("version 2 was applied at %v as %s (%v), want the other session's %v as %s", appliedAt, recorded, err, otherAppliedAt, row.recorded)
+			}
+			if got := declarations(t, store); len(got) != 0 {
+				t.Errorf("index_build_declarations holds %+v, want none", got)
+			}
+			if _, valid, found := indexValidity(t, store, "things_kind"); !found || !valid {
+				t.Errorf("things_kind found %t, valid %t; want the step's valid index", found, valid)
+			}
+		})
 	}
 }
 

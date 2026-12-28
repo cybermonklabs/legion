@@ -1446,21 +1446,12 @@ var withoutOwableIndexes = os.Getenv("DISPATCH_TEST_WITHOUT_OWABLE_INDEXES") == 
 
 func dropOwableIndexesOfTemplate(t *testing.T, database *Store) {
 	t.Helper()
-	owable, standing, err := database.StandingOwableIndexesForTest(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
 	template := database.Pool.Config().ConnConfig.Database
-	if len(standing) > 0 {
-		names := make([]string, len(standing))
-		for i, index := range standing {
-			names[i] = index.Sanitize()
-		}
-		if _, err := database.Pool.Exec(context.Background(), "drop index if exists "+strings.Join(names, ", ")); err != nil {
-			t.Fatalf("drop the owable indexes of the template %s: %v", template, err)
-		}
+	dropped, owable, err := database.DropOwableIndexesForTest(context.Background())
+	if err != nil {
+		t.Fatalf("the template %s: %v", template, err)
 	}
-	fmt.Fprintf(os.Stderr, "store test: dropped %d of the %d owable indexes from %s\n", len(standing), owable, template)
+	fmt.Fprintf(os.Stderr, "store test: dropped %d of the %d owable indexes from %s\n", dropped, owable, template)
 }
 
 func requireNoOwableIndexStands(t *testing.T, database *Store, template string) {
@@ -1468,16 +1459,8 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 	if !withoutOwableIndexes {
 		return
 	}
-	_, standing, err := database.StandingOwableIndexesForTest(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(standing) > 0 {
-		names := make([]string, len(standing))
-		for i, index := range standing {
-			names[i] = strings.Join(index, ".")
-		}
-		t.Fatalf("the copy of %s holds the owable indexes %s, though DISPATCH_TEST_WITHOUT_OWABLE_INDEXES=1 drops each from every template", template, strings.Join(names, ", "))
+	if err := database.CheckNoOwableIndexStandsForTest(context.Background()); err != nil {
+		t.Fatalf("the copy of %s: %v", template, err)
 	}
 }
 

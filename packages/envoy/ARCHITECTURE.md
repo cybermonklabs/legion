@@ -49,7 +49,7 @@ The three share one module, which pins their dependency versions, and one image;
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
 
-- The release path runs no marked build on a table larger than the store's bound, 64 MiB, except the two builds whose indexes `20261124011837` and `20261124011838` drop, which the step builds: the store's migration runner records such a build as owed, and a leased background job of the serving processes builds it (`internal/dispatch/store/README.md`, "Background index builds").
+- The release path runs no marked build on a table larger than the store's bound, 64 MiB, except the two builds whose indexes `20261124011837` and `20261124011838` drop, which the step builds: the store's migration runner records such a build as owed, and a leased background job of the serving processes builds it (`internal/dispatch/store/background-index-builds.md`).
   The runner cancels that job's build or drop only where it blocks a relation lock that a migration waits for, so a long build goes on across a release that does not need its table.
   Every process's overdue check reads the store's declarations of each marked build (`index_build_declarations`) beside its own owed set, so an earlier build still reports an index that only a later build declared.
   Readiness waits for every migration of the build to be recorded, and the runner records an owed build's migration before the job builds its index.

@@ -21,8 +21,8 @@ const OwedIndexBuildRetry = time.Minute
 // RunOwedIndexBuild builds the store's owed indexes in the background (store.BuildOwedIndexes) once
 // the process serves, which serving's close says, and never before, so the job holds neither the
 // boot nor the process's readiness. It runs a round, and another retry after each, until ctx
-// ends, and never ends on its own, so an index a hand drop made owed again is built again (the
-// store's README, "Background index builds").
+// ends, and never ends on its own, so an index a hand drop made owed again is built again
+// (store/background-index-builds.md).
 //
 // A round whose build failed in a way no retry fixes (*store.IndexBuildFailure) writes
 // indexBuildFailedLine at ERROR, the contract with the deployment's alert, and the next round runs
@@ -97,40 +97,35 @@ const IndexBuildOverdueEvery = time.Hour
 // the contract with the deployment's alert, once for each index of either read owed longer than
 // after, on the database's clock, with the index and its table as schema.name, owed_since and
 // whether a build of it is in progress; an index both read, owed by this build's set and declared,
-// gets one line. A read that failed is logged at ERROR, and the check reads again every later.
+// gets one line. A read that failed is logged at ERROR, the other read's lines are still written,
+// and the check reads again every later.
 func RunIndexBuildOverdueCheck(ctx context.Context, database *store.Store, every, after time.Duration) {
 	runIndexBuildOverdueCheckOn(ctx, clock.Real(), owedIndexBuildReads(database), every, after)
 }
 
-func runIndexBuildOverdueCheckOn(ctx context.Context, c clock.Clock, read func(context.Context) ([]store.OwedIndex, error), every, after time.Duration) {
+func runIndexBuildOverdueCheckOn(ctx context.Context, c clock.Clock, reads []func(context.Context) ([]store.OwedIndex, error), every, after time.Duration) {
 	for {
-		owed, err := read(ctx)
-		switch {
-		case ctx.Err() != nil:
-			return
-		case err != nil:
-			slog.Error(owedIndexReadFailedLine, "error", err)
-		default:
-			writeOverdueLines(owed, after)
+		var owed []store.OwedIndex
+		for _, read := range reads {
+			indexes, err := read(ctx)
+			switch {
+			case ctx.Err() != nil:
+				return
+			case err != nil:
+				slog.Error(owedIndexReadFailedLine, "error", err)
+			default:
+				owed = append(owed, indexes...)
+			}
 		}
+		writeOverdueLines(owed, after)
 		if c.Sleep(ctx, every) != nil {
 			return
 		}
 	}
 }
 
-func owedIndexBuildReads(database *store.Store) func(context.Context) ([]store.OwedIndex, error) {
-	return func(ctx context.Context) ([]store.OwedIndex, error) {
-		owed, err := database.OwedIndexes(ctx)
-		if err != nil {
-			return nil, err
-		}
-		declared, err := database.DeclaredIndexes(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return append(owed, declared...), nil
-	}
+func owedIndexBuildReads(database *store.Store) []func(context.Context) ([]store.OwedIndex, error) {
+	return []func(context.Context) ([]store.OwedIndex, error){database.OwedIndexes, database.DeclaredIndexes}
 }
 
 func writeOverdueLines(owed []store.OwedIndex, after time.Duration) {

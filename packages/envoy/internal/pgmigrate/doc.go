@@ -235,7 +235,7 @@
 // Dispatch commits an unmarked migration and its version together. For a marked migration,
 // it holds the migration key's session advisory lock on an owned connection through the
 // statement and separate version insert, then closes it; a marked build that it records as owed
-// instead (internal/dispatch/store/README.md, "Background index builds") has its version recorded
+// instead (internal/dispatch/store/background-index-builds.md) has its version recorded
 // with no statement, and a background job builds the index after that. Both admitted statements
 // are idempotent, so a successful statement whose version record failed can safely run again.
 // The broker also applies marked statements outside a transaction. It commits each contiguous

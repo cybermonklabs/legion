@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -10,7 +11,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -182,27 +186,11 @@ func TestARetryableOwedBuildFailureIsNotPermanent(t *testing.T) {
 func TestAStateReadThatFailsForGoodIsTold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database, _ := owedStore(t, map[string]string{
-		"0001_t.up.sql":   "create schema ib_priv; create table ib_priv.t (k integer); insert into ib_priv.t select generate_series(1, 10)",
-		"0002_t_k.up.sql": markedSQL("t_k", "ib_priv.t (k)"),
-	})
-	role, password := "owed_job_"+randomDatabaseSuffix(t), randomDatabaseSuffix(t)
-	if _, err := database.Pool.Exec(ctx, "create role "+role+" login nosuperuser nocreaterole password '"+password+"'"); err != nil {
-		if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
-			testdb.SkipOutsideCI(t, "the test server's login cannot create the login the job connects as (it needs CREATEROLE or superuser): %v", err)
-		}
-		t.Fatalf("create the job's login: %v", err)
-	}
-	t.Cleanup(func() { dropRoleAfterTestDatabase(t, database, role) })
-	if _, err := database.Pool.Exec(ctx, "grant select on public.schema_migrations to "+role); err != nil {
-		t.Fatal(err)
-	}
-	server := adminDatabaseURL(t)
-	server.User = url.UserPassword(role, password)
-	server.Path = "/" + database.Pool.Config().ConnConfig.Database
-	job, err := Open(ctx, server.String())
+	database := privateOwedStore(t, "select generate_series(1, 10)")
+	_, login := owedJobLogin(t, database, "grant select on public.schema_migrations to %[1]s")
+	job, err := Open(ctx, login.String())
 	if err != nil {
-		t.Fatalf("open the database as %s: %v", role, err)
+		t.Fatalf("open the database as %s: %v", login.User.Username(), err)
 	}
 	t.Cleanup(func() {
 		testwait.Returns(t, "every connection of the job's store's pool to come back, so the pool closes", job.Pool.Close)
@@ -219,6 +207,127 @@ func TestAStateReadThatFailsForGoodIsTold(t *testing.T) {
 	requireDeferred(t, built, err, "ib_priv.t_k")
 	if _, _, found := indexValidity(t, database, "t_k"); found {
 		t.Error("t_k stands after the calls, want no build")
+	}
+}
+
+func owedJobLogin(t *testing.T, database *Store, grants string) (role string, login url.URL) {
+	t.Helper()
+	ctx := context.Background()
+	role, password := "owed_job_"+randomDatabaseSuffix(t), randomDatabaseSuffix(t)
+	if _, err := database.Pool.Exec(ctx, "create role "+role+" login nosuperuser nocreaterole password '"+password+"'"); err != nil {
+		if ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+			testdb.SkipOutsideCI(t, "the test server's login cannot create the login the job connects as (it needs CREATEROLE or superuser): %v", err)
+		}
+		t.Fatalf("create the job's login: %v", err)
+	}
+	t.Cleanup(func() { dropRoleAfterTestDatabase(t, database, role) })
+	if _, err := database.Pool.Exec(ctx, fmt.Sprintf(grants, role)); err != nil {
+		t.Fatalf("grant the job's login what it reads: %v", err)
+	}
+	login = adminDatabaseURL(t)
+	login.User = url.UserPassword(role, password)
+	login.Path = "/" + database.Pool.Config().ConnConfig.Database
+	return role, login
+}
+
+func privateOwedStore(t *testing.T, rows string) *Store {
+	t.Helper()
+	database, _ := owedStore(t, map[string]string{
+		"0001_t.up.sql":   "create schema ib_priv; create table ib_priv.t (k integer); insert into ib_priv.t " + rows,
+		"0002_t_k.up.sql": markedSQL("t_k", "ib_priv.t (k)"),
+	})
+	return database
+}
+
+// A drop of an owed index's leftover that fails in a way no retry fixes is told as a build's failure
+// is: t_k is owed on ib_priv.t, where an INVALID t_k stands, and the job's store connects as a login
+// with USAGE on ib_priv that does not own t_k. Where the drop meets that (SQLSTATE 42501, must be
+// owner), and where the drop's last check does, USAGE on ib_priv revoked while the job waits at it
+// (owedFinalDropGate), BuildOwedIndexes answers an *IndexBuildFailure of ib_priv.t_k on ib_priv.t
+// with SQLSTATE 42501 and no *OwedIndexRetry; a call whose leftAlone names t_k, as a process's job
+// leaves it after the failed line, answers a deferral naming it; and the INVALID t_k stands. The
+// control is a drop whose every failure is a retry, which answers an *OwedIndexRetry at each call.
+func TestADropThatFailsForGoodIsTold(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		revoke bool
+	}{{"the drop", false}, {"the drop's last check", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			database := privateOwedStore(t, "values (1), (2)")
+			leaveInvalidIndex(t, database, "t_k", "ib_priv.t", "k")
+			role, login := owedJobLogin(t, database, "grant usage on schema ib_priv to %[1]s; grant select on public.schema_migrations to %[1]s")
+			gate := owedFinalDropGate()
+			if !row.revoke {
+				gate = newOwedBoundaryGate(func(pgx.TraceQueryStartData) bool { return false })
+			}
+			job := storeWithPool(t, login.String(), func(config *pgxpool.Config) { config.ConnConfig.Tracer = gate })
+			job.migrations = database.migrations
+			defer gate.open()
+			answered := startBuildOwedIndexes(ctx, job, nil, nil)
+			if row.revoke {
+				testwait.Receive(t, "the drop's last check", gate.arrived)
+				if _, err := database.Pool.Exec(ctx, "revoke usage on schema ib_priv from "+role); err != nil {
+					t.Fatal(err)
+				}
+				gate.open()
+			}
+			got := testwait.Receive(t, "the job to answer after its drop of t_k", answered)
+			failure := requireFailure(t, got.err, IndexName{"ib_priv", "t_k"}, "ib_priv.t")
+			var retry *OwedIndexRetry
+			if !failure.SQLState.Is(pgerrcode.InsufficientPrivilege) || errors.As(got.err, &retry) {
+				t.Errorf("the failure is %v with SQLState %+v; want 42501 and no *OwedIndexRetry", got.err, failure.SQLState)
+			}
+			t.Logf("the failure: %v", got.err)
+			built, err := job.BuildOwedIndexes(ctx, func(index IndexName) bool { return index == IndexName{"ib_priv", "t_k"} }, nil)
+			requireDeferred(t, built, err, "ib_priv.t_k")
+			if !invalidOn(t, database, "t_k", "ib_priv.t") {
+				t.Error("no INVALID t_k stands on ib_priv.t after the calls, want it as it was")
+			}
+		})
+	}
+}
+
+// A failure of the build's last check that no retry fixes is told, and no cleanup follows a build
+// that was never sent: t_k is owed on ib_priv.t with no leftover, the job's store connects as a
+// login with USAGE on ib_priv, and that USAGE is revoked while the job waits at its second read of
+// t_k's state, the build's last check (owedFinalDropGate). BuildOwedIndexes answers an
+// *IndexBuildFailure of ib_priv.t_k on ib_priv.t with SQLSTATE 42501 from that check, the job logs
+// no line of the cleanup of an INVALID index a failed build left, and no t_k stands. The control is
+// a job that runs that cleanup after every failure no retry fixes, which logs its line.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the job's lines.
+func TestABuildsLastCheckThatFailsForGoodIsToldWithNoCleanup(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	ctx := testwait.Context(t)
+	database := privateOwedStore(t, "select generate_series(1, 10)")
+	role, login := owedJobLogin(t, database, "grant usage on schema ib_priv to %[1]s; grant select on public.schema_migrations to %[1]s")
+	gate := owedFinalDropGate()
+	job := storeWithPool(t, login.String(), func(config *pgxpool.Config) { config.ConnConfig.Tracer = gate })
+	job.migrations = database.migrations
+	defer gate.open()
+	answered := startBuildOwedIndexes(ctx, job, nil, nil)
+	testwait.Receive(t, "the build's last check", gate.arrived)
+	if _, err := database.Pool.Exec(ctx, "revoke usage on schema ib_priv from "+role); err != nil {
+		t.Fatal(err)
+	}
+	gate.open()
+	got := testwait.Receive(t, "the job to answer after its last check", answered)
+	failure := requireFailure(t, got.err, IndexName{"ib_priv", "t_k"}, "ib_priv.t")
+	if !failure.SQLState.Is(pgerrcode.InsufficientPrivilege) || !strings.Contains(got.err.Error(), "its last check before the build") {
+		t.Errorf("the failure is %v with SQLState %+v; want 42501 from the build's last check", got.err, failure.SQLState)
+	}
+	t.Logf("the failure: %v", got.err)
+	for _, record := range records.Records() {
+		if strings.Contains(record.Message, "a failed owed build left") {
+			t.Errorf("the job logged %q, want no cleanup of a build it never sent", record.Message)
+		}
+	}
+	if _, _, found := indexValidity(t, database, "t_k"); found {
+		t.Error("t_k stands after the call, want no build")
 	}
 }
 

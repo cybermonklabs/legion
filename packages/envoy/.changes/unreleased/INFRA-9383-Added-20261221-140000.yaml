@@ -14,12 +14,14 @@ body: |-
   at WARN; it cancels the job at no other wait, so a long build goes on across a release that does
   not need its table. The cancel needs the migrating login to be the job's role or a member of
   `pg_signal_backend`. Since that name marks the job's session alone, Dispatch refuses to open a
-  database whose connection settings (`DATABASE_URL` or `PGAPPNAME`) set `application_name` to
-  `dispatch-index-build`. The job writes `dispatch: an index build failed` at ERROR for a build that a
-  retry does not fix (SQLSTATE classes 22, 23, 42 and 54, 0A000, or a relation of the index's name
-  that is not that index), and builds that index no more until another process starts. Every
-  process reads the owed indexes as it starts and then each hour, and writes
-  `dispatch: an index build is overdue` at ERROR for each index owed for more than 6 hours. The
+  database whose connection settings (`DATABASE_URL`, `PGAPPNAME` or `PGOPTIONS`) set
+  `application_name` to `dispatch-index-build`, under any letter case of the key or in `options`.
+  The job writes `dispatch: an index build failed` at ERROR for a build, a drop of its INVALID
+  leftover or a read of its state that a retry does not fix (SQLSTATE classes 22, 23, 42 and 54,
+  0A000, or a relation of the index's name that is not that index), and builds that index no more
+  until another process starts. Every process reads the owed indexes as it starts and then each
+  hour, and writes `dispatch: an index build is overdue` at ERROR for each index owed for more than
+  6 hours. The
   runner records each marked build in a new table, `index_build_declarations`, beside
   `schema_migrations`, so an earlier build's overdue check also reports an index that only a later
   build declared, after a roll back. The six indexes that a start with the step off built after it

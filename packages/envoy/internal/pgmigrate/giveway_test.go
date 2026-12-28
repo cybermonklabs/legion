@@ -125,6 +125,7 @@ func requireOneGiveWayLine(t *testing.T, records *logtest.Recorder, index, table
 	}
 }
 
+//nolint:paralleltest // logtest.SetDefault sets the process's default logger, which the cancel's WARN line goes to
 func TestTheWatchCancelsABuildThatHoldsTheTableAMigrationWaitsFor(t *testing.T) {
 	ctx := context.Background()
 	records := &logtest.Recorder{}
@@ -310,6 +311,7 @@ func TestTheWatchLogsAGiveWayCancelFromACuttingReadingAfterItsStop(t *testing.T)
 	requireOneGiveWayLine(t, records, "s_c", "t", pid)
 }
 
+//nolint:paralleltest // each row's logtest.SetDefault sets the process's default logger, which the cancel's WARN line goes to
 func TestTheWatchCancelsAJobsDropThatHoldsTheTable(t *testing.T) {
 	for _, row := range []struct {
 		application string
@@ -614,6 +616,7 @@ func TestADeadlockWhoseDetailIsInAnotherLanguageIsRetriedWhileASessionOfGiveWayT
 	}
 }
 
+//nolint:paralleltest // which backend Postgres picks as the deadlock's victim depends on whose deadlock_timeout check runs first, and other tests' load on the server would change that order
 func TestARunRetriesADeadlockWithASessionThatGivesWay(t *testing.T) {
 	for _, row := range []struct {
 		application string

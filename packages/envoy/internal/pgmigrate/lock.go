@@ -124,7 +124,6 @@ type Locking struct {
 	GiveWayTo         string
 	watchOptions      []watchOption
 	run               *runBudget
-	cuttingBound      watchOption
 }
 
 type runBudget struct {
@@ -673,9 +672,6 @@ func (l Locking) watchExec(ctx context.Context, conn *pgx.Conn, bound LockTimeou
 		opts = append(opts, withGiveWay(bound.Migration, l.GiveWayTo))
 	}
 	opts = append(opts, l.watchOptions...)
-	if l.cuttingBound != nil {
-		opts = append(opts, l.cuttingBound)
-	}
 	watch := startWatch(ctx, l.clock(), watchInterval(bound.Timeout), dial, conn.PgConn().PID(), cut, cuts, l.deadline(), opts...)
 	err := fn(ctx)
 	wait, cancelled, watchErr := watch.stop(err)

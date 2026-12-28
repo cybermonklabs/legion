@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -167,8 +168,8 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	if err != nil {
 		return nil, err
 	}
-	if config.ConnConfig.RuntimeParams["application_name"] == IndexBuildApplication {
-		return nil, fmt.Errorf("the connection config (%s or PGAPPNAME) sets application_name to %s, the name Dispatch reserves for the background index build's own session (store.IndexBuildApplication), which a migration run cancels where it holds a lock the run waits for; set another application_name", DSNSetting, IndexBuildApplication)
+	if setsApplicationName(config.ConnConfig.RuntimeParams, IndexBuildApplication) {
+		return nil, fmt.Errorf("the connection config (%s, PGAPPNAME or PGOPTIONS) sets application_name to %s, by a parameter of that name in any letter case or by a -c or -- switch of options, the name Dispatch reserves for the background index build's own session (store.IndexBuildApplication), which a migration run cancels where it holds a lock the run waits for; set another application_name", DSNSetting, IndexBuildApplication)
 	}
 	config.MaxConns = sizes.Shared
 	if maxConnIdleTime > 0 {
@@ -185,6 +186,88 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
 	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+}
+
+func setsApplicationName(params map[string]string, name string) bool {
+	for key, value := range params {
+		if strings.EqualFold(key, "application_name") && value == name {
+			return true
+		}
+	}
+	for _, setting := range optionsSettings(params["options"]) {
+		key, value, _ := strings.Cut(setting, "=")
+		if strings.EqualFold(strings.ReplaceAll(key, "-", "_"), "application_name") && value == name {
+			return true
+		}
+	}
+	return false
+}
+
+const postgresSwitches = "B:bC:c:D:d:EeFf:h:ijk:lN:nOPp:r:S:sTt:v:W:-:"
+
+func optionsSettings(options string) []string {
+	args := splitOptions(options)
+	var settings []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			continue
+		}
+		for j := 1; j < len(arg); j++ {
+			flag := arg[j]
+			at := strings.IndexByte(postgresSwitches, flag)
+			switch {
+			case flag == ':' || at < 0:
+				return settings
+			case !strings.HasPrefix(postgresSwitches[at+1:], ":"):
+				continue
+			}
+			value := arg[j+1:]
+			if value == "" {
+				if i++; i == len(args) {
+					return settings
+				}
+				value = args[i]
+			}
+			if flag == 'c' || flag == '-' {
+				settings = append(settings, value)
+			}
+			break
+		}
+	}
+	return settings
+}
+
+func splitOptions(options string) []string {
+	var args []string
+	var arg strings.Builder
+	started, escaped := false, false
+	for i := range len(options) {
+		c := options[i]
+		switch {
+		case escaped:
+			arg.WriteByte(c)
+			escaped = false
+		case strings.IndexByte(" \t\n\v\f\r", c) >= 0:
+			if started {
+				args = append(args, arg.String())
+				arg.Reset()
+				started = false
+			}
+		case c == '\\':
+			escaped, started = true, true
+		default:
+			arg.WriteByte(c)
+			started = true
+		}
+	}
+	if started {
+		args = append(args, arg.String())
+	}
+	return args
 }
 
 var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}
