@@ -35,8 +35,8 @@ var notificationFamilies = []string{
 }
 
 const (
-	topologyKey = "UTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTTT"
-	otherKey    = "UOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOOO"
+	topologyKey = command.UserA
+	otherKey    = command.UserB
 )
 
 func denyFixture(users ...string) command.Fixture {

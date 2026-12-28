@@ -97,6 +97,11 @@ func (a absentConfigMap) write(context.Context, recordObject) error {
 	return errors.New("update the ConfigMap " + a.name.String() + ": status 404: not found")
 }
 
+const (
+	UserA = userA
+	UserB = userB
+)
+
 var (
 	AuthConfOf  = authConfOf
 	GrantedUser = grantedUser
