@@ -1,5 +1,6 @@
 /** @stack real the server stores each spec as its first version and serves that version to a
  *  cold load of its page, which draws its code blocks from it */
+import { type ChildProcess, spawn } from "node:child_process";
 import type { CDPSession } from "@playwright/test";
 import { createIssue, createProject } from "./api";
 import { expect, type Page, test } from "./test";
@@ -9,6 +10,14 @@ declare global {
     codeFirstDraw?: Promise<void>;
   }
 }
+
+const busy: ChildProcess[] = [];
+test.beforeAll(() => {
+  for (let one = 0; one < 8; one += 1) busy.push(spawn("sh", ["-c", "while :; do :; done"]));
+});
+test.afterAll(() => {
+  for (const child of busy.splice(0)) child.kill("SIGKILL");
+});
 
 const DRAWN_BLOCKS = 20;
 const BLOCK_BODY = Array.from(
@@ -75,6 +84,21 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no time
     });
     const { promise, resolve } = Promise.withResolvers<void>();
     window.codeFirstDraw = promise;
+    const seen = { fallback: 0, drawn: 0 };
+    Object.assign(window, { probeSeen: seen });
+    const probe = new MutationObserver(() => {
+      if (seen.fallback === 0 && document.querySelector('#main-content > [aria-busy="true"]') !== null)
+        seen.fallback = performance.now();
+      if (
+        seen.drawn === 0 &&
+        document.querySelectorAll('[data-testid="version-view"] pre > code').length >= count
+      ) {
+        seen.drawn = performance.now();
+        console.timeStamp("drawn");
+        requestAnimationFrame(() => soon(() => console.timeStamp("painted"), 0));
+      }
+    });
+    probe.observe(document, { childList: true, subtree: true });
     const watch = new MutationObserver(() => {
       if (document.querySelectorAll("pre > code").length < count) return;
       watch.disconnect();
@@ -97,6 +121,30 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no time
   });
   const cdp = await context.newCDPSession(page);
   await cdp.send("Performance.enable", { timeDomain: "threadTicks" });
+  const marks: Record<string, number> = {};
+  cdp.on("Performance.metrics", ({ title, metrics }) => {
+    marks[title] = 1000 * (metrics.find(({ name }) => name === "ThreadTime")?.value ?? -1);
+  });
+  const probes: unknown[] = [];
+  const note = async (kind: string, read: number) => {
+    const seen = await page.evaluate(() => {
+      const all = performance.getEntriesByType("resource") as PerformanceResourceTiming[];
+      const end = (part: string) => all.find(({ name }) => name.includes(part))?.responseEnd ?? -1;
+      const whoami = end("/auth/whoami");
+      return {
+        ...(window as unknown as { probeSeen: { fallback: number; drawn: number } }).probeSeen,
+        issuePage: end("/assets/IssuePage-"),
+        lastScript: Math.max(
+          ...all
+            .filter(({ name, startTime }) => /\.js$/.test(name) && startTime < whoami)
+            .map(({ responseEnd }) => responseEnd)
+        ),
+        whoami,
+      };
+    });
+    probes.push({ kind, read, ...marks, ...seen });
+    for (const name of Object.keys(marks)) delete marks[name];
+  };
   const draws: Record<"highlighted" | "plain", number[]> = { highlighted: [], plain: [] };
   for (let load = 0; load < 7; load += 1) {
     await firstDraw(
@@ -106,8 +154,10 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no time
     );
     plainAsks = false;
     draws.plain.push(await mainThreadMs(cdp));
+    await note("plain", draws.plain.at(-1) ?? -1);
     await firstDraw(page, highlighted.key, 'pre[data-language="go"] > code');
     draws.highlighted.push(await mainThreadMs(cdp));
+    await note("highlighted", draws.highlighted.at(-1) ?? -1);
   }
   const tokens = page
     .getByRole("region", { name: "Document version 1" })
@@ -118,6 +168,8 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no time
   await expect(tokens).toHaveCount(0);
   drawn.resolve();
   await expect(tokens.first()).toBeAttached({ timeout: 0 });
+  test.info().annotations.push({ description: JSON.stringify(probes), type: "probe" });
+  console.log(`PROBE ${JSON.stringify(probes)}`);
   const reading = JSON.stringify(draws);
   test.info().annotations.push({
     description: reading,
