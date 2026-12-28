@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
 // census is a hub set for a census: the declared streams made, a listener's durable and its
@@ -760,6 +762,45 @@ func TestStreamsCensusRemovesAPushOSSVFindDurable(t *testing.T) {
 	require.NoError(t, err)
 	requireFinding(t, report.Failures, bus.Stream, natsgrant.OSSVFindDurable, "its deliver subject is")
 	require.NotContains(t, c.consumers(t, bus.Stream), natsgrant.OSSVFindDurable)
+}
+
+// Behind the auth service the held operator may delete no protected consumer but dispatch-ci and the
+// retention generations before the build's (natsgrant.ProtectedConsumers.Deny). So a census that
+// finds Dispatch's delivery durable in another shape fails naming it, stops there and leaves it; the
+// other rows' operator holds its grant without those denies, and there such a durable is removed.
+// Control: the same connection removes a consumer whose name is not protected.
+func TestStreamsCensusLeavesAProtectedConsumerBehindTheAuthService(t *testing.T) {
+	t.Parallel()
+	url, admin := serviceHub(t, "operator/-/*", "operator-token", testnatscallout.Held())
+	js, err := admin.JetStream(natsgo.MaxWait(30 * time.Second))
+	require.NoError(t, err)
+	c := &census{hub: &hub{url: url, admin: admin, js: js}}
+	c.makeDeclared(t, streamset.Settings{})
+	// The server answers a refused request with an asynchronous error alone, which ends the census's
+	// wait for an answer here.
+	ctx, refuse := context.WithCancelCause(t.Context())
+	defer refuse(nil)
+	operator, err := natsgo.Connect(url, natsgo.UserInfo(natscred.ServiceUser, "operator-token"), natsgo.CustomInboxPrefix(operatorInbox), natsgo.Timeout(10*time.Second),
+		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { refuse(err) }))
+	require.NoError(t, err)
+	t.Cleanup(operator.Close)
+	censusOf := func(planted string) streams.Report {
+		t.Helper()
+		_, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: planted, FilterSubject: "notifications.github.>", AckPolicy: natsgo.AckExplicitPolicy})
+		require.NoError(t, err)
+		report, err := streams.Census(ctx, operator, c.input())
+		require.NoError(t, err)
+		require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+		return report
+	}
+
+	requireFinding(t, censusOf("stray").Changes, bus.Stream, "stray", "removed")
+	require.NoError(t, context.Cause(ctx), "the hub refused the census a request")
+	report := censusOf(bus.DispatchDeliveryDurable)
+	requireFinding(t, report.Failures, bus.Stream, bus.DispatchDeliveryDurable, "its delete failed")
+	require.ErrorContains(t, context.Cause(ctx), `Publish to "$JS.API.CONSUMER.DELETE.`+bus.Stream+"."+bus.DispatchDeliveryDurable+`"`)
+	require.Empty(t, report.Changes)
+	require.Contains(t, c.consumers(t, bus.Stream), bus.DispatchDeliveryDurable)
 }
 
 // Every durable of the notification stream that natsgrant's grants name

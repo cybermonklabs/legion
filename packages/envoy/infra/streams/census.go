@@ -126,7 +126,7 @@ type ConsumerSet struct {
 // daemons'; and on each declared bucket, its watchers' ordered consumers, delivering under _INBOX
 // or any listener machine's edge prefix. A push consumer under any of the CI intake, merge bot
 // runner, OSS Verify, consumer drill, ClickHouse, retention or proof-frontier names takes no shape:
-// a deliver subject is its creator's choosing, so it is removed.
+// a deliver subject is its creator's choosing, so the census takes it for undeclared (Census).
 func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 	edges := make([]string, len(set.ListenerMachineIDs))
 	for index, machineID := range set.ListenerMachineIDs {
@@ -252,7 +252,10 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // Census lists every stream of the account on conn and every consumer of each stream it keeps, and
 // removes what the declared set does not name, except retainedTaskStream: a stream outside it,
 // removed with STREAM.DELETE; a consumer whose name matches no shape, or whose configuration
-// differs from its shape's, removed with CONSUMER.DELETE. Retention exempts only stream deletion:
+// differs from its shape's, removed with CONSUMER.DELETE. The auth service denies the held operator
+// that delete on a protected consumer (natsgrant.ProtectedConsumers.Deny) but for dispatch-ci and the
+// retention generations before the build's: there the census fails naming the consumer, stops and
+// leaves it. Retention exempts only stream deletion:
 // the same setting checks, repairs and consumer reconciliation still apply. A declared or retained
 // stream that the server writes with no client
 // (streamset.ServerWrites: a source, a mirror, a republish or a subject transform) it fails naming

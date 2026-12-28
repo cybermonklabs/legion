@@ -2,50 +2,74 @@ package streams_test
 
 import (
 	"bytes"
-	"fmt"
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/natscred"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
-// serviceHub starts a lone server whose user service, with token as its password, holds grant, as
-// the auth service answers the identity token presents, and an admin every credential-less
-// connection is. Its store takes testnats.LargeFileStoreLimit, which holds the byte limits of the
-// topology table's streams.
-func serviceHub(t *testing.T, token string, grant natsgrant.Permissions) (string, natsgo.JetStreamContext) {
+// serviceHub starts a lone server behind the NATS auth service of a broker whose
+// BROKER_NATS_STREAMS_OPERATOR_MADE is on, with options, which lists one service, entry, and admits
+// token as its account's, and returns the server's URL and a connection of an admin. Its store takes
+// testnats.LargeFileStoreLimit, which holds the byte limits of the topology table's streams.
+func serviceHub(t *testing.T, entry, token string, options ...testnatscallout.Option) (string, *natsgo.Conn) {
 	t.Helper()
-	quote := func(subjects []string) string {
-		quoted := make([]string, len(subjects))
-		for index, subject := range subjects {
-			quoted[index] = fmt.Sprintf("%q", subject)
-		}
-		return strings.Join(quoted, ", ")
-	}
-	config := fmt.Sprintf(`authorization {
-  users = [
-    { user: "admin", password: "admin" },
-    { user: %q, password: %q, permissions: { publish: { allow: [%s] }, subscribe: { allow: [%s] } } }
-  ]
-}
-no_auth_user: "admin"
-`, natscred.ServiceUser, token, quote(grant.Publish), quote(grant.Subscribe))
-	_, url := testnats.LargeFileStoreLimit.StartConfig(t, config, []string{"-js"}, true)
-	admin := testnats.Connect(t, url)
-	t.Cleanup(admin.Close)
-	js, err := admin.JetStream()
+	const account = "system:serviceaccount:example-ns:example-service"
+	keys := testnats.NewCalloutKeys(t)
+	adminSeed, adminKey := testnats.User(t)
+	everything := []string{">"}
+	_, url := testnats.LargeFileStoreLimit.StartConfig(t,
+		testnats.CalloutAuthorization(keys, testnats.StaticUser{NKey: adminKey, Publish: everything, Subscribe: everything}),
+		[]string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
+	seeds := t.TempDir()
+	require.NoError(t, keys.WriteSeeds(seeds))
+	services, err := config.ParseNATSServices(entry+"="+account, boot.Settings{})
 	require.NoError(t, err)
-	return url, js
+	protected, err := calloutinventory.Of(services)
+	require.NoError(t, err)
+	issued := time.Now()
+	deps := natscallout.Deps{StreamsOperatorMade: true, ServiceToken: func(_ context.Context, raw string) (identity.Caller, error) {
+		if raw != token {
+			return identity.Caller{}, errors.New("not the service's token")
+		}
+		return identity.Caller{Account: identity.Account{Kind: kubernetes.Kind, Address: account}, IssuedAt: issued, Expiry: issued.Add(time.Hour)}, nil
+	}}
+	for _, option := range options {
+		option(t, &deps)
+	}
+	service, err := natscallout.Start(t.Context(), natscallout.Settings{
+		URLs:           []string{url},
+		SeedFile:       filepath.Join(seeds, "service.seed"),
+		IssuerSeedFile: filepath.Join(seeds, "issuer.seed"),
+		XKeySeedFile:   filepath.Join(seeds, "xkey.seed"),
+		Services:       services,
+		Protected:      protected,
+	}, deps)
+	require.NoError(t, err)
+	t.Cleanup(service.Close)
+	require.NoError(t, service.Ready(testnats.Context(t)))
+	admin, err := testnats.ConnectSeed(t, url, adminSeed)
+	require.NoError(t, err)
+	t.Cleanup(admin.Close)
+	return url, admin
 }
 
 func writeFile(t *testing.T, name, content string) string {
@@ -63,8 +87,8 @@ func run(t *testing.T, args ...string) (int, string, string) {
 }
 
 // `streams check`'s flags (Command, which writerhold.StreamsCommand hands the words after check): a
-// usage it cannot run is exit 2 naming what is missing, and check, as the measurement job's
-// identity, fails naming a missing stream and is clean once every declared stream is made.
+// usage it cannot run is exit 2 naming what is missing, and check, admitted by the auth service as
+// the measurement job, fails naming a missing stream and is clean once every declared stream is made.
 func TestTheStreamsCommandWords(t *testing.T) {
 	for name, args := range map[string][]string{
 		"no NATS URL":               {"--token-file", "x"},
@@ -79,14 +103,13 @@ func TestTheStreamsCommandWords(t *testing.T) {
 	}
 
 	t.Run("check", func(t *testing.T) {
-		url, js := serviceHub(t, "measure-token", natsgrant.ForCallout(natsgrant.Measure()))
+		url, admin := serviceHub(t, "measure/-/*", "measure-token")
 		token := writeFile(t, "token", "measure-token\n")
 		code, stdout, stderr := run(t, "--nats-url", url, "--token-file", token)
 		require.Equal(t, 1, code, "%s%s", stdout, stderr)
 		require.Contains(t, stdout, "FAIL "+bus.Stream+": missing")
-		admin, err := natsgo.Connect(url)
+		js, err := admin.JetStream()
 		require.NoError(t, err)
-		defer admin.Close()
 		makeDeclaredOn(t, admin, js, streamset.Settings{})
 		measure, _ := streamset.Find(streamset.Declared(streamset.Settings{}), streamset.MeasureStream)
 		_, err = js.AddStream(&measure.Config)

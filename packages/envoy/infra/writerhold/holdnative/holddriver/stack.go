@@ -1080,6 +1080,8 @@ func (s *stack) startBrokers(ctx context.Context) error {
 			"BROKER_NATS_XKEY_SEED_FILE=" + s.callout.xkeyFile,
 			"BROKER_NATS_K8S_AUDIENCE=" + natsAudience,
 			"BROKER_NATS_SERVICES=" + services,
+			"BROKER_NATS_LEGION_PROJECTS=FIXTURE",
+			"BROKER_NATS_LISTENER_MACHINE_IDS=" + listenerMachineA + " " + listenerMachineB,
 			"BROKER_NATS_HOLD_READ=" + strconv.FormatBool(holdRead),
 			"BROKER_NATS_HOLD_SIGNING_KEYS=" + s.verifyKeys,
 			"BROKER_NATS_STREAMS_OPERATOR_MADE=true",
