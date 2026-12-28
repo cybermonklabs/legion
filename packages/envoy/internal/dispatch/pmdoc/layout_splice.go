@@ -78,9 +78,6 @@ const (
 	// causeFirstBlockChanged: the change moves which block is the document's first and that
 	// block holds front matter, which an agent edit's splice declines (G9).
 	causeFirstBlockChanged = "the document's first block changed"
-	// causeLeadingMarkMoved: a load ahead of a version meets a kept block whose content U+FEFF
-	// changes spelling at the start (VersionBlocks); a splice renders such a block (G10).
-	causeLeadingMarkMoved = "a byte order mark moved to or from the first place"
 )
 
 // Splice is the markdown, block offsets and layout of the document after a change to its top-level
@@ -113,9 +110,10 @@ const (
 // what a whole render reads; with the document's footnote labels, the layout's for the blocks the
 // change leaves alone and read for the ones it touched; with block k's other-list-marker flag,
 // from the marker classes of the blocks before it, as otherListMarkers gives it; and with the
-// span budget the whole one less every other block's charge leaves. Each kept block is its old
-// bytes, after the separator that ends the block before it. Splice answers ok false unless every
-// guard holds, each with the cause AgentSplice names it with:
+// span budget the whole one less the charges of the blocks the change keeps and of the blocks
+// rendered before it leaves. Each kept block is its old bytes, after the separator that ends the
+// block before it. Splice answers ok false unless every guard holds, each with the cause
+// AgentSplice names it with:
 //   - G0 l is incremental (finish), declining where it is not with the cause its render recorded
 //     (Layout.wholeCause), markdown is as long as l says, and offsets, in order, each lie inside
 //     the old blocks of one run;
@@ -136,10 +134,10 @@ const (
 //     rendered as the change's own blocks are, and so is every later block whose other-list-marker
 //     flag that then flips, which AgentSplice answers apart;
 //   - G6 no table a rendered block writes is cut short for want of budget (spansCutShort): a
-//     rendered block has the whole budget less every other block's charge, a deleted block's
-//     charge given back, which is what a whole render of the new document has there or less, so a
-//     block that writes its spans whole here writes them whole there, and the new total is the
-//     kept blocks' charges and the new ones;
+//     rendered block has the whole budget less the kept blocks' charges and the charges of the
+//     blocks rendered before it, which is what a whole render of the new document has there or
+//     less, so a block that writes its spans whole here writes them whole there, and the new
+//     total is the kept blocks' charges and the new ones;
 //   - G7 no rendered block writes a blank empty code block, so the whole render of the new document
 //     takes no second pass (render);
 //   - G8 each rendered block reads, is a block, validates as Validate validates it under the
@@ -339,6 +337,24 @@ func newBlocks(runs []BlockRun, old int) (blocks int, ok bool) {
 	return blocks, old == 0
 }
 
+// keptSpanCells is the cells the spans of the old blocks runs keeps charged in l's rendering,
+// which a splice reserves before it renders the change's blocks (G6).
+func (l *Layout) keptSpanCells(runs []BlockRun) int {
+	cells, old, at := 0, 0, 0
+	for _, run := range runs {
+		if run.Edit == BlockInserted {
+			continue
+		}
+		old += run.Blocks
+		for ; at < len(l.charges) && int(l.charges[at].block) < old; at++ {
+			if run.Edit == BlockKept {
+				cells += int(l.charges[at].cells)
+			}
+		}
+	}
+	return cells
+}
+
 type splicedRendering struct {
 	markdown string
 	offsets  []BlockOffset
@@ -390,7 +406,8 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		footnotes = footnotesOf(l.FootnoteLabels(), l.footnoteKeys())
 	}
 	next := newLayout(blocks)
-	next.spanCells = l.spanCells
+	keptCells := l.keptSpanCells(runs)
+	next.spanCells = keptCells
 	next.footnotes = footnotes
 	next.emptyRootAttrs = l.emptyRootAttrs
 	next.bareEmptyCode = l.bareEmptyCode
@@ -451,7 +468,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		markdown:    markdown,
 		offsets:     offsets,
 		read:        read,
-		r:           &renderer{manifest: captured.manifest, footnoteLabels: footnotes.set, spanBudget: maxSpanCells - l.spanCells},
+		r:           &renderer{manifest: captured.manifest, footnoteLabels: footnotes.set, spanBudget: maxSpanCells - keptCells},
 		next:        next,
 		old:         oldRecords,
 		records:     records,
@@ -499,13 +516,6 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 		case BlockDeleted:
 			if _, ok = s.takeOffsets(old, old+run.Blocks); !ok {
 				s.cause = causeNotSpliceable
-			}
-			// A deleted block's spans no longer charge the budget the blocks after it write
-			// within, and the new document's total no longer counts them (G6).
-			for index := old; index < old+run.Blocks; index++ {
-				charge := s.charge(index)
-				s.r.spanBudget += charge
-				next.spanCells -= charge
 			}
 			old += run.Blocks
 		case BlockChanged:

@@ -15,7 +15,8 @@ type spliceRow struct {
 }
 
 // agentSpliceRows are the changes the splice takes - a kept block starting with U+FEFF that moves
-// into or out of the first place, a deleted table whose spans charged cells, and a repeated
+// into or out of the first place, a deleted table whose spans charged cells, a table whose spans
+// charge more cells than the budget leaves beside its old charge moved earlier, and a repeated
 // footnote label added or deleted - and the two documents R1 lists whose every edit renders whole,
 // with the cause each such render records.
 func agentSpliceRows(t *testing.T) []spliceRow {
@@ -35,6 +36,12 @@ func agentSpliceRows(t *testing.T) []spliceRow {
 	charged := identified(document(paragraph("First paragraph."), spannedTable(2, 1, 1, "spans"), paragraph("Last paragraph.")))
 	add("a deleted table whose spans charged cells", charged,
 		newBlockChanger(charged, "deleted", "the table deleted").keep(1).remove().keep(1).done(), "")
+	// The table's spans charge 59,999 cells (999 beside the spanning cell and 1,000 in each of the
+	// 59 rows under it), so the budget less that charge leaves 40,001 for the table moved.
+	wide := spannedTable(1000, 60, 60, "spans")
+	movable := identified(document(paragraph("P."), paragraph("Q."), paragraph("S."), wide, paragraph("R.")))
+	add("a table charging 59,999 cells moved two blocks earlier", movable,
+		newBlockChanger(movable, "moved", "the table moved before Q").keep(1).insert(wide).keep(2).remove().keep(1).done(), "")
 
 	defined := identified(parsedTree(t, "Text[^a] here.\n\n[^a]: One.\n\nLast.\n"))
 	repeated := parsedTree(t, "[^a]: Two.\n").Children[0]
@@ -56,11 +63,12 @@ func agentSpliceRows(t *testing.T) []spliceRow {
 
 // TestTheAgentSpliceTakesWhatR1DoesNotListAndNamesWhatItDoes holds an agent edit's splice
 // (Layout.AgentSplice) to taking each of those changes - a kept block starting with U+FEFF that
-// moves into or out of the first place, a deleted table whose spans charged cells, and a
-// definition repeating an existing footnote label added or deleted - with the markdown, the block
-// offsets and the layout the whole render gives, on a layout whose records are measured and on
-// one holding the document's totals; and to declining an edit beside a blank empty code block, or
-// beside a table whose spans the budget cut short, with the cause R1 lists for it.
+// moves into or out of the first place, a deleted table whose spans charged cells, a table whose
+// spans charge more than half the budget moved earlier, and a definition repeating an existing
+// footnote label added or deleted - with the markdown, the block offsets and the layout the whole
+// render gives, on a layout whose records are measured and on one holding the document's totals;
+// and to declining an edit beside a blank empty code block, or beside a table whose spans the
+// budget cut short, with the cause R1 lists for it.
 func TestTheAgentSpliceTakesWhatR1DoesNotListAndNamesWhatItDoes(t *testing.T) {
 	t.Parallel()
 	for _, row := range agentSpliceRows(t) {

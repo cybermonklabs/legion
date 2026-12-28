@@ -54,8 +54,10 @@ func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDo
 // blocks than they count - is refused, rather than written as a document no caller asked for.
 // It refuses an element this build may not create yet, over the blocks it writes, as Update
 // does, and judges a `minutes` value by its block's place in the whole document it stores
-// (heldMinutes): where a written block holds such an element or such a value, it reads the held
-// document once (heldInFragment), and otherwise reads no block it does not write.
+// (heldMinutes). Such a value reads the held document once (heldInFragment). Such an element is
+// looked for first in the blocks the write replaces or deletes and the kept blocks the edit read
+// (heldNear), and the held document is read only where none of them holds it; otherwise the write
+// reads no block it does not write.
 func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidSparseDocument, runs []BlockRun) error {
 	if err := updateShape(txn, frag, want.valid.doc); err != nil {
 		return err
@@ -79,8 +81,14 @@ func UpdateDocumentBlocks(txn *crdt.Transaction, frag *crdt.YXmlFragment, want V
 	// A `minutes` value is paired by its block's place in the whole document the write stores
 	// (heldMinutes), which is held's blocks where the runs keep them and want's elsewhere.
 	document := heldInFragment(frag)
-	if err := refuseUncreatableIn(written, document, func() []*Node { return blocksAfter(document(), children, runs) }, nil); err != nil {
+	after := func() []*Node { return blocksAfter(document(), children, runs) }
+	if err := refuseSetMinutes(written, document, after); err != nil {
 		return err
+	}
+	if refuseUncreatableFragment(written, heldNear(frag, children, runs)) != nil {
+		if err := refuseUncreatableIn(written, document, after, nil); err != nil {
+			return err
+		}
 	}
 	elements := changedElements(frag, runs)
 	var buffers writeBuffers
@@ -229,6 +237,52 @@ func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
 	return sync.OnceValue(func() *Node {
 		held, _ := readDocument(frag, readTextInTransaction, false)
 		return held
+	})
+}
+
+// heldNear is the part of the document frag holds that a block write's elements are looked for
+// in before the whole of it (UpdateDocumentBlocks): the blocks runs change or delete, read in one
+// pass of the child iterator, and the blocks of children runs keep that the edit read, each of
+// which the caller guarantees is held's in its place. A block that does not read is left out, and
+// a part that does not validate is none.
+func heldNear(frag *crdt.YXmlFragment, children []*Node, runs []BlockRun) func() *Node {
+	return sync.OnceValue(func() *Node {
+		replaced := map[int]bool{}
+		var blocks []*Node
+		old, next := 0, 0
+		for _, run := range runs {
+			switch run.Edit {
+			case BlockKept:
+				for _, block := range children[next : next+run.Blocks] {
+					if !block.Unfilled() {
+						blocks = append(blocks, block)
+					}
+				}
+				old, next = old+run.Blocks, next+run.Blocks
+			case BlockChanged, BlockDeleted:
+				for index := old; index < old+run.Blocks; index++ {
+					replaced[index] = true
+				}
+				old += run.Blocks
+				if run.Edit == BlockChanged {
+					next += run.Blocks
+				}
+			case BlockInserted:
+				next += run.Blocks
+			}
+		}
+		if len(replaced) > 0 {
+			frag.EachChild(func(index int, child crdt.XMLNode) bool {
+				if element, ok := child.(*crdt.YXmlElement); ok && replaced[index] {
+					if block, err := readElement(element, readTextInTransaction, 1, false); err == nil {
+						blocks = append(blocks, block)
+					}
+				}
+				return true
+			})
+		}
+		near, _ := ValidateReadDocument(&Node{Type: "doc", Children: blocks})
+		return near.Node()
 	})
 }
 

@@ -21,7 +21,7 @@ import (
 
 var (
 	paritySeed  = flag.Uint64("parity.seed", 7430, "the seed of TestTheIncrementalPathAnswersWhatTheWholePathAnswers's generated cases")
-	parityCases = flag.Int("parity.cases", 300, "how many cases TestTheIncrementalPathAnswersWhatTheWholePathAnswers generates")
+	parityCases = flag.Int("parity.cases", 1000, "how many cases TestTheIncrementalPathAnswersWhatTheWholePathAnswers generates")
 )
 
 const operationSchemaAsk = ":::ask{#q1 urgency=\"low\" multiple=\"false\" state=\"open\"}\nWhich day?\n\n- Friday\n- Monday\n:::\n"
@@ -150,13 +150,19 @@ func TestAnOperationRendersUnderTheSchemaItTook(t *testing.T) {
 }
 
 // TestTheIncrementalPathAnswersWhatTheWholePathAnswers runs generated documents and sequences of
-// agent edit operations, with schema installs that respell a minutes attribute among them, through
-// the whole path and the incremental path, each carrying its own document and layout from one
-// operation to the next, once on a whole render's layout with measured records and once on that
-// layout holding carried totals. After each operation the two give the same found range, refusal,
-// read-back verdict, rendered markdown, token, layout block ends, block ids, flags, measured sizes
-// and task totals. The regression rows run beside the generated cases. -parity.seed and
-// -parity.cases set the seed and the number of generated cases.
+// agent edit operations, with schema installs that respell a task's minutes attribute among them,
+// through the whole path and the incremental path, each carrying its own document and layout from
+// one operation to the next, once on a whole render's layout with measured records and once on that
+// layout holding the totals a version stores of it (WithDocumentTotals), as production carries
+// them. Quotes are looked up as the edit API looks them up, list-marker quotes and occurrences
+// among them. After each operation the two give the same found range, refusal, read-back verdict,
+// rendered markdown, token, layout block ends, block ids, flags, each block's measured record,
+// measured sizes and task totals. Each install installs the schema the case does not hold, over a
+// document holding a task with minutes. The generated cases post, beside their seed and S, how many
+// operations of each arm took their markdown and layout from the splice and their verdict from the
+// blocks, and how many installs respelled the document, and fail where any of those is 0. The
+// regression rows run beside them, each holding the incremental path to the work it names.
+// -parity.seed and -parity.cases set the seed and the number of generated cases.
 //
 //nolint:paralleltest // It installs process-wide schemas.
 func TestTheIncrementalPathAnswersWhatTheWholePathAnswers(t *testing.T) {
@@ -175,14 +181,15 @@ func TestTheIncrementalPathAnswersWhatTheWholePathAnswers(t *testing.T) {
 
 	t.Run("generated", func(t *testing.T) {
 		seed, cases := *paritySeed, *parityCases
-		t.Logf("seed %d, S %d", seed, cases)
+		var tally parityTally
 		failed := 0
 		for index := range cases {
 			c, err := generateParityCase(contexts, seed, index)
 			if err != nil {
 				t.Fatalf("generate case %d of seed %d: %v", index, seed, err)
 			}
-			failure := c.run(contexts)
+			failure, ran := c.run(contexts)
+			tally.add(ran)
 			if failure == "" {
 				continue
 			}
@@ -191,18 +198,94 @@ func TestTheIncrementalPathAnswersWhatTheWholePathAnswers(t *testing.T) {
 				continue
 			}
 			shrunk := shrinkParityCase(c, contexts)
-			t.Errorf("%s: %s\n%s\nshrunk to:\n%s%s", c.name, failure, c.describe(contexts), shrunk.describe(contexts), shrunk.run(contexts))
+			again, _ := shrunk.run(contexts)
+			t.Errorf("%s: %s\n%s\nshrunk to:\n%s%s", c.name, failure, c.describe(contexts), shrunk.describe(contexts), again)
 		}
+		t.Logf("seed %d, S %d: %s", seed, cases, tally)
 		t.Logf("%d generated cases, %d of them failing", cases, failed)
+		for _, lack := range tally.lacking() {
+			t.Errorf("seed %d, S %d: %s", seed, cases, lack)
+		}
 	})
 
 	for _, row := range parityRegressionRows(t) {
 		t.Run("regression/"+row.name, func(t *testing.T) {
-			if failure := row.run(contexts); failure != "" {
+			failure, ran := row.run(contexts)
+			if failure != "" {
 				t.Errorf("%s\n%s", failure, row.describe(contexts))
+				return
+			}
+			if row.work == nil {
+				return
+			}
+			for arm, work := range ran.work {
+				if work != *row.work {
+					t.Errorf("%s arm: the incremental path did %+v; the row holds it to %+v\n%s", parityArms[arm], work, *row.work, row.describe(contexts))
+				}
 			}
 		})
 	}
+}
+
+var parityArms = [2]string{"measured records", "carried totals"}
+
+// parityWork is what one arm's incremental path did over the operations it wrote: how many it
+// wrote, how many of those took their markdown and layout from the splice (Layout.AgentSplice) and
+// their read-back verdict from the blocks (Layout.WriteReadsBackFromBlocks), and how many started
+// from a layout whose blocks do not each read as their own bytes alone (measuredBlocks).
+type parityWork struct {
+	written, spliced, fromBlocks, unmeasured int
+}
+
+// parityTally is what the cases of one run did: each arm's work, and how many installs the cases
+// made, how many of those found the document holding no task with minutes, and how many respelled
+// it.
+type parityTally struct {
+	work                         [2]parityWork
+	installs, unsized, respelled int
+}
+
+func (t *parityTally) add(other parityTally) {
+	for arm, work := range other.work {
+		t.work[arm].written += work.written
+		t.work[arm].spliced += work.spliced
+		t.work[arm].fromBlocks += work.fromBlocks
+		t.work[arm].unmeasured += work.unmeasured
+	}
+	t.installs += other.installs
+	t.unsized += other.unsized
+	t.respelled += other.respelled
+}
+
+func (t parityTally) String() string {
+	var b strings.Builder
+	for arm, work := range t.work {
+		fmt.Fprintf(&b, "%s arm: %d operations written, %d of them spliced, %d of them with the verdict from the blocks; ", parityArms[arm], work.written, work.spliced, work.fromBlocks)
+	}
+	fmt.Fprintf(&b, "%d installs, %d of them over a document holding no task with minutes, %d of them respelling the document", t.installs, t.unsized, t.respelled)
+	return b.String()
+}
+
+// lacking names each count of t a run must reach and does not: an arm none of whose operations
+// took its markdown and layout from the splice or its verdict from the blocks, an install over a
+// document holding no task with minutes, and no install that respelled the document.
+func (t parityTally) lacking() []string {
+	var lacks []string
+	for arm, work := range t.work {
+		if work.spliced == 0 {
+			lacks = append(lacks, fmt.Sprintf("no operation of the %s arm took its markdown and layout from the splice", parityArms[arm]))
+		}
+		if work.fromBlocks == 0 {
+			lacks = append(lacks, fmt.Sprintf("no operation of the %s arm took its read-back verdict from the blocks", parityArms[arm]))
+		}
+	}
+	if t.unsized > 0 {
+		lacks = append(lacks, fmt.Sprintf("%d installs found the document holding no task with minutes", t.unsized))
+	}
+	if t.respelled == 0 {
+		lacks = append(lacks, "no install respelled the document")
+	}
+	return lacks
 }
 
 type parityContexts [2]SchemaContext
@@ -215,17 +298,18 @@ func (p parityContexts) of(creatable bool) SchemaContext {
 }
 
 type parityOp struct {
-	kind      string
-	quote     string
-	heading   bool
-	with      string
-	block     string
-	after     bool
-	index     int
-	retype    string
-	attrs     map[string]any
-	creatable bool
-	mid       bool
+	kind       string
+	quote      string
+	occurrence *int
+	heading    bool
+	with       string
+	block      string
+	after      bool
+	index      int
+	retype     string
+	attrs      map[string]any
+	creatable  bool
+	mid        bool
 }
 
 func (op parityOp) String() string {
@@ -238,6 +322,9 @@ func (op parityOp) String() string {
 	}
 	if op.quote != "" {
 		parts = append(parts, fmt.Sprintf("quote=%q heading=%t after=%t", op.quote, op.heading, op.after))
+	}
+	if op.occurrence != nil {
+		parts = append(parts, fmt.Sprintf("occurrence=%d", *op.occurrence))
 	}
 	if op.with != "" {
 		parts = append(parts, fmt.Sprintf("with=%q", op.with))
@@ -257,6 +344,9 @@ type parityCase struct {
 	attrs     Attrs
 	blocks    []*Node
 	ops       []parityOp
+	// work is the work a regression row holds each arm's incremental path to, nil where it names
+	// none.
+	work *parityWork
 }
 
 func (c parityCase) tree() *Node {
@@ -284,36 +374,51 @@ func (c parityCase) describe(contexts parityContexts) string {
 	return b.String()
 }
 
-func (c parityCase) run(contexts parityContexts) string {
+func (c parityCase) run(contexts parityContexts) (string, parityTally) {
+	var tally parityTally
 	for _, totals := range []bool{false, true} {
-		if failure := c.runArm(contexts, totals); failure != "" {
-			return failure
+		if failure := c.runArm(contexts, totals, &tally); failure != "" {
+			return failure, tally
 		}
 	}
-	return ""
+	return "", tally
 }
 
-func (c parityCase) runArm(contexts parityContexts, totals bool) string {
-	arm := "measured records"
+func (c parityCase) runArm(contexts parityContexts, totals bool, tally *parityTally) string {
+	arm := 0
 	if totals {
-		arm = "carried totals"
+		arm = 1
 	}
 	contexts.of(true).publish()
 	wholeDoc, wholeFragment, err := parityYjs(c.tree())
 	if err != nil {
-		return fmt.Sprintf("%s: write the document into Yjs: %v", arm, err)
+		return fmt.Sprintf("%s: write the document into Yjs: %v", parityArms[arm], err)
 	}
 	incrementalDoc, incrementalFragment, err := parityYjs(c.tree())
 	if err != nil {
-		return fmt.Sprintf("%s: write the document into Yjs: %v", arm, err)
+		return fmt.Sprintf("%s: write the document into Yjs: %v", parityArms[arm], err)
 	}
 	whole := &wholeParitySide{ydoc: wholeDoc, frag: wholeFragment}
-	incremental := &incrementalParitySide{ydoc: incrementalDoc, frag: incrementalFragment, totals: totals}
+	incremental := &incrementalParitySide{ydoc: incrementalDoc, frag: incrementalFragment, totals: totals, work: &tally.work[arm]}
 	creatable := c.creatable
 	var pending *bool
 	wholeNames, incrementalNames := map[string]string{}, map[string]string{}
 	for index, op := range c.ops {
 		if op.kind == "install" {
+			if !totals {
+				from := creatable
+				if pending != nil {
+					from = *pending
+				}
+				tally.installs++
+				sized, respelled := whole.install(contexts.of(from), contexts.of(op.creatable))
+				if !sized {
+					tally.unsized++
+				}
+				if respelled {
+					tally.respelled++
+				}
+			}
 			if op.mid {
 				target := op.creatable
 				pending = &target
@@ -338,7 +443,7 @@ func (c parityCase) runArm(contexts parityContexts, totals bool) string {
 		if pending != nil {
 			creatable, pending = *pending, nil
 		}
-		where := fmt.Sprintf("%s, operation %d (%s)", arm, index, op)
+		where := fmt.Sprintf("%s, operation %d (%s)", parityArms[arm], index, op)
 		if want.panicked != "" || got.panicked != "" {
 			return fmt.Sprintf("%s: the whole path panics with %q and the incremental path with %q", where, want.panicked, got.panicked)
 		}
@@ -368,6 +473,10 @@ type parityLayout struct {
 	offsets    []BlockOffset
 	totals     DocumentTotals
 	totalsHeld bool
+	// blocks is each block's measured record (measuredBlock), "" for a block the layout holds
+	// none of, and everyBlock says it holds every block's.
+	blocks     []string
+	everyBlock bool
 	tasks      TaskProgress
 	tasksHeld  bool
 	taskIDs    string
@@ -376,6 +485,7 @@ type parityLayout struct {
 func parityLayoutOf(schema SchemaContext, offsets []BlockOffset, layout *Layout) parityLayout {
 	answer := parityLayout{ends: layout.ends, flags: layout.flags, offsets: offsets}
 	answer.totals, answer.totalsHeld = layout.DocumentTotals()
+	answer.blocks, answer.everyBlock = parityBlocks(layout)
 	answer.tasks, answer.tasksHeld = layout.TasksRecorded()
 	ids, err := layout.StoredTaskIDs().IDsForContext(schema)
 	if err != nil {
@@ -384,6 +494,62 @@ func parityLayoutOf(schema SchemaContext, offsets []BlockOffset, layout *Layout)
 		answer.taskIDs = fmt.Sprint(slices.Collect(ids))
 	}
 	return answer
+}
+
+// parityBlocks is the measured record of each block of layout, the one its records hold where
+// they are measured and the one its edit measured where it holds totals, "" for a block it holds
+// no record of, and whether it holds every block's.
+func parityBlocks(layout *Layout) ([]string, bool) {
+	blocks := make([]string, len(layout.ends))
+	if records := layout.measuredRecords(); records != nil {
+		for index := range blocks {
+			if index >= len(records.blocks) || index >= len(records.since) {
+				return blocks, false
+			}
+			block := measuredBlock{record: records.blocks[index], since: records.since[index]}
+			for _, stored := range records.stored {
+				if int(stored.block) == index {
+					block.stored = stored
+				}
+			}
+			for _, held := range records.uncreatable {
+				if int(held.block) == index {
+					block.elements = held.elements
+				}
+			}
+			blocks[index] = fmt.Sprintf("%+v", block)
+		}
+		return blocks, true
+	}
+	if layout.HoldsDocumentTotals() {
+		for index, block := range layout.partial.blocks {
+			if index < 0 || index >= len(blocks) {
+				continue
+			}
+			if block.stored.nonEmpty() {
+				block.stored.block = int32(index)
+			}
+			blocks[index] = fmt.Sprintf("%+v", block)
+		}
+	}
+	return blocks, false
+}
+
+// parityBlocksDiff is the first block whose record the incremental path holds otherwise than the
+// whole path measures it, which holds every block's: where the incremental layout holds every
+// block's record, each must be the whole path's, and where it holds totals, each record its edit
+// measured must be.
+func parityBlocksDiff(want, got parityLayout) string {
+	if len(want.blocks) != len(got.blocks) {
+		return fmt.Sprintf("the whole path records %d blocks, the incremental path %d", len(want.blocks), len(got.blocks))
+	}
+	for index, record := range got.blocks {
+		if record == "" && !got.everyBlock || record == want.blocks[index] {
+			continue
+		}
+		return fmt.Sprintf("block %d: the whole path measures %s, the incremental path holds %q", index, want.blocks[index], record)
+	}
+	return ""
 }
 
 func (a parityAnswer) renamed(names map[string]string, minted string) parityAnswer {
@@ -410,6 +576,10 @@ func (a parityAnswer) renamed(names map[string]string, minted string) parityAnsw
 		}
 	}
 	a.layout.offsets = offsets
+	a.layout.blocks = slices.Clone(a.layout.blocks)
+	for index := range a.layout.blocks {
+		a.layout.blocks[index] = replace(a.layout.blocks[index])
+	}
 	a.found, a.refusal, a.verdict, a.markdown, a.layout.taskIDs = replace(a.found), replace(a.refusal), replace(a.verdict), replace(a.markdown), replace(a.layout.taskIDs)
 	return a
 }
@@ -427,6 +597,7 @@ func parityDiff(want, got parityAnswer) string {
 		{"layout block ends", want.layout.ends, got.layout.ends},
 		{"block ids (offsets)", want.layout.offsets, got.layout.offsets},
 		{"flags", want.layout.flags, got.layout.flags},
+		{"measured records", "", parityBlocksDiff(want.layout, got.layout)},
 		{"measured sizes", fmt.Sprintf("%+v held=%t", want.layout.totals, want.layout.totalsHeld), fmt.Sprintf("%+v held=%t", got.layout.totals, got.layout.totalsHeld)},
 		{"task totals", fmt.Sprintf("%+v held=%t ids %s", want.layout.tasks, want.layout.tasksHeld, want.layout.taskIDs), fmt.Sprintf("%+v held=%t ids %s", got.layout.tasks, got.layout.tasksHeld, got.layout.taskIDs)},
 	} {
@@ -479,7 +650,7 @@ func parityToken(schema SchemaContext, tree *Node) (string, error) {
 
 type paritySide interface {
 	begin(schema SchemaContext) error
-	locate(quote string, heading bool) (Range, error)
+	locate(quote string, heading bool, occurrence *int) (Range, error)
 	need(r Range) error
 	needBlock(id string) error
 	valid(operation string) (parityValid, error)
@@ -528,7 +699,7 @@ func parityOperate(side paritySide, schema SchemaContext, op parityOp, mid func(
 
 func parityApply(side paritySide, schema SchemaContext, op parityOp, answer *parityAnswer) (*SparseDocument, error) {
 	locate := func(heading bool) (Range, error) {
-		r, err := side.locate(op.quote, heading)
+		r, err := side.locate(op.quote, heading, op.occurrence)
 		answer.found = parityRange(r, err)
 		if err != nil {
 			return Range{}, err
@@ -679,16 +850,59 @@ func (w *wholeParitySide) begin(schema SchemaContext) error {
 	return err
 }
 
-func (w *wholeParitySide) locate(quote string, heading bool) (Range, error) {
+func (w *wholeParitySide) locate(quote string, heading bool, occurrence *int) (Range, error) {
 	valid, err := w.schema.ValidateDocument(w.before, "FindQuote")
 	if err != nil {
 		return Range{}, err
 	}
 	if heading {
-		return valid.FindHeading(quote, nil)
+		return valid.FindHeading(quote, occurrence)
 	}
-	r, _, err := valid.EditQuoteFinder().FindSpelling(quote, nil, nil)
-	return r, err
+	finder := valid.EditQuoteFinder()
+	return parityCascade(quote, occurrence, finder.FindWritten, func(quote string, occurrence *int) (Range, error) {
+		r, _, err := finder.FindListItem(quote, occurrence)
+		return r, err
+	}, func(quote string, occurrence *int) (Range, error) {
+		r, _, err := finder.FindSpelling(quote, occurrence, nil)
+		return r, err
+	})
+}
+
+// parityCascade is the edit API's lookup of a quote (resolveEditQuote): a quote that opens with a
+// list marker is looked up as written text, then as a list item, and every quote as its spelling
+// last; a lookup that matched something answers, refused or not.
+func parityCascade(quote string, occurrence *int, written, listItem, spelling func(quote string, occurrence *int) (Range, error)) (Range, error) {
+	if ParseListItemQuote(quote).Text != "" {
+		for _, lookup := range []func(string, *int) (Range, error){written, listItem} {
+			r, err := lookup(quote, occurrence)
+			var missing *ErrQuoteNotFound
+			if err == nil || !errors.As(err, &missing) || missing.Matches != 0 {
+				return r, err
+			}
+		}
+	}
+	return spelling(quote, occurrence)
+}
+
+// install reports, for an install of to after from, whether the document the whole path holds has
+// a task holding minutes, and whether the install respells it: its rendering under to is other
+// than its rendering under from.
+func (w *wholeParitySide) install(from, to SchemaContext) (sized, respelled bool) {
+	_ = w.ydoc.TransactE(func(txn *crdt.Transaction) error {
+		tree, err := from.ReadInTransaction(txn, w.frag)
+		if err != nil {
+			return err
+		}
+		Walk(tree, func(node *Node) bool {
+			sized = sized || node.Type == "plan_task" && node.Attrs.Block["size"] != nil
+			return !sized
+		})
+		before, _ := from.Render(tree)
+		after, _ := to.Render(tree)
+		respelled = before != after
+		return nil
+	})
+	return sized, respelled
 }
 
 func (w *wholeParitySide) need(Range) error { return nil }
@@ -810,6 +1024,7 @@ type incrementalParitySide struct {
 	ydoc     *crdt.Doc
 	frag     *crdt.YXmlFragment
 	totals   bool
+	work     *parityWork
 	markdown string
 	offsets  []BlockOffset
 	layout   *Layout
@@ -873,18 +1088,22 @@ func (s *incrementalParitySide) begin(schema SchemaContext) error {
 	return nil
 }
 
+// render is the rendering a whole render of tree leaves the incremental path: its layout with
+// every block's record measured, or, in the carried-totals arm, with no block measured and the
+// totals a version stores of that rendering, which is what production carries (WithDocumentTotals).
+// A measure that fails there leaves the layout holding neither, as production's does.
 func (s *incrementalParitySide) render(tree *Node) error {
 	markdown, offsets, layout, err := s.schema.RenderWithLayout(tree)
 	if err != nil {
 		return err
 	}
-	if s.totals {
-		layout, err = layout.WithMeasuredTotals(markdown, blocksOf(tree))
-	} else {
-		err = layout.MeasureBlocks(markdown, blocksOf(tree))
-	}
-	if err != nil {
-		return err
+	if !s.totals {
+		if err := layout.MeasureBlocks(markdown, blocksOf(tree)); err != nil {
+			return err
+		}
+	} else if _, _, measured, err := s.schema.RenderWithLayout(tree); err == nil && measured.MeasureBlocks(markdown, blocksOf(tree)) == nil {
+		totals, _ := measured.DocumentTotals()
+		layout = layout.WithDocumentTotals(totals)
 	}
 	s.markdown, s.offsets, s.layout = markdown, offsets, layout
 	return nil
@@ -929,12 +1148,21 @@ func (s *incrementalParitySide) finder(doc *SparseDocument) *LiveFinder {
 	return s.schema.NewSubstitutedFinder(s.txn, s.frag, runs, blocks)
 }
 
-func (s *incrementalParitySide) locate(quote string, heading bool) (Range, error) {
+func (s *incrementalParitySide) locate(quote string, heading bool, occurrence *int) (Range, error) {
 	finder := s.finder(s.doc)
 	if heading {
-		return finder.Heading(quote, nil)
+		return finder.Heading(quote, occurrence)
 	}
-	r, needle, err := finder.FindSpelling(quote, nil, nil)
+	return parityCascade(quote, occurrence, finder.FindWritten, func(quote string, occurrence *int) (Range, error) {
+		return s.spelled(finder.FindListItem(quote, occurrence))
+	}, func(quote string, occurrence *int) (Range, error) {
+		return s.spelled(finder.FindSpelling(quote, occurrence, nil))
+	})
+}
+
+// spelled is the range a streamed lookup found, with the block it lies in read and its markdown
+// needle spelled there, as the edit API's locator reads it (sparseLocator.spelled).
+func (s *incrementalParitySide) spelled(r Range, needle string, err error) (Range, error) {
 	if err != nil || needle == "" {
 		return r, err
 	}
@@ -1058,7 +1286,8 @@ func (s *incrementalParitySide) finish(out *SparseDocument, answer *parityAnswer
 		return
 	}
 	runs, _ := out.Runs(len(s.stand))
-	if !s.edit.WriteReadsBackFromBlocks(s.doc, out, runs) {
+	fromBlocks := s.edit.WriteReadsBackFromBlocks(s.doc, out, runs)
+	if !fromBlocks {
 		if err := s.fillAll(); err != nil {
 			answer.refusal = parityError("read: ", err)
 			return
@@ -1103,6 +1332,16 @@ func (s *incrementalParitySide) finish(out *SparseDocument, answer *parityAnswer
 			return
 		}
 	}
+	s.work.written++
+	if ok {
+		s.work.spliced++
+	}
+	if fromBlocks {
+		s.work.fromBlocks++
+	}
+	if !s.edit.measuredBlocks {
+		s.work.unmeasured++
+	}
 	answer.markdown, answer.token, answer.layout = s.markdown, token, parityLayoutOf(s.schema, s.offsets, s.layout)
 }
 
@@ -1130,7 +1369,8 @@ func shrinkParityCase(c parityCase, contexts parityContexts) parityCase {
 	budget := 200
 	fails := func(candidate parityCase) bool {
 		budget--
-		return candidate.run(contexts) != ""
+		failure, _ := candidate.run(contexts)
+		return failure != ""
 	}
 	for progress := true; progress && budget > 0; {
 		progress = false
@@ -1167,10 +1407,17 @@ func generateParityCase(contexts parityContexts, seed uint64, index int) (parity
 	if err != nil {
 		return c, err
 	}
-	for count := 1 + rng.IntN(6); len(c.ops) < count; {
-		if op, ok := facts.operation(rng); ok {
-			c.ops = append(c.ops, op)
+	schema := c.creatable
+	for count := 1 + rng.IntN(6); len(c.ops) < count || c.ops[len(c.ops)-1].kind == "install"; {
+		op, ok := facts.operation(rng)
+		if !ok {
+			continue
 		}
+		if op.kind == "install" {
+			op.creatable = !schema
+			schema = op.creatable
+		}
+		c.ops = append(c.ops, op)
 	}
 	return c, nil
 }
@@ -1271,6 +1518,10 @@ type parityFacts struct {
 	texts, lines, headings          []string
 	tops, items, typed, tables, all []string
 	lists                           [][]parityListItem
+	// markers are the rendered lines that open with a list marker. retypable and removable are
+	// tops and all without the task blocks, which every install needs to respell the document.
+	markers              []string
+	retypable, removable []string
 }
 
 type parityListItem struct {
@@ -1282,6 +1533,9 @@ func parityFactsOf(tree *Node, schema SchemaContext) (parityFacts, error) {
 	for _, block := range tree.Children {
 		if id := block.ID(); id != "" {
 			facts.tops = append(facts.tops, id)
+			if block.Type != "plan_task" {
+				facts.retypable = append(facts.retypable, id)
+			}
 			if block.Type == "table" {
 				facts.tables = append(facts.tables, id)
 			}
@@ -1335,12 +1589,16 @@ func parityFactsOf(tree *Node, schema SchemaContext) (parityFacts, error) {
 	for line := range strings.SplitSeq(markdown, "\n") {
 		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, ":::") && !strings.HasPrefix(line, "| -") {
 			facts.lines = append(facts.lines, line)
+			if ParseListItemQuote(line).Text != "" {
+				facts.markers = append(facts.markers, line)
+			}
 		}
 	}
-	if len(facts.texts) == 0 || len(facts.tops) == 0 {
-		return facts, fmt.Errorf("the document holds no text or no block id:\n%s", markdown)
+	if len(facts.texts) == 0 || len(facts.retypable) == 0 {
+		return facts, fmt.Errorf("the document holds no text or no block id beside its task:\n%s", markdown)
 	}
 	facts.all = slices.Concat(facts.tops, facts.items)
+	facts.removable = slices.Concat(facts.retypable, facts.items)
 	return facts, nil
 }
 
@@ -1357,18 +1615,43 @@ func parityWords(rng *rand.Rand, text string) string {
 	return strings.Join(words[from:from+1+rng.IntN(len(words)-from)], " ")
 }
 
+// quote is a quote of the document an operation locates: a textblock's text, some of its words,
+// one of them, its text up to the line feed, some words of a rendered line, or a rendered line that
+// opens with a list marker - as written, or with its item's text behind a marker of either kind
+// and no checkbox, which the edit API looks up as a list item.
 func (f parityFacts) quote(rng *rand.Rand) string {
 	text := parityPick(rng, f.texts)
-	switch rng.IntN(4) {
+	switch rng.IntN(6) {
 	case 0:
 		return text
 	case 1:
 		return parityWords(rng, text)
 	case 2:
 		return strings.TrimRight(text, " ") + "\n"
+	case 3:
+		if words := strings.Fields(text); len(words) > 0 {
+			return parityPick(rng, words)
+		}
+		return text
+	case 4:
+		if len(f.markers) > 0 {
+			line := parityPick(rng, f.markers)
+			return parityPick(rng, []string{line, "- " + ParseListItemQuote(line).Text, "1. " + ParseListItemQuote(line).Text})
+		}
+		fallthrough
 	default:
 		return parityWords(rng, parityPick(rng, f.lines))
 	}
+}
+
+// parityOccurrence is the occurrence an operation's quote selects: none for half the operations,
+// the first, second or third match for the others.
+func parityOccurrence(rng *rand.Rand) *int {
+	if rng.IntN(2) == 0 {
+		return nil
+	}
+	occurrence := rng.IntN(3)
+	return &occurrence
 }
 
 func (f parityFacts) anchor(rng *rand.Rand) (string, bool) {
@@ -1409,7 +1692,7 @@ func (f parityFacts) operation(rng *rand.Rand) (parityOp, bool) {
 		op.block = parityPick(rng, f.typed)
 		op.with = parityPick(rng, []string{"Inserted into.", "- Option"})
 	case "delete_block":
-		op.block = parityPick(rng, f.all)
+		op.block = parityPick(rng, f.removable)
 	case "delete_text":
 		op.quote = f.quote(rng)
 	case "move":
@@ -1420,7 +1703,7 @@ func (f parityFacts) operation(rng *rand.Rand) (parityOp, bool) {
 		op.block = parityPick(rng, f.all)
 		op.quote, op.heading = f.anchor(rng)
 	case "retype":
-		op.block = parityPick(rng, f.tops)
+		op.block = parityPick(rng, f.retypable)
 		op.retype, op.attrs = "callout", map[string]any{"kind": "warning", "title": "Retyped"}
 	case "delete_row", "delete_column":
 		if len(f.tables) == 0 {
@@ -1428,7 +1711,10 @@ func (f parityFacts) operation(rng *rand.Rand) (parityOp, bool) {
 		}
 		op.block, op.index = parityPick(rng, f.tables), rng.IntN(3)
 	case "install":
-		op.creatable, op.mid = rng.IntN(2) == 0, rng.IntN(2) == 0
+		op.mid = rng.IntN(2) == 0
+	}
+	if op.quote != "" {
+		op.occurrence = parityOccurrence(rng)
 	}
 	return op, true
 }
@@ -1475,11 +1761,16 @@ func parityRegressionRows(t *testing.T) []parityCase {
 	deleteTop := func(index int) func(*Node) parityOp {
 		return func(tree *Node) parityOp { return parityOp{kind: "delete_block", block: tree.Children[index].ID()} }
 	}
+	doing := func(c parityCase, work parityWork) parityCase {
+		c.work = &work
+		return c
+	}
 	return []parityCase{
 		parityRow("a quote that ends at a paragraph's trailing white space", parsedTree(t, "Ship it.&#32;\n\nAfter.\n"), replace("Ship it.\n", "Shipped.")),
 		parityRow("a quote that ends at a list item's trailing white space", parsedTree(t, "- Ship it.&#32;\n- Other.\n\nAfter.\n"), replace("Ship it.\n", "Shipped.")),
 		parityRow("a quote that ends at a heading's trailing white space", parsedTree(t, "## Ship it.&#32;\n\nAfter.\n"), replace("Ship it.\n", "Shipped.")),
-		parityRow("a heading inserted after a code span holding a ~~~ fence", parsedTree(t, "Fence `~~~` here.\n\nAfter.\n"), insert("Fence", true, "## New heading")),
+		doing(parityRow("a heading inserted after a code span whose line break starts a heading", document(paragraphOf(textOf("a\n# b", Mark{Type: "inlineCode"})), paragraph("x")), insert("x", false, "## New heading")),
+			parityWork{written: 1, unmeasured: 1}),
 		parityRow("a two-paragraph list item moved into a loose list", parsedTree(t, "* x\n\n* y\n\nBetween.\n\n- p one\n\n  p two\n"), moveItem("p one", "x", true)),
 		parityRow("a two-paragraph list item moved out of a loose list into a tight list", parsedTree(t, "* p one\n\n  p two\n\n* r\n\nBetween.\n\n- s\n- t\n"), moveItem("p one", "s", true)),
 		parityRow("a block whose text starts with U+FEFF moved to the first place", document(paragraph("First."), paragraph("\ufeffSecond."), paragraph("Third.")), moveTop(1, "First.", false)),
@@ -1490,6 +1781,15 @@ func parityRegressionRows(t *testing.T) []parityCase {
 		parityRow("a footnote definition inserted before a paragraph", parsedTree(t, "Plain 2 with **strong 2** and *emphasis 2* and [a link 2](https://example.com/2) and `code 2`.\n"), insert("and `code 2`.", false, "[^a]: Added.")),
 		parityRow("a deleted table whose spans charged cells", document(paragraph("First paragraph."), spannedTable(2, 1, 1, "spans"), paragraph("Last paragraph.")), deleteTop(1)),
 		parityRow("a definition repeating an existing footnote label in the same spelling added", parsedTree(t, "Text[^a] here.\n\n[^a]: One.\n\nLast.\n"), insert("One.", true, "[^a]: Two.")),
-		parityRow("a definition repeating an existing footnote label in the same spelling deleted", parsedTree(t, "Text[^a] here.\n\n[^a]: One.\n\n[^a]: Two.\n\nLast.\n"), deleteTop(2)),
+		doing(parityRow("a definition repeating an existing footnote label in the same spelling deleted", parsedTree(t, "Text[^a] here.\n\n[^a]: One.\n\n[^a]: Two.\n\nLast.\n"), deleteTop(2)),
+			parityWork{written: 1, spliced: 1, fromBlocks: 1}),
+		doing(parityRow("a footnote definition's text edited, its label kept, a kept paragraph calling it", parsedTree(t, "Text[^a] here.\n\n[^a]: One.\n\nLast.\n"), replace("One.", "Uno.")),
+			parityWork{written: 1, spliced: 1, fromBlocks: 1}),
+		doing(parityRow("the only definition of a label a kept paragraph references deleted", parsedTree(t, "Text[^a] here.\n\n[^a]: One.\n\nLast.\n"), deleteTop(1)),
+			parityWork{}),
+		parityRow("the document's only block deleted", parsedTree(t, "Only.\n"), deleteTop(0)),
+		parityRow("the document's only block, a footnote definition, deleted", parsedTree(t, "[^a]: Note.\n"), deleteTop(0)),
+		doing(parityRow("a plain paragraph inserted first", document(paragraph("First."), paragraph("Second.")), insert("First.", false, "New paragraph.")),
+			parityWork{written: 1, spliced: 1, fromBlocks: 1}),
 	}
 }

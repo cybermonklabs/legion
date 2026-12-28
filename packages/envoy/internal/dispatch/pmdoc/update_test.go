@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"bytes"
+	"errors"
 	"strings"
 	"testing"
 
@@ -41,6 +42,69 @@ func TestUpdateFromEmptyEqualsAuthoredByBrowser(t *testing.T) {
 				t.Fatalf("y-prosemirror decodes Go-authored bytes differently\n got: %s\nwant: %s", actual, expected)
 			}
 		})
+	}
+}
+
+// TestABlockWriteKeepingAStagedAttributeReadsNoBlockItKeeps holds a block write
+// (UpdateDocumentBlocks) of a task that keeps the staged attribute it holds - its workspace, which
+// this build reads and cannot create - to reading none of the blocks it keeps: beside a kept block
+// of a type this build does not read, which a read of the whole document refuses, the write is
+// taken. A task given the workspace a kept task holds is taken too, that kept task read for it,
+// and one given a workspace no block holds is refused.
+//
+//nolint:paralleltest // it makes this process create the staged elements while it writes each seed.
+func TestABlockWriteKeepingAStagedAttributeReadsNoBlockItKeeps(t *testing.T) {
+	task := func(id, workspace, body string) string {
+		if workspace != "" {
+			workspace = ` workspace="` + workspace + `"`
+		}
+		return ":::plan_task{#" + id + ` steps="implementer"` + workspace + "}\n" + body + "\n:::\n"
+	}
+	for _, row := range []struct {
+		name, seed, wanted string
+		unreadKept, refuse bool
+	}{
+		{"a task keeping its workspace beside a block this build does not read", task("build", "worktree", "Build the parser."), task("build", "worktree", "Build the parser, edited."), true, false},
+		{"a task given the workspace a kept task holds", task("build", "", "Build the parser.") + "\n" + task("review", "worktree", "Review it."), task("build", "worktree", "Build the parser."), false, false},
+		{"a task given a workspace no block holds", task("build", "", "Build the parser.") + "\nAfter.\n", task("build", "worktree", "Build the parser."), false, true},
+	} {
+		seed, err := Parse(row.seed)
+		if err != nil {
+			t.Fatalf("%s: the seed: %v", row.name, err)
+		}
+		doc := crdt.New(crdt.WithClientID(1))
+		fragment := doc.GetXmlFragment("prosemirror")
+		restore := CreateStagedForTest()
+		err = doc.TransactE(func(txn *crdt.Transaction) error {
+			if err := Update(txn, fragment, seed); err != nil {
+				return err
+			}
+			if row.unreadKept {
+				fragment.InsertElement(txn, 1, crdt.NewYXmlElement("block_from_a_newer_build"))
+			}
+			return nil
+		})
+		restore()
+		if err != nil {
+			t.Fatalf("%s: write the seed: %v", row.name, err)
+		}
+		wanted, err := Parse(row.wanted)
+		if err != nil {
+			t.Fatalf("%s: the edit: %v", row.name, err)
+		}
+		kept := StandIn(1, 2)
+		if !row.unreadKept {
+			kept = StandIn(1, nodeSize(seed.Children[1]))
+		}
+		want, err := ValidateDocument(document(wanted.Children[0], kept), "the edit")
+		if err != nil {
+			t.Fatalf("%s: validate the edit: %v", row.name, err)
+		}
+		runs := []BlockRun{{Edit: BlockChanged, Blocks: 1}, {Edit: BlockKept, Blocks: 1}}
+		err = doc.TransactE(func(txn *crdt.Transaction) error { return UpdateDocumentBlocks(txn, fragment, want.Sparse(), runs) })
+		if row.refuse != errors.Is(err, ErrSchema) || !row.refuse && err != nil {
+			t.Errorf("%s: UpdateDocumentBlocks answers %v; want a refusal: %t", row.name, err, row.refuse)
+		}
 	}
 }
 
