@@ -17,6 +17,7 @@
       "scripts/third-party-notices.ts",
       "scripts/bundled-dependencies.ts",
       "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts",
       "patches/"
     ],
     "paths": [
@@ -40,6 +41,7 @@
       "scripts/third-party-notices.ts",
       "scripts/bundled-dependencies.ts",
       "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts",
       "patches/"
     ]
   },
@@ -55,6 +57,7 @@
       "scripts/third-party-notices.ts",
       "scripts/bundled-dependencies.ts",
       "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts",
       "patches/"
     ],
     "paths": [
@@ -72,6 +75,40 @@
       "scripts/third-party-notices.ts",
       "scripts/bundled-dependencies.ts",
       "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts",
+      "patches/"
+    ]
+  },
+  "pi_dispatch": {
+    "npm": ["@sjawhar/pi-dispatch"],
+    "patch_paths": [
+      "skills/asking-well/",
+      "skills/dispatch-decision-support/",
+      "skills/dispatch-first/",
+      "skills/dispatch-writing-specs/",
+      "skills/spec-statement-review/",
+      "skills/using-dispatch/",
+      "scripts/third-party-notices.ts",
+      "scripts/bundled-dependencies.ts",
+      "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts",
+      "patches/"
+    ],
+    "paths": [
+      "plugins/pi-dispatch/",
+      "packages/envoy-client/",
+      "packages/contracts/",
+      "packages/cipher-client/",
+      "skills/asking-well/",
+      "skills/dispatch-decision-support/",
+      "skills/dispatch-first/",
+      "skills/dispatch-writing-specs/",
+      "skills/spec-statement-review/",
+      "skills/using-dispatch/",
+      "scripts/third-party-notices.ts",
+      "scripts/bundled-dependencies.ts",
+      "scripts/pi-plugin-prepack.sh",
+      "scripts/plugin-skills.ts",
       "patches/"
     ]
   },
@@ -85,6 +122,7 @@
       "packages/pi-legion/agents/",
       "skills/",
       "scripts/third-party-notices.ts",
+      "scripts/plugin-skills.ts",
       "patches/"
     ],
     "paths": [
@@ -96,6 +134,7 @@
       "packages/pi-legion/agents/",
       "skills/",
       "scripts/third-party-notices.ts",
+      "scripts/plugin-skills.ts",
       "patches/"
     ]
   },
