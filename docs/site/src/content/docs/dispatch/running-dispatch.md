@@ -49,9 +49,10 @@ A permission is in use while any listed operation can use it. To compare the lis
 - A deny takes away a part of a permission. If it covers everything that an operation's pattern matches, the
   program loses that operation, so do not add it. If it covers only a part, the list does not say whether the
   program uses that part. Treat that part as in use until you have read the code. The listener's
-  `notifications.>` is such a pattern, since a caller of its publish route names the topic. There the code
-  cannot settle it: also ask who publishes on the topic. `dispatch-grant.json` does not hold the denies that
-  the auth service or a hub adds to the user.
+  `notifications.>` is such a pattern, since a caller of its publish route names the topic. The route refuses
+  some topics itself, but the listener publishes on some of those on its own, so read the code for them. For
+  the others, the code cannot settle it: also ask who publishes on the topic. `dispatch-grant.json` does not
+  hold the denies that the auth service or a hub adds to the user.
 - An operation with a `queue` uses the permission written as the subject, a space and the queue. A `*` or `>` in
   the permission's queue matches as it does in a subject. If the user has no permission with a queue for that
   subject, the operation uses the permission written as the subject alone.

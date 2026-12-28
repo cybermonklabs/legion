@@ -19,14 +19,14 @@
 // each entry of Dispatch's grant that no need uses, with the reason, so a permission added for a new
 // call must be declared here or explained there. A permission that is granted ahead of its code is in no
 // image's declaration, so its absence says nothing against it. infra/core's
-// TestDispatchRequirementsOnRealServers runs each program with its needs as its whole grant: the
-// server refuses an operation that is missing here and that the run reaches. The test records each need
-// that its run does not reach, and those rest on reading the code alone. So a need can be missing here
-// while each test passes.
+// TestDispatchRequirementsOnRealServers runs each program with its needs as its whole grant, less what
+// Dispatch's user is denied: the server refuses an operation that is missing here or denied, and that
+// the run reaches. The test records each need that its run does not reach, and those rest on reading the
+// code alone. So a need can be missing here while each test passes.
 //
 // The auth service adds denies to Dispatch's grant. internal/cipher/natscallout's
-// TestDispatchsIssuedUserMayPerformWhatItsBuildDeclares compares the needs with the user it issues, and
-// names each deny that reaches a part of a wide need such as notifications.>.
+// TestDispatchsIssuedUserMayPerformWhatItsBuildDeclares compares the needs with the user it issues. It
+// lets a deny take a part out of notifications.> and out of no other need.
 package dispatchneeds
 
 import (

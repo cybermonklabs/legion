@@ -106,6 +106,30 @@ func TestDispatchRequirementsOnRealServers(t *testing.T) {
 			return log, refusal.MatchString(log)
 		})
 	})
+	// The control for the denies, with a lane from each place that adds one: natsgrant.Dispatch denies the first
+	// itself, and natsgrant.FamilyDeny adds the second. The need notifications.> covers both, so the needs alone
+	// show nothing.
+	t.Run("a publish on a lane that Dispatch's user is denied is found", func(t *testing.T) {
+		t.Parallel()
+		live := startRequirementsServer(t, needs[dispatchneeds.Listener])
+		published := []operation{
+			{act: dispatchneeds.Publish, subject: bus.SessionResumeSubject("ses_example")},
+			{act: dispatchneeds.Publish, subject: bus.KeptSessionPrefix + "ses_example"},
+		}
+		asProgram, _ := connect(t, live.uri, "")
+		require.NoError(t, asProgram.Publish("notifications.team.deploy-squad", nil))
+		for _, made := range published {
+			require.True(t, slices.ContainsFunc(needs[dispatchneeds.Listener], func(need dispatchneeds.Need) bool { return meets(made, need) }))
+			require.NoError(t, asProgram.Publish(made.subject, nil))
+		}
+		require.NoError(t, asProgram.FlushWithContext(testnats.Context(t)))
+		testwait.Until(t, "the server to refuse each denied publish", func() (string, bool) {
+			log := live.server.Output.String()
+			return log, len(tracedRefusal.FindAllString(log, -1)) == len(published)
+		})
+		seen := tracedOperations(t, live.server.Output.String())
+		require.Equal(t, published, unmet(seen, needs[dispatchneeds.Listener], nil))
+	})
 	// Each program runs here with the other's needs as its whole grant, so this fails if one list would serve both.
 	t.Run("each program is refused an operation of its own list under the other's", func(t *testing.T) {
 		t.Parallel()
@@ -137,6 +161,17 @@ func TestDispatchRequirementsOnRealServers(t *testing.T) {
 	})
 }
 
+// issuedToDispatch is Dispatch's grant with the denies that the auth service adds when it issues the user. Some
+// take a lane out of notifications.>, which the listener declares whole because a caller of its publish route
+// names the topic. TestDispatchsIssuedUserMayPerformWhatItsBuildDeclares holds the service to these denies.
+func issuedToDispatch(t *testing.T) natsgrant.Permissions {
+	t.Helper()
+	protected, err := natsgrant.NewProtectedConsumers([]string{"EXAMPLE"}, []string{dispatchMachineID})
+	require.NoError(t, err)
+	owned := protected.Deny(natsgrant.Dispatch(dispatchMachineID), natsgrant.DispatchOwner(dispatchMachineID))
+	return natsgrant.FamilyDeny(owned, natsgrant.FamilyGrantListener)
+}
+
 type requirementsServer struct {
 	server       *releaseServer
 	uri          string
@@ -147,7 +182,8 @@ type requirementsServer struct {
 
 func startRequirementsServer(t *testing.T, needs []dispatchneeds.Need) requirementsServer {
 	t.Helper()
-	grant := grantOf(needs, dispatchMachineID)
+	grant, issued := grantOf(needs, dispatchMachineID), issuedToDispatch(t)
+	grant.Publish.Deny, grant.Subscribe.Deny = issued.PublishDeny, issued.SubscribeDeny
 	_, program := testnats.User(t)
 	operatorSeed, operator := liveOperator(t)
 	config, err := core.Authorization{
@@ -183,6 +219,18 @@ func meets(made operation, need dispatchneeds.Need) bool {
 	return made.act == on.Act && made.queue == on.Queue && server.SubjectMatchesFilter(made.subject, on.Subject)
 }
 
+// unmet is each operation of seen that the server refused or that is no need, apart from those of refused. The
+// second part reads no refusal, so it still holds if the server words one in a way that tracedRefusal misses.
+func unmet(seen observed, needs []dispatchneeds.Need, refused []operation) []operation {
+	found := slices.Clone(seen.refused)
+	for _, made := range seen.allowed {
+		if !slices.ContainsFunc(needs, func(need dispatchneeds.Need) bool { return meets(made, need) }) {
+			found = append(found, made)
+		}
+	}
+	return slices.DeleteFunc(found, func(made operation) bool { return slices.Contains(refused, made) })
+}
+
 func requireNeedsPerformed(t *testing.T, started *releaseServer, process *cmdtest.Process, needs []dispatchneeds.Need, notPerformed map[string][]string, refused []operation) {
 	t.Helper()
 	require.NotEmpty(t, needs)
@@ -202,13 +250,8 @@ func requireNeedsPerformed(t *testing.T, started *releaseServer, process *cmdtes
 	}
 	read := func() needsSeen {
 		seen := tracedOperations(t, started.Output.String())
-		for _, made := range seen.refused {
-			require.Contains(t, refused, made, "the program performs an operation that is no need of its build")
-		}
+		require.Empty(t, unmet(seen, needs, refused), "the program performs operations that are no need of its build, or that Dispatch's user is denied")
 		for _, made := range seen.allowed {
-			// This reads no refusal, so it still holds if the server words one in a way that tracedRefusal misses.
-			require.True(t, slices.Contains(refused, made) || slices.ContainsFunc(needs, func(need dispatchneeds.Need) bool { return meets(made, need) }),
-				"the program performs %+v, which is no need of its build", made)
 			tokens := strings.Split(made.subject, ".")
 			if len(tokens) < 6 || !strings.HasPrefix(made.subject, "$JS.API.CONSUMER.CREATE.KV_") {
 				continue

@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -77,33 +78,18 @@ func TestDispatchsIssuedUserMayPerformWhatItsBuildDeclares(t *testing.T) {
 		refused, inside := read(t, decided)
 		require.Empty(t, refused, "a build of Dispatch performs these, and its user may not")
 
-		// The listener declares notifications.> because a caller of its publish route names the topic. The list
-		// cannot show whether a program publishes on one lane inside that pattern. Reading the code of both
-		// programs found no publish of their own that Dispatch's user reaches on a lane below. Before you add a
-		// lane here, read the code for one.
-		const lane = bus.NotificationTopicPrefix + "envoy."
-		require.Len(t, inside, 1, "a deny reaches a part of another need: %v", inside)
-		require.ElementsMatch(t, []string{
-			lane + "agentinput.cut",
-			lane + "authority.>",
-			lane + "brokerwake.>",
-			lane + "catchup.visibility",
-			lane + "catchup.witness",
-			lane + "context.>",
-			lane + "control.>",
-			lane + "deadletter.*.*",
-			lane + "deadletter.r.*.*",
-			lane + "fanout.>",
-			lane + "hold.barrier",
-			lane + "kept.daemon.>",
-			lane + "kept.session.>",
-			lane + "mailbox.>",
-			lane + "mark.*.*",
-			lane + "mark.owner.>",
-			lane + "ownerwake.>",
-			lane + "resume.>",
-			lane + "retire.>",
-		}, inside[bus.NotificationTopicPrefix+">"], "the lanes inside notifications.> that Dispatch's user may not publish on")
+		// The listener declares notifications.> because a caller of its publish route names the topic. infra/core's
+		// TestDispatchRequirementsOnRealServers runs each program under these denies, to find one that publishes
+		// on a lane that they take out. A deny inside any other need is new: read the code for that part.
+		require.Equal(t, []string{bus.NotificationTopicPrefix + ">"}, slices.Collect(maps.Keys(inside)),
+			"a deny reaches a part of another need: %v", inside)
+
+		user, refusal := admit(config.GlobalNATSAccount, fixtureInventory(t), request, now, decided, nil)
+		require.Nil(t, refusal)
+		owned := fixtureInventory(t).Deny(natsgrant.Dispatch(machine), natsgrant.DispatchOwner(machine))
+		tested := natsgrant.FamilyDeny(owned, natsgrant.FamilyGrantListener)
+		require.ElementsMatch(t, tested.PublishDeny, user.Pub.Deny, "infra/core's issuedToDispatch gives its servers other denies than the service issues")
+		require.ElementsMatch(t, tested.SubscribeDeny, user.Sub.Deny, "infra/core's issuedToDispatch gives its servers other denies than the service issues")
 	})
 	// This control applies the same rules to a user that owns no consumer, which denies it more. The denies then
 	// refuse operations that a build of Dispatch needs, and this test must name each one.
