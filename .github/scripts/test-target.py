@@ -127,82 +127,58 @@ def cache(args):
 
 
 def run(args):
+    """MEASUREMENT of line 535: build as ci.yaml does, then test with the number of jobs that the request names."""
+    import re as regex, shutil, time
     request = request_at(args.output)
     check_checkout(args.tested_checkout, args.output, request)
-    for label in request["labels"]:
-        query = subprocess.run(
-            ["bazel", "query", "--config=ci", "--lockfile_mode=error", "--output=label_kind", label],
-            cwd=args.tested_checkout, text=True, capture_output=True,
-        )
-        with (args.output / "bazel.log").open("a") as log:
-            log.write(query.stdout + query.stderr)
-        sys.stdout.write(query.stdout)
-        sys.stderr.write(query.stderr)
-        if query.returncode:
-            raise ValueError(f"bazel query failed for {label} (exit {query.returncode})")
-        kind = query.stdout.split()
-        if len(kind) != 3 or not kind[0].endswith("_test") or kind[1:] != ["rule", label]:
-            raise ValueError(f"{label} is not a single Bazel test rule; suites and aliases are not accepted")
-    if request["evidence"] == "go-cases":
-        selected = "set(" + " ".join(request["labels"]) + ")"
-        query = subprocess.run(
-            ["bazel", "query", "--config=ci", "--lockfile_mode=error", "--output=streamed_jsonproto",
-             "--noproto:rule_inputs_and_outputs", "--noproto:locations", "--proto:output_rule_attrs=data,tags,importpath",
-             f"{selected} + labels(data, {selected})"],
-            cwd=args.tested_checkout, text=True, capture_output=True,
-        )
-        (args.output / "go-producers-query.jsonl").write_text(query.stdout)
-        with (args.output / "bazel.log").open("a") as log:
-            log.write(query.stderr)
-        if query.returncode:
-            raise ValueError(f"Go producer query failed: {query.stderr}")
-        natives = sorted({producer["native"] for producer in go_graph(args.output, request["labels"]).values()})
-        expression = (
-            'json.encode({"label":str(target.label),"archives":['
-            '{"label":str(a.data.label),"name":a.data.name,"importpath":a.data.importpath}'
-            ' for k,v in providers(target).items() if k.endswith("//go/private:providers.bzl%GoArchive")'
-            ' for a in v.direct'
-            ' if a.data.label == target.label and a.data.name == target.label.name]})'
-        )
-        provider_command = [
-            "bazel", "cquery", "--config=ci", "--lockfile_mode=error", "--output=starlark",
-            f"--starlark:expr={expression}", "set(" + " ".join(natives) + ")",
-        ]
-        write_json(args.output / "go-producers-cquery-command.json", provider_command)
-        provider = subprocess.run(provider_command, cwd=args.tested_checkout, text=True, capture_output=True)
-        (args.output / "go-producers-cquery.jsonl").write_text(provider.stdout)
-        with (args.output / "bazel.log").open("a") as log:
-            log.write(provider.stderr)
-        if provider.returncode:
-            raise ValueError(f"Go producer provider query failed: {provider.stderr}")
-        write_json(args.output / "go-producers.json", go_producers(args.output, request["labels"]))
-    logs = subprocess.check_output(
-        ["bazel", "info", "--config=ci", "bazel-testlogs"], cwd=args.tested_checkout, text=True,
-    )
-    (args.output / "testlogs-path").write_text(logs.strip() + "\n")
-    command = [
-        "bazel", "test", "--config=ci", "--nocache_test_results",
-        f"--build_metadata=COMMIT_SHA={request['tested_sha']}",
-        f"--build_metadata=WORKFLOW_COMMIT_SHA={request['workflow_sha']}",
-        "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion",
-        f"--build_event_json_file={args.output / 'bep.json'}",
-        "--build_event_json_file_path_conversion=false",
-        "--remote_download_minimal", "--remote_download_regex=.*testlogs/.*/test[.](log|xml|outputs(/.*|_manifest/.*))$", "--jobs=64",
-        *request["labels"],
-    ]
-    write_json(args.output / "command.json", command)
-    with (args.output / "bazel.log").open("ab") as log:
-        process = subprocess.Popen(command, cwd=args.tested_checkout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        with process.stdout:
-            while chunk := process.stdout.read1(65536):
-                log.write(chunk)
-                log.flush()
-                sys.stdout.buffer.write(chunk)
-                sys.stdout.buffer.flush()
-        status = process.wait()
-    (args.output / "bazel-exit-code").write_text(f"{status}\n")
+    selection, jobs, base = regex.fullmatch(r"line535-([a-z]+)-j([0-9]+)-r[0-9]+-([0-9a-f]{40})", request["request_id"]).groups()
+    checkout, output = args.tested_checkout, args.output
+    subprocess.run(["git", "-c", "protocol.version=2", "fetch", "--no-tags", "--depth=1", "--filter=blob:none", "origin", base], cwd=checkout, check=True)
+    snapshots = output.parent / "change-base"
+    subprocess.run(["python3", "-I", "-c",
+        "from pathlib import Path; import runpy, sys; runpy.run_path(sys.argv[1])['stage'](Path.cwd(), sys.argv[2], Path(sys.argv[3]), True, None)",
+        "bazel/stage-change-base.py", base, str(snapshots)], cwd=checkout, check=True)
+    env = dict(os.environ, LEGION_BASE_SHA=base, LEGION_BASE_KIND="pull-request", LEGION_BASE_SNAPSHOTS=str(snapshots),
+        REGISTRY_MODE="head", REGISTRY_BASE_SHA=base, REGISTRY_HEAD_SHA=request["tested_sha"])
+    logs = subprocess.check_output(["bazel", "info", "--config=ci", "bazel-testlogs"], cwd=checkout, text=True, env=env).strip()
+    (output / "testlogs-path").write_text(logs + "\n")
+    patterns = Path(__file__).resolve().parent.parent / "line535" / f"{selection}.txt"
+    common = ["--config=ci", "--remote_download_minimal", "--nobuild_runfile_links", "--skip_incompatible_explicit_targets",
+        f"--repo_env=LEGION_BASE_SHA={base}", "--repo_env=LEGION_BASE_KIND=pull-request", "--repo_env=REGISTRY_MODE=head",
+        f"--repo_env=REGISTRY_BASE_SHA={base}", f"--repo_env=REGISTRY_HEAD_SHA={request['tested_sha']}",
+        f"--build_metadata=COMMIT_SHA={request['tested_sha']}", "--build_metadata=REPO_URL=https://github.com/cybermonklabs/legion"]
+    build = ["bazel", "build", *common, "--jobs=64", f"--target_pattern_file={patterns}", "--build_tag_filters=-manual",
+        f"--build_event_json_file={output / 'build.json'}"]
+    test = ["bazel", "test", *common, f"--jobs={jobs}", f"--target_pattern_file={patterns}", "--build_tests_only",
+        "--test_tag_filters=-manual", "--test_size_filters=small", "--test_timeout=60,300,900,4200",
+        f"--build_event_json_file={output / 'bep.json'}", f"--execution_log_compact_file={output / 'test-exec.binpb.zst'}",
+        f"--profile={output / 'test-profile.gz'}"]
+    write_json(output / "command.json", [build, test])
+    phases = {"selection": selection, "jobs": int(jobs), "base": base, "cpus": os.cpu_count(), "steps": []}
+    status = 0
+    for name, command in (("build", build), ("test", test)):
+        began = time.time()
+        with (output / "bazel.log").open("ab") as log:
+            process = subprocess.Popen(command, cwd=checkout, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+            with process.stdout:
+                while chunk := process.stdout.read1(65536):
+                    log.write(chunk)
+                    log.flush()
+                    sys.stdout.buffer.write(chunk)
+                    sys.stdout.buffer.flush()
+            status = process.wait()
+        phases["steps"].append({"name": name, "began": began, "ended": time.time(), "exit": status})
+        write_json(output / "phases.json", phases)
+        if status and name == "build":
+            break
+    for log in Path(logs).rglob("test.*"):
+        if "layout_shard" in str(log) and log.is_file():
+            kept = output / "layout" / log.relative_to(logs)
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(log, kept)
+    (output / "bazel-exit-code").write_text(f"{status}\n")
     if status:
-        raise ValueError(f"bazel test exited {status}; evidence remains in {args.output}")
+        raise ValueError(f"bazel exited {status}; evidence remains in {output}")
 
 
 def generated_wrapper(root):
