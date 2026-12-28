@@ -15,7 +15,8 @@ func IssuePriorityReadTerms(subjects, resolved string) string {
 	return IssuePriorityTermsOver(subjects, walk) + `, ` + retainedPriorityTerms(walk, resolved, resolved+" as materialized")
 }
 
-// IssuePriorityReadTermsOfRows is IssuePriorityReadTerms over the rows of IssuePriorityTermsOfRows.
+// IssuePriorityReadTermsOfRows is IssuePriorityReadTerms over the rows of IssuePriorityTermsOfRows,
+// with a term that is not materialized.
 func IssuePriorityReadTermsOfRows(rows, resolved string) string {
 	walk := resolved + "_read"
 	return IssuePriorityTermsOfRows(rows, walk) + `, ` + retainedPriorityTerms(walk, resolved, resolved+" as")
@@ -35,7 +36,7 @@ func ReadPastHiddenParents(statement string) string {
 var issueReaderPriorityTerms = IssuePriorityReadTerms("subjects", "priority_resolved")
 
 // IssuePriorityReadTermsOn is IssuePriorityReadTerms over an issue chain the statement already
-// walks.
+// walks, with a term that is not materialized.
 func IssuePriorityReadTermsOn(chain, resolved string) string {
 	walk := resolved + "_read"
 	return IssuePriorityTermsNamed(walk, chain) + `, ` + retainedPriorityTerms(walk, resolved, resolved+" as")

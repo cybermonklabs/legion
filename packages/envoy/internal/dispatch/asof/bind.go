@@ -30,7 +30,8 @@ const CutArgument = "nullif('dispatch_read_cut', 'dispatch_read_cut')::timestamp
 //     the table too: the statement then does not read that shadow, which costs only its parse. A
 //     table that sql reads only inside a function or a view is not named, and reads as it is now.
 //   - The shadows keep the order of the shadows list, whatever order sql names them in.
-//   - A statement that names no shadowed table gets no WITH list: Bind returns it unchanged.
+//   - A statement that names no shadowed table gets no WITH list: Bind returns it with the cut in
+//     place of each CutArgument, and otherwise unchanged.
 //   - Leading whitespace and comments stay where they are, in front of the WITH list.
 //   - A statement with its own leading WITH or WITH RECURSIVE list gets the shadows as the first
 //     members of that list, and RECURSIVE stays. Its own members can then read the shadows.

@@ -117,7 +117,9 @@ type Pool struct {
 // Conn is what a Pool sends its statements through. BeginTx tracks the transaction it opens
 // (trackedTx), so a decorator that wraps the transaction wraps it outside the tracking. BeginRead
 // opens a read-only transaction on the pgx pool the Pool wraps, never the delivery relay's, that
-// marks no hold and takes no BeforeCommit step. CheckContext refuses method, by which the pool is about to hand out a connection that sends
+// marks no hold and takes no BeforeCommit step. On a request pool the transaction carries the
+// reader and the role that its context names, and the server's own work opens it on the system pool.
+// CheckContext refuses method, by which the pool is about to hand out a connection that sends
 // what its holder writes, under a context the decorator does not let such a connection serve.
 type Conn interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)

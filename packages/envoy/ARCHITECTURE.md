@@ -129,7 +129,7 @@ The three share one module, which pins their dependency versions, and one image;
 - The reader of every answer of the API is the request's resolved viewer, or `model.ServerViewer`, which work that the server does for itself puts in its context where it starts.
   `requestViewer` (`internal/dispatch/api/graph_reader.go`) resolves the viewer and fails where the context carries none.
   `viewerFrom` (`sight.go`) cannot fail, and in a write it includes the hold on the project that the write's credential lists.
-  While some project is private, a live view is read for one credential, and an answer about Legion's state goes only to a subscriber whose viewer, checked after the read, is the one it was read for.
+  While some project is private, a live view is read for callers that resolve alike (`access.CallerKey`), and an answer about Legion's state goes only to a subscriber whose viewer, checked after the read, is the one it was read for.
   `store.WithSystemWork` only chooses the pool and names no reader, since a run of the command bar carries it too.
   `viewerFrom` answers a context with no resolved reader as one who sees nothing, and the server logs which function asked; the run of the API package's tests fails where one did.
   A write refuses a hidden target where it refuses a missing one, and in the same order for every reader, so neither the text nor the order of a refusal tells that something is hidden.
