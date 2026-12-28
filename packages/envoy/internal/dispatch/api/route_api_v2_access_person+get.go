@@ -9,7 +9,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/access/person", Auth: authBearer,
+		Method: http.MethodGet, Pattern: "/access/person", Caller: callerRule{Kind: callerAccessAccount},
 		Sight: sightOpenOnly,
 		Description: "Read the member kind of the person ?person= names (full, restricted, or none) and the database time " +
 			"of that read (member_kind_as_of). The answer also gives whether Dispatch holds their credentials (held) and " +
