@@ -414,8 +414,7 @@ module stall_notice_envoy {
   }
 
   /// The subscription ends: the session unsubscribes, or it is gone and the reaper removes its row
-  /// with its consumer. The listener's next scan finds no subscription for a kept record and ends
-  /// its lease (mergestate.Listener.endInterest); the model ends it with the departure.
+  /// with its consumer.
   action leave(i: str): bool = all {
     subs.get(i),
     env.spent.leave < env.limits.leave,
@@ -424,8 +423,7 @@ module stall_notice_envoy {
     live' = live.set(i, false),
     inbox' = inbox.set(i, Set()),
     env' = { ...env, spent: { ...env.spent, leave: env.spent.leave + 1 } },
-    rec' = if (rec.get(i).kept) rec.set(i, { ...rec.get(i), interest: 0 }) else rec,
-    gh' = gh, net' = net, inflight' = inflight, stream' = stream, watch' = watch,
+    gh' = gh, net' = net, rec' = rec, inflight' = inflight, stream' = stream, watch' = watch,
   }
 
   /// A session subscribes to the pull request's topics (a new session, or the owner's session

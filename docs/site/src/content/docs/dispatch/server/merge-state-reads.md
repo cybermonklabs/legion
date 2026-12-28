@@ -25,7 +25,7 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 - A failed read or an `UNKNOWN` answer is read again 30 seconds later (`mergestate.LadderWait`), with no limit on the number of tries, for as long as the record's interest lease lives.
   A push to the pull request's head or base, and the listener's start, give the lease 10 minutes (`mergestate.InterestLife`) while a session subscribes.
   The listener's 30-second scan renews it only once less than 5 minutes are left, or when it writes the record for another reason, so a quiet subscribed record is written about once every 5.5 minutes, not every 30 seconds.
-  At the first scan after the last subscriber leaves, the listener ends the lease with one write, and the retries stop; a topic record is then deleted at the next successful scan.
+  Once the last subscriber leaves, the lease lapses at most 10 minutes after the record's last write, and the retries stop; a topic record is then retired.
   Two `CONFLICTING` reads of one head and base a minute apart (`mergestate.ConfirmWait`) decide its notice, and an answer read for an older trigger cannot discharge a newer one.
 
 - A subscription topic does not name a repository exactly: `site.io` and `site_io` are both `site_io` in a NATS subject.

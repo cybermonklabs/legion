@@ -202,40 +202,18 @@ func (l *Listener) Scan() error {
 		}
 	}
 	var errs []error
-	targeted := map[PullRequest]bool{}
 	for _, s := range subscriptions {
 		targets := byTopic[Topic(s.PullRequest)]
 		if s.TopicOnly {
-			targeted[s.PullRequest] = true
 			errs = append(errs, l.scanOne(s.PullRequest))
 		} else {
 			targets = []PullRequest{s.PullRequest}
 		}
 		for _, p := range targets {
-			targeted[p] = true
 			errs = append(errs, l.scanOne(p), l.copyOne(p, s.Sessions))
 		}
 	}
-	errs = append(errs, l.endInterest(recs, targeted), l.pruneRecords(recs))
-	return errors.Join(errs...)
-}
-
-func (l *Listener) endInterest(recs []Record, targeted map[PullRequest]bool) error {
-	now := ms(l.now())
-	var errs []error
-	for _, r := range recs {
-		if targeted[r.PullRequest] || r.MovedTo != nil || r.InterestUntil <= now {
-			continue
-		}
-		_, _, err := update(l.Bucket, r.PullRequest, false, func(r *Record) error {
-			if r.InterestUntil <= now {
-				return ErrUnchanged
-			}
-			r.InterestUntil = now
-			return nil
-		})
-		errs = append(errs, err)
-	}
+	errs = append(errs, l.pruneRecords(recs))
 	return errors.Join(errs...)
 }
 

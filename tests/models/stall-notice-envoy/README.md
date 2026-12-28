@@ -79,7 +79,7 @@ phase's owner. Neither model's notice credits the other's.
   reason (a new session, a fresh record), renew it whatever is left. The checks and the Quint
   tests keep an abstract lease of three ticks that every scan renews (3 and 3), so their state
   space stays small; they do not exercise a scan that skips a renewal. The modules the Go replay
-  runs (`stall_notice_envoy_conformance`, the five scripted replays, the claim-clock replay and
+  runs (`stall_notice_envoy_conformance`, the four scripted replays, the claim-clock replay and
   `namespace_replay.qnt`) take the code's lease: `mergestate.InterestLife`, 10 minutes, is 20
   ticks, renewed once fewer than 10 are left (5 minutes). Go's `Record.Due` is compared with the
   model's at every replayed step, so the replay checks the code's lease length. It does not check
@@ -227,15 +227,6 @@ the `unbounded-scan-delay` fault removes the bound from a scenario that promises
 break `subscriberLeaseLive`. Weak fairness alone is insufficient: scans immediately after each
 expiry can leave the reader enabled only intermittently and starve it forever. This is a stated
 timing premise, not a claim that arbitrary NATS I/O finishes within the lease.
-
-When no subscription targets a record whose lease is still live, the listener's next scan ends
-the lease (`Listener.endInterest`), so its reads stop at that scan, at most one 30-second scan
-after the departure. The model folds this into `leave`: the departure sets a kept record's
-interest to 0, up to one scan sooner than the code. A separate scan-time action added states
-that pushed two exhaustive liveness checks past their 60-second limit. The Go replay maps
-`leave` to `Listener.endInterest` and requires a trace that
-takes it; the scripted `stall_notice_envoy_departure_replay` (head event, tick, `leave`) makes it
-do so while the lease is live.
 
 Webhook delivery has a separate limit: failed webhook events expire from the redelivery sweep
 after 72 hours. `toldDespiteALostEvent` removes reliable webhook delivery and has a
@@ -468,7 +459,7 @@ repository names. The exhaustive controls remove delivery and fairness assumptio
 | S1's receipt cannot tell S2 | `told`, `toldWithoutLateCopies`, `firstReceiptDoesNotTellSecondSessionTest` | `TestMergeStateAgreesWithTheModel` checks actual per-session consumer receipts; `TestReplayReceivesActualCopyDespiteStaleConsumerCount` and `TestReplayDoesNotInventAMissingCopyFromOtherCopies` check the receipt probe |
 | New subscriber after a clean read | `newSubscriberRefreshesCleanRecordTest` | `TestReviewLaterSubscriberRefreshesCleanRecord` |
 | Known trigger while unsubscribed | `knownTriggersBlockStaleCopies`, `inactiveHeadPushCannotHideANewHeadFromNextSessionTest`, `inactiveBasePushCannotCopyAClearedConflictTest`, `inactiveObservedReopenCancelsRetirementTest` | `TestReviewUnsubscribedPushRefreshesStandingBeforeNextSession`, `TestReviewUnsubscribedObservedReopenCancelsRetirement`; no GitHub call is permitted before renewed interest |
-| Retry and interest lifetime | `twentyFiveUnknownAnswersKeepInterestTest`, `noSubscribersStopRetriesAtDepartureTest`, `departureBeforeFirstScanStopsUnknownRetriesTest` | `TestReviewUnknownNeverAbandonsInterestedRead`, `TestReviewInterestExpiryStopsUnknownAndFailedReads`, `TestReviewDepartureBeforeFirstScanStopsRetries` |
+| Retry and interest lifetime | `twentyFiveUnknownAnswersKeepInterestTest`, `noSubscribersStopRetriesAfterLeaseTest`, `departureBeforeFirstScanStopsUnknownRetriesTest` | `TestReviewUnknownNeverAbandonsInterestedRead`, `TestReviewInterestExpiryStopsUnknownAndFailedReads`, `TestReviewDepartureBeforeFirstScanStopsRetries` |
 | Stale pass clock on a later chunk | `claim_clock_test.qnt`, operational `freshChunkClaims`: three claimed chunks, advancing time, and a competing reader; the planted fault changes the persisted deadline and permits a second read | `TestMergeStateClaimClockAgreesWithTheModel` replays all seven clock states through an eleven-PR, three-chunk `Reader.Pass`; the two earlier queries each take 20 seconds, within their 25-second deadline |
 | Configured former repository names | `formerSubjectFindsCurrentCanonicalTargetTest` | `TestMergeStateFormerNameSubscriberReceivesExactlyOneCanonicalNotice` consumes one canonical notice with only former-name interest, then checks union/deduplication |
 | GraphQL number domain | `zeroRejectedBeforeDiscoveryTest`, `oversizedIntRejectedBeforeDiscoveryTest`, `maximumPositiveIntStartsDiscoveryTest` | `TestReviewPullRequestNumberUsesPositiveGraphQLInt`, `TestReviewInvalidNumberCannotPoisonValidReadOrStartDiscovery` |

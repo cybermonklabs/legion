@@ -287,24 +287,6 @@ module stall_notice_envoy_unread_expiry_replay {
   }
 }
 
-module stall_notice_envoy_departure_replay {
-  import stall_notice_envoy(
-    PRS=Set("A"),READS=Set(true),MAX_HEAD=0,MAX_BASE=0,MAX_LOST=0,MAX_REPEAT=0,
-    MAX_CLOSE=1,MAX_OFFLINE=0,MAX_LEAVE=1,MAX_SUBSCRIBE=1,MAX_CRASH=0,LEASE_TICKS=20,RENEW_TICKS=10,
-  ) as M from "./stall_notice_envoy"
-  var phase: int
-  action init = all {phase'=0,M::initWith(Map("A"->true),Map("A"->true),Map("A"->true),true)}
-  action step = all {
-    phase<4,phase'=phase+1,
-    nondet i=Set("A").oneOf() any {
-      all {phase==0,M::compute(i)},
-      all {phase==1,M::applyHeadEvent(i)},
-      all {phase==2,M::tick},
-      all {phase==3,M::leave(i)},
-    },
-  }
-}
-
 module stall_notice_envoy_fast {
   import stall_notice_envoy_scenarios as S
   import stall_notice_envoy(
