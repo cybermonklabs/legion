@@ -132,6 +132,7 @@ _RIG_DATA = _PLUGIN_DATA + _SCENARIO_DATA + [
 _JUDGE_DOCKER_DATA = _SCENARIO_DATA + _PACKS + _PLUGIN_FIXTURES + [
     "//:.gitignore",
     "//:.omp-pin",
+    "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
     "//packages/envoy/scripts:reads_pi_legion",
     "//packages/test-fixtures:srcs",

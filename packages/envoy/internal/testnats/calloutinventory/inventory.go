@@ -7,12 +7,17 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// Of is the protected-consumer inventory of a test's auth service that lists services. A list they
-// leave empty holds one fixture entry, since the service refuses an empty one.
-func Of(services []config.NATSService) (*natsgrant.ProtectedConsumers, error) {
+// Of is the protected-consumer inventory of a test's auth service that lists services. daemonProjects
+// is that service's natscallout.Deps.DaemonProjects, or nil: a deployment's inventory names those
+// projects too. A list left empty holds one fixture entry, since the service refuses an empty one.
+func Of(services []config.NATSService, daemonProjects func(account string) ([]string, bool)) (*natsgrant.ProtectedConsumers, error) {
 	var projects, machines []string
 	for _, entry := range services {
 		projects = append(projects, entry.Projects...)
+		if daemonProjects != nil {
+			exchanged, _ := daemonProjects(entry.Account.Address)
+			projects = append(projects, exchanged...)
+		}
 		if entry.MachineID != "" {
 			machines = append(machines, entry.MachineID)
 		}

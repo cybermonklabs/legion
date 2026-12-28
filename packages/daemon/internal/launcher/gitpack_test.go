@@ -872,6 +872,7 @@ func TestAMicroVMLaunchersPackEndsEveryProcessItsGitStarted(t *testing.T) {
 	})
 	t.Run("the sweep ends what git started, and git reads no covered file", func(t *testing.T) {
 		t.Parallel()
+		requireNamespaceParents(t)
 		if !inMicroVMStage(t) {
 			return
 		}
