@@ -737,7 +737,7 @@ func TestAnOlderClientIsToldAgainAfterAnAnswerThatDidNotReachIt(t *testing.T) {
 var errWalkEnded = errors.New("the listener ended before this write")
 
 func isWalkPlace(key string) bool {
-	return strings.Contains(key, ".") && !kvchunk.IsChunkKey(key) && !strings.HasPrefix(key, session.CensusKeyPrefix)
+	return strings.Contains(key, ".") && !kvchunk.IsChunkKey(key)
 }
 
 func TestNoFaultOfTheWalkLosesALoss(t *testing.T) {
@@ -870,7 +870,11 @@ func TestTheWalksPlaceMovesEachCycleWhereABatchOutlastsTheBudget(t *testing.T) {
 		t.Fatalf("UNKNOWN: the listener's copy of the known-session records did not catch up: %+v, %v", observed, err)
 	}
 	held := 0
-	rig.deps.known.EachKnown(func(string, time.Time) { held++ })
+	for i := range knownSessions {
+		if _, known := rig.deps.known.Get(sessionID(i)); known {
+			held++
+		}
+	}
 	if held != knownSessions {
 		t.Fatalf("UNKNOWN: the listener's copy holds %d known-session records, want %d", held, knownSessions)
 	}
@@ -1206,11 +1210,7 @@ func TestAListenerThatLosesItsClaimFollowsTheWinner(t *testing.T) {
 			probe := &bucketWriteProbe{}
 			loser := expiryRigOn(t, expiryRelay(t), session.WithKnownSessionBucketWrap(probe.wrap))
 			if row.noPlace {
-				bucket, open := winner.deps.known.Bucket()
-				if !open {
-					t.Fatal("UNKNOWN: the known-session bucket is not open")
-				}
-				if err := bucket.Legacy().Delete(session.ExpiryWalkKey); err != nil {
+				if err := openKnownBucket(t, winner.url).Delete(session.ExpiryWalkKey); err != nil {
 					t.Fatalf("remove the walk's place: %v", err)
 				}
 			}

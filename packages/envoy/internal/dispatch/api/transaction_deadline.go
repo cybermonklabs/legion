@@ -59,13 +59,35 @@ func (e *commitPastBoundError) Error() string {
 
 func (e *commitPastBoundError) Unwrap() error { return e.err }
 
-func commitUnderBound(ctx context.Context, tx committer) error {
+type commitUnknownError struct {
+	err error
+}
+
+func (e *commitUnknownError) Error() string {
+	return "the commit was sent and may have been applied: " + e.err.Error()
+}
+
+func (e *commitUnknownError) Unwrap() error { return e.err }
+
+func commitMarkingUnknown(ctx context.Context, tx committer) error {
 	err := tx.Commit(ctx)
 	var stepFailed *store.BeforeCommitError
-	if err == nil || pgconn.SafeToRetry(err) || errors.As(err, &stepFailed) || !endedAtBound(ctx, err) {
+	if err == nil || pgconn.SafeToRetry(err) || errors.As(err, &stepFailed) {
 		return err
 	}
-	return &commitPastBoundError{err: err}
+	return &commitUnknownError{err: err}
+}
+
+func commitUnderBound(ctx context.Context, tx committer) error {
+	err := commitMarkingUnknown(ctx, tx)
+	var unknown *commitUnknownError
+	switch {
+	case !errors.As(err, &unknown):
+		return err
+	case !endedAtBound(ctx, unknown.err):
+		return unknown.err
+	}
+	return &commitPastBoundError{err: unknown.err}
 }
 
 func endedAtBound(ctx context.Context, err error) bool {
