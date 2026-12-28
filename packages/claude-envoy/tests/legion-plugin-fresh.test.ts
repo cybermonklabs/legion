@@ -3,7 +3,7 @@ import { exists, lstat, mkdtemp, readdir, readFile, rm, writeFile } from "node:f
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { ROLE_SKILL_ROWS, roleSkills, SKILL_SOURCES } from "@legion/pi-shared/role-skills"
-import { buildLegionPlugin, claudeAgent } from "../scripts/build"
+import { buildLegionPlugin, claudeAgent, shippedSkills } from "../scripts/build"
 
 let scratch = resolve(import.meta.dir, "..", "legion")
 let builtHere = false
@@ -40,7 +40,8 @@ test("generated plugins expose the canonical task agents", async () => {
 // If this test fails because it is brittle, delete it.
 test("each generated role plugin carries its row but does not duplicate skills installed in the base plugin", async () => {
   expect((await readdir(join(scratch, "roles"))).sort()).toEqual([...ROLE_SKILL_ROWS].sort())
-  const baseSkills = new Set(await readdir(resolve(import.meta.dir, "..", "skills")))
+  const baseSkills = new Set(shippedSkills("claude-envoy").map(([name]) => name))
+  expect(baseSkills.has("dispatch-first")).toBe(true)
   expect(baseSkills.has("sdd")).toBe(false)
   for (const row of ROLE_SKILL_ROWS) {
     const sources = (await readdir(join(scratch, "roles", row))).sort()
