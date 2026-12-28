@@ -107,14 +107,12 @@ func standUp(dir string) (*issuer, string, error) {
 
 // --- A Dispatch for the hold gate ------------------------------------------------------------------
 
-// dispatchStand answers the broker's project-access client as Dispatch's access routes answer it
-// (internal/cipher/projectaccess), as an IAP deployment's Dispatch does: every person a full
-// member who sees every project and is not held until an hour after the answer's as_of
-// (not_held_until). A person marked undeadlined is answered not held with no deadline, which a
-// broker under BROKER_HOLD_REQUIRES_DEADLINE holds uncheckable (internal/cipher/hold, notHeld,
-// errNoDeadline), as the in-process batch test sets its uncheckable person up
-// (internal/cipher/api, newBatchBroker with requireDeadline). It holds every caller to its one
-// bearer.
+// dispatchStand answers the broker's project-access client in the shape of Dispatch's access
+// routes (internal/cipher/projectaccess). It answers every person a full member who sees every
+// project and is not held, with member_kind_as_of and as_of the time of the answer, and not held
+// until an hour after that as_of (not_held_until). A person marked undeadlined gets the same answer
+// with no not_held_until, as Dispatch's person route leaves it unset. It holds every caller to its
+// one bearer.
 type dispatchStand struct {
 	url, token string
 
@@ -174,7 +172,8 @@ func (s *dispatchStand) serve(w http.ResponseWriter, r *http.Request) {
 		s.asOf = asOf
 		undeadlined := s.undeadlined[person]
 		s.mu.Unlock()
-		answer := map[string]any{"person": person, "member_kind": "full", "held": false, "as_of": asOf.Format(time.RFC3339Nano)}
+		at := asOf.Format(time.RFC3339Nano)
+		answer := map[string]any{"person": person, "member_kind": "full", "member_kind_as_of": at, "held": false, "as_of": at}
 		if !undeadlined {
 			answer["not_held_until"] = asOf.Add(notHeldFor).Format(time.RFC3339Nano)
 		}

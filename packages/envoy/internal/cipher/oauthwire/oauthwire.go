@@ -426,7 +426,7 @@ type Introspection struct {
 	// not-held answer the gate judged past its deadline is written NotHeldUntilPassed, 1, a moment
 	// every reader's clock is past, with a validity of 0, which every reader refuses as
 	// unavailable (ciphertoken.ErrStandingLapsed). It is 0, and absent, for a held answer, a token
-	// naming no person, and every answer outside IAP.
+	// naming no person, and a not-held answer with no deadline.
 	NotHeldUntil int64 `json:"not_held_until,omitempty"`
 	// CredentialCreatedAt is when the credential behind a token naming a person was made, as Unix
 	// seconds from the broker database's own clock: the person's sign-in on a machine, or the
