@@ -17,10 +17,11 @@
 2026-12-28T10:00:17.0017221Z   state=lost
 2026-12-28T10:00:18.0018234Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
 2026-12-28T10:00:19.0019247Z fi
-2026-12-28T10:00:20.0020260Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
-2026-12-28T10:00:21.0021273Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
-2026-12-28T10:00:22.0022286Z ##[endgroup]
-2026-12-28T10:00:23.0023299Z ##[group]Run true
-2026-12-28T10:00:24.0024312Z true
-2026-12-28T10:00:25.0025325Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
-2026-12-28T10:00:26.0026338Z ##[endgroup]
+2026-12-28T10:00:20.0020260Z { : >> "$marks"; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
+2026-12-28T10:00:21.0021273Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:22.0022286Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:23.0023299Z ##[endgroup]
+2026-12-28T10:00:24.0024312Z ##[group]Run true
+2026-12-28T10:00:25.0025325Z true
+2026-12-28T10:00:26.0026338Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:27.0027351Z ##[endgroup]

@@ -24,12 +24,13 @@
 2026-12-28T10:00:24.0024312Z   state=lost
 2026-12-28T10:00:25.0025325Z   echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
 2026-12-28T10:00:26.0026338Z fi
-2026-12-28T10:00:27.0027351Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
-2026-12-28T10:00:28.0028364Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
-2026-12-28T10:00:29.0029377Z ##[endgroup]
-2026-12-28T10:00:30.0030390Z github-rate-refusal class=primary credential=actions-job-token request=1445:121DD8:F80C44:2C543C7:6B284D79 answer=1 words=gh: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 1445:121DD8:F80C44:2C543C7:6B284D79 and timestamp 2026-12-28 09:59:45 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) (HTTP 403)
-2026-12-28T10:00:31.0031403Z github-rate-refusal class=secondary credential=app-key:repo-settings-github-app-key request=0C3E:2A1F:9B77D1:A13F0E:6B28A011 answer=2
-2026-12-28T10:00:32.0032416Z ##[group]Run true
-2026-12-28T10:00:33.0033429Z true
-2026-12-28T10:00:34.0034442Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
-2026-12-28T10:00:35.0035455Z ##[endgroup]
+2026-12-28T10:00:27.0027351Z { : >> "$marks"; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
+2026-12-28T10:00:28.0028364Z echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
+2026-12-28T10:00:29.0029377Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:30.0030390Z ##[endgroup]
+2026-12-28T10:00:31.0031403Z github-rate-refusal class=primary credential=actions-job-token request=1445:121DD8:F80C44:2C543C7:6B284D79 answer=1 words=gh: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 1445:121DD8:F80C44:2C543C7:6B284D79 and timestamp 2026-12-28 09:59:45 UTC. For more on scraping GitHub and how it may affect your rights, please review our Terms of Service (https://docs.github.com/en/site-policy/github-terms/github-terms-of-service) (HTTP 403)
+2026-12-28T10:00:32.0032416Z github-rate-refusal class=secondary credential=app-key:repo-settings-github-app-key request=0C3E:2A1F:9B77D1:A13F0E:6B28A011 answer=2
+2026-12-28T10:00:33.0033429Z ##[group]Run true
+2026-12-28T10:00:34.0034442Z true
+2026-12-28T10:00:35.0035455Z shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+2026-12-28T10:00:36.0036468Z ##[endgroup]

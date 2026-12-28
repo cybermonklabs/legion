@@ -100,3 +100,59 @@ func TestAgentInfrasLostMarkIsErrMarksLostAndALostReceipt(t *testing.T) {
 		t.Errorf("receiptGap(%q, %d) answered nil, want the lost receipt's gap", receipt, len(records))
 	}
 }
+
+// A job whose mark neither the marks file, the loss file nor GITHUB_ENV could keep: the library
+// says the loss on its stderr alone, and the count step, which cannot add to the marks file either,
+// prints its own loss token and gives 0 lost. Scan answers ErrMarksLost, the refusal gh's words name
+// stays one record, and the receipt is a gap.
+func TestAgentInfrasMarkNoFileKeptIsErrMarksLostAndALostReceipt(t *testing.T) {
+	records, receipt, err := agentInfraLog(t, "nowhere")
+	if !errors.Is(err, ErrMarksLost) {
+		t.Fatalf("Scan answered %v, want ErrMarksLost", err)
+	}
+	if len(records) != 1 || records[0].Request != "1445:121DD8:F80C44:2C543C7:6B284D79" || records[0].Class != "primary" ||
+		records[0].Credential != "actions-job-token" {
+		t.Errorf("Scan answered %+v, want the one primary refusal of request 1445:121DD8:F80C44:2C543C7:6B284D79 by actions-job-token", records)
+	}
+	if receipt != "0 lost" {
+		t.Errorf("the count step's receipt is %q, want %q", receipt, "0 lost")
+	}
+	if err := receiptGap(&receipt, len(records)); err == nil {
+		t.Errorf("receiptGap(%q, %d) answered nil, want the lost receipt's gap", receipt, len(records))
+	}
+}
+
+// The answers agent-infra's review 8161043960 named, as the library prints and marks them, are one
+// record each: a 429 with no request ID and no rate header (unclassified, told by the mark whose
+// words are its diagnostic line), a 403 whose headers are tab-separated (primary, its ID whole and
+// trimmed), a 429 whose message is one of a 403's documented exceptions (still a refusal, as its
+// mark says), and a 403 whose Retry-After is an HTTP date (secondary). The receipt, 4 whole,
+// covers the log.
+func TestAgentInfrasReviewedAnswersAreOneRecordEach(t *testing.T) {
+	records, receipt, err := agentInfraLog(t, "shapes")
+	if err != nil {
+		t.Fatalf("Scan answered %v", err)
+	}
+	type key struct{ class, credential, request, identity string }
+	want := []key{
+		{"unclassified", "app-key:repo-settings-github-app-key", "", IdentityMark},
+		{"primary", "app-key:repo-settings-github-app-key", "0D1E:2B3C:4A5F:6E7D:8C9B", IdentityRequest},
+		{"unclassified", "app-key:repo-settings-github-app-key", "0F1A:2B3C:4D5E:6F7A:8B9C", IdentityRequest},
+		{"secondary", "app-key:staging-github-app-key", "1A2B:3C4D:5E6F:7A8B:9C0D", IdentityRequest},
+	}
+	if len(records) != len(want) {
+		t.Fatalf("Scan answered %d records %+v, want %d", len(records), records, len(want))
+	}
+	for i, w := range want {
+		r := records[i]
+		if got := (key{r.Class, r.Credential, r.Request, r.Identity}); got != w {
+			t.Errorf("record %d is %+v, want %+v", i, got, w)
+		}
+	}
+	if receipt != "4 whole" {
+		t.Errorf("the count step's receipt is %q, want %q", receipt, "4 whole")
+	}
+	if err := receiptGap(&receipt, len(records)); err != nil {
+		t.Errorf("receiptGap(%q, %d) answered %v, want nil", receipt, len(records), err)
+	}
+}
