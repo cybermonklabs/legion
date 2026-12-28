@@ -152,6 +152,7 @@ func TestOnBoundsCarriesEverySetting(t *testing.T) {
 	hook := func(context.Context) error { return nil }
 	s := &Store{Pool: &Pool{}, storeSettings: storeSettings{
 		TextVersionsReachMargin:        time.Millisecond,
+		SearchItemsWorkerIdle:          4 * time.Second,
 		afterNonTransactionalStatement: func(context.Context, *pgx.Conn) error { return nil },
 		beforeBaseline:                 hook,
 		inBaseline:                     hook,
