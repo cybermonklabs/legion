@@ -2,7 +2,11 @@
 # Runs each vet test of the three Go modules by itself and prints which planted faults it reports.
 set -uo pipefail
 export LEGION_BASE_SHA=${LEGION_BASE_SHA:-$(git rev-parse HEAD^)}
-bazel=$(command -v bazelisk || command -v bazel) || exit 3
+work=$(mktemp -d "${RUNNER_TEMP:-/work}/vets.XXXXXX")
+curl -sSfL --retry 5 -o "$work/bazel" https://github.com/bazelbuild/bazelisk/releases/download/v1.31.0/bazelisk-linux-amd64 &&
+  echo "37c6c243a5a0d2cb6a16a74012c108c47ae9eb5c0455251881e66e7f393a4ce1  $work/bazel" | sha256sum -c - && chmod +x "$work/bazel" || exit 3
+export BAZELISK_HOME=$work/bazelisk
+bazel=$work/bazel
 echo "bazel: $bazel, $(nproc) CPUs"
 for t in //packages/daemon:go_vet_e2e //packages/daemon:go_vet_darwin \
   //packages/envoy:go_vet_moto_cipher //packages/envoy:go_vet_cipher_no_kubernetes //packages/envoy:go_vet_cipher_no_google \
