@@ -25034,7 +25034,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestScopeSourcesSeedArmsAnswerTheOneSeed"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestScopeSourcesSeedReadsCommentsThroughItsIndexes"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestSharedRepositoryNameTable"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestSplitGitHubRepoBoundsTheNameAsTheGitHubPathCarriesIt"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTargetOfStoresRecordsAndNeitherURLsNorParties"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestTheClosureAnswersADocumentReservedForItsAuthorTwoHopsAwayToThatAuthorAlone"]	900	-
