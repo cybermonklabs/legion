@@ -69,7 +69,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        "^TestTwoEnginesInEveryOrder$$/^part_[1-4]$$",
+        "^TestTwoEnginesInEveryOrder$$/^(part_1|part_2|part_3|part_4)$$",
     ],  # keep
     embed = [":roleservice"],
     shared_inner = True,  # keep
