@@ -146,25 +146,63 @@ func TestALaterResetCarriesNoCountOfAnEarlierReset(t *testing.T) {
 	}
 }
 
-func TestResetsTwoSecondsApartAreOneWindow(t *testing.T) {
-	const drift = 2 * time.Second
+func TestEachExactResetIsItsOwnWindow(t *testing.T) {
 	rig := newResetRig(t, clockAt(t, "10:00:00"))
 	reset := clockAt(t, "11:00:00")
+	var want []Window
 	for _, answer := range []struct {
 		drift time.Duration
 		used  int
-	}{{0, 10}, {time.Second, 11}, {-time.Second, 12}, {drift, 13}, {-drift, 14}} {
-		if _, _, err := rig.answer("10:00:00", reset.Add(answer.drift), answer.used); err != nil {
-			t.Fatal(err)
+	}{{0, 10}, {time.Second, 11}, {-time.Second, 12}, {2 * time.Second, 13}, {-2 * time.Second, 14}, {0, 15}} {
+		_, read, err := rig.answer("10:00:00", reset.Add(answer.drift), answer.used)
+		if err != nil || read.Used != answer.used || !read.Reset.Equal(reset.Add(answer.drift)) {
+			t.Errorf("an answer %s off the reset reads %d under %s (conflict %v), want its own %d",
+				answer.drift, read.Used, read.Reset.Format(time.TimeOnly), err, answer.used)
+		}
+		if answer.drift != 0 || answer.used == 15 {
+			want = append(want, coreWindow(answer.used, reset.Add(answer.drift)))
 		}
 	}
-	apart := reset.Add(drift + time.Second)
-	_, read, err := rig.answer("10:00:00", apart, 3)
-	if err != nil || read.Used != 3 {
-		t.Errorf("a reset %s past the first reads %d (conflict %v), want its own 3", drift+time.Second, read.Used, err)
-	}
-	want := []Window{coreWindow(14, reset.Add(drift)), coreWindow(3, apart)}
+	slices.SortFunc(want, func(a, b Window) int { return a.Reset.Compare(b.Reset) })
 	if got := rig.counter.Windows("101"); !reflect.DeepEqual(got, want) {
 		t.Errorf("the published windows are %s, want %s", windowsText(got), windowsText(want))
+	}
+}
+
+func TestArrivalOrderMovesNoCount(t *testing.T) {
+	early, between, late := clockAt(t, "11:00:00"), clockAt(t, "11:00:02"), clockAt(t, "11:00:03")
+	used := map[time.Time]int{early: 10, between: 201, late: 200}
+	want := []Window{coreWindow(10, early), coreWindow(201, between), coreWindow(200, late)}
+	for _, order := range [][]time.Time{{early, late, between}, {late, early, between}, {between, late, early}} {
+		rig := newResetRig(t, clockAt(t, "10:00:00"))
+		for _, reset := range order {
+			rig.meter("10:00:00", reset, used[reset])
+		}
+		if got := rig.counter.Windows("101"); !reflect.DeepEqual(got, want) {
+			t.Errorf("answers under %s, %s, %s: the windows are %s, want %s", order[0].Format(time.TimeOnly),
+				order[1].Format(time.TimeOnly), order[2].Format(time.TimeOnly), windowsText(got), windowsText(want))
+		}
+	}
+}
+
+func TestAnAnswerUnderAPassedResetKeepsNothing(t *testing.T) {
+	rig := newResetRig(t, clockAt(t, "11:00:05"))
+	rig.meter("11:00:05", clockAt(t, "11:00:00"), 50)
+	if len(rig.counter.resets) != 0 {
+		t.Errorf("after an answer under a reset that has passed, the counter keeps %d resets, want none", len(rig.counter.resets))
+	}
+}
+
+func TestAPassedResetOfAnIdleInstallationIsDropped(t *testing.T) {
+	rig := newResetRig(t, clockAt(t, "10:00:00"))
+	rig.counter.Register("ghs_second", "102")
+	rig.meter("10:00:00", clockAt(t, "11:00:00"), 7)
+	rig.now = clockAt(t, "11:00:01")
+	rig.server.set(clockAt(t, "12:00:00"), 3)
+	call(t, rig.client, rig.path, "Bearer ghs_second", "outbox")
+	for key := range rig.counter.resets {
+		if key.installation == "101" {
+			t.Errorf("installation 101's reset 11:00:00 is still kept at 11:00:01, after it passed")
+		}
 	}
 }
