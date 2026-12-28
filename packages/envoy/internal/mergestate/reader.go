@@ -49,6 +49,7 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		if err == nil {
 			for _, canonical := range canonicals {
 				canonical.TopicOnly = false
+				canonical = Canonical(canonical, nil)
 				_, _, err = update(b, canonical, true, func(current *Record) error {
 					if !current.Merged {
 						if current.Standing == nil {
