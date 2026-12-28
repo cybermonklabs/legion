@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { dispatchRequestLine, requestNumber } from "./lib/dispatch-request-line";
 import {
   architectSessions,
   type Capture,
@@ -626,6 +627,7 @@ function childReleaseTransition(capture: Capture) {
   const { session, response } = capture.read<{ session: string; response: string }>(
     "transition/child-release-refusal.json"
   );
+  const request = typeof response === "string" ? dispatchRequestLine(response) : undefined;
   const [entry, ...others] = operationReceipts(capture, "transition");
   requireEvidence(
     entry &&
@@ -635,16 +637,18 @@ function childReleaseTransition(capture: Capture) {
       isText(entry.receipt.operation) &&
       architectSessions(capture, "transition", enclosing).includes(session) &&
       session === entry.receipt.session &&
-      isText(response) &&
-      response.includes(
-        `method=PATCH route=/api/v1/issues/{key} path=/api/v1/issues/${adopted} `
-      ) &&
-      response.includes(`caller=${session} `) &&
-      response.includes("status=403 ") &&
-      response.endsWith("credential=shared-token"),
+      request?.method === "PATCH" &&
+      request.route === "/api/v1/issues/{key}" &&
+      request.path === `/api/v1/issues/${adopted}` &&
+      request.caller === session &&
+      requestNumber(request.status) === 403 &&
+      request.credential === "shared-token",
     "no shared-token 403 records the taking architect's direct child status write"
   );
-  const refusedAt = timestamp(/^time=(\S+)/.exec(response)?.[1], "architect refusal");
+  const refusedAt = timestamp(
+    typeof request?.time === "string" ? request.time : undefined,
+    "architect refusal"
+  );
   return { person: before.created_by?.id, entry, session, refusedAt };
 }
 

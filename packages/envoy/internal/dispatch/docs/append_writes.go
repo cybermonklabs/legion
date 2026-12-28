@@ -88,6 +88,9 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	if err := plan.send(ctx, tx); err != nil {
 		return 0, 0, err
 	}
+	if plan.announces {
+		noteDocumentChanges(ctx, tx, 1)
+	}
 	if pending != nil {
 		pending.head = int64(plan.last)
 		pending.appended += int64(len(updates))
@@ -136,6 +139,7 @@ const appendUpdatesJoinedStatement = `
 type appendPlan struct {
 	statements []writeStatement
 	last       persistence.Version
+	announces  bool
 }
 
 func (p *appendPlan) queue(what, sql string, args ...any) {
@@ -199,7 +203,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, reads store.Q
 		insert.args = []any{room, versions, contents, classes, folds}
 		insert.what = "append document update"
 	}
-	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last)}
+	plan := appendPlan{statements: []writeStatement{insert}, last: persistence.Version(last), announces: !joined}
 	var landed []guardedRange
 	for index, update := range updates {
 		if len(update.guarded) > 0 {

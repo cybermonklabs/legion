@@ -203,7 +203,7 @@ func TestReadRoomHeadAnswersEveryRowState(t *testing.T) {
 			t.Fatalf("begin the removal: %v", err)
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if err := AnnounceDocumentRemoved(ctx, tx, artifactID); err != nil {
+		if _, err := AnnounceDocumentRemoved(ctx, tx, artifactID); err != nil {
 			t.Fatalf("announce the document's removal: %v", err)
 		}
 		if err := tx.Commit(ctx); err != nil {

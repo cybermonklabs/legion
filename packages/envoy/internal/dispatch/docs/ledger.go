@@ -38,6 +38,7 @@ type Ledger struct {
 	wholeTexts      map[string]wholeText
 	owedSettlements []string
 	announced       []ledgerAnnouncement
+	roomSyncSends   map[string]int
 	flushes         []*RoomFlush
 	inFlight        []inFlightRun
 	removals        map[string]map[string]heldRemoval
@@ -693,6 +694,8 @@ func (l *Ledger) announceAppends(ctx context.Context) error {
 		heads = append(heads, int64(announced.head))
 	}
 	l.announced = nil
+	l.noteRoomSyncSends(documentHeadChannel, len(rooms))
+	l.noteRoomSyncSends(documentChangedChannel, len(rooms))
 	return writeExec(ctx, l.tx, writeRoomStateWhat+" of the documents the transaction appended to", `
 		with announced as (
 			select room, head, position
@@ -849,6 +852,7 @@ func (l *Ledger) commitReading(ctx context.Context, read func(context.Context, p
 		}
 	}
 	l.noteAppended()
+	l.countRoomSyncSends()
 	l.flushes = nil
 	l.creditRooms()
 	return nil
@@ -876,6 +880,13 @@ func (l *Ledger) noteAppended() {
 			l.service.noteStoredUpdates(flush.room, int64(appended[len(appended)-1]))
 		}
 	}
+}
+
+func (l *Ledger) countRoomSyncSends() {
+	for channel, sent := range l.roomSyncSends {
+		countRoomSyncSends(l.service.metered.syncSends, channel, sent)
+	}
+	l.roomSyncSends = nil
 }
 
 func (l *Ledger) takeRoomCursors() {
