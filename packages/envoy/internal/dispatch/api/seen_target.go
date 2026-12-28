@@ -88,25 +88,16 @@ func scanSeen(row pgx.Row, what string) (bool, bool, error) {
 	return true, sees, nil
 }
 
-func (route apiRoute) seenTarget() SeenTarget {
-	switch {
-	case route.SeenTarget != SeenNothing:
-		return route.SeenTarget
-	case holdsSegments(route.Pattern, "/me/threads/{id}"):
-		return SeenThread
-	case route.IDs != nil && route.IDs.Kind == "ask":
-		return SeenAsk
-	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
-		return SeenMarkedAsk
-	}
-	return SeenNothing
-}
-
-func derivedTargetStated(routes []apiRoute) []string {
+func (s *server) misplacedIssueTargets(routes []apiRoute) []string {
 	var refused []string
 	for _, route := range routes {
-		if route.SeenTarget != SeenNothing && route.SeenTarget != SeenCommentIssue {
-			refused = append(refused, route.Method+" "+route.Pattern)
+		if !route.TargetsPathIssue {
+			continue
+		}
+		name := route.Method + " " + route.Pattern
+		route.TargetsPathIssue = false
+		if s.heldByTheHiddenTargetCheck(route) || route.Method != http.MethodPost || route.ProjectOf != projectPathIssue {
+			refused = append(refused, name)
 		}
 	}
 	return refused
@@ -114,15 +105,15 @@ func derivedTargetStated(routes []apiRoute) []string {
 
 // withinSeenTarget holds it to, and what the route answers a request for one its caller does not
 func (s *server) seenTargetOf(route apiRoute, handler http.HandlerFunc) (seenResolver, http.HandlerFunc) {
-	switch route.seenTarget() {
-	case SeenCommentIssue:
-		return seenIssue, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
-	case SeenThread:
+	switch {
+	case holdsSegments(route.Pattern, "/me/threads/{id}"):
 		return seenAsk, markedByID(handler, noContentAnswer)
-	case SeenAsk:
+	case route.IDs != nil && route.IDs.Kind == "ask":
 		return seenAsk, markedByID(handler, missingAskAnswer(*route.IDs))
-	case SeenMarkedAsk:
+	case holdsSegments(route.Pattern, "/marks/{kind}/{id}"):
 		return seenMarkedAsk, markedByID(handler, missingMarkAnswer)
+	case route.TargetsPathIssue:
+		return seenIssue, func(w http.ResponseWriter, r *http.Request) { handler(w, markPathKeyHidden(r)) }
 	}
 	return nil, nil
 }

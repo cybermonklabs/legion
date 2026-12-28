@@ -1615,7 +1615,7 @@ func (s *server) startRefusals(routes []apiRoute) []string {
 	refuse("api.Register: the route table holds a row with no request and response shape: ", shapelessRoutes(routes))
 	refuse("api.Register: the route table holds a route whose id the prefix layer cannot decide: ", undecidedIDRoutes(routes))
 	refuse("api.Register: the route table holds a route whose request declarations the decoder cannot read: ", undecodableRoutes(routes))
-	refuse("api.Register: the route table holds a route that states a SeenTarget the server derives from its path or IDs: ", derivedTargetStated(routes))
+	refuse("api.Register: the route table holds a route that states TargetsPathIssue and is no create under an issue, or names an ask, a thread or a mark: ", s.misplacedIssueTargets(routes))
 	return refused
 }
 
