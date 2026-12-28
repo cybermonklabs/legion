@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/cipherd/login_database.go
++++ b/packages/envoy/cmd/cipherd/login_database.go
+@@ -61,7 +61,7 @@
+ }
+ 
+ func (l *loginDatabase) start(ctx context.Context) error {
+-	if !l.own {
++	if l.schema != "" {
+ 		return l.prepare(ctx)
+ 	}
+ 	refused := make(chan error, 1)

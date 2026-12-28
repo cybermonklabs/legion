@@ -1,0 +1,47 @@
+--- a/packages/envoy/internal/cipher/logindb/migrations/0001_nats_hold.up.sql
++++ b/packages/envoy/internal/cipher/logindb/migrations/0001_nats_hold.up.sql
+@@ -1,7 +1,7 @@
+ -- The writer hold's tables of internal/cipher/natshold, in the words of
+ -- internal/cipher/store/migrations/0044_nats_hold.up.sql, whose comments say what each one holds. Where
+ -- the login's tables stand in the broker's own database, that migration has made them, with their rows.
+-create table if not exists nats_hold (
++create table nats_hold (
+   id smallint primary key check (id = 1),
+   gen bigint not null check (gen >= 0),
+   phase text not null check (phase in ('released', 'prepare', 'held')),
+@@ -13,7 +13,7 @@
+   sig text not null
+ );
+ 
+-create table if not exists nats_hold_log (
++create table nats_hold_log (
+   gen bigint primary key,
+   phase text not null,
+   hold_id text not null,
+@@ -24,7 +24,7 @@
+   sig text not null
+ );
+ 
+-create table if not exists nats_hold_records (
++create table nats_hold_records (
+   hold_id text not null,
+   kind text not null check (kind in ('cohort', 'convert', 'done', 'selection')),
+   key text not null,
+@@ -35,7 +35,7 @@
+   primary key (hold_id, kind, key)
+ );
+ 
+-create table if not exists nats_hold_record_deletes (
++create table nats_hold_record_deletes (
+   hold_id text not null,
+   kind text not null check (kind in ('cohort', 'convert', 'done', 'selection')),
+   key text not null,
+@@ -45,7 +45,7 @@
+   primary key (hold_id, kind, key)
+ );
+ 
+-create table if not exists nats_cutover (
++create table nats_cutover (
+   family text primary key,
+   state text not null check (state in ('done', 'rolled_back')),
+   hold_id text not null,

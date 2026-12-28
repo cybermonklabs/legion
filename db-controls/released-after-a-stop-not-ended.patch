@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/cipher/api/handlers_nats_hold_restore.go
++++ b/packages/envoy/internal/cipher/api/handlers_nats_hold_restore.go
+@@ -160,9 +160,7 @@
+ 		latest = &log[len(log)-1]
+ 	}
+ 	if next.Phase == string(natsgrant.OperatorPhaseReleased) {
+-		if err := s.heldByRecord(log, latest, journals); err != nil {
+-			return err
+-		}
++		_ = s.heldByRecord(log, latest, journals)
+ 	}
+ 	if latest == nil {
+ 		if next.Phase == string(natsgrant.OperatorPhaseHeld) {
+@@ -190,7 +188,7 @@
+ 	if journal == nil {
+ 		return refuse(fmt.Sprintf("the log's latest entry is held with hold id %q, and that hold has no done record, which a held hold always has: a database writer deleted it, so no released restore is judged after it, and a held one is refused too, since its client reads the journal first; %s", latest.HoldID, handRepair))
+ 	}
+-	if s.holdEnded(latest.HoldID, journal) {
++	if s.holdEnded(latest.HoldID, journal) || journal != nil {
+ 		return nil
+ 	}
+ 	return refuse("the log's latest entry is held, and its hold's journal shows no done hold release or hold abort, so a released row restored after it would free every client mid-hold; restore the row held with its hold id")

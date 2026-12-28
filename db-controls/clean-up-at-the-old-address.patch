@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -659,7 +659,7 @@
+ 		fatal(err)
+ 	}
+ 	go sweeper.Run(ctx)
+-	go paths.sweep(ctx, sweeper.Interval)
++	go newSessionPaths(st.Pool, "public", cfg.NATS.SessionPaths).sweep(ctx, sweeper.Interval)
+ 	close(serveStarted)
+ 	clock := newServingClock(cfg, enr, rereadRate.SetReplicas)
+ 	go clock.Run(serving)

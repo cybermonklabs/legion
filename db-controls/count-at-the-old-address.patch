@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/cipherd/stored_sessions.go
++++ b/packages/envoy/cmd/cipherd/stored_sessions.go
+@@ -70,7 +70,7 @@
+ }
+ 
+ func everyStoredSession(broker *pgxpool.Pool, login *loginDatabase) []storedSessions {
+-	return []storedSessions{{broker, storedSessionColumns}, {login.Pool, loginStoredSessionColumns}}
++	return []storedSessions{{broker, storedSessionColumns}, {broker, loginStoredSessionColumns}}
+ }
+ 
+ // refusedStoredSession is one distinct refused name in one column, kept only to describe it.

@@ -1,0 +1,10 @@
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -629,6 +629,7 @@
+ 		}, deps)
+ 		fatal(err)
+ 		callout.Store(service)
++		fatal(service.Ready(ctx))
+ 		go func() {
+ 			if err := service.Ready(ctx); err == nil {
+ 				slog.Info("broker: the NATS auth service is answering", "servers", strings.Join(cfg.NATS.URLs, ","), "services", len(cfg.NATS.Services))

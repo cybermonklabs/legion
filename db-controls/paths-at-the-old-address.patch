@@ -1,0 +1,15 @@
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -439,10 +439,10 @@
+ 	}
+ 	introspectionNow, err := introspectionClock(cfg)
+ 	fatal(err)
+-	pathPool, err := openPool(login.Store, "the sessions' mail paths", sessionPathPoolSize)
++	pathPool, err := openPool(st, "the sessions' mail paths", sessionPathPoolSize)
+ 	fatal(err)
+ 	defer pathPool.Close()
+-	paths := newSessionPaths(pathPool, login.schema, cfg.NATS.SessionPaths)
++	paths := newSessionPaths(pathPool, "public", cfg.NATS.SessionPaths)
+ 	paths.log()
+ 	provider, err := oauth.New(oauth.Config{
+ 		DeviceLifetime:  machineLoginPendingTTL,

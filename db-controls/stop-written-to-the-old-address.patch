@@ -1,0 +1,11 @@
+--- a/packages/envoy/cmd/cipherd/main.go
++++ b/packages/envoy/cmd/cipherd/main.go
+@@ -532,7 +532,7 @@
+ 				slog.Warn("broker: the other pods were not told to reread a secret", "secret", name, "error", err)
+ 			}
+ 		},
+-		NATSHold:     holdRoutes(cfg, login, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
++		NATSHold:     holdRoutes(cfg, &loginDatabase{Store: st, schema: "public"}, cfg.NATS.Services, natsTokens, identities.Registry.Callers(identity.UseAPI), holdFloor),
+ 		SessionPaths: paths.routes(cfg, natsTokens),
+ 	}
+ 	if airlockCA != nil {
