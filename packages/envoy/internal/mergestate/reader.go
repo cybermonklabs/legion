@@ -120,7 +120,7 @@ func ownerKey(owner string) string {
 // event: no call of any process held one (need), or this process has minted none since it first
 // saw the event. The caller holds t.mu.
 func (s *passScope) needs(key, owner string, installSeq uint64, need bool) bool {
-	return need || installSeq > 0 && s.tokens.minted[ownerKey(owner)] < s.tokens.seen[key].pass
+	return need
 }
 
 // call returns the context a GitHub call for claims on owner's installation runs under, and a
