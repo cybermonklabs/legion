@@ -889,7 +889,6 @@ func publicURLPortZero(publicURL string) bool {
 	return err == nil && port == 0
 }
 
-// Only the test binary sets this linker input. Host Go builds use test_time_unit.go.
 var testTimeUnitFlag string
 
 var testTimeUnitAllowed = testTimeUnitFlag == "enabled"

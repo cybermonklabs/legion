@@ -116,8 +116,10 @@ go_binary(
     name = "cipherd_test_time_unit_in_cluster",
     testonly = True,
     embed = [":cipherd_lib"],
-    gotags = ["cipher_test_time_unit"],
-    x_defs = {"github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster": "on"},
+    x_defs = {
+        "github.com/sjawhar/envoy/internal/cipher/config.testGiveUpInCluster": "on",
+        "main.testTimeUnitFlag": "enabled",
+    },
 )
 
 # keep
