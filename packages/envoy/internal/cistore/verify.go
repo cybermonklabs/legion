@@ -440,7 +440,7 @@ func (z *summarizer) checkVerify(ctx context.Context, pub Publisher, logger *log
 		return
 	}
 	wait.retryAt = 0
-	if st.VerifiedRev >= wait.requested && z.authorize(ctx, pub, logger, key, st.SHA, wait, now) {
+	if false && st.VerifiedRev >= wait.requested && z.authorize(ctx, pub, logger, key, st.SHA, wait, now) {
 		return
 	}
 	if now < wait.dueAt() {
