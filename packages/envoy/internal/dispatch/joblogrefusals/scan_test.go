@@ -60,6 +60,7 @@ func TestClassifyCountsOnlyTheShapesAClientPrintsARefusalIn(t *testing.T) {
 		{"warning: rate limited, waiting 30 seconds before retry", GitTransport, UnknownCredential},
 		{"github-rate-refusal class=secondary credential=installation:9", Secondary, "installation:9"},
 		{"2026-12-20T21:49:45.1507657Z github-rate-refusal class=git_transport", GitTransport, UnknownCredential},
+		{"github-rate-refusal class=unclassified credential=installation:7", "unclassified", "installation:7"},
 		{"##[error]pin-move: gh could not read the check changes of #14848 with GH_CHECKS_TOKEN: gh: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 4C16:3A1F9B:1B2C3D4:4E5F6A7:6B284E1A and timestamp 2026-12-20 21:52:03 UTC. (HTTP 403)", Primary, "installation"},
 		{"##[warning]Failed to load repository properties: Request failed: HttpError: API rate limit exceeded for installation. If you reach out to GitHub Support for help, please include the request ID 0400:2B9E1C:5A6B7C8:9D0E1F2:6741A0B3 and timestamp 2025-11-22 10:15:31 UTC.", Primary, "installation"},
 		{"##[error]API rate limit exceeded for installation ID 171974194.", Primary, "installation:171974194"},
@@ -195,6 +196,34 @@ func TestScanCountsEachRefusedAnswerOnceUnderItsOwnCredential(t *testing.T) {
 		{Class: Secondary, Credential: UnknownCredential, Lines: 1},
 	}; !slices.Equal(got, want) {
 		t.Errorf("with no mark step: Scan = %+v, want %+v", got, want)
+	}
+}
+
+// A script that met a 403 or 429 it could not classify (its body cut or absent, with no remaining
+// 0 and no Retry-After) marks it class=unclassified, the class the census reads as that
+// credential's hour unknown: the mark step's line counts under that class and credential, never
+// dropped and never read as clean. The script's copy beside gh's words for the answer takes no
+// line of another class. Mutants: unclassified left out of the mark grammar (no finding; fails);
+// unclassified left out of the classes Scan answers (no finding; fails).
+func TestScanCountsAnUnclassifiedMarkUnderItsOwnClassAndCredential(t *testing.T) {
+	steps := []string{
+		"2026-12-28T03:00:00.0000000Z ##[group]Run bash .github/scripts/read-runs.sh",
+		"2026-12-28T03:00:00.0000001Z shell: /usr/bin/bash -e {0}",
+		"2026-12-28T03:00:00.0000002Z ##[endgroup]",
+		"2026-12-28T03:00:01.0000000Z gh: Forbidden (HTTP 403)",
+		"2026-12-28T03:00:01.0000001Z github-rate-refusal class=unclassified credential=installation:7",
+		"2026-12-28T03:00:02.0000000Z gh: API rate limit exceeded for installation ID 7. (HTTP 403)",
+		`2026-12-28T03:00:03.0000000Z ##[group]Run cat -- "$RUNNER_TEMP/github-rate-refusals"`,
+		`2026-12-28T03:00:03.0000001Z cat -- "$RUNNER_TEMP/github-rate-refusals"`,
+		"2026-12-28T03:00:03.0000002Z shell: /usr/bin/bash -e {0}",
+		"2026-12-28T03:00:03.0000003Z ##[endgroup]",
+		"2026-12-28T03:00:03.1000000Z github-rate-refusal class=unclassified credential=installation:7",
+	}
+	if got, want := scanLines(t, steps...), []Finding{
+		{Class: Primary, Credential: "installation:7", Lines: 1},
+		{Class: "unclassified", Credential: "installation:7", Lines: 1},
+	}; !slices.Equal(got, want) {
+		t.Errorf("Scan = %+v, want %+v", got, want)
 	}
 }
 
