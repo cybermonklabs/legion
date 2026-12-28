@@ -158,6 +158,7 @@ _CASE_CHECKER = "//bazel/casecap:check"
 _CASE_PRELOAD = "//bazel/bun:case-caps.ts"
 _CASE_TIMEOUT = "//bazel/bun:case-timeout.sh"
 _ROW_ALARM = "//bazel/bun:row-alarm.ts"
+_DEADLINE_TS = "//packages/test-fixtures:src/deadline.ts"
 _WITH_TOOLS = "//bazel/tools:with-tools.sh"
 _DEADLINE = "//bazel/sh:deadline.sh"
 
@@ -266,7 +267,7 @@ def _runner_test(name, command, data, install, directory, junit, before, tmpdir_
             install_data.append(_INSTALL_STORE)
 
     named = {}
-    case_data = ([_CASE_CHECKER, _CASE_PRELOAD, _CASE_TIMEOUT, _ROW_ALARM] + ([case_script] if case_script else []) + ([case_caps] if case_caps else [])) if junit else []
+    case_data = ([_CASE_CHECKER, _CASE_PRELOAD, _CASE_TIMEOUT, _ROW_ALARM, _DEADLINE_TS] + ([case_script] if case_script else []) + ([case_caps] if case_caps else [])) if junit else []
     case_data.append("//bazel/bun:case-hook.ts")
     for label in data + _PINS + install_data + ([check] if check else []) + ([overlay] if overlay else []) + case_data:
         named.setdefault(_canonical(label), label)

@@ -1,27 +1,8 @@
 import { beforeEach } from "bun:test";
-import { runInNewContext } from "node:vm";
+import { alarmAfter, realNow, targetEndAt } from "../../packages/test-fixtures/src/deadline.ts";
 
 const SECOND_MS = 1_000;
 const RUNNING_ROWS = Symbol.for("legion.runningRowTitles");
-
-const realNow = runInNewContext("() => Date.now()") as () => number;
-const alarmCell = new Int32Array(new SharedArrayBuffer(4));
-
-function targetEnd(): number | undefined {
-  const end = process.env.LEGION_DEADLINE_END;
-  if (end === undefined || end === "") return undefined;
-  if (!/^[0-9]+$/.test(end)) {
-    throw new Error(
-      `LEGION_DEADLINE_END is ${JSON.stringify(end)}, not the whole epoch seconds that ` +
-        "bazel/sh/deadline.sh or bazel/bun/runner.sh exports as the end of the target's budget"
-    );
-  }
-  return Number(end) * 1_000;
-}
-
-function afterRealTime(ms: number, act: () => void): void {
-  void Promise.resolve(Atomics.waitAsync(alarmCell, 0, 0, ms).value).then(act);
-}
 
 function holdRowsTo(end: number): void {
   const shared = globalThis as { [RUNNING_ROWS]?: Set<{ readonly title: string }> };
@@ -36,15 +17,17 @@ function holdRowsTo(end: number): void {
     }
   });
 
-  afterRealTime(Math.max(0, end - realNow()) + SECOND_MS, () => {
-    afterRealTime(SECOND_MS, () => process.exit(1));
-    throw new Error(
+  void alarmAfter(Math.max(0, end - realNow()) + SECOND_MS).reached.then(() => {
+    const message =
       runningRows.size === 0
         ? "no row's body was running 1 s after the target's end: a hook or the clean-up still runs"
-        : `still running 1 s after the target's end: ${Array.from(runningRows, (row) => row.title).join(", ")}`
-    );
+        : `still running 1 s after the target's end: ${Array.from(runningRows, (row) => row.title).join(", ")}`;
+    process.exitCode = 1;
+    process.stderr.write(`row-alarm: ${message}\n`);
+    void alarmAfter(SECOND_MS).reached.then(() => process.exit(1));
+    throw new Error(message);
   });
 }
 
-const end = targetEnd();
+const end = targetEndAt();
 if (end !== undefined) holdRowsTo(end);

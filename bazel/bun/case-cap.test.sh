@@ -78,9 +78,6 @@ run() (
   bash "$runner" bun - pkg --junit --case-cap-checker check script _main/bazel/bun/case-caps.ts -- bun run test --timeout=100 "$@"
 )
 
-# budget runs the runner over the held directory: it takes a run's name, then the variables it
-# sets (no inherited end or TEST_TIMEOUT; RUN_DIRECTORY picks the directory, held by default),
-# then the runner's own arguments.
 budget() (
   export TEST_SRCDIR=$runfiles TEST_TMPDIR=$scratch/$1 XML_OUTPUT_FILE=$scratch/$1.xml
   export LEGION_CASE_CAPS=default LEGION_CASE_CAP_TARGET=//held:budget
@@ -93,9 +90,6 @@ budget() (
 )
 capped=(--junit --case-cap-checker check - _main/bazel/bun/case-caps.ts --)
 
-# //bazel/bun:case_cap_test runs this script with "caps", the case caps and the runner's end, and
-# //bazel/bun:running_rows_test with "rows", the running rows' list: each part spends seconds of
-# real time, and the two together would crowd one small target's 60 s.
 part=${1:-}
 case $part in
   caps | rows) ;;
@@ -168,8 +162,6 @@ if run command > "$scratch/command.log" 2>&1; then
 fi
 grep -F 'not one literal bun test command' "$scratch/command.log"
 
-# A call that names no --timeout takes the 60 s cap held to what is left of the target's budget.
-# A fake date makes each reading exact, as bazel/go/wrapper.test.sh's does for Go.
 mkdir "$scratch/clock"
 cat > "$scratch/clock/date" <<'EOF'
 #!/usr/bin/env bash
@@ -193,8 +185,6 @@ assert_case_timeout 'a.test.ts --timeout=60000 ' LEGION_DEADLINE_END=1200 bash "
 assert_case_timeout 'a.test.ts --timeout=60000 ' LEGION_DEADLINE_END= bash "$timeout_script" a.test.ts
 assert_case_timeout 'a.test.ts --timeout=5000 ' LEGION_DEADLINE_END=1025 bash "$timeout_script" --timeout 5000 a.test.ts
 
-# Where nothing has named the end, the runner names it first: Bazel's TEST_TIMEOUT from now, less
-# deadline.sh's 5 s lead with its floor of 1 s.
 clock=PATH=$scratch/clock:$PATH
 assert_end() {
   local want=$1 name=$2 got
@@ -214,9 +204,6 @@ if budget malformed "$clock" TEST_TIMEOUT=soon -- bun -e '' > "$scratch/malforme
   exit 1
 fi
 grep -F 'TEST_TIMEOUT is soon, not whole seconds above 0' "$scratch/malformed.log"
-# The fake date puts this run's end in 1970, so the runner's row-alarm.ts refuses the row, as it
-# must refuse any row that starts after the end. The fixture prints its end and its --timeout as
-# it loads, before any row, and the run fails by the refusal's own words.
 cat > "$runfiles/_main/held/budget.test.ts" <<'EOF'
 import { test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -237,11 +224,6 @@ fi
 fi
 
 if [ "$part" = rows ]; then
-# Each wait on Bun's fake clock ends at the end of the target's budget in real time, whether the
-# row has advanced the fake clock past that end or held it while real time ran: turnsUntil and
-# settledInRealTime, the two callers of realTimeDeadline. Each is timed from outside Bun, by date,
-# since the fake clock holds every clock inside it. The row names its own --timeout, so Bun's kill
-# of it comes long after that end.
 cat > "$runfiles/_main/held/held-clock.test.ts" <<'EOF'
 import { jest, test } from 'bun:test';
 import { settledInRealTime, turnsUntil } from '../packages/test-fixtures/src/fake-clock';
@@ -265,24 +247,6 @@ test('waits on the held clock', async () => {
 });
 EOF
 
-# Each run below spends seconds of real time, so all of them start at once, after their fixtures
-# are written, and each is checked once they have all ended.
-launch() (
-  local name=$1
-  shift
-  budget "$name" "$@" > "$scratch/$name.log" 2>&1
-  echo "$?" > "$scratch/$name.status"
-)
-status_of() { cat "$scratch/$1.status"; }
-for held in advanced held; do
-  launch "held-$held" TEST_TIMEOUT=10 HELD_CLOCK=$held "${capped[@]}" bun test --timeout 60000 held-clock.test.ts &
-done
-
-# case-caps.ts keeps one entry per running row body, with its title, in a set row-alarm.ts reads. A
-# body that throws, rejects or resolves leaves it; a done-style row keeps its arity and leaves when
-# it calls done; a table row joins by its raw title; two concurrent bodies with one title keep an
-# entry each; and a row Bun fails at its own limit leaves at that limit. Both with no case caps and
-# with a fragment. The killed row is the run's one failure.
 cat > "$runfiles/_main/held/titles.test.ts" <<'EOF'
 import { expect, test } from 'bun:test';
 const titles = () => [...((globalThis as Record<symbol, Set<{ title: string }> | undefined>)[Symbol.for('legion.runningRowTitles')] ?? [])].map((row) => row.title);
@@ -302,13 +266,6 @@ test('left by every body before it', async () => {
   expect(titles()).toEqual(['left by every body before it']);
 });
 EOF
-for caps in default _main/fragment.tsv; do
-  launch "titles-${caps##*/}" TEST_TIMEOUT=60 LEGION_CASE_CAPS=$caps "${capped[@]}" bun test titles.test.ts &
-done
-
-# A row that gives no timeout of its own leaves the set at the command's limit only where that
-# limit is known: read 0.6 s in, after its 300 ms. A preload of the directory's bunfig.toml could
-# raise the limit unseen, so there the killed row stays listed, still read past 5 s.
 mkdir -p "$runfiles/_main/limits/known" "$runfiles/_main/limits/unknown"
 printf 'export {};\n' > "$runfiles/_main/limits/unknown/noop.ts"
 printf '[test]\npreload = ["./noop.ts"]\n' > "$runfiles/_main/limits/unknown/bunfig.toml"
@@ -323,14 +280,8 @@ test('read after that limit', async () => {
   expect(titles().includes('killed at the command limit')).toBe(listed);
 }, 10_000);
 EOF
-  listed=$([ "$directory" = unknown ] && echo 1 || echo 0)
-  launch "limit-$directory" TEST_TIMEOUT=60 RUN_DIRECTORY=limits/$directory EXPECT_LISTED=$listed "${capped[@]}" bun test --timeout 300 default-limit.test.ts &
 done
 
-# A bun test that a row starts inherits the runner's LEGION_BUN_TIMEOUT_MS (200 here) but names a
-# --timeout of its own (6000), and is neither the runner's Bun nor one of its workers, so its
-# limit is unknown: its hanging row stays listed past 5 s, where the inherited 200 ms would have
-# unlisted it.
 cat > "$runfiles/_main/held/nested.test.ts" <<'EOF'
 import { expect, test } from 'bun:test';
 const titles = () => [...((globalThis as Record<symbol, Set<{ title: string }> | undefined>)[Symbol.for('legion.runningRowTitles')] ?? [])].map((row) => row.title);
@@ -349,10 +300,6 @@ test('a nested bun test keeps its hanging row listed', async () => {
   expect(out + err).toContain('(pass) reads its neighbour');
 }, 20_000);
 EOF
-launch nested TEST_TIMEOUT=60 CASE_CAPS_PATH="$runfiles/_main/bazel/bun/case-caps.ts" "${capped[@]}" bun test --timeout 200 outer.test.ts &
-
-# Hooks are listed too, as "<hook> in <file>": a finished beforeAll is gone by the first row, and an
-# afterAll that hangs is listed while it hangs, until its own 1 s limit fails it.
 cat > "$runfiles/_main/held/hooks.test.ts" <<'EOF'
 import { afterAll, beforeAll, expect, test } from 'bun:test';
 const titles = () => [...((globalThis as Record<symbol, Set<{ title: string }> | undefined>)[Symbol.for('legion.runningRowTitles')] ?? [])].map((row) => row.title);
@@ -363,6 +310,25 @@ afterAll(() => {
   return new Promise(() => {});
 }, 1_000);
 EOF
+
+launch() (
+  local name=$1
+  shift
+  budget "$name" "$@" > "$scratch/$name.log" 2>&1
+  echo "$?" > "$scratch/$name.status"
+)
+status_of() { cat "$scratch/$1.status"; }
+for held in advanced held; do
+  launch "held-$held" TEST_TIMEOUT=20 HELD_CLOCK=$held "${capped[@]}" bun test --timeout 60000 held-clock.test.ts &
+done
+for caps in default _main/fragment.tsv; do
+  launch "titles-${caps##*/}" TEST_TIMEOUT=60 LEGION_CASE_CAPS=$caps "${capped[@]}" bun test titles.test.ts &
+done
+for directory in known unknown; do
+  listed=$([ "$directory" = unknown ] && echo 1 || echo 0)
+  launch "limit-$directory" TEST_TIMEOUT=60 RUN_DIRECTORY=limits/$directory EXPECT_LISTED=$listed "${capped[@]}" bun test --timeout 300 default-limit.test.ts &
+done
+launch nested TEST_TIMEOUT=60 CASE_CAPS_PATH="$runfiles/_main/bazel/bun/case-caps.ts" "${capped[@]}" bun test --timeout 200 outer.test.ts &
 launch hooks TEST_TIMEOUT=60 "${capped[@]}" bun test hooks.test.ts &
 wait
 

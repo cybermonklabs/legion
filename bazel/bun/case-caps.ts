@@ -1,6 +1,8 @@
 import * as native from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { relative } from "node:path";
+import { isPromise } from "node:util/types";
+import { alarmAfter, ownCommandLine, runnerFrom } from "../../packages/test-fixtures/src/deadline.ts";
 
 type Registration = (...args: unknown[]) => unknown;
 const MODES = ["skip", "todo", "failing", "only", "concurrent", "serial"];
@@ -100,15 +102,6 @@ function timeoutFor(title: unknown, options: unknown) {
   return object ? { ...object, timeout } : timeout;
 }
 
-// The rows whose bodies run now, for bazel/bun/row-alarm.ts, which names them when the process still
-// runs after the end of the target's budget: Bun can fail a sequential row by its name there, and
-// not a concurrent one. Each body adds an entry of its own, so two rows with one raw title cannot
-// unname each other, and removes it when it returns or throws, when its promise settles either
-// way, when it calls its done callback, or when its own limit passes, at which Bun fails it and its
-// body never settles; a real-time alarm (Atomics.waitAsync), which Bun's fake clock does not hold,
-// removes it then. A limit this file cannot know removes nothing: such a row stays listed, which
-// is true, since its body still pends, where a guessed limit could unlist a row that still hangs
-// and leave the alarm blaming a hook.
 const RUNNING_ROWS = Symbol.for("legion.runningRowTitles");
 
 type RunningRow = { readonly title: string };
@@ -119,10 +112,6 @@ function runningRows(): Set<RunningRow> {
   return store[RUNNING_ROWS];
 }
 
-// Bun's limit for a row that gives none: the --timeout bazel/bun/runner.sh passed, which it
-// exports as LEGION_BUN_TIMEOUT_MS, raised by any setDefaultTimeout a test file calls through this
-// module. A preload of the package's bunfig.toml runs before this file and could have raised it
-// unseen, so there the limit is unknown, as it is where no runner set the variable.
 function bunfigPreloads(): boolean {
   if (!existsSync("bunfig.toml")) return false;
   const config = Bun.TOML.parse(readFileSync("bunfig.toml", "utf8")) as {
@@ -132,30 +121,7 @@ function bunfigPreloads(): boolean {
   return typeof preload === "string" || (Array.isArray(preload) && preload.length > 0);
 }
 
-// Every process below the runner inherits the variable, and a bun test that a test starts names a
-// --timeout of its own, so the figure is this process's only in the Bun the runner started, whose
-// PID it exports as LEGION_BUN_TIMEOUT_PID, and in that Bun's --parallel workers, whose parent it
-// is and whose command line holds --test-worker. A bun test a test starts in the runner's Bun has
-// that parent too, but not that argument.
-function runnersOwnFigure(): boolean {
-  const pid = Number(process.env.LEGION_BUN_TIMEOUT_PID);
-  if (!Number.isInteger(pid)) return false;
-  if (process.pid === pid) return true;
-  if (process.ppid !== pid) return false;
-  const words = existsSync("/proc/self/cmdline")
-    ? readFileSync("/proc/self/cmdline", "utf8").split("\0")
-    : Bun.spawnSync(["ps", "-ww", "-o", "args=", "-p", String(process.pid)])
-        .stdout.toString()
-        .trim()
-        .split(/\s+/);
-  return words.includes("--test-worker");
-}
-
-const RUNNER_TIMEOUT = process.env.LEGION_BUN_TIMEOUT_MS ?? "";
-let defaultLimit: number | undefined =
-  /^[0-9]+$/.test(RUNNER_TIMEOUT) && runnersOwnFigure() && !bunfigPreloads()
-    ? Number(RUNNER_TIMEOUT)
-    : undefined;
+let defaultLimit: number | undefined = bunfigPreloads() ? undefined : runnerFrom(ownCommandLine(), undefined).guardMs;
 
 function rowLimit(options: unknown): number | undefined {
   if (typeof options === "number") return options;
@@ -163,40 +129,48 @@ function rowLimit(options: unknown): number | undefined {
   return typeof given === "number" ? given : defaultLimit;
 }
 
-function recorded(title: unknown, callback: Registration, options: unknown): Registration {
+function takesDone(args: readonly unknown[], length: number, table: readonly unknown[] | undefined): boolean {
+  if (args.length === 0 || args.length > length) return false;
+  if (args.length < length || table === undefined) return true;
+  return !table.some((row) => {
+    const values = Array.isArray(row) ? row : [row];
+    return values.length === args.length && values.every((value, at) => Object.is(value, args[at]));
+  });
+}
+
+function recorded(title: unknown, callback: Registration, options: unknown, table?: readonly unknown[]): Registration {
   const name = typeof title === "function" ? title.name : String(title);
   const body = function (this: unknown, ...args: unknown[]) {
     const rows = runningRows();
     const entry: RunningRow = { title: name };
-    const cell = new Int32Array(new SharedArrayBuffer(4));
+    const limit = rowLimit(options);
+    const timer = limit !== undefined && limit > 0 ? alarmAfter(limit) : undefined;
+    void timer?.reached.then(() => rows.delete(entry));
     const leave = () => {
       rows.delete(entry);
-      Atomics.notify(cell, 0);
+      if (timer !== undefined) Atomics.notify(timer.cell, 0);
     };
     rows.add(entry);
-    // Read as the body starts, after any setDefaultTimeout of its file. Unknown or 0 (none, as
-    // Bun reads it) sets no timer.
-    const limit = rowLimit(options);
-    if (limit !== undefined && limit > 0) {
-      void Promise.resolve(Atomics.waitAsync(cell, 0, 0, limit).value).then(() => rows.delete(entry));
-    }
-    // A body that declares a done callback, the last argument Bun passes it, ends when it calls it.
-    const done = args.length === callback.length ? args.at(-1) : undefined;
+    const done = takesDone(args, callback.length, table) ? args.at(-1) : undefined;
     if (typeof done === "function") {
-      args[args.length - 1] = function (this: unknown, ...result: unknown[]) {
+      const settle = function (this: unknown, ...result: unknown[]) {
         leave();
         return Reflect.apply(done, this, result);
       };
+      Object.defineProperty(settle, "length", { value: done.length });
+      Object.defineProperty(settle, "name", { value: done.name });
+      args[args.length - 1] = settle;
     }
+    let returned = false;
     let result: unknown;
     try {
       result = Reflect.apply(callback, this, args);
-    } catch (error) {
-      leave();
-      throw error;
+      returned = true;
+    } finally {
+      if (!returned) leave();
     }
-    if (typeof (result as PromiseLike<unknown> | undefined)?.then === "function") {
-      (result as PromiseLike<unknown>).then(leave, leave);
+    if (isPromise(result)) {
+      result.then(leave, leave);
     } else if (typeof done !== "function") {
       leave();
     }
@@ -258,7 +232,8 @@ function wrap(fn: Registration, describe: boolean): Registration {
         const callback = args[callbackAt];
         if (!describe && typeof callback === "function") {
           const options = args[callbackAt === 1 ? 2 : 1];
-          args[callbackAt] = recorded(args[0], callback as Registration, options);
+          const table = Array.isArray(rows[0]) ? rows[0] : rows;
+          args[callbackAt] = recorded(args[0], callback as Registration, options, table);
         }
         if (describe && capText && typeof callback === "function") {
           enterFile();

@@ -30,6 +30,7 @@ exports_files(
     [
         "ARCHITECTURE.md",
         "package.json",
+        "src/deadline.ts",
     ],
     visibility = ["//visibility:public"],
 )

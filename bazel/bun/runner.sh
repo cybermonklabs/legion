@@ -1,16 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The end of the target's budget, for bazel/bun/case-timeout.sh and the shared wait of
-# packages/test-fixtures (src/deadline.ts). bazel/sh/deadline.sh exports it where the target has
-# a deadline. Where nothing has, it is Bazel's own TEST_TIMEOUT from now, less deadline.sh's 5 s
-# lead with its floor of 1 s (bazel/sh/deadline.sh:15-19), read first, so the copy, the install
-# and the before script below count against it. Bazel's clock starts with the test action, so the
-# wrappers that ran before this script (bazel/sh/test-path.sh and bazel/tools/with-tools.sh;
-# svcinit takes its own start-up off TEST_TIMEOUT) bring this end that much closer to the TERM.
-# The budget goes with it: packages/envoy/testwait's OuterBudget reads LEGION_DEADLINE_BUDGET
-# wherever an end is named, and TEST_TIMEOUT where none is, so the whole of TEST_TIMEOUT keeps the
-# figure a Go process under this runner read before. deadline.sh sets both to its own budget.
 if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
   [[ $TEST_TIMEOUT =~ ^[1-9][0-9]*$ ]] ||
     { printf 'runner.sh: TEST_TIMEOUT is %s, not whole seconds above 0\n' "$TEST_TIMEOUT" >&2; exit 2; }
@@ -290,22 +280,14 @@ if [ "$junit" = true ]; then
   # shellcheck source=bazel/bun/case-timeout.sh
   source "${case_preload%/*}/case-timeout.sh"
   capped_command "$@" || exit $?
-  # row-alarm.ts fails a row still running 1 s after LEGION_DEADLINE_END, before the TERM, and
-  # refuses a row that starts after it; it reads that variable alone, so every capped run takes it.
   command+=(--preload "$case_preload" --preload "${case_preload%/*}/row-alarm.ts" --reporter=junit "--reporter-outfile=$report")
-  # LEGION_BUN_TIMEOUT_MS is the --timeout the command now names; a --parallel worker inherits it.
-  export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws" LEGION_BUN_TIMEOUT_MS="$case_timeout_ms"
+  export LEGION_BUN_CAP_FILE="$caps" LEGION_BUN_CAP_ROOT="$ws"
 fi
 
 trap '' TERM INT HUP
 status=0
 if [ "$junit" = true ]; then
-  # The subshell becomes Bun by exec, so its PID, exported here, is Bun's own: case-caps.ts trusts
-  # LEGION_BUN_TIMEOUT_MS only in that process and in its --parallel workers.
-  (
-    export LEGION_BUN_TIMEOUT_PID=$BASHPID
-    XML_OUTPUT_FILE="$report" exec env --default-signal=TERM,INT,HUP "${command[@]}"
-  ) || status=$?
+  XML_OUTPUT_FILE="$report" env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 else
   env --default-signal=TERM,INT,HUP "${command[@]}" || status=$?
 fi
