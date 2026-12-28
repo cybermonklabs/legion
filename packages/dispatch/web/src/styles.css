@@ -312,6 +312,12 @@ a {
     border-color 150ms ease;
 }
 
+[data-issue-row]:is(:focus-visible, :has(:focus-visible)) > td:first-child {
+  background-image: linear-gradient(var(--color-focus), var(--color-focus));
+  background-size: 3px 100%;
+  background-repeat: no-repeat;
+}
+
 @font-face {
   font-family: "Dispatch Inter";
   font-style: normal;
