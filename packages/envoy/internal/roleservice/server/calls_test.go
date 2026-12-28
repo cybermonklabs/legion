@@ -485,8 +485,8 @@ func startHeldPass(t *testing.T, life time.Duration) *heldPass {
 			return left(ctx, conn)
 		}
 		open, opened := shifts.Open, false
-		shifts.Open = func(ctx context.Context, conn *nats.Conn, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
-			stores, end, err := open(ctx, conn, signals, logger)
+		shifts.Open = func(ctx context.Context, conn, calls *nats.Conn, seen *rolestore.SeenLeases, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error) {
+			stores, end, err := open(ctx, conn, calls, seen, owners, signals, logger)
 			if opened {
 				stores.Mail = heldMail{stores.Mail, p}
 			}
