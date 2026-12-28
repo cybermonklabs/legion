@@ -13,6 +13,7 @@ type readingWalks struct {
 type readingWalk struct {
 	owed  int
 	walks *readingWalks
+	meter *readingMeter
 }
 
 func (m *readingMeter) charge(units int) bool {
@@ -43,6 +44,12 @@ func (m *readingMeter) chargeWalk(factors ...int) (readingWalk, bool) {
 	return readingWalk{owed: left - m.left, walks: m.walks}, true
 }
 
+func (m *readingMeter) chargeRunningWalk(factors ...int) (readingWalk, bool) {
+	walk, ok := m.chargeWalk(factors...)
+	walk.meter = m
+	return walk, ok
+}
+
 func (w *readingWalk) visit() {
 	if w.walks == nil {
 		return
@@ -53,6 +60,20 @@ func (w *readingWalk) visit() {
 		return
 	}
 	w.walks.overdrawn++
+}
+
+func (w *readingWalk) step() bool {
+	if w.owed > 0 {
+		w.owed--
+	} else if !w.meter.charge(1) {
+		return false
+	} else if w.walks != nil {
+		w.walks.charged++
+	}
+	if w.walks != nil {
+		w.walks.visited++
+	}
+	return true
 }
 
 func readingProduct(limit int, factors ...int) (int, bool) {

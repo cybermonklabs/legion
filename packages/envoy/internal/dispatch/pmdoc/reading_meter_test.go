@@ -33,10 +33,10 @@ func TestEachWalkOfTheMovesPathIsChargedForEveryBlockItVisits(t *testing.T) {
 		charged, visited int
 	}{
 		{
-			name: "a quote kept whole: agree walks the uploaded quote's paragraph it takes and the live quote's paragraph it pairs",
+			name: "a quote kept whole: agree walks the uploaded quote's paragraph it takes and the live quote's paragraph it pairs, and its table's Fenwick walks take two steps of the 25 units its one cell pays",
 			live: "> a\n", upload: "> a\n",
 			walk:    func(m *readingMoves) { m.agreeAll([][2][]int{{{0}, {0}}}) },
-			charged: 2, visited: 2,
+			charged: 27, visited: 4,
 		},
 		{
 			name: "a quote the chains skip: noteSkipped walks the quote and its paragraph",

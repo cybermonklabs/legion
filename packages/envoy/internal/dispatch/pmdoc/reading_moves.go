@@ -270,8 +270,16 @@ func (m *readingMoves) tableOf(xs, ys []int) (*readingChainTable, *readingPlace,
 	if !ok || !m.charge(readingTableCharge) || !m.chargeChains(local, len(place.links), len(ys), false) {
 		return nil, nil, false
 	}
-	place.table = readingReadChains(len(xs), len(ys), place.links, local)
-	return place.table, place, true
+	fenwick, ok := m.chargeRunningWalk(local.states(), len(place.links), readingReadCharge)
+	if !ok {
+		return nil, nil, false
+	}
+	table := readingReadChains(len(xs), len(ys), place.links, local, &fenwick)
+	if table == nil {
+		return nil, nil, false
+	}
+	place.table = table
+	return table, place, true
 }
 
 func (m *readingMoves) agreeAll(places [][2][]int) {
@@ -579,7 +587,7 @@ func (m *readingMoves) chargeChains(local readingLocal, links, columns int, choo
 			m.chargeProduct(states, columns+1) && m.chargeProduct(states, links)
 	}
 	return m.charge(states) && m.charge(local.globalStates) &&
-		m.chargeProduct(states, links, readingReadCharge+len(local.caps.limits)) &&
+		m.chargeProduct(states, links, len(local.caps.limits)) &&
 		m.chargeProduct(states, columns+1, 2)
 }
 

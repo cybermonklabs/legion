@@ -61,8 +61,12 @@ func (s *readingSearch) tradable(i int) bool {
 	return j == -1 || j >= 0 && s.changed[i] && s.order.liveRun[i] == s.order.nextRun[j]
 }
 
+func (s *readingSearch) copyMember(at int) bool {
+	return len(s.copyClass) > 0 && s.copyClass[at] >= 0
+}
+
 func (s *readingSearch) copyOrdered(at, j int) (ordered, ok bool) {
-	if len(s.copyClass) == 0 || s.copyClass[at] < 0 || s.order.liveRun[s.part.live[at]] != s.order.nextRun[j] {
+	if !s.copyMember(at) || s.order.liveRun[s.part.live[at]] != s.order.nextRun[j] {
 		return true, true
 	}
 	members := s.copies[s.copyClass[at]]
@@ -170,12 +174,12 @@ func (s *readingSearch) readTwins() bool {
 	copied, outside := 0, false
 	for at, i := range free {
 		walk.visit()
-		if len(s.copyClass) > 0 && s.copyClass[at] >= 0 {
+		if s.copyMember(at) {
 			copied = max(copied, at+live.end[i]-i)
 		}
 		before := outside
 		outside = at >= copied
-		s.twin[at] = before && outside && free[at-1] == i-1 && live.end[i-1] == i && live.end[i] == i+1 && live.parent[i-1] == live.parent[i] &&
+		s.twin[at] = at > 0 && before && outside && free[at-1] == i-1 && live.end[i-1] == i && live.end[i] == i+1 && live.parent[i-1] == live.parent[i] &&
 			live.key[i-1] == live.key[i] && !live.claimed[i-1] && !live.claimed[i]
 	}
 	return true

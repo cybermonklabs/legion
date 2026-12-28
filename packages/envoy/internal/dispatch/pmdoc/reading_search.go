@@ -1,9 +1,6 @@
 package pmdoc
 
-import (
-	"math/bits"
-	"slices"
-)
+import "math/bits"
 
 type readingSearch struct {
 	readingMeter
@@ -248,6 +245,10 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 	free := s.part.live
 	from := at
 	for at < len(free) && s.match[free[at]] != readingUndecided {
+		if at-from == s.left {
+			s.spent = true
+			return
+		}
 		at++
 	}
 	if !s.charge(at - from) {
@@ -425,6 +426,7 @@ func (s *readingSearch) visit(at, unchanged, edits, away int) {
 		s.visit(at+1, unchanged, edits, away)
 		if pooling {
 			s.pooled = s.pooled[:len(s.pooled)-1]
+			s.pooledAs[i] = readingUndecided
 		}
 		s.count(live.key[i], 1, false)
 		s.invalidate(i)
@@ -445,9 +447,20 @@ func (s *readingSearch) readPreference() bool {
 		return false
 	}
 	s.want = readingBuffer(s.want, len(free))
-	target := func(block int) int {
-		if at, found := slices.BinarySearch(free, block); found {
-			return s.want[at]
+	probes := bits.Len(uint(len(free)))
+	target := func(walk *readingWalk, block int) int {
+		low, high := 0, len(free)
+		for low < high {
+			walk.visit()
+			middle := int(uint(low+high) >> 1)
+			if free[middle] < block {
+				low = middle + 1
+			} else {
+				high = middle
+			}
+		}
+		if low < len(free) && free[low] == block {
+			return s.want[low]
 		}
 		return s.match[block]
 	}
@@ -455,18 +468,28 @@ func (s *readingSearch) readPreference() bool {
 		j := s.order.prefer[at]
 		if j >= 0 && !s.r.same(i, j) {
 			parent := live.parent[i]
+			parentsDiffer := parent < 0 && next.parent[j] >= 0
+			if parent >= 0 {
+				walk, ok := s.chargeWalk(probes)
+				if !ok {
+					return false
+				}
+				parentsDiffer = target(&walk, parent) != next.parent[j]
+			}
 			switch {
-			case parent < 0 && next.parent[j] >= 0, parent >= 0 && target(parent) != next.parent[j]:
+			case parentsDiffer:
 				j = -1
 			case !s.ranksEdits() && len(live.children[i]) == 0:
 				j = -1
 			case !s.ranksEdits():
-				if !s.chargeProduct(bits.Len(uint(len(free)))+1, live.end[i]-i) {
+				walk, ok := s.chargeWalk(probes+1, live.end[i]-i)
+				if !ok {
 					return false
 				}
 				kept := false
 				for block := i + 1; block < live.end[i] && !kept; block++ {
-					to := target(block)
+					walk.visit()
+					to := target(&walk, block)
 					kept = to > j && to < next.end[j] && s.r.same(block, to)
 				}
 				if !kept {
@@ -602,11 +625,6 @@ func (s *readingSearch) leaf(unchanged, edits int) {
 		if !ok {
 			return
 		}
-		defer func() {
-			for _, i := range s.pooled {
-				s.pooledAs[i] = readingUndecided
-			}
-		}()
 		edits += pooled
 	}
 	switch {

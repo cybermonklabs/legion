@@ -39,22 +39,29 @@ func newReadingMaxTree(size int) readingMaxTree {
 	return tree
 }
 
-func (t readingMaxTree) raise(at int, best readingBest) {
+func (t readingMaxTree) raise(walk *readingWalk, at int, best readingBest) bool {
 	for at++; at < len(t); at += at & -at {
+		if !walk.step() {
+			return false
+		}
 		joined := t[at].join(best)
 		if joined == t[at] {
-			return
+			return true
 		}
 		t[at] = joined
 	}
+	return true
 }
 
-func (t readingMaxTree) before(at int) readingBest {
+func (t readingMaxTree) before(walk *readingWalk, at int) (readingBest, bool) {
 	best := readingBest{value: readingNone, from: -1, fromColumn: -1}
 	for ; at > 0; at -= at & -at {
+		if !walk.step() {
+			return best, false
+		}
 		best = best.join(t[at])
 	}
-	return best
+	return best, true
 }
 
 type readingLimits []int
@@ -221,7 +228,7 @@ type readingChainTable struct {
 	profile       []readingValue
 }
 
-func readingReadChains(rows, columns int, links []readingLink, local readingLocal) *readingChainTable {
+func readingReadChains(rows, columns int, links []readingLink, local readingLocal, fenwick *readingWalk) *readingChainTable {
 	caps := local.caps
 	states := local.states()
 	t := &readingChainTable{rows: rows, columns: columns, links: links, local: local, caps: caps, states: states, profile: make([]readingValue, states)}
@@ -254,15 +261,21 @@ func readingReadChains(rows, columns int, links []readingLink, local readingLoca
 			if prior < 0 {
 				continue
 			}
-			if before := prefixes[prior].before(link.j); before.value > 0 {
+			before, ok := prefixes[prior].before(fenwick, link.j)
+			switch {
+			case !ok:
+				return nil
+			case before.value > 0:
 				t.forward[cell], t.from[cell], t.fromColumn[cell] = link.weight+before.value, before.from, before.fromColumn
-			} else if prior == 0 {
+			case prior == 0:
 				t.forward[cell] = link.weight
 			}
 		}
 		for state := range states {
 			if value := t.forward[at*states+state]; value > 0 {
-				prefixes[state].raise(link.j, readingBest{value: value, from: link.i, fromColumn: link.j})
+				if !prefixes[state].raise(fenwick, link.j, readingBest{value: value, from: link.i, fromColumn: link.j}) {
+					return nil
+				}
 				t.profile[state] = max(t.profile[state], value)
 			}
 		}
@@ -279,15 +292,19 @@ func readingReadChains(rows, columns int, links []readingLink, local readingLoca
 			if rest < 0 {
 				continue
 			}
-			if after := suffixes[rest].before(columns - 1 - link.j); after.value > 0 {
+			after, ok := suffixes[rest].before(fenwick, columns-1-link.j)
+			switch {
+			case !ok:
+				return nil
+			case after.value > 0:
 				t.backward[cell] = link.weight + after.value
-			} else if rest == 0 {
+			case rest == 0:
 				t.backward[cell] = link.weight
 			}
 		}
 		for state := range states {
-			if value := t.backward[at*states+state]; value > 0 {
-				suffixes[state].raise(columns-1-link.j, readingBest{value: value})
+			if value := t.backward[at*states+state]; value > 0 && !suffixes[state].raise(fenwick, columns-1-link.j, readingBest{value: value}) {
+				return nil
 			}
 		}
 	}
