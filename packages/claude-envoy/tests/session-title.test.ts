@@ -347,12 +347,18 @@ const titleTmuxDirectory = temporaryDirectories(tmuxPrefix, { root: tmuxParent }
 const stopTmuxDirectory = temporaryDirectories("stop-tmux", { root: tmuxParent })
 const standInTmuxDirectory = temporaryDirectories("title-tmux")
 
+function startProbeServer(socket: string): void {
+  execFileSync("tmux", ["-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "probe"], {
+    env: { ...process.env, SHELL: "/bin/sh" },
+  })
+}
+
 test.skipIf(withoutTmux)(
   "a real tmux server answers a pane it does not have with no answer, and names its own pid",
   async () => {
     const directory = titleTmuxDirectory()
     const socket = join(directory, "tmux.sock")
-    execFileSync("tmux", ["-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "probe"])
+    startProbeServer(socket)
     try {
       expect(await queryTmux(socket, "%999999999", "#{session_name}")).toBeUndefined()
       const pid = execFileSync("tmux", ["-S", socket, "display-message", "-p", "#{pid}"], {
@@ -389,7 +395,7 @@ test.skipIf(withoutTmux)(
   () => {
     const directory = titleTmuxDirectory()
     const socket = join(directory, "tmux.sock")
-    execFileSync("tmux", ["-S", socket, "-f", "/dev/null", "new-session", "-d", "-s", "probe"])
+    startProbeServer(socket)
     try {
       const pane = execFileSync("tmux", ["-S", socket, "display-message", "-p", "#{pane_id}"], {
         encoding: "utf8",
@@ -805,7 +811,7 @@ test.each(["stale", "abort"] as const)(
       ),
       abort.signal,
     )
-    await checking.promise
+    await settled("the foreground lookup reaching the held verification", checking.promise)
     if (change === "stale") current = false
     else abort.abort()
     resume.resolve()

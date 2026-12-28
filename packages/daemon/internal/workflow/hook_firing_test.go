@@ -176,7 +176,7 @@ func TestAWorkBackHookPromptsOnlyTheRolesOfItsTasksLine(t *testing.T) {
 	}
 	posted := firingMessages(t, pool)
 	if len(posted) != 1 || !strings.Contains(posted[0], "Prompted: implementer, reviewer.") {
-		t.Fatalf("the hook's messages on the issue = %q, want one naming the implementer and the reviewer as the roles it prompted", posted)
+		t.Fatalf("the hook's comments on the issue = %q, want one naming the implementer and the reviewer as the roles it prompted", posted)
 	}
 }
 

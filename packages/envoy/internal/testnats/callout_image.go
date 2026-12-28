@@ -14,7 +14,7 @@ import (
 
 var imageServerAddress = regexp.MustCompile(`Listening for client connections on (127\.0\.0\.1:\d+)`)
 
-// StartHubImageServerWithCallout runs the executable from the pinned hub image on loopback.
+// StartHubImageServerWithCallout runs the stock executable from the hub image base on loopback.
 func StartHubImageServerWithCallout(t testing.TB, keys CalloutKeys, static ...StaticUser) string {
 	t.Helper()
 	const variable = "TESTNATS_HUB_IMAGE_SERVER"

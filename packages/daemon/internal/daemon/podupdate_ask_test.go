@@ -2,11 +2,17 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"sync"
+	"slices"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -22,11 +28,11 @@ const (
 )
 
 const (
-	askPublishedLine = "outbox update ask published to the role topic"
-	askNoHolderLine  = "outbox update ask finished undelivered: no live session holds the role"
-	askLeftLine      = "outbox update ask finished without a publish: the claim no longer records its round"
-	askSuspendedLine = "outbox update ask finished without a publish: the daemon suspended the claim"
-	askAnsweredLine  = "outbox update ask finished without a publish: the role has answered its round"
+	askPublishedLine    = "outbox update ask published to the role topic"
+	askNoHolderLine     = "outbox update ask finished undelivered: no live session holds the role"
+	askLeftLine         = "outbox update ask finished without a publish: the claim no longer records its round"
+	askSessionEndedLine = "outbox update ask finished without a publish: the claim's session has ended"
+	askAnsweredLine     = "outbox update ask finished without a publish: the role has answered its round"
 )
 
 func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]string) (*outbox, *syncBuffer) {
@@ -34,7 +40,7 @@ func askRunner(t *testing.T, publisher outboxNotices, rounds map[claim.Role]stri
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	for role, round := range rounds {
 		if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role), Project: "legion",
-			Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateQueued, UpdateRound: round}, ""); err != nil {
+			Tree: "LEGION-208", Issue: "LEGION-208", Role: role, State: supervise.StateQueued, UpdateRound: round}); err != nil {
 			t.Fatalf("create the %s's claim: %v", role, err)
 		}
 	}
@@ -68,7 +74,10 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 				t.Fatalf("the ask went as %#v, want %q on %s", got, askedText, topic)
 			}
 			other := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-			if key := published[0].key; key != record.UpdateAskKey(token, row.ID, row.CreatedAt) || !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(other, key) {
+			key := published[0].key
+			_, ownKey := record.CanonicalUpdateAskKey(token, key)
+			_, otherKey := record.CanonicalUpdateAskKey(other, key)
+			if key != record.UpdateAskKey(token, row.ID, row.CreatedAt) || !ownKey || otherKey {
 				t.Fatalf("the ask went under the key %q, want the %s's update-ask key of row %d, %q, which the implementer's claim does not read as its own",
 					key, role, row.ID, record.UpdateAskKey(token, row.ID, row.CreatedAt))
 			}
@@ -86,6 +95,237 @@ func TestPodUpdateAskReachesEachRoleOnItsOwnTopic(t *testing.T) {
 				t.Errorf("the line's level = %v, want INFO", lines[0]["level"])
 			}
 			t.Logf("the %s was asked on %s: %v", role, topic, lines[0])
+		})
+	}
+}
+
+type updateAskKeyObserver struct {
+	outboxPublisher
+	atPublish func(context.Context, string)
+}
+
+func (p *updateAskKeyObserver) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
+	p.atPublish(ctx, key)
+	return p.outboxPublisher.Publish(ctx, topic, message, payload, key)
+}
+
+func keysKeptAtEachPublish(t *testing.T, service *roleService, pool *store.Pool) func() [][]string {
+	t.Helper()
+	var kept [][]string
+	service.intercept(func(listenerwire.PublishRequest) (listenerAnswer, bool) {
+		var keys []string
+		if err := pool.QueryRow(context.Background(), `select coalesce(array_agg(event_id order by event_id collate "C"), '{}')
+			from processed_events where source = 'outbox-notice-published'`).Scan(&keys); err != nil {
+			t.Errorf("read the kept keys as the listener receives a publish: %v", err)
+		}
+		kept = append(kept, keys)
+		return listenerAnswer{}, false
+	})
+	return func() [][]string {
+		var read [][]string
+		service.read(func() { read = slices.Clone(kept) })
+		return read
+	}
+}
+
+func refuseKeptKeys(t *testing.T, pool *store.Pool) (allow func()) {
+	t.Helper()
+	run := func(statement string) {
+		t.Helper()
+		if _, err := pool.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("change whether the store keeps a published key: %v", err)
+		}
+	}
+	run(`create or replace function refuse_kept_key() returns trigger language plpgsql as $$
+		begin raise exception 'the test refuses to keep this key'; end $$`)
+	run(`create trigger refuse_kept_key before insert on processed_events for each row
+		when (new.source = 'outbox-notice-published') execute function refuse_kept_key()`)
+	return func() {
+		t.Helper()
+		run(`drop trigger refuse_kept_key on processed_events`)
+	}
+}
+
+func askKeyAt(topic string, row int64, createdAt time.Time) string {
+	return fmt.Sprintf("legion-update-ask:%s:%d:%d", strings.TrimPrefix(topic, notify.RoleTopicPrefix), row, createdAt.UnixMicro())
+}
+
+func TestUpdateAskKeepsTheEffectiveKeyBeforePublishing(t *testing.T) {
+	t.Parallel()
+	for _, release := range []bool{false, true} {
+		t.Run(fmt.Sprintf("project release %t", release), func(t *testing.T) {
+			ctx := t.Context()
+			const issue, role = "LEGION-208", claim.RoleImplementer
+			publisher := &updateAskKeyObserver{}
+			runner, _ := askRunner(t, publisher, map[claim.Role]string{role: askedRound})
+			token := mustClaimToken(t, issue, role)
+			now, round := time.Now(), askedRound
+			var reached claim.Token
+			if release {
+				const releaseID = 1
+				round = projectReleaseRound(releaseID)
+				runner.release = &projectRelease{}
+				runner.release.mark()
+				runner.release.recorded(releaseAskHook{id: releaseID, bound: now.Add(time.Minute),
+					reached: func(token claim.Token) { reached = token }})
+			}
+			row := leasedOutboxRow(t, runner.pool, runner.records,
+				mustOutboxRow(t, issue, record.UpdateAsk{Role: role, Round: round, Pod: askedPod, Text: askedText}, now))
+			generated := record.UpdateAskKey(token, row.ID, row.CreatedAt)
+			want := generated
+			if release {
+				want = fmt.Sprintf("legion-update-ask:%s:%d", token, row.ID)
+				if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+					_, err := runner.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, record.FirstPublish{
+						Message: askedText, Payload: fmt.Sprintf("%q", askedText), DedupeKey: want,
+					}, nil)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if kept, err := store.PublishedNoticeKeyKept(ctx, runner.pool, want); err != nil || kept {
+				t.Fatalf("the key %q was already kept before the executor ran: %t, %v", want, kept, err)
+			}
+			publisher.atPublish = func(ctx context.Context, key string) {
+				t.Helper()
+				kept, err := store.PublishedNoticeKeyKept(ctx, runner.pool, key)
+				if key != want || !kept || err != nil {
+					t.Errorf("when publishing %q the ledger answered %t, %v; want %q already kept", key, kept, err, want)
+				}
+			}
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("execute the update ask: %v", err)
+			}
+			if published := publisher.publishes(); len(published) != 1 || published[0].key != want {
+				t.Fatalf("publishes = %+v, want one under %q", published, want)
+			}
+			if release {
+				if reached != token {
+					t.Fatalf("release marked %q reached, want %q", reached, token)
+				}
+				if kept, err := store.PublishedNoticeKeyKept(ctx, runner.pool, generated); err != nil || kept {
+					t.Fatalf("the unused regenerated key %q was kept: %t, %v", generated, kept, err)
+				}
+			}
+		})
+	}
+	for _, route := range []struct {
+		name  string
+		queue func(*testing.T, *listenerStandIn) (*outbox, int64, string)
+	}{
+		{"an update round's ask", queueUpdateAsk},
+		{"the running project release's ask", queueReleaseAsk},
+	} {
+		t.Run(route.name+", an unknown outcome and then a refusal", func(t *testing.T) {
+			t.Parallel()
+			listener := newListenerStandIn(t, 0, "")
+			service := listener.answersAsRoleService(answeredMaybe)
+			runner, id, topic := route.queue(t, listener)
+			kept := keysKeptAtEachPublish(t, service, runner.pool)
+			first := askKeyAt(topic, id, rowCreatedAt(t, runner.pool, id))
+			counted := first + ":r1"
+			runRowAt(t, runner, id, 0)
+			service.answer(refusedLapsed)
+			runRowAt(t, runner, id, 5*time.Minute)
+			service.holderTakes()
+			runRowAt(t, runner, id, 5*time.Minute)
+			if keys := publishedKeys(listener); !slices.Equal(keys, []string{first, first, counted}) {
+				t.Fatalf("publishes under %v; want %s, again after the unknown outcome, and %s after the refusal", keys, first, counted)
+			}
+			if got, want := kept(), [][]string{{first}, {first}, {first, counted}}; !slices.EqualFunc(got, want, slices.Equal) {
+				t.Fatalf("the store kept %v as the listener received each publish, want %v", got, want)
+			}
+			if _, queued := outboxRowOf(t, runner.pool, id); queued || !slices.Equal(service.takenKeys(), []string{counted}) {
+				t.Fatalf("the row is queued: %t, and the holder took %v; want the row finished and one take under %s", queued, service.takenKeys(), counted)
+			}
+		})
+		t.Run(route.name+", a saved counted key the store holds and then the row loads", func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			listener := newListenerStandIn(t, 0, "")
+			service := listener.answersAsRoleService(answeredMaybe)
+			runner, id, topic := route.queue(t, listener)
+			kept := keysKeptAtEachPublish(t, service, runner.pool)
+			row := claimedRow(t, runner, id)
+			saved := record.FirstPublish{Message: "the saved ask's summary", Payload: `"the saved ask's text"`,
+				DedupeKey: askKeyAt(topic, id, row.CreatedAt.Add(-time.Hour)) + ":r2"}
+			if err := store.Transact(ctx, runner.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := runner.records.KeepFirstPublish(ctx, tx, id, row.LeaseToken, saved, nil)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			runner.settle(ctx, row, runner.execute(ctx, row))
+			service.holderTakes()
+			runRowAt(t, runner, id, 5*time.Minute)
+			sent := listener.publishes()
+			if len(sent) != 2 {
+				t.Fatalf("HTTP publications %+v, want the saved publication and its replay", sent)
+			}
+			for i, request := range sent {
+				if request.DedupeKey != saved.DedupeKey || request.Message != saved.Message || request.Payload == nil || *request.Payload != saved.Payload {
+					t.Errorf("HTTP publication %d is %+v, want the whole saved publication %+v", i+1, request, saved)
+				}
+			}
+			if got, want := kept(), [][]string{{saved.DedupeKey}, {saved.DedupeKey}}; !slices.EqualFunc(got, want, slices.Equal) {
+				t.Fatalf("the store kept %v as the listener received each publish, want only the saved key: %v", got, want)
+			}
+			if _, queued := outboxRowOf(t, runner.pool, id); queued || !slices.Equal(service.takenKeys(), []string{saved.DedupeKey}) {
+				t.Fatalf("the row is queued: %t, and the holder took %v; want the row finished and one take under %s", queued, service.takenKeys(), saved.DedupeKey)
+			}
+		})
+		t.Run(route.name+", each key's retention failing once", func(t *testing.T) {
+			t.Parallel()
+			listener := newListenerStandIn(t, 0, "")
+			service := listener.answersAsRoleService(refusedLapsed)
+			runner, id, topic := route.queue(t, listener)
+			kept := keysKeptAtEachPublish(t, service, runner.pool)
+			token := claim.Token(strings.TrimPrefix(topic, notify.RoleTopicPrefix))
+			machine, ok := runner.supervisor.Machine(token)
+			if !ok {
+				t.Fatalf("no machine for %s", token)
+			}
+			var reached claim.Token
+			if running := runner.release.runningHook(); running != nil {
+				hook := *running
+				hook.reached = func(token claim.Token) { reached = token }
+				runner.release.recorded(hook)
+			}
+			delivered := func() bool { return reached == token || machine.Claim().UpdateTaskedAt != nil }
+			first := askKeyAt(topic, id, rowCreatedAt(t, runner.pool, id))
+			counted := first + ":r1"
+			for refusals, key := range []string{first, counted} {
+				allow := refuseKeptKeys(t, runner.pool)
+				runRowAt(t, runner, id, 5*time.Minute)
+				if keys := publishedKeys(listener); len(keys) != refusals || refusalsOf(t, runner.pool, id) != refusals || delivered() {
+					t.Fatalf("with the retention of %s failing: publishes under %v, %d refusals counted, delivered %t; want no further publish, %d refusals and no delivery",
+						key, keys, refusalsOf(t, runner.pool, id), delivered(), refusals)
+				}
+				var encoded []byte
+				if err := runner.pool.QueryRow(t.Context(), `select first_publish from outbox where id = $1`, id).Scan(&encoded); err != nil {
+					t.Fatalf("read the saved publication of row %d: %v", id, err)
+				}
+				var saved record.FirstPublish
+				want := record.FirstPublish{Message: askedText, Payload: fmt.Sprintf("%q", askedText), DedupeKey: key}
+				if err := json.Unmarshal(encoded, &saved); err != nil || saved != want {
+					t.Fatalf("the failed retention left the saved publication %s (%v), want %+v for the retry", encoded, err, want)
+				}
+				allow()
+				if key == counted {
+					service.holderTakes()
+				}
+				runRowAt(t, runner, id, 5*time.Minute)
+			}
+			if keys := publishedKeys(listener); !slices.Equal(keys, []string{first, counted}) {
+				t.Fatalf("publishes under %v; want one under each saved key, %s and then %s", keys, first, counted)
+			}
+			if got, want := kept(), [][]string{{first}, {first, counted}}; !slices.EqualFunc(got, want, slices.Equal) {
+				t.Fatalf("the store kept %v as the listener received each publish, want %v", got, want)
+			}
+			if _, queued := outboxRowOf(t, runner.pool, id); queued || !delivered() {
+				t.Fatalf("the row is queued: %t, and its ask is recorded delivered: %t; want the row finished and the ask delivered", queued, delivered())
+			}
 		})
 	}
 }
@@ -175,75 +415,10 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 			keys, row.ID, second.ID)
 	}
 	for _, key := range []string{keys[0], keys[3]} {
-		if !record.IsUpdateAskKey(token, key) || record.IsUpdateAskKey(tester, key) {
+		_, ownKey := record.CanonicalUpdateAskKey(token, key)
+		_, otherKey := record.CanonicalUpdateAskKey(tester, key)
+		if !ownKey || otherKey {
 			t.Fatalf("the key %q is not the implementer's update-ask key alone", key)
 		}
-	}
-}
-
-type wakeCountingTrees struct {
-	outboxTrees
-	mu    sync.Mutex
-	takes int
-}
-
-func (w *wakeCountingTrees) TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, role claim.Role, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error) {
-	w.mu.Lock()
-	w.takes++
-	w.mu.Unlock()
-	return w.outboxTrees.TakeDeliveryWake(ctx, project, issue, token, role, generation, at, mark)
-}
-
-func (w *wakeCountingTrees) taken() int {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	return w.takes
-}
-
-func TestPodUpdateAskWakesNoReleasedPod(t *testing.T) {
-	t.Parallel()
-	rig := newIdleRig(t)
-	ctx := context.Background()
-	rig.w.releaseIdlePod(ctx, rig.issue.Key)
-	rig.drain(t)
-	if got := rig.machine.Claim(); !got.Released() {
-		t.Fatalf("the claim after the release = %s by %s, want it released", got.State, got.SuspendedBy)
-	}
-	if err := rig.machine.Handle(ctx, supervise.PodUpdateOpen{Claim: rig.token, Round: askedRound, Reasons: "image"}); err != nil {
-		t.Fatalf("record the round on the released claim: %v", err)
-	}
-	trees := &wakeCountingTrees{outboxTrees: rig.runner.trees}
-	rig.runner.trees = trees
-	publisher := &outboxPublisher{}
-	rig.runner.notices = publisher
-	logs := &syncBuffer{}
-	rig.runner.log = jsonLogger(logs)
-	resumes := len(rig.rt.CallsOf("Resume"))
-
-	row := leasedOutboxRow(t, rig.runner.pool, rig.runner.records,
-		mustOutboxRow(t, rig.issue.Key, record.UpdateAsk{Role: claim.RoleImplementer, Round: askedRound, Pod: askedPod, Text: askedText}, time.Now()))
-	if err := rig.runner.execute(ctx, row); err != nil {
-		t.Fatalf("the ask to a released role = %v, want the row finished", err)
-	}
-
-	lines := loggedLines(t, logs.String(), `"msg":"`+askSuspendedLine+`"`)
-	if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["row"] != float64(row.ID) ||
-		lines[0]["round"] != askedRound || lines[0]["claim"] != string(rig.token) {
-		t.Errorf("lines %q = %v in\n%s\nwant one Info line naming row %d, its round and the claim %s", askSuspendedLine, lines, logs.String(), row.ID, rig.token)
-	}
-	if published := publisher.publishes(); len(published) != 0 {
-		t.Errorf("the ask published %+v, want no publish: a publish to a role with no holder raises a role wake", published)
-	}
-	if n := trees.taken(); n != 0 {
-		t.Errorf("the ask took %d pod wakes, want none: a released pod is not brought back to be asked", n)
-	}
-	if n := len(rig.rt.CallsOf("Resume")) - resumes; n != 0 {
-		t.Errorf("the ask resumed %d processes, want none", n)
-	}
-	if got := rig.machine.Claim(); !got.Released() || got.UpdateTaskedAt != nil {
-		t.Errorf("the claim after the ask = %s by %s, asked at %v; want it still released and not asked", got.State, got.SuspendedBy, got.UpdateTaskedAt)
-	}
-	if _, _, open, err := rig.st.OpenPodResume(ctx, "legion", rig.issue.Key, rig.token); err != nil || open {
-		t.Errorf("the role's open resume after the ask = %t, %v; want none", open, err)
 	}
 }

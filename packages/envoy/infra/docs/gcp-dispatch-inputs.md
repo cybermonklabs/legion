@@ -33,9 +33,10 @@ tailnetAuthKey or tailnetIdentity)`.
 The fourteen are optional in the schema because a generated SDK's constructor refuses a nil
 required input. A cluster-only consumer, which sets none of them, could not call the component
 while they stayed required. `tailnetAuthKey`, `natsUrl`, `natsSeedSecret`, `signInClientSecret`,
-`iapAudience`, `databaseWaitsFor`, `databasePassword`, `existingDatabaseInstance` and the three
+`iapAudience`, `databaseWaitsFor`, `databasePassword`, `existingDatabaseInstance` and the five
 fields of `eventStore` are Pulumi inputs and may come from another resource or stack.
-`signInClientSecret`, `databasePassword` and `eventStore.schemaPassword` are secrets. The tailnet
+`signInClientSecret`, `databasePassword`, `eventStore.schemaPassword` and
+`eventStore.readPassword` are secrets. The tailnet
 group's two credential inputs are:
 
 | Input | Default | What it is |
@@ -86,8 +87,16 @@ GitHub's queue capacity, concurrent builds and the merge-window queue cap are se
 `brokerUrl`, `brokerProxyUrl` and `brokerCaConfigMap` name the secrets broker the merge bot takes its GitHub tokens from, set together or not at all.
 The component renders `brokerUrl` in `DISPATCH_BROKER_URL` and `brokerProxyUrl` in `DISPATCH_BROKER_PROXY_URL`, as given.
 It mounts the key `ca.crt` of the ConfigMap `brokerCaConfigMap` names, in Dispatch's namespace, read-only at `/etc/dispatch/broker-ca/ca.crt`, and renders that path in `DISPATCH_BROKER_CA_FILE`: the airlock authority's certificate, which the proxy's certificate for each GitHub host chains to.
-Unset is the default: the component renders none of the three and mounts nothing.
-Each URL must be an absolute http(s) URL with no user, password, query or fragment, `brokerUrl` an https URL or http on a loopback host (Dispatch sends its identity token there) with no path (Dispatch builds every broker request on it), and the ConfigMap's name a Kubernetes object name; the component refuses a partial set, either URL or the name otherwise, and the three with `clusterOnly`, naming the input and never its value.
+With the three inputs unset, the component mounts no broker certificate and sets no broker environment variables.
+Each URL must be an absolute HTTP or HTTPS URL with no user, password, query or fragment.
+`brokerUrl` must use HTTPS or loopback HTTP, with no path.
+`brokerCaConfigMap` must be a Kubernetes object name.
+The optional `brokerServiceAccount` identifies the Google service account that the broker already serves as `dispatch-writer`.
+Set it only with all three broker inputs, and use a nonblank value.
+The component trims surrounding whitespace and sets `DISPATCH_BROKER_SERVICE_ACCOUNT` in the app container, not the migration job.
+Omit it to leave that variable unset.
+It grants no permissions and does not change the Dispatch image.
+The component refuses any broker input with `clusterOnly` and reports invalid inputs by name, without their values.
 Dispatch reads and checks the three settings at startup, and the merge bot writes to GitHub only with the broker's profiles: a repository in stage, drain or land mode needs them, and Dispatch refuses to start while a profile its mode needs is not served (the merge bot site guide describes the profiles).
 
 `mergeBotStacks` is an optional list of the repositories whose stack route is proven, rendered in `DISPATCH_MERGE_BOT_STACKS` as the names in their order, separated by commas.
@@ -394,8 +403,7 @@ instance running it ([Upgrade the database major version
 in-place](https://cloud.google.com/sql/docs/postgres/upgrade-major-db-version-inplace)).
 Dispatch needs `POSTGRES_17` or later:
 Cloud SQL offers no `cloudsql.enable_pg_textsearch` on `POSTGRES_16`,
-so an instance on it cannot take the flag the component declares,
-and without that flag Dispatch's migrations cannot create `pg_textsearch`
+so an instance on it cannot take the flag the component declares
 ([A cluster and a database instance the component does not make](gcp-dispatch.md#a-cluster-and-a-database-instance-the-component-does-not-make)).
 The component refuses a `databaseVersion` that is not `POSTGRES_17` or later by name before it
 registers a resource.
@@ -580,7 +588,7 @@ Unset, neither variable renders and nothing is checked, and `clusterOnly` refuse
 Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects, each at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, 828 in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.
+This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, 822 in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), `versions` (1) and the operator's read login (2), which are 4 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 51 (`store.sharedPoolSize`) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 61, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
@@ -605,7 +613,7 @@ connectionBudget:
   maxConnections: 880
   otherDatabases: 165
   roles:
-    server: 690 # 5 × dispatchConnectionsPerPod
+    server: 685 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
@@ -619,6 +627,7 @@ or lowers the app's pools once `DISPATCH_POOL_SIZE_*` makes them settings, to th
 or keeps the daemons' pools within the 165, or each Job out of a roll and the two Jobs out of one apply.
 
 Once the account fits, the app pods render `roles.server` as `DISPATCH_CONNECTION_BUDGET`, and `DISPATCH_CONNECTION_PROCESSES=5`.
+Keep the previous release's higher `roles.server` (690 for `legion-envoy-v45.3.0`, or 828 with `migrateStep`) until you no longer need to roll back to it: the component accepts a larger `roles.server` that fits `maxConnections`, while an older build refuses to start below its own budget.
 
 ### NATS routing, replicas and consumers
 
@@ -812,29 +821,42 @@ naming `migrateDeadlineSeconds`. It also refuses a value above 9,223,372,036, th
 Pulumi's engine reads as a duration, and the input without `migrateStep`, whose Job alone it bounds.
 
 `eventStore`, unset by default, is the ClickHouse of Legion's event store, whose event schema
-Dispatch applies. It is an object of three fields, all required: `url`, the base URL of
-ClickHouse's HTTP interface, such as `http://<name>.<namespace>.svc.cluster.local:8123`;
-`schemaUser`, the ClickHouse user the schema's migrations run as; and `schemaPassword`, that
-user's password, a secret, which is the empty string for a user with no password, as Dispatch
-reads it. Each is a Pulumi input, which a deployment takes from the outputs of
-the program that runs its store; that store meets "What a deployment must provide" in
+Dispatch applies and whose views it reads. It is an object of three required fields and an
+optional pair: `url`, the base URL of ClickHouse's HTTP interface, such as
+`http://<name>.<namespace>.svc.cluster.local:8123`; `schemaUser`, the ClickHouse user the schema's
+migrations run as; `schemaPassword`, that user's password; and the read login, `readUser`, the
+ClickHouse user Dispatch's reads of the store's views run as, a user of the role
+`legion_dispatch_reader`, with `readPassword`, that user's password. Each password is a secret,
+which is the empty string for a user with no password, as Dispatch reads it. Each field is a
+Pulumi input, which a deployment takes from the outputs of the program that runs its store, such as
+`gcp:EventStore`'s `httpUrl`, `schemaUser`, `schemaPassword`, `dispatchReaderUser` and
+`dispatchReaderPassword`; that store meets "What a deployment must provide" in
 `packages/envoy/internal/dispatch/telemetry/REFERENCE.md`. The component sets
-`DISPATCH_CLICKHOUSE_URL` and `DISPATCH_CLICKHOUSE_SCHEMA_USER` to the first two on the
+`DISPATCH_CLICKHOUSE_URL` and `DISPATCH_CLICKHOUSE_SCHEMA_USER` to `url` and `schemaUser` on the
 `envoy-dispatch` container alone, and `DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD` from the key of that
-name it adds to the Secret `<hostname>-dispatch`. Dispatch applies the schema in the background
-once its Postgres migrations have run, and runs it again every 5 minutes until every migration has
-applied, so the app starts and serves while the store is down or not yet made. Once each value
-resolves, the component refuses what Dispatch refuses at its start, naming the field, such as
-`eventStore.url`, and never quoting a URL or the password: a URL that is not an absolute http(s)
-URL, or that carries a user, a password, a query or a fragment; a blank user; and a value that
-holds an nkey seed. In a preview where a value is unknown, as it is while the
-store is made in the same update, the component judges it at the update. The app's
-NetworkPolicy admits traffic in and fences none out, so nothing here admits the app to the store:
-the store's own policy must admit Dispatch's namespace. `clusterOnly` refuses the input. Unset,
-nothing is rendered, so a deployment that leaves it unset renders the pod and the Secret it
-always had. Setting, changing or unsetting it replaces the app's pods as any change to its pod
-template does, and a new password alone rolls them by the Secret's checksum. An `envoyImage`
-whose `envoy-dispatch` predates the three settings ignores them.
+name it adds to the Secret `<hostname>-dispatch`; with the read login, it also sets
+`DISPATCH_CLICKHOUSE_READ_USER` to `readUser`, and `DISPATCH_CLICKHOUSE_READ_PASSWORD` from a key
+of that name in the same Secret. Dispatch applies the schema in the background once its Postgres
+migrations have run, and runs it again every 5 minutes until every migration has applied, so the
+app starts and serves while the store is down or not yet made. With the read login, the Legion
+board shows the store's numbers. Without it, as with
+the three-field `eventStore` of envoy-infra v17.3.0, Dispatch applies the schema and reads
+nothing: the board says `telemetry not configured` where the numbers would be. Before anything is
+registered, the component refuses, naming the missing field, an `eventStore` missing one of its
+three required fields, and one half of the read login without the other, such as
+`eventStore.readPassword is required with eventStore.readUser`. Once each value resolves, the
+component refuses, naming the
+field, such as `eventStore.url`, and never quoting a URL or a password: a URL that is not an
+absolute http(s) URL, or that carries a user, a password, a query or a fragment, and a blank
+`schemaUser`, each of which Dispatch refuses at its start; a blank `readUser`, with which Dispatch
+would read nothing; and a value that holds an nkey seed. In a preview where a value is unknown, as
+it is while the store is made in the same update, the component judges it at the update. The
+app's NetworkPolicy admits traffic in and fences none out, so nothing here admits the app to the
+store: the store's own policy must admit Dispatch's namespace. `clusterOnly` refuses the input.
+Unset, nothing is rendered, so a deployment that leaves it unset renders the pod and the Secret it
+always had. Setting, changing or unsetting it or its read login replaces the app's pods as any
+change to its pod template does, and a new password alone rolls them by the Secret's checksum. An
+`envoyImage` whose `envoy-dispatch` predates these settings ignores those it does not know.
 
 ### Issue policies and cleanup
 
@@ -994,13 +1016,29 @@ issuer URL that is not https or holds a user, a query or a fragment. Dispatch re
 to boot holding one of the pair alone, so the component renders both or neither, and an
 `oidcIssuer` with no `oidcAudience` is refused. The secrets broker's judge needs this: it reads
 Dispatch with its own pod's token. Turning it on with one issuer URL opens Dispatch to every
-workload that can get a token for that audience under that issuer — while no subject list names an
-entry, such a caller reaches every one of Dispatch's `authAny` routes as a service actor, the writes
-among them (an issue's create and status, a message), and that actor holds no scope, so the
-audience is the whole of the bound. Beside named entries, Dispatch admits a token only as an entry
-of a subject list, so with none listed it admits no token of them. Pick an audience no other workload of the cluster asks the
-kubelet for, and leave `oidcAudience` unset where no caller needs it, which is how Dispatch
-behaves today: neither variable renders and no token is verified.
+workload that can get a token for that audience under that issuer. Such a caller is a service actor
+that names no person, holds no scope and proves no session, so it reaches every route whose caller
+rule admits a credential that names no person: `callerNone` and `callerSignedIn`, which admit every
+caller that resolves, the writes among them (an issue's status, a message); `callerIssueCreator`,
+an issue's create, which admits every caller with `DISPATCH_ISSUE_CREATE_SCOPE` off, and with it on
+only a credential that holds `person` or `issue-create`, which such a token never holds;
+`callerUnscoped`, which refuses only a credential that names one project; `callerBearer`, which
+refuses only a person at a browser; `callerAuthor`, since a workload names an author;
+`callerOwnSession`, `callerFollower` and `callerSubscriptionRemover`, for the session its body
+names; `callerLegionDaemon`, `callerRoleHolderDaemon` and `callerStepWriter`, the writes of an
+issue's records, when its body names the daemon session of the issue's project,
+`legion-daemon:<project>`;
+`callerServiceAlone`, the read of the covered repositories; and `callerProjectRepositoryReader`,
+`callerAccessAccount` and `callerSessionMoveConsumer`, where an entry of
+`DISPATCH_PROJECT_REPOSITORY_READERS`, `DISPATCH_ACCESS_ACCOUNTS` or
+`DISPATCH_SESSION_MOVE_CONSUMERS` names its subject and issuer. While no subject list names an entry,
+Dispatch checks the subject against no list, so the audience is the whole of the bound; while a
+list names any, Dispatch answers every subject no list names 401 on every route, and a listed one
+401 on every route but those its list is for. Beside named entries, Dispatch admits a token only
+as an entry of a subject list, so with none listed it admits no token of them.
+Pick an audience no other workload of the cluster asks the kubelet for, and leave `oidcAudience`
+unset where no caller needs it, which is the default: neither variable renders and no token is
+verified.
 
 `sessionMoveConsumers` lists the service accounts that may call `POST /api/v2/session-moves/consume`
 and `POST /api/v2/session-moves/assign`. Each entry has the form

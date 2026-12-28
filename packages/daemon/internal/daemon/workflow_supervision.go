@@ -23,6 +23,15 @@ func (w *workflowRuntime) messageMarked(token claim.Token, mark time.Time) {
 	}
 }
 
+func (w *workflowRuntime) bootRelaunches(token claim.Token) bool {
+	r := w.outboxWake.Load()
+	if r == nil || r.supervisor == nil {
+		return false
+	}
+	machine, ok := r.supervisor.supervisedMachine(token)
+	return ok && machine.BootRelaunchOwed()
+}
+
 func (w *workflowRuntime) terminal(c supervise.Claim, state supervise.ClaimState) {
 	ctx := pg.Worker(context.Background(), pg.ClassSupervise)
 	f := terminalFact(c, state)
@@ -41,7 +50,6 @@ func (w *workflowRuntime) claimDurableState(c supervise.Claim, state supervise.C
 	if state == supervise.StateWorking || state == supervise.StateFailed {
 		w.releaseStopped.settled(c.Token)
 	}
-	w.podResume(c, state)
 	if state == supervise.StateReady || state == supervise.StateFailed {
 		w.terminal(c, state)
 	}
@@ -117,16 +125,21 @@ func recordingOwnerTold(st *store.Store, records record.Store) supervise.Store {
 	return ownerToldStore{Store: st, st: st, records: records}
 }
 
-func (s ownerToldStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) error {
+func (s ownerToldStore) PutClaimAndDelivery(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error) {
 	if d.OwnerStep == nil || d.ConfirmedAt.IsZero() {
 		return s.Store.PutClaimAndDelivery(ctx, c, d)
 	}
-	return store.Transact(ctx, s.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := s.st.PutClaimAndDeliveryTx(ctx, tx, c, d); err != nil {
+	var over bool
+	err := store.Transact(ctx, s.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		if over, err = s.st.PutClaimAndDeliveryTx(ctx, tx, c, d); err != nil {
 			return err
 		}
 		return markOwnerToldTx(ctx, tx, s.records, c, d)
 	})
+	if err != nil {
+		return false, err
+	}
+	return over, nil
 }
 
 func markOwnerToldTx(ctx context.Context, tx pgx.Tx, records record.Store, c supervise.Claim, d supervise.Delivery) error {
@@ -182,31 +195,37 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 }
 
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
-	if c.Issue == "" || w.admission == nil {
+	if c.Issue == "" || claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		return
 	}
 	notice := record.Notice{Kind: record.ProviderErrorsNotice, Role: c.Role, Reason: reason}
-	tellsArchitect := !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree)
-	told := record.ControllerNotice(notice)
-	told.Claim = intake.NamedClaim(c)
 	go func() {
 		ctx, cancel := context.WithTimeout(pg.Worker(context.Background(), pg.ClassSupervise), readyReleaseTimeout)
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			if tellsArchitect {
-				row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
-				if err != nil {
-					return err
-				}
-				if err := w.records.Enqueue(ctx, tx, row); err != nil {
-					return err
-				}
+			row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
+			if err != nil {
+				return err
 			}
-			return w.admission.TellController(ctx, tx, told, c.Issue)
+			return w.records.Enqueue(ctx, tx, row)
 		}); err != nil {
-			w.log.Warn("queue the provider-errors notices of a run of provider errors", "claim", c.Token, "tellsArchitect", tellsArchitect, "error", err)
+			w.log.Warn("queue the provider-errors notice of a run of provider errors", "claim", c.Token, "error", err)
 		}
 	}()
+}
+
+func (s *supervision) promptAnswersReached(ctx context.Context, c supervise.Claim, reason string) (bool, error) {
+	if c.Issue == "" || s.plan.enqueue == nil {
+		s.log.Warn("supervise: a pending task keeps failing with an answer, and this daemon has no owner of its issue to tell",
+			"claim", c.Token, "issue", c.Issue, "reason", reason)
+		return false, nil
+	}
+	written, err := s.plan.enqueue(ctx, c.Issue, record.Notice{Kind: stallBackstopNotice, Role: c.Role, Reason: reason})
+	if err == nil && !written {
+		s.log.Warn("supervise: a pending task of a claim of another project's issue keeps failing with an answer; no owner is told",
+			"claim", c.Token, "issue", c.Issue, "reason", reason)
+	}
+	return written, err
 }
 
 func (w *workflowRuntime) releaseReadied(ctx context.Context) {
