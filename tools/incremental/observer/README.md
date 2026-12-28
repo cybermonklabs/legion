@@ -33,7 +33,8 @@ the processes that it forked and all that these started. They share its memory o
 another as an argument, a variable or over a pipe is then the client's to answer for.
 
 A process that did something for one unit and lives on, such as a helper that answers over a pipe, can hand that to a later
-unit. So all that the first unit used counts for the later ones as well.
+unit. So all that the first unit used counts for the later ones as well. The same is true of a unit whose process ended before
+it made the end mark.
 
 These make a record that is never used:
 
@@ -66,6 +67,10 @@ these files that was used only before that look. It leaves a file out if
 Only the first look of a process counts. By another name of the file, such as a link, a later use is a question about that
 name, and nothing hides it. What the start left in memory is not told apart, so the look has to come before any code of the
 unit.
+
+`Seen::facts_at_start` says the same of the facts of the machine, such as `cpus`: those that nobody asked for after the look.
+The unit's own code can still use what the program keeps of one in its memory, as Go does with the number of processors, and
+that makes no call. So a client that leaves out such a question has to answer for that too.
 
 ## What the client has to say
 
@@ -106,6 +111,10 @@ one read it.
 
 `src/filter.rs` is the list of calls that bring nothing in and pass without a stop. Every other call stops, **also one that
 no list here names**, so a call that the recorder does not know becomes a named gap and never passes unseen.
+
+One thread of the recorder always takes the next call, and up to `threads` of them answer. A call that nobody has taken yet
+ends when any signal comes, and the kernel makes it again. Go sends its own threads one every 10 ms. When only the threads that
+answered also took calls, many Go programs at once made the queue longer the longer it was, and some work never ended.
 
 Three things are different for the work when it is watched:
 

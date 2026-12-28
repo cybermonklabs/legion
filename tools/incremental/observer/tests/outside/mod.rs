@@ -85,16 +85,13 @@ pub fn cases() -> Vec<Case> {
             gap(&format!("network: {replaced}")),
         )
         .during(join(&replaced)),
-        odd(
-            "the same after a server that stays open and takes nothing more",
-            &["tcp-replaced", &shut, "shutdown"],
-            gap(&format!("network: {shut}")),
-        )
-        .during(join(&shut)),
-        odd("the same by another call", &["tcp-replaced", &undone, "unspec"], gap(&format!("network: {undone}")))
-            .during(join(&undone)),
         odd("a call to port 0, where nobody can be", &["tcp", "127.0.0.1:0"], Want::Same),
         // Other processes.
+        odd(
+            "a process with a number that it chose",
+            &["chooses"],
+            gap("process: it made a process or a thread with a number"),
+        ),
         odd("the group of another process", &["probe", "getpgid", &me], gap("process: it asks for a process")),
         odd("the session of another process", &["probe", "getsid", &me], gap("process: it asks for a process")),
         odd("the priority of another process", &["probe", "getpriority", &me], gap("process: it asks for a process")),
@@ -163,6 +160,15 @@ pub fn cases() -> Vec<Case> {
     for call in probes {
         all.push(odd("another process by one more call", &["probe", call, &me], gap("process: it asks for a process")));
     }
+    if lets_go_of_a_port() {
+        for (address, way) in [(shut, "shutdown"), (undone, "unspec")] {
+            let name = "a port that a stranger takes after the own server, which stays open and takes nothing more";
+            let of = odd(name, &["tcp-replaced", &address, way], gap(&format!("network: {address}")));
+            all.push(of.during(join(&address)));
+        }
+    } else {
+        println!("not tried, since the kernel refuses it: a stranger takes the port of a server that is still open");
+    }
     if observer::can_notify() {
         // Some releases of gVisor wait for a writer there themselves, also when nobody watches.
         let line = "mkfifo p 2>/dev/null; chmod 755 p; ./p 2>/dev/null; rm p";
@@ -215,8 +221,21 @@ pub fn cases() -> Vec<Case> {
     all
 }
 
+/// Whether somebody else can have the port of a server that is still open and only stopped listening. With gVisor's own network
+/// nobody can.
+fn lets_go_of_a_port() -> bool {
+    use std::os::fd::AsRawFd;
+    let server = std::net::TcpListener::bind(free_port()).unwrap();
+    unsafe { libc::shutdown(server.as_raw_fd(), libc::SHUT_RDWR) };
+    try_listener(server.local_addr().unwrap().port()).is_ok()
+}
+
 /// A server that shares its port with whoever else asks for that.
 fn shared_listener(port: u16) -> String {
+    try_listener(port).unwrap_or_else(|why| panic!("port {port}: {why}"))
+}
+
+fn try_listener(port: u16) -> std::io::Result<String> {
     use std::os::fd::{FromRawFd, OwnedFd};
     unsafe {
         let socket = libc::socket(libc::AF_INET, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0);
@@ -229,11 +248,13 @@ fn shared_listener(port: u16) -> String {
         at.sin_port = port.to_be();
         at.sin_addr.s_addr = u32::from(std::net::Ipv4Addr::LOCALHOST).to_be();
         let size = size_of::<libc::sockaddr_in>() as libc::socklen_t;
-        assert_eq!(libc::bind(socket, (&raw const at).cast(), size), 0);
-        assert_eq!(libc::listen(socket, 8), 0);
+        let owned = OwnedFd::from_raw_fd(socket);
+        if libc::bind(socket, (&raw const at).cast(), size) != 0 || libc::listen(socket, 8) != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
         let mut len = size;
         libc::getsockname(socket, (&raw mut at).cast(), &raw mut len);
-        hold(OwnedFd::from_raw_fd(socket));
-        format!("127.0.0.1:{}", u16::from_be(at.sin_port))
+        hold(owned);
+        Ok(format!("127.0.0.1:{}", u16::from_be(at.sin_port)))
     }
 }

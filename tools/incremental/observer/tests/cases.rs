@@ -774,7 +774,9 @@ fn a_record_knows_each_input() {
     for way in ways() {
         let all = cases();
         let mut places = places(&all, way);
-        places.retain(|place| some.is_empty() || some.split(',').any(|part| all[*place].name.contains(part)));
+        // With a `!` before them it names those to leave out.
+        let (names, wants) = some.strip_prefix('!').map_or((&some[..], true), |names| (names, false));
+        places.retain(|place| some.is_empty() || names.split(',').any(|part| all[*place].name.contains(part)) == wants);
         assert!(!places.is_empty(), "no case has such a name");
         let (bad, refused) = run_all(&all, &places, way, None, false);
         let ran = places.len() - refused.len();

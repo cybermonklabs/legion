@@ -141,6 +141,9 @@ impl Program {
 /// A process that started a program: its number, and when it began, since the kernel uses the numbers again.
 type Root = (i32, u64);
 
+/// How many threads are remembered at most. Nobody says when one ends.
+const MANY: usize = 1000;
+
 /// How many looks that say "ready" there were when something was used. No such look comes after [`LATE`].
 type Looks = u32;
 const LATE: Looks = Looks::MAX;
@@ -237,8 +240,11 @@ pub struct Spans {
     pub targets: Vec<Target>,
     /// The spans that are open, by the process that marked them.
     open: HashMap<i32, Vec<usize>>,
-    /// Where each thread is. It is forgotten at each mark, because the kernel uses its numbers again.
+    /// Where each thread is. A line is forgotten when a mark or a program changes it for one of its processes, and when the
+    /// kernel can have given its number to another thread.
     lines: HashMap<i32, Line>,
+    /// The number that the kernel had given last when that was looked at.
+    last_number: Option<i32>,
     units: HashMap<String, Unit>,
     /// How many looks said that a unit's own code begins, and the first one of each process, with when the process began.
     looks: Looks,
@@ -287,6 +293,7 @@ impl Spans {
             targets: vec![Target::default()],
             open: HashMap::new(),
             lines: HashMap::new(),
+            last_number: None,
             units: HashMap::new(),
             looks: 0,
             looked: HashMap::new(),
@@ -313,8 +320,7 @@ impl Spans {
     /// [`Spans::hold`].
     pub fn look(&mut self, tid: i32, path: &[u8]) -> Option<AtReady> {
         let (unit, at) = self.mark.as_ref().and_then(|mark| mark.read(path))?;
-        // The kernel uses its process numbers again, so what was learnt of the tree before a mark is not trusted after it.
-        self.lines.clear();
+        self.forget_used_numbers();
         if at == At::Ready {
             return Some(self.is_ready(tid, unit));
         }
@@ -330,10 +336,75 @@ impl Spans {
         None
     }
 
+    /// The first process of the work is there.
+    pub fn begins(&mut self, first: i32) {
+        self.first = first;
+        self.forget_all();
+    }
+
+    /// Forgets where each thread is.
+    pub fn forget_all(&mut self) {
+        self.lines.clear();
+    }
+
+    /// Forgets the threads whose number another one can have now, or gets with the next thread that is made. The kernel counts
+    /// up. So that is one with a higher number than the last that it gave, which it made before it began again, or any once it
+    /// did begin again.
+    ///
+    /// All the numbers have to be given once between two of these looks for one to be missed. There is one before each thread
+    /// and each process that the work makes, and at each mark.
+    pub fn forget_used_numbers(&mut self) {
+        self.forget_numbers(mem::last_number());
+    }
+
+    fn forget_numbers(&mut self, last: Option<i32>) {
+        match (self.last_number, last) {
+            (Some(before), Some(last)) if before <= last && self.lines.len() <= MANY => {
+                self.lines.retain(|tid, _| *tid <= last);
+            }
+            _ => self.lines.clear(),
+        }
+        self.last_number = last;
+    }
+
+    /// Forgets what is known of the threads of these processes and of all below them. Whose use it is what a thread does comes
+    /// from the marks of its own process and of those above it, and from no other.
+    fn forget_below(&mut self, processes: &[i32]) {
+        self.lines.retain(|_, line| !line.chain.iter().any(|who| processes.contains(who)));
+    }
+
+    /// A process that has ended marks no end. What was used for its unit, also by a process that it left running, can have
+    /// reached any other unit, so it counts for each that ends later.
+    fn close_unended(&mut self) {
+        let ended: Vec<i32> = self
+            .open
+            .iter()
+            .filter(|(who, open)| !open.is_empty() && mem::is_dead(**who))
+            .map(|(who, _)| *who)
+            .collect();
+        let targets: Vec<usize> = ended.iter().filter_map(|who| self.open.remove(who)).flatten().collect();
+        for target in targets {
+            self.count_for_all(target, None, SHARED);
+        }
+        self.forget_below(&ended);
+    }
+
+    /// All that one unit used counts for others too, with what was not seen of it.
+    fn count_for_all(&mut self, target: usize, ready: Option<Looks>, shared: usize) {
+        self.hand_on(target, ready, shared);
+        for (gap, times) in self.targets[target].gaps.clone() {
+            *self.targets[shared].gaps.entry(gap).or_default() += times;
+        }
+    }
+
     fn begins_or_ends(&mut self, tid: i32, unit: String, begins: bool) {
         let old = self.units.get(&unit).map(|one| (one.target, one.ready)).filter(|_| begins);
         if let Some(target) = self.units.get(&unit).map(|one| one.target) {
+            // Another process than this one can have marked its begin.
+            let had: Vec<i32> =
+                self.open.iter().filter(|(_, open)| open.contains(&target)).map(|(who, _)| *who).collect();
             self.open.values_mut().for_each(|open| open.retain(|one| *one != target));
+            self.forget_below(&had);
         }
         if begins {
             let line = self.line(tid).clone();
@@ -346,10 +417,12 @@ impl Spans {
                 self.targets[target].gaps = self.targets[old].gaps.clone();
             }
             self.open.entry(by).or_default().push(target);
+            self.forget_below(&[by]);
             let one = Unit { target, ended: false, is_split: false, by, at: mem::now(), lives_on: None, ready: None };
             self.units.insert(unit, one);
             return;
         }
+        self.close_unended();
         let who = self.line(tid).chain.first().copied();
         let Some(one) = self.units.get_mut(&unit).filter(|one| !one.ended) else { return };
         one.ended = true;
@@ -369,10 +442,7 @@ impl Spans {
                 Some(root) => self.family(root, self.targets[target].above.clone()),
                 None => SHARED,
             };
-            self.hand_on(target, ready, shared);
-            for (gap, times) in self.targets[target].gaps.clone() {
-                *self.targets[shared].gaps.entry(gap).or_default() += times;
-            }
+            self.count_for_all(target, ready, shared);
         }
     }
 
@@ -456,21 +526,22 @@ impl Spans {
         self.targets[target].ready.map_or(of_unit, |first| first.min(of_unit))
     }
 
-    /// The uses of a target that are about paths, each with whether the own code of the unit began after it, as its program
-    /// said that. `None` where it never said it.
-    pub fn uses(&self, target: usize, unit: &str) -> Option<Vec<(usize, bool)>> {
+    /// The uses of a target, each with whether the own code of the unit began after it, as its program said that. `None` where
+    /// it never said it.
+    pub fn uses(&self, target: usize, unit: &str) -> Option<Vec<(&Item, bool)>> {
         let ready = self.units.get(unit)?.ready?;
-        let (start, of) = (self.start(target, Some(ready)), &self.targets[target]);
-        let uses = of.noted.iter().filter_map(|(item, at)| match item {
-            Item::Path(place, _) => Some((*place, *at < start)),
-            _ => None,
-        });
-        Some(uses.collect())
+        let start = self.start(target, Some(ready));
+        Some(self.targets[target].noted.iter().map(|(item, at)| (item, *at < start)).collect())
     }
 
     /// Notes a use.
     pub fn note(&mut self, target: usize, item: Item) {
         self.targets[target].note(item, self.looks);
+    }
+
+    /// Notes something that holds for all that a program does, whether it asks or not, so also after its start.
+    pub fn note_for_good(&mut self, target: usize, item: Item) {
+        self.targets[target].note(item, LATE);
     }
 
     /// Whether this use is noted already. It is made once more now.
@@ -480,6 +551,7 @@ impl Spans {
 
     /// A process is about to be made.
     pub fn fork(&mut self, tid: i32) {
+        self.forget_used_numbers();
         self.has_endable_forks |= self.can_lose() && self.line(tid).is_endable;
         if self.mark.is_none() {
             return;
@@ -490,8 +562,6 @@ impl Spans {
         if let Some(who) = chain.first() {
             self.forks.entry(*who).or_default().push(mem::now());
         }
-        // The new process can get the number of one that is known here and has ended.
-        self.lines.clear();
     }
 
     /// A process set a handler after which the kernel does not make an interrupted call again.
@@ -632,7 +702,12 @@ impl Spans {
 
     fn line(&mut self, tid: i32) -> &Line {
         if self.lines.get(&tid).is_none_or(|line| line.is_open) {
-            let line = self.new_line(tid);
+            // All that is known of a thread is known of its process.
+            let process = mem::group(tid);
+            let line = match self.lines.get(&process).filter(|line| !line.is_open) {
+                Some(line) => line.clone(),
+                None => self.new_line(process),
+            };
             self.known.extend(&line.chain);
             self.lines.insert(tid, line);
         }
@@ -657,12 +732,13 @@ impl Spans {
             let of_root = line.root.into_iter().chain(line.above.iter().copied());
             let started: Vec<i32> = of_root.map(|(who, _)| who).collect();
             line.is_open = line.chain.iter().any(|who| self.programs.contains_key(who) && !started.contains(who));
-        } else if line.is_endable {
+        }
+        if line.is_endable {
             // The same: it can be another program at its next call.
             let is_asked = |who: &i32| {
                 self.programs.get(who).is_some_and(|one| mem::program(*who) == Some((one.began, one.stack)))
             };
-            line.is_open = line.chain.first().is_some_and(is_asked);
+            line.is_open |= line.chain.first().is_some_and(is_asked);
         }
         line
     }
@@ -761,7 +837,12 @@ impl Spans {
 
     /// Notes what was not seen.
     pub fn gap(&mut self, target: usize, kind: &'static str, at: &[u8], what: String) {
-        *self.targets[target].gaps.entry(Gap { kind, at: at.to_vec(), what }).or_default() += 1;
+        self.gaps(target, kind, at, what, 1);
+    }
+
+    /// The same, for something that was not seen so many times.
+    pub fn gaps(&mut self, target: usize, kind: &'static str, at: &[u8], what: String, times: u64) {
+        *self.targets[target].gaps.entry(Gap { kind, at: at.to_vec(), what }).or_default() += times;
     }
 
     /// The span of a unit, or why its use can not be told apart from that of others.
@@ -829,6 +910,24 @@ mod tests {
         }
         assert!(handed < 20_000, "{handed} uses were handed over for 1000");
         assert!(spans.cut(SHARED).0.is_none(), "nothing is new");
+    }
+
+    #[test]
+    fn a_number_that_the_kernel_can_give_again_is_forgotten() {
+        let mut spans = Spans::new(None, false, "process".to_owned());
+        let mut left = |known: &[i32], last| {
+            spans.lines.extend(known.iter().map(|tid| (*tid, Line::default())));
+            spans.forget_numbers(last);
+            let mut left: Vec<i32> = spans.lines.keys().copied().collect();
+            left.sort_unstable();
+            left
+        };
+        assert_eq!(left(&[10], Some(40)), [], "nothing is known of what it gave before the first look");
+        assert_eq!(left(&[10, 40, 41, 90], Some(40)), [10, 40], "41 is the next one");
+        assert_eq!(left(&[45], Some(50)), [10, 40, 45], "it only went on");
+        assert_eq!(left(&[], Some(20)), [], "it began again, so 10 can be another one's");
+        assert_eq!(left(&[10], Some(30)), [10]);
+        assert_eq!(left(&[], None), [], "it does not say it");
     }
 
     #[test]

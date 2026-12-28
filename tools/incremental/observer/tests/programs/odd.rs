@@ -238,6 +238,18 @@ fn main() {
     let own = std::env::current_exe().unwrap();
     match s(0) {
         "read" => show(s(1)),
+        // A new process with the number of this one, which only some may choose, and which is taken.
+        "chooses" => unsafe {
+            let number = getpid();
+            let mut asked = [0u64; 11];
+            asked[4] = SIGCHLD as u64;
+            (asked[8], asked[9]) = (&raw const number as u64, 1);
+            let made = syscall(SYS_clone3, asked.as_mut_ptr(), 88);
+            if made == 0 {
+                _exit(0);
+            }
+            println!("{}", made > 0);
+        },
         "born-with" => println!("{}", born_with(s(1))),
         "look" => println!("{:?}", std::fs::metadata(s(1)).map(|m| (m.len(), m.permissions()))),
         "look-ff" => {
@@ -543,13 +555,17 @@ fn main() {
             must(syscall(SYS_timer_settime, timer, 0, every.as_ptr(), 0), "timer_settime");
             let until = if s(2) == "again" { 300 } else { 1500 };
             let until = std::time::Instant::now() + std::time::Duration::from_millis(until);
-            // The first one that is lost can be named for the process that ended, so an orphan goes on to the second.
+            // The first one that is lost can be named for the process that ended, so an orphan goes on to the second. Between them
+            // a call gets through: of two that follow each other at the very end, a record names one, since the process is gone.
             let many = if s(3) == "orphan" { 2 } else { 1 };
             let mut ended = String::new();
+            let mut has_got_through = true;
             for at in 0.. {
-                if access(c(&format!("/none/look-{at}-")).as_ptr(), F_OK) != 0 && errno() == EINTR {
+                let is_ended = access(c(&format!("/none/look-{at}-")).as_ptr(), F_OK) != 0 && errno() == EINTR;
+                if is_ended && has_got_through {
                     ended += &format!("look-{at}-\n");
                 }
+                has_got_through = !is_ended;
                 if ended.lines().count() == many || std::time::Instant::now() > until {
                     break;
                 }

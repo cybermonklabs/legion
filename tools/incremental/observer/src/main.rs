@@ -27,7 +27,7 @@ options of run:
   --mark <dir>       where the work says that a unit begins and ends
   --unit <name>      write the record of this unit, and not of the whole process
   --by notify|trace|none   how to watch
-  --threads <n>      how many threads serve the stops
+  --threads <n>      how many threads may serve the stops at the same time (8)
   --no-hand-over     a stopped thread does not give its processor to the one that serves it
   --cache <file>     the digests of files whose stamp has not moved
 

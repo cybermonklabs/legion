@@ -5,10 +5,10 @@ use crate::child::{self, Keeper};
 use crate::mem;
 use crate::world::{Call, World};
 use libc::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering::*};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -76,6 +76,9 @@ impl Numbers {
     }
 }
 
+/// How many threads take the next call when there is little to do, so that one is there while the other one answers.
+const STAY: usize = 2;
+
 /// A thread that serves the stops, as the others see it.
 #[derive(Default)]
 struct Server {
@@ -98,26 +101,31 @@ impl Server {
     }
 }
 
-/// Holds a call until it is known of each call before it that a thread has it, or that it is lost. So the mark that ends a unit
+/// Holds a call until it is known of each call before it that somebody took it, or that it is lost. So the mark that ends a unit
 /// never overtakes the news that the unit lost a call.
 fn settle(all: &Mutex<Numbers>, id: u64, world: &World, servers: &[Server]) {
     let mut numbers = all.lock().unwrap();
-    numbers.comes(id);
+    let mut lost = 0;
+    // While the other threads wait at the lock.
+    let name = |lost: &mut u64| match std::mem::take(lost) {
+        0 => {}
+        times => world.lost(times),
+    };
     while let Some((other, since)) = numbers.missing.first_key_value().map(|(other, since)| (*other, *since))
         && other < id
     {
         let matters = world.can_lose();
         if matters && since.elapsed() < PATIENCE && servers.iter().any(|one| one.can_have(other)) {
+            name(&mut lost);
             drop(numbers);
             std::thread::sleep(Duration::from_micros(50));
             numbers = all.lock().unwrap();
             continue;
         }
         numbers.missing.remove(&other);
-        if matters {
-            world.lost(); // the other threads wait at the lock
-        }
+        lost += u64::from(matters);
     }
+    name(&mut lost);
 }
 
 /// Whether no thread has the filter any more, or none has it within this time.
@@ -127,10 +135,41 @@ fn is_over(listener: i32, within: Duration) -> bool {
 }
 
 /// The threads that serve the stops of one process and of all that it starts.
+///
+/// One of them always takes the next call at once. Where all others are at work and there may be no more threads, it leaves the
+/// call to the first one that is done. For any signal ends a call that nobody has taken, and the kernel makes it again. Go sends
+/// itself one every 10 ms, so with calls that waited longer than that, the queue only grew. One that was taken waits until it is
+/// answered.
 pub struct Watching {
     pub keeper: Keeper,
-    done: Arc<AtomicBool>,
-    threads: Vec<(i32, JoinHandle<()>)>,
+    all: Arc<Servers>,
+}
+
+struct Servers {
+    listener: i32,
+    /// The thread whose calls are the recorder's own.
+    own: i32,
+    world: Arc<World>,
+    numbers: Mutex<Numbers>,
+    /// As many as there may be.
+    each: Vec<Server>,
+    team: Mutex<Team>,
+    is_called: Condvar,
+    done: AtomicBool,
+}
+
+/// What the threads do.
+#[derive(Default)]
+struct Team {
+    threads: Vec<JoinHandle<()>>,
+    /// How many take the next call, how many answer one, and how many sleep.
+    takes: usize,
+    answers: usize,
+    sleeps: usize,
+    /// How many of those that sleep were called. They count as ones that take the next call already.
+    called: usize,
+    /// The calls that were taken and that nobody answers yet.
+    left: VecDeque<Notif>,
 }
 
 /// The signal that gets a thread of the recorder out of its wait. It does nothing else.
@@ -140,8 +179,8 @@ fn wake() -> c_int {
 
 extern "C" fn nothing(_: c_int) {}
 
-/// Serves the stops of a filter. With `hand_over`, a stopped thread gives its processor to the one that serves it, and gets it
-/// back (Linux 6.6). An older kernel refuses that, and the stops only cost more.
+/// Serves the stops of a filter, with at most so many threads. With `hand_over`, a stopped thread gives its processor to the one
+/// that serves it, and gets it back (Linux 6.6). An older kernel refuses that, and the stops only cost more.
 pub fn watch(keeper: Keeper, world: &Arc<World>, threads: usize, hand_over: bool) -> Watching {
     let (listener, own) = (keeper.listener.as_raw_fd(), keeper.tid);
     if hand_over {
@@ -152,57 +191,112 @@ pub fn watch(keeper: Keeper, world: &Arc<World>, threads: usize, hand_over: bool
         action.sa_sigaction = nothing as extern "C" fn(c_int) as usize;
         sigaction(wake(), &raw const action, std::ptr::null_mut());
     }
-    let done = Arc::new(AtomicBool::new(false));
-    let numbers = Arc::new(Mutex::new(Numbers::default()));
-    let servers: Arc<[Server]> = (0..threads.max(1)).map(|_| Server::default()).collect();
-    let one = |which: usize| {
-        let (world, done, numbers, servers) = (world.clone(), done.clone(), numbers.clone(), servers.clone());
-        let (say, said) = std::sync::mpsc::channel();
-        let thread = std::thread::spawn(move || {
-            let tid = unsafe { gettid() };
-            servers[which].tid.store(tid, SeqCst);
-            let _ = say.send(tid);
-            serve(listener, own, &world, &numbers, &servers, which, &done);
-        });
-        (said.recv().unwrap_or(0), thread)
-    };
-    Watching { keeper, threads: (0..servers.len()).map(one).collect(), done }
+    let all = Arc::new(Servers {
+        listener,
+        own,
+        world: world.clone(),
+        numbers: Mutex::default(),
+        each: (0..threads.max(1)).map(|_| Server::default()).collect(),
+        team: Mutex::default(),
+        is_called: Condvar::new(),
+        done: AtomicBool::new(false),
+    });
+    for _ in 0..STAY {
+        all.call(&mut all.team.lock().unwrap());
+    }
+    Watching { keeper, all }
 }
 
-/// Serves the stops until it is told to end. A call of the thread `own` is the recorder's, and only its number counts.
-fn serve(
-    listener: i32,
-    own: i32,
-    world: &World,
-    numbers: &Mutex<Numbers>,
-    servers: &[Server],
-    which: usize,
-    done: &AtomicBool,
-) {
-    let me = &servers[which];
-    while !done.load(Relaxed) {
-        let mut call: Notif = unsafe { std::mem::zeroed() };
-        me.asks.store(true, SeqCst);
-        let got = unsafe { ioctl(listener, RECV as _, &raw mut call) } == 0;
-        if got {
-            me.has.store(call.id, SeqCst);
+impl Servers {
+    /// Gets one more thread to take the next call. Says whether there is one.
+    fn call(self: &Arc<Self>, team: &mut Team) -> bool {
+        let which = team.threads.len();
+        if team.sleeps > team.called {
+            team.called += 1;
+            self.is_called.notify_one();
+        } else if which < self.each.len() && !self.done.load(SeqCst) {
+            let all = self.clone();
+            team.threads.push(std::thread::spawn(move || all.serve(which)));
+        } else {
+            return false;
         }
-        me.asks.store(false, SeqCst);
-        if !got {
-            // EINTR: the end, or nothing. ENOENT: a signal ended the call, which its number tells, or nobody is left.
-            if std::io::Error::last_os_error().raw_os_error() == Some(ENOENT) && is_over(listener, Duration::ZERO) {
-                return;
+        team.takes += 1;
+        true
+    }
+
+    /// This thread took a call. Gives it back where this thread is the one to answer it.
+    fn took(self: &Arc<Self>, call: Notif) -> Option<Notif> {
+        let mut team = self.team.lock().unwrap();
+        team.takes -= 1;
+        if team.takes == 0 && !self.call(&mut team) && team.answers > 0 {
+            team.left.push_back(call);
+            team.takes += 1;
+            return None;
+        }
+        team.answers += 1;
+        Some(call)
+    }
+
+    /// This thread has answered a call. Gives the next one that is left, or comes back when this thread is to take one.
+    fn answered(&self) -> Option<Notif> {
+        let mut team = self.team.lock().unwrap();
+        if let Some(call) = team.left.pop_front() {
+            return Some(call);
+        }
+        team.answers -= 1;
+        if team.takes < STAY {
+            team.takes += 1;
+            return None;
+        }
+        team.sleeps += 1;
+        while team.called == 0 && !self.done.load(SeqCst) {
+            team = self.is_called.wait(team).unwrap();
+        }
+        team.sleeps -= 1;
+        team.called = team.called.saturating_sub(1);
+        None
+    }
+
+    /// Serves the stops until it is told to end.
+    fn serve(self: &Arc<Self>, which: usize) {
+        let me = &self.each[which];
+        me.tid.store(unsafe { gettid() }, SeqCst);
+        while !self.done.load(SeqCst) {
+            let mut call: Notif = unsafe { std::mem::zeroed() };
+            me.asks.store(true, SeqCst);
+            let got = unsafe { ioctl(self.listener, RECV as _, &raw mut call) } == 0;
+            if got {
+                me.has.store(call.id, SeqCst);
             }
-            continue;
+            me.asks.store(false, SeqCst);
+            if !got {
+                // EINTR: the end, or nothing. ENOENT: a signal ended the call, which its number tells, or nobody is left.
+                if std::io::Error::last_os_error().raw_os_error() == Some(ENOENT)
+                    && is_over(self.listener, Duration::ZERO)
+                {
+                    return;
+                }
+                continue;
+            }
+            self.numbers.lock().unwrap().comes(call.id);
+            let mut next = self.took(call);
+            while let Some(call) = next {
+                self.answer(&call);
+                next = self.answered();
+            }
         }
-        settle(numbers, call.id, world, servers);
+    }
+
+    /// Answers a call. One of the thread `own` is the recorder's, and only its number counts.
+    fn answer(&self, call: &Notif) {
+        settle(&self.numbers, call.id, &self.world, &self.each);
         let tid = call.pid.cast_signed();
-        if tid != own {
-            world.take(&Call { tid, nr: call.nr, arch: call.arch, args: call.args });
+        if tid != self.own {
+            self.world.take(&Call { tid, nr: call.nr, arch: call.arch, args: call.args });
         }
         let answer = Answer { id: call.id, val: 0, error: 0, flags: CONTINUE };
         // ENOENT here: the caller died in the meantime, so its call never ran.
-        unsafe { ioctl(listener, SEND as _, &raw const answer) };
+        unsafe { ioctl(self.listener, SEND as _, &raw const answer) };
     }
 }
 
@@ -233,10 +327,18 @@ impl Watching {
 impl Drop for Watching {
     fn drop(&mut self) {
         self.keeper.end(false);
-        self.done.store(true, SeqCst);
-        while !self.threads.iter().all(|(_, thread)| thread.is_finished()) {
-            for (tid, _) in &self.threads {
-                unsafe { syscall(SYS_tgkill, getpid(), *tid, wake()) };
+        // With the lock, so that no thread is made after this, and none misses it before it sleeps.
+        let mut team = self.all.team.lock().unwrap();
+        self.all.done.store(true, SeqCst);
+        self.all.is_called.notify_all();
+        let threads = std::mem::take(&mut team.threads);
+        drop(team);
+        while !threads.iter().all(JoinHandle::is_finished) {
+            for (thread, one) in threads.iter().zip(&self.all.each) {
+                let tid = one.tid.load(SeqCst);
+                if tid != 0 && !thread.is_finished() {
+                    unsafe { syscall(SYS_tgkill, getpid(), tid, wake()) };
+                }
             }
             std::thread::sleep(Duration::from_micros(200));
         }
@@ -254,6 +356,46 @@ mod tests {
             numbers.comes(id);
         }
         assert_eq!(numbers.missing.keys().copied().collect::<Vec<_>>(), [73]);
+    }
+
+    /// Else a signal ends a call that nobody has taken, the kernel makes it again, and the queue only grows.
+    #[test]
+    fn a_call_is_taken_also_while_many_others_wait_for_their_answer() {
+        if !works() {
+            return println!("not tried: this kernel holds no call for somebody else");
+        }
+        let dir = std::env::temp_dir().join(format!("many-at-once-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let gate = dir.join("gate");
+        let name = std::ffi::CString::new(gate.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { mkfifo(name.as_ptr(), 0o600) }, 0);
+        const MANY: usize = 6;
+        let threads = 3; // fewer than there are calls
+        let line = format!("for i in $(seq {MANY}); do {{ : > at$i; read x; test -e /none/$i; }} < gate & done; wait");
+        let command = ["/bin/sh", "-c", &line].map(std::ffi::OsString::from);
+        let settings =
+            crate::Settings { root: dir.clone(), way: crate::Way::Notify, threads, ..crate::Settings::default() };
+        let mut watched = crate::start(&command, &dir, &[], &settings, false).unwrap();
+        let opened = std::fs::File::options().write(true).open(&gate).unwrap();
+        let by = Instant::now() + Duration::from_secs(20);
+        let until = |what: &str, is_so: &dyn Fn() -> bool| {
+            while !is_so() {
+                assert!(Instant::now() < by, "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        until("all are there", &|| (1..=MANY).all(|at| dir.join(format!("at{at}")).exists()));
+        let all = watched.watching.as_ref().unwrap().all.clone();
+        // Nobody gets an answer as long as this is held.
+        let held = watched.world.holds_back();
+        drop(opened);
+        until("each call is taken, and one more thread waits for the next", &|| {
+            let team = all.team.lock().unwrap();
+            team.takes > 0 && team.answers + team.left.len() == MANY
+        });
+        drop(held);
+        assert_eq!(watched.wait().unwrap(), 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -2,7 +2,7 @@
 
 use crate::answer::{self, errno};
 use libc::*;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::path::Path;
@@ -420,10 +420,35 @@ pub fn now() -> u64 {
 }
 
 /// Every process with its parent and when it began.
-fn tree() -> HashMap<i32, (i32, u64)> {
+type Tree = BTreeMap<i32, (i32, u64)>;
+
+/// Every process that is there now.
+fn tree() -> Tree {
+    static KNOWN: std::sync::Mutex<(Option<i32>, Tree)> = std::sync::Mutex::new((None, BTreeMap::new()));
+    let last = last_number(); // before the names, so that a process with a higher number is read again the next time
     let names = std::fs::read_dir("/proc").into_iter().flatten();
-    let pids = names.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok());
-    pids.filter_map(|pid| Some((pid, process(pid)?))).collect()
+    let there = names.filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok()).collect();
+    let mut known = KNOWN.lock().unwrap_or_else(|held| held.into_inner());
+    let all = grown(&known, last, &there, process);
+    *known = (last, all.clone());
+    all
+}
+
+/// The tree of these processes from an earlier one, and the last number that the kernel had given then. A process keeps its
+/// parent for as long as that one is there, so only the others are read again: the new ones, those whose parent has gone, and
+/// all of them where the kernel can have given their number to another one.
+fn grown(
+    old: &(Option<i32>, Tree),
+    last: Option<i32>,
+    there: &HashSet<i32>,
+    read: impl Fn(i32) -> Option<(i32, u64)>,
+) -> Tree {
+    let (before, known) = old;
+    // Every number up to this one is still whose it was.
+    let same = before.filter(|before| last.is_some_and(|last| *before <= last)).unwrap_or(0);
+    let is_same = |pid: &i32| *pid == 0 || (*pid <= same && there.contains(pid));
+    let kept = |pid: &i32| known.get(pid).copied().filter(|(parent, _)| is_same(pid) && is_same(parent));
+    there.iter().filter_map(|pid| Some((*pid, kept(pid).or_else(|| read(*pid))?))).collect()
 }
 
 /// The processes below `by`, and the orphans of the work, each with when it began. `first` is the first process of the work.
@@ -481,6 +506,25 @@ fn status(pid: i32, key: &str) -> Option<i32> {
 /// The process that a thread belongs to.
 pub fn group(tid: i32) -> i32 {
     status(tid, "Tgid").unwrap_or(tid)
+}
+
+/// The number that the kernel gave to a thread last. It counts up, and begins again after the highest one. `None` where nobody
+/// says it: gVisor gives 0, and what some containers have in the place of `/proc/loadavg` knows only processes.
+pub fn last_number() -> Option<i32> {
+    static IS_TOLD: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let new = std::thread::spawn(|| unsafe { gettid() }).join();
+        new.is_ok_and(|new| told().is_some_and(|last| last >= new))
+    });
+    fn told() -> Option<i32> {
+        std::fs::read_to_string("/proc/loadavg")
+            .ok()?
+            .split_ascii_whitespace()
+            .nth(4)?
+            .parse()
+            .ok()
+            .filter(|last| *last > 0)
+    }
+    IS_TOLD.then(told).flatten()
 }
 
 /// The thread's process and every process above it, up to and without the recorder. The kernel uses its numbers again, so
@@ -638,6 +682,29 @@ pub fn age_ms(t: (i64, i64)) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_process_that_is_new_or_has_lost_its_parent_is_read_again() {
+        let old: Tree = [(1, (0, 1)), (20, (1, 2)), (30, (20, 3)), (31, (30, 3)), (45, (1, 4))].into();
+        let read = std::cell::RefCell::new(Vec::new());
+        let grown = |last, there: &[i32]| {
+            read.borrow_mut().clear();
+            let all = grown(&(Some(40), old.clone()), last, &there.iter().copied().collect(), |pid| {
+                read.borrow_mut().push(pid);
+                Some((1, 9))
+            });
+            read.borrow_mut().sort_unstable();
+            (all, read.borrow().clone())
+        };
+        let (all, read) = grown(Some(50), &[1, 20, 30, 31, 45, 50]);
+        // 45 was made after the last number was asked for, so another one can have it now.
+        assert_eq!(read, [45, 50]);
+        assert_eq!((all[&31], all[&50]), ((30, 3), (1, 9)));
+        let (all, read) = grown(Some(50), &[1, 20, 31]);
+        assert_eq!((read, all.len()), (vec![31], 3), "its parent has gone, so somebody else has it");
+        assert_eq!(grown(Some(39), &[1, 20]).1, [1, 20], "the kernel began again");
+        assert_eq!(grown(None, &[1, 20]).1, [1, 20], "nobody says it");
+    }
 
     #[test]
     fn a_program_and_its_fork_have_the_same_random_bytes_and_another_program_has_not() {

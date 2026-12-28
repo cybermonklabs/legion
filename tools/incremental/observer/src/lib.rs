@@ -146,7 +146,8 @@ pub struct Settings {
     pub mark: Option<PathBuf>,
     /// How to watch.
     pub way: Way,
-    /// How many threads serve the stops.
+    /// How many threads may serve the stops at the same time. Only as many are made as there are calls that wait at once, and
+    /// one more that waits for the next call.
     pub threads: usize,
     /// Whether a stopped thread gives its processor straight to the one that serves it. Without this, a machine whose
     /// processors are all busy spends about twice the time on each stop.
@@ -169,7 +170,7 @@ impl Default for Settings {
             accepted: Vec::new(),
             mark: None,
             way: Way::Either,
-            threads: 2,
+            threads: 8,
             hand_over: true,
             cache: None,
             known: Arc::default(),
@@ -207,6 +208,10 @@ pub struct Seen {
     /// The paths that the unit used only while its program started, of those that the client asked for. The questions about
     /// them are in the lists all the same. Each is named as there, and stands for all below it that the unit used.
     pub at_start: Vec<String>,
+    /// The facts of the machine that the unit asked for only while its program started, by their names in [`Ask::Host`]. The
+    /// questions about them are in the lists all the same. What the program keeps of such a fact in its memory, the code of the
+    /// unit can still use, and only the client can say whether it does.
+    pub facts_at_start: std::collections::BTreeSet<String>,
 }
 
 impl Seen {

@@ -232,6 +232,11 @@ fn main() {
             }
             "call" => drop(std::os::unix::net::UnixStream::connect(&what).expect("a server")),
             "dir" => std::fs::create_dir(&what).expect("a directory"),
+            // Asks the machine for its processors.
+            "cpus" => {
+                let mut cpus: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+                assert_eq!(unsafe { libc::sched_getaffinity(0, size_of::<libc::cpu_set_t>(), &raw mut cpus) }, 0);
+            }
             "list" => drop(std::fs::read_dir(&what).expect("a directory").count()),
             "take" => std::fs::remove_file(&what).expect("a file"),
             "make" => std::fs::write(&what, "made\n").expect("a file"),

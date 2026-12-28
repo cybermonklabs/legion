@@ -20,7 +20,7 @@ use crate::span::{FILE, Gap, Item, LINK, Mark, NAMES, SHARED, Spans};
 use crate::{Ask, Digest, Fact, Got, Seen, Settings, Way, mem, net};
 use libc::*;
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -166,13 +166,19 @@ impl World {
         self.st.lock().unwrap_or_else(|held| held.into_inner())
     }
 
+    /// Keeps every answer back for as long as somebody has what this gives.
+    #[cfg(test)]
+    pub fn holds_back(&self) -> impl Sized + '_ {
+        self.state()
+    }
+
     fn digests(&self) -> MutexGuard<'_, Cache> {
         self.cache.lock().unwrap_or_else(|held| held.into_inner())
     }
 
     /// Says which process is the first one.
     pub fn begins(&self, first: i32) {
-        self.state().spans.first = first;
+        self.state().spans.begins(first);
     }
 
     /// Every process of the work that was ever seen.
@@ -203,7 +209,7 @@ impl World {
         // A process is born with these, and the calls that ask for them bring nothing in, so they never stop.
         let limits = answer::LIMITS.iter().filter(|(_, is_in_all)| *is_in_all).map(|(name, _)| *name);
         for what in ["identity", "terminal"].into_iter().chain(limits) {
-            spans.note(SHARED, Item::Host(what));
+            spans.note_for_good(SHARED, Item::Host(what));
         }
     }
 
@@ -1146,10 +1152,24 @@ impl World {
             },
             SYS_fork | SYS_vfork => self.state().spans.fork(tid),
             SYS_clone => self.fork(tid, args[0]),
-            SYS_clone3 => match mem::words::<1>(tid, args[0]) {
-                Ok([flags]) => self.fork(tid, flags),
-                Err(error) => self.unread(call, error),
-            },
+            SYS_clone3 => {
+                // Its later form also says which number the new one gets.
+                let picks = if args[1] < 80 { Ok([0]) } else { mem::words::<1>(tid, args[0] + 72) };
+                let asked = mem::words::<1>(tid, args[0]).and_then(|[flags]| picks.map(|[many]| (flags, many)));
+                match asked {
+                    Ok((flags, 0)) => self.fork(tid, flags),
+                    Ok((flags, _)) => {
+                        self.gap(
+                            tid,
+                            "process",
+                            "it made a process or a thread with a number that it chose".to_owned(),
+                        );
+                        self.state().spans.forget_all();
+                        self.fork(tid, flags);
+                    }
+                    Err(error) => self.unread(call, error),
+                }
+            }
             SYS_execve => with(cwd, args[0], &|path| self.exec(tid, path)),
             SYS_execveat => {
                 if args[4] & EMPTY != 0 && mem::is_empty(tid, args[1]) {
@@ -1443,22 +1463,22 @@ impl World {
         self.state().spans.can_lose()
     }
 
-    /// A call left the queue before the recorder took it. Its caller died, or a signal came, and that ends also a call which
+    /// So many calls left the queue before the recorder took them. The caller died, or a signal came, and that ends also a call which
     /// never fails for a signal when nobody watches, such as a look. With SA_RESTART the kernel makes the call again. A process
     /// with a handler that has not got that can have gone another way than it goes else.
-    pub fn lost(&self) {
+    pub fn lost(&self, times: u64) {
         let mut state = self.state();
         for target in state.spans.where_a_signal_ends_calls() {
             let what =
                 "one ended a call before the recorder took it, in a process whose handler has no SA_RESTART".to_owned();
-            state.spans.gap(target, "signal", b"", what);
+            state.spans.gaps(target, "signal", b"", what, times);
         }
     }
 
     /// A process or a thread is made.
     fn fork(&self, tid: i32, flags: u64) {
         if flags & CLONE_THREAD as u64 != 0 {
-            return;
+            return self.state().spans.forget_used_numbers();
         }
         if flags & CLONE_PARENT as u64 != 0 {
             self.gap(
@@ -1793,8 +1813,9 @@ impl World {
         let mut is_early: BTreeMap<&[u8], bool> = BTreeMap::new();
         for target in targets {
             let Some(uses) = state.spans.uses(*target, unit) else { return Vec::new() };
-            for (place, is_before) in uses {
-                let had = &state.answers[place];
+            for (item, is_before) in uses {
+                let Item::Path(place, _) = item else { continue };
+                let had = &state.answers[*place];
                 if !starts.iter().any(|at| below(&had.path, at)) {
                     continue;
                 }
@@ -1809,6 +1830,21 @@ impl World {
         let late: Vec<&[u8]> = is_early.iter().filter(|(_, is_early)| !**is_early).map(|(path, _)| *path).collect();
         let early = is_early.into_iter().filter(|(path, is_early)| *is_early && !late.iter().any(|at| below(at, path)));
         early.map(|(path, _)| path.to_vec()).collect()
+    }
+
+    /// The facts of the machine that the unit asked for only before its own code began.
+    fn facts_at_start(&self, state: &State, unit: &str, targets: &[usize]) -> BTreeSet<String> {
+        let mut is_early: BTreeMap<&'static str, bool> = BTreeMap::new();
+        for target in targets {
+            let Some(uses) = state.spans.uses(*target, unit) else { return BTreeSet::new() };
+            for (item, is_before) in uses {
+                if let Item::Host(what) = item {
+                    is_early.entry(what).and_modify(|all| *all &= is_before).or_insert(is_before);
+                }
+            }
+        }
+        let early = is_early.into_iter().filter(|(what, is_early)| *is_early && !self.accepts("host", what));
+        early.map(|(what, _)| what.to_owned()).collect()
     }
 
     /// What a unit used, or what belongs to no unit where none is named. `results` says what that unit was to make, and
@@ -1853,6 +1889,7 @@ impl World {
         let counts: Vec<usize> = shared.iter().copied().chain((target != SHARED).then_some(target)).collect();
         let at_start = unit.map_or_else(Vec::new, |unit| self.at_start(&state, unit, &counts, starts));
         seen.at_start = at_start.iter().map(|path| self.named(path)).collect();
+        seen.facts_at_start = unit.map_or_else(BTreeSet::new, |unit| self.facts_at_start(&state, unit, &counts));
         let mut gaps: BTreeMap<Gap, u64> = moved.into_iter().map(|gap| (gap, 1)).collect();
         for whose in counts {
             let one = &state.spans.targets[whose];

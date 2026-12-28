@@ -706,17 +706,108 @@ fn a_file_that_a_process_above_the_unit_holds_is_of_the_start_only_where_the_cli
 /// A shell has a handler after which the kernel does not make a call again, and a program that it becomes has not.
 #[test]
 fn a_call_that_the_kernel_makes_again_is_no_gap_in_a_program_that_a_shell_started() {
-    let (scratch, settings) = ready("from-a-shell");
-    let lose = format!("{} lose usr1 again '' said", env!("CARGO_BIN_EXE_odd"));
-    scratch.write("shell", &format!("#!/bin/sh\n(exec /bin/true)\nexec {lose}\n"));
-    std::fs::set_permissions(scratch.at.join("shell"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for accepted in [vec![], vec![observer::PLUG_IN.to_owned()]] {
+        let (scratch, mut settings) = ready("from-a-shell");
+        settings.accepted = accepted;
+        let lose = format!("{} lose usr1 again '' said", env!("CARGO_BIN_EXE_odd"));
+        // The shell has a handler, and so has each process that it forks until that becomes another program.
+        script(&scratch, "shell", &format!("(exec /bin/true)\nexec {lose}"));
+        let mut worker = start(&settings, &scratch.at);
+        for order in ["begin one", "run ./shell", "end one"] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        assert_eq!(std::fs::read_to_string(scratch.at.join("said")).unwrap(), "", "no call was ended for good");
+        assert_eq!(worker.watched.seen("one", &[], &[], &[]).gaps, Vec::<String>::new(), "{:?}", settings.accepted);
+        worker.end();
+    }
+}
+
+fn script(scratch: &Scratch, name: &str, lines: &str) {
+    scratch.write(name, &format!("#!/bin/sh\nM=$INCREMENTAL_MARK\n{lines}\n"));
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(scratch.at.join(name), mode).expect("a program");
+}
+
+#[test]
+fn a_fact_of_the_machine_is_only_of_the_start_where_no_question_about_it_comes_after_the_look() {
+    let cases: &[(&str, &[&str], &[&str])] = &[
+        ("asked before it only", &["begin one", "cpus", "ready one", "end one"], &["cpus"]),
+        ("asked again", &["begin one", "cpus", "ready one", "cpus", "end one"], &[]),
+        ("asked after it only", &["begin one", "ready one", "cpus", "end one"], &[]),
+        ("the look never came", &["begin one", "cpus", "end one"], &[]),
+        ("asked before the unit", &["cpus", "begin one", "ready one", "end one"], &["cpus"]),
+        ("another unit asked after the look", &["begin a", "ready a", "cpus", "end a", "begin one", "end one"], &[]),
+    ];
+    for (name, orders, wants) in cases {
+        let (seen, all) = started("facts", orders, "one", &[]);
+        // Those that hold whether a program asks or not, such as its limits, are never among them.
+        assert_eq!(seen.facts_at_start.iter().collect::<Vec<_>>(), *wants, "{name}");
+        // What another unit asked is no question of this one. But some C libraries ask it as a program starts.
+        let is_asked = all.iter().any(|(ask, _)| *ask == Ask::Host("cpus".to_owned()));
+        assert!(is_asked || name.starts_with("another"), "{name}: the record has the question all the same");
+    }
+}
+
+/// Whose use it is what a thread does changes where another process ends the unit that its own began.
+#[test]
+fn what_a_process_does_after_another_one_ended_its_unit_counts_for_the_next() {
+    let (scratch, settings) = ready("ended-by-another");
+    script(&scratch, "end", "test -e $M/end/one");
     let mut worker = start(&settings, &scratch.at);
-    for order in ["begin one", "run ./shell", "end one"] {
+    // It uses something in its first unit, so that it is known whose its uses are.
+    for order in ["begin one", "read c.txt", "run ./end", "read a.txt", "begin two", "end two"] {
         assert_eq!(worker.ask(order), "ok", "{order}");
     }
-    assert_eq!(std::fs::read_to_string(scratch.at.join("said")).unwrap(), "", "no call was ended for good");
-    assert_eq!(worker.watched.seen("one", &[], &[], &[]).gaps, Vec::<String>::new());
+    let mut lists = Lists::default();
+    let two = files(&lists.all(&worker.watched.seen("two", &[], &[], &[])));
+    assert!(two.contains(&"a.txt".to_owned()), "{two:?}");
     worker.end();
+}
+
+/// The same for a process below the one that makes the marks, which was at work for its unit before.
+#[test]
+fn what_a_helper_does_in_the_next_unit_counts_for_that_one() {
+    for accepted in [vec![], vec![observer::PLUG_IN.to_owned()]] {
+        let (scratch, mut settings) = ready("helper-goes-on");
+        settings.accepted = accepted;
+        let mut worker = start(&settings, &scratch.at);
+        for order in ["begin one", "helper", "end one", "begin two", "ask a.txt", "end two"] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        let mut lists = Lists::default();
+        let two = files(&lists.all(&worker.watched.seen("two", &[], &[], &[])));
+        assert!(two.contains(&"a.txt".to_owned()), "{:?}: {two:?}", settings.accepted);
+        worker.end();
+    }
+}
+
+/// A process that marked the begin of a unit ends without its end mark, and leaves another one running.
+#[test]
+fn what_an_unended_unit_left_running_counts_for_every_later_one() {
+    for accepted in [vec![], vec![observer::PLUG_IN.to_owned()]] {
+        let (scratch, mut settings) = ready("unended");
+        settings.accepted = accepted;
+        // The one that stays makes a first call while its parent is there, and goes on when it is told to.
+        let stays = "(test -e first; : > called; read x < go; read x < a.txt; : > done) &";
+        script(&scratch, "crash", &format!("test -e $M/begin/one\n{stays}\nuntil test -e called; do :; done"));
+        let go = std::ffi::CString::new(scratch.at.join("go").as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(go.as_ptr(), 0o600) }, 0);
+        let mut worker = start(&settings, &scratch.at);
+        assert_eq!(worker.ask("run ./crash"), "ok");
+        scratch.write("go", "\n");
+        let by = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !scratch.at.join("done").exists() {
+            assert!(std::time::Instant::now() < by, "it did not go on");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        for order in ["begin two", "read b.txt", "end two"] {
+            assert_eq!(worker.ask(order), "ok", "{order}");
+        }
+        let mut lists = Lists::default();
+        let two = files(&lists.all(&worker.watched.seen("two", &[], &[], &[])));
+        assert!(two.contains(&"a.txt".to_owned()), "{:?}: {two:?}", settings.accepted);
+        worker.end();
+    }
 }
 
 /// One program can watch two works at once, and it is given the orphans of both.
