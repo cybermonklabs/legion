@@ -1880,12 +1880,6 @@ func (r *WindowReconcile) answerLinkRead(ctx context.Context, read windowLinkRea
 	return err
 }
 
-type fencedWindowDB struct{ *store.Pool }
-
-func (db fencedWindowDB) Begin(ctx context.Context) (pgx.Tx, error) {
-	return duty.BeginFenced(ctx, db.Pool, pgx.TxOptions{})
-}
-
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) error {
 	event := true
 	if r.legacyCI != nil {
@@ -1907,7 +1901,7 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 			return nil, 0, nil, err
 		})
 		if err == nil && known {
-			_, err = recordLegacyWindowObservation(ctx, fencedWindowDB{r.pool}, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
+			_, err = recordLegacyWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
 				return clearChecksReasons(ctx, tx, repo, number, true)
 			})
 			return err
