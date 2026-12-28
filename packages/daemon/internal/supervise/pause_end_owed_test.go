@@ -1,9 +1,14 @@
 package supervise
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestAPausesEndOfAWorkerOwesItsLaunchOnlyForAHeldLaunchAChargedDeathOrAnUnconfirmedTask(t *testing.T) {
@@ -36,8 +41,26 @@ func TestAPausesEndOfAWorkerOwesItsLaunchOnlyForAHeldLaunchAChargedDeathOrAnUnco
 				h.t.Fatalf("the restored claim records %+v, want a charged death with a locator and no task: the case's own premise", c)
 			}
 		}},
+		{name: "a dead turn over a confirmed task", owed: true, reach: func(h *harness) {
+			h.workingOnATask("implement the plan")
+			deadTurn(h)
+			if c := h.claim(); c.Pending == nil || c.Pending.ConfirmedAt.IsZero() || c.DeathCharged {
+				h.t.Fatalf("the dead turn's claim records %+v, want a confirmed task and no charged death: the case's own premise", c)
+			}
+		}},
 		{name: "control: ready with no task", reach: func(h *harness) {
 			h.reach(StateReady)
+		}},
+		{name: "control: registered with no task", reach: func(h *harness) {
+			h.reach(StateRegistered)
+			noDebtPremise(h)
+		}},
+		{name: "control: a dead turn with no task", reach: func(h *harness) {
+			h.reach(StateReady)
+			h.must(StreamTurnStart{Claim: h.token})
+			h.wantState(StateWorking)
+			deadTurn(h)
+			noDebtPremise(h)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -55,5 +78,90 @@ func TestAPausesEndOfAWorkerOwesItsLaunchOnlyForAHeldLaunchAChargedDeathOrAnUnco
 			h.wantState(StateQueued)
 			owed.want(t, pause, tc.owed)
 		})
+	}
+}
+
+type cutAtTheStart struct {
+	*fake.Runtime
+	entered chan struct{}
+	cut     func()
+}
+
+func (r *cutAtTheStart) Spawn(ctx context.Context, _ runtime.SpawnSpec) (runtime.Locator, error) {
+	r.entered <- struct{}{}
+	<-ctx.Done()
+	r.cut()
+	return runtime.Locator{}, ctx.Err()
+}
+
+func TestAPausesEndOfAStartItCutShortEndsTheStartWhenTheResumeLandsMeanwhile(t *testing.T) {
+	t.Parallel()
+	const pause = int64(7)
+	ended := fmt.Errorf("pause %d: %w", pause, ErrPauseEnded)
+	for _, tc := range []struct {
+		name   string
+		answer error
+		lags   bool
+	}{
+		{name: "the resume cleared the pause's flag", answer: ended},
+		{name: "the pause's flag lags the resume", answer: ended, lags: true},
+		{name: "the resume cleared the pause's flag and the store cannot answer", answer: errors.New("planted: the store cannot be reached")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			owed := &owedLaunches{}
+			var flag *pauseFlag
+			start := &cutAtTheStart{entered: make(chan struct{}, 1), cut: func() {
+				owed.refuseWith(tc.answer)
+				if !tc.lags {
+					flag.set(0)
+				}
+			}}
+			h, f := pauseHarness(t, queuedClaim(), owed.deps, func(d *Deps) {
+				start.Runtime = d.Runtime.(*fake.Runtime)
+				d.Runtime = start
+			})
+			flag = f
+			launched := make(chan error, 1)
+			go func() { launched <- h.m.Handle(h.ctx, RequestSpawn{Claim: h.token}) }()
+			testwait.Receive(t, "the launch reaching the runtime", start.entered)
+			flag.set(pause)
+			answered := make(chan error, 1)
+			go func() { answered <- h.m.Handle(h.ctx, pauseEnd(h.token, pause)) }()
+			launchErr := testwait.Receive(t, "the cut-short launch's answer", launched)
+			endErr := testwait.Receive(t, "the end's answer", answered)
+			testwait.Returns(t, "the machine's decisions in flight to end", h.m.Wait)
+
+			if c := h.claim(); endErr != nil || c.State != StateQueued || c.Locator != nil {
+				t.Fatalf("the end of the start it cut short (launch answered %v), with the resume landed meanwhile, answered %v and left the claim %s with process %+v; want it ended and queued, so that the outbox's late resume starts it",
+					launchErr, endErr, c.State, c.Locator)
+			}
+			if stored := h.store.load(h.token); stored.State != StateQueued {
+				t.Fatalf("the store holds the claim %s, want it queued", stored.State)
+			}
+			owed.want(t, pause, false)
+		})
+	}
+}
+
+func deadTurn(h *harness) {
+	h.t.Helper()
+	h.m.mu.Lock()
+	h.m.processGone = true
+	dead := h.m.deadTurn()
+	h.m.mu.Unlock()
+	if !dead {
+		h.t.Fatalf("the claim is %s after its process went, want a dead turn: the case's own premise", h.state())
+	}
+}
+
+func noDebtPremise(h *harness) {
+	h.t.Helper()
+	h.m.mu.Lock()
+	met := h.m.launchMet()
+	h.m.mu.Unlock()
+	if c := h.claim(); c.Pending != nil || c.DeathCharged || met {
+		h.t.Fatalf("the %s claim records task %+v, charged death %t and a held launch %t, want none: the case's own premise",
+			c.State, c.Pending, c.DeathCharged, met)
 	}
 }

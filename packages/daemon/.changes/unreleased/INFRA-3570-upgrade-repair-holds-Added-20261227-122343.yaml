@@ -6,9 +6,11 @@ body: |-
   `CLAIM_HELD`) until an authorized resume consumes the hold once: `legion claims resume --claim
   <token>` (`POST /legion/v1/operator/claims/{token}/resume`) for either class of hold, or the
   controller's `POST /legion/v1/agents/resume` for a controller's hold (contract entry
-  `20261227105611`). A claim that `claims stop` stopped before the upgrade (its stop mark,
-  `claims.stopped_start_row`) launches nothing automatically until a start newer than the stop is
-  handed to it, or an operator's or the controller's retry or fresh session asks for it. A task or
+  `20261227105611`). A claim whose stop mark (`claims.stopped_start_row`) the conversion kept from a
+  stop made before the upgrade runs no start at or below that mark; a start queued or a
+  task taken after the stop, or an operator's or the controller's retry or fresh session, runs once.
+  A `claims stop` made on this release writes no mark: it ends the running session, and the claim's
+  owed start stands. A task or
   issue a person holds launches nothing, while a sibling task still runs; a hold of an issue also
   refuses an outside task that issue's team launches and its architect's take of a task, and no
   team takes a task a person holds. Only a person's move of the issue to `todo` that Dispatch sent

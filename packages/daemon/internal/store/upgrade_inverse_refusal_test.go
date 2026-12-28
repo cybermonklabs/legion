@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -328,7 +329,7 @@ func TestAStandingHoldThatOwesAStartRefusesTheDowngradeUntilAResumeConsumesIt(t 
 			}
 			if row.consume {
 				if taken, err := ConsumeClaimHold(t.Context(), st.Pool(), ConsumeClaimHoldRequest{Token: "legion-legion-legion-208-tester",
-					By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-1", IssueStands: issueStands}); err != nil || !taken.Consumed {
+					By: HoldByOperator, Session: "ses_operator", ConsumptionID: "resume-1", OutOfWorkflow: record.OutOfWorkflow}); err != nil || !taken.Consumed {
 					t.Fatalf("the operator's resume of the held claim = %+v, %v, want the hold consumed", taken, err)
 				}
 			}

@@ -11,8 +11,10 @@ import (
 var ErrStopFenced = errors.New("a stop released this claim's session and no start has been handed to it since")
 
 // StopFenced answers whether a stop released this claim's session and no start has been handed to
-// it since: its last start row is at or below the stop's row. Every launch of the claim is
-// refused while it holds.
+// it since: its last start row is at or below the stop's row. Only a stop mark
+// (Claim.StoppedStartRow) fences: the upgrade's conversion keeps one for a stop made before the
+// upgrade, and a `claims stop` made on this release writes none, so the claim's owed start
+// stands. Every launch of the claim is refused while it holds.
 func (c Claim) StopFenced() bool {
 	return c.StopOutlives(c.LastStartRow)
 }
@@ -39,7 +41,11 @@ func (m *Machine) refuseStopFencedTry(ctx context.Context) error {
 		m.claim.State = StateQueued
 		unwritten = m.persist(ctx)
 	}
-	return errors.Join(m.stopFenceRefusal("launch"), unwritten)
+	refusal := m.stopFenceRefusal("launch")
+	if unwritten != nil {
+		return fmt.Errorf("the stop refused the claim's launch, and the write of its return to queued failed: %w", unwritten)
+	}
+	return refusal
 }
 
 func stopFencedAlone(err error) bool {

@@ -78,7 +78,7 @@ func (m *Machine) compactionLostProcess() {
 
 func (m *Machine) returnDroppedCompaction(ctx context.Context, kind runtime.ObservationKind, outsideHandle bool) error {
 	lost := m.lostCompaction
-	if processReadOf(kind) != ProcessRuns || lost == nil || m.compacting != nil || lost.generation != m.claim.Generation {
+	if ProcessReadOf(kind) != ProcessRuns || lost == nil || m.compacting != nil || lost.generation != m.claim.Generation {
 		return nil
 	}
 	if lost.ended == nil {

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 const (
@@ -327,28 +328,7 @@ func TestTheReconcilersStopOfAHeldTreeArchitectKeepsItsPhaseTaskAndItsHoldConsum
 	t.Parallel()
 	rig := newEffectRig(t)
 	ctx := context.Background()
-	token := rig.token(effectIssue, claim.RoleArchitect)
-	if _, err := rig.st.OpenTreeLifecycle(ctx, rig.claimProject, effectIssue, treelifecycle.AuthorityOperator); err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now().UTC()
-	if _, err := rig.st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: rig.claimProject, Tree: effectIssue,
-		Issue: effectIssue, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateWorking, Session: "ses_test-7",
-		BootTokenHash: supervise.HashBootToken("effects-" + string(token))}); err != nil {
-		t.Fatalf("put %s: %v", token, err)
-	}
-	locator, err := json.Marshal(effectLocator(token, "31001:900001", "%1"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rig.st.Pool().Exec(ctx, "update claims set locator = $2::jsonb where token = $1", string(token), string(locator)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := rig.st.Pool().Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, phase,
-		generation, entry, queued_at, delivered_at, confirmed_at) values ($1, 'outbox:30', $2, $3, 1, 1, $4, $4, $4)`,
-		string(token), "Plan "+effectIssue+".", string(phase.Planning), now); err != nil {
-		t.Fatalf("seed the phase task: %v", err)
-	}
+	token := rig.workingTreeArchitect()
 	if _, err := rig.st.Pool().Exec(ctx, `insert into claim_holds (conversion_id, token, class, project, tree, issue, role,
 		tree_epoch, claim_generation, session, incarnation, delivery_id, held_at)
 		select c.conversion_id, $1, 'operator', $2, $3, $3, 'architect', 1, 1, 'ses_test-7', '31001:900001', 'outbox:30', now()
@@ -358,29 +338,141 @@ func TestTheReconcilersStopOfAHeldTreeArchitectKeepsItsPhaseTaskAndItsHoldConsum
 	rig.rt.ScriptProbeOf(token, fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Alive})
 	captured := effectLocator(token, "31001:900001", "%1")
 	id := rig.processEffect(store.EffectSuspend, token, effectIssue, &captured)
-	kept := func(when string) {
-		t.Helper()
-		var delivery, session string
-		if err := rig.st.Pool().QueryRow(ctx, `select coalesce(d.delivery_id, ''), c.session from claims c
-			left join pending_task_deliveries d on d.claim_token = c.token where c.token = $1`, string(token)).
-			Scan(&delivery, &session); err != nil {
-			t.Fatal(err)
-		}
-		if delivery != "outbox:30" || session != "ses_test-7" {
-			t.Fatalf("%s the tree architect holds delivery %q in session %q, want its phase task outbox:30 and session ses_test-7",
-				when, delivery, session)
-		}
-	}
-	kept("before the sweep")
+	rig.wantPhaseTaskKept(token, "before the sweep")
 
 	rig.sweep()
 
 	rig.wantSettled(id, "stopped")
-	kept("after the sweep")
+	rig.wantPhaseTaskKept(token, "after the sweep")
 	taken, err := store.ConsumeClaimHold(ctx, rig.st.Pool(), store.ConsumeClaimHoldRequest{Token: token, By: store.HoldByOperator,
-		Session: "ses_operator", ConsumptionID: "resume-after-sweep", IssueStands: func(string, string) bool { return true }})
+		Session: "ses_operator", ConsumptionID: "resume-after-sweep", OutOfWorkflow: func(string) bool { return false }})
 	if err != nil || !taken.Consumed {
 		t.Fatalf("the resume after the sweep = %+v, %v; want the hold consumed", taken, err)
+	}
+}
+
+func (r *effectRig) workingTreeArchitect() claim.Token {
+	r.t.Helper()
+	ctx := context.Background()
+	token := r.token(effectIssue, claim.RoleArchitect)
+	if _, err := r.st.OpenTreeLifecycle(ctx, r.claimProject, effectIssue, treelifecycle.AuthorityOperator); err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: r.claimProject, Tree: effectIssue,
+		Issue: effectIssue, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateWorking, Session: "ses_test-7",
+		BootTokenHash: supervise.HashBootToken("effects-" + string(token))}); err != nil {
+		r.t.Fatalf("put %s: %v", token, err)
+	}
+	locator, err := json.Marshal(effectLocator(token, "31001:900001", "%1"))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.st.Pool().Exec(ctx, "update claims set locator = $2::jsonb where token = $1", string(token), string(locator)); err != nil {
+		r.t.Fatal(err)
+	}
+	if _, err := r.st.Pool().Exec(ctx, `insert into pending_task_deliveries (claim_token, delivery_id, task, phase,
+		generation, entry, queued_at, delivered_at, confirmed_at) values ($1, 'outbox:30', $2, $3, 1, 1, $4, $4, $4)`,
+		string(token), "Plan "+effectIssue+".", string(phase.Planning), time.Now().UTC()); err != nil {
+		r.t.Fatalf("seed the phase task: %v", err)
+	}
+	return token
+}
+
+func (r *effectRig) wantPhaseTaskKept(token claim.Token, when string) {
+	r.t.Helper()
+	var delivery, session string
+	if err := r.st.Pool().QueryRow(context.Background(), `select coalesce(d.delivery_id, ''), c.session from claims c
+		left join pending_task_deliveries d on d.claim_token = c.token where c.token = $1`, string(token)).
+		Scan(&delivery, &session); err != nil {
+		r.t.Fatal(err)
+	}
+	if delivery != "outbox:30" || session != "ses_test-7" {
+		r.t.Fatalf("%s the tree architect holds delivery %q in session %q, want its phase task outbox:30 and session ses_test-7",
+			when, delivery, session)
+	}
+}
+
+func TestTheReconcilersStopOfAnUnheldTreeArchitectKeepsItsPhaseTaskAndItsSession(t *testing.T) {
+	t.Parallel()
+	rig := newEffectRig(t)
+	token := rig.workingTreeArchitect()
+	rig.rt.ScriptProbeOf(token, fake.ProbeResult{Kind: runtime.Alive}, fake.ProbeResult{Kind: runtime.Alive})
+	captured := effectLocator(token, "31001:900001", "%1")
+	id := rig.processEffect(store.EffectSuspend, token, effectIssue, &captured)
+	rig.wantPhaseTaskKept(token, "before the sweep")
+
+	rig.sweep()
+
+	evidence := rig.wantSettled(id, "stopped")
+	if !strings.Contains(evidence, `"stoppedBy": "machine"`) {
+		t.Fatalf("the evidence is %s, want the stop named as the claim's machine's", evidence)
+	}
+	rig.wantPhaseTaskKept(token, "after the sweep")
+}
+
+func TestTheReconcilersSuspendEndsNoIncarnationTheClaimLaunchedAfterTheRead(t *testing.T) {
+	t.Parallel()
+	rig := newEffectRig(t)
+	ctx := context.Background()
+	const read = "31009:900009"
+	token := rig.claim(effectIssue, claim.RoleImplementer, read)
+	captured := effectLocator(token, read, "%1")
+	id := rig.processEffect(store.EffectSuspend, token, effectIssue, &captured)
+	rig.rt.ScriptProbeOf(token, fake.ProbeResult{Kind: runtime.Alive, Detail: "the read the reconciler acts on"})
+	var launched string
+	rig.rt.HoldProbe(func(loc runtime.Locator) {
+		if loc.Claim != token || loc.Incarnation != read {
+			return
+		}
+		rig.rt.HoldProbe(nil)
+		m, release, found, err := rig.r.machines.MachineOf(ctx, token)
+		if err != nil || !found {
+			t.Errorf("read the machine of %s: found %t, %v", token, found, err)
+			return
+		}
+		defer release()
+		if err := m.Handle(ctx, supervise.RequestEnd{Claim: token, Incarnation: read,
+			Reason: "an end that landed while the reconciler read the process"}); err != nil {
+			t.Errorf("end incarnation %s: %v", read, err)
+		}
+		if err := m.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
+			t.Errorf("launch %s again: %v", token, err)
+		}
+		if loc := m.View().Locator; loc != nil {
+			launched = loc.Incarnation
+		}
+	})
+
+	rig.sweep()
+
+	if launched == "" || launched == read {
+		t.Fatalf("premise: during the read the claim launched incarnation %q, want a new one after %s", launched, read)
+	}
+	stopped := func(when string) {
+		t.Helper()
+		for _, stop := range rig.rt.CallsOf("Stop") {
+			if stop.Locator.Incarnation != read {
+				t.Fatalf("%s the runtime was asked to stop incarnation %s, which the claim launched after the reconciler read %s; want only %s stopped",
+					when, stop.Locator.Incarnation, read, read)
+			}
+		}
+	}
+	stopped("after the first sweep")
+	rig.wantPending(id, supervise.ErrNotThatIncarnation.Error())
+
+	rig.sweep()
+
+	stopped("after the second sweep")
+	if evidence := rig.wantSettled(id, "gone"); !strings.Contains(evidence, `"incarnation": "`+read+`"`) {
+		t.Fatalf("the evidence is %s, want the read incarnation %s named", evidence, read)
+	}
+	m, release, found, err := rig.r.machines.MachineOf(ctx, token)
+	if err != nil || !found {
+		t.Fatalf("read the machine of %s: found %t, %v", token, found, err)
+	}
+	defer release()
+	if loc := m.View().Locator; loc == nil || loc.Incarnation != launched {
+		t.Fatalf("after the sweeps the claim runs %+v, want the incarnation %s it launched", loc, launched)
 	}
 }
 
@@ -456,6 +548,78 @@ func TestASuperviseStartEffectSettlesOnItsRunningIncarnationAndWaitsOnAnUnreadOn
 
 	rig.wantSettled(alive, "running")
 	rig.wantPending(uncertain, "no second spawn")
+}
+
+func TestALaunchEffectSettlesAsTheClaimsMachineReadsEachObservationKind(t *testing.T) {
+	t.Parallel()
+	const incarnation = "31001:900001"
+	for _, tc := range []struct {
+		kind                            runtime.ObservationKind
+		heldLaunch, heldStart, captured string
+		pends                           string
+	}{
+		{kind: runtime.Alive, heldLaunch: "adopted", heldStart: "running", pends: "which claim"},
+		{kind: runtime.StaleAddress, heldLaunch: "adopted", heldStart: "running", pends: "which claim"},
+		{kind: runtime.Gone, heldLaunch: "absent", heldStart: "absent", captured: "absent"},
+		{kind: runtime.NotRecordedProcess, heldLaunch: "absent", heldStart: "absent", captured: "absent"},
+		{kind: runtime.Uncertain, pends: "as uncertain (scripted)"},
+		{kind: "a verdict this daemon does not know", pends: "as a verdict this daemon does not know (scripted)"},
+	} {
+		for _, row := range []struct {
+			name string
+			op   store.EffectOperation
+			held bool
+			want string
+		}{
+			{name: "held launch_uncertain", op: store.EffectLaunchUncertain, held: true, want: tc.heldLaunch},
+			{name: "held supervise_start", op: store.EffectSuperviseStart, held: true, want: tc.heldStart},
+			{name: "captured launch_uncertain", op: store.EffectLaunchUncertain, want: tc.captured},
+			{name: "captured supervise_start", op: store.EffectSuperviseStart, want: tc.captured},
+		} {
+			t.Run(string(tc.kind)+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				rig := newEffectRig(t)
+				relaunch := supervise.Claim{}
+				var id int64
+				if row.held {
+					relaunch.Token = rig.claim(effectIssue, claim.RoleImplementer, incarnation)
+					id = rig.seed(store.EffectReconciliation{Operation: row.op, Issue: effectIssue, Claim: relaunch.Token,
+						Incarnation: incarnation})
+					held := effectLocator(relaunch.Token, incarnation, "%1")
+					relaunch.Locator = &held
+				} else {
+					relaunch.Token = rig.claim(effectIssue, claim.RoleImplementer, "")
+					captured := effectLocator(relaunch.Token, incarnation, "%7")
+					id = rig.processEffect(row.op, relaunch.Token, effectIssue, &captured)
+				}
+				rig.rt.ScriptProbeOf(relaunch.Token, fake.ProbeResult{Kind: tc.kind, Detail: "scripted"},
+					fake.ProbeResult{Kind: tc.kind, Detail: "scripted"})
+
+				rig.sweep()
+				rig.sweep()
+
+				state, outcome, reason, evidence := rig.settlement(id)
+				refused := effectLaunchGate(rig.st, nil)(context.Background(), relaunch)
+				if row.want != "" {
+					if state != "settled" || outcome != row.want || !strings.Contains(evidence, `"probe": "`+string(tc.kind)+`"`) {
+						t.Fatalf("the %s row read as %s is %s as %q with evidence %s, want it settled as %q naming the probe",
+							row.op, tc.kind, state, outcome, evidence, row.want)
+					}
+					if refused != nil {
+						t.Fatalf("after the row settled the claim's launch is refused: %v, want it let through", refused)
+					}
+					return
+				}
+				if state != "pending" || outcome != "" || !strings.Contains(reason, tc.pends) {
+					t.Fatalf("the %s row read as %s is %s as %q with reason %q, want it pending with a reason naming %q",
+						row.op, tc.kind, state, outcome, reason, tc.pends)
+				}
+				if !wait.OnlyRoutine(refused) {
+					t.Fatalf("while the row pends the claim's launch answered %v, want it refused as a routine wait", refused)
+				}
+			})
+		}
+	}
 }
 
 func TestAClaimProcessEffectProbesTheLocatorItsRowCaptured(t *testing.T) {

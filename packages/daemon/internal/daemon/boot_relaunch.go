@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -223,12 +223,20 @@ func (s *supervision) letOutOwedHoldLaunches(ctx context.Context, relaunched []c
 	if st == nil {
 		return
 	}
-	owed, err := store.OwedHoldLaunches(ctx, st.Pool(), api.IssueStandsInWorkflow)
+	owed, err := store.OwedHoldLaunches(ctx, st.Pool(), record.OutOfWorkflow)
 	if err != nil {
+		if ctx.Err() != nil {
+			s.log.Info("supervise: the daemon's stop ended the boot's read of the launches consumed holds owe; the next boot reads them", "error", err)
+			return
+		}
 		s.log.Error("supervise: the boot could not read the launches consumed holds owe; each such claim stays queued until it is retried", "error", err)
 		return
 	}
 	for _, o := range owed {
+		if ctx.Err() != nil {
+			s.log.Info("supervise: the daemon's stop ended the boot's let-out of the launches consumed holds owe; the next boot lets out the rest")
+			return
+		}
 		if slices.Contains(relaunched, o.Token) {
 			continue
 		}
@@ -245,10 +253,18 @@ func (s *supervision) letOutOwedHoldLaunches(ctx context.Context, relaunched []c
 		if o.By == store.HoldByController {
 			by = supervise.AskedByController
 		}
-		s.log.Info("supervise: an earlier daemon committed the consumption of this claim's hold and did not make the launch it lets out; the boot lets it out",
-			"claim", o.Token, "consumedBy", string(o.By))
-		err := m.Handle(pg.Worker(ctx, pg.ClassSupervise), supervise.ConsumeHold{Claim: o.Token, By: by, Owed: true})
-		if err != nil && !errors.Is(err, supervise.ErrStopFenced) {
+		switch err := m.Handle(pg.Worker(ctx, pg.ClassSupervise), supervise.ConsumeHold{Claim: o.Token, By: by, Owed: true,
+			Hold: o.Hold, Generation: uint64(o.Generation)}); {
+		case err == nil:
+			s.log.Info("supervise: an earlier daemon committed the consumption of this claim's hold and did not make the launch it lets out; the boot let it out",
+				"claim", o.Token, "hold", o.Hold, "consumedBy", string(o.By))
+		case errors.Is(err, supervise.ErrStopFenced):
+			s.log.Info("supervise: an earlier daemon committed the consumption of this claim's hold, and the stop that released its session refuses the launch it owes; the boot lets out nothing",
+				"claim", o.Token, "hold", o.Hold, "consumedBy", string(o.By), "reason", err.Error())
+		case errors.Is(err, supervise.ErrHoldLaunchMade):
+			s.log.Info("supervise: the claim launched after an earlier daemon consumed its hold; the boot lets out nothing",
+				"claim", o.Token, "hold", o.Hold, "reason", err.Error())
+		default:
 			s.supervisor.decisionFailed(o.Token, "ConsumeHold", err, "supervise: let out the launch a consumed hold owes")
 		}
 	}

@@ -390,8 +390,12 @@ func TestAPausesOwedLaunchOfAClaimAStopFencesIsNotOwed(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			owed, err := st.PauseLaunches(ctx, pause.ID)
-			if err != nil {
+			var owed []PauseLaunch
+			if err := TransactWith(ctx, st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+				var err error
+				owed, err = pauseLaunchesTx(ctx, tx, pause.ID)
+				return err
+			}); err != nil {
 				t.Fatal(err)
 			}
 
