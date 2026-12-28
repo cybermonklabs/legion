@@ -851,3 +851,72 @@ func TestANewerTaskDoesNotReplaceTheLaddersTaskWhosePromptIsInFlight(t *testing.
 		t.Errorf("the turn confirmed %+v, want the owed task %s it was started for", p, owed.ID)
 	}
 }
+
+func TestAnArchitectsProviderErrorThatCannotClearSendsItsTaskAgainOnTheLadderUntilItsIssueStops(t *testing.T) {
+	t.Parallel()
+	t.Run("a turn of the daemon's task", func(t *testing.T) {
+		h := workingClaimOf(t, rootClaim())
+		sent := 1
+		for attempt, wait := range []time.Duration{
+			30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute, 10 * time.Minute,
+		} {
+			h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+			if c := h.claim(); c.State == StateFailed || c.Failure != "" {
+				t.Fatalf("attempt %d: the architect is %s with failure %q, want it live: an architect does not run out while its issue runs",
+					attempt+1, c.State, c.Failure)
+			}
+			if p := h.pending(); p.ProviderErrorRetries != attempt+1 {
+				t.Fatalf("attempt %d: the task is %+v, want it kept and counted %d sends", attempt+1, p, attempt+1)
+			}
+			if message := h.climbs(sent, wait); !strings.HasSuffix(message, providerErrorTaskText) {
+				t.Fatalf("attempt %d sent %q, want the task again", attempt+1, message)
+			}
+			sent++
+		}
+	})
+
+	t.Run("a turn that ran no prompt of the daemon's", func(t *testing.T) {
+		h := newHarnessOf(t, rootClaim())
+		h.reach(StateIdle)
+
+		answer, err := h.m.HandleTurnOutcome(h.ctx, RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: 1, Refused: true,
+			Message: "400 the provider refused the reminder's turn", HTTPStatus: 400, Unprompted: true})
+
+		if c := h.claim(); err != nil || answer.Failed || c.State == StateFailed || c.Failure != "" {
+			t.Fatalf("the 400 answered %+v, %v and left the architect %s with failure %q, want it live and not failed", answer, err, c.State, c.Failure)
+		}
+	})
+
+	t.Run("a worker still fails at once", func(t *testing.T) {
+		h := workingClaim(t)
+
+		h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+
+		h.wantState(StateFailed)
+		h.advance(promptRetryMax)
+		h.wantPrompts(1)
+	})
+
+	for _, stop := range []struct {
+		name    string
+		request func(claim.Token) Event
+	}{
+		{"the workflow's end of its session", func(c claim.Token) Event { return RequestEnd{Claim: c} }},
+		{"the daemon's stop", func(c claim.Token) Event { return RequestStop{Claim: c, By: AskedByDaemon} }},
+		{"the operator's stop", func(c claim.Token) Event { return RequestStop{Claim: c, By: AskedByOperator, Asked: true} }},
+		{"the close of its tree", func(c claim.Token) Event { return RequestTreeClose{Claim: c} }},
+		{"the close of its issue", func(c claim.Token) Event { return RequestIssueClose{Claim: c} }},
+	} {
+		t.Run(stop.name+" ends the retries", func(t *testing.T) {
+			h := workingClaimOf(t, rootClaim())
+			h.errorTurn(StreamPromptResult{Error: "invalid_request_error", HTTPStatus: 400})
+
+			h.must(stop.request(h.token))
+
+			h.wantState(StateQueued)
+			h.advance(promptRetryMax)
+			h.wantPrompts(1)
+			h.wantState(StateQueued)
+		})
+	}
+}

@@ -95,6 +95,11 @@ func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTur
 	if class.fails == "" {
 		return class.cause, false, nil
 	}
+	if !m.exhausts() {
+		m.log.Warn("supervise: a provider error that cannot clear ended an architect's turn; an architect does not run out of tries while its issue runs, so the task is kept and sent again after a wait",
+			"cause", class.cause, "providerErrorRun", m.claim.ProviderErrorRun)
+		return class.cause, false, nil
+	}
 	why := "a provider error that cannot clear ended " + t.turn + ": " + class.cause
 	m.recordFailure(RoleProviderFailed, why, m.deps.Clock.Now())
 	return class.cause, true, m.fail(ctx, class.fails, why)

@@ -840,7 +840,10 @@ that cannot clear ended this claim's turn: <cause>`, where the cause names the s
 cost cap or no route, the class Oh My Pi gave the error, and the
 workflow decides how to handle that failure, as for any failed claim. The claim's own
 record carries that failure under the cause word `provider_error`, with the same sentence as its
-`detail`.
+`detail`. An architect's claim does not fail for such an error while its issue runs: the daemon
+keeps the architect's task and sends it again on the ladder above, as for an error that clears,
+and logs `supervise: a provider error that cannot clear ended an architect's turn`, until a stop or
+a close of the issue ends the claim's session.
 
 **OpenAI's refusal coded `cyber_policy` clears, whatever status it came with.** Oh My Pi gives that
 refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400).
@@ -897,7 +900,9 @@ plugin's turn-outcome report, which carries the HTTP status the provider answere
 `unprompted`. The same rule holds: a status that cannot clear, on a report with no code
 `cyber_policy`, fails the claim at once, with `why` reading `a provider error that cannot clear
 ended a turn this claim's agent ran with no prompt of the daemon's: <cause>`, under the cause word
-`provider_error`, and so ends the plugin's reminders; the workflow decides how to handle it.
+`provider_error`, and so ends the plugin's reminders; the workflow decides how to handle it. An
+architect's claim does not fail for it, as above, and nothing is sent again, since the turn carried
+no task.
 Any other refusal fails nothing, a report with the code `cyber_policy` whatever its status among
 them, and one whose report carries no status and no code, and logs `supervise: a turn that
 ran no prompt of the daemon's ended in a provider error`; the reminders keep their pace of one
@@ -993,7 +998,8 @@ out (`launch failures ran out`, `deaths with work outstanding ran out`, `prompt 
 out`). An architect's claim never fails this way, nor for a system prompt too large for its
 launcher's start frame or a GitHub token not minted within the hour: past each budget it is launched
 again, each such launch counts as a failed launch, and only the hour of failed launches spaces its
-tries. Each time a child issue's architect reaches the limit a worker fails at, the architect of the
+tries. A provider error that cannot clear does not fail an architect either: its task is sent
+again on the provider-error ladder. Each time a child issue's architect reaches the limit a worker fails at, the architect of the
 parent issue is told once with a `worker-died` notice, which is dropped unsent once the child's
 architect has run again or been stopped (`supervise: an architect reached the limit a worker fails
 at`); a root's architect tells nobody, and its failures stay on its issue. A session name the claim
