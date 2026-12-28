@@ -849,6 +849,38 @@ test.each([
   }
 );
 
+test("a document that is not found after Approve gives its way back the focus, and takes it again once it is found", async () => {
+  const user = userEvent.setup();
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  const review = answerArtifactReviews().mockResolvedValue(approvedReview);
+  const awaiting: Artifact = {
+    ...artifact,
+    approval: { carries_version: null, latest_version: 1, state: "awaiting" },
+  };
+  const page = openDocument(awaiting);
+  try {
+    const header = within(await screen.findByTestId("artifact-header"));
+    const approve = header.getByRole("button", { name: "Approve" });
+    page.getProjectArtifact.mockRejectedValue(new ApiError(404, { error: "no such document" }));
+    act(() => approve.focus());
+    await user.keyboard("{Enter}");
+    const back = await screen.findByRole("link", { name: "Back to CORE documents" });
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(back);
+
+    page.getProjectArtifact.mockResolvedValue(awaiting);
+    await act(async () => page.queryClient.invalidateQueries());
+    await screen.findByTestId("artifact-header");
+    await afterFrameAndTasks();
+    expect(back.isConnected).toBe(false);
+    expect(screen.getByRole("main").contains(document.activeElement)).toBe(true);
+  } finally {
+    page.restore();
+    stopFocusFixup();
+    review.mockRestore();
+  }
+});
+
 async function approveWithNoAnswer(user: UserEvent) {
   const stopFocusFixup = emulateChromiumFocusFixup();
   const answer = Promise.withResolvers<ArtifactReview>();

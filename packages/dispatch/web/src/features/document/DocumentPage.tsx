@@ -125,6 +125,7 @@ export function DocumentPage(): ReactNode {
               <ArtifactNotFound
                 label="Document not found"
                 linkText={notFoundLinkText}
+                reads={[read]}
                 to={notFoundTo}
               >
                 {keptEdits}

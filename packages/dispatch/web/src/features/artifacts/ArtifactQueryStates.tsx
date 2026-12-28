@@ -3,8 +3,7 @@ import { Link } from "react-router-dom";
 
 import { ApiError, isArtifactDeleted } from "../../api/client";
 import type { PageRead } from "../../api/page-error";
-import { takeFocusOfReplaced } from "../../components/focus-place";
-import { PageError } from "../../components/PageError";
+import { PageError, useErrorControl } from "../../components/PageError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { linkHoverText, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 
@@ -23,19 +22,22 @@ export function ArtifactNotFound({
   children,
   label,
   linkText: text,
+  reads,
   to,
 }: {
   readonly children?: ReactNode;
   readonly label: string;
   readonly linkText: string;
+  readonly reads: readonly PageRead[];
   readonly to: string;
 }): ReactNode {
+  const control = useErrorControl(reads);
   return (
     <section className="space-y-4">
       <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>{label}</h1>
       <Link
         className={`inline-flex min-h-11 items-center text-sm font-medium underline ${linkText} ${linkHoverText}`}
-        ref={takeFocusOfReplaced}
+        ref={control}
         to={to}
       >
         {text}
@@ -60,7 +62,12 @@ export function ArtifactQueryStates({
   }
   if (query.error instanceof ApiError && query.error.status === 404) {
     return (
-      <ArtifactNotFound label={notFoundLabel} linkText={notFoundLinkText} to={notFoundTo}>
+      <ArtifactNotFound
+        label={notFoundLabel}
+        linkText={notFoundLinkText}
+        reads={[query]}
+        to={notFoundTo}
+      >
         {notFoundBeside}
       </ArtifactNotFound>
     );
