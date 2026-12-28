@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -688,6 +689,7 @@ func (world heldLegionIssue) touch(t *testing.T, minute int) {
 	at := time.Date(2026, 12, 20, 9, minute, 0, 0, time.UTC)
 	for project, issue := range map[string]string{"SEEN": world.held, "HIDE": world.blocker} {
 		seedLegionObservation(t, world.rig.database, project, issue, legion.ClaimFieldPrefix+"architect", fmt.Sprintf(`"working %d"`, minute), at)
+		seedLegionObservation(t, world.rig.database, project, issue, legion.InTurnFieldPrefix+"architect", strconv.FormatBool(minute == 7), at)
 		from := world.rig.mark()
 		announce(t, world.rig, project)
 		passLegionQuietWindow(t, world.rig, "the hub", from, legion.StateChannel, project)
