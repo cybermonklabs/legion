@@ -55,5 +55,5 @@ func decodeStopReached(event dispatchEvent) (Fact, error) {
 		return nil, fmt.Errorf("the stop of %s reaching %s carries the source sequence %d: "+
 			"the fence orders stops by it, and a missing one reads as a stop already seen", payload.By, event.IssueKey, payload.BySeq)
 	}
-	return StopReached{Issue: event.IssueKey, By: payload.By, Cause: cause, BySeq: payload.BySeq}, nil
+	return StopReached{Issue: event.IssueKey, By: payload.By, Cause: cause, BySeq: payload.BySeq, Seq: event.Seq}, nil
 }

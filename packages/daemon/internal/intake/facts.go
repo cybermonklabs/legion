@@ -1080,18 +1080,22 @@ type LingerExpired struct {
 func (f LingerExpired) namedIssue() (string, bool) { return f.Issue, true }
 
 // StopReached says that a stop of the issue By reaches the issue Issue of this daemon's project.
-// The same-project stop needs no fact: the Dispatch leave walks the tree itself. This one carries a
-// stop whose own issue this daemon does not record, which is a cross-project descendant or a child
-// closed as cancelled, so that the daemon stops its issue through the one stop entry rather than a
-// second path. The supplier of the fact is another lane's route; this release's own tests feed it.
+// Dispatch writes one on every open descendant of a stopped issue, in every project, the stopped
+// issue's own included: it cannot know which rows a daemon's own walk reaches. So a daemon can
+// take one stop twice, by its walk and by the notice, and a notice can arrive after the issue it
+// names was readmitted. settleStopReached refuses such a late notice.
 //
 // BySeq is the Dispatch sequence of the event on By, in By's own project, never this issue's own
 // sequence: the two run in different projects, and this issue's is routinely the higher.
+//
+// Seq is this notice's own sequence on Issue, read from the event's envelope. It orders the notice
+// against the issue's own events. Zero means unknown, and such a notice applies unconditionally.
 type StopReached struct {
 	Issue string
 	By    string
 	Cause record.StopCause
 	BySeq int64
+	Seq   int64
 }
 
 func (f StopReached) namedIssue() (string, bool) { return f.Issue, true }
@@ -1634,6 +1638,9 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 }
 
 func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int64, error) {
+	if stop, ok := fact.(StopReached); ok {
+		return settleStopReached(ctx, tx, stop)
+	}
 	issue, ok := fact.(DispatchIssue)
 	if !ok {
 		return fact, true, 0, nil
@@ -1680,6 +1687,30 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int6
 	}
 	issue.OutdatedBy = applied
 	return issue, true, applied, nil
+}
+
+// settleStopReached refuses a stop notice older than the run it would end. A readmission records
+// the sequence of the status move that started the issue's newer run (record.Issue.ReadmittedSeq).
+// A notice below that sequence was written before that move, so the readmission came after the
+// stop and overrides it: the notice applies nothing, and the readmission's sequence is reported as
+// OutdatedBy. A notice at a later sequence is a later stop, and it applies.
+//
+// Only a readmission outdates a notice. A later comment, a title change, or a status move that
+// starts no newer run (in_progress to in_review) leaves the stop to apply: no newer run exists for
+// it to end, and refusing it would leave the issue running beneath a stopped one. A notice with no
+// sequence, or on an issue this daemon does not record, applies as before.
+func settleStopReached(ctx context.Context, tx pgx.Tx, stop StopReached) (Fact, bool, int64, error) {
+	if stop.Seq == 0 {
+		return stop, true, 0, nil
+	}
+	recorded, err := record.NewStore().Issue(ctx, tx, stop.Issue)
+	if err != nil {
+		return nil, false, 0, fmt.Errorf("read the record of %s before applying the stop of %s at %d: %w", stop.Issue, stop.By, stop.Seq, err)
+	}
+	if recorded != nil && recorded.ReadmittedSeq > stop.Seq {
+		return nil, false, recorded.ReadmittedSeq, nil
+	}
+	return stop, true, 0, nil
 }
 
 func deliveredInPlace(view DispatchIssue) (Fact, bool, int64, error) {
