@@ -115,7 +115,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 		switch {
 		case !IsEnvName(name):
 			return refuse("Env name %q is not an environment variable name", name)
-		case runtimeOwned[name]:
+		case runtimeOwned[name] || slices.Contains(CodexRuntimeVariables, name) || name == CodexURLVariable || name == CodexModelVariable:
 			return refuse("Env sets %s, which the runtime sets itself", name)
 		case HoldsSecretValue(name):
 			return refuse("Env carries %s, a credential-shaped name; a secret travels in Secrets, as a file", name)
@@ -126,7 +126,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 		switch {
 		case !IsEnvName(name):
 			return refuse("secret %q is not an environment variable name", name)
-		case runtimeOwned[pointer]:
+		case runtimeOwned[pointer] || slices.Contains(CodexRuntimeVariables, name) || slices.Contains(CodexRuntimeVariables, pointer):
 			return refuse("secret %s's pointer %s is a variable the runtime sets itself", name, pointer)
 		case spec.Env[pointer] != "":
 			return refuse("secret %s's pointer %s is also set in Env", name, pointer)
@@ -177,6 +177,9 @@ func validateControllerShape(spec SpawnSpec, refuse func(string, ...any) error) 
 	}
 	if !claim.IsController(spec.Role, spec.Issue, spec.Tree) {
 		return refuse("the controller's claim is on no issue and no tree (issue %q, tree %q)", spec.Issue, spec.Tree)
+	}
+	if spec.KeepIssueVolume {
+		return refuse("the controller has no issue volume to retain")
 	}
 	if token := claim.ControllerToken(spec.Project); token != spec.Claim {
 		return refuse("the controller's claim token of project %s is %s", spec.Project, token)

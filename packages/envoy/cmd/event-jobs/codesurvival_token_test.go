@@ -172,7 +172,7 @@ func TestCodeSurvivalReadsTheTokenFileBeforeEachRepository(t *testing.T) {
 			job.github = newTokenGitHubClient(github.server.URL, githubToken{file: tokenFile}, 0, github.server.Client().Transport)
 		}
 		runJob(t, job)
-		if github.requests == 0 {
+		if github.reads().requests == 0 {
 			t.Fatalf("the run asked GitHub nothing, want %s's reads", survivalRepo)
 		}
 		calls, err := os.ReadFile(log)

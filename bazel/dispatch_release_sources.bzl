@@ -1,8 +1,10 @@
 """Fetch each pinned Dispatch release and its offline build inputs as a Bazel repository."""
 
+load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 load("@go_host_compatible_sdk_label//:defs.bzl", "HOST_COMPATIBLE_SDK")
 load(":dispatch_inputs.bzl", "DISPATCH_RELEASE_RECIPE_FILES")
 load(":dispatch_pins.bzl", "read_dispatch_pins")
+load(":dispatch_release_archives.bzl", "DISPATCH_CI_ARCHIVE_FLOOR", "DISPATCH_CI_ARCHIVE_ROOT", "DISPATCH_CI_ARCHIVES")
 
 _FETCH = """
 set -euo pipefail
@@ -125,25 +127,89 @@ _dispatch_release_source = repository_rule(
     },
 )
 
+def _release_inputs(ctx):
+    pins = read_dispatch_pins(ctx, Label("//packages/envoy/scripts:dispatch-build-pins.txt"))
+    platform = None
+    if pins["FLOOR_COMMIT"] == DISPATCH_CI_ARCHIVE_FLOOR and ctx.os.name == "linux" and ctx.getenv("LEGION_BUILD_DISPATCH_CI_INPUTS", "") != "1":
+        platform = {
+            "aarch64": "linux-arm64",
+            "amd64": "linux-amd64",
+            "arm64": "linux-arm64",
+            "x86_64": "linux-amd64",
+        }.get(ctx.os.arch)
+    return pins, platform
+
+def _release_commit(release, pins):
+    if bool(release.pin) == bool(release.commit):
+        fail("%s: give a dispatch-build-pins.txt key or a full commit, not both" % release.name)
+    return pins[release.pin] if release.pin else release.commit
+
+def _matching_archive(release, commit, platform):
+    archive = DISPATCH_CI_ARCHIVES.get(release.name) if platform else None
+    variant = "with-pi-shared" if release.include_pi_shared else "without-pi-shared"
+    if archive and archive.commit == commit and archive.variant == variant:
+        return archive
+    return None
+
+def _release_recipes_impl(rctx):
+    pins, platform = _release_inputs(rctx)
+    uses_source = {}
+    for entry in rctx.attr.releases:
+        release = struct(**json.decode(entry))
+        uses_source[release.name] = _matching_archive(release, _release_commit(release, pins), platform) == None
+    rctx.file("BUILD.bazel", "", executable = False)
+    rctx.file("recipes.bzl", "USES_SOURCE = %s\n" % repr(uses_source), executable = False)
+    return rctx.repo_metadata(reproducible = True)
+
+_release_recipes = repository_rule(
+    implementation = _release_recipes_impl,
+    attrs = {"releases": attr.string_list()},
+)
+
 def _dispatch_release_sources_impl(mctx):
-    pins = read_dispatch_pins(mctx, Label("//packages/envoy/scripts:dispatch-build-pins.txt"))
+    pins, platform = _release_inputs(mctx)
+    floor = pins["FLOOR_COMMIT"]
+    recipes = []
     for module in mctx.modules:
         if not module.is_root:
             continue
         for release in module.tags.release:
-            if bool(release.pin) == bool(release.commit):
-                fail("%s: give a dispatch-build-pins.txt key or a full commit, not both" % release.name)
+            commit = _release_commit(release, pins)
+            # Resolved pins here would change the shared metadata repository's definition on each roll.
+            recipes.append(json.encode({
+                "name": release.name,
+                "pin": release.pin,
+                "commit": release.commit,
+                "include_pi_shared": release.include_pi_shared,
+            }))
+            archive = _matching_archive(release, commit, platform)
+            if archive:
+                sha256 = archive.sha256.get(platform, "")
+                if len(sha256) != 64 or any([char not in "0123456789abcdef" for char in sha256.elems()]):
+                    fail("%s: archive requires a full SHA-256 for %s" % (release.name, platform))
+                filename = "%s-%s-%s-%s.tar.zst" % (release.name, commit, platform, archive.variant)
+                http_archive(
+                    name = release.name,
+                    build_file_content = _BUILD.format(commit = repr(commit)),
+                    sha256 = sha256,
+                    type = "tar.zst",
+                    urls = [DISPATCH_CI_ARCHIVE_ROOT + filename],
+                )
+                continue
             _dispatch_release_source(
                 name = release.name,
-                commit = pins[release.pin] if release.pin else release.commit,
-                floor = pins["FLOOR_COMMIT"],
+                commit = commit,
+                floor = floor,
                 include_pi_shared = release.include_pi_shared,
                 remote = "https://github.com/cybermonklabs/legion.git",
             )
+    _release_recipes(name = "dispatch_release_recipes", releases = recipes)
     return mctx.extension_metadata(reproducible = True)
 
 dispatch_release_sources = module_extension(
+    arch_dependent = True,
     implementation = _dispatch_release_sources_impl,
+    os_dependent = True,
     tag_classes = {
         "release": tag_class(attrs = {
             "name": attr.string(mandatory = True),
