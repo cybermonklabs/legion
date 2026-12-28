@@ -57,7 +57,7 @@ func TestAHeadWaitsOnlyWhileEveryFactItLacksIsYoung(t *testing.T) {
 func TestAFactIsMissingFromTheFirstJudgementOfAnUnbrokenRun(t *testing.T) {
 	t.Parallel()
 	start := time.Unix(1_700_000_000, 0).UTC()
-	const checks, reviews, bot = "the checks of #1", "the reviews of #2", "the merge bot's groups"
+	const checks, reviews, owners, bot = "the checks of #1", "the reviews of #2", "the code owners of #3", "the merge bot's groups"
 	lacking := func(facts ...string) Evaluation {
 		return Evaluation{Heads: []HeadVerdict{{Head: "h", Conclusion: "failure", PullRequests: []PullRequestVerdict{{Kind: NotJudged, Unread: facts}}}}}
 	}
@@ -75,8 +75,10 @@ func TestAFactIsMissingFromTheFirstJudgementOfAnUnbrokenRun(t *testing.T) {
 		{"every fact read", Snapshot{}, lacking(), map[string]time.Time{}},
 		{"the bot's facts unread, which hides the others", Snapshot{Bot: &BotFacts{Unread: bot}}, lacking(bot), map[string]time.Time{checks: at(0), reviews: at(4), bot: at(10)}},
 		{"the repository unread, which hides the others", Snapshot{Unread: bot}, lacking(bot), map[string]time.Time{checks: at(0), reviews: at(4), bot: at(10)}},
-		{"the repository given way, with the bot's facts unread too", Snapshot{Unread: "GitHub", GiveWay: true, Bot: &BotFacts{Unread: checks}}, lacking("GitHub", bot),
-			map[string]time.Time{checks: at(0), reviews: at(4), "GitHub": at(10)}},
+		{"the bot's facts unread, beside facts a verdict still names", Snapshot{Bot: &BotFacts{Unread: bot}}, lacking(checks, owners),
+			map[string]time.Time{checks: at(0), reviews: at(4), bot: at(10), owners: at(10)}},
+		{"the repository given way, with the bot's facts unread too", Snapshot{Unread: "GitHub", GiveWay: true, Bot: &BotFacts{Unread: bot}}, lacking("GitHub", owners),
+			map[string]time.Time{checks: at(0), reviews: at(4), "GitHub": at(10), bot: at(10), owners: at(10)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

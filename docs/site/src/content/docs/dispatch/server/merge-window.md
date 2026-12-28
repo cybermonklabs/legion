@@ -145,8 +145,10 @@ So a posted `Not judged` means that one of the facts it names stayed unread for 
 The time counts for each fact, not for each head: a head whose facts go missing one after another can keep its check run for longer than 15 minutes.
 It stands in the repository's pass row (`merge_window_passes.missing_facts`), because replicas take the passes in turn, and a pass that cannot read the merge bot's facts, or the repository, leaves the times of the other facts as they are.
 Times whose last judgement is more than 30 minutes old are dropped, as after a time with the window off.
-A hold is posted at once, also while another fact of the verdict is missing, if nothing missing can lift it: the pull request is alone at its head, and every fact of it, of its lower layers and of the layers above it is read.
-Any other hold waits with the facts that could lift it.
+A hold is posted at once, also while another fact of the verdict is missing, where Dispatch can tell that no missing fact of the pull request, its stack or its head would lift it.
+That is so where the hold is the same for each value that the missing facts could have, which a pass tries for up to four facts, or where the pull request is alone at its head and every fact of it, of its lower layers and of the layers above it is read.
+A missing fact of the holder can still end such a hold, as it can end one whose verdict names no missing fact.
+Any other hold waits with the missing facts.
 A posted failure stays in that time too, with its old title, so it can name a fact that was read since or a holder that merged.
 Where a ruleset requires the window's check nothing waits, because GitHub could merge on the success that a wait leaves standing; the window reads no branch protection rule, so require the check by a ruleset.
 The label, the decision journal and what the merge bot takes keep their own rules, so the label can differ from the check run in that time.
