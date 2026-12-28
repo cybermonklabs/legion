@@ -51,3 +51,6 @@ begin
   end if;
 end
 $$;
+
+insert into public.server_processes (instance, owner_lock_protocol) values ('00000000-0000-4000-8000-000000000001', 1);
+delete from public.server_processes where instance = '00000000-0000-4000-8000-000000000001';
