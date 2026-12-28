@@ -402,6 +402,7 @@ forced_order_binaries(
             "TestForcedOrderAMissingCurrentIsMadeAgainOutOfReachOfItsPredecessorsLateWrite",
         ] + _FORCED_ORDER_INTAKE,
         data = _FORCED_ORDER_INTAKE_SOURCES + [
+            "go-test-report.sh",
             ":forced_order_intake_binaries",
             "//bazel/go:test2json",
         ],
@@ -434,6 +435,7 @@ with_tools_test(
         "-",
     ] + _FORCED_ORDER_LINKED,
     data = _FORCED_ORDER_LINKED_SOURCES + [
+        "go-test-report.sh",
         ":forced_order_linked_binaries",
         "//bazel/go:test2json",
     ],
@@ -460,6 +462,7 @@ with_tools_test(
             "-",
         ] + packages,
         data = _FORCED_ORDER_DISPATCH_SOURCES + [
+            "go-test-report.sh",
             ":forced_order_dispatch_binaries",
             "//bazel/go:test2json",
         ],
@@ -490,6 +493,7 @@ with_tools_test(
         "-",
     ] + _FORCED_ORDER_V2_10_29,
     data = _FORCED_ORDER_V2_10_29_SOURCES + [
+        "go-test-report.sh",
         ":forced_order_v2_10_29_binaries",
         "//bazel/go:test2json",
     ],
@@ -497,6 +501,28 @@ with_tools_test(
     shard_count = 5,
     tags = ["cpu:2"],
     test = ":forced-order-run.sh",
+    tools = ["jq"],
+)
+
+# keep
+tool_harness_test(
+    name = "go_test_report_test",
+    size = "small",
+    src = "go-test-report.test.sh",
+    data = ["go-test-report.sh"],
+    tools = ["jq"],
+)
+
+# keep
+tool_harness_test(
+    name = "forced_order_report_test",
+    size = "small",
+    src = "forced-order-report.test.sh",
+    data = [
+        "forced-order.sh",
+        "forced-order-run.sh",
+        "go-test-report.sh",
+    ],
     tools = ["jq"],
 )
 
@@ -670,7 +696,7 @@ go_srcs(
 )
 
 # keep
-harness_test(
+tool_harness_test(
     name = "callout_check_stack_test",
     size = "small",
     src = "callout-check.sh",
@@ -693,6 +719,7 @@ harness_test(
     },
     services = ["postgres"],
     tags = ["resources:memory:2000"],
+    tools = ["loopback_libpq"],
 )
 
 # keep
