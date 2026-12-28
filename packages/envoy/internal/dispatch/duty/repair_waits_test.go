@@ -2,6 +2,10 @@ package duty_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -10,6 +14,44 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
+
+var ciRepairGuide = filepath.Join("..", "..", "..", "..", "..", "docs", "site", "src", "content", "docs", "dispatch", "server", "ci-repair.md")
+
+// probeBounds are the phrasings the CI repair guide states its hourly bound of quota probes in.
+var probeBounds = []*regexp.Regexp{
+	regexp.MustCompile(`at most (\d+) times an hour`),
+	regexp.MustCompile(`up to (\d+) logical probes per installation in a rolling hour`),
+}
+
+// The CI repair guide's bound on the quota probes (GET /rate_limit) a running reconcile sends an
+// installation in an hour is the most passes a rolling hour can hold: the reconcile waits at least
+// duty.LeasePeriod of its interval after a pass, the least JitteredWithin draws, so passes start at
+// least 4m30s apart and an hour holds 14, at most one probe in each. Each bound the guide states,
+// in either phrasing, is 14, and it states at least one. The control: the guide's earlier sentence,
+// which counted 5-minute waits, states 12.
+func TestTheStatedProbeBoundIsTheMostPassesAnHourCanHold(t *testing.T) {
+	t.Parallel()
+	guide, err := os.ReadFile(ciRepairGuide)
+	if err != nil {
+		t.Fatalf("read the CI repair guide: %v", err)
+	}
+	period := duty.LeasePeriod(delivery.ReconcileInterval)
+	want := int(time.Hour/period) + 1
+	stated := 0
+	for _, phrasing := range probeBounds {
+		for _, bound := range phrasing.FindAllSubmatch(guide, -1) {
+			stated++
+			if n, err := strconv.Atoi(string(bound[1])); err != nil || n != want {
+				t.Errorf("the guide states %d probes an hour (%q), want %d: passes start at least %v apart, so a rolling hour"+
+					" holds %d", n, bound[0], want, period, want)
+			}
+		}
+	}
+	if stated == 0 {
+		t.Errorf("the guide states no hourly bound of quota probes, want %d: passes start at least %v apart, so a rolling"+
+			" hour holds %d", want, period, want)
+	}
+}
 
 //nolint:paralleltest // its rows fix duty.JitterN (fixJitter), the package variable every jittered wait reads.
 func TestTheFiveMinuteReadsWaitAtMostFiveMinutesBetweenPasses(t *testing.T) {

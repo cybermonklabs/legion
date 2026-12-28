@@ -1,7 +1,10 @@
 package cievents
 
 import (
+	"context"
 	"errors"
+	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -30,6 +33,114 @@ func quotaGroup(account string, now time.Time, ledger *unsettledRequests, window
 
 func coreWindow(used int, reset time.Time) githubrate.Window {
 	return githubrate.Window{Resource: githubrate.Core, Limit: gitHubLimit, Used: used, Remaining: gitHubLimit - used, Reset: reset}
+}
+
+// counterGroup is one owner group's installationReads for installation 101 over counter, a real
+// githubrate.Counter, read as the process's client reads it (githubapp.Client.RateWindow and
+// RateWindowNamed). between, where set, runs once, right after the permit's first read of the
+// Counter returns; reading is GitHub's GET /rate_limit answer.
+func counterGroup(account string, now time.Time, counter *githubrate.Counter, between func(),
+	reading func() (quotaReading, error)) *installationReads {
+	var once sync.Once
+	r := &installationReads{account: account, allowance: CIRepairReadsPerPass, deadline: now.Add(time.Minute),
+		pace: time.Millisecond, unsettled: &unsettledRequests{}, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{},
+		rateWindow: func(id int64, resource string) (githubrate.Window, bool) {
+			defer func() {
+				if between != nil {
+					once.Do(between)
+				}
+			}()
+			for _, w := range counter.Windows(strconv.FormatInt(id, 10)) {
+				if w.Resource == resource {
+					return w, true
+				}
+			}
+			return githubrate.Window{}, false
+		},
+		windowNamed: func(id int64, resource string) (time.Time, bool) {
+			return counter.Named(strconv.FormatInt(id, 10), resource)
+		}}
+	if reading != nil {
+		r.readQuota = func(int64) (quotaReading, error) { return reading() }
+	}
+	return r
+}
+
+// permitOnce asks r's permit for one attempt on installation 101's REST core counter, with no
+// recorded hold, and ends an admitted attempt as one never sent.
+func permitOnce(ctx context.Context, r *installationReads) error {
+	done, err := r.permit(ctx, githubapp.RequestAttempt{Installation: 101, Resource: githubrate.Core}, func() error { return nil })
+	if err == nil {
+		done(false, githubrate.WindowSample{})
+	}
+	return err
+}
+
+// An answer that comes in between the permit's read of a count and its read of how fresh that count
+// is does not vouch for the older count. Installation 101's REST core counter was named at 8,999 of
+// 15,000 two minutes ago. Right after the permit reads that count, another caller's answer, not the
+// repair's, names 9,000 at the same reset; GitHub's GET /rate_limit, from a lagging replica, answers
+// 8,999. The read is refused at the ceiling. The control: a permit that takes the newer answer's
+// time as the 8,999's skips GET /rate_limit and admits the read into 9,000.
+func TestAnAnswerBetweenTheCountAndItsTimeDoesNotVouchForTheOlderCount(t *testing.T) {
+	t.Parallel()
+	t0 := time.Now()
+	clock := t0.Add(-2 * time.Minute)
+	counter := githubrate.NewCounterWithClock(func() time.Time { return clock })
+	ceiling, reset := usedCeiling(gitHubLimit), t0.Add(30*time.Minute).Truncate(time.Second)
+	if _, err := counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: ceiling - 1, Limit: gitHubLimit, Reset: reset}); err != nil {
+		t.Fatal(err)
+	}
+	clock = t0
+	readings := 0
+	r := counterGroup("acme", t0, counter, func() {
+		if _, err := counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: ceiling, Limit: gitHubLimit, Reset: reset}); err != nil {
+			t.Errorf("another caller's answer of %d: %v", ceiling, err)
+		}
+	}, func() (quotaReading, error) {
+		readings++
+		lagging := githubrate.Bucket{Used: ceiling - 1, Limit: gitHubLimit, Reset: reset}
+		_, _ = counter.Observe("101", githubrate.Core, lagging)
+		return quotaReading{core: lagging}, nil
+	})
+	if err := permitOnce(t.Context(), r); !errors.Is(err, errAtCeiling) {
+		t.Errorf("with 8,999 read 2 minutes ago and another caller's 9,000 arriving between the count and its time, the"+
+			" permit answered %v after %d readings, want the ceiling", err, readings)
+	}
+}
+
+// A fresh answer of a weaker count does not vouch for a stronger count another answer named earlier.
+// Two minutes ago installation 101's REST core counter was named at 100 with a reset 20 minutes off,
+// the window the Counter holds, and at 8,999 with a reset 50 minutes off, which conflicts with it;
+// an answer now names 100 at the first reset again. GitHub's GET /rate_limit answers 9,000 at the
+// second reset. The permit asks GitHub once and refuses the read at the ceiling. The control: a
+// permit that takes the 100's time as the 8,999's asks GitHub nothing and admits the read.
+func TestAFreshAnswerOfAWeakerCountDoesNotVouchForTheStrongerOne(t *testing.T) {
+	t.Parallel()
+	t0 := time.Now()
+	clock := t0.Add(-2 * time.Minute)
+	counter := githubrate.NewCounterWithClock(func() time.Time { return clock })
+	ceiling := usedCeiling(gitHubLimit)
+	r1, r2 := t0.Add(20*time.Minute).Truncate(time.Second), t0.Add(50*time.Minute).Truncate(time.Second)
+	if _, err := counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: 100, Limit: gitHubLimit, Reset: r1}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: ceiling - 1, Limit: gitHubLimit, Reset: r2})
+	clock = t0
+	if _, err := counter.Observe("101", githubrate.Core, githubrate.Bucket{Used: 100, Limit: gitHubLimit, Reset: r1}); err != nil {
+		t.Fatal(err)
+	}
+	readings := 0
+	r := counterGroup("acme", t0, counter, nil, func() (quotaReading, error) {
+		readings++
+		read := githubrate.Bucket{Used: ceiling, Limit: gitHubLimit, Reset: r2}
+		_, _ = counter.Observe("101", githubrate.Core, read)
+		return quotaReading{core: read}, nil
+	})
+	if err := permitOnce(t.Context(), r); readings != 1 || !errors.Is(err, errAtCeiling) {
+		t.Errorf("with 8,999 named 2 minutes ago at one reset and 100 named now at another, the permit asked GitHub %d"+
+			" times and answered %v, want one reading and the ceiling", readings, err)
+	}
 }
 
 // GitHub's count read for the pass outranks a lower count the process's Counter holds. The Counter
