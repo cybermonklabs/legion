@@ -2618,15 +2618,20 @@ before every other step, for its read-back
 - `decode the Dispatch event read back`: Dispatch stores the event, and the daemon cannot decode
   what Dispatch answered for it.
 
-The next five are the reads and preparations the daemon makes before the event's database
-transaction, and the sixth is that transaction:
+The next four are the reads and preparations the daemon makes before the event's database
+transaction, and the fifth is that transaction:
 
 - `read whether the pull request is recorded`
 - `prepare the issue's repository`
 - `prepare the review's issue`
-- `restore the review's truncated body`
 - `read the reviewer's repository permission`
 - `retryable intake processing failure`
+
+A hand-off, a message for a stopped agent that the listener gives to its daemon, has one step of its
+own:
+
+- `hand-off not recorded; it is delivered again`: the daemon did not record what it did with the
+  message.
 
 A message that changes nothing takes the last step, such as an event that Dispatch does not store or
 one of a repository that the daemon does not follow:

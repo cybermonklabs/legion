@@ -89,7 +89,7 @@ def refused(args, env, options, subject, action, argv):
         if f'Permissions Violation for {action} to "{subject}"'.casefold() in stderr.casefold():
             if first:
                 return
-            raise Unreadable(f'the hub refused {action} to {subject} at the second try alone; run the proof again')
+            raise Unreadable(f'the hub refused {action} to {subject} at the second try alone; run the proof again on a new scratch hub')
         request(args, env, options, API + 'STREAM.INFO.' + STREAM)
     raise CheckFailed(f'no broker permission refusal for {action} to {subject}')
 
@@ -229,7 +229,8 @@ def main():
                'Give only the candidate daemon write access to a disposable PostgreSQL database '
                'named after --scratch-name with underscores in place of hyphens. '
                'Exit codes: 0 every check passed, 1 a check failed, 2 an input is invalid, '
-               '3 UNKNOWN: the candidate or the scratch data could not be read.')
+               '3 UNKNOWN: the candidate or the scratch data could not be read, '
+               'or the hub refused a check at the second try alone.')
     for name in ('server', 'monitor', 'scratch-name', 'project', 'peer', 'revision', 'account', 'nats-account', 'consumer'):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--scratch-admin-seed', required=True, type=Path)
