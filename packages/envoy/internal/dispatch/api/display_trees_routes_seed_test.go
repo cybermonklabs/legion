@@ -25,8 +25,6 @@ import (
 func newStoredTextWorld(t *testing.T) *driveWorld {
 	t.Helper()
 	world := newDriveRig(t)
-	fillPriorityMembers(t, world.raw)
-	fillIssueResolved(t, world.raw)
 	world.seed(t)
 	world.seedStoredTexts(t)
 	run, err := world.rig.served.recordGoingRequest(t.Context(), model.Actor{Kind: "user", ID: drivePerson}, "",
