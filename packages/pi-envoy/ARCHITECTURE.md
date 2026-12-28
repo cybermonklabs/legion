@@ -34,6 +34,7 @@ claude-envoy is the same design for Claude Code.
   A card is registered as waiting for its write before Oh My Pi gets it, since the host can report it written before the call returns.
   The plugin takes the next frame as soon as it has handed this one to the records, which keep the frames in order: a frame that waits for the records would otherwise hold the later ones back, where no Stop reaches them.
   A command can end while the session stops, after its relay closed and before its journal does, so its frame then saves the outcome by itself; the frame of a card that the host took does not, since its delivery outlasts the relay and saves its own.
+  The notice of a message that the session could not be shown is a card with that message's identity, and the message counts as handled only once the card's row is saved, since a kill before that would lose the message and the word of its loss.
 
 - On a host that exposes `sendMessageConfirmed` and `appendEntryConfirmed`, every card and host record waits for confirmed storage before answering `done`, and storage outages keep frames pending with `progress` rather than failing or giving up while the host holds acting model requests and tells the person which store does not answer.
   The save of an entry that Oh My Pi repeats by itself stays Oh My Pi's, and the plugin's one hold covers the saves and reads that the plugin asks for.

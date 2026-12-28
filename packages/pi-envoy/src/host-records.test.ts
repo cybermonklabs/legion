@@ -2085,6 +2085,45 @@ describe("a message whose person was told of a Stop does not come back", () => {
   );
 
   test(
+    "a message that was never shown counts as handled only once the notice of it is saved",
+    inRow(async () => {
+      const raw = personMail();
+      const dispatch = service();
+      dispatch.storesFailed(raw, STOP_NOT_SAVED);
+      dispatch.refusesReads = { status: 404, code: "MESSAGE_NOT_FOUND" };
+      const host = await bootRecordedHost("unsaved-notice", new ConfirmedJournal(), { dispatch });
+      for (const delivered of [1, 2]) {
+        const held = host.relay(1, raw, { delivered });
+        await settlement(host, held);
+        expect(host.settled(held)).toEqual(["nak"]);
+      }
+      const receipts = host.holdReceipts();
+      const last = host.relay(1, raw, { delivered: 3 });
+      await until(
+        "Oh My Pi to take the notice",
+        rowProbe(() => receipts.length > 0)
+      );
+      for (const delivered of [1, 2, 3]) {
+        const copy = host.relay(2, raw, { delivered });
+        await settlement(host, copy);
+        expect(host.settled(copy)).toEqual(["nak"]);
+      }
+      expect(host.settled(last)).toEqual([]);
+      expect(completionsIn(host.journal().rows)).toEqual([]);
+
+      await receipts[0]?.record();
+      receipts[0]?.resolve();
+      await settlement(host, last);
+      expect(host.settled(last)).toEqual(["done"]);
+      expect(recorded(host.journal())).toBe("failed");
+      const copy = host.relay(2, raw, { delivered: 4 });
+      await settlement(host, copy);
+      expect(host.settled(copy)).toEqual(["done"]);
+      expect(host.shown("message not shown")).toHaveLength(1);
+    })
+  );
+
+  test(
     "a Stop reaches a message while Dispatch is asked what its person was told",
     inRow(async () => {
       const raw = personMail();

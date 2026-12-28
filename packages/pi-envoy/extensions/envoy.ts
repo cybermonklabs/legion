@@ -4874,15 +4874,23 @@ function installDelivery(
             showFailureNotice: async (addressed, notice) => {
               const identity = failedFrames.get(notice.envelope.event_id ?? "");
               if (identity === undefined) throw new Error("the message it names is not known here");
-              if (unwritten.waitsOnCard(identity)) return "queued";
+              const saved = Promise.withResolvers<void>();
+              saved.promise.catch(() => undefined);
               const outcome = unwritten.sendCard(
                 addressed,
                 envoyNoticeText(failureNoticeFields(notice)),
                 btwEventSeen({ btwEvents, eventID: notice.eventId }) ? "inert" : "card",
                 identity,
-                { settle: async () => true, release: () => undefined }
+                {
+                  settle: async () => {
+                    saved.resolve();
+                    return true;
+                  },
+                  release: () => saved.reject(new Error("the notice came back unsaved")),
+                }
               );
               if (outcome === "closed") throw new Error("the session it names is closed");
+              await saved.promise;
               return outcome;
             },
             failureNoticeFailed: (notice, error) => {
@@ -5130,8 +5138,9 @@ function installDelivery(
       ledger: {
         delivered: () => false,
         liveFailed: async (addressed, envelope, error) => {
-          if (!(await ledger.liveFailed(addressed, envelope, error))) return false;
           const identity = failedFrames.get(envelope.event_id ?? "");
+          if (identity !== undefined && unwritten.waitsOnCard(identity)) return false;
+          if (!(await ledger.liveFailed(addressed, envelope, error))) return false;
           if (identity !== undefined) {
             await records.complete(identity, failedOutcome(messageFor(error)));
             failedFrames.delete(envelope.event_id ?? "");
