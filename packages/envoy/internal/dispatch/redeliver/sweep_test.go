@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"runtime"
 	"slices"
 	"strconv"
@@ -34,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -72,6 +74,8 @@ type harness struct {
 	database *store.Store
 	limits   *ratelimit.Store
 	logs     *lockedBuffer
+	numbers  *metrics.Registry
+	expired  *metrics.Counter
 	clock    *clocktest.Fake
 }
 
@@ -96,7 +100,8 @@ func newHarnessWithoutClient(t *testing.T) *harness {
 	fake := clocktest.New(time.Now().UTC().Truncate(time.Second))
 	webhook.SetClock(fake.Now)
 	limits := ratelimit.New(database.Pool)
-	return &harness{t: t, webhook: webhook, pemText: pemText, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
+	numbers := metrics.New()
+	return &harness{numbers: numbers, expired: numbers.NewCounter("expired_total", "expired"), t: t, webhook: webhook, pemText: pemText, state: state, database: database, limits: limits, logs: &lockedBuffer{}, clock: fake}
 }
 
 func openState(tb testing.TB) bus.KeyValue {
@@ -117,11 +122,12 @@ func openState(tb testing.TB) bus.KeyValue {
 
 func (h *harness) sweeper() *redeliver.Sweeper {
 	return &redeliver.Sweeper{
-		GitHub: h.client,
-		Open:   func(context.Context) (bus.KeyValue, error) { return h.state, nil },
-		Limits: h.limits,
-		Logger: slog.New(slog.NewTextHandler(h.logs, nil)),
-		Clock:  h.clock,
+		GitHub:  h.client,
+		Open:    func(context.Context) (bus.KeyValue, error) { return h.state, nil },
+		Limits:  h.limits,
+		Logger:  slog.New(slog.NewTextHandler(h.logs, nil)),
+		Clock:   h.clock,
+		Expired: h.expired,
 	}
 }
 
@@ -402,6 +408,11 @@ func TestSweepExpiresADeliveryStillFailingAfter72Hours(t *testing.T) {
 	}
 	if got := h.logs.count("webhook delivery expired undelivered", expired...); got != 1 {
 		t.Fatalf("expiry logged %d times with %v, want once:\n%s", got, expired, h.logs)
+	}
+	scrape := httptest.NewRecorder()
+	h.numbers.Handler().ServeHTTP(scrape, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	if want := `expired_total{event="pull_request_review"} 1`; !strings.Contains(scrape.Body.String(), want+"\n") {
+		t.Fatalf("the numbers lack %q:\n%s", want, scrape.Body)
 	}
 }
 

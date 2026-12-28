@@ -239,6 +239,23 @@ func TestAResultIsWrittenOntoEachRecordOfItsCommitThatTheLeaderHolds(t *testing.
 	}
 }
 
+type pausedStreams struct {
+	jetstream.JetStream
+	asked, resume chan struct{}
+}
+
+func (p pausedStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	stream, err := p.JetStream.Stream(ctx, name)
+	if ctx.Value(askingKey{}) != nil {
+		select {
+		case p.asked <- struct{}{}:
+		default:
+		}
+		<-p.resume
+	}
+	return stream, err
+}
+
 type steppedCopy struct {
 	ciCache
 	open, rest chan struct{}
@@ -262,8 +279,8 @@ func TestARecordWrittenAgainWhileTheCopyCatchesUpGetsTheResult(t *testing.T) {
 	base := s.watcher.KV()
 	s.watcher.Stop()
 	behind := &steppedCopy{ciCache: ciCache{s}, open: make(chan struct{}), rest: make(chan struct{})}
-	asked := make(chan struct{}, 1)
-	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(base.Legacy(), base.WatchHandle(), askedStreams{base.Streams(), &atomic.Bool{}, asked}), behind)
+	asked, resume := make(chan struct{}, 1), make(chan struct{})
+	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(base.Legacy(), base.WatchHandle(), pausedStreams{base.Streams(), asked, resume}), behind)
 	s.watcher.Start()
 	if err := s.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the copy's first read: %v", err)
@@ -295,6 +312,11 @@ func TestARecordWrittenAgainWhileTheCopyCatchesUpGetsTheResult(t *testing.T) {
 	}
 	behind.upto.Store(named)
 	close(behind.open)
+	awaitRowAtStored(t, s, other)
+	if heads := s.heldHeads(h.owner, h.repo, h.sha); len(heads) != 0 {
+		t.Fatalf("the copy came to the leader's revision %d and names %v, want it to have passed over the record written again", named, heads)
+	}
+	close(resume)
 	err := testwait.Receive(t, "the result to be answered", answered)
 	close(behind.rest)
 	awaitRowAtStored(t, s, h)
@@ -521,6 +543,61 @@ func TestAResultThatComesAgainOrLateOnThreeServers(t *testing.T) {
 				t.Errorf("the older result published %d more settlements, want none", again-count)
 			}
 		})
+	}
+}
+
+func TestACompletionOfAnEarlierAttemptThatComesAgainSettlesNothing(t *testing.T) {
+	t.Parallel()
+	r := rigOn(t, connectOwnNATS(t))
+	const ended, start, end = "2026-11-19T15:36:00Z", "2026-11-19T15:41:00Z", "2026-11-19T15:45:00Z"
+	concluded := func(conclusion string, observation contracts.CIObservation) contracts.CIObservation {
+		observation.Conclusion = conclusion
+		return observation
+	}
+	commits := 0
+	for _, first := range []string{"success", "failure"} {
+		for _, known := range []struct{ name, start string }{{"unknown", ""}, {"the second attempt 1 ended", ended}, {"later", "2026-11-19T15:40:00Z"}} {
+			for _, second := range []struct {
+				name string
+				runs func(run func(name string, id uint64, ended string) contracts.CIObservation) []contracts.CIObservation
+			}{
+				{"runs", func(run func(string, uint64, string) contracts.CIObservation) []contracts.CIObservation {
+					return []contracts.CIObservation{run("build", 201, ""), run("lint", 202, end)}
+				}},
+				{"failed", func(run func(string, uint64, string) contracts.CIObservation) []contracts.CIObservation {
+					return []contracts.CIObservation{concluded("failure", run("build", 201, end)), run("lint", 202, end)}
+				}},
+				{"failed and its failed run is not recorded", func(run func(string, uint64, string) contracts.CIObservation) []contracts.CIObservation {
+					return []contracts.CIObservation{run("lint", 202, end)}
+				}},
+			} {
+				commits++
+				h := missedHead(400 + commits)
+				t.Run(fmt.Sprintf("attempt 1 ended in %s, attempt 2 %s, its start %s", first, second.name, known.name), func(t *testing.T) {
+					run := func(name string, id uint64, ended string) contracts.CIObservation {
+						return actionsRun(h, name, id, heldSuite, start, ended)
+					}
+					completion := concluded(first, completedSuite(h, heldSuite, 2, ended))
+					r.record(
+						concluded(first, actionsRun(h, "build", 101, heldSuite, "2026-11-19T15:31:00Z", "2026-11-19T15:35:00Z")),
+						actionsRun(h, "lint", 102, heldSuite, "2026-11-19T15:31:00Z", "2026-11-19T15:35:00Z"), completion)
+					r.job(h, 201, 2)
+					r.job(h, 202, 2)
+					if known.start != "" {
+						r.attempt(h, heldSuite, 2, known.start)
+					}
+					r.record(second.runs(run)...)
+					count := r.settle(h)
+					r.answer(completion)
+					if suite := getState(t, r.store, h.owner, h.repo, h.number, h.sha).Suites[heldSuite]; suite.CompletedAttempt != 2 {
+						t.Fatalf("attempt 1's completion that came again is kept as %+v, want it taken for attempt 2's: the case is not reached", suite)
+					}
+					if again := r.settle(h); again != count {
+						t.Fatalf("attempt 1's completion that came again published %s", r.pub.last().Payload)
+					}
+				})
+			}
+		}
 	}
 }
 
