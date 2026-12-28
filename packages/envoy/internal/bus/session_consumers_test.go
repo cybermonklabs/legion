@@ -754,7 +754,32 @@ func (r *madeAgainRig) awaiting(t *testing.T, session string, acked int) (name s
 		info := consumerInfo(t, r.consumers, session)
 		return info.NumAckPending == 1 && info.AckFloor.Stream == held-1, fmt.Sprintf("it holds %d past %d", info.NumAckPending, info.AckFloor.Stream)
 	})
+	r.leavePullWaiting(t, session, start.Name)
 	return start.Name, held
+}
+
+func awaitWaiting(t *testing.T, consumers *SessionConsumers, id string, want int) {
+	t.Helper()
+	waitUntil(t, fmt.Sprintf("the consumer of %s to hold %d waiting pull requests", id, want), func() (bool, string) {
+		waiting := consumerInfo(t, consumers, id).NumWaiting
+		return waiting == want, fmt.Sprintf("it holds %d", waiting)
+	})
+}
+
+// leavePullWaiting leaves one pull request waiting on the session's consumer, so that a restart
+// with an unconfirmed message makes the consumer again. The owner's connection sends it, since the
+// rig counts the requests that the consumers' own connection sends.
+func (r *madeAgainRig) leavePullWaiting(t *testing.T, session, name string) {
+	t.Helper()
+	awaitWaiting(t, r.consumers, session, 0)
+	inbox := r.owner.Conn.NewInbox()
+	if _, err := r.owner.Conn.SubscribeSync(inbox); err != nil {
+		t.Fatalf("subscribe the inbox of a pull that waits on %s: %v", name, err)
+	}
+	if err := r.owner.Conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+Stream+"."+name, inbox, fmt.Appendf(nil, `{"batch":1,"expires":%d}`, time.Hour)); err != nil {
+		t.Fatalf("send a pull request that waits on %s: %v", name, err)
+	}
+	awaitWaiting(t, r.consumers, session, 1)
 }
 
 // A consumer is created by the stream's name, so a stream made again after a restart planned its
@@ -934,6 +959,7 @@ func TestOnlyARestartsCreateReadsTheStreamAgain(t *testing.T) {
 	next(t, pull)
 	pull.Stop()
 	waitForAckPending(t, r.consumers, session, 1)
+	r.leavePullWaiting(t, session, name)
 	created := during(restart(true))
 	if got, want := [3]int{registered, kept, created}, [3]int{1, 1, 3}; got != want {
 		t.Errorf("a registration's create, a kept restart and a creating restart read the stream %v times, want %v", got, want)
