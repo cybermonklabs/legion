@@ -13,7 +13,7 @@ var (
 	gitRefusalMessage = regexp.MustCompile(`The requested URL returned error: 429\b|RPC failed; HTTP 429\b|rate limited, waiting \d+ seconds before retry|rate limited by '[^']*', please try again`)
 	gitRefusedURL     = regexp.MustCompile(`(?:unable to access|rate limited by) '([^']*)'`)
 	gitOwnRefusal     = regexp.MustCompile(`RPC failed; HTTP 429\b|rate limited, waiting \d+ seconds before retry`)
-	gitPrefixes       = [][]byte{[]byte("error: "), []byte("fatal: "), []byte("warning: ")}
+	gitPrefixes       = [][]byte{[]byte("error: "), []byte("fatal: "), []byte("warning: "), []byte("")}
 )
 
 // GitTransportRefusalIn answers whether line is git's own report of an HTTP 429, and the URL the
