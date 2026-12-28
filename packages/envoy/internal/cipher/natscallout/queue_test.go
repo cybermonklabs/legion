@@ -457,6 +457,12 @@ func restartPatientCalloutServer(t *testing.T, server *testnats.Server, keys tes
 	require.Equal(t, timeout.Seconds(), hubAuthTimeout(t, server), "the patient hub's /varz auth_timeout")
 }
 
+func startPatientCallout(t *testing.T, keys testnats.CalloutKeys, static ...testnats.StaticUser) (url string) {
+	t.Helper()
+	_, url = testnats.StartConfig(t, calloutConfigWithTimeout(t, keys, patientTimeout(t), static...), []string{"-js"}, false, testnats.AwaitSeed(keys.ServiceSeed))
+	return url
+}
+
 const hubOutlastsItsClients = 2 * time.Second
 
 func patientTimeout(t *testing.T) time.Duration {

@@ -591,7 +591,8 @@ func TestLoginLevelFollowShowsTheTag(t *testing.T) {
 func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 	t.Parallel()
 	files := newLevelFiles(t)
-	server, url := testnats.StartConfig(t, "jetstream {}\n"+files.text(t, 1, false), []string{"-js"}, false, testnats.AwaitSeed(files.readySeed))
+	hub := withHubTimeout(t, "jetstream {}\n"+files.text(t, 1, false), patientTimeout(t))
+	server, url := testnats.StartConfig(t, hub, []string{"-js"}, false, testnats.AwaitSeed(files.readySeed))
 	r := newPlacementRig(t, config.NATSServiceKinds()...)
 	r.setPhase(t, natsgrant.OperatorPhaseReleased)
 	settings := serviceSettings(t, url, files.keys)

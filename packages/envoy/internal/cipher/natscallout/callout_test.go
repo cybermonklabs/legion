@@ -549,7 +549,7 @@ func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	const late = 10 * time.Minute
 	keys := testnats.NewCalloutKeys(t)
 	wire := newAuthWire(t, keys)
-	url := testnats.StartWithCallout(t, keys, wire.static)
+	url := startPatientCallout(t, keys, wire.static)
 	wire.listen(t, url)
 
 	issued := time.Now().Truncate(time.Second)
