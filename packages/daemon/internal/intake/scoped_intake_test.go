@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -653,5 +656,139 @@ func TestScopedDaemonPrivateLanesStartAfterTheirLegacyFloors(t *testing.T) {
 				t.Fatalf("got %s, %v, %v; want %s at stream sequence %d", msg.Subject(), meta, err, row.subject, after[i])
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // The probe reads have short wall-clock bounds.
+func TestAScopedDispatchPositionIsHeldByTheFirstOpenMessageOfItsLanes(t *testing.T) {
+	ctx := testwait.Context(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.Scoped = true
+	rankSubject, rankEvent := capturedProjectEnvelope(t)
+	var envelope envoyEnvelope
+	if err := json.Unmarshal(rankEvent, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	spec.ReadDispatchProjectEvent = func(context.Context, string, int64) (json.RawMessage, bool, error) {
+		return json.RawMessage(envelope.Payload), true, nil
+	}
+	hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, readDaemonGrantToken,
+		testnatscallout.DaemonProjects(daemonGrantAccount, spec.Project))
+	js, err := jetstream.New(hub.Admin(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumers := openIntake(t, js, migratedPool(t), spec)
+	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
+		t.Fatal(err)
+	}
+	var fixed atomic.Bool
+	failed := make(chan struct{}, 1)
+	runConsumers(t, consumers, handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		if _, rank := fact.(ProjectUpdated); rank && !fixed.Load() {
+			select {
+			case failed <- struct{}{}:
+			default:
+			}
+			return Result{}, errors.New("the rank event keeps failing")
+		}
+		return Result{}, nil
+	}))
+	target := func(want *jetstream.PubAck) int64 {
+		t.Helper()
+		got, err := consumers.DispatchTarget(ctx)
+		if err != nil || got != int64(want.Sequence) {
+			t.Fatalf("the target = %d, %v; want %d", got, err, want.Sequence)
+		}
+		return got
+	}
+	reached := func(target int64) (bool, DispatchConsumerPosition) {
+		t.Helper()
+		position, err := consumers.DispatchPosition(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return position.Reached(target), position
+	}
+
+	issue := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))
+	assertAcknowledgedThrough(t, stream, dispatchConsumerName(spec.Project), issue)
+	first := target(issue)
+	rank := publish(t, js, rankSubject, rankEvent)
+	testwait.Receive(t, "the rank event to fail", failed)
+	if done, position := reached(first); !done {
+		t.Errorf("the failing rank event %d holds the target %d before it: %+v", rank.Sequence, first, position)
+	}
+
+	later := publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.created", capturedIssueCreatedEnvelope(t))
+	assertAcknowledgedThrough(t, stream, dispatchConsumerName(spec.Project), later)
+	second := target(later)
+	if done, position := reached(second); done {
+		t.Errorf("the target %d is reached while the rank event %d before it is open: %+v", second, rank.Sequence, position)
+	}
+	fixed.Store(true)
+	testwait.Eventually(t, "the target is reached once the rank event is handled", func() bool {
+		done, _ := reached(second)
+		return done
+	})
+}
+
+func TestAScopedDispatchPositionIsHeldByAnEventThatTheServerHasNotCounted(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	served := testnats.JetStream(t)
+	stream := testnats.CreateStream(t, served, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
+	standIn := &lagStandIn{JetStream: served}
+	spec := consumerSpec(&lockedBuffer{})
+	spec.Scoped = true
+	consumers := openIntake(t, standIn, migratedPool(t), spec)
+	lane, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	issue := publish(t, served, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	message, err := lane.Next(jetstream.FetchContext(ctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := message.DoubleAck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, served, "notifications.dispatch.project.CAPTURE.project.updated", []byte(`{}`))
+	standIn.uncounted = true
+	for name, read := range map[string]func(context.Context) (DispatchConsumerPosition, error){
+		"DispatchPosition": consumers.DispatchPosition, "ReconcilePosition": consumers.ReconcilePosition,
+	} {
+		position, err := read(ctx)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if position.Idle || position.AckFloorStream != int64(issue.Sequence) {
+			t.Errorf("%s = %+v with an uncounted rank event after the issue event; want not idle at %d", name, position, issue.Sequence)
+		}
+	}
+}
+
+func TestTheRankLanesReadTheSubjectsThatIntakeDecodes(t *testing.T) {
+	t.Parallel()
+	rows, err := natsgrant.DaemonConsumers("CAPTURE")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var filters, want []string
+	for _, row := range rows {
+		if row.MoveFailures {
+			filters = append(filters, row.Filter)
+		}
+	}
+	for _, eventType := range projectRankEventTypes {
+		want = append(want, projectEventSubject("*", eventType))
+	}
+	if !slices.Equal(filters, want) {
+		t.Errorf("the rank lanes read %q, and intake decodes %q", filters, want)
 	}
 }

@@ -196,6 +196,10 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 			}
 		}
 	}
+	now := spec.Clock.Now()
+	for i := range consumers.lanes {
+		consumers.lanes[i].progress.opened = now
+	}
 	deletePreviousConsumers(ctx, stream, spec)
 	opened = true
 	return consumers, nil
@@ -207,7 +211,7 @@ func (c *Consumers) openLane(ctx context.Context, config jetstream.ConsumerConfi
 		return fmt.Errorf("open the %s durable consumer: %w", config.Durable, err)
 	}
 	c.lanes = append(c.lanes, intakeLane{
-		consumer: consumer, progress: &consumerProgress{name: config.Durable, opened: c.spec.Clock.Now()}, dispatch: dispatch,
+		consumer: consumer, progress: &consumerProgress{name: config.Durable}, dispatch: dispatch,
 	})
 	return nil
 }
@@ -225,7 +229,8 @@ func (c *Consumers) openScoped(ctx context.Context) error {
 			config := jetstream.ConsumerConfig{Durable: row.Name, FilterSubject: row.Filter,
 				AckPolicy: jetstream.AckExplicitPolicy, AckWait: c.spec.AckWait}
 			if split {
-				if err := c.seedScopedLane(ctx, &config, row.StartsAfter); err != nil {
+				before := rows[slices.IndexFunc(rows, func(other natsgrant.DaemonConsumer) bool { return other.Name == row.StartsAfter })]
+				if err := c.seedScopedLane(ctx, &config, before); err != nil {
 					return err
 				}
 			}
@@ -242,8 +247,8 @@ func (c *Consumers) openScoped(ctx context.Context) error {
 	return nil
 }
 
-func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.ConsumerConfig, predecessor string) error {
-	_, err := c.consumerInfo(ctx, config.Durable)
+func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.ConsumerConfig, predecessor natsgrant.DaemonConsumer) error {
+	_, err := c.names.info(ctx, config.Durable)
 	switch {
 	case err == nil, errors.Is(err, errSelectedConsumerMissing):
 		return nil
@@ -251,11 +256,11 @@ func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.Consum
 	default:
 		return fmt.Errorf("read %s before seeding its cursor: %w", config.Durable, err)
 	}
-	before, err := c.consumerInfo(ctx, predecessor)
+	before, err := c.names.info(ctx, predecessor.Name)
 	switch {
 	case err == nil:
 		start := before.AckFloor.Stream + 1
-		if before.Config.FilterSubject == "notifications.dispatch.issue.>" {
+		if predecessor.Dispatch && before.Config.FilterSubject == predecessor.Filter {
 			start = 1
 		}
 		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, start
@@ -263,7 +268,7 @@ func (c *Consumers) seedScopedLane(ctx context.Context, config *jetstream.Consum
 		config.DeliverPolicy, config.OptStartSeq = jetstream.DeliverByStartSequencePolicy, 1
 	case errors.Is(err, errNoConsumerSelection), errors.Is(err, jetstream.ErrConsumerNotFound):
 	default:
-		return fmt.Errorf("read %s before opening %s: %w", predecessor, config.Durable, err)
+		return fmt.Errorf("read %s before opening %s: %w", predecessor.Name, config.Durable, err)
 	}
 	return nil
 }
@@ -333,7 +338,11 @@ func (c *Consumers) open(ctx context.Context, config jetstream.ConsumerConfig) (
 }
 
 func (c *Consumers) consumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
-	return c.names.info(ctx, name)
+	info, err := c.names.info(ctx, name)
+	if errors.Is(err, errNoConsumerSelection) {
+		c.spec.Logger.Error(nameNotSettledLine, "consumer", name, "physical", "", "op", string(consumernames.OperationSelect), "error", err.Error())
+	}
+	return info, err
 }
 
 const previousConsumerDeleteBound = 2 * time.Second
@@ -638,9 +647,12 @@ func (c *Consumers) dispatchPosition(ctx context.Context, reconcile bool) (Dispa
 }
 
 func (c *Consumers) dispatchLanePosition(ctx context.Context, name string, reconcile bool) (DispatchConsumerPosition, error) {
-	position, _, _, unconfirmed, err := c.consumerPosition(ctx, name, "Dispatch")
+	position, _, info, unconfirmed, err := c.consumerPosition(ctx, name, "Dispatch")
 	if err != nil {
 		return DispatchConsumerPosition{}, err
+	}
+	if c.spec.Scoped && !position.Idle {
+		return c.busyLanePosition(ctx, position, info)
 	}
 	if unconfirmed != nil {
 		if reconcile {
@@ -655,6 +667,22 @@ func (c *Consumers) dispatchLanePosition(ctx context.Context, name string, recon
 			c.spec.Logger.Warn("intake: the Dispatch consumer's next stored message could not be read, so its idle is its own count alone, which can miss a message the server stored and has not counted yet"+c.positionReadDetail(),
 				"consumer", name, "error", unconfirmed)
 		}
+	}
+	return position, nil
+}
+
+func (c *Consumers) busyLanePosition(ctx context.Context, position DispatchConsumerPosition, info *jetstream.ConsumerInfo) (DispatchConsumerPosition, error) {
+	read, cancel := c.spec.Clock.WithTimeout(ctx, c.storedReadBound())
+	defer cancel()
+	first, err := c.firstStoredAfter(read, info, info.AckFloor.Stream)
+	switch {
+	case ctx.Err() != nil:
+		return DispatchConsumerPosition{}, fmt.Errorf("read the first open message of %s: %w", info.Name, ctx.Err())
+	case err != nil:
+		c.spec.Logger.Warn("intake: a scoped Dispatch consumer's first open message could not be read, so its position is its ack floor, which can hold the roots longer",
+			"consumer", info.Name, "error", err)
+	case first != nil:
+		position.AckFloorStream = int64(first.Sequence) - 1
 	}
 	return position, nil
 }
