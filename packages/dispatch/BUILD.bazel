@@ -245,6 +245,7 @@ _PREVIEW_LINKS_SEED_TESTS = [
     "e2e/preview-links-seed/plan.test.ts",
     "e2e/preview-links-seed/production.test.ts",
     "e2e/preview-links-seed/tuples.test.ts",
+    "e2e/preview-links-seed/writes-record.test.ts",
     "e2e/preview-links-seed/writes.test.ts",
 ]
 

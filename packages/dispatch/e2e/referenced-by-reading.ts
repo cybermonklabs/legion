@@ -107,11 +107,17 @@ export function figures(values: readonly number[]): Figures | undefined {
   };
 }
 
-function timedP90(values: readonly number[]): number | undefined {
+function timedFailure(
+  check: string,
+  subject: string,
+  values: readonly number[],
+  judge: (p90: number) => string | undefined
+): string | undefined {
   const held = figures(values);
-  return held === undefined || values.some((ms) => !Number.isFinite(ms) || ms < 0)
-    ? undefined
-    : held.p90;
+  if (held === undefined || values.some((ms) => !Number.isFinite(ms) || ms < 0)) {
+    return `${check}-UNTIMED ${subject} elapsed_ms=${values.join(",") || "none"}`;
+  }
+  return judge(held.p90);
 }
 
 export function p90Failure(
@@ -120,11 +126,9 @@ export function p90Failure(
   values: readonly number[],
   limitMs: number
 ): string | undefined {
-  const p90 = timedP90(values);
-  if (p90 === undefined) {
-    return `${check}-UNTIMED ${subject} elapsed_ms=${values.join(",") || "none"}`;
-  }
-  return p90 > limitMs ? `${check}-OVER-${limitMs} ${subject} p90=${p90}` : undefined;
+  return timedFailure(check, subject, values, (p90) =>
+    p90 > limitMs ? `${check}-OVER-${limitMs} ${subject} p90=${p90}` : undefined
+  );
 }
 
 export function p90NotOverFailure(
@@ -133,11 +137,9 @@ export function p90NotOverFailure(
   values: readonly number[],
   floorMs: number
 ): string | undefined {
-  const p90 = timedP90(values);
-  if (p90 === undefined) {
-    return `${check}-UNTIMED ${subject} elapsed_ms=${values.join(",") || "none"}`;
-  }
-  return p90 > floorMs ? undefined : `${check}-NOT-OVER-${floorMs} ${subject} p90=${p90}`;
+  return timedFailure(check, subject, values, (p90) =>
+    p90 > floorMs ? undefined : `${check}-NOT-OVER-${floorMs} ${subject} p90=${p90}`
+  );
 }
 
 export function readUserAgent(
