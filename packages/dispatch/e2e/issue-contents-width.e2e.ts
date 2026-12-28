@@ -104,6 +104,39 @@ test("Contents stays within the visible body and reaches its last entry", async 
           await expect(page.getByRole("dialog", { name: "Review panel" })).toBeVisible();
           await page.keyboard.press("Escape");
           await expect(review).toHaveAttribute("aria-expanded", "false");
+          const panel = page.getByTestId("margin-sheet");
+          const besideContents = async () => {
+            const left = await pane.boundingBox();
+            const right = await panel.boundingBox();
+            return left && right ? Math.abs(left.x + left.width - right.x) : Infinity;
+          };
+          await expect
+            .poll(besideContents, "Review must leave the last Contents entry clear")
+            .toBeLessThanOrEqual(1);
+          const comment = page.getByTestId("issue-composer").getByRole("textbox", {
+            name: "Comment",
+            exact: true,
+          });
+          await comment.click();
+          await comment.fill("Keep my draft when Review opens");
+          await expect(comment).toBeFocused();
+          await expect.poll(async () => {
+            const field = await comment.boundingBox();
+            const toggle = await review.boundingBox();
+            return field !== null && toggle !== null && field.y + field.height <= toggle.y;
+          }).toBe(true);
+          await page.screenshot({ path: info.outputPath("1024-comment-review.png") });
+          await review.click();
+          await expect(page.getByRole("dialog", { name: "Review panel" })).toBeVisible();
+          await page.keyboard.press("Escape");
+          await expect(comment).toHaveValue("Keep my draft when Review opens");
+          await comment.clear();
+          await page.setViewportSize({ height: size.height, width: 1023 });
+          await expect(pane).toHaveCount(0);
+          await expect.poll(async () => (await panel.boundingBox())?.x).toBe(0);
+          await page.setViewportSize({ height: size.height, width: 1024 });
+          await expect.poll(besideContents).toBeLessThanOrEqual(1);
+          expect(await original?.evaluate((node) => node.isConnected)).toBe(true);
         }
       });
     }

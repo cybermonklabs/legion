@@ -13,6 +13,7 @@ import { recordClipboard } from "./clipboard";
 import { designFindings, expectFieldRow } from "./design-audits";
 import { listTrigger, pickFromList } from "./filters";
 import { issueSidebar, issueSidebarFold, openIssueDetails } from "./issue-details";
+import { modKey } from "./keyboard-palette";
 import { expect, type Page, test } from "./test";
 import { assertWhole } from "./unclipped";
 
@@ -248,6 +249,7 @@ test("the Code sidebar shows the whole repository label on both readers @phone",
   await createProject({ key: "SID", name: "Sidebars" });
   const title = "A reader sees the whole issue title and the last word even on a narrow phone";
   const issue = await createIssue({ project: "SID", title });
+  const sidebarKey = (await modKey(page)) === "Meta" ? "⇧+M" : "Shift+M";
   for (const reader of ["tabs", "outline"]) {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`/issues/${issue.key}${reader === "outline" ? "?issue_page=new" : ""}`);
@@ -320,7 +322,7 @@ test("the Code sidebar shows the whole repository label on both readers @phone",
       const shortcut = help.locator("li").filter({ hasText: "Open or close issue properties" });
       const enabled = help.locator('li[data-enabled="true"]').filter({ hasText: "Open or close issue properties" });
       await expect(enabled).toHaveCount(width < 1280 ? 1 : 0);
-      if (width < 1280) await expect(shortcut).toContainText(/Shift.*M/i);
+      if (width < 1280) await expect(shortcut.locator("kbd")).toHaveText(sidebarKey);
       await page.keyboard.press("Escape");
       await expect(help).toHaveCount(0);
       if (folds) await expect(issueSidebarFold(page)).toHaveAttribute("aria-expanded", "false");
@@ -449,7 +451,7 @@ test("Retry returns to the same subscriber until the write removes it @webkit", 
 });
 
 // SLOW(>=2s): check both readers and re-read the title after the real save.
-test("one visible title pencil returns focus on cancel and save @phone @webkit", async ({
+test("the title is the only edit target and returns focus on cancel and save @phone @webkit", async ({
   page,
 }, info) => {
   await createProject({ key: "PEN", name: "Title editing" });
@@ -466,43 +468,31 @@ test("one visible title pencil returns focus on cancel and save @phone @webkit",
     await expect(page.locator("[data-issue-page]")).toHaveCount(reader === "outline" ? 1 : 0);
     await expect(edit).toHaveCount(1);
     await expect(edit).toHaveAccessibleDescription(title);
-    const pencil = edit.locator('svg[aria-hidden="true"]');
-    const painted = () =>
-      pencil.evaluateAll((icons) => {
-        if (icons.length !== 1) return false;
-        const icon = icons[0];
-        const path = icon?.querySelector("path");
-        if (!icon || !path || path.getTotalLength() <= 0) return false;
-        const rect = icon.getBoundingClientRect();
-        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
-        return (
-          rect.width >= 16 &&
-          rect.height >= 16 &&
-          getComputedStyle(path).stroke !== "none" &&
-          path.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
-          icon.closest("button")?.contains(hit) === true
-        );
-      });
+    await expect(heading).toHaveAccessibleName(title);
+    await expect(edit.locator("svg, img, kbd")).toHaveCount(0);
+    await expect(edit).toHaveText("");
     for (const width of [390, 1024, 1440]) {
       await page.setViewportSize({ width, height: 844 });
       await edit.scrollIntoViewIfNeeded();
       await page.evaluate(() => document.fonts.ready);
-      const hidden = await page.addStyleTag({
-        content:
-          '[aria-label="Edit title"] { height: 40px !important } [aria-label="Edit title"] svg { visibility: hidden !important }',
+      const fault = await page.addStyleTag({
+        content: '[aria-label="Edit title"] { height: 40px !important }',
       });
-      expect(await painted(), `${reader} at ${width} counted a hidden pencil`).toBe(false);
       expect(await designFindings(page, edit, "controls")).toEqual([
         expect.stringContaining("40 px"),
       ]);
-      await hidden.evaluate((style) => style.parentNode?.removeChild(style));
-      await expect.poll(painted, `${reader} at ${width} has no visible title pencil`).toBe(true);
+      await fault.evaluate((style) => style.parentNode?.removeChild(style));
       expect(await designFindings(page, edit, "controls")).toEqual([]);
-      expect(await designFindings(page, edit, "icons")).toEqual([]);
       if (info.project.use.hasTouch) await expectFieldRow(edit);
       await assertWhole(heading);
-      await expect(pencil).toBeInViewport({ ratio: 1 });
-      await page.screenshot({ path: info.outputPath(`${reader}-${width}-pencil.png`) });
+      await expect(edit).toBeInViewport({ ratio: 1 });
+      const target = await edit.boundingBox();
+      const label = await heading.boundingBox();
+      if (!target || !label) throw new Error("The title has no edit target");
+      expect(target.x).toBeGreaterThanOrEqual(label.x);
+      expect(target.x + target.width).toBeLessThanOrEqual(label.x + label.width + 1);
+      expect(target.width).toBeGreaterThanOrEqual(label.width - 12);
+      await page.screenshot({ path: info.outputPath(`${reader}-${width}-title.png`) });
     }
     await page.setViewportSize({ width: 390, height: 844 });
     if (info.project.use.hasTouch) await edit.tap();

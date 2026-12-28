@@ -316,6 +316,9 @@ export function MarginSheet({
           marginRef.current = element;
         }}
         role={sheet.expanded && compactSheet ? "dialog" : undefined}
+        style={
+          compactSheet && !sheet.expanded ? { left: "var(--issue-contents-right, 0px)" } : undefined
+        }
       >
         {compactSheet ? (
           <>

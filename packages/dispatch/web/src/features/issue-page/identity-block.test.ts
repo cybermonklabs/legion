@@ -1,7 +1,7 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { act, renderHook } from "@testing-library/react";
 
-import { HEADER_SCROLLS_QUERY, useIdentityBlock } from "./identity-block";
+import { bringOnScreen, FOOT_HEIGHT_PROPERTY, HEADER_SCROLLS_QUERY, useIdentityBlock } from "./identity-block";
 
 function scrolledTo(y: number): void {
   Object.defineProperty(window, "scrollY", { configurable: true, value: y, writable: true });
@@ -95,5 +95,30 @@ test("the header draws no shadow where it scrolls away", () => {
     } else {
       Object.defineProperty(window, "scrollY", scrollY);
     }
+  }
+});
+
+test("a row above the composer stays in reach when Review joins it at the foot", () => {
+  const row = document.createElement("div");
+  row.getBoundingClientRect = () => new DOMRect(0, window.innerHeight - 100, 240, 20);
+  const published = document.documentElement.style;
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+  const previous = published.getPropertyValue(FOOT_HEIGHT_PROPERTY);
+  const review = published.getPropertyValue("--review-panel-inset");
+  try {
+    published.setProperty(FOOT_HEIGHT_PROPERTY, "44px");
+    published.removeProperty("--review-panel-inset");
+    bringOnScreen(row);
+    expect(scrolled).not.toHaveBeenCalled();
+    published.setProperty("--review-panel-inset", "61px");
+    bringOnScreen(row);
+    expect(scrolled).toHaveBeenCalledWith(0, 33);
+    published.removeProperty("--review-panel-inset");
+    bringOnScreen(row);
+    expect(scrolled).toHaveBeenCalledTimes(1);
+  } finally {
+    scrolled.mockRestore();
+    published.setProperty(FOOT_HEIGHT_PROPERTY, previous);
+    published.setProperty("--review-panel-inset", review);
   }
 });

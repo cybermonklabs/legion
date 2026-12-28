@@ -27,8 +27,8 @@ import { type FocusedNode, isBlurringKeptSlot, useSetFocusedNode } from "./focus
 import {
   bringOnScreen,
   FOOT_BOX,
-  FOOT_HEIGHT_PROPERTY,
   IDENTITY_HEIGHT_PROPERTY,
+  readingFloor,
 } from "./identity-block";
 import { useOutlineCardReplies } from "./AskRowCard";
 import { pathToTarget } from "./issue-address";
@@ -950,8 +950,7 @@ function firstLineOnScreen(row: HTMLElement): boolean {
   ).getBoundingClientRect();
   const published = getComputedStyle(document.documentElement);
   const band = Number.parseFloat(published.getPropertyValue(IDENTITY_HEIGHT_PROPERTY)) || 0;
-  const foot = Number.parseFloat(published.getPropertyValue(FOOT_HEIGHT_PROPERTY)) || 0;
-  return line.top >= band && line.bottom <= window.innerHeight - foot;
+  return line.top >= band && line.bottom <= readingFloor(published);
 }
 
 function openingMayFocus(tree: HTMLElement | null, focused: HTMLElement | undefined): boolean {

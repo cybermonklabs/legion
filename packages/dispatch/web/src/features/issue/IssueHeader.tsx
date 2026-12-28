@@ -677,39 +677,31 @@ export function IssueHeader({
             />
           ) : (
             <div className="-mx-1 flex min-w-0 flex-1 items-start">
-              {/* The heading holds the title and is no control: a press on it opens the editor
-                  (the design's 11.1 row 2), and it takes no Tab stop and answers no key of its
-                  own. Edit title below is the control the keyboard and a voice reader reach,
-                  since a heading that took a Tab stop and opened the editor itself would be a
-                  control with no role (WCAG 2.2, 4.1.2). A closed issue's title is a heading
-                  alone. The new page's title row draws the same pair the same way
-                  (`IssueTitleRow`).
-                  biome-ignore lint/a11y/useKeyWithClickEvents: Edit title below takes the Tab
-                  stop and the keys for this press; a key handler here would make the heading a
-                  second control. */}
+              {/* biome-ignore lint/a11y/useKeyWithClickEvents: The title's native button handles keyboard activation. */}
               <h1
-                className={`min-w-0 flex-1 rounded-md px-1 text-xl font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface} ${
+                aria-labelledby={titleId}
+                className={`grid min-w-0 flex-1 rounded-md px-1 text-xl font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface} ${
                   isClosed
                     ? ""
                     : "cursor-text hover:outline hover:outline-1 hover:outline-line-strong"
                 }`}
-                id={titleId}
                 {...{ elementtiming: "issue-page-content" }}
                 onClick={isClosed ? undefined : () => setEditingTitle(true)}
               >
-                {drafts.title}
+                <span className="[grid-area:1/1] min-w-0" id={titleId}>
+                  {drafts.title}
+                </span>
+                {isClosed ? null : (
+                  <TitleEditButton
+                    heading={titleId}
+                    ref={(node) => {
+                      if (node === null || !returningTitleFocus.current) return;
+                      node.focus();
+                      returningTitleFocus.current = false;
+                    }}
+                  />
+                )}
               </h1>
-              {isClosed ? null : (
-                <TitleEditButton
-                  heading={titleId}
-                  onClick={() => setEditingTitle(true)}
-                  ref={(node) => {
-                    if (node === null || !returningTitleFocus.current) return;
-                    node.focus();
-                    returningTitleFocus.current = false;
-                  }}
-                />
-              )}
             </div>
           )}
         </div>

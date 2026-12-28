@@ -98,22 +98,21 @@ export function IssueTitleRow({
   const box = `[grid-area:1/1] min-w-0 rounded-md border px-1 font-semibold tracking-[-0.012em] whitespace-pre-wrap [overflow-wrap:anywhere] ${type} ${pageInkText}`;
 
   return (
-    <div className="-mx-[5px] mt-px -mb-px grid min-w-0 grid-cols-[minmax(0,1fr)_auto]">
-      {/* biome-ignore lint/a11y/useKeyWithClickEvents: The adjacent Edit title button handles keyboard activation. */}
+    <div className="-mx-[5px] mt-px -mb-px grid min-w-0">
+      {/* biome-ignore lint/a11y/useKeyWithClickEvents: The title's native button handles keyboard activation. */}
       <h1
         aria-hidden={editing ? true : undefined}
-        className={`${box} ${borderTransparent} ${editing ? "invisible" : isClosed ? "" : "cursor-text"}`}
-        id={headingId}
+        aria-labelledby={headingId}
+        className={`${box} grid ${borderTransparent} ${editing ? "invisible" : isClosed ? "" : "cursor-text"}`}
         onClick={isClosed ? undefined : openEdit}
         ref={heading}
         {...authorText}
       >
-        {}
-        {shown === "" || shown.endsWith(" ") ? `${shown}\u200b` : shown}
+        <span className="[grid-area:1/1] min-w-0" id={headingId}>
+          {shown === "" || shown.endsWith(" ") ? `${shown}\u200b` : shown}
+        </span>
+        {isClosed || editing ? null : <TitleEditButton heading={headingId} ref={editButton} />}
       </h1>
-      {isClosed || editing ? null : (
-        <TitleEditButton heading={headingId} onClick={openEdit} ref={editButton} />
-      )}
       {editing ? (
         <textarea
           aria-describedby={drafts.titleError === null ? undefined : "issue-title-help"}

@@ -20,6 +20,12 @@ export const FOOT_BOX_TEST_ID = "issue-composer";
 
 export const CLEARANCE = 8;
 
+export function readingFloor(published: CSSStyleDeclaration): number {
+  const composer = Number.parseFloat(published.getPropertyValue(FOOT_HEIGHT_PROPERTY)) || 0;
+  const review = Number.parseFloat(published.getPropertyValue("--review-panel-inset")) || 0;
+  return window.innerHeight - composer - review;
+}
+
 export function bringOnScreen(element: HTMLElement): void {
   if (element.closest(`aside[${DETAILS_ATTRIBUTE}]`) !== null) {
     // that box, and moves no box the page's place-keeping watches.
@@ -27,12 +33,8 @@ export function bringOnScreen(element: HTMLElement): void {
     return;
   }
   const published = getComputedStyle(document.documentElement);
-  const height = (property: string) => {
-    const value = Number.parseFloat(published.getPropertyValue(property));
-    return Number.isFinite(value) ? value : 0;
-  };
-  const clear = height(IDENTITY_HEIGHT_PROPERTY);
-  const floor = window.innerHeight - height(FOOT_HEIGHT_PROPERTY);
+  const clear = Number.parseFloat(published.getPropertyValue(IDENTITY_HEIGHT_PROPERTY)) || 0;
+  const floor = readingFloor(published);
   const box = element.getBoundingClientRect();
   if (box.top >= clear && box.bottom <= floor) return;
   moveTheBox(
