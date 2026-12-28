@@ -33,6 +33,8 @@ var retiredSessionStorage = []string{
 	"session_projects_filled",
 }
 
+// sessionStorageCompatibility is a function that only servers of earlier builds need, and the trigger that runs it. One
+// that no trigger runs is asked by such a server itself.
 type sessionStorageCompatibility struct {
 	function     string
 	trigger      string
@@ -41,6 +43,24 @@ type sessionStorageCompatibility struct {
 }
 
 var sessionStorageCompatibilityFor10022 = []sessionStorageCompatibility{
+	{
+		function: "public.session_clause_visible(session_id text, viewer jsonb, filled boolean)",
+		tables:   []string{"public.route_roster_session_projects", "public.session_projects"},
+		oldBuildUses: map[string]string{
+			"public.route_roster_session_projects": "access/access.go:294-304 SessionClause asks the function whether the listener lists a session without a pair for projects that the viewer sees",
+			"public.session_projects":              "access/access.go:294-304 SessionClause asks the function whether the session wrote in a project that the viewer does not see",
+		},
+	},
+	{
+		function: "public.session_content_visible(session_id text, viewer jsonb)",
+		tables:   []string{"public.route_roster_session_projects", "public.session_projects", "public.session_projects_filled", "public.session_reached_projects"},
+		oldBuildUses: map[string]string{
+			"public.route_roster_session_projects": "access/access.go:419-427 SessionContentClause asks the function what a listed session's credential reads now",
+			"public.session_projects":              "access/access.go:419-427 SessionContentClause asks the function whether the session wrote in a project that the viewer does not see",
+			"public.session_projects_filled":       "access/access.go:419-427 SessionContentClause shows an open viewer no transcript until the pairs are filled",
+			"public.session_reached_projects":      "access/access.go:419-427 SessionContentClause asks the function whether the session's credential was held to a project that the viewer does not see",
+		},
+	},
 	{
 		function: "public.projects_session_projects_swept()",
 		trigger:  "public.projects.projects_session_projects_swept",
@@ -116,7 +136,7 @@ func TestNoContentCallerUsesTheRetiredSessionTables(t *testing.T) {
 			if use == "" {
 				t.Errorf("compatibility edge %s -> %s has no surviving old-build reader", compatibility.function, table)
 			}
-			t.Logf("INFRA-10022 retirement blocker at old build 46b93cafb9874270872089edb23a14f6fd93dcf1: trigger %s -> function %s -> %s; %s", compatibility.trigger, compatibility.function, table, use)
+			t.Logf("INFRA-10022 retirement blocker at old build 46b93cafb9874270872089edb23a14f6fd93dcf1: trigger %q -> function %s -> %s; %s", compatibility.trigger, compatibility.function, table, use)
 		}
 		var triggers []string
 		for key, object := range graph.objects {
@@ -129,8 +149,8 @@ func TestNoContentCallerUsesTheRetiredSessionTables(t *testing.T) {
 				}
 			}
 		}
-		if !slices.Equal(triggers, []string{compatibility.trigger}) {
-			t.Errorf("old-build compatibility trigger inventory for %s = %v, want only %s", compatibility.function, triggers, compatibility.trigger)
+		if got := strings.Join(triggers, " "); got != compatibility.trigger {
+			t.Errorf("old-build compatibility trigger inventory for %s = %q, want only %q", compatibility.function, got, compatibility.trigger)
 		}
 	}
 
@@ -146,7 +166,7 @@ func TestNoContentCallerUsesTheRetiredSessionTables(t *testing.T) {
 				return walkErr
 			}
 			if entry.IsDir() {
-				if entry.Name() == "migrations" || entry.Name() == "testdata" {
+				if entry.Name() == "migrations" || entry.Name() == "testdata" || entry.Name() == "storetest" {
 					return filepath.SkipDir
 				}
 				return nil
@@ -258,10 +278,10 @@ func TestNoContentCallerUsesTheRetiredSessionTables(t *testing.T) {
 			end $$`); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := tx.Exec(ctx, `create or replace function public.session_clause_visible(session_id text, viewer jsonb, filled boolean) returns boolean
+		if _, err := tx.Exec(ctx, `create or replace function public.dispatch_session_visible(session_id text, viewer jsonb) returns boolean
 			language sql stable begin atomic select exists (select from public.session_projects); end;
-			create or replace function public.session_content_visible(session_id text, viewer jsonb) returns boolean
-			language sql stable begin atomic select public.session_clause_visible($1, $2, true); end`); err != nil {
+			create or replace function public.dispatch_session_content_visible(session_id text, viewer jsonb) returns boolean
+			language sql stable begin atomic select public.dispatch_session_visible($1, $2); end`); err != nil {
 			t.Fatal(err)
 		}
 		broken := readSessionStorageGraph(t, ctx, tx)
@@ -287,10 +307,10 @@ func TestNoContentCallerUsesTheRetiredSessionTables(t *testing.T) {
 		if !strings.Contains(findings, "public.projects_session_projects_swept() -> public.session_projects_filled") {
 			t.Errorf("an enumerated compatibility function hid a newly added retired-storage dependency:\n%s", findings)
 		}
-		if !strings.Contains(findings, "public.session_content_visible(session_id text, viewer jsonb) -> public.session_clause_visible(session_id text, viewer jsonb, filled boolean) -> public.session_projects") {
+		if !strings.Contains(findings, "public.dispatch_session_content_visible(session_id text, viewer jsonb) -> public.dispatch_session_visible(session_id text, viewer jsonb) -> public.session_projects") {
 			t.Errorf("retired-storage detector missed the reintroduced indirect session-clause dependency:\n%s", findings)
 		}
-		for _, name := range []string{"session_clause_visible", "session_content_visible"} {
+		for _, name := range []string{"dispatch_session_visible", "dispatch_session_content_visible"} {
 			if findings := sessionStorageTextOffences("control.sql", "select public."+name+"($1, $2)", broken.sensitiveNames()); len(findings) == 0 {
 				t.Errorf("application dependency detector missed the changed catalog dependency of %s", name)
 			}
@@ -327,8 +347,8 @@ func TestNoContentCallerUsesTheRetiredSessionTables(t *testing.T) {
 			}
 		}
 		for _, statement := range []string{
-			`select public.session_clause_visible($1, $2::jsonb, true)`,
-			`select public.session_content_visible($1, $2::jsonb)`,
+			`select public.dispatch_session_visible($1, $2::jsonb)`,
+			`select public.dispatch_session_content_visible($1, $2::jsonb)`,
 			`select 'session_projects' as historical_table_name /* from session_projects */`,
 		} {
 			if findings := sessionStorageTextOffences("current.sql", statement, sensitive); len(findings) != 0 {

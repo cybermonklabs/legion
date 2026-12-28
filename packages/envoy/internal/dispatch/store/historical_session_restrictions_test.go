@@ -169,8 +169,8 @@ func wantTranscript(t *testing.T, database *Store, session string, outside bool)
 		var role string
 		var listed, row, transcript bool
 		if err := request.QueryRow(WithViewer(context.Background(), Viewer{Person: reader.person, Sees: reader.sees, Open: true}), `
-			select current_user::text, public.session_clause_visible($1, $2::jsonb, true),
-				exists (select from public.agent_sessions held where held.id = $1), public.session_content_visible($1, $2::jsonb)`,
+			select current_user::text, public.dispatch_session_visible($1, $2::jsonb),
+				exists (select from public.agent_sessions held where held.id = $1), public.dispatch_session_content_visible($1, $2::jsonb)`,
 			session, viewer).Scan(&role, &listed, &row, &transcript); err != nil {
 			t.Fatalf("read the session %s as %s: %v", session, reader.person, err)
 		}
@@ -386,7 +386,7 @@ func TestAccessLostAfterTheSwitchHidesNoTranscript(t *testing.T) {
 	applyHistoricalSessions(t, database)
 	migrateAbove(t, database, historicalSessionVersion, latestVersion)
 	if *historicalSessionControl == "read-reached" {
-		changeRow(t, database, `create or replace function public.session_content_visible(session_id text, viewer jsonb) returns boolean
+		changeRow(t, database, `create or replace function public.dispatch_session_content_visible(session_id text, viewer jsonb) returns boolean
 			language sql stable security definer set search_path = pg_catalog, public, pg_temp
 			begin atomic
 				select not exists (select from public.session_reached_projects reached where reached.session_id = $1 and not ($2 -> 'sees') ? reached.project_key);
