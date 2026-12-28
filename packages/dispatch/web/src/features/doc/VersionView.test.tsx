@@ -1,15 +1,23 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type { ChangeDecorations, DocumentJSON } from "@legion/proof-editor";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime, markedText } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { refusal } from "../../__tests__/kept-page";
 import { fixture } from "../../__tests__/pmdoc-fixtures";
 import { api } from "../../api/client";
-import type { AuthenticatedUser, Definition, DisplayTree } from "../../api/types";
+import { DispatchQueryClient } from "../../api/query-client";
+import type {
+  ArtifactVersionText,
+  AuthenticatedUser,
+  Definition,
+  DisplayTree,
+} from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { FORMS, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
@@ -24,7 +32,7 @@ beforeAll(async () => {
 });
 
 function createQueryClient(): QueryClient {
-  return new QueryClient({
+  return new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 }
@@ -96,7 +104,7 @@ function renderVersionView({
       queryClient.setQueryData<AuthenticatedUser>(["whoami"], user);
     });
   };
-  return { ...runtime, rerender, setWhoAmI, view };
+  return { ...runtime, queryClient, rerender, setWhoAmI, view };
 }
 
 test("VersionView keeps its editor when the parent renders again with an equal highlight, and builds a new one for another comment", async () => {
@@ -123,6 +131,31 @@ test("VersionView keeps its editor when the parent renders again with an equal h
   } finally {
     realClock();
     view.unmount();
+  }
+});
+
+test("VersionView draws its text again once Retry has read a version that Dispatch had refused", async () => {
+  const { editors, queryClient, view } = renderVersionView({
+    highlight: undefined,
+    markdown: "Read the current specification",
+  });
+  const queryKey = ["artifact", "artifact-1", "version", 1];
+  const content = queryClient.getQueryData<ArtifactVersionText>(queryKey);
+  if (content === undefined) throw new Error("the version was not seeded");
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(refusal());
+  const version = within(view.container);
+  try {
+    await waitFor(() => expect(editors).toHaveLength(1));
+    await act(() => queryClient.refetchQueries({ queryKey }));
+    version.getByText("Could not load this document version.");
+
+    getArtifactVersion.mockResolvedValue(structuredClone(content));
+    await userEvent.setup().click(version.getByRole("button", { name: "Retry" }));
+    const region = await version.findByRole("region", { name: "Document version 1" });
+    await within(region).findByText("Read the current specification");
+  } finally {
+    view.unmount();
+    getArtifactVersion.mockRestore();
   }
 });
 

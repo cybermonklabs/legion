@@ -13,6 +13,7 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { expectKept, noAnswer, refusal } from "../../__tests__/kept-page";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
@@ -341,12 +342,14 @@ function renderPane({
   ask,
   client = createQueryClient(),
   createEditor,
+  inMain = false,
   seed = () => {},
   slots = false,
 }: {
   ask: InboxRow;
   client?: QueryClient;
   createEditor?: (inner: CreateEditor) => CreateEditor;
+  inMain?: boolean;
   seed?: (client: QueryClient) => void;
   slots?: boolean;
 }) {
@@ -380,13 +383,14 @@ function renderPane({
       }
     : undefined;
   const tree = (row: InboxRow) => {
-    const pane = (
+    const column = (
       <ReadingPane
         onAnswered={(id) => answered.push(id)}
         row={{ ask: row, kind: "ask" }}
         viewer="alice"
       />
     );
+    const pane = inMain ? <main>{column}</main> : column;
     return (
       <MemoryRouter>
         <QueryClientProvider client={client}>
@@ -1368,6 +1372,81 @@ test("guard: the card of an approval whose document could not be loaded, with no
     answerAsk.mockRestore();
   }
 });
+
+test.each([
+  {
+    ask: approvalAsk(),
+    lands: "Reply",
+    name: "spec.md",
+    reason: "This document can no longer be read. You can approve it once it can be read again.",
+    refused: phoneSpec("awaiting"),
+    seed: (client: QueryClient) => seedPhoneSpec(client, "awaiting"),
+    text: false,
+  },
+  {
+    ask: twoDocumentApproval(),
+    lands: "Question body",
+    name: "verification.md",
+    reason:
+      "A document of this request can no longer be read. You can approve the request once it can be read again.",
+    refused: verificationDocument({
+      approval: { ask_id: "ask-1", carries_version: null, latest_version: 2, state: "awaiting" },
+      versions: [version(1), version(2)],
+    }),
+    seed: seedTwoDocuments,
+    text: true,
+  },
+])(
+  "an approval whose $name Dispatch refuses draws an error with Retry, which brings back the document and a live Approve and keeps the focus in the pane",
+  async ({ ask, lands, name, reason, refused, seed, text }) => {
+    await warmMarkdownRenderer();
+    const user = userEvent.setup();
+    const stopFixup = emulateChromiumFocusFixup();
+    const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+    const client = new DispatchQueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+    });
+    const { view } = renderPane({ ask, client, inMain: true, seed });
+    const drawn = () => screen.queryByRole("region", { name: "Document version 4" }) !== null;
+    try {
+      await screen.findByRole("region", { name: "Document version 4" });
+      getArtifact.mockRejectedValue(refusal());
+      await act(() => client.refetchQueries({ exact: true, queryKey: ["artifact", refused.id] }));
+      expect(drawn()).toBe(text);
+      const pane = screen.getByRole("region", { name: "Question body" });
+      const alert = within(pane).getByText(`Could not load ${name}.`).closest("[role=alert]");
+      const retry = within(alert as HTMLElement).getByRole("button", { name: "Retry" });
+      const approve = screen.getByRole("button", { name: "Approve" });
+      expect(approve).toHaveAccessibleDescription(reason);
+      await user.click(approve);
+      expect(answerAsk).not.toHaveBeenCalled();
+
+      const again = Promise.withResolvers<Artifact>();
+      getArtifact.mockClear();
+      getArtifact.mockReturnValue(again.promise);
+      await pressHeld(user, retry, {
+        name: "Retry",
+        sent: () => getArtifact.mock.calls.length,
+      });
+      expect(getArtifact).toHaveBeenCalledWith(refused.id);
+      await act(async () => again.resolve(refused));
+      await screen.findByRole("region", { name: "Document version 4" });
+      await afterFrameAndTasks();
+      expect(retry).not.toBeInTheDocument();
+      expect(screen.queryByText(/can no longer be read/)).toBeNull();
+      expect(globalThis.document.activeElement).toHaveAccessibleName(lands);
+
+      await user.click(approve);
+      expect(answerAsk).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => writesOf(client).clear());
+      view.unmount();
+      client.clear();
+      stopFixup();
+      answerAsk.mockRestore();
+    }
+  }
+);
 
 test("an approval whose compared older version Dispatch then refuses draws the text with no change marked", async () => {
   await warmMarkdownRenderer();

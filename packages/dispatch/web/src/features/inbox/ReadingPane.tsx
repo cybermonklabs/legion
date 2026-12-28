@@ -16,6 +16,7 @@ import { usePageRead } from "../../api/page-error";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { PageError } from "../../components/PageError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { useSending } from "../../hooks/useSending";
 import { borderDefault } from "../../theme/shell-classes";
@@ -246,6 +247,7 @@ function ApprovalBody({
 
   const artifact = artifactQuery.data;
   const documents = useRequestDocuments(approval, artifact !== undefined);
+  const refused = documents.filter(({ read }) => read.kind === "refused");
   const baselineText = baselineRead.replaced ? undefined : baselineRead.data;
   const changeBaseline =
     baselineText === undefined
@@ -314,7 +316,7 @@ function ApprovalBody({
       return (
         <QuestionCard
           ask={ask}
-          documentRefusal={artifactRead.kind === "refused" ? DOCUMENT_UNREADABLE : null}
+          documentRefusal={refused.length > 0 ? DOCUMENT_UNREADABLE : null}
           onAnswered={onAnswered}
         />
       );
@@ -404,6 +406,14 @@ function ApprovalBody({
       }
       scroller={scroller}
     >
+      {refused.length === 0 ? null : (
+        <div className="mb-3">
+          <PageError
+            message={`Could not load ${refused.map(({ document }) => document.name).join(" and ")}.`}
+            reads={refused.map(({ read }) => read)}
+          />
+        </div>
+      )}
       {body()}
     </PaneFrame>
   );

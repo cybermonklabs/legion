@@ -2,7 +2,7 @@ import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack
 import { type ReactNode, useId, useRef, useState } from "react";
 
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
-import { useReadState } from "../../api/page-error";
+import { type PageRead, usePageReads } from "../../api/page-error";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
@@ -56,11 +56,14 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
   newer:
     "This request is for a newer version than the text shown here, which could not be refreshed. You can approve it once the text refreshes.",
   unreadable: "This document can no longer be read. You can approve it once it can be read again.",
+  unreadable_other:
+    "A document of this request can no longer be read. You can approve the request once it can be read again.",
   what: "your approval",
 } as const);
 
 interface RequestDocument {
   readonly document: AskApprovalDocument;
+  readonly read: PageRead;
   readonly state: "pending" | "failed" | "approved" | "awaiting";
 }
 
@@ -69,19 +72,24 @@ export function useRequestDocuments(
   enabled: boolean
 ): readonly RequestDocument[] {
   const documents = approvalDocuments(approval);
-  const reads = useQueries({
-    queries: documents.map((document) => ({
-      ...artifactQueryOptions(document.artifact_id),
-      enabled,
-    })),
-  });
+  const queries = documents.map((document) => ({
+    ...artifactQueryOptions(document.artifact_id),
+    enabled,
+  }));
+  const results = useQueries({ queries });
+  const reads = usePageReads(
+    queries.map(({ queryKey }) => queryKey),
+    results
+  );
   return documents.map((document, index): RequestDocument => {
-    const read = reads[index];
-    if (read?.isError) return { document, state: "failed" };
-    if (read?.data === undefined) return { document, state: "pending" };
-    const approval = read.data.approval;
+    const read = reads[index] as PageRead;
+    const result = results[index];
+    if (result?.isError) return { document, read, state: "failed" };
+    if (result?.data === undefined) return { document, read, state: "pending" };
+    const approval = result.data.approval;
     return {
       document,
+      read,
       state:
         approval?.state === "approved" && approval.version === document.version
           ? "approved"
@@ -255,17 +263,16 @@ export function ApprovalRequestReview({
       ? undefined
       : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
   const pending = approve.isPending || approve.keptPending;
-  const { kind: documentRead } = useReadState(artifactQueryOptions(artifact.id).queryKey);
-  const requested = documents.find(
-    ({ document }) => document.artifact_id === artifact.id
-  )?.document;
+  const lead = documents.find(({ document }) => document.artifact_id === artifact.id);
   const drawnVersion = versionsNewestFirst(artifact.versions)[0]?.number;
   const readRefusal =
-    documentRead === "refused"
+    lead?.read.kind === "refused"
       ? APPROVAL_REQUEST_WORDS.unreadable
-      : documentRead === "old" && requested !== undefined && requested.version !== drawnVersion
-        ? APPROVAL_REQUEST_WORDS.newer
-        : null;
+      : documents.some(({ read }) => read.kind === "refused")
+        ? APPROVAL_REQUEST_WORDS.unreadable_other
+        : lead?.read.kind === "old" && lead.document.version !== drawnVersion
+          ? APPROVAL_REQUEST_WORDS.newer
+          : null;
   const refusalId = useId();
   return (
     <>

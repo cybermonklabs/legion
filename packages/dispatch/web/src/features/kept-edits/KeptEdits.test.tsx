@@ -21,7 +21,7 @@ import type {
   PendingState,
   RefusalOutcome,
 } from "@legion/proof-editor/transport";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -31,12 +31,16 @@ import { quietConsoleError } from "../../__tests__/act-warnings";
 import { stubFailedCopy } from "../../__tests__/clipboard";
 import { tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressHeld } from "../../__tests__/held-press";
+import { focusedName, pressHeld } from "../../__tests__/held-press";
+import { refusal } from "../../__tests__/kept-page";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
+import { usePageRead } from "../../api/page-error";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactText } from "../../api/types";
+import { pressArmed } from "../../components/focus-place";
+import { PageError } from "../../components/PageError";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import { createEditor } from "../doc/editor";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
@@ -824,6 +828,56 @@ test("Discard keeps the focus while its rows are read again over a read paused f
   } finally {
     jest.useRealTimers();
     resumeReads();
+    view.unmount();
+    queryClient.clear();
+    stopFixup();
+  }
+});
+
+function PageWithKeptEdits({
+  artifactId,
+  read,
+}: {
+  readonly artifactId: string;
+  readonly read: () => Promise<string>;
+}): ReactNode {
+  const page = usePageRead(["page"], useQuery({ queryFn: read, queryKey: ["page"] }));
+  if (page.replaced) return <PageError message="Could not load this page." reads={[page]} />;
+  return (
+    <main>
+      <KeptEditsPanel answer={{ kind: "removed" }} artifactId={artifactId} />
+    </main>
+  );
+}
+
+test("a page that Dispatch refuses once a Discard is over takes no focus, since a Discard sends Dispatch nothing", async () => {
+  const artifactId = documentId();
+  await save(artifactId, alice, [" first"]);
+  await save(artifactId, alice, [" second"]);
+  const read = jest.fn(async () => "the page");
+  const stopFixup = emulateChromiumFocusFixup();
+  const { queryClient, view } = renderSignedIn(
+    "alice",
+    <PageWithKeptEdits artifactId={artifactId} read={read} />,
+    undefined,
+    new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
+  );
+  try {
+    const panel = await screen.findByTestId("kept-edits");
+    await waitFor(() => expect(within(panel).getAllByTestId("kept-edit")).toHaveLength(2));
+    const [stays, discard] = within(panel).getAllByRole("button", { name: "Discard" });
+    if (discard === undefined) throw new Error("no second entry offers Discard");
+    act(() => discard.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await waitFor(() => expect(discard).not.toBeInTheDocument());
+    await waitFor(() => expect(pressArmed()).toBe(false));
+    expect(stays).toHaveFocus();
+
+    read.mockRejectedValue(refusal());
+    await act(() => queryClient.refetchQueries({ queryKey: ["page"] }));
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(focusedName(retry, "Retry")).toBe("BODY");
+  } finally {
     view.unmount();
     queryClient.clear();
     stopFixup();

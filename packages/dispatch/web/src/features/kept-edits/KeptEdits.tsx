@@ -140,13 +140,11 @@ function KeptEditEntry({
       : status === "copied"
         ? "Copied"
         : "";
-  const discard = async (press: WritePress) => {
+  const discard = async () => {
     try {
       const { discardPendingEdits } = await loadKeptStore(login);
       await discardPendingEdits(entry.keys);
-      await pressThroughReads(queryClient, press, () =>
-        invalidateWaitingForPaused(queryClient, ["kept-edits"])
-      );
+      await invalidateWaitingForPaused(queryClient, ["kept-edits"]);
     } catch (error) {
       setRefusal(
         `These edits are still here: the browser refused to discard them. ${

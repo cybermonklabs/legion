@@ -71,8 +71,9 @@ export function VersionView({
   useKeymap(keyScope, definable ? [defineKey(root, () => editorHandle)] : []);
   const login = useQuery(whoAmIQuery()).data?.login;
   const queryClient = useQueryClient();
-  const tree = read.data?.markdown_tree as DocumentJSON | undefined;
-  const markdown = read.data?.markdown;
+  const content = read.replaced ? undefined : read.data;
+  const tree = content?.markdown_tree as DocumentJSON | undefined;
+  const markdown = content?.markdown;
   const textSource = useMemo(() => documentSourceOf(artifactId, issueKey), [artifactId, issueKey]);
   const followReference = useReferenceClick();
 
