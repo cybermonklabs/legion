@@ -34,6 +34,12 @@ import {
   newClientInstanceID,
   withoutCredentialOncePerSession,
 } from "@legion/envoy-client/transport"
+import {
+  executeShellCommand,
+  stopAllCommands as stopAllShellCommands,
+  type ShellHostAdapter,
+  type ShellSessionState,
+} from "@legion/envoy-client/shell-host"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import {
@@ -1897,6 +1903,25 @@ function startCodexThreadRuntime(
       const notifier = codexCardNotifier((item, key) =>
         deliver(item, marker === undefined ? undefined : key),
       )
+      const codexShellAdapter = (): ShellHostAdapter => {
+        const shellSession: ShellSessionState = {
+          sessionId: id.id,
+          isShuttingDown: () => stopping.signal.aborted,
+          isSessionOpen: (sid) =>
+            !stopping.signal.aborted && session !== undefined && id.id === sid,
+          isSessionCurrent: (sid) =>
+            !stopping.signal.aborted && record.session_id === sid,
+          getWorkingDirectory: () => bound.cwd,
+        }
+        return {
+          session: shellSession,
+          shellConfig: () => ({
+            shell: process.env.SHELL ?? "/bin/bash",
+            env: { ...process.env } as Record<string, string | undefined>,
+          }),
+        }
+      }
+      const codexShell = codexShellAdapter()
       const started = await startChannelSession({
         capabilities: () => CODEX_CAPABILITIES,
         client,
@@ -1963,6 +1988,8 @@ function startCodexThreadRuntime(
             state,
             tell,
             warn,
+            shellCommand: (command, line, messageId) =>
+              executeShellCommand(codexShell, id.id, command, line, { messageId }),
           }),
         reopen,
         startSignal: stopping.signal,
@@ -2005,6 +2032,7 @@ function startCodexThreadRuntime(
     })
     .finally(async () => {
       stop()
+      stopAllShellCommands()
       stopWatchingRecord()
       follower?.stop()
       stream?.stop()

@@ -77,6 +77,7 @@ import {
   type ShellHostAdapter,
   type ShellSessionState,
 } from "@legion/envoy-client/shell-host"
+import { shellCommandMessage } from "@legion/envoy-client/typed-shell"
 import {
   namedShortRegistryRemovals,
   registrationTopics,
@@ -3630,9 +3631,21 @@ export async function runEnvoyChannelServer(): Promise<void> {
         shell: process.env.SHELL ?? "/bin/bash",
         env: { ...process.env } as Record<string, string | undefined>,
       }),
-      // onContextInject is not wired here: session.show() uses kind "card"
-      // which may cause the host to trigger a model turn.  The right
-      // mechanism is host-determined and coordinated with ClaudeRuntime.
+      // show() sends kind "card": when the model is idle it triggers
+      // the next turn with the report; when busy it queues the report
+      // as an unread row for the next natural turn.  Either way the
+      // model sees the shell output exactly once and the person does
+      // not get a spurious turn just from running a command.  The card
+      // row enters the transcript, so the agent-stream runner picks it
+      // up for the live view and replay without a separate onReport.
+      async onContextInject(_sessionId, report, messageId) {
+        const text = shellCommandMessage(report)
+        await claude.show({
+          content: [{ type: "text", text }],
+          text,
+          dispatchMessageId: messageId,
+        })
+      },
     }
   }
 

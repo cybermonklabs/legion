@@ -37,6 +37,7 @@ export interface CodexShellCallbacks {
    */
   onReport?(threadId: string, report: string, messageId: string): void
   onCommandStarted?(threadId: string, command: string): void
+  onCommandFinished?(threadId: string, command: string): void
   warn?(text: string): void
 }
 
@@ -56,6 +57,9 @@ export function createCodexShellAdapter(
     shellConfig: () => defaultCodexShellConfig(),
     onCommandStarted: (threadId, claim) => {
       callbacks?.onCommandStarted?.(threadId, claim.command)
+    },
+    onCommandFinished: (threadId, command) => {
+      callbacks?.onCommandFinished?.(threadId, command)
     },
     onContextInject: callbacks?.onContextInject,
     onReport: callbacks?.onReport,
