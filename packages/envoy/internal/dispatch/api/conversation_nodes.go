@@ -73,10 +73,11 @@ func (s *server) commitConversationChange(ctx context.Context, tx pgx.Tx, writer
 	if err != nil {
 		return err
 	}
+	ctx, digests := graphstore.WithSpecEvents(ctx, s.deps.Events, writer)
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	s.publish(ctx, event)
+	s.publish(ctx, append([]model.Event{event}, digests()...)...)
 	return nil
 }
 

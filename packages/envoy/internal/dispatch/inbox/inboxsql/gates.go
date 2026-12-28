@@ -4,6 +4,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -58,13 +59,13 @@ const IssueGateSteps = `case when ` + IssueGateRoot + ` then ` + gateStoredSteps
 // beside the latest version number.
 var GateArtifactsTerms = `
 	with gate_issues as (
-		select i.key, ` + IssueGateSteps + ` as steps
+		select i.key, ` + IssueGateSteps + ` as steps, ` + graphstore.RequirementsAsNodesSQL("i.key") + ` as marked
 		from issues i join projects p on p.key = i.project_key where i.key = any($1::text[])
 	), gate_artifacts as (
-		select i.key, a.id, a.kind, a.is_primary, ` + AliasedVerificationRole + ` as is_verification
+		select i.key, a.id, a.kind, a.is_primary, case when i.marked then a.is_primary else ` + AliasedVerificationRole + ` end as is_verification
 		from gate_issues i join artifacts a on a.issue_key = i.key
-		where (a.is_primary and (cardinality(i.steps) = 0 or '` + model.GatedStepSpec + `' = any(i.steps)))
-		   or (` + AliasedVerificationRole + ` and '` + model.GatedStepCriteria + `' = any(i.steps))
+		where (a.is_primary and (i.marked or cardinality(i.steps) = 0 or '` + model.GatedStepSpec + `' = any(i.steps)))
+		   or (not i.marked and ` + AliasedVerificationRole + ` and '` + model.GatedStepCriteria + `' = any(i.steps))
 	)
 `
 

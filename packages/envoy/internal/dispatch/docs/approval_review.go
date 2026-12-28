@@ -76,7 +76,7 @@ func StandingDesignVersionSQL(artifactID string) string {
 }
 
 // ReviewColumns selects one artifact_reviews row in the order ScanReview reads it.
-const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carries_version, actor, reason, ask_id::text, created_at, event_seq, content_sha256, content_sha256_source, parent_issue_key`
+const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carries_version, actor, reason, ask_id::text, created_at, event_seq, content_sha256, content_sha256_source, parent_issue_key, query_revision`
 
 // ReviewOrder sorts a document's reviews newest first by the order their events committed: the
 // event sequence each review kept on its document's owner, then, for a review recorded before the
@@ -98,7 +98,7 @@ const ReviewOrder = `event_seq desc nulls last, created_at desc, artifact_review
 func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 	var review model.ArtifactReview
 	var actor []byte
-	if err := row.Scan(&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source, &review.ParentIssueKey); err != nil {
+	if err := row.Scan(&review.ID, &review.ArtifactID, &review.Version, &review.State, &review.Kind, &review.CarriesVersion, &actor, &review.Reason, &review.AskID, &review.CreatedAt, &review.EventSeq, &review.ContentSHA256, &review.ContentSHA256Source, &review.ParentIssueKey, &review.QueryRevision); err != nil {
 		return model.ArtifactReview{}, err
 	}
 	if err := json.Unmarshal(actor, &review.Actor); err != nil {
@@ -134,28 +134,32 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 // the default logger as it is when the batch runs. A caller joined to a service's transaction
 // queues through its ledger instead (Ledger.QueueReview), whose warning goes to that service's.
 func QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
+	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, nil, written)
 }
 
 // QueueReview is the package's QueueReview for a caller joined to this ledger's transaction, its
 // warning going to the logger of the service that joined it (Join), or where the default points
 // for a ledger of no service.
 func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
+	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, nil, written)
+}
+
+func (l *Ledger) QueueRequestedReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, document model.AskApprovalDocument, state string, actor model.Actor, reason, askID *string, written func(model.ArtifactReview, model.Event)) error {
+	return queueReview(l.logger(), b, broker, artifact, document.Version, state, ReviewKindPerson, actor, reason, askID, nil, nil, document.QueryRevision, written)
 }
 
 // PlanParentReview queues an exact-version approval and publishes its event after commit.
 func (l *Ledger) PlanParentReview(ctx context.Context, broker *events.Broker, artifact model.Artifact, version int, parent string, actor model.Actor, reason string, written func(model.ArtifactReview, model.Event)) error {
 	sink := eventSink(ctx)
 	return l.Queue(func(b *store.WriteBatch) error {
-		return queueReview(l.logger(), b, broker, artifact, version, "approved", ReviewKindParentOwner, actor, &reason, nil, nil, &parent, func(review model.ArtifactReview, event model.Event) {
+		return queueReview(l.logger(), b, broker, artifact, version, "approved", ReviewKindParentOwner, actor, &reason, nil, nil, &parent, nil, func(review model.ArtifactReview, event model.Event) {
 			sink(event)
 			written(review, event)
 		})
 	})
 }
 
-func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, parentIssueKey *string, written func(model.ArtifactReview, model.Event)) error {
+func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, parentIssueKey *string, queryRevision *int64, written func(model.ArtifactReview, model.Event)) error {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
 		return fmt.Errorf("encode review actor: %w", err)
@@ -168,9 +172,9 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 	var review model.ArtifactReview
 	var event model.Event
 	b.Queue("", `
-		insert into artifact_reviews (id, artifact_id, version, state, kind, carries_version, actor, reason, ask_id, parent_issue_key)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-		returning `+ReviewColumns, id, artifact.ID, version, state, kind, carriesVersion, actorJSON, reason, askID, parentIssueKey).QueryRow(func(row pgx.Row) error {
+		insert into artifact_reviews (id, artifact_id, version, state, kind, carries_version, actor, reason, ask_id, parent_issue_key, query_revision)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		returning `+ReviewColumns, id, artifact.ID, version, state, kind, carriesVersion, actorJSON, reason, askID, parentIssueKey, queryRevision).QueryRow(func(row pgx.Row) error {
 		scanned, err := ScanReview(row)
 		if err != nil {
 			return fmt.Errorf("insert artifact review: %w", err)

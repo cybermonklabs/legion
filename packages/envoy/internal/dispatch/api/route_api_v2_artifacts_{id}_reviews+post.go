@@ -38,6 +38,7 @@ var _ = declareRow(func(s *server) routeRow {
 			undeclaredKeyRefusal, documentMissingRefusal, issueClosedRefusal, documentDeletedRefusal, artifactNotDocumentRefusal,
 			valuePastBoundRefusal, noSettledVersionRefusal, reviewInvalidRefusal,
 			reasonMissingRefusal,
+			{Condition: apicode.ReviewSnapshotMoved, Code: apicode.SnapshotMoved},
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
 			specFormBrokenRefusal,
 		},

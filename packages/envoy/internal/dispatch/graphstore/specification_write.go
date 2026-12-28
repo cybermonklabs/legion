@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -93,15 +95,72 @@ func finishSpecWrites(ctx context.Context, tx pgx.Tx, issues []string) error {
 		if err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `update spec_query_heads h set
-			revision=h.revision+1+greatest(c.prior-h.fact_count,0),fact_count=c.total,digest=$2,definition=$3
-			from (`+SpecFactCounts+`) c where h.issue_key=$1`, issue, SpecDigest(SpecRecord(query)), SpecDefinition)
+		digest := SpecDigest(SpecRecord(query))
+		var changed bool
+		err = tx.QueryRow(ctx, `with prior_head as materialized (
+			select digest from spec_query_heads where issue_key=$1
+		)
+		update spec_query_heads h set revision=h.revision+1+greatest(c.prior-h.fact_count,0),
+			fact_count=c.total,digest=$2,definition=$3
+			from (`+SpecFactCounts+`) c,prior_head p where h.issue_key=$1
+			returning p.digest<>$2 and `+RequirementsAsNodesSQL("h.issue_key"), issue, digest, SpecDefinition).Scan(&changed)
 		if err != nil {
-			return err
+			return fmt.Errorf("update the locked specification of %s: %w", issue, err)
 		}
-		if tag.RowsAffected() != 1 {
-			return fmt.Errorf("lost the locked specification of %s", issue)
+		if changed {
+			if err := appendSpecDigest(ctx, tx, issue, digest); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
+}
+
+type specEventsKey struct{}
+
+type specEvents struct {
+	broker *events.Broker
+	actor  model.Actor
+	stored []model.Event
+}
+
+// WithSpecEvents captures the digest events the caller publishes after commit.
+func WithSpecEvents(ctx context.Context, broker *events.Broker, actor model.Actor) (context.Context, func() []model.Event) {
+	out := &specEvents{broker: broker, actor: actor.Recorded()}
+	return context.WithValue(ctx, specEventsKey{}, out), func() []model.Event { return out.stored }
+}
+
+func appendSpecDigest(ctx context.Context, tx pgx.Tx, issue, digest string) error {
+	var id, name string
+	var version int
+	var approved *int
+	var approvedDigest *string
+	err := tx.QueryRow(ctx, `select a.id::text,a.name,
+		coalesce((select max(number) from artifact_versions where artifact_id=a.id),0),
+		case when r.state='approved' and r.query_revision is not null then r.version end,
+		case when r.state='approved' and r.query_revision is not null then r.content_sha256 end
+		from artifacts a left join lateral (
+			select state, version, query_revision, content_sha256 from artifact_reviews
+			where artifact_id=a.id order by event_seq desc nulls last,created_at desc,id desc limit 1
+		) r on true where a.issue_key=$1 and a.is_primary`, issue).Scan(&id, &name, &version, &approved, &approvedDigest)
+	if err != nil {
+		return fmt.Errorf("read the reviewed specification of %s: %w", issue, err)
+	}
+	out, _ := ctx.Value(specEventsKey{}).(*specEvents)
+	if out == nil {
+		out = &specEvents{broker: events.NewBroker(), actor: model.Actor{Kind: "system", ID: "specification"}}
+	}
+	event, err := out.broker.Append(ctx, tx, model.Event{
+		IssueKey: &issue, Type: "artifact.digest", Actor: out.actor,
+		Payload: map[string]any{
+			"artifact_id": id, "name": name, "version": version, "content_sha256": digest,
+			"approval_current": approvedDigest != nil && *approvedDigest == digest,
+			"approved_version": approved, "approved_sha256": approvedDigest,
+		},
+	})
+	if err != nil {
+		return err
+	}
+	out.stored = append(out.stored, event)
 	return nil
 }

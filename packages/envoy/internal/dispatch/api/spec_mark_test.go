@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -301,4 +302,60 @@ func TestADigestChangingWriteAppendsArtifactDigest(t *testing.T) {
 	check(2)
 	requireTaken(t, "remove the settled requirement", conversationOperation(r.issue.Key, map[string]any{"op":"delete", "node":proposal.Address}, r.asAlice), http.StatusOK)
 	check(3)
+}
+
+func TestAnApprovalOnAMarkedIssueStandsByDigestNotVersion(t *testing.T) {
+	t.Parallel()
+	r := markedSpecRig(t)
+	written := createConversationNode(t, r, r.asAlice, requirementFrom(conversationSource(t, r, true))).Nodes[0]
+	issue, artifact := r.issue.Key, r.issue.PrimaryArtifactID
+	current := func(want string) {
+		t.Helper()
+		res := r.asAlice(http.MethodGet, "/api/v1/artifacts/"+artifact, nil)
+		requireTaken(t, "read the latest review", res, http.StatusOK)
+		approval := decodeBody[struct{ Approval model.ArtifactApproval }](t, res).Approval
+		if approval.State != want || approval.DigestOwed == nil || *approval.DigestOwed || approval.CurrentSHA256 != currentSpecification(t, r).Digest {
+			t.Fatalf("want %s against the current digest, got %+v", want, approval)
+		}
+	}
+	review := func(state string) {
+		t.Helper()
+		before := currentSpecification(t, r)
+		response := r.asAlice(http.MethodPost, "/api/v2/artifacts/"+artifact+"/reviews", map[string]any{
+			"state": state, "reason": "Compare the count", "query_revision":before.Revision,
+		})
+		requireTaken(t, "review the specification", response, http.StatusCreated)
+		stored := decodeBody[model.ArtifactReview](t, response)
+		if stored.ContentSHA256 == nil || *stored.ContentSHA256 != before.Digest || stored.QueryRevision == nil || *stored.QueryRevision != before.Revision {
+			t.Fatalf("document hash displaced the reviewed digest: %+v", stored)
+		}
+	}
+	edit := func(text string) {
+		t.Helper()
+		createConversationNode(t, r, r.asAlice, map[string]any{"op":"text", "node":written.Address, "text":text})
+	}
+	review("approved")
+	current("approved")
+	uploadDocument(t, r.handler, "/api/v1/issues/"+issue, "spec.md", "A note about the count.\n")
+	current("approved")
+	edit("Retain nine rows after reload")
+	current("stale")
+	edit("Retain ten rows after reload")
+	current("approved")
+	review("changes_requested")
+	current("changes_requested")
+	edit("Retain nine rows after reload")
+	edit("Retain ten rows after reload")
+	current("changes_requested")
+	review("approved")
+	current("approved")
+	editions := 0
+	for _, event := range issueEvents(t, r.handler, issue) {
+		if event.Type == "artifact.changes_requested" {
+			editions++
+		}
+	}
+	if editions != 1 {
+		t.Fatalf("recorded %d requests for changes, want one", editions)
+	}
 }

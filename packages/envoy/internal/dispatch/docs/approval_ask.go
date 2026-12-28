@@ -213,6 +213,10 @@ func EncodeApproval(approval *model.AskApproval) ([]byte, error) {
 func ApprovalQuestion(documents []model.AskApprovalDocument, summary string) string {
 	named := make([]string, 0, len(documents))
 	for _, document := range documents {
+		if document.QueryRevision != nil {
+			named = append(named, fmt.Sprintf("%s (revision %d, SHA-256 %s)", document.Name, *document.QueryRevision, document.QueryDigest))
+			continue
+		}
 		named = append(named, fmt.Sprintf("%s (version %d)", document.Name, document.Version))
 	}
 	question := "Approve " + joinWithAnd(named) + "?"

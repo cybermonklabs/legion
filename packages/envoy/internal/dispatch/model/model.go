@@ -1457,6 +1457,7 @@ func RoleOfDocumentSlug(slug string) string {
 type ArtifactReview struct {
 	ID                  string    `json:"id"`
 	ArtifactID          string    `json:"artifact_id"`
+	QueryRevision       *int64    `json:"query_revision,omitempty"`
 	Version             int       `json:"version"`
 	State               string    `json:"state"`
 	Kind                string    `json:"kind"`
@@ -1489,6 +1490,9 @@ type ArtifactApproval struct {
 	State               string                `json:"state"`
 	LatestVersion       int                   `json:"latest_version"`
 	Version             *int                  `json:"version,omitempty"`
+	QueryRevision       *int64                `json:"query_revision,omitempty"`
+	CurrentSHA256       string                `json:"current_sha256,omitempty"`
+	DigestOwed          *bool                 `json:"digest_owed,omitempty"`
 	By                  *Actor                `json:"by,omitempty"`
 	At                  *string               `json:"at,omitempty"`
 	Seq                 *int64                `json:"seq,omitempty"`
@@ -2336,6 +2340,8 @@ type AskApprovalDocument struct {
 	Name             string `json:"name"`
 	Version          int    `json:"version"`
 	RequestedVersion int    `json:"requested_version"`
+	QueryRevision    *int64 `json:"query_revision,omitempty"`
+	QueryDigest      string `json:"query_digest,omitempty"`
 }
 
 // MarshalJSON writes the approval with its four lead fields taken from Documents[0], whatever

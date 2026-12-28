@@ -1,0 +1,13 @@
+{
+  "basis": "Both review triggers attach to artifact_reviews. Their function reads saved snapshots only at invocation.",
+  "mode": "transactional",
+  "allowed": [
+    "artifact_reviews"
+  ],
+  "required": [
+    "artifact_reviews"
+  ],
+  "first": [
+    "artifact_reviews"
+  ]
+}

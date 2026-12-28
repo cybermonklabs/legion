@@ -3,6 +3,9 @@ package apicode
 import "net/http"
 
 var (
+	SnapshotMoved       = both("SNAPSHOT_MOVED", http.StatusConflict)
+	ReviewSnapshotMoved = Condition{"the named revision of the specification is missing or no longer current"}
+
 	SnapshotNotStored = both("SNAPSHOT_NOT_STORED", http.StatusNotFound)
 	SnapshotMissing   = Condition{"no review or approval request stored the requested specification revision"}
 

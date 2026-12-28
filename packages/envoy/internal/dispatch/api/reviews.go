@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
+	"github.com/sjawhar/envoy/internal/dispatch/specquery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
@@ -171,10 +172,15 @@ func scanOpenApprovalRequest(row pgx.Row) (string, openApprovalRequest, error) {
 type approvalFacts struct {
 	reviews  map[string]model.ArtifactReview
 	requests map[string]openApprovalRequest
+	digests  map[string]string
 }
 
 func applyApprovals(id string, latest int, retired bool, facts approvalFacts) *model.ArtifactApproval {
 	approval := &model.ArtifactApproval{State: "draft", LatestVersion: latest}
+	digest, marked := facts.digests[id]
+	if marked {
+		approval.CurrentSHA256, approval.DigestOwed = digest, new(bool)
+	}
 	if review, ok := facts.reviews[id]; ok {
 		version := review.Version
 		at := review.CreatedAt.UTC().Format(time.RFC3339Nano)
@@ -189,10 +195,13 @@ func applyApprovals(id string, latest int, retired bool, facts approvalFacts) *m
 		approval.CarriesVersion = review.CarriesVersion
 		approval.ContentSHA256 = review.ContentSHA256
 		approval.ContentSHA256Source = review.ContentSHA256Source
+		approval.QueryRevision = review.QueryRevision
 		switch {
 		case review.State == "changes_requested":
 			approval.State = "changes_requested"
-		case review.Version == latest && !retired:
+		case marked && !retired && review.QueryRevision != nil && review.ContentSHA256 != nil && *review.ContentSHA256 == digest:
+			approval.State = "approved"
+		case !marked && review.Version == latest && !retired:
 			approval.State = "approved"
 		default:
 			approval.State = "stale"
@@ -237,7 +246,23 @@ func queueApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifa
 }
 
 func queueApprovalFacts(ctx context.Context, b *pgx.Batch, keys []string, reviews, requests, requestsAtCut string) approvalFacts {
-	facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}}
+	facts := approvalFacts{reviews: map[string]model.ArtifactReview{}, requests: map[string]openApprovalRequest{}, digests: map[string]string{}}
+	current := `select a.id::text, h.digest from artifacts a join spec_query_heads h on h.issue_key=a.issue_key
+		where a.is_primary and ` + graphstore.RequirementsAsNodesSQL("a.issue_key") + ` and a.id=any($1::uuid[])`
+	if reviews == inboxsql.GateReviews {
+		current = inboxsql.GateArtifactsTerms + `select a.id::text, h.digest from gate_artifacts a
+			join gate_issues i on i.key=a.key join spec_query_heads h on h.issue_key=i.key where a.is_primary and i.marked`
+	}
+	b.Queue(current, keys).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var id, digest string
+			if err := rows.Scan(&id, &digest); err != nil {
+				return err
+			}
+			facts.digests[id] = digest
+		}
+		return rows.Err()
+	})
 	b.Queue(reviews, keys).Query(func(rows pgx.Rows) error {
 		return scanLatestReviews(rows, facts.reviews)
 	})
@@ -296,6 +321,7 @@ type createArtifactReviewInput struct {
 	Actor  *model.Actor `json:"actor"`
 	State  string       `json:"state" required:"true"`
 	Reason *string      `json:"reason"`
+	QueryRevision *int64 `json:"query_revision"`
 }
 
 func (s *server) createArtifactReview(w http.ResponseWriter, r *http.Request) {
@@ -330,6 +356,26 @@ func (s *server) recordArtifactReview(w http.ResponseWriter, r *http.Request, ve
 		readVersion = &number
 	}
 	s.recordReview(w, r, actor, input, readVersion)
+}
+
+func bindSpecification(ctx context.Context, tx pgx.Tx, artifact model.Artifact, document *model.AskApprovalDocument, direct bool, revision *int64) error {
+	if !artifact.Primary || artifact.IssueKey == nil {
+		return nil
+	}
+	issue := *artifact.IssueKey
+	marked, err := graphstore.Marked(ctx, tx, issue)
+	if err != nil || !marked {
+		return err
+	}
+	saved, err := specquery.Snapshot(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	if direct && (revision == nil || *revision != saved.Revision) {
+		return errorf(apicode.SnapshotMoved, "reload the specification and review its current revision %d", saved.Revision)
+	}
+	document.QueryRevision, document.QueryDigest = &saved.Revision, saved.Digest
+	return nil
 }
 
 func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor model.Actor, input createArtifactReviewInput, readVersion *int) {
@@ -399,6 +445,9 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 			return
 		}
 		reviewed = *entry
+	} else if err := bindSpecification(r.Context(), tx, artifact, &reviewed, true, input.QueryRevision); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	recorded := reviewed.Version
 	if readVersion != nil && *readVersion != recorded {
@@ -468,7 +517,7 @@ func (s *server) queueApprovalReviews(
 		}
 		reviewEvent := new(model.Event)
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			return ledger.QueueReview(b, s.deps.Events, reviewed, document.Version, state, docs.ReviewKindPerson,
+			return ledger.QueueRequestedReview(b, s.deps.Events, reviewed, document, state,
 				actor, reason, askID, func(written model.ArtifactReview, event model.Event) {
 					*review, *reviewEvent = written, event
 				})
@@ -586,6 +635,10 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	}
 	documents := []model.AskApprovalDocument{
 		{ArtifactID: artifact.ID, Name: artifact.Name, Version: version, RequestedVersion: version},
+	}
+	if err := bindSpecification(r.Context(), tx, artifact, &documents[0], false, nil); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
 	if input.IncludeVerification {
 		verification, err := s.verificationDocumentFor(r.Context(), tx, *artifact.IssueKey)
@@ -846,6 +899,15 @@ func (s *server) renewApprovalAsk(
 			"the approval request already waits on the human, asking %q, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary",
 			open.Question)
 	case waitingOn == "agent":
+		for i := range renewed {
+			for _, next := range documents {
+				if next.ArtifactID == renewed[i].ArtifactID && next.QueryRevision != nil &&
+					(renewed[i].QueryRevision == nil || *renewed[i].QueryRevision != *next.QueryRevision) {
+					renewed[i].QueryRevision, renewed[i].QueryDigest = next.QueryRevision, next.QueryDigest
+					changed = true
+				}
+			}
+		}
 		if changed {
 			if err := docs.RewriteApprovalAsk(ctx, tx, s.deps.Events, open, actor, renewed, summary, s.deps.Origins); err != nil {
 				return nil, err
