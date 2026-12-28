@@ -1,0 +1,41 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_service.go
++++ b/packages/envoy/internal/dispatch/outbox/role_service.go
+@@ -155,7 +155,12 @@
+ }
+ 
+ func endUntakenSend(ctx context.Context, deps Deps, holder uuid.UUID, event model.Event, dest destination, end error) error {
+-	return inHolderTransaction(ctx, deps, holder, func(tx pgx.Tx) (holderWrite, error) {
++	apart, err := deps.Store.Pool.Begin(ctx)
++	if err != nil {
++		return err
++	}
++	defer func() { _ = apart.Rollback(ctx) }()
++	alone := func(tx pgx.Tx) (holderWrite, error) {
+ 		first, doubt, reason, err := readRoleTries(ctx, tx, event.ID, dest.role)
+ 		if err != nil {
+ 			return holderWrite{}, fmt.Errorf("read the tries of the role's copy: %w", err)
+@@ -165,13 +170,20 @@
+ 			known = rolesend.TellCopyAnswer(doubt, ended.answer)
+ 		}
+ 		commit, err := deps.QueueUndelivered(ctx, tx, rolesend.End{Role: dest.role, Known: known, EventID: event.ID, FirstTried: first})
+-		if err != nil {
+-			return holderWrite{}, err
+-		}
++		return holderWrite{commitComment: commit}, err
++	}
++	told, err := alone(apart)
++	if err != nil {
++		return err
++	}
++	if err := told.commitComment(ctx, func(context.Context, pgx.Tx) error { return nil }); err != nil {
++		return err
++	}
++	return inHolderTransaction(ctx, deps, holder, func(tx pgx.Tx) (holderWrite, error) {
+ 		_, err = tx.Exec(ctx, `
+ 			update events set refused_destinations = coalesce(refused_destinations, '{}'::jsonb) || jsonb_build_object($2::text, $3::text)
+ 			where id = $1
+ 		`, event.ID, dest.subject, end.Error())
+-		return holderWrite{commitComment: commit}, err
++		return holderWrite{}, err
+ 	})
+ }

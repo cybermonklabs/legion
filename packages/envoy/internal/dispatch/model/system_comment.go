@@ -44,20 +44,14 @@ type SendBegan string
 const (
 	// NeverTried is a post that ended before its first try.
 	NeverTried SendBegan = "It was never tried"
-	// FirstTryUnknown is a post that an older build tried without a record of when.
+	// FirstTryUnknown is a send that an older build tried, or may have, without a record of when.
 	FirstTryUnknown SendBegan = "The time of its first try is not known"
 )
 
-// FirstTriedAt is a post whose first try left at.
+// FirstTriedAt is a send whose first try left at.
 func FirstTriedAt(at time.Time) SendBegan {
 	return SendBegan("It was first tried at " + CommentTime(at))
 }
-
-// FirstKeptAt is an event whose first copy was kept for the role at.
-func FirstKeptAt(at time.Time) SendBegan { return SendBegan("It was first kept at " + CommentTime(at)) }
-
-// WrittenAt is an event that ended without a keep. Dispatch does not know when it first tried one.
-func WrittenAt(at time.Time) SendBegan { return SendBegan("It was written at " + CommentTime(at)) }
 
 // MayHaveArrivedAdvice is what a comment advises about a send that may have arrived.
 const MayHaveArrivedAdvice = "An agent that held this role may have received it and acted on it. " +

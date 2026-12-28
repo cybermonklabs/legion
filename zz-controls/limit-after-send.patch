@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/dispatch/outbox/role_expiry.go
++++ b/packages/envoy/internal/dispatch/outbox/role_expiry.go
+@@ -287,8 +287,6 @@
+ 		switch {
+ 		case forward.skip != "":
+ 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
+-		case !held.controllerFeed && pastRoleLimit(held.triedFor, deps.now().Sub(claimedAt)):
+-			cannot = append(cannot, cannotKeep{held: held, tell: rolesend.TellCopyPastLimit})
+ 		case forward.err != nil:
+ 			deps.countRoleForwardHeld(forward.heldState)
+ 			slog.Info("dispatch outbox: an expired copy waits for its role's holder",
+@@ -329,6 +327,10 @@
+ 			verdict = sendVerdict{outcome: sendRefused}
+ 		default:
+ 			verdict = judgeSend(ctx, deps, err, "the stand-in of an expired copy", attrs...)
++		}
++		if !item.held.controllerFeed && verdict.outcome != sendReached && pastRoleLimit(item.held.triedFor, deps.now().Sub(claimedAt)) {
++			cannot = append(cannot, cannotKeep{held: item.held, tell: rolesend.TellCopyPastLimit})
++			continue
+ 		}
+ 		switch verdict.outcome {
+ 		case sendReached:

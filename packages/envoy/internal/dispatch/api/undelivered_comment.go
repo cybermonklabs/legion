@@ -74,9 +74,9 @@ func readUndelivered(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent und
 	if err != nil {
 		return undeliveredSend{}, false, err
 	}
-	sent = undeliveredSend{owner: ownerOf(event.owner()), what: event.name(), began: model.WrittenAt(event.writtenAt), stopped: event.stopped}
-	if !end.FirstKept.IsZero() {
-		sent.began = model.FirstKeptAt(end.FirstKept)
+	sent = undeliveredSend{owner: ownerOf(event.owner()), what: event.name(), began: model.FirstTryUnknown, stopped: event.stopped}
+	if !end.FirstTried.IsZero() {
+		sent.began = model.FirstTriedAt(end.FirstTried)
 	}
 	return sent, true, nil
 }
