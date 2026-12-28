@@ -592,8 +592,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (delivery.consumerLease), the two delivery durables and the Legion state intake's
 //     legion-state-events.
 //   - meaning-vectors-fill: the meaning vector fill (api.RunMeaningVectorsFill).
-//   - search-items-fill: the BM25 counts fill (api.RunBM25CountsFill).
-//   - search-word-counts-fill: the search word counts' walk (api.RunSearchWordCountsFill), which
+//   - search-items-fill: the BM25 counts fill (api.RunSearchCounts).
+//   - search-word-counts-fill: the search word counts' walk (api.RunSearchCounts), which
 //     follows the BM25 counts fill in one job on one caller.
 //   - parent-status-repair-once-ready, retire-plain-refresh-tokens, restore-decided-wordings and
 //     fill-review-content-hashes: the four sequential boot repairs (bootRepairJobs in
@@ -665,10 +665,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Each caller of a process's roles reserves one of these connections by name before the server
 // starts any of its loops, whether or not this configuration runs that loop (LeaseCallers.For,
-// cmd/dispatch/startup_leases.go), and the server refuses to serve unless it reserved as many as
-// LeaseCallersFor counts for its roles (LeaseCallers.Complete). So a leased loop or a hold added
-// without raising the count, and a count raised without a caller, stops the process at its start
-// rather than leaving a renewal to wait behind a pass that runs for minutes.
+// cmd/dispatch/startup_leases.go), and the server refuses to serve unless the reservations are exactly the callers its roles declare (LeaseCallers.Complete).
+// So a leased loop or a hold added without a declared caller, and a declared caller that reserves
+// nothing, stops the process at its start rather than leaving a renewal to wait behind a pass that
+// runs for minutes.
 //
 // The check sees only callers that reserve a name. For hands every name the same pool, so a
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
@@ -730,7 +730,7 @@ func (p *Pool) openLeases() (*pgxpool.Pool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if LeaseCallersFor(p.roles) == 0 {
-		return nil, fmt.Errorf("%w: pool lease has no caller for roles %s", ErrPoolOutsideRoles, p.roles)
+		return nil, poolTable[leasesPool].noCaller(p.roles)
 	}
 	opened, err := p.openSeparateForRoleLocked(&p.leases, poolTable[leasesPool], p.poolSizes[leasesPool], nil)
 	if err == nil {
@@ -803,23 +803,33 @@ func (c *LeaseCallers) Reserved() []string {
 	return slices.Clone(c.reserved)
 }
 
-// Complete checks that as many callers reserved as LeaseCallersFor counts for the registry's roles,
-// and names each reservation when they differ. The process checks this before opening the database
-// and starting any loop, and refuses to serve on its error: a caller short of a connection waits for
-// one for as long as the longest pass, which is minutes for the compaction, and a connection short
-// of a caller is one the process counts (ConnectionsFor) and nothing uses. It checks that count, not
-// the size the pool opened at, so it holds in a test process whose connection budget opened the pool
-// smaller (ScaledPoolSizes) too: what it checks is the wiring a deployment runs, and that process's
-// callers take turns at the connections its budget left them.
-func (c *LeaseCallers) Complete() error {
+// Complete checks that the reservations and the declared callers are the same set, and names the
+// difference when they are not. The process checks this before opening the database and starting
+// any loop, and refuses to serve on its error: a caller short of a connection waits for one for as
+// long as the longest pass, which is minutes for the compaction, and a connection short of a
+// caller is one the process counts (ConnectionsFor) and nothing uses. It checks the declared
+// callers, not the pool's size, so it holds in a test process whose connection budget opened the
+// pool smaller (ScaledPoolSizes) too: what it checks is the wiring a deployment runs, and that
+// process's callers take turns at the connections its budget left them.
+func (c *LeaseCallers) Complete(declared []string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	counted := LeaseCallersFor(c.roles)
-	if len(c.reserved) == counted {
+	var missing, undeclared []string
+	for i, name := range declared {
+		if !slices.Contains(c.reserved, name) && !slices.Contains(declared[:i], name) {
+			missing = append(missing, name)
+		}
+	}
+	for _, name := range c.reserved {
+		if !slices.Contains(declared, name) {
+			undeclared = append(undeclared, name)
+		}
+	}
+	if len(missing) == 0 && len(undeclared) == 0 {
 		return nil
 	}
-	return fmt.Errorf("lease callers for roles %s: %d reserved, %d counted by store.LeaseCallersFor; reserved: %q",
-		c.roles, len(c.reserved), counted, c.reserved)
+	return fmt.Errorf("lease callers for roles %s: %d reserved, %d declared; reserved: %q; missing: %q; undeclared: %q",
+		c.roles, len(c.reserved), len(declared), c.reserved, missing, undeclared)
 }
 
 // LeasePool is the handle For returns. It opens the lease pool on demand, once the registry is

@@ -21,12 +21,6 @@ type PauseLines struct {
 	Paused, Continues, ReadError string
 }
 
-var keywordPauseLines = PauseLines{
-	Paused:    "dispatch: the keyword fill paused: database load reached the bound",
-	Continues: "dispatch: the keyword fill continues: database load fell below the bound",
-	ReadError: "dispatch: the keyword fill could not read database load",
-}
-
 // NewPause returns the wait a fill makes before each batch: it returns once signal reads fewer than
 // bound busy clients, and reads signal at most once a second. A read that fails counts as load.
 func NewPause(signal LoadSignal, bound int, c clock.Clock, logger *slog.Logger, lines PauseLines) func(context.Context) error {

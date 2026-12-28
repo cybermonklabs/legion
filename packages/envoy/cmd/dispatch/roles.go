@@ -177,6 +177,16 @@ var jobs = [...]struct {
 	jobPrivateProjects:                {"private projects", workerRole, nil, nil},
 }
 
+func leaseCallersOf(set roles.Set) []string {
+	callers := make([]string, 0, store.LeaseCallersFor(set))
+	for _, job := range jobs {
+		if set&job.roles != 0 {
+			callers = append(callers, job.callers...)
+		}
+	}
+	return callers
+}
+
 type bootLeases struct {
 	jobs            [len(jobs)]*store.LeasePool
 	keywordFill     *store.RawLeasePool

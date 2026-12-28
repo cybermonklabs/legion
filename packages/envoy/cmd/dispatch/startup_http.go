@@ -149,8 +149,7 @@ func (state *startupState) prepareServer() {
 				if err := textversions.Run(ctx, textversions.Config{
 					Leases:         leases.keywordFill,
 					Horizon:        background.EventHorizon(),
-					LoadSignal:     textversions.NewLoadSignal(leases.keywordFill),
-					PauseBackends:  boot.TextFillPauseBackends,
+					Pause:          state.fillPause(leases.keywordFill, keywordPauseLines),
 					Serving:        serving,
 					Events:         textVersionsEventsWake,
 					Released:       textVersionsReleasedWake,

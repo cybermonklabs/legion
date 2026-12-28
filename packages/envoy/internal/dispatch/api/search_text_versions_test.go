@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -390,14 +391,14 @@ func runKeywordFill(t *testing.T, server keywordServer, leases *store.RawLeasePo
 	serving := make(chan struct{})
 	close(serving)
 	config := textversions.Config{
-		Leases:        leases,
-		Horizon:       events.NewHorizon(server.database.Pool),
-		LoadSignal:    textversions.NewLoadSignal(leases),
-		PauseBackends: textversions.DefaultPauseBackends,
-		Serving:       serving,
+		Leases:  leases,
+		Horizon: events.NewHorizon(server.database.Pool),
+		Serving: serving,
 	}
 	return textversionstest.StartFill(t, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
 		config.Events, config.Logger = wake, logger
+		config.Pause = textversions.NewPause(textversions.NewLoadSignal(leases), textversions.DefaultPauseBackends, clock.Real(), logger,
+			textversions.PauseLines{Paused: "paused", Continues: "continues", ReadError: "could not read database load"})
 		return textversions.Run(ctx, config)
 	})
 }

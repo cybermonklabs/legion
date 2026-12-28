@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -45,36 +46,139 @@ func (f *timelineFixture) payload(value any) map[string]any {
 
 //nolint:paralleltest // migratedStore leases one shared event store and refuses concurrent tests.
 func TestACheckResultIsItsRecordingIssuesOwn(t *testing.T) {
-	store := migratedStore(t)
-	holdTimelineRefreshes(t, store)
+	store, before := stoppedTimelineCheckStore(t)
 	recordingIssueFixture(t, store).send(store)
-	refreshTimeline(t, store)
+	refreshCheckTimeline(t, store)
 	checkResultIsItsRecordingIssuesOwn(t, store)
+	checkTimelineRefreshCompletions(t, store, before, 3)
 }
 
 //nolint:paralleltest // migratedStore leases one shared event store and refuses concurrent tests.
 func TestAResultRecordedOnAPrivateIssueReachesNoPublicView(t *testing.T) {
-	store := migratedStore(t)
-	holdTimelineRefreshes(t, store)
+	store, before := stoppedTimelineCheckStore(t)
 	privateAndPublicResults(t, store).send(store)
-	refreshTimeline(t, store)
+	refreshCheckTimeline(t, store)
 	requireTrustedPrivateAndPublicResults(t, store)
 	legionReaderReadsThePublicResultAlone(t, store, "dispatch_events_public", "issue_check_results_public", "issue_events_public", "stage_visits_public")
+	checkTimelineRefreshCompletions(t, store, before, 1)
 }
 
 //nolint:paralleltest // migratedStore leases one shared event store and refuses concurrent tests.
 func TestAVisitLinksTheNextComparableCheck(t *testing.T) {
-	store := migratedStore(t)
-	holdTimelineRefreshes(t, store)
+	store, before := stoppedTimelineCheckStore(t)
 	fixture, ids := nextComparableCheckFixture(t, store)
 	fixture.send(store)
-	refreshTimeline(t, store)
+	refreshCheckTimeline(t, store)
 	visitLinksTheNextComparableCheck(t, store, ids)
+	checkTimelineRefreshCompletions(t, store, before, 1)
 }
 
 //nolint:paralleltest // migratedStore leases one shared event store and refuses concurrent tests.
 func TestCheckResultsKeepTheRowIssueFactsKeeps(t *testing.T) {
-	checkResultsKeepTheRowIssueFactsKeeps(t, migratedStoreNoReader(t))
+	store, before := stoppedTimelineCheckStore(t)
+	checkResultsKeepTheRowIssueFactsKeeps(t, store)
+	checkTimelineRefreshCompletions(t, store, before, 0)
+}
+
+type timelineCheckRefreshEvent struct {
+	queryID, kind, exceptionCode, exception string
+}
+
+func stoppedTimelineCheckStore(t *testing.T) (*telemetrytest.Store, []timelineCheckRefreshEvent) {
+	t.Helper()
+	store := migratedStore(t)
+	holdTimelineRefreshes(t, store)
+	admin := store.Client(telemetrytest.Admin)
+	started := time.Now()
+	for _, command := range []string{"STOP", "WAIT"} {
+		for _, view := range []string{timelineRefresh, timelineReconcile, ciRefresh, ciDue} {
+			statement := "SYSTEM " + command + " VIEW events." + view
+			if err := admin.Exec(t.Context(), statement); err != nil {
+				t.Fatalf("%s: %v", statement, err)
+			}
+		}
+	}
+	t.Logf("the held timeline views stopped and drained in %s", time.Since(started))
+	requireTimelineCheckViewsStopped(t, store)
+	return store, timelineCheckRefreshEvents(t, store)
+}
+
+func requireTimelineCheckViewsStopped(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	got := store.Query(t, telemetrytest.Admin, "SELECT view, status FROM system.view_refreshes WHERE database = 'events' "+
+		"AND view IN ('"+timelineRefresh+"', '"+timelineReconcile+"', '"+ciRefresh+"', '"+ciDue+"') ORDER BY view")
+	const want = "issue_ci_rows_refresh\tDisabled\nissue_timeline_rows_refresh\tDisabled\n" +
+		"timeline_changes_ci_due\tDisabled\ntimeline_changes_reconcile\tDisabled"
+	t.Logf("the held timeline refresh inventory:\n%s", got)
+	if got != want {
+		t.Fatalf("the held timeline refresh inventory:\n got %s\nwant %s", got, want)
+	}
+}
+
+func refreshCheckTimeline(t *testing.T, store *telemetrytest.Store) {
+	t.Helper()
+	admin := store.Client(telemetrytest.Admin)
+	for _, command := range []string{"REFRESH", "START", "WAIT"} {
+		statement := "SYSTEM " + command + " VIEW events." + timelineRefresh
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	if failed := store.Query(t, telemetrytest.Admin, "SELECT exception FROM system.view_refreshes WHERE database = 'events' AND view = '"+timelineRefresh+"'"); failed != "" {
+		t.Fatalf("events.%s's refresh failed: %s", timelineRefresh, failed)
+	}
+	for _, command := range []string{"STOP", "WAIT"} {
+		statement := "SYSTEM " + command + " VIEW events." + timelineRefresh
+		if err := admin.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	requireTimelineCheckViewsStopped(t, store)
+}
+
+func timelineCheckRefreshEvents(t *testing.T, store *telemetrytest.Store) []timelineCheckRefreshEvent {
+	t.Helper()
+	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "SYSTEM FLUSH LOGS"); err != nil {
+		t.Fatalf("flush timeline refresh events: %v", err)
+	}
+	rows := store.Query(t, telemetrytest.Admin, "SELECT DISTINCT query_id, type, exception_code, exception FROM system.query_log "+
+		"WHERE startsWith(log_comment, 'refresh of events."+timelineRefresh+"') "+
+		"AND ((type = 'QueryFinish' AND exception_code = 0 AND query_kind = 'Insert' "+
+		"AND has(tables, 'events."+timelineRefresh+"')) "+
+		"OR type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing')) ORDER BY query_id, type, exception_code, exception")
+	var events []timelineCheckRefreshEvent
+	for line := range strings.Lines(rows) {
+		fields := strings.SplitN(strings.TrimSuffix(line, "\n"), "\t", 4)
+		if len(fields) != 4 || fields[0] == "" {
+			t.Fatalf("invalid timeline refresh event: %q", line)
+		}
+		events = append(events, timelineCheckRefreshEvent{queryID: fields[0], kind: fields[1], exceptionCode: fields[2], exception: fields[3]})
+	}
+	return events
+}
+
+func checkTimelineRefreshCompletions(t *testing.T, store *telemetrytest.Store, before []timelineCheckRefreshEvent, want int) {
+	t.Helper()
+	baseline := make(map[[2]string]struct{}, len(before))
+	for _, event := range before {
+		baseline[[2]string{event.queryID, event.kind}] = struct{}{}
+	}
+	var completed []string
+	for _, event := range timelineCheckRefreshEvents(t, store) {
+		if _, existed := baseline[[2]string{event.queryID, event.kind}]; existed {
+			continue
+		}
+		if event.kind != "QueryFinish" {
+			t.Errorf("timeline refresh failed after the Disabled barrier: %s, query ID %s, exception code %s: %s",
+				event.kind, event.queryID, event.exceptionCode, event.exception)
+			continue
+		}
+		completed = append(completed, event.queryID)
+	}
+	t.Logf("timeline refresh completions after the Disabled barrier: %d, query IDs %v; baseline refresh events %v", len(completed), completed, before)
+	if len(completed) != want {
+		t.Errorf("timeline refresh completions after the Disabled barrier: got %d, want %d", len(completed), want)
+	}
 }
 
 func TestEveryCheckRunHasItsStageRecord(t *testing.T) {
@@ -323,7 +427,7 @@ func checkResultIsItsRecordingIssuesOwn(t *testing.T, store *telemetrytest.Store
 	restore := changedFeed(t, store, "check_results_mv", "if(f.result_issue = '', f.project, splitByChar('-', f.result_issue)[1]) AS project", "f.project AS project")
 	truncateChanges()
 	refillCheckResults(t, store)
-	refreshTimeline(t, store)
+	refreshCheckTimeline(t, store)
 	if got, want := store.Query(t, telemetrytest.Reader, public), publicProject+"\t"+privateIssue+"\ttester\t['cross-private']"; got != want {
 		t.Errorf("control: with results keyed by their check's project, legion_reader reads public visits %q, want %q", got, want)
 	}
@@ -345,7 +449,7 @@ func checkResultIsItsRecordingIssuesOwn(t *testing.T, store *telemetrytest.Store
 	if err := store.Client(telemetrytest.Admin).Exec(t.Context(), "INSERT INTO events.timeline_changes (project, issue_key) VALUES ('"+publicProject+"', '"+privateIssue+"')"); err != nil {
 		t.Fatal(err)
 	}
-	refreshTimeline(t, store)
+	refreshCheckTimeline(t, store)
 	if got := store.Query(t, telemetrytest.Reader, public); got != "" {
 		t.Errorf("legion_reader still sees visits from the wrong-project control after restoration: %q", got)
 	}

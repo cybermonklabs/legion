@@ -153,6 +153,7 @@ Each entry takes:
   The component renders only the `DISPATCH_POOL_SIZE_*` settings that the entry supplies.
   It refuses a size for a pool the entry's roles do not open or a size below that pool's floor.
   The lease pool's floor is the number of lease callers for the entry's roles.
+  An entry whose roles have no lease caller takes `leases` at 0 alone.
 
 The Service and NetworkPolicy `<hostname>` still select only the API pods.
 Each non-API entry has its own NetworkPolicy with no ingress rules.

@@ -69,8 +69,8 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 
 // WithPoolBudget opens each pool PoolLimits names at the size its budget gives, keeps the URL's
 // nondefault idle time and health-check period when WithMaxConnIdleTime is omitted, and still
-// finds the lease pool's LeasePoolSize callers complete, the wiring a deployment runs, whatever
-// connections the budget left them.
+// finds the lease pool's LeasePoolSize declared callers complete, the wiring a deployment runs,
+// whatever connections the budget left them.
 func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	t.Parallel()
 	budget := MinBudget()
@@ -182,8 +182,8 @@ func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 		}
 	}
 
-	reserveLeaseCallers(t, callers, LeasePoolSize)
-	if err := callers.Complete(); err != nil {
+	declared := reserveLeaseCallers(t, callers, LeasePoolSize)
+	if err := callers.Complete(declared); err != nil {
 		t.Errorf("%d callers of a lease pool scaled to %d: %v, want the wiring check to pass", LeasePoolSize, want.Leases, err)
 	}
 }

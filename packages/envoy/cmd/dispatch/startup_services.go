@@ -69,7 +69,7 @@ func (startup *startupState) prepareServices() {
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 	})
-	logProcessRoles(startup.ctx, boot, len(startup.leaseCallers.Reserved()), documentService.ProcessID())
+	logProcessRoles(startup.ctx, boot, len(startup.declaredCallers), documentService.ProcessID())
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
 		slog.Error("dispatch: read the roots of The Spec", "error", err)

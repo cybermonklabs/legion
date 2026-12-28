@@ -249,6 +249,9 @@ func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func
 		floor := row.floor
 		if row.setting == dispatchLeasePoolSetting {
 			floor = leaseCallersFor(mask)
+			if floor == 0 && *size > 0 {
+				return refuse("pool %s (%s) has no caller for roles %s", row.name, row.setting, mask)
+			}
 		}
 		if *size < floor {
 			return refuse("pool %s (%s) size %d is below its floor of %d", row.name, row.setting, *size, floor)

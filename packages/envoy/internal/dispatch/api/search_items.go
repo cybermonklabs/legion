@@ -87,28 +87,43 @@ const BM25CountsFillLease = "search-items-fill"
 
 const bm25CountsFillRetry = 5 * time.Minute
 
-// RunBM25CountsFill makes the BM25 counts fill's pass (store.FillBM25CountsWhen) under
-// BM25CountsFillLease, calling pause before each batch, and keeps trying for that lease until the
-// fill's record reads done, whichever process finishes it (runLeasedFill). It tries again every
-// retry (bm25CountsFillRetry when retry is zero), jittered; only a test gives one (the server's
-// DISPATCH_TEST_LEASE_INTERVAL). Every process whose roles include worker starts it in the
-// background (cmd/dispatch/roles.go).
+// RunSearchCounts makes the BM25 counts fill's pass and then walks for the search word counts until
+// ctx ends. Every process whose roles include worker runs it, in one job on one lease caller
+// (cmd/dispatch/roles.go), so in one process only one of the two takes the search items lock at a
+// time.
+//
+// The pass (store.FillBM25CountsWhen) runs under BM25CountsFillLease and calls pause before each
+// batch. The process keeps trying for that lease until the fill's record reads done, whichever
+// process finishes it (runLeasedFill). Each later look of the walk reads the record again, so a
+// process already in the walk finishes a fill that a later boot reopened and left when it died.
 //
 // It takes nothing and writes nothing until serving closes, once the process listens and the
 // registry of live server processes admitted it, as the keyword fill does (textversions'
 // Config.Serving). So it writes nothing in a process the registry refuses or still waits to admit.
 // ctx ending before serving closes returns at once.
-func RunBM25CountsFill(ctx context.Context, database *store.Store, leases duty.Leases, pause func(context.Context) error, serving <-chan struct{}, retry time.Duration) {
+//
+// interval, jittered, is both the wait for another try at a held lease (bm25CountsFillRetry when it
+// is zero) and the walk's wait between looks (searchWordCountsFillInterval when it is zero); only a
+// test gives one (the server's DISPATCH_TEST_LEASE_INTERVAL).
+func RunSearchCounts(ctx context.Context, database *store.Store, leases duty.Leases, pause func(context.Context) error, serving <-chan struct{}, interval time.Duration) {
 	select {
 	case <-ctx.Done():
 		return
 	case <-serving:
 	}
-	runBM25CountsFillOn(ctx, clock.Real(), database, leases, pause, retry)
+	runSearchCountsOn(ctx, clock.Real(), database, leases, pause, interval)
 }
 
-func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pause func(context.Context) error, retry time.Duration) {
-	loop := fillLoop{
+func runSearchCountsOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pause func(context.Context) error, interval time.Duration) {
+	runBM25CountsFillOn(ctx, c, database, leases, pause, interval)
+	fill := bm25CountsFill(database, pause, interval)
+	runSearchWordCountsFillOn(ctx, c, database, leases, interval, func(ctx context.Context) {
+		finishLeasedFill(ctx, c, leases, BM25CountsFillLease, fill)
+	})
+}
+
+func bm25CountsFill(database *store.Store, pause func(context.Context) error, retry time.Duration) fillLoop {
+	return fillLoop{
 		fill:           func(ctx context.Context) (int64, error) { return database.FillBM25CountsWhen(ctx, pause) },
 		done:           database.BM25CountsFillDone,
 		retry:          cmp.Or(retry, bm25CountsFillRetry),
@@ -118,22 +133,17 @@ func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Sto
 		doneFailedLine: "dispatch: reading BM25 count fill progress failed",
 		goneLine:       "dispatch: BM25 count fill cannot read its progress row, or a table or function it uses is missing, so it cannot resume",
 	}
+}
+
+func runBM25CountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, pause func(context.Context) error, retry time.Duration) {
+	fill := bm25CountsFill(database, pause, retry)
 	if _, err := database.ReopenStaleBM25CountsFill(ctx); err != nil {
-		if ctx.Err() != nil || loop.progressRowGone(err) {
+		if ctx.Err() != nil || fill.progressRowGone(err) {
 			return
 		}
 		slog.Error("dispatch: reopening the BM25 count fill for counts of another fingerprint failed", "error", err)
 	}
-	done, err := loop.done(ctx)
-	if err != nil {
-		if ctx.Err() != nil || loop.progressRowGone(err) {
-			return
-		}
-		slog.Error(loop.doneFailedLine, "error", err)
-	} else if done {
-		return
-	}
-	runLeasedFill(ctx, c, leases, BM25CountsFillLease, loop)
+	finishLeasedFill(ctx, c, leases, BM25CountsFillLease, fill)
 }
 
 // SearchWordCountsFillLease is the lease of the search word counts' walk.
@@ -143,26 +153,20 @@ const searchWordCountsFillInterval = time.Minute
 
 const searchWordCountsListEmptyLine = "dispatch: no project is on the search word counts' list, so the triggers keep every project's counts"
 
-// RunSearchWordCountsFill walks search_items for the search word counts
+// runSearchWordCountsFillOn walks search_items for the search word counts
 // (store.FillSearchWordCounts) whenever a project is on their list, under
 // SearchWordCountsFillLease, so one process of a roll walks, and looks again every
 // interval (searchWordCountsFillInterval when interval is zero), jittered, until ctx ends: the
 // migration lists every project once, and a recount by hand or a statement that finds a count wrong
-// lists one while the server runs. A look takes no lease. It writes searchWordCountsListEmptyLine on the first look that finds the list
+// lists one while the server runs. A look takes no lease, and each but the first calls beforeLook.
+// It writes searchWordCountsListEmptyLine on the first look that finds the list
 // empty, at its start and after each walk, with how many times in all a statement listed a project
 // again, both from one statement (store.SearchWordCountsOwed), so the one line says that the
 // triggers keep every project's counts and whether a statement has ever found one of them wrong.
 //
-// Every process whose roles include worker runs it after the BM25 counts fill, in one job on one
-// lease caller (cmd/dispatch/roles.go), so of the two only one takes the search items lock at a time.
-//
 // A failed walk is logged and the next look tries again from the cursors its committed batches
 // left; ctx ending is no failure.
-func RunSearchWordCountsFill(ctx context.Context, database *store.Store, leases duty.Leases, interval time.Duration) {
-	runSearchWordCountsFillOn(ctx, clock.Real(), database, leases, interval)
-}
-
-func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, interval time.Duration) {
+func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *store.Store, leases duty.Leases, interval time.Duration, beforeLook func(context.Context)) {
 	interval = cmp.Or(interval, searchWordCountsFillInterval)
 	sayEmpty := true
 	warned := map[string]int{}
@@ -188,5 +192,6 @@ func runSearchWordCountsFillOn(ctx context.Context, c clock.Clock, database *sto
 		if c.Sleep(ctx, duty.Jittered(interval)) != nil {
 			return
 		}
+		beforeLook(ctx)
 	}
 }

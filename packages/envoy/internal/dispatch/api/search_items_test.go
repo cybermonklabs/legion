@@ -275,6 +275,47 @@ func TestBM25CountFillDoneTakesNoLease(t *testing.T) {
 	t.Log("control: the reopened count fill tried the held lease and armed its wait")
 }
 
+// A process that found the BM25 count fill done and went on to the walk finishes the fill that a later
+// boot reopened and left when it died.
+func TestAProcessInTheWalkFinishesABM25CountFillReopenedLater(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seedSearchItemsParent(t, database)
+	searchItemsCommit(t, database, "second issue", []searchItemsStatement{insertSearchIssue("SRCH-2", 2, "A second orchard"+strings.Repeat(" filler", 700))})
+	drainSearchItems(t, ctx, database)
+	searchItemsCommit(t, database, "a finished count fill", []searchItemsStatement{
+		searchItemsSQL(`update search_items_bm25_terms_fill set kind = '', id = '', done = true, completed_at = now()`),
+	})
+	leases := sweepLeases(t, database)
+	fake := clocktest.New(fillClockStart)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		runSearchCountsOn(runCtx, fake, database, leases, nil, 0)
+	}()
+	armed := fake.AwaitArmed(t, "the walk's wait after its first look", 1)
+	searchItemsCommit(t, database, "a later boot reopens the count fill and dies at a cursor", []searchItemsStatement{
+		searchItemsSQL(`delete from search_items_bm25_terms where kind = 'issue' and id = 'SRCH-2'`),
+		searchItemsSQL(`update search_items_bm25_terms_fill set kind = 'issue', id = 'SRCH-1', done = false, completed_at = null`),
+	})
+	fake.Set(armed[0])
+	fake.AwaitArmed(t, "the walk's wait after its second look", 1)
+	var done, counted bool
+	if err := database.Pool.QueryRow(ctx, `
+		select done, exists (select from search_items_bm25_terms where kind = 'issue' and id = 'SRCH-2')
+		from search_items_bm25_terms_fill`).Scan(&done, &counted); err != nil {
+		t.Fatal(err)
+	}
+	if !done || !counted {
+		t.Errorf("after the walk's next look the reopened fill reads done=%t and SRCH-2 has counts=%t, want both", done, counted)
+	}
+	cancel()
+	testwait.Receive(t, "the search counts job to stop with its context", returned)
+}
+
 func holdSearchFillLease(t *testing.T, database *store.Store, lease, caller string) (<-chan bool, func()) {
 	t.Helper()
 	ctx := context.Background()
@@ -394,7 +435,7 @@ func TestTheSearchWordCountsLoopWaitsOnAnEmptyListAndFillsALaterRelist(t *testin
 	returned := make(chan struct{})
 	go func() {
 		defer close(returned)
-		runSearchWordCountsFillOn(walkCtx, fake, database, leases, 0)
+		runSearchWordCountsFillOn(walkCtx, fake, database, leases, 0, func(context.Context) {})
 	}()
 	defer func() {
 		stopWalk()
@@ -479,7 +520,7 @@ func TestASearchWordCountsWalkASiblingHoldsGoesOnFromItsCursorOnceTheLeaseIsFree
 	const interval = 2 * time.Second
 	go func() {
 		defer close(returned)
-		runSearchWordCountsFillOn(walkCtx, fake, database, leases, interval)
+		runSearchWordCountsFillOn(walkCtx, fake, database, leases, interval, func(context.Context) {})
 	}()
 	defer func() {
 		stopWalk()

@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func reserveLeases(boot bootConfig) (runner jobRunner, leaseCallers *store.LeaseCallers, leases bootLeases) {
+func reserveLeases(boot bootConfig) (runner jobRunner, leaseCallers *store.LeaseCallers, leases bootLeases, declaredCallers []string) {
 	runner = jobRunner{roles: boot.Roles}
 	leaseCallers = store.NewLeaseCallers(boot.Roles)
 	var err error
@@ -22,9 +22,10 @@ func reserveLeases(boot bootConfig) (runner jobRunner, leaseCallers *store.Lease
 			os.Exit(1)
 		}
 	}
-	if err := leaseCallers.Complete(); err != nil {
+	declaredCallers = leaseCallersOf(boot.Roles)
+	if err := leaseCallers.Complete(declaredCallers); err != nil {
 		slog.Error("dispatch: check the lease callers", "error", err)
 		os.Exit(1)
 	}
-	return runner, leaseCallers, leases
+	return runner, leaseCallers, leases, declaredCallers
 }

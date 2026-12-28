@@ -1,6 +1,7 @@
 package textversions
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -531,6 +533,8 @@ func startFill(t *testing.T, db *store.Store, released <-chan struct{}, serving 
 	return startFillWith(t, db, released, serving, func(*Config) {})
 }
 
+var testPauseLines = PauseLines{Paused: "the fill paused", Continues: "the fill continues", ReadError: "the fill could not read database load"}
+
 func startFillWith(t testing.TB, db *store.Store, released <-chan struct{}, serving bool, configure func(*Config)) *fillProcess {
 	t.Helper()
 	return startFillFor(t, t, db, released, serving, configure)
@@ -551,16 +555,17 @@ func startFillFor(t, owner testing.TB, db *store.Store, released <-chan struct{}
 		t.Fatalf("reserve the keyword fill's lease-pool connections: %v", err)
 	}
 	config := Config{
-		Leases:        leases,
-		Horizon:       events.NewHorizon(db.Pool),
-		LoadSignal:    NewLoadSignal(leases),
-		PauseBackends: DefaultPauseBackends,
-		Serving:       process.serving,
-		Released:      released,
+		Leases:   leases,
+		Horizon:  events.NewHorizon(db.Pool),
+		Serving:  process.serving,
+		Released: released,
 	}
 	configure(&config)
 	process.Fill = textversionstest.StartFill(owner, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
 		config.Events, config.Logger = wake, logger
+		if config.Pause == nil {
+			config.Pause = NewPause(NewLoadSignal(leases), DefaultPauseBackends, cmp.Or(config.Clock, clock.Real()), logger, testPauseLines)
+		}
 		return Run(ctx, config)
 	})
 	return process

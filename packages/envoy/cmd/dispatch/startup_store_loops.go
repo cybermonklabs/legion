@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"log/slog"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/hnswfreeze"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/poolguard"
@@ -22,10 +24,20 @@ const textTreeFillStartLine = "dispatch: starting the display tree fill"
 
 const meaningVectorIndexBuildStartLine = "dispatch: starting the meaning vector index build"
 
+var keywordPauseLines = textversions.PauseLines{
+	Paused:    "dispatch: the keyword fill paused: database load reached the bound",
+	Continues: "dispatch: the keyword fill continues: database load fell below the bound",
+	ReadError: "dispatch: the keyword fill could not read database load",
+}
+
 var bm25CountsPauseLines = textversions.PauseLines{
 	Paused:    "dispatch: BM25 count fill paused: database load reached the bound",
 	Continues: "dispatch: BM25 count fill continues: database load fell below the bound",
 	ReadError: "dispatch: BM25 count fill could not read database load",
+}
+
+func (startup *startupState) fillPause(database store.Queryer, lines textversions.PauseLines) func(context.Context) error {
+	return textversions.NewPause(textversions.NewLoadSignal(database), startup.boot.TextFillPauseBackends, clock.Real(), slog.Default(), lines)
 }
 
 func (startup *startupState) startStoreLoops() {
@@ -57,10 +69,7 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobSearchItemsWorker, func() { api.RunSearchItemsWorker(ctx, database, wakes.searchItemsEvents) })
 	runner.startJob(jobFileTextExtractor, func() { api.RunFileTextExtractor(ctx, database, startup.fileStore) })
 	runner.startJob(jobSearchCounts, func() {
-		lease := leases.jobs[jobSearchCounts]
-		pause := textversions.NewPause(textversions.NewLoadSignal(database.Pool), boot.TextFillPauseBackends, clock.Real(), slog.Default(), bm25CountsPauseLines)
-		api.RunBM25CountsFill(ctx, database, lease, pause, startup.serving, boot.LeaseInterval)
-		api.RunSearchWordCountsFill(ctx, database, lease, boot.LeaseInterval)
+		api.RunSearchCounts(ctx, database, leases.jobs[jobSearchCounts], startup.fillPause(database.Pool, bm25CountsPauseLines), startup.serving, boot.LeaseInterval)
 	})
 	startup.startSearchIndexBuild()
 	runner.startJob(jobIndexRetirement, func() {

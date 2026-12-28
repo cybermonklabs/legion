@@ -59,9 +59,10 @@ type startupState struct {
 	observer     *accesslog.Observer
 	registration *processes.Registration
 
-	runner       jobRunner
-	leaseCallers *store.LeaseCallers
-	leases       bootLeases
+	runner          jobRunner
+	leaseCallers    *store.LeaseCallers
+	leases          bootLeases
+	declaredCallers []string
 
 	natsClient     *bus.Client
 	presence       *streamPresence

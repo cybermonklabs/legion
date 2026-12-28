@@ -26,6 +26,14 @@ func TestTheMergeBotRunsInTheRolesOfTheMergeWindow(t *testing.T) {
 	}
 }
 
+func TestTheCIRecordWatchRunsInTheRolesOfTheDeliveryIntakes(t *testing.T) {
+	t.Parallel()
+	intakes := jobs[jobDeliveryIntakes].roles
+	if watch := jobs[jobCIRecordWatch].roles; watch != intakes {
+		t.Fatalf("the CI record watch, which the delivery intakes start, runs in %s and the intakes in %s", watch, intakes)
+	}
+}
+
 func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	t.Parallel()
 	every := []string{
@@ -82,30 +90,23 @@ func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
 	}
 }
 
-func bootLeaseCallers(t *testing.T, set roles.Set) []string {
-	t.Helper()
-	callers := store.NewLeaseCallers(set)
-	if _, err := reserveBootLeases(set, callers); err != nil {
-		t.Fatalf("reserve the lease callers of %s: %v", set, err)
-	}
-	if err := callers.Complete(); err != nil {
-		t.Fatal(err)
-	}
-	return callers.Reserved()
-}
-
 func TestTheDeclaredCallersOfEachRoleSetAreTheStoresCount(t *testing.T) {
 	t.Parallel()
 	for _, set := range nonemptyRoleSets {
 		t.Run(set.String(), func(t *testing.T) {
-			var declared []string
-			for _, job := range jobs {
-				if set&job.roles != 0 {
-					declared = append(declared, job.callers...)
-				}
+			callers := leaseCallersOf(set)
+			if want := store.LeaseCallersFor(set); len(callers) != want {
+				t.Errorf("declared %d lease callers, store budgets %d: %q", len(callers), want, callers)
 			}
-			if reserved := bootLeaseCallers(t, set); !slices.Equal(reserved, declared) {
-				t.Errorf("the boot reserves %q, the job table declares %q", reserved, declared)
+			if set == roles.All && len(callers) != store.LeasePoolSize {
+				t.Errorf("all declares %d callers, store.LeasePoolSize = %d", len(callers), store.LeasePoolSize)
+			}
+			seen := make(map[string]bool, len(callers))
+			for _, caller := range callers {
+				if seen[caller] {
+					t.Errorf("caller %q declared twice", caller)
+				}
+				seen[caller] = true
 			}
 		})
 	}

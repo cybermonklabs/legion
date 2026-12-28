@@ -240,17 +240,18 @@ What the two processes share, and what each keeps to itself:
   each of its pages holds the `suggestion_outcome_cursor` row `for update`, which serialises two processes by itself.
   The settlement resumption is leased because a settlement reads the store under the document's lock whichever process runs it, so one process per minute arms every owed settlement.
 
-- The BM25 counts fill (lease `search-items-fill`, `api.RunBM25CountsFill`) is leased and is no loop of a cadence: it is one pass over the search table's long texts, started once at boot in each process whose roles include `worker`, by the job `search counts`; it pauses while other clients of the database are in a transaction, as the keyword fill does, and it takes its lease with no period because its record in `search_items_bm25_terms_fill` says when there is nothing left to do.
+- The BM25 counts fill (lease `search-items-fill`, `api.RunSearchCounts`) is leased and is no loop of a cadence: it is one pass over the search table's long texts, started once at boot in each process whose roles include `worker`, by the job `search counts`; it pauses while other clients of the database are in a transaction, as the keyword fill does, and it takes its lease with no period because its record in `search_items_bm25_terms_fill` says when there is nothing left to do.
   A process that finds the lease held logs the skip and tries again every five minutes until that record reads done, so a holder killed mid-pass costs the fill one wait rather than lasting until something next boots.
+  Each later look of the search word counts' walk reads that record again, so a process already in the walk also takes over a fill that a later boot reopened.
 
-- The search word counts' walk (lease `search-word-counts-fill`, `api.RunSearchWordCountsFill`) follows the BM25 counts fill in the same job, on the same lease caller, and does not return before the process ends: it walks whenever a project is on the counts' not-filled list, looking every minute, and takes its lease with no period.
+- The search word counts' walk (lease `search-word-counts-fill`, `api.RunSearchCounts`) follows the BM25 counts fill in the same job, on the same lease caller, and does not return before the process ends: it walks whenever a project is on the counts' not-filled list, looking every minute, and takes its lease with no period.
   The walk of one process and the BM25 counts fill of another can run at the same time, and each takes the search items lock for one bounded batch.
 
 - Held duties use a renewable hold, not a lease for each pass or delivery.
   Loops without a lease do work local to their process, run steps that are safe to repeat, or use another way to claim or serialize shared work, such as the search items worker's transaction lock, and the file text extractor's claim of its rows of `file_text` for a minute (`api.RunFileTextExtractor`, [Backfills](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files)).
   [Background loops](/legion/dispatch/server/background-loops/) locates the loop classes and their code owners.
   Every caller of the [lease pool](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) that the process's roles declare reserves a connection by name at boot, including callers that renew holds, and a process reserves no caller outside its roles.
-  `store.LeaseCallers.Complete` refuses startup unless as many callers reserved as `store.LeaseCallersFor` counts for those roles.
+  `store.LeaseCallers.Complete` refuses startup unless the reservations match the callers those roles declare.
   `store.LeasePoolSize` in `internal/dispatch/store/pool.go` declares the pool's default size in a process that runs all three roles, and its comment names each caller and why it holds a connection; `jobs` in `cmd/dispatch/roles.go` gives the callers of each job and its roles.
   The [`reserveLeases` comment](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/startup_leases.go) describes how those callers reserve their connections by name at boot.
 
@@ -753,7 +754,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A loop interval may change: a periodic loop records its passes per lease and period (`duty_passes`, the row `<lease>/<period_ns>`;
   `duty/exclusive.go`), so two builds with different intervals for one loop each run it once per their own period, and two builds at one interval share it as one build does.
   The embedder is coordinated by the code:
-  one identity is active at a time (`embedder_active`, migration `20261101030538_embedder_active`), it stays active while a live process carries it, and only the processes configured with it [embed, drop or reserve tokens](/legion/dispatch/server/search/), so two builds with different embedders do not drop each other's vectors.
+  one identity is active at a time (`embedder_active`, migration `20261101030538_embedder_active`), it stays active while a live process whose roles include `worker` carries it, and only the processes configured with it [embed, drop or reserve tokens](/legion/dispatch/server/search/), so two builds with different embedders do not drop each other's vectors.
+  In a release that changes the embedder while the roles run apart, the workers switch first, and an `api` process of the earlier build answers search by meaning by text only until it is replaced, so finish or undo such a release rather than leave it halfway.
   So is the file store: while a live process has no bucket (`file_store` false or unset), an upload keeps its bytes in its row as well as in the bucket, and `backfill-files` refuses;
   [turning the store off](/legion/dispatch/server/moving-uploaded-files/) takes `backfill-files --restore` before the release that unsets it.
   Both decisions read only the live rows of `server_processes` (`internal/dispatch/processes`, `Live`).

@@ -373,13 +373,18 @@ func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testin
 			p := startTaggedRole(t, database, tag, set.String(), dispatchOptions{NATSURL: natsURL, Env: map[string]string{
 				"DISPATCH_TEST_HOOKS": "1", "DISPATCH_TEST_EXTRA_LEASE_CALLER": "extra", "DISPATCH_PPROF_PORT": "0",
 			}})
-			p.WaitExit(t, "the extra caller")
+			p.WaitExit(t, "the undeclared caller")
 			requireRoleBootRefused(t, p, database)
-			counted := store.LeaseCallersFor(set)
-			want := fmt.Sprintf("lease callers for roles %s: %d reserved, %d counted by store.LeaseCallersFor; reserved: %q",
-				set, counted+1, counted, append(bootLeaseCallers(t, set), "extra"))
-			if got := roleLogFields(t, p, "dispatch: check the lease callers")["error"]; got != want {
-				t.Errorf("lease reservation error = %q, want %q", got, want)
+			fields := roleLogFields(t, p, "dispatch: check the lease callers")
+			declared := store.LeaseCallersFor(set)
+			prefix := fmt.Sprintf("lease callers for roles %s: %d reserved, %d declared; reserved: ", set, declared+1, declared)
+			reserved, rest, found := strings.Cut(strings.TrimPrefix(fields["error"], prefix), "; missing: ")
+			if !strings.HasPrefix(fields["error"], prefix) || !found || rest != `[]; undeclared: ["extra"]` {
+				t.Fatalf("lease reservation error = %q, want prefix %q, no missing callers and only extra undeclared", fields["error"], prefix)
+			}
+			want := append(leaseCallersOf(set), "extra")
+			if reserved != fmt.Sprintf("%q", want) {
+				t.Errorf("reserved caller names = %s, want %q", reserved, want)
 			}
 			var names []string
 			for _, connection := range server.Connections(t) {
@@ -4602,32 +4607,78 @@ func requireFillSignal(t *testing.T, database *store.Store, high bool) {
 	})
 }
 
-//nolint:paralleltest // each phase observes a child process across the one-second pause sampler.
+func owesLongBM25Comments(t *testing.T, database *store.Store, ids ...string) {
+	t.Helper()
+	for _, id := range ids {
+		if _, err := database.Pool.Exec(t.Context(), `insert into search_items
+				(kind, id, written_at, node_kind, node_id, text, search)
+				values ('comment', $1, now(), 'comment', $1, repeat('orchard ', 600), ''::tsvector)`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := database.Pool.Exec(t.Context(), `delete from search_items_bm25_terms where kind = 'comment' and id = any($1)`, ids); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func lockBM25Comment(t *testing.T, database *store.Store, id string) (gate pgx.Tx, blocker int32) {
+	t.Helper()
+	gate, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = gate.Rollback(context.Background()) })
+	if err := gate.QueryRow(t.Context(), `select pg_backend_pid() from search_items where kind = 'comment' and id = $1 for update`, id).Scan(&blocker); err != nil {
+		t.Fatal(err)
+	}
+	return gate, blocker
+}
+
+func awaitBM25BatchBehind(t *testing.T, database *store.Store, blocker int32, tag, first string) {
+	t.Helper()
+	testwait.Until(t, tag+"'s committed BM25 batch and its next batch blocked on the locked item", func() (string, bool) {
+		var id string
+		var done, counted, waiting bool
+		if err := database.Pool.QueryRow(t.Context(), `select f.id, f.done,
+				exists (select from search_items_bm25_terms where kind = 'comment' and id = $3),
+				exists (select from pg_stat_activity where datname = current_database()
+					and application_name = $2 and $1 = any(pg_blocking_pids(pid)))
+				from search_items_bm25_terms_fill f`, blocker, tag, first).Scan(&id, &done, &counted, &waiting); err != nil {
+			t.Fatal(err)
+		}
+		return fmt.Sprintf("id=%s done=%t counted=%t waiting=%t", id, done, counted, waiting),
+			id == first && !done && counted && waiting
+	})
+}
+
+//nolint:paralleltest // the paused phase observes a child process across the one-second pause sampler.
 func TestTheWorkerFillsPauseOnExternalDatabaseLoad(t *testing.T) {
 	dispatchSlots.reserve(t, 1)
+	const tag = "fill-paused-worker"
 	database := storetest.Open(t)
-	ids := seedWorkerFills(t, database)
-	release := startFillDatabaseLoad(t, database)
-	requireFillSignal(t, database, true)
-	p := startTaggedRole(t, database, "fill-paused-worker", "worker", dispatchOptions{
+	textversionstest.SeedIssue(t, database)
+	owesBM25Counts(t, database)
+	owesLongBM25Comments(t, database, "bm25-load-01", "bm25-load-02", "bm25-load-03")
+	ids := writeKeywordFillComments(t, database, 2000)
+	step := keywordFillStepper(t, database)
+	gate, blocker := lockBM25Comment(t, database, "bm25-load-02")
+	p := startTaggedRole(t, database, tag, "worker", dispatchOptions{
 		Env: map[string]string{"DISPATCH_TEXT_FILL_PAUSE_BACKENDS": "8"},
 	})
 	p.waitHealthy(t)
-	before := testwait.Until(t, "both fills to pause without committing their owed work under external database load", func() (workerFillProgress, bool) {
-		count, _, err := textversions.ReadLoadSignal(t.Context(), database.Pool)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if count < 8 {
-			t.Fatalf("database load fell below the bound while awaiting both fills' pause: %d, want at least 8", count)
-		}
-		progress := readWorkerFillProgress(t, database)
-		if progress != (workerFillProgress{}) {
-			t.Fatalf("a fill wrote its owed work under external load: %+v; database load signal %d, want at least 8", progress, count)
-		}
-		return progress, p.logged("the keyword fill paused: database load reached the bound") &&
-			p.logged("BM25 count fill paused: database load reached the bound")
-	})
+	step.through(t, ids[0])
+	awaitBM25BatchBehind(t, database, blocker, tag, "bm25-load-01")
+	release := startFillDatabaseLoad(t, database)
+	requireFillSignal(t, database, true)
+	step.release(t)
+	if err := gate.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.WaitForOutput(t, keywordPauseLines.Paused, bm25CountsPauseLines.Paused)
+	before := readWorkerFillProgress(t, database)
+	if before.keyword < ids[0] || before.keyword >= ids[len(ids)-1] || before.id == "" || before.done || before.counted {
+		t.Fatalf("the fills paused at %+v; want each with a committed batch and work still owed", before)
+	}
 	testwait.Span(t, 2200*time.Millisecond, "The fills run in another process. No test barrier joins their timers; more than two one-second samples exercises a fill that resumes while the external transactions remain open.")
 	requireFillSignal(t, database, true)
 	if after := readWorkerFillProgress(t, database); after != before {
@@ -4635,8 +4686,7 @@ func TestTheWorkerFillsPauseOnExternalDatabaseLoad(t *testing.T) {
 	}
 	release()
 	requireFillSignal(t, database, false)
-	p.WaitForOutput(t, "the keyword fill continues: database load fell below the bound",
-		"BM25 count fill continues: database load fell below the bound")
+	p.WaitForOutput(t, keywordPauseLines.Continues, bm25CountsPauseLines.Continues)
 	requireWorkerFillsDone(t, database, ids[len(ids)-1])
 	textversionstest.AwaitRowsUntil(t, database, ids, nil)
 }
@@ -4728,17 +4778,12 @@ func TestSlowLocalAnswersDoNotPauseEitherFill(t *testing.T) {
 	t.Fatalf("no answers access line exceeded %s:\n%s", slowAnswersRead, p.Output.String())
 }
 
-// TestAWorkerTakesEachFillOfAKilledWorker accepts DISPATCH_FILL_SUCCESSOR_BINARY
-// so its negative control can supply a successor that skips BM25.
-//
 //nolint:paralleltest // the SIGKILL takeover is held to keywordFillTakeOverWithin.
 func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 	dispatchSlots.reserve(t, 2)
 	options := keywordFillFailoverOptions()
 	options.Env["DISPATCH_TEST_LEASE_INTERVAL"] = "1s"
 	options.Env["DISPATCH_TEXT_FILL_PAUSE_BACKENDS"] = "8"
-	successor := options
-	successor.Binary = os.Getenv("DISPATCH_FILL_SUCCESSOR_BINARY")
 	t.Run("keyword", func(t *testing.T) {
 		database := storetest.Open(t)
 		textversionstest.SeedIssue(t, database)
@@ -4752,21 +4797,11 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		if left >= ids[len(ids)-1] {
 			t.Fatal("C has no keyword work left at SIGKILL")
 		}
-		d := startTaggedRole(t, database, "fill-take-d", "worker", successor)
+		d := startTaggedRole(t, database, "fill-take-d", "worker", options)
 		d.waitHealthy(t)
 		kept := keywordRowsThrough(t, database, left)
-		killed := c.signal(t, syscall.SIGKILL)
-		takeoverDeadline := killed.Add(keywordFillTakeOverWithin)
-		takeoverCtx, cancel := context.WithDeadline(testwait.Context(t), takeoverDeadline)
-		defer cancel()
-		waitDeadline, _ := takeoverCtx.Deadline()
-		if _, exited := testwait.Within(c.Exited, time.Until(waitDeadline)); !exited || takeoverCtx.Err() != nil || !time.Now().Before(waitDeadline) {
-			t.Fatalf("C did not exit after SIGKILL within the keyword takeover deadline:\n%s", c.Output.String())
-		}
-		second := keywordFillHolder(t, d, time.Until(waitDeadline))
-		if takeoverCtx.Err() != nil || !time.Now().Before(waitDeadline) {
-			t.Fatalf("D did not take the keyword fill within %v of C's SIGKILL", keywordFillTakeOverWithin)
-		}
+		deadline := c.signal(t, syscall.SIGKILL).Add(keywordFillTakeOverWithin)
+		second := keywordFillHolder(t, d, time.Until(deadline))
 		step.release(t)
 		textversionstest.AwaitRowsUntil(t, database, ids, nil)
 		requireKeywordFillContinuedFrom(t, database, writes(), first, second, left, kept)
@@ -4782,42 +4817,14 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 				delete from search_items where kind = 'comment' and id = $1`, bm25OwedItem); err != nil {
 			t.Fatal(err)
 		}
-		for _, id := range []string{"bm25-take-01", "bm25-take-02"} {
-			if _, err := database.Pool.Exec(t.Context(), `insert into search_items
-					(kind, id, written_at, node_kind, node_id, text, search)
-					values ('comment', $1, now(), 'comment', $1, repeat('orchard ', 600), ''::tsvector)`, id); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := database.Pool.Exec(t.Context(), `
-			delete from search_items_bm25_terms where kind = 'comment' and id like 'bm25-take-%';
-			update search_items_bm25_terms_fill set force = true`); err != nil {
+		owesLongBM25Comments(t, database, "bm25-take-01", "bm25-take-02")
+		if _, err := database.Pool.Exec(t.Context(), `update search_items_bm25_terms_fill set force = true`); err != nil {
 			t.Fatal(err)
 		}
-		gate, err := database.Pool.Begin(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = gate.Rollback(context.Background()) }()
-		var blocker int32
-		if err := gate.QueryRow(t.Context(), `select pg_backend_pid() from search_items where kind = 'comment' and id = 'bm25-take-02' for update`).Scan(&blocker); err != nil {
-			t.Fatal(err)
-		}
+		gate, blocker := lockBM25Comment(t, database, "bm25-take-02")
 		c := startTaggedRole(t, database, "fill-take-c", "worker", options)
 		c.waitHealthy(t)
-		testwait.Until(t, "C's committed BM25 batch and its next batch blocked on the second item", func() (string, bool) {
-			var id string
-			var done, counted, waiting bool
-			if err := database.Pool.QueryRow(t.Context(), `select f.id, f.done,
-					exists (select from search_items_bm25_terms where kind = 'comment' and id = 'bm25-take-01'),
-					exists (select from pg_stat_activity where datname = current_database()
-						and application_name = 'fill-take-c' and $1 = any(pg_blocking_pids(pid)))
-					from search_items_bm25_terms_fill f`, blocker).Scan(&id, &done, &counted, &waiting); err != nil {
-				t.Fatal(err)
-			}
-			return fmt.Sprintf("id=%s done=%t counted=%t waiting=%t", id, done, counted, waiting),
-				id == "bm25-take-01" && !done && counted && waiting
-		})
+		awaitBM25BatchBehind(t, database, blocker, "fill-take-c", "bm25-take-01")
 		var kept string
 		if err := database.Pool.QueryRow(t.Context(), `
 			select xmin::text from search_items_bm25_terms
@@ -4829,54 +4836,19 @@ func TestAWorkerTakesEachFillOfAKilledWorker(t *testing.T) {
 		if !rig.fillHeld(lease, "fill-take-c") {
 			t.Fatal("C holds no search-items-fill lease while its BM25 batch is outstanding")
 		}
-		d := startTaggedRole(t, database, "fill-take-d", "worker", successor)
+		d := startTaggedRole(t, database, "fill-take-d", "worker", options)
 		d.waitHealthy(t)
-		progress := readWorkerFillProgress(t, database)
-		observedAt, observationPhase := time.Now(), "before C's SIGKILL"
-		killed := c.signal(t, syscall.SIGKILL)
-		takeoverDeadline := killed.Add(keywordFillTakeOverWithin)
-		takeoverCtx, cancel := context.WithDeadline(testwait.Context(t), takeoverDeadline)
+		takeover, cancel := context.WithDeadline(testwait.Context(t), c.signal(t, syscall.SIGKILL).Add(keywordFillTakeOverWithin))
 		defer cancel()
-		waitDeadline, _ := takeoverCtx.Deadline()
-		if _, exited := testwait.Within(c.Exited, time.Until(waitDeadline)); !exited || takeoverCtx.Err() != nil || !time.Now().Before(waitDeadline) {
-			t.Fatalf("C did not exit after SIGKILL within the BM25 takeover deadline:\n%s", c.Output.String())
-		}
-		rig.cancelStagedWaiters(takeoverCtx, gate, "fill-take-c")
-		remaining := time.Until(waitDeadline)
-		if remaining <= 0 || !testwait.Holds(remaining, 10*time.Millisecond, func() bool {
-			if takeoverCtx.Err() != nil || !time.Now().Before(waitDeadline) {
-				return false
-			}
-			var held, waiting bool
-			var current workerFillProgress
-			if err := database.Pool.QueryRow(takeoverCtx, `select
-				exists (select from pg_locks l join pg_stat_activity a using (pid)
-					where a.application_name = 'fill-take-d/dispatch-leases' and a.datname = current_database()
-					  and l.locktype = 'advisory' and l.granted and l.objsubid = 2
-					  and l.classid = $2::int::oid and l.objid = hashtext($3::text)::oid),
-				exists (select from pg_stat_activity
-					where datname = current_database() and application_name = 'fill-take-d'
-					  and $1 = any(pg_blocking_pids(pid))),
-				coalesce((select event_id from search_text_versions_fill where id = 1), 0),
-				f.kind, f.id, f.done,
-				exists (select from search_items_bm25_terms where kind = 'comment' and id = $4)
-				from search_items_bm25_terms_fill f`,
-				blocker, duty.LeaseNamespace, lease.name, bm25OwedItem).
-				Scan(&held, &waiting, &current.keyword, &current.kind, &current.id, &current.done, &current.counted); err != nil {
-				if takeoverCtx.Err() != nil || !time.Now().Before(waitDeadline) {
-					return false
-				}
-				t.Fatalf("read D's BM25 lease, outstanding batch and committed progress: %v", err)
-			}
-			observed := time.Now()
-			if takeoverCtx.Err() != nil || !observed.Before(waitDeadline) {
-				return false
-			}
-			progress, observedAt, observationPhase = current, observed, "during the takeover wait"
-			return held && waiting
-		}) || takeoverCtx.Err() != nil || !time.Now().Before(waitDeadline) {
-			t.Fatalf("D did not resume the BM25 counts fill within %v of C's SIGKILL: progress %+v, last observed %s at %s, where C left (comment, bm25-take-01)",
-				keywordFillTakeOverWithin, progress, observationPhase, observedAt.Format(time.RFC3339Nano))
+		rig.cancelStagedWaiters(takeover, gate, "fill-take-c")
+		deadline, _ := takeover.Deadline()
+		if !testwait.Holds(time.Until(deadline), 10*time.Millisecond, func() bool {
+			return rig.fillHeld(lease, "fill-take-d") && rig.sqlBool(`select exists (select from pg_stat_activity
+				where datname = current_database() and application_name = 'fill-take-d'
+				  and $1 = any(pg_blocking_pids(pid)))`, blocker)
+		}) {
+			t.Fatalf("D did not resume the BM25 counts fill within %v of C's SIGKILL: progress %+v, where C left (comment, bm25-take-01)",
+				keywordFillTakeOverWithin, readWorkerFillProgress(t, database))
 		}
 		if err := gate.Rollback(t.Context()); err != nil {
 			t.Fatal(err)

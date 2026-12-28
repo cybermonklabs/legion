@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,9 +13,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -207,14 +211,21 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 
 			readHigh := make(chan struct{}, 2)
 			readLow := make(chan struct{}, 1)
+			pauses := &logtest.Buffer{}
+			awaitPauseLine := func(line string) {
+				t.Helper()
+				testwait.Eventually(t, "the fill's pause to log "+line, func() bool { return strings.Contains(pauses.String(), line) })
+			}
 			fill := startFillWith(t, fillDB, nil, true, func(cfg *Config) {
-				cfg.PauseBackends = bound
+				pauseOn := func(signal LoadSignal) func(context.Context) error {
+					return NewPause(signal, bound, clock.Real(), slog.New(slog.NewJSONHandler(pauses, nil)), testPauseLines)
+				}
 				if oldSignal {
-					cfg.LoadSignal = &localWaitSignal{pool: fillDB.Pool, high: bound}
+					cfg.Pause = pauseOn(&localWaitSignal{pool: fillDB.Pool, high: bound})
 					return
 				}
-				read := cfg.LoadSignal
-				cfg.LoadSignal = loadSignalFunc(func(ctx context.Context) (int, error) {
+				read := NewLoadSignal(fillDB.Pool)
+				cfg.Pause = pauseOn(loadSignalFunc(func(ctx context.Context) (int, error) {
 					count, err := read.Read(ctx)
 					if err == nil {
 						switch {
@@ -231,17 +242,17 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 						}
 					}
 					return count, err
-				})
+				}))
 			})
 			if oldSignal {
 				textversionstest.AwaitRows(t, database, []int64{event.id}, nil)
-				if fill.Logged(t, keywordPauseLines.Paused) {
-					t.Fatalf("local pool wait paused the fill on another pool's load:\n%s", fill.Log())
+				if log := pauses.String(); log != "" {
+					t.Fatalf("local pool wait paused the fill on another pool's load:\n%s", log)
 				}
 				return
 			}
 
-			fill.AwaitLine(t, keywordPauseLines.Paused)
+			awaitPauseLine(testPauseLines.Paused)
 			for range 2 {
 				testwait.Receive(t, "the fill to read database load above its bound", readHigh)
 			}
@@ -255,7 +266,7 @@ func TestTheFillPausesOnAnotherProcesssLoad(t *testing.T) {
 				}
 			}
 			testwait.Receive(t, "the fill to read database load below its bound as the other pool's transactions end", readLow)
-			fill.AwaitLine(t, keywordPauseLines.Continues)
+			awaitPauseLine(testPauseLines.Continues)
 			textversionstest.AwaitRows(t, database, []int64{event.id}, nil)
 		})
 	}

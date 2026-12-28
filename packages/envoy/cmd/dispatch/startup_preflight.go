@@ -31,7 +31,7 @@ func prepareStartup() *startupState {
 		slog.Error("dispatch: resolve boot config", "error", err)
 		os.Exit(1)
 	}
-	runner, leaseCallers, leases := reserveLeases(boot)
+	runner, leaseCallers, leases, declaredCallers := reserveLeases(boot)
 	logConnectionBudget(boot.ConnectionBudget)
 
 	if boot.EnvoyGoogleAudience != "" {
@@ -92,20 +92,21 @@ func prepareStartup() *startupState {
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx, cancel := context.WithCancel(signals)
 	return &startupState{
-		env:          env,
-		boot:         boot,
-		envoyConfig:  envoyConfig,
-		serverURL:    serverURL,
-		dataDir:      dataDir,
-		appCfg:       appCfg,
-		signals:      signals,
-		stopSignals:  stopSignals,
-		ctx:          ctx,
-		cancel:       cancel,
-		runner:       runner,
-		leaseCallers: leaseCallers,
-		leases:       leases,
-		met:          metrics.New(),
+		env:             env,
+		boot:            boot,
+		envoyConfig:     envoyConfig,
+		serverURL:       serverURL,
+		dataDir:         dataDir,
+		appCfg:          appCfg,
+		signals:         signals,
+		stopSignals:     stopSignals,
+		ctx:             ctx,
+		cancel:          cancel,
+		runner:          runner,
+		leaseCallers:    leaseCallers,
+		leases:          leases,
+		declaredCallers: declaredCallers,
+		met:             metrics.New(),
 	}
 }
 

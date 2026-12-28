@@ -352,7 +352,7 @@ const reopenStaleBM25CountsFillQuery = `
 // ReopenStaleBM25CountsFill reopens a finished fill when the stored counts were computed under
 // another fingerprint: a server major version, a pg_textsearch version, a collation version or a
 // text-search configuration that changed since they were written. The boot of a process that runs the
-// BM25 counts fill calls it before it reads whether the fill is done (api.RunBM25CountsFill), so a
+// BM25 counts fill calls it before it reads whether the fill is done (api.RunSearchCounts), so a
 // fingerprint change repairs itself on the next such boot rather than waiting for an operator to reset
 // the record. The ordinary fill
 // then rewrites each long row whose stamp differs (fillBM25CountsBatch); force stays as it was. A

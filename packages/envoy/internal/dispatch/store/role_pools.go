@@ -92,6 +92,10 @@ func (r PoolRow) checkRoles(set roles.Set) error {
 	return nil
 }
 
+func (r PoolRow) noCaller(set roles.Set) error {
+	return fmt.Errorf("%w: pool %s has no caller for roles %s", ErrPoolOutsideRoles, r.Name, set)
+}
+
 func (r PoolRow) DefaultFor(set roles.Set) int {
 	if r.Field == "leases" {
 		return LeaseCallersFor(set)
@@ -187,7 +191,8 @@ func (s PoolSizes) Check(set roles.Set) error {
 }
 
 // Refusals is each configured size that the roles refuse, in the pool table's order: a size for a
-// pool the roles do not open, below the pool's floor for them, or above the most a pool holds.
+// pool the roles do not open, below the pool's floor for them, or above the most a pool holds. The
+// roles that reserve no lease caller open no lease pool, so they take it at 0 alone.
 func (s PoolSizes) Refusals(set roles.Set) []*PoolSizeError {
 	var refused []*PoolSizeError
 	for kind, row := range poolTable {
@@ -200,6 +205,10 @@ func (s PoolSizes) Refusals(set roles.Set) []*PoolSizeError {
 		}
 		if err := row.checkRoles(set); err != nil {
 			refused = append(refused, &PoolSizeError{row.Setting, err})
+			continue
+		}
+		if *size > 0 && row.DefaultFor(set) == 0 {
+			refused = append(refused, &PoolSizeError{row.Setting, row.noCaller(set)})
 			continue
 		}
 		if floor := row.FloorFor(set); *size < floor {
