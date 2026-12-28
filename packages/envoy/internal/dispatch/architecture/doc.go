@@ -13,16 +13,20 @@
 // that says the source may have changed marks it owed in the transaction that claims the event: a
 // push of its branch (Importer.Pushed), a grant of the App's access or an end of it
 // (Importer.MarkReached, in the delivery's or the authority's own transaction), a save of it in
-// Settings, and a person's sync (the Refresh button or `dispatch architecture-sync`), which also
-// claims the read and waits for it. Each process marks, as it starts and each hour, each source no
-// answer of GitHub reached for a day (Run). It asks GitHub nothing to do so.
+// Settings, and a person's sync (the Refresh button or `dispatch architecture-sync`). A person's
+// sync writes its mark first. It claims the read itself when no read holds the source. It waits out
+// a read claimed before its mark, then reads, and answers with what a read claimed after its mark
+// stored. A turned-off source is neither marked nor read. Each process marks, as it starts and each
+// hour, each source no answer of GitHub reached for a day (Run). It asks GitHub nothing to do so.
 //
 // Each process claims owed sources, oldest mark first, with up to four reads at once: after a mark
 // it wrote commits, and each minute. A claim holds the source for 5 minutes in the database's time,
-// and its read ends 2 minutes after it starts. Every store of the read fences on the claim, so a
-// read whose claim another read took, after a stopped process, or that a save in Settings gave back,
-// stores nothing. A read GitHub answered (the notes stored, the notes refused for what they hold,
-// or the App's access refused) clears the owed read, unless an event marked the source again
+// and its read ends 2 minutes after it starts. Every store of the read fences on the claim and on
+// the count of saves in Settings the claim read. So a read whose claim another read took (after a
+// stopped process), or whose settings a save replaced, stores nothing. A save leaves a live claim in
+// place, so no read starts beside it. Marks of several sources lock their rows in the order a
+// store locks a project's rows. A read GitHub answered (the notes stored, the notes refused for what
+// they hold, or the App's access refused) clears the owed read, unless an event marked the source again
 // during the read, and stamps answered_at. A read GitHub did not answer (a 5xx, a rate limit, a
 // network failure, the deadline) records the failure and keeps the source owed until read_retry_at,
 // 1 minute after the first such read, doubling to an hour. So one read of a source runs at a time; a

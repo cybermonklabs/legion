@@ -3,7 +3,7 @@ body: |-
   Dispatch's architecture import reads GitHub on events, and on a timer only for a source no answer
   of GitHub has reached for 24 hours. It read each source every hour while a process ran the
   delivery intake, and at every five-minute pass while none did. Now a read starts only from a read
-  that the source's row says is owed (migration `20261228152746`, seven columns on
+  that the source's row says is owed (migration `20261228152746`, eight columns on
   `architecture_sources`, all granted to `dispatch_reader`). An event marks the source owed in the
   transaction that claims the event: a push of its branch, a save of it in Settings, a Refresh
   (`dispatch architecture-sync`), an `installation` `created` or `unsuspend` or an
@@ -13,7 +13,10 @@ body: |-
   records GitHub's refusal; the marks commit with the end of access itself). Each worker process
   marks, as it starts and each hour, by the database's clock and with no lease, each source no
   answer reached for 24 hours. Each process claims owed sources, oldest mark first, four at once,
-  for 5 minutes; a read whose claim another process took stores nothing. A read GitHub answered (the
+  for 5 minutes; a read whose claim another process took, or whose settings a later save in
+  Settings replaced, stores nothing, and a save leaves a live claim in place, so no read starts
+  beside it. A Refresh marks first, waits out a read that started before it, and answers with a
+  read that started after it; a turned-off source is neither marked nor read. A read GitHub answered (the
   notes stored, refused, or the App's access refused) clears the owed read unless an event marked
   the source again during it; a read GitHub did not answer (a 5xx, a rate limit, a network failure,
   the 2-minute deadline) keeps the source owed and is tried again 1, 2, 4, 8, 16 and 32 minutes
