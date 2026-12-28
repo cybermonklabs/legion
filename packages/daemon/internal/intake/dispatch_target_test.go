@@ -11,8 +11,12 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -144,6 +148,8 @@ func TestTheDispatchTargetFollowsTheFiltersOfTheRunningConsumer(t *testing.T) {
 	}
 }
 
+const targetFallback = "so a reconcile waits for the stream's last message"
+
 func TestADispatchTargetThatIsNotReadIsTheStreamsLastMessage(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -153,11 +159,16 @@ func TestADispatchTargetThatIsNotReadIsTheStreamsLastMessage(t *testing.T) {
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
 	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
-	consumers.stream = unansweredFilter{Stream: consumers.stream, filter: projectEventSubject(spec.Project, projectRankEventTypes[1])}
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target != 1 || strings.Contains(logs.String(), targetFallback) {
+		t.Fatalf("control: DispatchTarget = %d, %v beside filters that are empty, want 1 and no warning:\n%s", target, err, logs)
+	}
+	consumers.stream = filterAnswers{Stream: consumers.stream, answers: map[string]func(context.Context) error{
+		projectEventSubject(spec.Project, projectRankEventTypes[1]): func(context.Context) error { return context.DeadlineExceeded },
+	}}
 	if target, err := consumers.DispatchTarget(ctx); err != nil || target != 2 {
 		t.Errorf("DispatchTarget = %d, %v with one filter's read unanswered, want the stream's last message, 2", target, err)
 	}
-	if !strings.Contains(logs.String(), "so a reconcile waits for the stream's last message") {
+	if !strings.Contains(logs.String(), targetFallback) {
 		t.Errorf("the log does not say what the reconcile waits for:\n%s", logs)
 	}
 	stopped, stop := context.WithCancel(ctx)
@@ -167,14 +178,136 @@ func TestADispatchTargetThatIsNotReadIsTheStreamsLastMessage(t *testing.T) {
 	}
 }
 
-type unansweredFilter struct {
-	jetstream.Stream
-	filter string
+func TestADispatchTargetWithAMessageThatNATSCannotReadIsTheStreamsLastMessage(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	server, url := testnats.StartInProcess(t)
+	conn, err := nats.Connect(url, nats.MaxReconnects(-1), nats.ReconnectWait(20*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}, Storage: jetstream.FileStorage}); err != nil {
+		t.Fatal(err)
+	}
+	logs := &lockedBuffer{}
+	spec := consumerSpec(logs)
+	consumers := openLagConsumers(t, js, migratedPool(t), spec)
+	rank, issue, foreign := []byte(`{"of":"the ranks"}`), []byte(`{"of":"an issue"}`), []byte(`{"of":"somebody else"}`)
+	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", issue)
+	publish(t, js, projectEventSubject(spec.Project, projectRankEventTypes[0]), rank)
+	publish(t, js, anotherRepositorysSubject, foreign)
+	for _, state := range []struct {
+		name     string
+		flipped  [][]byte
+		target   int64
+		fallback int
+	}{
+		{name: "every message can be read", target: 2},
+		{name: "the issue's event cannot be read, and a later one of its own can", flipped: [][]byte{issue}, target: 3, fallback: 1},
+		{name: "no message can be read", flipped: [][]byte{rank, foreign}, target: 3, fallback: 2},
+		{name: "every message can be read again", flipped: [][]byte{issue, rank, foreign}, target: 2, fallback: 2},
+	} {
+		if len(state.flipped) > 0 {
+			before := conn.Stats().Reconnects
+			server.FlipStored(t, notificationStream, state.flipped...)
+			testwait.Until(t, "the client to reconnect after the server's restart", func() (uint64, bool) {
+				reconnects := conn.Stats().Reconnects
+				return reconnects, reconnects > before && conn.IsConnected()
+			})
+		}
+		if target, err := consumers.DispatchTarget(ctx); err != nil || target != state.target {
+			t.Errorf("%s: DispatchTarget = %d, %v, want %d", state.name, target, err, state.target)
+		}
+		if warned := strings.Count(logs.String(), targetFallback); warned != state.fallback {
+			t.Errorf("%s: the log says %d times that the reconcile waits for the stream's last message, want %d:\n%s", state.name, warned, state.fallback, logs)
+		}
+	}
 }
 
-func (s unansweredFilter) GetLastMsgForSubject(ctx context.Context, subject string) (*jetstream.RawStreamMsg, error) {
-	if subject == s.filter {
-		return nil, context.DeadlineExceeded
+func TestADispatchTargetBeforeAnOpenEventIsTheStreamsLastMessage(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	js, stream := testJetStream(t)
+	spec := specRedeliveringOnlyWhatIsNaked()
+	consumers := openLagConsumers(t, js, migratedPool(t), spec)
+	if err := consumers.SetRankProjects(ctx, []string{"ACME"}); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	publish(t, js, projectEventSubject("ACME", projectRankEventTypes[0]), []byte(`{}`))
+	durable, err := stream.Consumer(ctx, dispatchConsumerName(spec.Project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handled, err := durable.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := handled.DoubleAck(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := durable.Next(); err != nil {
+		t.Fatalf("take ACME's event and leave it open: %v", err)
+	}
+	if err := consumers.SetRankProjects(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+	if info := consumerInfo(t, stream, dispatchConsumerName(spec.Project)); info.AckFloor.Stream != 1 || info.NumAckPending != 1 {
+		t.Fatalf("UNKNOWN: the consumer has the ack floor %d and %d open, want 1 and the one of ACME", info.AckFloor.Stream, info.NumAckPending)
+	}
+	if target, err := consumers.DispatchTarget(ctx); err != nil || target != 3 {
+		t.Errorf("DispatchTarget = %d, %v with an event open after the last one on the consumer's subjects, want the stream's last message, 3", target, err)
+	}
+}
+
+func TestTheReadsOfADispatchTargetHaveOneBound(t *testing.T) {
+	t.Parallel()
+	ctx, clock := testwait.Context(t), clocktest.New(time.Now())
+	js, _ := testJetStream(t)
+	spec := consumerSpec(&lockedBuffer{})
+	spec.Clock = clock
+	consumers := openLagConsumers(t, js, migratedPool(t), spec)
+	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", []byte(`{}`))
+	publish(t, js, anotherRepositorysSubject, []byte(`{}`))
+	unanswered := func(reading context.Context) error {
+		<-reading.Done()
+		return reading.Err()
+	}
+	answers := map[string]func(context.Context) error{}
+	for _, filter := range consumerFilters(consumerInfo(t, consumers.stream, dispatchConsumerName(spec.Project))) {
+		answers[filter] = unanswered
+	}
+	consumers.stream = filterAnswers{Stream: consumers.stream, answers: answers}
+	type answer struct {
+		target int64
+		err    error
+	}
+	got := answerOnceArmed(t, clock, "DispatchTarget", fmt.Sprintf("the reads armed at their one bound of %s", dispatchTargetBound),
+		[]time.Time{clock.Now().Add(dispatchTargetBound)}, func() answer {
+			target, err := consumers.DispatchTarget(ctx)
+			return answer{target, err}
+		})
+	if got.err != nil || got.target != 2 {
+		t.Errorf("DispatchTarget = %d, %v, want the stream's last message, 2", got.target, got.err)
+	}
+}
+
+type filterAnswers struct {
+	jetstream.Stream
+	answers map[string]func(context.Context) error
+}
+
+func (s filterAnswers) GetLastMsgForSubject(ctx context.Context, subject string) (*jetstream.RawStreamMsg, error) {
+	if answer := s.answers[subject]; answer != nil {
+		if err := answer(ctx); err != nil {
+			return nil, err
+		}
 	}
 	return s.Stream.GetLastMsgForSubject(ctx, subject)
 }

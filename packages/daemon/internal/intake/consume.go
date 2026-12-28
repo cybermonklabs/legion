@@ -569,8 +569,11 @@ func (spec ConsumerSpec) beforeGitHubGap(ctx context.Context, durable string) er
 // Dispatch consumers. A filtered consumer never acknowledges a message on another filter, so with a
 // later message of another project or family as the target, an event that keeps failing would hold the
 // reconcile although everything before it is handled. A scoped daemon reads each lane's last message
-// through the lane's probe, as its grant allows no stored-message read. Another daemon whose read gets
-// no answer takes the stream's last message, which can hold the reconcile longer and never shorter.
+// through the lane's probe, as its grant allows no stored-message read. Another daemon takes the
+// stream's last message, which can hold the reconcile longer and never shorter, where a read gets no
+// answer or cannot be right. NATS answers "no message" to a read that failed too, so the daemon has it
+// count the messages on a filter that reads as empty. And a message that the consumer still has to
+// deliver or to acknowledge lies after its position, so a last message at or before that is not the last.
 func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 	if !c.spec.Scoped {
 		return c.sharedDispatchTarget(ctx)
@@ -631,6 +634,11 @@ func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, err
 	}
 	read, cancel := c.spec.Clock.WithTimeout(ctx, dispatchTargetBound)
 	defer cancel()
+	handle := sync.OnceValues(func() (jetstream.Stream, error) {
+		stream, err := readNotificationStream(read, c.js)
+		eventline.APIError("Consumers.lastStoredFor", "STREAM.INFO", err)
+		return stream, err
+	})
 	filters := consumerFilters(info)
 	lasts := make([]uint64, len(filters))
 	group, reading := errgroup.WithContext(read)
@@ -640,7 +648,7 @@ func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, err
 			message, err := c.stream.GetLastMsgForSubject(reading, filter)
 			eventline.APIError("Consumers.lastStoredFor", "STREAM.MSG.GET", err)
 			if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
-				return nil
+				return holdsNone(reading, handle, filter)
 			}
 			if err != nil {
 				return fmt.Errorf("read the last message on %s: %w", filter, err)
@@ -656,7 +664,27 @@ func (c *Consumers) lastStoredFor(ctx context.Context, name string) (uint64, err
 	for _, seq := range lasts {
 		last = max(last, seq)
 	}
+	if info.NumPending > 0 && last <= info.Delivered.Stream || info.NumAckPending > 0 && last <= info.AckFloor.Stream {
+		return 0, fmt.Errorf("the last message read is %d, although %d wait for delivery after %d and %d for their acknowledgement after %d",
+			last, info.NumPending, info.Delivered.Stream, info.NumAckPending, info.AckFloor.Stream)
+	}
 	return last, nil
+}
+
+func holdsNone(ctx context.Context, handle func() (jetstream.Stream, error), filter string) error {
+	stream, err := handle()
+	if err != nil {
+		return fmt.Errorf("read notification stream info: %w", err)
+	}
+	info, err := stream.Info(ctx, jetstream.WithSubjectFilter(filter))
+	eventline.APIError("holdsNone", "STREAM.INFO", err)
+	if err != nil {
+		return fmt.Errorf("count the messages on %s: %w", filter, err)
+	}
+	if held := len(info.State.Subjects); held > 0 {
+		return fmt.Errorf("NATS found no message on %s and counts messages on %d of its subjects", filter, held)
+	}
+	return nil
 }
 
 func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosition, error) {
