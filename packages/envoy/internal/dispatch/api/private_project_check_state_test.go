@@ -278,6 +278,60 @@ func TestTheStateOfACheckCountsResultsItsReaderMayNotSee(t *testing.T) {
 	}
 }
 
+// A result that a hidden issue recorded keeps a ci_check off its check for a person outside that project as for a
+// member, in the same words, and the refused write leaves settlement nothing to take back.
+func TestAHiddenResultKeepsACICheckOffItsCheckForEverybody(t *testing.T) {
+	t.Parallel()
+	rig := newCheckStateRig(t)
+	owner, hidden := rig.verified(t, "Owns the checks", ciCheckBlock("c1", ciCheckOrdinary)+"\n"+ciCheckBlock("c2", ciCheckOrdinary))
+	storeOpenHead(t, rig, owner, 70, headCommit)
+	result := rig.record(t, owner, hidden, "c1", "", "pass", headCommit)
+	rig.makePrivate(t)
+
+	artifacts := "/api/v1/issues/" + owner + "/artifacts"
+	document := artifactIDNamed(t, rig.handler, artifacts, "verification.md")
+	before := documentMarkdown(t, rig.handler, document)
+	give := func(check string) map[string]any {
+		return map[string]any{"ops": []map[string]any{{
+			"op": "retype", "block": check, "type": "check",
+			"attributes": map[string]any{"negative_control": ciCheckNegativeControl, "ci_check": ciCheckRun},
+		}}}
+	}
+	for _, write := range []struct {
+		path string
+		body map[string]any
+	}{
+		{"/api/v1/artifacts/" + document + "/edits", give("c1")},
+		{"/api/v2/artifacts/" + document + "/edits", give("c1")},
+		{artifacts, map[string]any{
+			"name": "verification.md", "content": ciCheckBlock("c1", ciCheckKept) + "\n" + ciCheckBlock("c2", ciCheckOrdinary),
+			"precondition": uploadBase(t, rig.handler, document),
+		}},
+	} {
+		refused := func(login string) string {
+			t.Helper()
+			response := dispatchRequest(t, rig.handler, http.MethodPost, write.path, write.body, login)
+			expectRefusal(t, login+" gives c1 a ci_check through "+write.path, response,
+				http.StatusBadRequest, "INVALID_CI_CHECK", ciCheckRefusal("c1", ciCheckRecordedRule))
+			return response.Body.String()
+		}
+		member, outsider := refused(checkStateMember), refused(checkStateOutsider)
+		if outsider != member {
+			t.Errorf("%s refuses a member with %s\nand an outsider with %s\nwant one refusal", write.path, member, outsider)
+		}
+		requireNoHiddenResult(t, "the refusal of "+write.path, outsider, hidden, []string{result})
+	}
+	awaitSettledDocuments(t, rig.database)
+	if after := documentMarkdown(t, rig.handler, document); after != before {
+		t.Errorf("verification.md after the refused writes = %q, want %q", after, before)
+	}
+	if events := ciCheckRefusalEvents(t, rig.handler, owner); len(events) != 0 {
+		t.Errorf("block.invalid events after the refused writes = %+v, want none", events)
+	}
+	requireTaken(t, "an outsider gives a ci_check to a check with no result", dispatchRequest(t, rig.handler, http.MethodPost,
+		"/api/v2/artifacts/"+document+"/edits", give("c2"), checkStateOutsider), http.StatusOK)
+}
+
 func storeOpenHead(t *testing.T, rig checkStateRig, owner string, number int, commit string) {
 	t.Helper()
 	gateRig{served: rig.served, issue: owner, repo: closeCheckRepo}.head(t, number, fmt.Sprintf("legion/work-%d", number), commit, nil)
