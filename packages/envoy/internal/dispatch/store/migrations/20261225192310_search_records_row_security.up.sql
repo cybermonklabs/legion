@@ -1,6 +1,7 @@
 -- Stores the reader rule of search records and opened hits without moving existing rows during migration.
 -- FillKeys invokes the stampers in committed batches; nullable old rows stay full-member only.
 set local lock_timeout = '500ms';
+lock table public.search_records, public.search_opened_hits in access exclusive mode nowait;
 
 -- Each search stamp locks its source row in one statement and reads it in the next. A statement that does both can wait
 -- for a change of the row and still return the values from before it. The functions stay volatile, so the read after the
@@ -79,7 +80,6 @@ $$;
 revoke all on function public.dispatch_search_sees_every_project() from public;
 grant execute on function public.dispatch_search_sees_every_project() to dispatch_app;
 
-lock table public.search_records, public.search_opened_hits in access exclusive mode nowait;
 alter table public.search_records
   add column filter_project_keys text[],
   add column filter_projects_truncated boolean,

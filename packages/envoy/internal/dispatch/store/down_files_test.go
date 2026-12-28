@@ -206,6 +206,11 @@ func applyForTemplate(store *Store, ctx context.Context, migrations []pgmigrate.
 		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return fmt.Errorf("execute migration %s: %w", migration.Name, err)
 		}
+		if changesRights.MatchString(migration.SQL) {
+			if err := equalRequestRoles(ctx, tx); err != nil {
+				return err
+			}
+		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	}); err != nil {
 		return err

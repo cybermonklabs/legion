@@ -81,7 +81,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	guardParent := l.stampGuardsParent(name)
 	readAt := body.Len()
 	capture := ""
-	if pending := l.everyProjectCopyPending(name, "new"); pending != "" {
+	if pending := l.markedCopyPending(name, "new"); pending != "" {
 		body.WriteString("copy_pending := " + pending + ";\n")
 		capture = " or copy_pending"
 	}
