@@ -168,9 +168,14 @@ type moState struct {
 	route, claim, follow       uint8
 	pc                         int8
 	hold, moves, fails         int8
-	expired, row               bool
 	copied, violated, inWindow bool
 	pend                       [2]moPending
+}
+
+// waits reports whether send is the comment's own copy to s1, which waits for the mention that the
+// intent pass has still to relay (sendState waiting).
+func (s *moState) waits(send *chainSend) bool {
+	return int(send.event.event.ID)-1 == int(s.c) && moBit(send.dest.subject) == moS1
 }
 
 func (s *moState) anyDue(due bool) bool {
@@ -320,10 +325,6 @@ func (m *moModel) batchEvents(s *moState) []*batchEvent {
 			}
 		}
 		d := m.dests(s, e.kind)
-		if e.kind == moComment && d&moS1 != 0 {
-			d &^= moS1
-			be.mentionPending = !s.expired && !s.copied
-		}
 		for _, bit := range moBitsInOrder {
 			if d&bit != 0 {
 				be.destinationsOf = append(be.destinationsOf, destination{subject: moSubjects[bit]})
@@ -350,7 +351,10 @@ func (m *moModel) batch(s moState, p int, emit func(moStep, moState)) {
 		choice[i] = -1
 		walk(i+1, fails)
 		if fails < m.failBudget {
-			for j := range chains[i].sends {
+			for j, send := range chains[i].sends {
+				if s.waits(send) {
+					break
+				}
 				choice[i] = j
 				walk(i+1, fails+1)
 			}
@@ -366,12 +370,25 @@ func (m *moModel) applyBatch(s moState, p int, events []*batchEvent, chains []*c
 	var took []int
 	var sends []string
 	for i, c := range chains {
+		var by *batchEvent
 		for j, send := range c.sends {
 			k := int(send.event.event.ID) - 1
 			bit := moBit(send.dest.subject)
 			send.err, send.heldBy = nil, nil
 			switch {
-			case choice[i] == -1 || j < choice[i]:
+			case by != nil:
+				send.state, send.heldBy = held, by
+			case s.waits(send):
+				send.state, by = waiting, send.event
+				if m.verbose {
+					sends = append(sends, fmt.Sprintf("%d→%s waits on the mention", k+1, moShort[bit]))
+				}
+			case j == choice[i]:
+				send.state, send.err, by = failed, errModelSend, send.event
+				if m.verbose {
+					sends = append(sends, fmt.Sprintf("%d→%s fails", k+1, moShort[bit]))
+				}
+			default:
 				send.state = reached
 				if bit&reach != 0 {
 					next.ev[k].sent |= bit
@@ -382,20 +399,7 @@ func (m *moModel) applyBatch(s moState, p int, events []*batchEvent, chains []*c
 				if m.verbose {
 					sends = append(sends, fmt.Sprintf("%d→%s ok", k+1, moShort[bit]))
 				}
-			case j == choice[i]:
-				send.state, send.err = failed, errModelSend
-				if m.verbose {
-					sends = append(sends, fmt.Sprintf("%d→%s fails", k+1, moShort[bit]))
-				}
-			default:
-				send.state, send.heldBy = held, c.sends[choice[i]].event
 			}
-		}
-	}
-	if c := int(s.c); c >= 0 && !s.ev[c].published && m.dests(&s, moComment)&moS1 != 0 && s.expired && !s.copied && !s.row {
-		next.row = true
-		if m.verbose {
-			sends = append(sends, "fallback row made")
 		}
 	}
 	pend := moPending{active: true, readSeq: s.n}
@@ -538,8 +542,8 @@ func (m *moModel) passed(s *moState) uint8 {
 	return passed
 }
 
-func (m *moModel) copyRoad(s moState, fallback bool) (moStep, moState, bool) {
-	if s.c < 0 || s.copied || (fallback && !s.row) || m.v.holder(&s) >= 0 {
+func (m *moModel) copyRoad(s moState) (moStep, moState, bool) {
+	if s.c < 0 || s.copied || m.v.holder(&s) >= 0 {
 		return moStep{}, s, false
 	}
 	next := s
@@ -555,11 +559,7 @@ func (m *moModel) copyRoad(s moState, fallback bool) (moStep, moState, bool) {
 	var took []int
 	if m.verbose {
 		took = []int{int(s.c) + 1}
-		road := "the API's send"
-		if fallback {
-			road = "the fallback pass"
-		}
-		label = fmt.Sprintf("%s asks the rule: nothing holds the copy, and it goes", road)
+		label = "the intent pass asks the rule: nothing holds the copy, and it goes"
 		if passed != 0 {
 			var ids []string
 			for k := range int(s.c) {
@@ -584,15 +584,6 @@ func (m *moModel) tick(s moState) (moStep, moState, bool) {
 	return moStep{label: "time passes: every back-off falls due"}, next, true
 }
 
-func (m *moModel) expire(s moState) (moStep, moState, bool) {
-	if s.c < 0 || s.expired || s.copied {
-		return moStep{}, s, false
-	}
-	next := s
-	next.expired = true
-	return moStep{label: "the mention's lease ends"}, next, true
-}
-
 func (m *moModel) moveHold(s moState) (moStep, moState, bool) {
 	if m.env.processes < 2 || s.moves >= m.env.moves {
 		return moStep{}, s, false
@@ -611,11 +602,7 @@ func (m *moModel) successors(s moState, emit func(moStep, moState)) {
 	if s.copied {
 		return
 	}
-	for _, f := range []func(moState) (moStep, moState, bool){
-		m.client,
-		func(s moState) (moStep, moState, bool) { return m.copyRoad(s, false) },
-		func(s moState) (moStep, moState, bool) { return m.copyRoad(s, true) },
-	} {
+	for _, f := range []func(moState) (moStep, moState, bool){m.client, m.copyRoad} {
 		if step, next, ok := f(s); ok {
 			emit(step, next)
 		}
@@ -626,7 +613,7 @@ func (m *moModel) successors(s moState, emit func(moStep, moState)) {
 		}
 		m.batch(s, p, emit)
 	}
-	for _, f := range []func(moState) (moStep, moState, bool){m.tick, m.moveHold, m.expire} {
+	for _, f := range []func(moState) (moStep, moState, bool){m.tick, m.moveHold} {
 		if step, next, ok := f(s); ok {
 			emit(step, next)
 		}

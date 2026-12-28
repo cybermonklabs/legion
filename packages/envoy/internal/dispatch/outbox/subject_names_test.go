@@ -42,13 +42,14 @@ var legionForms = []string{
 // TestEachReaderOfARecordedNameReadsBothForms holds each reader of a recorded name in the outbox to
 // one reading of a session's subject, whether it was recorded in the old form, under its project or
 // on Dispatch's form of the session's copy, and of a role's topic in the old form or under its
-// project: the delivered graph, a batch's and a fallback copy's alike, points its delivered_to at the
-// session and at the role's claim (a free-form role under a project being that project's own claim);
-// a fallback copy waits behind the same earlier event, forwards to the same role's claim, and one of
-// the session's old form holds back the event's own copy; an event recorded routed to
+// project: the delivered graph points its delivered_to at the session and at the role's claim (a
+// free-form role under a project being that project's own claim); an event recorded routed to
 // a Legion role's topic, under another project's name too, was routed to the role, by its own record
-// or by a fallback row; an event that reached any form of a session's destination sends it
-// nothing again and owes it nothing; a delivery intent's lane is decided for the session
+// or by a fallback row an older build left; a destination in one form was reached by a copy recorded
+// in any other; an event that reached any form of a session's destination sends it
+// nothing again and owes it nothing; the publish of an event whose write recorded no recipients
+// writes the row of the session or the role for a copy an earlier batch recorded in any form, and
+// none for an address that batch was refused at; a delivery intent's lane is decided for the session
 // its subject names; and a copy behind an earlier event that owes a role's
 // topic waits for the holder of the role that topic names.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
@@ -76,80 +77,6 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			if !slices.Equal(write.tuples, want) {
 				t.Errorf("a batch that reached %s states %+v, want %+v", node.form, write.tuples, want)
 			}
-		}
-	})
-
-	t.Run("a fallback copy's delivered graph", func(t *testing.T) {
-		t.Parallel()
-		for _, node := range nodes {
-			write := fallbackDelivered([]fallbackRecord{{
-				held: fallbackCopy{commentID: comment, destination: node.form, eventID: 7}, settled: true, published: true,
-			}}, at)
-			want := []graphstore.Tuple{deliveredTo(graphstore.KindComment, comment, node.kind, node.id, at, 7)}
-			if !slices.Equal(write.tuples, want) {
-				t.Errorf("a fallback copy published to %s states %+v, want %+v", node.form, write.tuples, want)
-			}
-		}
-	})
-
-	t.Run("a fallback copy waits behind the earlier event its session's key is owed by", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		database := storetest.Open(t)
-		earlier, comment, commentID := earlierEventAndComment(t, database, events.NewBroker())
-		if _, err := database.Pool.Exec(ctx, `
-			update events set owed_keys = array[$2], owed_seq = (select last_seq from issues where key = 'T-1')
-			where id = $1
-		`, earlier.ID, sessionForms[0]); err != nil {
-			t.Fatalf("record the earlier event owing the session's key: %v", err)
-		}
-		for _, form := range sessionForms {
-			held := fallbackCopy{commentID: commentID, destination: form, eventID: comment.ID, key: namedSession, kind: sessionMentions}
-			decision, send, err := decideFallbackCopy(ctx, Deps{Store: database}, held, fallbackEvent{event: comment})
-			if err != nil {
-				t.Fatalf("decide the fallback copy of %s: %v", form, err)
-			}
-			if decision != fallbackWaitsForAnEarlierEvent || send.heldBy == nil || send.heldBy.EventID != earlier.ID {
-				t.Errorf("a fallback copy of %s is decided %v behind %s, want it waiting behind event %d, which owes %s",
-					form, decision, describeHolder(send.heldBy), earlier.ID, sessionForms[0])
-			}
-		}
-	})
-
-	t.Run("a fallback copy of a role topic forwards to the role's claim", func(t *testing.T) {
-		t.Parallel()
-		deps := Deps{RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
-		for _, form := range legionForms {
-			forward := fallbackRoleForward(context.Background(), deps, contracts.Envelope{Topic: form}, form)
-			if forward == nil || forward.keptFor != namedLegion {
-				t.Errorf("a fallback copy of %s forwards as %+v, want it kept for %s, the role's claim, which no session holds",
-					form, forward, namedLegion)
-			}
-		}
-	})
-
-	t.Run("a fallback row of the session's old form holds back the event's own copy to the session", func(t *testing.T) {
-		t.Parallel()
-		ctx := context.Background()
-		database := storetest.Open(t)
-		_, comment, _ := earlierEventAndComment(t, database, events.NewBroker())
-		commentID := seedComment(t, database, "T-1", model.Actor{Kind: "user", ID: "alice"}, "Held for "+sessionForms[0], nil)
-		if _, err := database.Pool.Exec(ctx, `
-			insert into comment_fallback_copies (comment_id, destination, event_id, session_id) values ($1, $2, $3, $4)
-		`, commentID, sessionForms[0], comment.ID, namedSession); err != nil {
-			t.Fatalf("plant the fallback row of %s: %v", sessionForms[0], err)
-		}
-		deliveries, err := mentionDeliveriesOf(ctx, database.Pool, commentID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		d := &destinations{seen: map[string]struct{}{}, mentions: deliveries}
-		if hold := d.leftTo(d.mentions.holds(), namedSession, sessionForms[0], false); hold != copyLeftToTheMention {
-			t.Errorf("with a fallback row of %s, the event's own copy to it is decided %v, want it left to the row", sessionForms[0], hold)
-		}
-		d.addSession(namedSession, "publish route", namedSession)
-		if len(d.list) != 0 {
-			t.Errorf("with a fallback row of %s, the event still sends %+v, want no second copy", sessionForms[0], d.list)
 		}
 	})
 
@@ -295,71 +222,14 @@ func newStoredCopyRig(t *testing.T) storedCopyRig {
 
 // TestAStoredCopyKeepsTheOldFormsIdAndOrder holds each copy the outbox stores on a session's subject
 // to the publication id and the order key of the subject's old form, whichever form the copy names:
-// the fallback pass stores a copy recorded on the old form or on Dispatch's form under the old form's
-// id, and settles one to the session under a project or under NoProject unsent; a batch's send to
-// any form is stored under the old form's id, every form of one session's destination goes on one
-// chain, and what an event owes names the old form. An issue event keeps one copy under each form
-// of the issue's name, each under its own name's id, so a subscriber of the project's issues
-// receives it; and an event recorded under one of the two names alone, as a build before or after
-// this one leaves it, sends the other and nothing on the recorded one.
+// a batch's send to any form is stored under the old form's id, every form of one session's
+// destination goes on one chain, and what an event owes names the old form. An issue event keeps
+// one copy under each form of the issue's name, each under its own name's id, so a subscriber of
+// the project's issues receives it; and an event recorded under one of the two names alone, as a
+// build before or after this one leaves it, sends the other and nothing on the recorded one.
 func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
-
-	t.Run("the fallback pass stores each copy it sends under the old form's id and settles an address the stack refuses unsent", func(t *testing.T) {
-		t.Parallel()
-		rig := newStoredCopyRig(t)
-		database := storetest.Open(t)
-		broker := events.NewBroker()
-		seedIssue(t, database, "T-1", nil)
-		ctx := context.Background()
-		forms := append(slices.Clone(sessionForms), contracts.AgentSubject(contracts.NoProject, namedSession))
-		eventOf := map[string]int64{}
-		commentOf := map[string]string{}
-		for _, form := range forms {
-			id := seedComment(t, database, "T-1", alice, "Kept for "+form, nil)
-			event := appendEvent(t, database, broker, model.Event{
-				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
-				Payload: model.CommentEventPayload{Comment: model.Comment{ID: id, IssueKey: new("T-1"), Body: "Kept for " + form}},
-			})
-			eventOf[form], commentOf[form] = event.ID, id
-			if _, err := database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, event.ID); err != nil {
-				t.Fatalf("settle the comment's event: %v", err)
-			}
-			if _, err := database.Pool.Exec(ctx, `
-				insert into comment_fallback_copies (comment_id, destination, event_id, session_id) values ($1, $2, $3, $4)
-			`, id, form, event.ID, namedSession); err != nil {
-				t.Fatalf("plant the fallback row of %s: %v", form, err)
-			}
-		}
-		stop := runOutbox(t, database, rig.client, broker)
-		defer stop()
-		waitFor(t, "the fallback pass to settle every row", func() bool {
-			var settled int
-			if err := database.Pool.QueryRow(ctx, `select count(*) from comment_fallback_copies where settled_at is not null`).Scan(&settled); err != nil {
-				t.Fatalf("count the settled rows: %v", err)
-			}
-			return settled == len(forms)
-		})
-		var want []string
-		for _, form := range forms {
-			sent := form == sessionForms[0] || form == sessionForms[2]
-			if row := readHeldCopy(t, database, commentOf[form], form); row.published != sent {
-				t.Errorf("the fallback row of %s settled with published %t, want %t", form, row.published, sent)
-			}
-			if sent {
-				want = append(want, bus.ForwardMsgID(fmt.Sprintf("dispatch-%d", eventOf[form]), sessionForms[0]))
-			} else if got := storedMsgIDs(t, rig.reader, form); len(got) != 0 {
-				t.Errorf("the stream holds a fallback copy on %s, which the stack refuses, under %q", form, got)
-			}
-		}
-		got := storedMsgIDs(t, rig.reader, sessionForms[0])
-		slices.Sort(got)
-		slices.Sort(want)
-		if !slices.Equal(got, want) {
-			t.Errorf("the stream holds the fallback copies of %s under %q, want %q", sessionForms[0], got, want)
-		}
-	})
 
 	t.Run("a batch's send stores every form under the old form's id, on one chain", func(t *testing.T) {
 		t.Parallel()
@@ -486,8 +356,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 // TestARefusedAddressKeepsItsOwnName holds an agent address the stack refuses to its own name where
 // the outbox records it as refused, beside a valid session whose old form that address would
 // otherwise read as: a follower TT.victim refused on an event's first attempt leaves the follower
-// victim owed, so the retry sends victim its copy once; and an unsent fallback row of TT.victim holds
-// back no copy of victim's, where a published one counts as victim's.
+// victim owed, so the retry sends victim its copy once.
 func TestARefusedAddressKeepsItsOwnName(t *testing.T) {
 	t.Parallel()
 	const refused, twin = "TT.victim", "victim"
@@ -539,56 +408,4 @@ func TestARefusedAddressKeepsItsOwnName(t *testing.T) {
 			t.Errorf("the retry sent %s %d copies, want one: the refusal of %s stood for it", twinTopic, got, refusedTopic)
 		}
 	})
-
-	for _, row := range []struct {
-		name      string
-		published bool
-		wantTwin  int
-		why       string
-	}{
-		{"a fallback row of a refused address holds back nothing of its twin's", false, 1, "the unsent row held it back"},
-		{"a published fallback row of a refused address counts as its twin's reach", true, 0, "the published row did not count as its reach"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			ctx := context.Background()
-			database := storetest.Open(t)
-			broker := events.NewBroker()
-			seedIssue(t, database, "T-1", nil)
-			askID := seedAsk(t, database, "T-1", alice, "Ship it?")
-			seedFollower(t, database, askID, refused)
-			seedFollower(t, database, askID, twin)
-			commentID := seedComment(t, database, "T-1", alice, "Shipping.", nil)
-			event := appendEvent(t, database, broker, model.Event{
-				IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
-				Payload: model.CommentEventPayload{Comment: model.Comment{
-					ID: commentID, IssueKey: new("T-1"), Body: "Shipping.", Author: alice, AskID: new(askID),
-					Mentions: mentionOf(refused),
-				}},
-			})
-			if _, err := database.Pool.Exec(ctx, `
-				insert into comment_fallback_copies (comment_id, destination, event_id, session_id, published, settled_at)
-				values ($1, $2, $3, $4, $5, case when $5::boolean then now() end)
-			`, commentID, refusedTopic, event.ID, refused, row.published); err != nil {
-				t.Fatalf("plant the fallback row of %s: %v", refusedTopic, err)
-			}
-			publisher := &recordingPublisher{}
-			deps := Deps{Store: database, Publisher: publisher, Broker: broker}
-			holding(t, deps).scan(ctx, unfenced{})
-			bareOutbox(deps, holdingProcess(t, database)).publishFallbackCopies(ctx, unfenced{})
-			if publishedAt(t, database, event.ID) == nil {
-				t.Fatal("the comment's event did not settle")
-			}
-			sent := publisher.all()
-			if got := copiesTo(sent, twinTopic); got != row.wantTwin {
-				t.Errorf("sent %s %d copies of the comment, want %d: %s of %s", twinTopic, got, row.wantTwin, row.why, refusedTopic)
-			}
-			if got := copiesTo(sent, refusedTopic); got != 0 {
-				t.Errorf("sent %d copies to %s, which the stack refuses", got, refusedTopic)
-			}
-			if held := readHeldCopy(t, database, commentID, refusedTopic); !held.settled || held.published != row.published {
-				t.Errorf("the row of %s is %+v, want it settled with published %t", refusedTopic, held, row.published)
-			}
-		})
-	}
 }
