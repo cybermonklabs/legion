@@ -52,7 +52,9 @@ ENVOY_ROLE_TRUSTED_SCOPES='[{"kind":"daemon","identity":"infra","scope":{"scope"
 Without the row, or with another scope in it, this service answers `refused` with `forbidden_caller`, and logs `role send refused` with the error `the authority of daemon infra does not match its verified context or configured scope`.
 
 A session and a listener have no row: each proves its scope by the context id in its subject.
-A listener's ceiling states `listener:<identity>` as its `on_behalf_of`, and a session copies the `authority` of its token's answer unchanged.
+A listener's ceiling states `listener:<identity>` as its `on_behalf_of`, and a session states what the `authority` of its token's answer holds.
+It reads the values and writes them as `native.EncodeTokenAnswer` or `encodeTokenAnswer` does, which the clients' request encoders do by themselves.
+The bytes of the answer are no text to copy: its JSON writer can escape a character, such as the `&` of `a&b@example.com`, and a send with that text is refused.
 
 ## Move to the role service, and back
 
@@ -146,9 +148,9 @@ The service refuses, before it hands anything over and also while every place fo
 
 - a session that names another session as the source (`refused`, `sender_mismatch`);
 
-- a caller that has no right to send at all, and a listener that delegates nobody (`refused`, `forbidden_caller`);
+- a caller that has no right to send at all, and a listener that delegates nobody (`refused`, `forbidden_caller`).
 
-- a send whose hand-over is larger than the NATS server's maximum payload (`refused`, `too_large`).
+A send that has a place and whose hand-over is larger than the NATS server's maximum payload is refused too (`refused`, `too_large`).
 
 An error is a NATS message with the headers `Nats-Service-Error-Code` and `Nats-Service-Error`.
 The answer goes only to a subject under the caller's own reply prefix, which ends in `roles`: `_INBOX_envoy.<kind>.<identity>[.<context>].roles.`.
@@ -231,7 +233,7 @@ The log line of a send has the same `caller_kind`, `outcome` and `reason`, and t
 | `unavailable`, `stores_unavailable` | The service could not read or write what the send needs, the role moves, or its clock and the stores' are more than 10 seconds apart. | Read the warning or the error of the same time in this service's log, and check NATS. The callers repeat the send under the same id. |
 | `unavailable`, `sender_rate_limited` | One sender spent its limit, here or at the listener. | Find the `caller` in the log. The service itself needs nothing. |
 | `unavailable`, `listener_unavailable` | The listener answered `503`: it is at its own bound, it stops, or NATS did not answer it. | Read which in the listener's log line. A few at a listener's restart are normal. |
-| `unavailable`, `listener_maybe_stored` | NATS did not confirm the listener's write. | Check JetStream. The callers repeat the send under the same id. |
+| `unavailable`, `listener_maybe_stored` | NATS did not confirm the listener's write, or the listener kept the message and could not tell whether the role's new holder has it. | Check JetStream, and read the listener's `kept role drain` lines for the role. The callers repeat the send under the same id. |
 | `unavailable`, `listener_failed` | The listener answered another `5xx`, such as `500` for a role record that it cannot read and `504` for a message that was not stored in time. | Read the listener's log line. |
 | `unavailable`, `listener_publish_denied` | NATS denied the listener's own publish. | Check the listener's entry in `BROKER_NATS_SERVICES` and the release of the auth service. |
 | `ended`, `expired` or `recipient_refused` | A repeat of a send whose message has ended since: nobody confirmed it for 72 hours, or its holder refused it. | Nothing here. |

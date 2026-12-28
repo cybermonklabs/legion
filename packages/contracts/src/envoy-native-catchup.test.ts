@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { utf8Bytes } from "./dispatch-text-rules";
 import {
   acceptFrameMailbox,
   buildInheritedReadAnswer,
@@ -20,35 +19,18 @@ import {
   type PredecessorSeq,
   progressReportWithin,
 } from "./envoy-native-catchup";
-import { SEQUENCE_MAX } from "./envoy-native-digest";
 import {
-  buildRoleCopyHeader,
   buildServiceFrame,
   decodeFrame,
   decodeRestoredThrough,
-  encodeHeaderBlock,
   encodeRestoredThrough,
   type FrameRefusal,
-  headerBlockBytes,
   type NativeHeaders,
-  NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
-  PROJECT_KEY_MAX_BYTES,
-  ROLE_COPY_HEADER_MAX_BYTES,
-  ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
-  SESSION_CONTEXTS_HEADER,
-  SESSION_CONTEXTS_MAX_IDS,
-  STREAM_ID_MAX_BYTES,
-  serviceFrameMaxBytes,
   storedReadPageBudgetBytes,
 } from "./envoy-native-frames";
-import {
-  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
-  ENVOY_ROLE_MAILBOX_PREFIX,
-  roleMailboxSubject,
-} from "./envoy-native-subjects";
+import { ENVOY_NATIVE_SESSION_ID_MAX_BYTES } from "./envoy-native-subjects";
 import { textBytes } from "./envoy-native-text";
 import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
-import { SUBJECT_MAX_BYTES } from "./subject";
 
 function read<T>(name: string): T {
   return JSON.parse(
@@ -92,6 +74,7 @@ interface FrameVector {
   headers: NativeHeaders;
   frame: unknown;
 }
+
 const inherited = read<{
   progress_reports: { name: string; report: EntryVector[]; encoded: string }[];
   progress_report_refusals: RefusalVector[];
@@ -131,7 +114,6 @@ const inherited = read<{
     name: string;
     context: {
       session: string;
-      role_mailboxes: string[];
       pending: FrameAcceptanceContext["pending"] | null;
     };
     headers: NativeHeaders;
@@ -168,7 +150,6 @@ function asVector(value: unknown): unknown {
 function checkFrame(vector: FrameVector) {
   const input = vector.input;
   const built = buildServiceFrame({
-    kind: "catchup",
     stored: {
       subject: input.stored.subject,
       sequence: BigInt(input.stored.sequence),
@@ -361,7 +342,7 @@ describe("TestInheritedReadVectors", () => {
 
 describe("TestInheritedReadFrameAcceptanceVectors", () => {
   test("each accepted or refused mailbox matches its committed outcome", () => {
-    expect(inherited.acceptance.length).toBeGreaterThanOrEqual(13);
+    expect(inherited.acceptance.length).toBeGreaterThanOrEqual(10);
     for (const vector of inherited.acceptance) {
       const decoded = decodeFrame(vector.headers, new Uint8Array(0));
       if (vector.refused !== undefined) {
@@ -372,16 +353,11 @@ describe("TestInheritedReadFrameAcceptanceVectors", () => {
       if (vector.accepted === undefined) throw new Error("an acceptance vector has no verdict");
       const context: FrameAcceptanceContext = {
         session: vector.context.session,
-        roleMailboxes: vector.context.role_mailboxes,
         ...(vector.context.pending === null ? {} : { pending: vector.context.pending }),
       };
       expect(acceptFrameMailbox(decoded.value, context), vector.name).toBe(vector.accepted);
-      if (
-        vector.accepted &&
-        decoded.value.mailbox_session !== undefined &&
-        decoded.value.mailbox_session !== context.session
-      ) {
-        expect(acceptFrameMailbox({ ...decoded.value, kind: "role" }, context)).toBe(false);
+      if (vector.accepted && decoded.value.mailbox_session !== context.session) {
+        expect(acceptFrameMailbox({ ...decoded.value, kind: "republished" }, context)).toBe(false);
       }
     }
     const accepted = inherited.acceptance[0];

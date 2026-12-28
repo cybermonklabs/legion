@@ -759,15 +759,9 @@ func keepRoleLaneMessage(cfg listenerDeliveryHandlerConfig, role string, item co
 }
 
 func runKeptRoleDrain(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) {
-	_ = drainKeptRoleReported(ctx, cfg, role)
-}
-
-func drainKeptRoleReported(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) error {
 	ctx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleKeepHandoverWindow)
 	defer cancel()
-	err := drainKeptRole(ctx, cfg, role, cfg.now)
-	reportKeptRoleDrain(cfg, role, err)
-	return err
+	reportKeptRoleDrain(cfg, role, drainKeptRole(ctx, cfg, role, cfg.now))
 }
 
 func startHandover(cfg listenerDeliveryHandlerConfig, role string, run func(context.Context, listenerDeliveryHandlerConfig, string)) (admitted bool) {
@@ -846,12 +840,17 @@ func roleKeepDrainBackoff(last time.Duration) time.Duration {
 }
 
 func drainKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) error {
+	_, err := drainKeptLanes(ctx, cfg, role, now)
+	return err
+}
+
+func drainKeptLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) ([]keptLaneOutcome, error) {
 	if cfg.edge != nil {
-		return nil
+		return nil, nil
 	}
 	guard := &keptRoleGuard{take: func(ctx context.Context) (func(), bool) { return cfg.roleKeepDrains.hold(ctx, role) }}
 	if !guard.retake(ctx) {
-		return nil
+		return nil, nil
 	}
 	defer guard.letGo()
 	return handOverKeptRole(ctx, cfg, role, now, guard)

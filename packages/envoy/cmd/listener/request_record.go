@@ -69,6 +69,7 @@ type requestRecord struct {
 	refused                     *senderRefusal
 	legionKey                   legionKeyDecision
 	mayBeStored, turned         bool
+	hidesHeld                   bool
 }
 
 type requestRecordKey struct{}
@@ -247,12 +248,12 @@ func (rec *requestRecord) tried(err error) {
 }
 
 func (rec *requestRecord) turns(status int) bool {
-	return rec.mayBeStored && rec.credential == credentialRolePass && status >= http.StatusMultipleChoices
+	return rec.mayBeStored && rec.credential == credentialRolePass && (status >= http.StatusMultipleChoices || rec.hidesHeld)
 }
 
 func (rec *requestRecord) write(status int, outcome requestOutcome) {
 	rec.logged = true
-	if rec.turns(status) {
+	if status != http.StatusServiceUnavailable && rec.turns(status) {
 		rec.turned, status, outcome = true, http.StatusServiceUnavailable, outcomeBusUnavailable
 	}
 	eventID, source, sourceSession := rec.held, rec.source, rec.sourceSession

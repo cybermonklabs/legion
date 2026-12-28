@@ -98,6 +98,7 @@ func (rec *requestRecord) answerStored(item *contracts.Envelope, held contracts.
 	rec.held = held.EventID
 	rec.item = nil
 	*item = sender.answer(held, *item)
+	rec.hidesHeld = duplicate && item.Source == ""
 	return duplicate
 }
 

@@ -75,7 +75,7 @@ func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Env
 	if !read {
 		return held, stored, false, true
 	}
-	if s.vouched != nil && stored.Keep.Since.IsZero() {
+	if s.vouched != nil && stored.Keep.Since.IsZero() && held.Source == "dispatch" && namesDispatchEvent(held) {
 		return held, stored, false, false
 	}
 	withdrawn, err := lateFrameWithdrawn(ctx, *s.d.delivery, held, stored, s.role)

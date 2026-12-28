@@ -48,6 +48,7 @@ import {
   ENVOY_ROLE_DEAD_LETTER_PREFIX,
   ENVOY_ROLE_HOLDERS_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
+  ENVOY_ROLE_MAX_BYTES,
   ENVOY_ROLE_SERVICE_PREFIX,
   ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_ID_PATTERN,
@@ -142,6 +143,10 @@ const (
 	NativeReplySuffixMaxBytes = ${ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES}
 	LegacySessionIDMaxBytes = ${ENVOY_SESSION_ID_MAX_BYTES}
 )
+
+// RoleMaxBytes is the most bytes a role holds: the longest role whose mailbox subject fits
+// SubjectMaxBytes, under the shortest project token. Generated from ENVOY_ROLE_MAX_BYTES.
+const RoleMaxBytes = ${ENVOY_ROLE_MAX_BYTES}
 
 // SessionIDShape is the characters of a session id of either path, which a NATS KV key token
 // holds, unanchored, and sessionIDPattern a whole session id of them. Go's regular expressions and

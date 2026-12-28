@@ -68,7 +68,7 @@ authorization { users = [
 ] }
 no_auth_user: %q
 `, service, strings.Join(rights(), `", "`), reader, groupsStream, groupsStream, all, all))}
-	r.conn = testnats.Connect(t, r.cluster.URL())
+	r.conn = testnats.Connect(t, r.cluster.Servers[0].URL())
 	t.Cleanup(r.conn.Close)
 	var err error
 	if r.js, err = r.conn.JetStream(testnats.MaxWait(t)); err != nil {

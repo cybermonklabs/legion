@@ -38,9 +38,10 @@ const (
 
 type passRig struct {
 	*privateRig
-	pass    *rolePass
-	service *natsgo.Conn
-	token   string
+	pass     *rolePass
+	service  *natsgo.Conn
+	token    string
+	logsRead int
 }
 
 func newPassRig(t *testing.T) *passRig {
@@ -53,6 +54,7 @@ func newPassRigOf(t *testing.T, slots int) *passRig {
 	rig := &passRig{privateRig: newPrivateRig(t)}
 	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
 	rig.token = rig.namedToken(passSender, "INFRA")
+	rig.deps.delivery.logger = rig.harness.config.logger
 	rig.pass = newRolePass(rig.deps, newRolePassGauge(rig.met), newListenerRequests(rig.met), rig.harness.config.logger)
 	rig.pass.slots = make(chan struct{}, slots)
 	if err := rig.pass.subscribe(); err != nil {
@@ -393,20 +395,18 @@ func (r *passRig) released(t *testing.T, sessionID, role string) {
 	}
 }
 
-func (r *passRig) requireMaybeStored(t *testing.T, what string, request native.RolePassRequest, answer passedAs) {
+func (r *passRig) requireMaybeStored(t *testing.T, what string, request native.RolePassRequest, answer passedAs, outcome requestOutcome, counted sendOutcome) {
 	t.Helper()
 	if answer.status != http.StatusServiceUnavailable || answer.refusal.Code != listenerwire.CodeMaybeStored || answer.retryAfterMS == 0 {
 		t.Fatalf("%s answered %d %s, again after %d ms; want 503 %s with a time to wait", what, answer.status, answer.body, answer.retryAfterMS, listenerwire.CodeMaybeStored)
 	}
-	logged := r.harness.logs.String()
-	want := map[string]any{"msg": "listener publish", "publication_id": request.PublicationID, "outcome": string(outcomeBusUnavailable), "status": float64(http.StatusServiceUnavailable)}
+	logged := r.harness.logs.String()[r.logsRead:]
+	want := map[string]any{"msg": "listener publish", "publication_id": request.PublicationID, "outcome": string(outcome), "status": float64(http.StatusServiceUnavailable)}
 	if len(passLines(t, logged, want)) != 1 {
 		t.Fatalf("%s is not logged once as %v:\n%s", what, want, logged)
 	}
 	sent := map[string]any{"msg": "listener publish role send", "dedupe_key": request.PublicationID}
-	for _, line := range passLines(t, logged, sent) {
-		if line["reason"] != string(sendDeliveryFailed) {
-			t.Fatalf("%s is counted as %v, want %s", what, line["reason"], sendDeliveryFailed)
-		}
+	if lines := passLines(t, logged, sent); len(lines) != 1 || lines[0]["reason"] != string(counted) {
+		t.Fatalf("%s is counted in %v, want one line with the reason %s", what, lines, counted)
 	}
 }
