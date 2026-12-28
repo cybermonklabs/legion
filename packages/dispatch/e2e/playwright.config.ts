@@ -470,6 +470,7 @@ export default defineConfig({
           timeout: 60_000,
           wait: { stdout: stubListening },
         },
+  ...(process.env.DISPATCH_E2E_LEG_NAME?.startsWith("full-shard-900") ? { grep: /a press in the document while a comment link is still landing/, repeatEach: 15, retries: 0 } : {}),
   projects: heldFromHostNetwork(
     harnessProcessCount === 2
       ? multiprocessProjects
