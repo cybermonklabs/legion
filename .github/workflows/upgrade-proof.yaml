@@ -1,0 +1,178 @@
+name: Automatic-upgrade proof
+
+on:
+  push:
+    branches:
+      - infra-9487/upgrade-proof-interim
+
+permissions:
+  contents: read
+
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CHECKS_DIR: ${{ github.workspace }}/checks-evidence
+      BASE: 28cf9b39c8128d96350f0626cceac98ea3f6593f
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check that the checkout is the pushed commit
+        run: |
+          mkdir -p "$CHECKS_DIR"
+          checkout=$(git rev-parse HEAD)
+          printf 'event_sha=%s\ncheckout_sha=%s\nbase=%s\n' "$GITHUB_SHA" "$checkout" "$BASE" | tee "$CHECKS_DIR/checkout.txt"
+          [ "$checkout" = "$GITHUB_SHA" ]
+          git merge-base --is-ancestor "$BASE" HEAD
+
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Vet, lint, control builds and comment check, each with a planted fault
+        run: bash .github/upgrade-proof/checks.sh "$BASE" "$CHECKS_DIR"
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: upgrade-proof-checks-${{ github.run_id }}-${{ github.run_attempt }}
+          path: checks-evidence
+
+  proof:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: case-published, args: --case published }
+          - { name: case-dirty, args: --case dirty }
+          - { name: case-unpushed, args: --case unpushed }
+          - { name: case-ordinary, args: --case ordinary }
+          - { name: case-stale, args: --case stale }
+          - { name: case-turn, args: --case turn }
+          - { name: case-background, args: --case background }
+          - { name: case-due, args: --case due }
+          - { name: control-replacement-read-logs-only, args: --control replacement-read-logs-only }
+          - { name: control-replacement-dirty-old-hold, args: --control replacement-dirty-old-hold }
+          - { name: control-replacement-stale-uid, args: --control replacement-stale-uid }
+          - { name: control-replacement-ignore-active-turn, args: --control replacement-ignore-active-turn }
+          - { name: control-replacement-ignore-background-writer, args: --control replacement-ignore-background-writer }
+          - { name: control-replacement-treat-nonbreaking-drift-as-due, args: --control replacement-treat-nonbreaking-drift-as-due }
+          - { name: control-close-guard, args: --control close-guard }
+          - { name: control-release-read, args: --control release-read }
+          - { name: control-dry-run-stops, args: --control dry-run-stops }
+          - { name: control-replacement-unpushed-old-hold, args: --control replacement-unpushed-old-hold }
+          - { name: control-replacement-waits-for-the-controller, args: --control replacement-waits-for-the-controller }
+          - { name: control-replacement-loses-the-task, args: --control replacement-loses-the-task }
+          - { name: control-replacement-loses-the-session, args: --control replacement-loses-the-session }
+          - { name: control-replacement-loses-the-pushed-work, args: --control replacement-loses-the-pushed-work }
+    env:
+      AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR: ${{ github.workspace }}/e2e-evidence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that the checkout is the pushed commit
+        run: |
+          mkdir -p "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR"
+          checkout=$(git rev-parse HEAD)
+          printf 'event_sha=%s\ncheckout_sha=%s\n' "$GITHUB_SHA" "$checkout" | tee "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR/checkout.txt"
+          [ "$checkout" = "$GITHUB_SHA" ]
+
+      - uses: ./.github/actions/setup-bun
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Record the tools
+        run: |
+          {
+            uname -m
+            docker version --format '{{.Server.Version}}'
+            go version
+            bun --version
+            jq --version
+            kubectl version --client
+            tar --version | sed -n 1p
+            zstd --version
+            openssl version
+          } | tee "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR/tools.txt"
+
+      - name: Run the proof
+        env:
+          ARGS: ${{ matrix.args }}
+        run: |
+          set -o pipefail
+          read -ra args <<< "$ARGS"
+          bash scripts/e2e/automatic-upgrade-kind.sh "${args[@]}" 2>&1 | tee "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR/output.log"
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: upgrade-proof-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: e2e-evidence
+
+  plant:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [plant-delete-in-place-of-evict, plant-skip-the-eviction]
+    env:
+      AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR: ${{ github.workspace }}/e2e-evidence
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that the checkout is the pushed commit
+        run: |
+          mkdir -p "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR"
+          checkout=$(git rev-parse HEAD)
+          printf 'event_sha=%s\ncheckout_sha=%s\n' "$GITHUB_SHA" "$checkout" | tee "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR/checkout.txt"
+          [ "$checkout" = "$GITHUB_SHA" ]
+
+      - uses: ./.github/actions/setup-bun
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      - name: Plant the fault, run the due case, and require the planted failure
+        env:
+          PLANT: ${{ matrix.name }}
+        run: bash .github/upgrade-proof/plant.sh "$PLANT" "$AUTOMATIC_UPGRADE_KIND_EVIDENCE_DIR"
+
+      - name: Upload the evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: upgrade-proof-${{ matrix.name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: e2e-evidence
