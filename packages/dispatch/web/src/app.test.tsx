@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, type QueryKey } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
@@ -15,6 +15,7 @@ import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
+import { inboxQuery, inboxThreadsQuery, myAnswersQuery, myInboxCountQuery, whoAmIQuery } from "./api/queries";
 import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
 import { CREDENTIALS_PATH, INBOX_PATH } from "./app-route-paths";
@@ -1308,7 +1309,10 @@ test("desktop shell persists collapsed sidebars and gives the main region the fu
   }
 });
 
-async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
+async function renderSignedIn(
+  whoAmI: () => Promise<AuthenticatedUser>,
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+) {
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
     ({
@@ -1328,7 +1332,6 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
     spyOn(api, "getMyState").mockResolvedValue({}),
     spyOn(api, "getInbox").mockResolvedValue([]),
   ];
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter initialEntries={["/"]}>
       <QueryClientProvider client={queryClient}>
@@ -1344,6 +1347,50 @@ async function renderSignedIn(whoAmI: () => Promise<AuthenticatedUser>) {
     window.matchMedia = originalMatchMedia;
   };
 }
+
+test("a direct identity change drops the last reader’s Inbox, Done pages and badge before mounting", async () => {
+  installFakeLiveSockets();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
+  const teardown = await renderSignedIn(async () => ({ event_head: "0", kind: "user", login: "alice" }), client);
+  try {
+    const keys: QueryKey[] = [
+      inboxQuery("other").queryKey,
+      inboxThreadsQuery().queryKey,
+      myAnswersQuery().queryKey,
+      myInboxCountQuery().queryKey,
+    ];
+    await act(async () => {
+      client.setQueryData(inboxQuery("other").queryKey, []);
+      client.setQueryData(myAnswersQuery().queryKey, { pages: [], pageParams: [] });
+    });
+    const cache = client.getQueryCache();
+    const owned = keys.map((queryKey) => cache.build(client, { queryKey }));
+    for (const query of owned) expect(cache.get(query.queryHash)).toBe(query);
+    await act(async () => {
+      client.setQueryData(whoAmIQuery().queryKey, { event_head: "1", kind: "user", login: "alice" });
+    });
+    for (const query of owned) expect(cache.get(query.queryHash)).toBe(query);
+    await act(async () => {
+      client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "bob" });
+    });
+    await screen.findByText(wholeText("Signed in as bob"));
+    for (const query of owned) expect(cache.get(query.queryHash)).not.toBe(query);
+    const readBob = spyOn(api, "listMyAnswers").mockResolvedValue({
+      rows: [], offset: 0, limit: 50, total: 0,
+    });
+    try {
+      await act(async () => {
+        await client.fetchInfiniteQuery(myAnswersQuery());
+      });
+      expect(readBob).toHaveBeenCalledTimes(1);
+    } finally {
+      readBob.mockRestore();
+    }
+  } finally {
+    teardown();
+    client.clear();
+  }
+});
 
 test("the connection pill follows the live socket: none while it connects, Reconnecting… once lost, and a Reload once two minutes pass", async () => {
   const sockets = installFakeLiveSockets();

@@ -1340,10 +1340,6 @@ function SessionLinks(): ReactNode {
   );
 }
 
-function agentsLink(): HTMLElement {
-  return screen.getByRole("link", { name: /^Agents/ });
-}
-
 const CONNECTION_LABELS = [
   "Connecting to the session",
   "Live",
@@ -1383,7 +1379,6 @@ test("the live view shows the session's Dispatch replies to direct messages and 
       keyedAttempt
     )
   );
-  await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
 });
 
 test("the live view retries a read mark that failed to save", async () => {
@@ -1401,15 +1396,19 @@ test("the live view retries a read mark that failed to save", async () => {
     putAgentState,
   });
 
-  await waitFor(() => expect(agentsLink()).toHaveTextContent("New replies 2"));
   await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(1));
   await onFakeClock(async () => {
     await act(async () => {
       refused.reject(new ApiError(503, { code: "UNAVAILABLE", error: "restarting" }));
     });
     await jump(FIRST_BACKOFF_MS);
-    await waitFor(() => expect(agentsLink().textContent).toBe("Agents"));
+    await waitFor(() => expect(putAgentState).toHaveBeenCalledTimes(2));
   });
+  const [first, retried] = putAgentState.mock.calls;
+  expect(retried?.[0]).toBe(SESSION);
+  expect(retried?.[1]).toEqual(first?.[1]);
+  expect(retried?.[2]).toEqual(keyedAttempt);
+  expect(retried?.[2]?.key).toBe(first?.[2]?.key);
 });
 
 test("the live view attributes other people's messages to the session to their authors", async () => {

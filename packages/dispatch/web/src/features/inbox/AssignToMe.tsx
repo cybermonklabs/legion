@@ -10,7 +10,7 @@ import {
   useState,
 } from "react";
 
-import { inboxQuery } from "../../api/queries";
+import { inboxKey } from "../../api/queries";
 import { readOut } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -24,8 +24,6 @@ import {
 } from "../../theme/shell-classes";
 import { type IssueAssigneeWrite, useIssueAssignee } from "../issue/useIssueAssignee";
 import { useInboxWrites } from "./ask-writes";
-
-const inboxKey = inboxQuery().queryKey;
 
 type AssignShown = Readonly<Pick<IssueAssigneeWrite, "error" | "failed" | "pending">> & {
   readonly retryable: boolean;
@@ -218,12 +216,15 @@ function AssignWrite({
   useLayoutEffect(() => {
     if (!reading) return;
     const done = () => setLanding((current) => ({ ...current, reading: false }));
-    const read = readOut(client, inboxKey);
-    if (read === undefined) {
+    const reads = client
+      .getQueryCache()
+      .findAll({ queryKey: inboxKey, type: "active" })
+      .flatMap((query) => readOut(client, query.queryKey) ?? []);
+    if (reads.length === 0) {
       done();
       return;
     }
-    void holdThrough(read, pressed.get(askId) ?? null).then(done);
+    void holdThrough(Promise.all(reads), pressed.get(askId) ?? null).then(done);
   }, [askId, client, holdThrough, pressed, reading]);
   const { error, failed } = write;
   const pending = write.pending || reading;

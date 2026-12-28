@@ -1,9 +1,11 @@
 import type { WhoamiUser } from "@legion/contracts";
+import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
+import type { MeInboxEntry } from "@legion/contracts/dispatch-api-v2";
 import { FetchInterceptor } from "@mswjs/interceptors/fetch/web";
 import { XMLHttpRequestInterceptor } from "@mswjs/interceptors/XMLHttpRequest/web";
 import { http, type RequestHandler } from "msw";
 import { defineNetwork, InterceptorSource } from "msw/experimental";
-import { ApiError, api } from "../api/client";
+import { ApiError, api, type MyInboxRead } from "../api/client";
 import type { ReadMember } from "../features/refs/reference-reads-together";
 import { TEST_ORIGIN } from "./register-dom";
 
@@ -52,6 +54,7 @@ const shellHandlers: RequestHandler[] = [
   http.get("/api/v1/projects", () => Response.json([])),
   http.get("/api/v1/projects/:key/legion/daemon", () => Response.json(null)),
   http.get("/api/v1/me/replies", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
+  http.get("/api/v1/inbox", () => Response.json([])),
   http.get("/api/v1/me/answers", () => Response.json({ rows: [], total: 0, limit: 50, offset: 0 })),
   http.get("/api/v1/me/agreements", () =>
     Response.json({ rows: [], total: 0, limit: 200, offset: 0 })
@@ -203,6 +206,50 @@ function sendReads(reads: readonly string[]) {
 }
 
 api.getReferenceReads = sendReads;
+
+async function answerMyInbox(
+  query: Parameters<typeof api.getMyInbox>[0] = {}
+): Promise<MyInboxRead> {
+  const [list, waiting, unread] = await Promise.all([
+    query.shape === "counts"
+      ? undefined
+      : Promise.all([
+          api.getInbox(),
+          api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
+        ]),
+    api.getAsksWaitingCount(),
+    api.listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 }),
+  ]);
+  const counts = {
+    asks_waiting: waiting.count,
+    by_type: {},
+    needs_you: waiting.count + unread.total,
+    threads_unread: unread.total,
+  };
+  if (list === undefined) return { answer: { counts, items: [], total: 0 }, asOf: unread.as_of };
+  const [asks, threads] = list;
+  const items: MeInboxEntry[] = [
+    ...asks.map(
+      (ask): MeInboxEntry => ({
+        ask: ask as unknown as MeInboxEntry["ask"],
+        at: ask.created_at,
+        kind: "ask",
+        type: ask.kind === "approval" ? "approval" : ask.block_id == null ? "question" : "decision",
+      })
+    ),
+    ...(threads.rows ?? []).map(
+      (thread): MeInboxEntry => ({
+        at: threads.as_of,
+        kind: "thread",
+        thread: thread as unknown as MeInboxEntry["thread"],
+        type: "thread",
+      })
+    ),
+  ];
+  return { answer: { counts, items, total: items.length }, asOf: threads.as_of };
+}
+
+api.getMyInbox = answerMyInbox;
 
 const network = defineNetwork({
   sources: [

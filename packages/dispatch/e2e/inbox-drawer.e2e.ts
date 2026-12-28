@@ -16,7 +16,6 @@ import {
   detailRead,
   expectReadWhileHeld,
   holdIssuePatches,
-  inboxRead,
   lastEventSeq,
   logReads,
   openInboxDrawer,
@@ -130,7 +129,6 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     const cardInDrawer = await watchText(page, `${inDrawer} [data-testid="ask-${askId}"]`);
     const held = await holdIssuePatches(page, key);
     const detailReads = logReads(page, detailRead(key));
-    const inboxReads = logReads(page, inboxRead);
     const picker = pagePicker(page, `Assignee of ${key}`);
     await page.goto(`/issues/${key}`);
     await expect(picker).toHaveAccessibleName(`Assignee of ${key} bob`);
@@ -142,18 +140,17 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     const fromPick = shownOnPage.values.length - 1;
     await expect.poll(() => held.sent.length).toBe(1);
     await openInboxDrawer(page);
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
+    await expect(drawer(page).getByTestId("inbox-list")).toBeVisible();
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toHaveCount(0);
     const renamedAt = Date.now();
     await patchIssue(key, { title: renamed });
-    await expect
-      .poll(() => [detailReads, inboxReads].every((reads) => readAnsweredSince(reads, renamedAt)))
-      .toBe(true);
-    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
+    await expect.poll(() => readAnsweredSince(detailReads, renamedAt)).toBe(true);
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toHaveCount(0);
     held.release();
     await savesEnded(page, held);
+    await expect(listTrigger(drawer(page), `Priority of ${key}`)).toBeVisible();
 
     expectReadWhileHeld(detailReads, held, renamedAt);
-    expectReadWhileHeld(inboxReads, held, renamedAt);
 
     expect(
       shownOnPage.values.slice(fromPick),
@@ -417,6 +414,7 @@ for (const targetRows of [1, 2] as const) {
         Math.abs(after.drawerTop - before.drawerTop - grewAboveFocus),
         "drawer scroll after the remote write, beyond what the held card grew above the focus"
       ).toBeLessThanOrEqual(1);
+      await expect(row.getByText("This item left your Inbox.", { exact: true })).toBeVisible();
       await surface.getByRole("button", { exact: true, name: "Close" }).focus();
       await expect(row).toHaveCount(0);
       const left = await drawerReading(page, seed.targetId);

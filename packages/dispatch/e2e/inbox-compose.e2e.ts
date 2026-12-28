@@ -956,6 +956,61 @@ test("the drawer opens the same dialog with n", async ({ browser }) => {
   }
 });
 
+test("the first press shows a usable recipient picker in the next frame, offline @phone", async ({
+  page,
+  context,
+}) => {
+  const phone = test.info().project.name === "iphone";
+  if (phone) {
+    await page.goto("/");
+  } else {
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await openAgents(page);
+    await blurFocus(page);
+    await page.keyboard.press("i");
+  }
+  const opener = newMessage(phone ? page : page.getByTestId("inbox-drawer"));
+  await expect(opener).toBeVisible();
+  await context.setOffline(true);
+  try {
+    await opener.evaluate((button) => {
+      button.addEventListener(
+        "click",
+        () => {
+          requestAnimationFrame(() => {
+            const dialog = document.querySelector('[data-testid="compose-dialog"]');
+            const picker = Array.from(dialog?.querySelectorAll("button") ?? []).find((item) =>
+              (item.getAttribute("aria-label") ?? item.textContent)?.startsWith("Recipients")
+            );
+            const ready =
+              picker !== undefined &&
+              picker.getBoundingClientRect().height > 0 &&
+              !picker.disabled &&
+              picker.getAttribute("aria-disabled") !== "true";
+            button.setAttribute("data-picker-first-frame", String(ready));
+          });
+        },
+        { capture: true, once: true }
+      );
+    });
+    if (phone) await opener.tap();
+    else await opener.press("Enter");
+    await expect(opener).toHaveAttribute("data-picker-first-frame", "true");
+    await expect(composeDialog(page).getByRole("button", { name: /^Recipients/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(opener).toBeFocused();
+    if (phone) await opener.tap();
+    else await opener.press("Enter");
+    const cancel = composeDialog(page).getByRole("button", { name: "Cancel", exact: true });
+    if (phone) await cancel.tap();
+    else await cancel.click();
+    await expect(composeDialog(page)).toHaveCount(0);
+    await expect(opener).toBeFocused();
+  } finally {
+    await context.setOffline(false);
+  }
+});
+
 test("New Message opens with no network, from the Inbox and from the drawer", async ({
   page,
   context,

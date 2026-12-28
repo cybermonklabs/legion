@@ -1,28 +1,41 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
+  CancelledError,
+  hashKey,
   infiniteQueryOptions,
+  type QueryClient,
   type QueryFunctionContext,
+  type QueryKey,
   queryOptions,
   replaceEqualDeep,
   skipToken,
 } from "@tanstack/react-query";
 
 import { beginInboxFetch, finishInboxFetch } from "../features/inbox/ask-thread-freshness";
+import {
+  INBOX_WAITING_ON_ME,
+  inboxAsksOf,
+  inboxThreadsOf,
+  readsOnePerson,
+  withoutAsks,
+} from "../features/inbox/one-read";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
   ApiError,
   api,
+  apiErrorCodeIn,
   isFinalGitHubProxyError,
+  type MyInboxRead,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
 import { ISSUE_PAGE_ROWS } from "./issue-pages";
 import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
-import { queryRetry } from "./query-client";
+import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import type {
   ArtifactV2,
   DeliveryLiveView,
@@ -86,14 +99,98 @@ function shareInboxRows(previous: InboxRow[] | undefined, incoming: InboxRow[]):
   return unchanged ? previous : rows;
 }
 
-export const inboxQuery = () =>
+export const myInboxKey = ["me-inbox"] as const;
+
+export function hasActiveInboxList(client: QueryClient): boolean {
+  return client
+    .getQueryCache()
+    .getAll()
+    .some((query) => query.meta?.inboxListHalf === true && query.isActive());
+}
+
+export const myInboxCountQuery = (client?: QueryClient) =>
   queryOptions({
-    queryKey: ["inbox"],
-    queryFn: async ({ client }) => {
+    queryKey: [...myInboxKey, "count"],
+    queryFn: async () => (await api.getMyInbox({ shape: "counts" })).answer.counts,
+    refetchOnWindowFocus: (query) =>
+      (client === undefined || !hasActiveInboxList(client)) &&
+      query.isStaleByTime(APP_QUERY_DEFAULTS.staleTime)
+        ? "always"
+        : false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
+interface PendingInboxReads {
+  readonly callers: {
+    readonly waitingOn: string | undefined;
+    readonly current: () => boolean;
+    readonly settle: (read: Promise<MyInboxRead>) => void;
+  }[];
+}
+
+const pendingInboxReads = new WeakMap<QueryClient, PendingInboxReads>();
+
+const UNKNOWN_PERSON: ReadonlySet<string> = new Set(["ASSIGNEE_NOT_ALLOWED"]);
+
+function readMyInbox({ client, queryKey }: QueryFunctionContext, waitingOn?: string): Promise<MyInboxRead> {
+  const cache = client.getQueryCache();
+  const owner = cache.find({ exact: true, queryKey });
+  const current = () => owner !== undefined && cache.get(owner.queryHash) === owner;
+  let pending = pendingInboxReads.get(client);
+  if (pending === undefined) {
+    const batch: PendingInboxReads = { callers: [] };
+    pendingInboxReads.set(client, batch);
+    queueMicrotask(() => {
+      pendingInboxReads.delete(client);
+      const reads = new Map<string, Promise<MyInboxRead>>();
+      const readOf = (who: string): Promise<MyInboxRead> => {
+        const started = reads.get(who);
+        if (started !== undefined) return started;
+        const countKey = myInboxCountQuery().queryKey;
+        const sentAt = Date.now();
+        const sent = api
+          .getMyInbox(who === INBOX_WAITING_ON_ME ? {} : { waiting_on: who })
+          .then((answered) => {
+            if (
+              batch.callers.some((caller) => caller.current()) &&
+              (client.getQueryState(countKey)?.dataUpdatedAt ?? 0) <= sentAt
+            ) {
+              client.setQueryData(countKey, answered.answer.counts);
+            }
+            return answered;
+          });
+        const read = readsOnePerson(who)
+          ? sent.catch((error: unknown) => {
+              if (!apiErrorCodeIn(error, UNKNOWN_PERSON)) throw error;
+              return readOf(INBOX_WAITING_ON_ME).then(withoutAsks);
+            })
+          : sent;
+        reads.set(who, read);
+        return read;
+      };
+      const anyWho = batch.callers.find((caller) => caller.waitingOn !== undefined && caller.current())?.waitingOn;
+      for (const { current, settle, waitingOn: who } of batch.callers) {
+        settle(current() ? readOf(who ?? anyWho ?? INBOX_WAITING_ON_ME) : Promise.reject(new CancelledError()));
+      }
+    });
+    pending = batch;
+  }
+  const { promise, resolve } = Promise.withResolvers<MyInboxRead>();
+  pending.callers.push({ current, settle: resolve, waitingOn });
+  return promise;
+}
+
+export const inboxKey = ["inbox"] as const;
+
+export const inboxQuery = (waitingOn: string = INBOX_WAITING_ON_ME) =>
+  queryOptions({
+    queryKey: waitingOn === INBOX_WAITING_ON_ME ? inboxKey : [...inboxKey, waitingOn],
+    queryFn: async (context) => {
+      const { client } = context;
       const fetch = beginInboxFetch(client);
       let asks: InboxRow[] | undefined;
       try {
-        asks = await api.getInbox();
+        asks = inboxAsksOf((await readMyInbox(context, waitingOn)).answer);
         inboxAnswerTimes.set(asks, Date.now());
         return asks;
       } finally {
@@ -101,10 +198,19 @@ export const inboxQuery = () =>
       }
     },
     refetchOnWindowFocus: false,
-    meta: { refreshAfterSettle: true },
+    meta: { inboxListHalf: true, refreshAfterSettle: true },
     structuralSharing: (previous, incoming) =>
       shareInboxRows(previous as InboxRow[] | undefined, incoming as InboxRow[]),
   });
+
+export function inboxAsksKeys(client: QueryClient): QueryKey[] {
+  const own = inboxQuery().queryKey;
+  const keys = new Map<string, QueryKey>([[hashKey(own), own]]);
+  for (const query of client.getQueryCache().findAll({ queryKey: inboxKey })) {
+    keys.set(query.queryHash, query.queryKey);
+  }
+  return [...keys.values()];
+}
 
 export const userStateQuery = () =>
   queryOptions({
@@ -278,19 +384,7 @@ export const askThreadQuery = (threadId: string) =>
     staleTime: Number.POSITIVE_INFINITY,
   });
 
-export const myRepliesCountQuery = () =>
-  queryOptions({
-    queryKey: [...myRepliesKey, "count"],
-    queryFn: async () => (await api.listMyReplies({ kind: INBOX_THREAD_KINDS, limit: 1 })).total,
-  });
-
 export const myAsksKey = ["me", "asks"] as const;
-
-export const asksWaitingCountQuery = () =>
-  queryOptions({
-    queryKey: [...myAsksKey, "waiting-count"],
-    queryFn: async () => (await api.getAsksWaitingCount()).count,
-  });
 
 export const projectAsksWaitingCountQuery = (project: string) =>
   queryOptions({
@@ -309,7 +403,9 @@ export const inboxThreadsKey = [...myRepliesKey, "inbox"] as const;
 export const inboxThreadsQuery = () =>
   queryOptions({
     queryKey: [...inboxThreadsKey, "inbox"],
-    queryFn: () => api.listMyReplies({ kind: INBOX_THREAD_KINDS, state: "inbox" }),
+    queryFn: async (context) => inboxThreadsOf(await readMyInbox(context)),
+    refetchOnWindowFocus: false,
+    meta: { inboxListHalf: true },
   });
 
 export const dismissedThreadsQuery = () =>

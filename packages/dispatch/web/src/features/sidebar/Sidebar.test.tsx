@@ -190,18 +190,14 @@ test("the Agents heading folds its rows and still opens the Agents page", async 
   renderRail({ agentState: pins });
 
   await waitFor(() => expect(rowTexts()).toHaveLength(3));
-  expect(screen.getByRole("link", { name: "Agents New replies 2" }).getAttribute("href")).toBe(
-    "/agents"
-  );
+  expect(screen.getByRole("link", { name: "Agents" }).getAttribute("href")).toBe("/agents");
   const fold = screen.getByRole("button", { name: "Hide pinned agents" });
   expect(fold.getAttribute("aria-expanded")).toBe("true");
   expect(fold.getAttribute("aria-controls")).toBe("rail-pinned-agents");
 
   await user.click(fold);
   expect(document.getElementById("rail-pinned-agents")).toBeNull();
-  expect(screen.getByRole("link", { name: "Agents New replies 2" }).getAttribute("href")).toBe(
-    "/agents"
-  );
+  expect(screen.getByRole("link", { name: "Agents" }).getAttribute("href")).toBe("/agents");
 
   await user.click(screen.getByRole("button", { name: "Show pinned agents" }));
   expect(rowTexts()).toHaveLength(3);

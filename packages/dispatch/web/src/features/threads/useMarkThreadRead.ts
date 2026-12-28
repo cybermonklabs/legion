@@ -36,6 +36,7 @@ function threadInSet(set: MyRepliesResponse, threadId: string): ThreadInSet {
 
 export interface MarkThreadReadOptions {
   readonly enabled: boolean;
+  readonly listedThread?: MyReplyRow;
   readonly owner: RepliesOwner | undefined;
   readonly threadId: string;
   readonly newestShownAt: string | undefined;
@@ -51,6 +52,7 @@ export interface ThreadRead {
 export function useMarkThreadRead({
   enabled,
   freshness,
+  listedThread,
   newestShownAt,
   owner,
   threadId,
@@ -68,14 +70,13 @@ export function useMarkThreadRead({
   const markWaits = useRef(false);
   const unreadSet = useQuery({
     ...unreadSetQuery,
-    enabled: watching,
+    enabled: watching && listedThread === undefined,
     notifyOnChangeProps: () => (markWaits.current ? ["data", "dataUpdatedAt"] : ["data"]),
     select: selectThread,
     subscribed,
   });
-  const thread = watching ? unreadSet.data : undefined;
-  const row = thread?.row;
-  const watched = thread?.listed === true;
+  const row = watching ? (listedThread ?? unreadSet.data?.row) : undefined;
+  const watched = watching && (listedThread !== undefined || unreadSet.data?.listed === true);
   const [seen, setSeen] = useState<{ readonly at: string; readonly threadId: string }>();
   markWaits.current = watched && seen?.threadId === threadId;
   const ref = useDwell({
@@ -94,7 +95,7 @@ export function useMarkThreadRead({
     request: (readThrough: string) => threadReadRequest(threadId, readThrough),
     shouldSend: watched,
     target: `read:thread:${threadId}`,
-    wake: unreadSet.dataUpdatedAt,
+    wake: listedThread ?? unreadSet.dataUpdatedAt,
   });
   const unread = useMemo(() => unreadWrites(row, writes), [row, writes]);
   return { ref, unread };

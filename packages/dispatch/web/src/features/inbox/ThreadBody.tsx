@@ -297,6 +297,7 @@ export function threadReplyWritten(client: QueryClient, thread: MyReplyRow): boo
 function useThreadRead(thread: MyReplyThreadRow, owner: RepliesOwner | undefined): DwellRef {
   return useMarkThreadRead({
     enabled: thread.unread,
+    listedThread: thread,
     newestShownAt: thread.reply.created_at,
     owner,
     threadId: thread.thread_id,
