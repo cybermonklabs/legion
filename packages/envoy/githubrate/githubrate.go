@@ -458,7 +458,7 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 			c.appJWT[call.Caller]++
 		}
 	}
-	if ticket := repairTicketOf(ctx); ticket != nil {
+	if ticket := repairTicketOf(ctx); ticket != nil && false {
 		c.settleLocked(ticket, key, rose, now)
 	}
 	c.mu.Unlock()
