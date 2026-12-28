@@ -524,3 +524,49 @@ func TestAGapRowWrittenOutsideTheIntakeCountsAtTheNextCheck(t *testing.T) {
 		t.Fatalf("a later check counted %+v again", counted)
 	}
 }
+
+// TestAnUnprovedTailItsCoveredRangeHoldsLeavesNoLaneGap pins the extent of an unproved tail. The
+// lane names the tail's copies exactly, so its gap row is measured, and once a covered loss range
+// holds it, the lane gap that marks statuses status_before_lane_gap no longer reaches it: the
+// receipts of its copies carry what is missing.
+// Mutant: unproved rows stored as of unknown extent (the lane gap holds; fails).
+func TestAnUnprovedTailItsCoveredRangeHoldsLeavesNoLaneGap(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	cieventstest.ActivateLongAgo(t, pool)
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	watch := func(reading ciStreamReading) {
+		t.Helper()
+		if _, _, err := watchCIPosition(ctx, pool, bus.DispatchCICopiesPosition, func(context.Context) (ciStreamReading, error) {
+			return reading, nil
+		}, ciDeliveryFrontier{}, uuid.Nil, nil, reading.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quiet := ciStreamReading{epoch: 1, firstSeq: 1, lastSeq: 3, ackFloor: 3, delivered: 3, consumerCreated: 7, metadataOnly: true,
+		proveLoss: true, filterCovers: true, startsAtFirst: true, quiet: true, now: base}
+	watch(quiet)
+	quiet.firstSeq, quiet.lastSeq, quiet.now = 6, 5, base.Add(time.Minute)
+	watch(quiet)
+	var first, last int64
+	var unmeasured bool
+	if err := pool.QueryRow(ctx, `select first_seq, last_seq, unmeasured from ci_event_gaps`).Scan(&first, &last, &unmeasured); err != nil {
+		t.Fatal(err)
+	}
+	if first != 4 || last != 5 {
+		t.Fatalf("the quiet tail recorded the gap row %d..%d, want 4..5", first, last)
+	}
+	tag, err := pool.Exec(ctx, `update ci_loss_recovery set phase = 'ready', receipt_covered_at = $1, receipt_covered_epoch = 2
+		where stream_epoch = 1 and first_seq = 4 and last_seq = 5 and not durable_proved`, base.Add(2*time.Minute))
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("cover the tail's loss range: %d rows, %v", tag.RowsAffected(), err)
+	}
+	var end *time.Time
+	if err := pool.QueryRow(ctx, `select ci_lane_gap_to()`).Scan(&end); err != nil {
+		t.Fatal(err)
+	}
+	if unmeasured || end != nil {
+		t.Fatalf("the tail's gap row 4..5 is unmeasured=%t, and under its covered loss range the lane gap ends at %v, want measured and no lane gap", unmeasured, end)
+	}
+}

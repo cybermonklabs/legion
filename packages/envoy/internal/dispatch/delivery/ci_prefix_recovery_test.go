@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -19,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1268,5 +1271,174 @@ func TestStepFUnusableObjectAnswersRemainUnread(t *testing.T) {
 				t.Errorf("unusable %s must stay explicitly unread: held=%d answered=%d", tc.name, held, answered)
 			}
 		})
+	}
+}
+
+// startTuned starts the copy and receipt lanes as StartDedicatedCIIntake does, but the copy lane
+// with the rig's tuning, so a test can set its hooks.
+func (c *copyRepairRig) startTuned() func() {
+	c.t.Helper()
+	ctx, cancel := context.WithCancel(c.t.Context())
+	client, err := bus.Connect([]string{c.url}, bus.WithName(ciIntakeConnectionName))
+	if err != nil {
+		cancel()
+		c.t.Fatal(err)
+	}
+	leases := storetest.RawLeases(c.t, c.pool)
+	var intakes []*CIIntake
+	for i, lane := range dedicatedCILanes[:2] {
+		tuning := newCIIntakeTuning()
+		if i == 0 {
+			tuning = c.tuning
+		}
+		intakes = append(intakes, newCILane(tuning, client, c.pool, leases, c.registry, lane.stream, lane.durable, lane.positionKey))
+	}
+	meters := metrics.New()
+	counters := registerCIIntakeMetrics(meters, func() int { return 0 }, intakes[0].replayer.Attempts)
+	failures := ciIntakeWindowFailures(meters)
+	var running sync.WaitGroup
+	for _, intake := range intakes {
+		intake.metrics, intake.windowFailures = counters, failures
+		running.Go(func() { intake.Run(ctx) })
+	}
+	stop := sync.OnceFunc(func() {
+		cancel()
+		running.Wait()
+		client.Close()
+	})
+	c.t.Cleanup(stop)
+	return stop
+}
+
+// copyEnvelope is the copy c.copy stores, built but not published, with the signed input its
+// receipt is made from.
+func (c *copyRepairRig) copyEnvelope(eventID string, objectID int64) (contracts.GithubEnvelopeInput, contracts.Envelope, []byte) {
+	c.t.Helper()
+	body := c.seed(objectID).delivery("completed")
+	input := contracts.GithubEnvelopeInput{Event: contracts.GithubCheckRun, Delivery: eventID, EventID: eventID, TraceID: eventID}
+	if err := json.Unmarshal([]byte(body), &input.Body); err != nil {
+		c.t.Fatal(err)
+	}
+	item, ok := contracts.GithubCICopy(input, []byte(body))
+	if !ok {
+		c.t.Fatal("reserve a copy: the signed event fixture did not yield one")
+	}
+	item.Topic = contracts.GitHubCICopyReferenceStreamSubject(item.Topic)
+	data, err := json.Marshal(item)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return input, item, data
+}
+
+// TestAFalseHighFirstSequenceHealsWithNoGitHubRead pins a tail that was not lost, end to end. The
+// copy lane is caught up and quiet when two copies are stored while the leader reports the copy
+// stream's first sequence past them: the lane records an unproved tail, and the lane gap holds
+// statuses stored before it. The durable then delivers both copies late. While their apply is
+// held, repair passes read nothing; once both apply and leave the stream, the repair covers the
+// range, the lane gap holds nothing, and nothing has read GitHub.
+// Mutant: the unproved tail's gap row stored as of unknown extent (the lane gap never lifts; fails).
+func TestAFalseHighFirstSequenceHealsWithNoGitHubRead(t *testing.T) {
+	t.Parallel()
+	c := newCopyRepairRig(t, 126)
+	cieventstest.ActivateLongAgo(t, c.pool)
+	const kept, first, second = 76000, 76001, 76002
+	c.startTuned()
+	_, floor := c.copy("kept-before-the-false-tail", kept)
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, floor)
+
+	firstInput, firstItem, firstData := c.copyEnvelope("late-in-the-false-tail-first", first)
+	secondInput, secondItem, secondData := c.copyEnvelope("late-in-the-false-tail-second", second)
+	var a, b atomic.Uint64
+	var once atomic.Bool
+	published := make(chan error, 1)
+	// The copies land between the watch's read of the durable, which then has nothing to deliver,
+	// and its read of the stream's clock, and the leader reports the first sequence past both.
+	store := func(int64) error {
+		if !once.CompareAndSwap(false, true) {
+			return nil
+		}
+		ackA, err := c.js.Publish(firstItem.Topic, firstData)
+		if err == nil {
+			var ackB *natsgo.PubAck
+			if ackB, err = c.js.Publish(secondItem.Topic, secondData); err == nil {
+				a.Store(ackA.Sequence)
+				b.Store(ackB.Sequence)
+			}
+		}
+		published <- err
+		return nil
+	}
+	c.tuning.beforeClock.Store(&store)
+	report := func(first uint64) uint64 {
+		if last := b.Load(); last != 0 {
+			return max(first, last+1)
+		}
+		return first
+	}
+	c.tuning.streamFirst.Store(&report)
+	release := make(chan struct{})
+	releaseOnce := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseOnce)
+	hold := func() error {
+		if b.Load() != 0 {
+			<-release
+		}
+		return nil
+	}
+	c.tuning.beforeCommit.Store(&hold)
+	if err := testwait.Receive(t, "an idle watch to store the two copies", published); err != nil {
+		t.Fatalf("store the late copies: %v", err)
+	}
+	info, err := c.js.StreamInfo(cievidence.CopiesStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, input := range []contracts.GithubEnvelopeInput{firstInput, secondInput} {
+		item, seq := firstItem, a.Load()
+		if i == 1 {
+			item, seq = secondItem, b.Load()
+		}
+		receipt, err := contracts.GitHubCIReceiptFirstForCopy(input, seq, bus.StreamEpoch(info.Created))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.publishReceipt(contracts.GitHubCIReceiptForDispatch(item, receipt))
+	}
+	span := fmt.Sprintf("%d..%d proved=false", a.Load(), b.Load())
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool { return strings.Contains(c.lossRanges(), span) }) {
+		t.Fatalf("the false tail recorded loss ranges %s, want %s\n%s", c.lossRanges(), span, c.logs.String())
+	}
+	laneGap := func() *time.Time {
+		t.Helper()
+		var end *time.Time
+		if err := c.pool.QueryRow(t.Context(), `select ci_lane_gap_to()`).Scan(&end); err != nil {
+			t.Fatal(err)
+		}
+		return end
+	}
+	if laneGap() == nil {
+		t.Fatal("the unproved tail left no lane gap, so statuses stored before it would read whole")
+	}
+	for range 3 {
+		c.clock.set(time.Now().UTC())
+		c.step.Run(t.Context(), time.Now().Add(5*time.Second))
+	}
+	if got := c.paths(); len(got) != 0 {
+		t.Fatalf("the repair read %v while the late copies' apply was held, want nothing", got)
+	}
+	releaseOnce()
+	c.awaitFloor(cievidence.CopiesStream, bus.DispatchCIDurable, b.Load())
+	c.remove(floor, a.Load(), b.Load())
+	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
+		c.clock.set(time.Now().UTC())
+		c.step.Run(t.Context(), time.Now().Add(5*time.Second))
+		return laneGap() == nil
+	}) {
+		t.Fatalf("the lane gap still ends at %v after both late copies applied and left the stream: loss ranges %s\n%s",
+			laneGap(), c.lossRanges(), c.stepLogs.String())
+	}
+	if got := c.paths(); len(got) != 0 {
+		t.Fatalf("the repair read %v for a tail whose copies all applied, want nothing", got)
 	}
 }

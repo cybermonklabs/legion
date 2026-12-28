@@ -1099,3 +1099,116 @@ func msgData(msg *natsgo.Msg) string {
 	}
 	return string(msg.Data)
 }
+
+// TestASpanHeldForAnotherReadersDeliveriesOutlivesItsHolder pins a jump the lane holds while an
+// earlier holder's deliveries are pending. The holder stops before they settle, the copies expire
+// unapplied, and the next holder's saved position and delivery are past the span: it must still
+// record the span as a gap the durable did not prove, from the holds the stopped holder stored.
+// Mutant: held spans kept in process memory only (the next holder records nothing; fails).
+func TestASpanHeldForAnotherReadersDeliveriesOutlivesItsHolder(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	stop := r.run()
+	r.awaitFloor(r.copy(91211))
+	stop()
+	first := r.copy(91212)
+	last := r.copy(91213)
+	r.leaveUnacknowledged(2)
+	r.copy(91214)
+	stop = r.run()
+	r.requireRecorded(91214)
+	r.awaitUnproved(1)
+	r.requireNoRanges()
+	stop()
+	r.expire(last)
+	testwait.Until(t, "the durable to hold no unacknowledged delivery", func() (string, bool) {
+		info, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("%d unacknowledged", info.NumAckPending), info.NumAckPending == 0
+	})
+	r.run()
+	r.awaitFloor(r.copy(91215))
+	r.awaitUnprovedSpan(first, last)
+}
+
+// TestAJumpHeldPastTheCopyAgeIsRecordedThoughOthersArePending pins the bound on a held jump. Every
+// copy of the span was published before the delivery that jumped it, so once the copy stream's age
+// limit has passed since that delivery, no reader can be handed one of them again: the span is
+// recorded although unrelated deliveries are still pending, and not a second before.
+// Mutant: no bound, the jump waits for every pending delivery to clear (kept; fails).
+func TestAJumpHeldPastTheCopyAgeIsRecordedThoughOthersArePending(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+	jump := ciGap{epoch: 7, firstSeq: 5, lastSeq: 6, count: 1, from: at.Add(-time.Minute), to: at, reason: ciGapUnattributedJump}
+	judge := func(now time.Time) ([]ciJump, []ciGap) {
+		finding := ciGapFinding{}
+		held := []ciJump{{gap: jump, delivered: map[uint64]bool{}}}
+		kept := judgeCIJumps(held, &finding, ciStreamReading{epoch: 7, othersPending: true, maxAge: time.Hour, now: now, ruleNow: now})
+		return kept, finding.gaps
+	}
+	if kept, gaps := judge(at.Add(time.Hour - time.Second)); len(kept) != 1 || len(gaps) != 0 {
+		t.Fatalf("a second before the copy age passed the jumping delivery the lane kept %v and recorded %v, want the span held", kept, gaps)
+	}
+	if kept, gaps := judge(at.Add(time.Hour)); len(kept) != 0 || !slices.Equal(gaps, []ciGap{jump}) {
+		t.Fatalf("once the copy age passed the jumping delivery the lane kept %v and recorded %v, want %v recorded", kept, gaps, jump)
+	}
+}
+
+// TestAHandedBackCopyThatExpiresWithNothingAfterItIsAnUnprovedTail pins a quiet durable whose
+// last copies this lane handed back. Their applies fail, they expire before a retry applies them,
+// and no later copy arrives: the broker holds nothing for any reader, so the lane's own record of
+// the hand-back is stale, and the tail runs from the first copy it handed back.
+// Mutants: hand-backs kept until a gap is found (no tail; fails); the tail starting after the
+// copies the lane fetched (no tail; fails).
+func TestAHandedBackCopyThatExpiresWithNothingAfterItIsAnUnprovedTail(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	r.run()
+	r.awaitFloor(r.copy(91221))
+	failingCommits(r.ciRig)
+	first := r.copy(91222)
+	last := r.copy(91223)
+	testwait.Until(t, "the lane to fetch both copies and hand them back", func() (string, bool) {
+		info, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
+		if err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("delivered %d, %d redelivered", info.Delivered.Stream, info.NumRedelivered),
+			info.Delivered.Stream >= last && info.NumRedelivered > 0
+	})
+	r.expire(last)
+	r.tuning.beforeCommit.Store(nil)
+	r.awaitUnprovedSpan(first, last)
+}
+
+// TestAProvedTailIsTheRowItsUnprovedRecordOpenedAndCountsOnce pins a quiet tail that the next
+// copy's delivery proves. The proof makes the unproved gap row of that span the durable's proof,
+// so the lane holds one gap row for the span and counts one gap.
+// Mutant: the proof inserts a row of its own (two rows, two gaps counted; fails).
+func TestAProvedTailIsTheRowItsUnprovedRecordOpenedAndCountsOnce(t *testing.T) {
+	t.Parallel()
+	r := newDurableGapRig(t, time.Minute)
+	stop := r.run()
+	floor := r.copy(91231)
+	r.awaitFloor(floor)
+	stop()
+	first := r.copy(91232)
+	last := r.copy(91233)
+	r.expire(last)
+	r.run()
+	r.awaitUnprovedSpan(first, last)
+	r.awaitFloor(r.copy(91234))
+	want := []durableGapRange{{int64(first), int64(last)}}
+	testwait.Until(t, "the next copy to prove the tail", func() (string, bool) {
+		gaps, loss := r.proved("ci_event_gaps"), r.proved("ci_loss_recovery")
+		return fmt.Sprintf("proved gaps %v, proved loss ranges %v", gaps, loss), slices.Equal(gaps, want) && slices.Equal(loss, want)
+	})
+	if gaps := r.ranges("ci_event_gaps"); !slices.Equal(gaps, want) {
+		t.Errorf("the lane holds gap rows %v for one tail, want one row %v", gaps, want)
+	}
+	if counted := ciMetricValue(t, r.meters, "envoy_dispatch_ci_intake_gap_messages_total"); counted != 1 {
+		t.Errorf("the lane counted %d gaps for one tail, want 1", counted)
+	}
+}
