@@ -23,7 +23,8 @@ func claimedByAHiddenAgent(t *testing.T, rig *privateProjectRig) string {
 }
 
 // TestAnIssueHitNamesOnlyWhatItsReaderSees: a visible issue is claimed by an agent of a private project and has one open
-// child there. The text for the model names that agent and counts that child only for a reader who sees the project.
+// child there. The text for the model names that agent and counts that child only for a reader who sees the project. It
+// tells every other reader that the issue is claimed, since a model that reads "nobody" offers it as free to take.
 func TestAnIssueHitNamesOnlyWhatItsReaderSees(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -43,7 +44,7 @@ func TestAnIssueHitNamesOnlyWhatItsReaderSees(t *testing.T) {
 			t.Errorf("%s, the model reads %q for %s, want %q in it", when, fields, login, want)
 		}
 	}
-	const named, unnamed = "; open children: 1; claimed by: session " + brokerTestSession + ";", "; open children: 0; claimed by: nobody;"
+	const named, unnamed = "; open children: 1; claimed by: session " + brokerTestSession + ";", "; open children: 0; claimed by: system " + contracts.DispatchHiddenWorkflowActorID + ";"
 	requireFields("while every project is public", full, named)
 	rig.makePrivate(t)
 	requireFields("once the agent's project is private", brokerTestPerson, named)
