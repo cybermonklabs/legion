@@ -122,11 +122,24 @@ func namespaceScratchUnder(t *testing.T, root, socket string) string {
 	return dir
 }
 
-func useRoleLayout(t *testing.T, home, homeMounts, fixed string) {
+// useRoleLayout points the launcher's own cover at a test's layout. The pods' home layers
+// directory is role-homes beside temp, which a cover built by the launcher keys by its pod UID;
+// a test that gives the launcher no pod UID, as Run's validation would refuse, is given one.
+func useRoleLayout(t *testing.T, home, homeMounts, fixed, temp string) {
 	t.Helper()
+	homeLayers := filepath.Join(filepath.Dir(temp), "role-homes")
+	for _, dir := range []string{temp, homeLayers} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
 	launch := roleInitByTestBinary(t)
 	withLauncher(t, func(cfg *Config) {
-		cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot, cfg.roleInitLaunch = home, homeMounts, fixed, launch
+		cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot, cfg.roleTempDir, cfg.roleInitLaunch = home, homeMounts, fixed, temp, launch
+		cfg.roleHomeLayers = homeLayers
+		if cfg.PodUID == "" {
+			cfg.PodUID = "test-pod"
+		}
 	})
 }
 
