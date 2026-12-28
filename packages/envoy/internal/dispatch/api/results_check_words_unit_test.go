@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func TestCheckBlockIgnoresOnlyTheBranchesAttribute(t *testing.T) {
@@ -32,8 +33,8 @@ func TestCheckBlockIgnoresOnlyTheBranchesAttribute(t *testing.T) {
 
 func TestAHistoricalCheckTextReadErrorDoesNotBecomeAComparison(t *testing.T) {
 	t.Parallel()
-	check := &displaymodel.CheckBlock{ArtifactID: "a", BlockID: "k1", Version: 2, SHA256: "digest-2"}
-	result := &displaymodel.CheckResult{CheckVersion: 1, CheckSHA256: "digest-1"}
+	check := &displaymodel.CheckBlock{ArtifactID: "a", BlockID: "k1", Version: 2, SHA256: refs.BlockTextSum(checkWordsCurrent)}
+	result := &displaymodel.CheckResult{CheckVersion: 1, CheckSHA256: refs.BlockTextSum(checkWordsHistorical)}
 	readFailure := errors.New("historical check text read failed")
 	q := &checkWordsQueryer{historicalError: readFailure}
 	var memo checkWordsMemo
@@ -48,6 +49,12 @@ func TestAHistoricalCheckTextReadErrorDoesNotBecomeAComparison(t *testing.T) {
 	}
 }
 
+const (
+	checkWordsBody       = "\nThe server builds.\n:::"
+	checkWordsHistorical = `:::check{#k1 run="go test ./..."}` + checkWordsBody
+	checkWordsCurrent    = `:::check{#k1 run="go test ./..." branches="work"}` + checkWordsBody
+)
+
 type checkWordsQueryer struct {
 	historicalError error
 }
@@ -59,18 +66,20 @@ func (*checkWordsQueryer) Query(context.Context, string, ...any) (pgx.Rows, erro
 func (q *checkWordsQueryer) QueryRow(_ context.Context, _ string, args ...any) pgx.Row {
 	version := args[2].(int)
 	return checkWordsRow(func(dest ...any) error {
-		const body = "\nThe server builds.\n:::"
 		var text string
 		switch version {
 		case 1:
 			if q.historicalError != nil {
 				return q.historicalError
 			}
-			text = `:::check{#k1 run="go test ./..."}` + body
+			text = checkWordsHistorical
 		case 2:
-			text = `:::check{#k1 run="go test ./..." branches="work"}` + body
+			text = checkWordsCurrent
 		default:
 			return errors.New("unexpected check version")
+		}
+		if got, want := args[3], refs.BlockTextSum(text); got != want {
+			return errors.New("unexpected check digest")
 		}
 		*dest[0].(*string) = text
 		return nil

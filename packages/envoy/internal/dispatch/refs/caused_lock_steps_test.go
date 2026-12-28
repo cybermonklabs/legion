@@ -23,15 +23,8 @@ import (
 )
 
 var (
-	causedFirstVersion = blockDoc{markdown: "aa\nbb\ncc\n", blocks: []model.ArtifactBlock{
-		{ID: "a", Type: "paragraph", From: 0, To: 3},
-		{ID: "b", Type: "paragraph", From: 3, To: 6},
-		{ID: "c", Type: "paragraph", From: 6, To: 9},
-	}}
-	causedSecondVersion = blockDoc{markdown: "aa\nBB\n", blocks: []model.ArtifactBlock{
-		{ID: "a", Type: "paragraph", From: 0, To: 3},
-		{ID: "b", Type: "paragraph", From: 3, To: 6},
-	}}
+	causedFirstVersion  = positionedBlockDoc("aa\ncontinues\n\nbb\n\ncc\n", "a", "b", "c")
+	causedSecondVersion = positionedBlockDoc("aa\ncontinues\n\nBB\n", "a", "b")
 )
 
 var causedWriter = model.Actor{Kind: "user", ID: "alice"}

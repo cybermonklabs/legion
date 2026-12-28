@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -20,16 +21,11 @@ var versionAtTheCutStatement = `
 		from artifact_versions v where v.artifact_id = $1 and ($2 = 0 or v.number = $2)
 		order by v.number desc limit 1`
 
-const blockIndexAtTheCutStatement = `
+var blockIndexAtTheCutStatement = `
 		select t.block_id, t.text
 		from (select max(v.number) as number from artifact_versions v
 			where v.artifact_id = $1 and ($2 = 0 or v.number = $2)) n
-		cross join lateral (
-			select distinct on (b.block_id) b.block_id, b.text
-			from document_block_texts b
-			where b.artifact_id = $1 and b.version <= n.number
-			order by b.block_id, b.version desc
-		) t
+		cross join lateral (` + refs.BlockSpellingsAtSQL("$1", "n.number", "") + `) t
 		where t.text is not null
 		  and exists (select 1 from document_indexed_versions i where i.artifact_id = $1 and i.version = n.number)`
 

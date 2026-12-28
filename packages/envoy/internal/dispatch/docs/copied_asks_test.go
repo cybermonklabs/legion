@@ -996,6 +996,7 @@ func TestACopyRetypedToACalloutStatesNoCopiedFrom(t *testing.T) {
 			copied := createIssueDocument(t, service.store, 1, "# Copy")
 			seedServiceText(t, service, copied, "Record\n\n"+shipBlock+test.beside)
 			settleCurrentGeneration(t, service, copied)
+			reconcileBlockIndex(t, service, "")
 			if blockType, stated := copiedFromStated(t, service, copied, "ship"); blockType != "ask" || stated != source.ID {
 				t.Fatalf("the copy's block ship is a %s block whose node states copied_from %q, want an ask block copied from %s", blockType, stated, source.ID)
 			}
@@ -1031,6 +1032,7 @@ func TestACopyAnAgentsEditDropsStatesNoCopiedFrom(t *testing.T) {
 	copied := createIssueDocument(t, service.store, 1, "# Copy")
 	seedServiceText(t, service, copied, "Record\n\n"+shipBlock)
 	settleCurrentGeneration(t, service, copied)
+	reconcileBlockIndex(t, service, "")
 	if blockType, stated := copiedFromStated(t, service, copied, "ship"); blockType != "ask" || stated != source.ID {
 		t.Fatalf("the copy's block ship is a %s block whose node states copied_from %q, want an ask block copied from %s", blockType, stated, source.ID)
 	}
@@ -1566,6 +1568,178 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 				t.Fatalf("the copy holds %d asks and owes %d settlements, want none of either", count, owed)
 			}
 		})
+	}
+}
+
+func TestAProjectCopyPublishesInTheSameOrderAsItsSourceRetracts(t *testing.T) {
+	t.Parallel()
+	for _, retractFirst := range []bool{true, false} {
+		name := "publication first"
+		if retractFirst {
+			name = "retraction first"
+		}
+		t.Run(name, func(t *testing.T) {
+			service, _ := newTestService(t)
+			service.settle = time.Hour
+			ctx := testwait.Context(t)
+			sourceDocument := createProjectDocument(t, service.store, "# Original")
+			seedServiceText(t, service, sourceDocument, "Context\n\n"+shipBlock)
+			settleCurrentGeneration(t, service, sourceDocument)
+			reconcileBlockIndex(t, service, "")
+			source := blockAskOn(t, service, sourceDocument, "ship")
+			target := createProjectDocument(t, service.store, "# Copy")
+			seedServiceText(t, service, target, "Record\n\n"+shipBlock)
+			settleCurrentGeneration(t, service, target)
+			version := latestVersionNumber(t, service, target)
+			if at := blockIndexAt(t, service.store, target); at != nil {
+				t.Fatalf("copied target indexes %d, want its publication owed", *at)
+			}
+			var address string
+			if err := service.store.Pool.QueryRow(ctx, `select ref_key || '#ship' from artifacts where id=$1`, target).Scan(&address); err != nil {
+				t.Fatal(err)
+			}
+			var originalEvent int64
+			var originalAt time.Time
+			var originalActor model.Actor
+			if err := service.store.Pool.QueryRow(ctx, `
+				select source_event, at, who from document_block_copy_claims where artifact_id=$1 and version=$2 and block_id='ship'
+			`, target, version).Scan(&originalEvent, &originalAt, &originalActor); err != nil || originalEvent == 0 {
+				t.Fatalf("read the copy's real pending settlement attribution: event %d (%v)", originalEvent, err)
+			}
+			editLiveTree(t, service, sourceDocument, removeBlockWithID("ship"))
+			generation := roomGeneration(t, service, sourceDocument)
+			retracted, drained := make(chan error, 1), make(chan error, 1)
+			var workers sync.WaitGroup
+			defer workers.Wait()
+			retract := func() {
+				service.settleRoom(sourceDocument, generation)
+				retracted <- nil
+			}
+			drain := func() {
+				indexed, ahead, err := service.indexOwedDocument(ctx, owedDocument{id: target, version: version}, nil)
+				if err == nil && (!indexed || ahead) {
+					err = fmt.Errorf("target drain indexed=%t liveAhead=%t, want a published v%d", indexed, ahead, version)
+				}
+				drained <- err
+			}
+			if retractFirst {
+				held, proceed := make(chan struct{}), make(chan struct{})
+				notify := sync.OnceFunc(func() { close(held) })
+				release := sync.OnceFunc(func() { close(proceed) })
+				defer release()
+				service.afterSettleReconcile = func(room string) {
+					if room == sourceDocument {
+						notify()
+						<-proceed
+					}
+				}
+				workers.Go(retract)
+				select {
+				case <-held:
+				case <-ctx.Done():
+					t.Fatal("source settlement did not reach the barrier holding its project lock")
+				}
+				workers.Go(drain)
+				waitForLockWait(t, ctx, service.store, copyLockWait, drained)
+				release()
+			} else {
+				const key int64 = 18731
+				gate, err := service.store.Pool.Acquire(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer gate.Release()
+				if _, err := gate.Exec(ctx, `select pg_advisory_lock($1)`, key); err != nil {
+					t.Fatal(err)
+				}
+				release := sync.OnceFunc(func() {
+					if _, err := gate.Exec(context.WithoutCancel(ctx), `select pg_advisory_unlock($1)`, key); err != nil {
+						t.Errorf("release the publication gate: %v", err)
+					}
+				})
+				defer release()
+				if _, err := service.store.Pool.Exec(ctx, `
+					create function hold_project_copy() returns trigger language plpgsql as $$
+					begin
+						if new.kind = 'copied_from' and new.asserted then
+							perform pg_advisory_xact_lock(18731::bigint);
+						end if;
+						return new;
+					end; $$;
+					create trigger hold_project_copy before insert on graph_tuples for each row execute function hold_project_copy()
+				`); err != nil {
+					t.Fatal(err)
+				}
+				workers.Go(drain)
+				testwait.Until(t, "the target's copy assertion to hold at the insert gate", func() (bool, bool) {
+					var waiting bool
+					if err := service.store.Pool.QueryRow(ctx, `
+						select exists (select 1 from pg_locks where locktype='advisory'
+							and database=(select oid from pg_database where datname=current_database())
+							and classid=0 and objid=$1 and objsubid=1 and not granted)
+					`, key).Scan(&waiting); err != nil {
+						t.Fatal(err)
+					}
+					return waiting, waiting
+				})
+				workers.Go(retract)
+				waitForLockWait(t, ctx, service.store, copyLockWait, retracted)
+				release()
+			}
+			awaitDone(t, ctx, "the source retraction", retracted)
+			awaitDone(t, ctx, "the target publication", drained)
+			if after := blockAskOn(t, service, sourceDocument, "ship"); after.ID != source.ID || !settlementRetracted(after) {
+				t.Fatalf("source did not actually retract: %+v", after)
+			}
+			history, err := graphstore.History(ctx, service.store.Pool, refs.BlockNodeKind, address, graphstore.TupleCopiedFrom)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if retractFirst {
+				if len(history) != 0 {
+					t.Fatalf("the target stated a provenance claim after its source retracted: %+v", history)
+				}
+			} else if len(history) != 1 || history[0].ToID != source.ID || history[0].SourceEvent != originalEvent ||
+				!history[0].At.Equal(originalAt) || !history[0].Who.SameAs(originalActor) {
+				t.Fatalf("first publication history %+v did not keep source %s and its original event %d at %s by %+v", history, source.ID, originalEvent, originalAt, originalActor)
+			}
+		})
+	}
+}
+
+func TestOneOwedListingCarriesEveryValidatedCopyExactlyOnce(t *testing.T) {
+	t.Parallel()
+	service, original := newTestService(t)
+	service.settle = time.Hour
+	const copies = 24
+	var blocks strings.Builder
+	for i := range copies {
+		fmt.Fprintf(&blocks, "\n\n:::ask{#borrow-%d urgency=\"med\" multiple=\"false\"}\nCan we release item %d?\n:::\n", i, i)
+	}
+	seedServiceText(t, service, original, "Original."+blocks.String())
+	settleCurrentGeneration(t, service, original)
+	copied := createIssueDocument(t, service.store, 1, "# Copy")
+	seedServiceText(t, service, copied, "Copy."+blocks.String())
+	settleCurrentGeneration(t, service, copied)
+	if at := blockIndexAt(t, service.store, copied); at != nil {
+		t.Fatalf("the copied document indexed v%d before its drain", *at)
+	}
+	var pending int
+	if err := service.store.Pool.QueryRow(t.Context(), `
+		select count(*) from document_block_copy_claims
+		where artifact_id = $1 and version = $2`, copied, latestVersionNumber(t, service, copied)).Scan(&pending); err != nil || pending != copies {
+		t.Fatalf("the listing staged %d copies (%v), want exactly %d", pending, err, copies)
+	}
+	reconcileBlockIndex(t, service, "")
+	claims, err := refs.DocumentCopiedFrom(t.Context(), service.store.Pool, copied)
+	if err != nil || len(claims) != copies {
+		t.Fatalf("the drain published %d copy edges (%v), want %d", len(claims), err, copies)
+	}
+	for i := range copies {
+		id := fmt.Sprintf("borrow-%d", i)
+		if typ, claim := copiedFromStated(t, service, copied, id); typ != "ask" || claim != blockAskOn(t, service, original, id).ID {
+			t.Errorf("copy %s = %s backed by %s, want its corresponding original ask", id, typ, claim)
+		}
 	}
 }
 

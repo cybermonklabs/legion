@@ -47,6 +47,8 @@ type linkifyBlock struct {
 	asked        int
 	head         int
 	cut, cutHead int
+	from, stop   int
+	canLink      bool
 }
 
 func linkifyBlockOf(pc parser.Context, parent ast.Node) *linkifyBlock {
@@ -66,7 +68,7 @@ func (linkifyGuard) Parse(parent ast.Node, block text.Reader, pc parser.Context)
 	last, isText := parent.LastChild().(*ast.Text)
 	ended := isText && last.Segment.Stop == at && last.Segment.Start <= state.asked
 	state.asked, state.cut = at, -1
-	if !pc.IsInLinkLabel() {
+	if !pc.IsInLinkLabel() && state.mayLink(block.Source(), segment) {
 		if link := readLiteralAddress(parent, block, pc, segment); link != nil {
 			return link
 		}
@@ -81,6 +83,17 @@ func (linkifyGuard) Parse(parent ast.Node, block text.Reader, pc parser.Context)
 	}
 	state.cut, state.cutHead = at, state.head
 	return nil
+}
+
+// The literal reader needs a dot for email and www, or a colon for HTTP. Check
+// the line once across its successive words. A later pass still reads entities.
+func (state *linkifyBlock) mayLink(source []byte, segment text.Segment) bool {
+	if state.stop != segment.Stop || segment.Start < state.from {
+		state.from, state.stop = segment.Start, segment.Stop
+		line := source[state.from:state.stop]
+		state.canLink = bytes.IndexByte(line, '.') >= 0 || bytes.IndexByte(line, ':') >= 0
+	}
+	return state.canLink
 }
 
 func (state *linkifyBlock) settle() {

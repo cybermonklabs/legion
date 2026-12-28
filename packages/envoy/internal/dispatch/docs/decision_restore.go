@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // kept for one release: decisions-step
@@ -230,6 +231,66 @@ func (r *issueRestore) presentIn(document string) *presentEdits {
 // kept for one release: decisions-step
 var errBlockIndexOwed = errors.New("docs: a document of the issue owes its block index, so the decisions step leaves the issue for a later pass")
 
+type retiredDecisionsReplay struct{}
+
+func restoringRetiredDecisions(ctx context.Context, artifactID string) bool {
+	document, _ := ctx.Value(retiredDecisionsReplay{}).(string)
+	return document == artifactID
+}
+
+// Prepare the stored rollback versions before the restore opens its transaction.
+// The owner stays retired until the restore can publish its latest index and retire it together.
+func (s *DecisionStep) prepareRetiredDecisionsReplay(ctx context.Context, issue string) error {
+	for {
+		advanced, err := s.prepareRetiredDecisionsReplayStep(ctx, issue)
+		if err != nil || !advanced {
+			return err
+		}
+	}
+}
+
+func (s *DecisionStep) prepareRetiredDecisionsReplayStep(ctx context.Context, issue string) (bool, error) {
+	step, cancel := context.WithTimeout(ctx, blockIndexTransactionBound)
+	defer cancel()
+	tx, err := s.database.Pool.BeginTx(step, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	if other, err := s.anotherBuildLive(step, tx); err != nil || other {
+		if err == nil {
+			err = ErrAnotherBuildLive
+		}
+		return false, err
+	}
+	document, found, err := readIssueDocument(step, tx, `select `+issueDocumentColumns+` `+refs.DecisionsDocumentOf("$1", false), issue)
+	if err != nil || !found {
+		return false, err
+	}
+	owner, _, err := lockArtifactOwner(step, tx, document.id)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !owner.Retired {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var latest int
+	var retiredAt int
+	err = tx.QueryRow(step, `
+		select coalesce((select max(v.number) from artifact_versions v
+		                 where v.artifact_id = $1 and `+versions.IsDocument("v")+`), 0), versions_through
+		from artifact_retirements where artifact_id = $1`, document.id).Scan(&latest, &retiredAt)
+	if err != nil || latest <= retiredAt {
+		return false, err
+	}
+	// Settlement may write another version. Prepare its stored predecessor too.
+	advanced, err := advanceBlockReplay(step, tx, document.id, latest+1)
+	if err != nil || !advanced {
+		return false, err
+	}
+	return true, tx.Commit(step)
+}
+
 // kept for one release: decisions-step
 func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue string, work []graphcensus.RestoreWork, convert bool) (DecisionIssue, error) {
 	result := DecisionIssue{Issue: issue}
@@ -277,6 +338,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 	var unretired *string
 	if prior != nil {
 		unretired = &r.decisions.id
+		ctx = context.WithValue(ctx, retiredDecisionsReplay{}, r.decisions.id)
 	}
 	var owing string
 	if err := tx.QueryRow(ctx, `
@@ -339,6 +401,15 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 	}
 	if err := r.reportApprovals(ctx, specApproval, decisionsApproval); err != nil {
 		return result, err
+	}
+	if prior != nil {
+		owed, err := r.blockIndexOwed(ctx, *r.decisions)
+		if err != nil {
+			return result, err
+		}
+		if owed {
+			return result, fmt.Errorf("%w: %s still owes its latest block index", errBlockIndexOwed, r.decisions.address)
+		}
 	}
 	if r.convert && r.decisions != nil && r.sectionsLeft == 0 && !r.decisionsHoldAsks {
 		retirement, err := retireDocument(ctx, tx, r.decisions.id, DecisionStepActor,
@@ -574,20 +645,36 @@ func (r *issueRestore) writeVersion(ctx context.Context, document issueDocument,
 }
 
 // kept for one release: decisions-step
-func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocument, written VersionResult) error {
+func (r *issueRestore) blockIndexOwed(ctx context.Context, document issueDocument) (bool, error) {
 	var owed bool
 	if err := r.tx.QueryRow(ctx, `
 		select exists (select 1 from document_block_versions b
 		               where b.artifact_id = $1 and (`+owedBlockIndexCondition+`))
 	`, document.id, r.service.markingRule).Scan(&owed); err != nil {
-		return fmt.Errorf("read whether %s owes its block index: %w", document.address, err)
+		return false, fmt.Errorf("read whether %s owes its block index: %w", document.address, err)
 	}
-	if !owed {
-		return nil
+	return owed, nil
+}
+
+// kept for one release: decisions-step
+func (r *issueRestore) indexHeldVersion(ctx context.Context, document issueDocument, written VersionResult) error {
+	owed, err := r.blockIndexOwed(ctx, document)
+	if err != nil || !owed {
+		return err
 	}
 	held := written.held
-	published, err := r.service.indexStoredVersion(ctx, r.tx, artifactOwner{IssueKey: &r.issue}, document.id,
-		written.Version.Number, written.Version.CreatedAt, held.markdown, offsetBlocks(held.offsets), held.tree)
+	stored, err := versions.Text(ctx, r.tx, document.id, written.Version.Number)
+	if err != nil {
+		return err
+	}
+	placed, exact := refs.StoredVersionBlocks(stored.Text, held.markdown, offsetBlocks(held.offsets))
+	if !exact {
+		r.service.log().Warn("dispatch: cannot place the block index in the stored version", "artifact", document.id, "version", written.Version.Number)
+		return nil
+	}
+	owner := artifactOwner{IssueKey: &r.issue}
+	published, err := r.service.indexStoredVersion(ctx, r.tx, owner, document.id,
+		written.Version.Number, written.Version.CreatedAt, stored.Text, placed, held.tree, true)
 	if err != nil {
 		return fmt.Errorf("index version %d of %s: %w", written.Version.Number, document.address, err)
 	}

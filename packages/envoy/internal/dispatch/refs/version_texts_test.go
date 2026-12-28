@@ -5,23 +5,41 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-type storeUnread struct{ t *testing.T }
-
-func (s storeUnread) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
-	s.t.Errorf("a read of a held version asked the store %q", sql)
-	return unreadRow{}
+type storeSource struct {
+	t      *testing.T
+	source string
 }
 
-func (s storeUnread) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
-	s.t.Errorf("a read of a held version asked the store %q", sql)
-	return nil, errors.New("the store is not read here")
+func (s storeSource) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row {
+	if strings.Contains(sql, "artifact_version_text(") {
+		s.t.Errorf("a read of a held version loaded its complete Markdown: %q", sql)
+		return unreadRow{}
+	}
+	return sourceRow(s.source)
+}
+
+func (s storeSource) Query(_ context.Context, sql string, _ ...any) (pgx.Rows, error) {
+	s.t.Errorf("a read of a held version asked for rows from the store: %q", sql)
+	return nil, errors.New("the store should return only the source identity")
+}
+
+type sourceRow string
+
+func (r sourceRow) Scan(dest ...any) error {
+	if len(dest) != 1 {
+		return errors.New("a read of a held version should scan only its source identity")
+	}
+	*dest[0].(*string) = string(r)
+	return nil
 }
 
 type unreadRow struct{}
@@ -63,9 +81,11 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	const document = "00000000-0000-4000-8000-000000000001"
 	installed := pmdoc.SchemaVersion()
 	key := func(version int) versionKey {
-		return versionKey{artifactID: document, version: version, schema: installed}
+		return versionKey{artifactID: document, version: version, schema: installed, source: strconv.Itoa(version)}
 	}
-	texts := func(version int) map[string]string { return map[string]string{"b": "version " + strconv.Itoa(version)} }
+	texts := func(version int) versionBlocks {
+		return versionBlocks{texts: map[string]string{"b": "version " + strconv.Itoa(version)}, aligned: true}
+	}
 	var cache VersionTexts
 	for version := 1; version <= versionTextsHeld+1; version++ {
 		cache.put(key(version), texts(version))
@@ -89,10 +109,11 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	if text, held, err := cache.BlockText(ctx, storeUnread{t}, document, 2, "b"); err != nil || !held || text != "version 2" {
+	source := storeSource{t, key(2).source}
+	if text, held, err := cache.BlockText(ctx, source, document, 2, "b"); err != nil || !held || text != "version 2" {
 		t.Fatalf("block b of held version 2 answers %q, held %t, error %v, want %q", text, held, err, "version 2")
 	}
-	if text, held, err := cache.BlockText(ctx, storeUnread{t}, document, 2, "c"); err != nil || held || text != "" {
+	if text, held, err := cache.BlockText(ctx, source, document, 2, "c"); err != nil || held || text != "" {
 		t.Fatalf("block c of held version 2, which it does not hold, answers %q, held %t, error %v, want no text", text, held, err)
 	}
 	if parses := cache.Parses(); parses != 0 {
@@ -105,5 +126,33 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	if text, _, err := cache.BlockText(ctx, storeAsked{&asked}, document, other.version, "b"); err == nil || asked != 1 {
 		t.Fatalf("block b of version %d, held under schema version %d alone, answers %q, error %v, after %d statements; want the one read of the store that a version not held under schema version %d makes",
 			other.version, other.schema, text, err, asked, installed)
+	}
+}
+
+func TestVersionFactsTreatOnlyRepeatedTypedIDsAsAmbiguous(t *testing.T) {
+	t.Parallel()
+	const first = ":::decision{#a}\nThe decision is the same.\n:::\n"
+	const distinct = first + "\n:::decision{#b}\nThe decision is the same.\n:::\n"
+	const repeated = first + "\n" + first + "\n:::decision{#b}\nAnother decision remains.\n:::\n"
+	for _, fixture := range []struct {
+		name, markdown string
+		wantA          bool
+	}{
+		{name: "independent IDs with the same words", markdown: distinct, wantA: true},
+		{name: "duplicate ID next to a different decision", markdown: repeated, wantA: false},
+	} {
+		t.Run(fixture.name, func(t *testing.T) {
+			blocks := versionTextsOf(versions.Stored{Text: fixture.markdown})
+			if !blocks.aligned {
+				t.Fatal("expected a placed read of the whole fixture")
+			}
+			facts := versionFactsOf(blocks)
+			if _, found := facts.find("a"); found != fixture.wantA {
+				t.Errorf("facts provide a unique reading of a = %t, want %t", found, fixture.wantA)
+			}
+			if _, found := facts.find("b"); !found {
+				t.Error("the separate decision b must always have a unique reading")
+			}
+		})
 	}
 }

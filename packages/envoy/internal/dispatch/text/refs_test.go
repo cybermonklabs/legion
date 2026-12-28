@@ -103,6 +103,25 @@ func TestExtractAtReportsByteOffsets(t *testing.T) {
 	}
 }
 
+func TestReferenceSpansKeepByteOffsetsAndSkipSchemesInsideMatches(t *testing.T) {
+	const before = "\xffCafé unknown://example https://] fake"
+	const first = "dispatch://CORE-1/http://nested"
+	const between = "\u00a0https://[not-an-ip] "
+	const second = "http://[::1]:8443/docs"
+	const last = "https://example.test"
+	body := before + first + between + second + "|" + last
+	secondAt := len(before) + len(first) + len(between)
+	lastAt := secondAt + len(second) + 1
+	want := [][]int{
+		{len(before), len(before) + len(first)},
+		{secondAt, secondAt + len(second)},
+		{lastAt, len(body)},
+	}
+	if got := ReferenceSpans(body); !reflect.DeepEqual(got, want) {
+		t.Fatalf("ReferenceSpans(%q) = %v, want %v", body, got, want)
+	}
+}
+
 // ReferenceAt cuts the reference at a located offset as Extract cut it: without a `*`, `_` or `~`
 // after it, on past a vertical tab and U+0085, which end no reference, and with a bracketed IPv6
 // host. Where no reference starts, it is empty.

@@ -44,8 +44,13 @@ type graphExcerptTexts struct {
 	timedOut bool
 }
 
-func graphExcerptBlockTexts(ctx context.Context, tx pgx.Tx, who model.Actor, edges []refs.Edge) (graphExcerptTexts, error) {
-	var asked []refs.Target
+func graphExcerptBlockTexts(ctx context.Context, tx pgx.Tx, who model.Actor, edges []refs.Edge, versions *refs.VersionTexts) (graphExcerptTexts, error) {
+	type versionedBlock struct {
+		artifactID, blockID string
+		version             int
+	}
+	var asked, indexed []refs.Target
+	var owed map[refs.Target]versionedBlock
 	for _, edge := range edges {
 		if edge.Source().BlockSum == "" || edge.Excerpt == nil || graphTextMode(edge.Node) == pmdoc.DisplayBody ||
 			!commentEndsTheCut(edge.Excerpt.Text) {
@@ -53,6 +58,14 @@ func graphExcerptBlockTexts(ctx context.Context, tx pgx.Tx, who model.Actor, edg
 		}
 		if target := (refs.Target{Kind: "block", ID: edge.Node.ID}); !slices.Contains(asked, target) {
 			asked = append(asked, target)
+			if version := edge.Source().OwedVersion; version > 0 && edge.Node.Parent != nil {
+				if owed == nil {
+					owed = make(map[refs.Target]versionedBlock)
+				}
+				owed[target] = versionedBlock{edge.Node.Parent.ID, edge.Node.BlockID, version}
+			} else {
+				indexed = append(indexed, target)
+			}
 		}
 	}
 	if len(asked) == 0 {
@@ -61,7 +74,23 @@ func graphExcerptBlockTexts(ctx context.Context, tx pgx.Tx, who model.Actor, edg
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(graphExcerptTextsTimeout)); err != nil {
 		return graphExcerptTexts{}, err
 	}
-	texts, _, err := refs.BlockTexts(ctx, tx, who, asked)
+	texts, _, err := refs.BlockTexts(ctx, tx, who, indexed)
+	if err == nil && len(owed) > 0 {
+		if texts == nil {
+			texts = make(map[refs.Target]string)
+		}
+		for target, source := range owed {
+			var text string
+			var found, admitted bool
+			text, found, admitted, err = versions.OwedBlockText(ctx, tx, source.artifactID, source.version, source.blockID)
+			if err != nil {
+				break
+			}
+			if found && admitted {
+				texts[target] = text
+			}
+		}
+	}
 	switch {
 	case searchStatementEnded(err):
 		slog.Warn("dispatch: leave the whole texts of graph excerpts unread past their bound",

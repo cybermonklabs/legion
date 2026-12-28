@@ -891,7 +891,7 @@ func TestAcceptingASuggestionIsJudgedByTheDocumentItStores(t *testing.T) {
 	documentService, handler, _ := browserDocumentService(t)
 	const (
 		callout = ":::callout{#c1 kind=\"note\" title=\"T\"}\nBody.\n:::"
-		task    = "leaves blocks the document reads back otherwise (a task item reads back as a plain list item); reject the suggestion"
+		task    = "leaves blocks the document reads back otherwise (a task item reads back as a plain list item). Nothing was stored. The suggestion stays open. If a newer version of Dispatch wrote this text, accept it again once that version serves. Otherwise, reject the suggestion."
 	)
 	unchecked := createInteractionIssue(t, handler, "LR", "an edit emptying a task item", "- [ ] Done\n\nBody.\n")
 	emptied := editDocument(t, handler, unchecked.PrimaryArtifactID, map[string]any{

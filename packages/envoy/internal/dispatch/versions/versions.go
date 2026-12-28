@@ -191,6 +191,18 @@ func SchemaVersionOf(alias string) string {
 	return "(select version_form.schema_version " + formRowOf(alias) + ")"
 }
 
+// TextSourceOf identifies the row containing whole Markdown and its form in one snapshot.
+// Delta-backed text also depends on other versions, so its identity requires reading the text.
+// Include the tuple positions to distinguish writes in one transaction as well as writes
+// made by different transactions. A blank value never validates a cache hit.
+func TextSourceOf(alias string) string {
+	p := colPrefix(alias)
+	return `(case when ` + p + `markdown is not null then ` + p + `id::text || '/' ||
+		` + p + `xmin::text || '/' || ` + p + `ctid::text || '/' ||
+		coalesce((select version_form.xmin::text || '/' || version_form.ctid::text ` + formRowOf(alias) + `), '')
+	else '' end)`
+}
+
 func (f Form) TextOf(alias string) string {
 	if f.head() {
 		return TextOf(alias)
@@ -402,6 +414,16 @@ func Text(ctx context.Context, q Querier, artifactID string, number int) (Stored
 		  from artifact_versions v
 		 where v.artifact_id = $1::uuid and v.number = $2
 	`, artifactID, number))
+}
+
+// TextWithSource reads a version and the identity of the exact whole row, if it has one.
+func TextWithSource(ctx context.Context, q Querier, artifactID string, number int) (Stored, string, error) {
+	var source string
+	stored, err := scanStored(q.QueryRow(ctx, `
+		select `+storedColumns+`, `+TextSourceOf("v")+`
+		from artifact_versions v where v.artifact_id = $1::uuid and v.number = $2
+	`, artifactID, number), &source)
+	return stored, source, err
 }
 
 func Version(ctx context.Context, q Querier, artifactID string, number int) (Metadata, Stored, error) {

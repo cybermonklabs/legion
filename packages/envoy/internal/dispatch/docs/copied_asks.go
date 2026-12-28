@@ -55,7 +55,8 @@ func readCopiedAskSources(
 	if len(unindexed) == 0 {
 		return nil, nil
 	}
-	query, ownerKey := copiedAskSourcesQuery(owner)
+	_, historical := asof.CutFrom(ctx)
+	query, ownerKey := copiedAskSourcesQuery(owner, !historical)
 	found, err := tx.Query(ctx, query, unindexed, artifactID, ownerKey)
 	if err != nil {
 		return nil, fmt.Errorf("load copied ask sources: %w", err)
@@ -197,8 +198,16 @@ func ownerDocuments(owner artifactOwner) (string, string) {
 	return `d.issue_key is null and d.session_id is null and d.project_key = $3`, owner.Project
 }
 
-func copiedAskSourcesQuery(owner artifactOwner) (string, string) {
+func copiedAskSourcesQuery(owner artifactOwner, current bool) (string, string) {
 	documents, ownerKey := ownerDocuments(owner)
+	pending, preferred := "", ""
+	if current {
+		pending = `left join document_block_copy_claims pending
+			on pending.artifact_id = $2 and pending.block_id = a.block_id and pending.ask_id = a.id
+			and pending.version = (select max(v.number) from artifact_versions v
+				where v.artifact_id = $2 and ` + versions.IsDocument("v") + `)`
+		preferred = `(pending.ask_id is not null) desc, `
+	}
 	return `
 		select ` + AskColumns + `, place.issue_key, coalesce(place.project_key, ''), coalesce(place.slug, ''),
 		       coalesce(place.kind, ''), coalesce(place.is_primary, false)
@@ -212,8 +221,9 @@ func copiedAskSourcesQuery(owner artifactOwner) (string, string) {
 				select part.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted, t.seq`,
 		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = a.id::text and t.kind = '`+graphstore.TuplePartOf+`'`) + ` offset 0) part
 				where part.asserted and part.to_kind = '` + graphstore.KindArtifact + `' order by part.seq desc limit 1)) end
+		` + pending + `
 		where ` + documents + ` and d.id <> $2
-		order by a.created_at, a.id
+		order by ` + preferred + `a.created_at, a.id
 	`, ownerKey
 }
 

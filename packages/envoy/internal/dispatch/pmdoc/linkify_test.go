@@ -32,6 +32,25 @@ func TestLinkifyReadsWhatTheEngineReads(t *testing.T) {
 	}
 }
 
+func TestLiteralAddressesAfterPlainLines(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ label, href string }{
+		{"a@b.test", "mailto:a@b.test"},
+		{"www.site.test", "http://www.site.test"},
+		{"http://host", "http://host"},
+	} {
+		input := "the first line is plain\nsee " + test.label + " here\nplain words again"
+		doc, err := Parse(input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := inlineSummary(doc.Children[0])
+		if !strings.Contains(got, fmt.Sprintf("text %q link %s", test.label, test.href)) {
+			t.Errorf("%q lost its link on the second line: %s", input, got)
+		}
+	}
+}
+
 func TestLiteralURLReadsEachOffsetAsAFreshRead(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {

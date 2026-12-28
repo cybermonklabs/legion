@@ -402,11 +402,11 @@ function outlineUploadMessage(
     return `${before}${KEY_HOURS}${after}`;
   }
   const { error } = upload;
-  if (
-    error instanceof ApiError &&
-    (error.code === "PRECONDITION_FAILED" || error.code === "PRECONDITION_REQUIRED")
-  ) {
-    return words.refused[error.code];
+  if (error instanceof ApiError) {
+    if (error.code === "INVALID_MARKDOWN") return error.message;
+    if (error.code === "PRECONDITION_FAILED" || error.code === "PRECONDITION_REQUIRED") {
+      return words.refused[error.code];
+    }
   }
   return words.other;
 }

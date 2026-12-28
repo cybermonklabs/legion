@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch keeps a document block's last change when the same content is written with a different Markdown spelling. References to a decision or reading still awaiting indexing account for intervening versions, including changes that were later undone.
+time: 2026-12-26T07:49:54Z
+custom:
+  Issue: LINUX-3417

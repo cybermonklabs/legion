@@ -350,12 +350,7 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		version := args.param(scope.Version)
 		rows, err = q.Query(ctx, `select t.block_id, t.text, `+documentColumns("a")+`
 			from artifacts a
-			cross join lateral (
-				select distinct on (b.block_id) b.block_id, b.text
-				from document_block_texts b
-				where b.artifact_id = a.id and b.version <= `+version+` and starts_with(lower(b.block_id), `+written+`)
-				order by b.block_id, b.version desc
-			) t
+			cross join lateral (`+BlockSpellingsAtSQL("a.id", version, written)+`) t
 			where a.ref_key = `+document+` and t.text is not null
 			  and exists (select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = `+version+`)`+
 			visible+`

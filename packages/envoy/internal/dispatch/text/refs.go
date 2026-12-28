@@ -23,14 +23,51 @@ import (
 // tested against.
 const referenceEnd = `\t\n\f\r \p{Z}<>"'` + "`" + `\[\]|`
 
-// referencePattern is a reference span. The one bracket a span may hold is a bracketed IPv6 host
-// right after `http(s)://`, so a server at an IPv6 literal keeps its dashboard URLs as references.
-var referencePattern = regexp.MustCompile(`(?:dispatch://|https?://(?:\[[0-9A-Fa-f:.]+\])?)[^` + referenceEnd + `]+`)
+const (
+	referenceSchemeEnd = "://"
+	dispatchScheme     = "dispatch"
+	httpScheme         = "http"
+	httpsScheme        = httpScheme + "s"
+)
 
-// ReferenceSpans is the byte span, [start, end), of each reference candidate in body, in order:
-// referencePattern's matches. A package outside text reads the pattern through it, so it cannot
-// reassign the pattern.
-func ReferenceSpans(body string) [][]int { return referencePattern.FindAllStringIndex(body, -1) }
+// referencePattern matches a reference at the start of its input. The only bracket it admits is
+// in a bracketed IPv6 host right after http(s)://.
+var referencePattern = regexp.MustCompile(`^(?:` + dispatchScheme + referenceSchemeEnd +
+	`|` + httpScheme + `s?` + referenceSchemeEnd + `(?:\[[0-9A-Fa-f:.]+\])?)[^` + referenceEnd + `]+`)
+
+// ReferenceSpans returns the byte spans, [start, end), of reference candidates in body order.
+func ReferenceSpans(body string) [][]int {
+	var spans [][]int
+	for next := 0; next < len(body); {
+		before, _, found := strings.Cut(body[next:], referenceSchemeEnd)
+		if !found {
+			break
+		}
+		colon := next + len(before)
+		next = colon + len(referenceSchemeEnd)
+		var scheme string
+		switch {
+		case strings.HasSuffix(before, dispatchScheme):
+			scheme = dispatchScheme
+		case strings.HasSuffix(before, httpsScheme):
+			scheme = httpsScheme
+		case strings.HasSuffix(before, httpScheme):
+			scheme = httpScheme
+		default:
+			continue
+		}
+		start := colon - len(scheme)
+		span := referencePattern.FindStringIndex(body[start:])
+		if span == nil {
+			continue
+		}
+		span[0] = start
+		span[1] += start
+		spans = append(spans, span)
+		next = span[1]
+	}
+	return spans
+}
 
 // IssueNumberShape is an issue key's number: from 1 up, with no leading zero, as Dispatch numbers
 // its issues.
@@ -229,7 +266,7 @@ func ExtractAt(body string, origins Origins) []Located {
 // ExtractAtWithReferenceImages extracts references as ExtractAt does, with the positions of
 // drawn reference images supplied by the renderer when a picker link might be in image alt text.
 func ExtractAtWithReferenceImages(body string, origins Origins, drawnImages func(string) map[int]struct{}) []Located {
-	located, _ := extractSpans(body, origins, referencePattern.FindAllStringIndex(body, -1), true, drawnImages)
+	located, _ := extractSpans(body, origins, ReferenceSpans(body), true, drawnImages)
 	return located
 }
 
@@ -253,7 +290,7 @@ func ParseRef(value string, origins Origins) (Ref, bool) {
 // extractAt is ExtractAt, holding what each reference names to the bounds the index keys when
 // bounded (Extract's reading of text, InBound) and not when not (ParseRef's of a request).
 func extractAt(body string, origins Origins, bounded bool) []Located {
-	located, _ := ExtractSpans(body, origins, referencePattern.FindAllStringIndex(body, -1), bounded)
+	located, _ := ExtractSpans(body, origins, ReferenceSpans(body), bounded)
 	return located
 }
 
@@ -622,7 +659,7 @@ func trimWork() uint64 { return trimmedBytes.Load() }
 // starts at offset, it is empty.
 func ReferenceAt(body string, offset int) string {
 	span := referencePattern.FindStringIndex(body[offset:])
-	if span == nil || span[0] != 0 {
+	if span == nil {
 		return ""
 	}
 	return SpanReference(body, offset, offset+span[1])
@@ -639,7 +676,7 @@ func DispatchSpans(value string) [][2]int {
 		return nil
 	}
 	var spans [][2]int
-	for _, span := range referencePattern.FindAllStringIndex(value, -1) {
+	for _, span := range ReferenceSpans(value) {
 		if strings.HasPrefix(value[span[0]:span[1]], "dispatch://") {
 			spans = append(spans, [2]int{span[0], span[0] + len(SpanReference(value, span[0], span[1]))})
 		}

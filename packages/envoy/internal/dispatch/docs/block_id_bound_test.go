@@ -98,6 +98,11 @@ func TestAVersionHoldingABlockIDPastTheBoundIsWrittenAndIndexed(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	spec := createOwedDocument(t, database, service, "CORE-1", "", "spec", boundSpec, "")
+	settle(t, database, spec)
+	reconcileBlockIndex(t, service, "")
+	if indexed := blockIndexAt(t, database, spec); indexed == nil || *indexed != 1 {
+		t.Fatalf("the named-write fixture's predecessor index is %v, want version 1", derefOrNil(indexed))
+	}
 	long := giveLongBlockIDs(t, service, spec)
 
 	result, err := namedVersion(t, service, spec, "a version holding long block ids", model.Actor{Kind: "user", ID: "alice"})

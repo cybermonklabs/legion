@@ -1561,9 +1561,14 @@ func TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell(t *test
 			if !errors.As(err, &invalid) || invalid.Field != "replace_with" {
 				t.Fatalf("accept = %v, want an invalid op on replace_with", err)
 			}
-			for _, says := range []string{fmt.Sprintf("table %q %s", before.Children[0].ID(), test.says), "reject the suggestion, or reply asking for text the cell can hold"} {
-				if !strings.Contains(invalid.Reason, says) {
-					t.Errorf("accept refused with %q, want it to say %q", invalid.Reason, says)
+			for _, says := range []string{
+				fmt.Sprintf("table %q %s", before.Children[0].ID(), test.says),
+				"The suggestion stays open.",
+				"accept it again once that version serves. Otherwise, reject the suggestion.",
+				"reply asking for text the cell can hold.",
+			} {
+				if !strings.Contains(invalid.Error(), says) {
+					t.Errorf("accept refused with %q, want it to say %q", invalid.Error(), says)
 				}
 			}
 			if after := liveTree(t, service, artifactID); !after.Equal(before) {

@@ -24,22 +24,23 @@ import (
 )
 
 type Ledger struct {
-	service         *Service
-	tx              pgx.Tx
-	writer          pgx.Tx
-	ownTx           bool
-	events          []model.Event
-	live            map[string]*liveWrite
-	order           []string
-	versions        []ledgerVersion
-	seeds           map[string]ledgerSeed
-	rebuilds        []string
-	readBacks       map[string]pmdoc.WrittenReadBack
-	wholeTexts      map[string]wholeText
-	owedSettlements []string
-	announced       []ledgerAnnouncement
-	flushes         []*RoomFlush
-	removals        map[string]map[string]heldRemoval
+	service            *Service
+	tx                 pgx.Tx
+	writer             pgx.Tx
+	ownTx              bool
+	events             []model.Event
+	live               map[string]*liveWrite
+	order              []string
+	versions           []ledgerVersion
+	seeds              map[string]ledgerSeed
+	rebuilds           []string
+	readBacks          map[string]pmdoc.WrittenReadBack
+	wholeTexts         map[string]wholeText
+	firstDeferredIndex map[string]int
+	owedSettlements    []string
+	announced          []ledgerAnnouncement
+	flushes            []*RoomFlush
+	removals           map[string]map[string]heldRemoval
 	// kept for one release: decisions-step
 	stepRebuilt  []RebuiltDocument
 	queue        []WriteStep
@@ -1164,20 +1165,30 @@ func (l *Ledger) ReadBackOf(artifactID, markdown string) *pmdoc.Node {
 	return read.Tree
 }
 
+func (l *Ledger) positionedReadOf(artifactID, markdown string) *pmdoc.VersionRead {
+	if l == nil {
+		return nil
+	}
+	return l.readBacks[artifactID].Read.ForMarkdown(markdown)
+}
+
 type wholeText struct {
 	markdown      string
 	schemaVersion int
 	repaired      bool
+	unchanged     renderedTree
 }
 
-func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node, repaired bool) {
+func (l *Ledger) wroteWholeText(artifactID, markdown string, tree *pmdoc.Node, repaired bool, unchanged renderedTree) {
 	if l == nil {
 		return
 	}
 	if l.wholeTexts == nil {
 		l.wholeTexts = make(map[string]wholeText, 1)
 	}
-	l.wholeTexts[artifactID] = wholeText{markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), repaired: repaired}
+	l.wholeTexts[artifactID] = wholeText{
+		markdown: markdown, schemaVersion: pmdoc.DocumentSince(tree), repaired: repaired, unchanged: unchanged,
+	}
 }
 
 func (l *Ledger) SchemaVersionOf(artifactID, markdown string) int {

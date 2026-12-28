@@ -34,6 +34,10 @@ adds or changes, and refuses a rendering that grows past the bytes one document 
 version it replaces. When Dispatch cannot answer, the dry run says so on stderr and passes; an
 empty text given inline, in `--content-file` or on stdin, which it asks Dispatch nothing about, it
 passes with no warning.
+
+If Dispatch refuses text because its rendering reads back as different content or cannot be read back, the refusal says that nothing was stored.
+If a newer version of Dispatch wrote the text, send it again once that version serves.
+
 `dispatch proxy --dry-run` checks the proxy's arguments and its environment instead. It prints the
 Dispatch server, the session and the socket that the proxy would use, and starts nothing.
 `dispatch login` takes no `--dry-run`.

@@ -141,6 +141,11 @@ func (s *DecisionStep) RestoreAndConvert(ctx context.Context, project string, co
 
 // kept for one release: decisions-step
 func (s *DecisionStep) restoreIssue(ctx context.Context, issue string, work []graphcensus.RestoreWork, convert, dryRun bool) (DecisionIssue, error) {
+	if !dryRun {
+		if err := s.prepareRetiredDecisionsReplay(ctx, issue); err != nil {
+			return DecisionIssue{Issue: issue}, err
+		}
+	}
 	began := time.Now()
 	tx, err := s.database.Pool.Begin(ctx)
 	if err != nil {

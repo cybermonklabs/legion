@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -278,7 +279,28 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	uploaded := uploadDocument(t, handler, owner, "verification.md", respelledCheck)
 	document, number := uploaded.Artifact.ID, uploaded.Version.Number
 	writeHead(t, database, "acme/widgets", 65, headCommit, "open", issue.Key)
-	respellVerification(t, database, document, number)
+	projected := checkOf(t, readResults(t, handler, issue.Key), "k1").SHA256
+	const otherCheck = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" when=\"before_merge\"}\n" + respelledCheckParagraph + "\n:::"
+	stored := refs.BlockTextSum(otherCheck)
+	if projected == "" || projected == stored {
+		t.Fatalf("the original projection digest %s must differ from the other renderer's %s", projected, stored)
+	}
+	written := versionText(t, database, document, number)
+	// Only k1 changes spelling in this fixture. Preserve k3's exact bytes from the
+	// actual upload, including how the renderer terminates the last directive.
+	otherMarkdown := strings.Replace(written, checkParagraph, respelledCheckParagraph, 1)
+	if otherMarkdown == written {
+		t.Fatal("the original writer did not render the expected check paragraph")
+	}
+	storeVersionAs(t, database, document, number, otherMarkdown, new(pmdoc.RendererVersion-1))
+	// A previous release's projection can describe the local spelling while the immutable
+	// document and its historical text record keep the writer's actual spelling.
+	tag, err := database.Pool.Exec(t.Context(), `
+		update document_block_texts set text = $3 where artifact_id = $1 and version = $2 and block_id = 'k1'
+	`, document, number, otherCheck)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("keep the historical writer's bytes for k1: %v (%d rows)", err, tag.RowsAffected())
+	}
 	recorded := recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil))
 	if recorded.Code != http.StatusCreated {
 		t.Fatalf("record a pass of k1: status=%d body=%s", recorded.Code, recorded.Body.String())
@@ -286,9 +308,9 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	pass := decodeBody[recordedResult](t, recorded).Result
 	then := readResults(t, handler, issue.Key)
 	k1, k3 := checkOf(t, then, "k1"), checkOf(t, then, "k3")
-	if k1.Version != number || k1.SHA256 != refs.BlockTextSum(respelledCheckBlock) || pass.CheckSHA256 != k1.SHA256 {
-		t.Fatalf("before the cut check k1 reads version %d and sha256 %s and its pass sha256 %s, want version %d and the digest of %q",
-			k1.Version, k1.SHA256, pass.CheckSHA256, number, respelledCheckBlock)
+	if k1.Version != number || k1.SHA256 != projected || pass.CheckSHA256 != k1.SHA256 {
+		t.Fatalf("before the cut check k1 reads version %d and sha256 %s and its pass sha256 %s, want version %d and projected digest %s",
+			k1.Version, k1.SHA256, pass.CheckSHA256, number, projected)
 	}
 	cut := settledResultsCut(t, database, served)
 
@@ -317,14 +339,14 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	var kept string
 	if err := database.Pool.QueryRow(t.Context(), `
 		select text from document_block_texts where artifact_id = $1 and block_id = 'k1' and version = $2
-	`, document, number).Scan(&kept); err != nil || kept != respelledCheckBlock {
+	`, document, number).Scan(&kept); err != nil || kept != otherCheck {
 		t.Fatalf("after the re-index the text recorded of check k1 at version %d is %q (%v), want the other renderer's %q kept",
-			number, kept, err, respelledCheckBlock)
+			number, kept, err, otherCheck)
 	}
 	reindexed := readResults(t, handler, issue.Key)
-	if now := checkOf(t, reindexed, "k1"); now.Version != number || now.SHA256 == k1.SHA256 {
-		t.Fatalf("after the re-index the present read gives check k1 version %d and sha256 %s, want version %d under a sha256 other than %s",
-			now.Version, now.SHA256, number, k1.SHA256)
+	if now := checkOf(t, reindexed, "k1"); now.Version != number || now.SHA256 != stored {
+		t.Fatalf("after the re-index the present read gives check k1 version %d and sha256 %s, want version %d and the digest of its stored bytes %s",
+			now.Version, now.SHA256, number, stored)
 	}
 	if now := checkOf(t, reindexed, "k3"); now.SHA256 != k3.SHA256 {
 		t.Fatalf("after the re-index the present read gives check k3 sha256 %s, want %s, which the re-index left alone", now.SHA256, k3.SHA256)
@@ -335,9 +357,9 @@ func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	later := uploadDocument(t, handler, owner, "verification.md",
 		strings.Replace(respelledCheck, "A sibling check nobody reworded.", "A sibling check, reworded.", 1))
 	requireIndexedAt(t, database, document, later.Version.Number)
-	if now := checkOf(t, readResults(t, handler, issue.Key), "k1"); now.Version != number || now.SHA256 == k1.SHA256 {
-		t.Fatalf("after the later version the present read gives check k1 version %d and sha256 %s, want version %d under a sha256 other than %s",
-			now.Version, now.SHA256, number, k1.SHA256)
+	if now := checkOf(t, readResults(t, handler, issue.Key), "k1"); now.Version != number || now.SHA256 != projected {
+		t.Fatalf("after the later version the present read gives check k1 version %d and sha256 %s, want version %d and the inline writer's spelling digest %s",
+			now.Version, now.SHA256, number, projected)
 	}
 	requireLeftOut(t, "once the block index holds a later version")
 }

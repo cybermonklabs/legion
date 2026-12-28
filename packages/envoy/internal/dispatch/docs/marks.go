@@ -347,8 +347,8 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		}
 		return write(next, func(refusal error) error {
 			return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
-				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
-			)}
+				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v)", with, refusal,
+			), writeAdvice: suggestionRetryAdvice}
 		})
 	})
 	if err != nil {

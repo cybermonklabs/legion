@@ -63,12 +63,21 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	if st.issueClosed && !st.credit.actor.SameAs(SettlementActor) {
 		kept = &st.credit.actor
 	}
-	if st.issueClosed && kept == nil && st.savedNothing(versioning) {
+	switch {
+	case st.recheckCopies:
+		// This version has the peer's new question, which this reconciliation never
+		// opened or matched. Keep the edit source and leave the follow-up durable.
+		if err := markSettlementPending(ctx, tx, []string{room}, nil, false, false, nil, false); err != nil {
+			return settleDone, st.abandon(err)
+		}
+	case st.issueClosed && kept == nil && st.savedNothing(versioning):
 		if err := clearSettlementPendingRow(ctx, tx, room); err != nil {
 			return settleDone, st.abandon(err)
 		}
-	} else if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
-		return settleDone, st.abandon(err)
+	default:
+		if err := clearSettlementPending(ctx, tx, room, kept); err != nil {
+			return settleDone, st.abandon(err)
+		}
 	}
 	if err := st.reconciliation.nameVersion(ctx, tx, room, st.owner, settledVersion); err != nil {
 		return settleDone, st.abandon(err)
@@ -93,7 +102,6 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 			settled:          &st.reconciliation.sources,
 			closedIssue:      st.issueClosed,
 			settlement:       true,
-			deferBlockIndex:  true,
 			keptEditor:       keptEditor,
 		})
 		if writeErr != nil {
@@ -125,7 +133,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		if err := st.appendEvents(ctx, []model.Event{versionEvent}, map[int][]*graphstore.Uncaused{0: {&result.blocks}}); err != nil {
 			return settleDone, st.abandon(err)
 		}
-		if err := st.stateCopiesAndReadability(ctx, at, graphstore.LatestEvent); err != nil {
+		if err := st.stateCopiesAndReadability(ctx, result.version.Number, at, graphstore.LatestEvent); err != nil {
 			return settleDone, st.abandon(err)
 		}
 		if cited, reindexed, err = st.indexCitedQuestions(ctx, markdown, offsets, &result.version); err != nil {
@@ -162,7 +170,11 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		}
 	}
 	if !versioning {
-		if err := st.stateCopiesAndReadability(ctx, at, graphstore.NoEvent); err != nil {
+		var copyVersion int
+		if !st.owner.Retired && markdown == st.latest.markdown {
+			copyVersion = settledVersion
+		}
+		if err := st.stateCopiesAndReadability(ctx, copyVersion, at, graphstore.NoEvent); err != nil {
 			return settleDone, st.abandon(err)
 		}
 	}
@@ -181,7 +193,7 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 		st.credit.consumeAskAuthorsLocked(st.reconciliation.indexedAskBlocks)
 		if state.roomGeneration == st.generation {
 			state.settleFailures = 0
-			state.unsettled = len(state.inflight) > 0
+			state.unsettled = st.recheckCopies || len(state.inflight) > 0
 			if !state.unsettled {
 				state.lastActor = nil
 			}
@@ -197,6 +209,9 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	for _, copy := range st.reconciliation.owedCopies {
 		s.scheduleSettle(copy)
 	}
+	if st.recheckCopies {
+		s.scheduleSettle(room)
+	}
 	if !st.issueClosed {
 		s.sweepUnrecordedMarks(room, st.versioned)
 	}
@@ -206,7 +221,15 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, offsets []pmdoc.BlockOffset, written *model.Version) ([]graphstore.Uncaused, bool, error) {
 	s := st.service
 	opened := slices.Sorted(maps.Keys(st.reconciliation.opened))
-	deferred := len(offsets) > s.blockIndexBound
+	number := st.latest.Number
+	if written != nil {
+		number = written.Number
+	}
+	deferred := len(offsets) > s.inlineIndexBound(number)
+	if written != nil {
+		first, pending := st.ledger.firstDeferredIndex[st.room]
+		deferred = deferred || pending && first <= written.Number
+	}
 	if len(opened) == 0 || written != nil && !deferred || !refs.CitesQuestions(markdown, s.origins, opened) {
 		return nil, false, nil
 	}
@@ -220,12 +243,26 @@ func (st *settlement) indexCitedQuestions(ctx context.Context, markdown string, 
 		if err := oweDocumentIndex(ctx, st.tx, st.room, s.markingRule); err != nil {
 			return nil, false, err
 		}
+		if markdown != st.latest.markdown {
+			placed, exact := refs.StoredVersionBlocks(st.latest.markdown, markdown, offsetBlocks(offsets))
+			if !exact {
+				s.log().Warn("dispatch: cannot place the block index in the stored version", "artifact", st.room, "version", version.Number)
+				return nil, false, nil
+			}
+			offsets = slices.Clone(offsets)
+			for index, block := range placed {
+				offsets[index].From, offsets[index].To = block.From, block.To
+			}
+			markdown = st.latest.markdown
+		}
 		rendered := renderedTree{tree: st.versioned, markdown: markdown, offsets: offsets}
-		_, indexed, err := s.indexDocument(ctx, st.tx, st.room, version.Number, version.CreatedAt, markdown, rendered, &st.reconciliation.sources, true)
+		_, indexed, err := s.indexDocument(ctx, st.tx, st.room, version.Number, version.CreatedAt, markdown, rendered, &st.reconciliation.sources)
 		if err != nil {
 			return nil, false, fmt.Errorf("index version %d of %s, whose text cites a question its settlement opened: %w", version.Number, st.room, err)
 		}
 		stated = append(stated, indexed)
+		first, pending := st.ledger.firstDeferredIndex[st.room]
+		deferred = deferred || pending && first <= version.Number
 	}
 	if deferred {
 		links, err := st.indexCitingBlocks(ctx, *version, markdown, offsets, slices.Sorted(maps.Values(st.reconciliation.opened)))

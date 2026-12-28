@@ -532,6 +532,7 @@ func TestResultForChildCheckSkipsUnindexedApprovedAncestor(t *testing.T) {
 		checkStatesBlock("parent", ciCheckOrdinary, "The parent check prints a receipt.")+padding)
 	reconcileBlockIndexPass(t, deps)
 	requireIndexedAt(t, database, document, 2)
+	leaveApprovedVerificationWithoutHistoryFence(t, database, document)
 	var indexed bool
 	if err := database.Pool.QueryRow(t.Context(), `
 		select exists (select 1 from document_indexed_versions where artifact_id = $1 and version = 1)
@@ -600,6 +601,20 @@ func TestResultForChildCheckSkipsUnindexedApprovedAncestor(t *testing.T) {
 			}
 		})
 	}
+}
+
+func leaveApprovedVerificationWithoutHistoryFence(t *testing.T, database *store.Store, document string) {
+	t.Helper()
+	// The current drain now replays v1. Remove just its history fence to reproduce a
+	// document published by a build that indexed only the latest version. Keep its bytes,
+	// approval and check history so the fallback reader sees all the facts it can prove.
+	requireIndexedVersion(t, database, document, 1)
+	tag, err := database.Pool.Exec(t.Context(), `
+		delete from document_indexed_versions where artifact_id = $1 and version = 1`, document)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("remove only the approved v1 history fence: %v (%d rows)", err, tag.RowsAffected())
+	}
+	requireIndexedAt(t, database, document, 2)
 }
 
 func TestResultWriteRetriesAfterTheEffectiveApprovalChanges(t *testing.T) {
@@ -694,6 +709,7 @@ func TestResultsAndSettlementUseApprovedVerificationSkippedByTheBlockIndex(t *te
 	}
 	reconcileBlockIndexPass(t, rig.served.deps)
 	requireIndexedAt(t, rig.database, rig.verification, 2)
+	leaveApprovedVerificationWithoutHistoryFence(t, rig.database, rig.verification)
 	var approvedIndexed bool
 	if err := rig.database.Pool.QueryRow(t.Context(), `
 		select exists (select 1 from document_indexed_versions where artifact_id = $1 and version = 1)

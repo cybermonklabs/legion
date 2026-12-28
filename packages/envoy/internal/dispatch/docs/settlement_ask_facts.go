@@ -8,9 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (st *settlement) stateCopiesAndReadability(ctx context.Context, at time.Time, cause int64) error {
+func (st *settlement) stateCopiesAndReadability(ctx context.Context, version int, at time.Time, cause int64) error {
 	who := st.credit.versionActor()
-	copies, err := st.reconciliation.claimCopies(ctx, st.tx, st.room, who, at)
+	copies, err := st.reconciliation.claimCopies(ctx, st.tx, st.room, version, who, at)
 	if err != nil {
 		return err
 	}

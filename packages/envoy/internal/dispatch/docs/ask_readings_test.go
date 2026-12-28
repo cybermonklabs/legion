@@ -1531,6 +1531,7 @@ func TestACopyFlaggedForItsReadingStaysACopyOfItsSource(t *testing.T) {
 			if opener := askOpeningLine(latestVersionMarkdown(t, service, copied), "ship"); !strings.Contains(opener, copiedFrom(t, service, source.ID, original)) {
 				t.Errorf("the copy's latest version opens its block with %q, want it naming its source, %s", opener, copiedFrom(t, service, source.ID, original))
 			}
+			reconcileBlockIndex(t, service, "")
 
 			ctx := context.Background()
 			var kind, address string

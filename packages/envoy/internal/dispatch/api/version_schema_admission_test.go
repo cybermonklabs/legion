@@ -878,3 +878,48 @@ func declaredOwedBlockText(t *testing.T) {
 		})
 	}
 }
+
+func TestAWarmOwedBlockReadRefusesReplacedMarkdown(t *testing.T) {
+	t.Parallel()
+	rig := newOwedSpecRig(t)
+	ctx := t.Context()
+	// An older writer left no usable block placement. Read through the fallback first,
+	// so the same serving process has already parsed this exact document and version.
+	tag, err := rig.database.Pool.Exec(ctx, `
+		delete from document_version_listings where artifact_id = $1 and version = $2
+	`, rig.specID, rig.owed)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("prepare an older write without a usable listing: %v (%d rows)", err, tag.RowsAffected())
+	}
+	declares := pmdoc.SchemaVersion()
+	storeDeclaredVersion(t, rig.database, rig.specID, rig.owed, declaredVariant{declares: declares})
+	query := url.Values{"to": {rig.address("d1")}}.Encode()
+	for _, api := range []string{"v1", "v2"} {
+		path := "/api/" + api + "/references?" + query
+		response := wantStatus(t, "warm "+api+" owed block text", dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+		node := decodeBody[struct{ Node model.GraphNode }](t, response).Node
+		if node.BlockID != "d1" || !strings.Contains(node.Text, "The heavy spec decides once.") {
+			t.Fatalf("warm %s returned %+v, want the owed decision's actual text", api, node)
+		}
+	}
+	const revised = "The heavy spec makes a revised decision."
+	if tag, err := rig.database.Pool.Exec(ctx, `
+		update artifact_versions set markdown = replace(markdown, $3, $4)
+		where artifact_id = $1 and number = $2
+	`, rig.specID, rig.owed, "The heavy spec decides once.", revised); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("replace just the held block at the same version: %v (%d rows)", err, tag.RowsAffected())
+	}
+	for _, api := range []string{"v1", "v2"} {
+		path := "/api/" + api + "/references?" + query
+		response := wantStatus(t, "read "+api+" after a supported replacement", dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice"), http.StatusOK)
+		node := decodeBody[struct{ Node model.GraphNode }](t, response).Node
+		if node.BlockID != "d1" || !strings.Contains(node.Text, revised) {
+			t.Fatalf("%s returned %+v, want the latest stored decision's exact wording %q", api, node, revised)
+		}
+	}
+	storeDeclaredVersion(t, rig.database, rig.specID, rig.owed, declaredVariant{declares: declares, unknown: true})
+	for _, api := range []string{"v1", "v2"} {
+		path := "/api/" + api + "/references?" + query
+		rig.requireOwed("refuse the newer contents despite the warmed "+api+" read", dispatchRequest(t, rig.handler, http.MethodGet, path, nil, "alice"))
+	}
+}

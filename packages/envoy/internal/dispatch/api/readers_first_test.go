@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -177,8 +178,11 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 	requireRead("Uploaded prose.", stored+3)
 	requirePointer()
 	var address string
-	if err := database.Pool.QueryRow(t.Context(), `select node_id from document_blocks where artifact_id = $1 and block_id = 'another'`, id).Scan(&address); err != nil {
-		t.Fatalf("read the second decision's block address: %v", err)
+	if err := database.Pool.QueryRow(t.Context(), `select ref_key || '#another' from artifacts where id = $1`, id).Scan(&address); err != nil {
+		t.Fatalf("read the second decision's canonical address: %v", err)
+	}
+	if indexed := blockIndexVersion(t, database, id); indexed != nil {
+		t.Fatalf("the write indexed version %d across the newer writer's owed block index", *indexed)
 	}
 	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](t.Context(), database.Pool, "block", address)
 	if err != nil || !found || node.Supertag != "decision" {
@@ -187,6 +191,16 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 	var typed int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from graph_tuples where from_kind = 'block' and from_id = $1 and kind = 'uncertainty' and asserted`, address).Scan(&typed); err != nil || typed == 0 {
 		t.Fatalf("the second decision states %d uncertainty tuples (%v), want its uncertainty stated", typed, err)
+	}
+	if _, err := documents.ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil); err != nil {
+		t.Fatalf("reconcile the three writes beyond the newer writer's version: %v", err)
+	}
+	if indexed := blockIndexVersion(t, database, id); indexed == nil || *indexed != stored+3 {
+		t.Fatalf("the drain indexed %v, want version %d", indexed, stored+3)
+	}
+	var projected string
+	if err := database.Pool.QueryRow(t.Context(), `select node_id from document_blocks where artifact_id = $1 and block_id = 'another'`, id).Scan(&projected); err != nil || projected != address {
+		t.Fatalf("the second decision's projected address = %q (%v), want %q", projected, err, address)
 	}
 	replaced := strings.Replace(decision, "#decide", "#replaced", 1)
 	if response := edit(map[string]string{"op": "replace", "find": "Uploaded prose.", "with": "Replaced prose.\n\n" + replaced}); response.Code != http.StatusOK {

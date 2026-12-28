@@ -70,6 +70,7 @@ type documentRead struct {
 	blocks     []model.ArtifactBlock
 	paths      map[string]pmdoc.BlockPath
 	tree       *pmdoc.Node
+	positioned *pmdoc.VersionRead
 	holdsAsk   bool
 	weight     int64
 }
@@ -91,6 +92,31 @@ func (r *documentReads) figures() ReadCacheFigures {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return ReadCacheFigures{Bytes: r.bytes, Entries: len(r.entries), Budget: r.budget}
+}
+
+// Positional reads and cold reads share one byte budget. The separate key keeps a
+// version number distinct from the update cursor a cold read uses for its stamp.
+func (r *documentReads) positioned(id string, version int) *pmdoc.VersionRead {
+	if r == nil || version < 1 {
+		return nil
+	}
+	if read := r.get("position:"+id, DocumentStamp{Version: int64(version)}); read != nil {
+		return read.positioned
+	}
+	return nil
+}
+
+func (r *documentReads) keepPositioned(id string, version int, read *pmdoc.VersionRead) {
+	if r == nil || read == nil {
+		return
+	}
+	key := "position:" + id
+	r.put(&documentRead{
+		artifactID: key,
+		stamp:      DocumentStamp{Version: int64(version)},
+		positioned: read,
+		weight:     readEntryOverhead + int64(len(key)) + read.RetainedBytes(treeWeight),
+	})
 }
 
 func (r *documentReads) get(artifactID string, stamp DocumentStamp) *documentRead {

@@ -192,8 +192,9 @@ func parseInput(markdown string) (*pmdoc.Node, error) {
 	return parseReplacing(nil, markdown)
 }
 
-func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
-	return uploadedInput(pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live))
+func parseFragmentInput(markdown string, opensDocument bool, budget *pmdoc.WriteBudget, live *pmdoc.Node, advice string) (*pmdoc.Node, error) {
+	parsed, err := pmdoc.ParseFragmentHolding(markdown, opensDocument, budget, live)
+	return uploadedInput(parsed, markdownReadBackAdvice(err, advice))
 }
 
 func opensDocument(tree *pmdoc.Node, position int) bool {
@@ -221,11 +222,21 @@ func parseWrittenReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, pmdo
 	return tree, read, nil
 }
 
+const markdownRetryAdvice = "Nothing was stored. If a newer version of Dispatch wrote this text, send it again once that version serves."
+
+func markdownReadBackAdvice(err error, advice string) error {
+	if errors.Is(err, pmdoc.ErrMisreadRendering) || errors.Is(err, pmdoc.ErrRenderingRefused) ||
+		errors.Is(err, pmdoc.ErrTableBlockRow) || errors.Is(err, pmdoc.ErrTableDashUnderline) {
+		return fmt.Errorf("%w. %s", err, advice)
+	}
+	return err
+}
+
 func writtenInput(markdown string, parsed *pmdoc.Node, parseErr error) (*pmdoc.Node, error) {
 	if ask := askRefusalInstead(markdown, parseErr); ask != parseErr {
 		return nil, ask
 	}
-	return uploadedInput(parsed, parseErr)
+	return uploadedInput(parsed, markdownReadBackAdvice(parseErr, markdownRetryAdvice))
 }
 
 func askRefusalInstead(markdown string, err error) error {

@@ -236,6 +236,100 @@ func TestSettlementStoresAnEditItsRepairedVersionHoldsBeforeTheRepair(t *testing
 	}
 }
 
+func TestSettlementCopyRepairUsesTheQuestionItValidated(t *testing.T) {
+	t.Parallel()
+	for _, edit := range []string{"outside the question", "before repair", "after repair"} {
+		t.Run(edit, func(t *testing.T) {
+			service, original, source := deferredCopySource(t, "ship")
+			copied := createIssueDocument(t, service.store, 1, "# Copy")
+			seedServiceText(t, service, copied, "Record\n\n"+shipBlock)
+			editLiveTree(t, service, copied, appendUnidentifiedBlocks(t, "Unstamped addition."))
+			service.addConnection(copied, 1, model.Actor{Kind: "user", ID: "bob"})
+			const changed = "Can we safely ship a different thing?"
+			var met atomic.Bool
+			peer := func(room string) {
+				if room != copied || !met.CompareAndSwap(false, true) {
+					return
+				}
+				switch edit {
+				case "outside the question":
+					editAsPeer(t, service, copied, replaceRun("Record", "Record updated"))
+				case "before repair":
+					editAsPeer(t, service, copied, replaceRun(source.Question, changed))
+				case "after repair":
+					node := firstAsk(liveTree(t, service, copied))
+					if node.Attrs.Block["copied_from"] != source.ID {
+						t.Error("the after-repair barrier was reached before the copy opener was set")
+					}
+					editAsPeer(t, service, copied, replaceRun(source.Question, changed))
+				}
+			}
+			if edit == "after repair" {
+				service.afterSettleAuthorsTake = func(room string) {
+					if room == copied && firstAsk(liveTree(t, service, copied)).Attrs.Block["copied_from"] == source.ID {
+						peer(room)
+					}
+				}
+			} else {
+				service.afterSettleReconcile = peer
+			}
+			settleCurrentGeneration(t, service, copied)
+			service.afterSettleReconcile, service.afterSettleAuthorsTake = nil, nil
+			if !met.Load() {
+				t.Fatal("the peer did not reach its settlement barrier")
+			}
+			version := latestVersionNumber(t, service, copied)
+			markdown := latestVersionMarkdown(t, service, copied)
+			want := changed
+			if edit == "outside the question" {
+				want = "Record updated"
+			}
+			if !strings.Contains(markdown, want) {
+				t.Fatalf("settled v%d did not keep the peer's text %q:\n%s", version, want, markdown)
+			}
+			wantClaim := ""
+			if edit == "outside the question" {
+				wantClaim = source.ID
+			}
+			marker := strings.Contains(askOpeningLine(markdown, "ship"), copiedFrom(t, service, source.ID, original))
+			if marker != (wantClaim != "") {
+				t.Errorf("settled v%d copied opener present = %t, want %t:\n%s", version, marker, wantClaim != "", markdown)
+			}
+			if held := firstAsk(liveTree(t, service, copied)).Attrs.Block["copied_from"]; wantClaim == "" && held == source.ID {
+				t.Error("the live wording changed, but the copy repair left the old source on the opener")
+			}
+			if indexed := blockIndexAt(t, service.store, copied); indexed != nil {
+				t.Fatalf("the copy was indexed at %d before the drain", *indexed)
+			}
+			reconcileBlockIndex(t, service, "")
+			if typ, claim := copiedFromStated(t, service, copied, "ship"); typ != "ask" || claim != wantClaim {
+				t.Fatalf("the stored ask node is %s copied from %q, want an ask with source %q", typ, claim, wantClaim)
+			}
+			if wantClaim != "" {
+				return
+			}
+			if owed := copyOwed(t, service, copied); owed != 1 {
+				t.Fatalf("the stored reworded question has %d durable pending settlements, want one so a restart finishes the ask", owed)
+			}
+			fresh := New(testServiceDeps(service.store))
+			testcleanup.Add(t, func() { _ = fresh.Shutdown(context.Background()) })
+			if fresh.srv.GetDoc(copied) != nil {
+				t.Fatal("the restarted service already has a room for the copy")
+			}
+			if err := fresh.resumeOwedSettlements(t.Context(), 0); err != nil {
+				t.Fatalf("resume the pending settlement from a fresh service: %v", err)
+			}
+			testwait.Until(t, "the reworded copy to become its own ask after restart", func() (int, bool) {
+				count := asksOn(t, fresh, copied)
+				return count, count == 1 && copyOwed(t, fresh, copied) == 0
+			})
+			if ask := blockAskOn(t, fresh, copied, "ship"); ask.ID == source.ID || ask.Question != changed || ask.State != "open" {
+				t.Fatalf("restart reopened the reworded copy as %+v, want a new open ask holding %q", ask, changed)
+			}
+		})
+	}
+}
+
 func requireLatestVersionMarkdown(t *testing.T, service *Service, artifactID, want string) {
 	t.Helper()
 	var markdown string

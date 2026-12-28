@@ -180,6 +180,16 @@ func requireIndexedAt(t *testing.T, database *store.Store, artifactID string, ve
 	}
 }
 
+func requireIndexedVersion(t *testing.T, database *store.Store, document string, version int) {
+	t.Helper()
+	var indexed bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select exists (select 1 from document_indexed_versions where artifact_id = $1 and version = $2)
+	`, document, version).Scan(&indexed); err != nil || !indexed {
+		t.Fatalf("document %s version %d indexed = %t (%v), want a published history row", document, version, indexed, err)
+	}
+}
+
 func latestVersion(t testing.TB, database *store.Store, artifactID string) model.Version {
 	t.Helper()
 	var version model.Version

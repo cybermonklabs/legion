@@ -12,8 +12,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 type Execer interface {
@@ -21,12 +23,40 @@ type Execer interface {
 }
 
 func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []text.Located, origins text.Origins) map[Target]model.GraphExcerpt {
+	excerpts, _ := mentionExcerpts(markdown, blocks, located, origins, false)
+	return excerpts
+}
+
+// BlockMentionExcerpt records the targets a single positioned block cites and the excerpt it supplies.
+type BlockMentionExcerpt struct {
+	Text    string   `json:"text"`
+	Targets []Target `json:"targets"`
+}
+
+// MentionExcerptsWithBlocks also returns the evidence for each citing block, keyed by its position.
+func MentionExcerptsWithBlocks(markdown string, blocks []model.ArtifactBlock, located []text.Located, origins text.Origins) (map[Target]model.GraphExcerpt, map[int]BlockMentionExcerpt) {
+	return mentionExcerpts(markdown, blocks, located, origins, true)
+}
+
+func mentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []text.Located, origins text.Origins, perBlock bool) (map[Target]model.GraphExcerpt, map[int]BlockMentionExcerpt) {
 	starts := make([]int, len(located))
 	for i, mention := range located {
 		starts[i] = mention.Offset
 	}
 	holders := innermostBlocks(blocks, starts)
 	excerpts := make(map[Target]model.GraphExcerpt)
+	var blockExcerpts map[int]BlockMentionExcerpt
+	if perBlock {
+		blockExcerpts = make(map[int]BlockMentionExcerpt)
+	}
+	type blockTarget struct {
+		position int
+		target   Target
+	}
+	var seen map[blockTarget]struct{}
+	if perBlock {
+		seen = make(map[blockTarget]struct{})
+	}
 	for i, mention := range located {
 		if holders[i] < 0 {
 			continue
@@ -35,16 +65,34 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 		if !ok {
 			continue
 		}
-		if _, found := excerpts[target]; found {
+		_, held := excerpts[target]
+		if !perBlock && held {
 			continue
 		}
-		block := blocks[holders[i]]
-		excerpts[target] = model.GraphExcerpt{
-			BlockID: block.ID,
-			Text:    BlockExcerpt(markdown[block.From:block.To], origins),
+		position := holders[i]
+		block := blocks[position]
+		var cut string
+		if perBlock {
+			key := blockTarget{position, target}
+			if _, known := seen[key]; known {
+				continue
+			}
+			seen[key] = struct{}{}
+			evidence, found := blockExcerpts[position]
+			if !found {
+				evidence.Text = BlockExcerpt(markdown[block.From:block.To], origins)
+			}
+			evidence.Targets = append(evidence.Targets, target)
+			blockExcerpts[position] = evidence
+			cut = evidence.Text
+		} else {
+			cut = BlockExcerpt(markdown[block.From:block.To], origins)
+		}
+		if !held {
+			excerpts[target] = model.GraphExcerpt{BlockID: block.ID, Text: cut}
 		}
 	}
-	return excerpts
+	return excerpts, blockExcerpts
 }
 
 func RecordExcerpts(ctx context.Context, q BatchQueryer, fromID string, version int, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
@@ -244,6 +292,93 @@ func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKin
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}
 	return excerpts, nil
+}
+
+// RefreshOwedBlockMentionExcerpts replaces an incoming block's old excerpt only with evidence
+// from that same block and citation in the latest stored version. A nil excerpt withholds an
+// older citation whose current contents are unavailable or no longer include the target.
+func RefreshOwedBlockMentionExcerpts(ctx context.Context, q store.Queryer, who model.Actor, query Query, edges []Edge) error {
+	var positions []int
+	var artifacts, blocks, addresses, targetKinds, targets []string
+	for i, edge := range edges {
+		node := edge.Node
+		if edge.Kind != "mentions" || node.Kind != "block" || node.Parent == nil || node.Parent.Kind != "artifact" {
+			continue
+		}
+		kind, target := query.Kind, query.ID
+		if edge.Block != nil {
+			kind, target = edge.Block.Kind, edge.Block.ID
+		}
+		positions = append(positions, i)
+		artifacts = append(artifacts, node.Parent.ID)
+		blocks = append(blocks, node.BlockID)
+		addresses = append(addresses, node.ID)
+		targetKinds = append(targetKinds, kind)
+		targets = append(targets, target)
+	}
+	if len(addresses) == 0 {
+		return nil
+	}
+	rows, err := q.Query(ctx, `
+		with requested as materialized (
+			select artifact::uuid as artifact_id, block_id, address, target_kind, target, n
+			from unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[]) with ordinality
+				as wanted(artifact, block_id, address, target_kind, target, n)
+		), owed as materialized (
+			select a.id, a.ref_key, latest.number, latest.declared
+			from (select distinct artifact_id from requested) r
+			join artifacts a on a.id = r.artifact_id
+			join lateral (
+				select v.number, coalesce(`+versions.SchemaVersionOf("v")+`, 0) as declared from artifact_versions v
+				where v.artifact_id = a.id and `+versions.IsDocument("v")+`
+				order by v.number desc limit 1
+			) latest on true
+			where latest.number > coalesce((select max(i.version) from document_indexed_versions i where i.artifact_id = a.id), 0)
+			and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
+		), bound_listings as materialized (
+			select o.id, l.blocks from owed o
+			join document_version_listings l on l.artifact_id = o.id and l.version = o.number and not l.carried
+				and l.schema_version = o.declared
+				and l.markdown_sha256 = artifact_version_text_sha256(o.id, o.number)
+		), citations as (
+			select l.id as artifact_id, b.id as block_id, min(b.type) as block_type,
+				min(b.sum) as sum, min(b.mention_excerpt::text)::jsonb as evidence
+			from bound_listings l
+			cross join lateral jsonb_to_recordset(l.blocks) as b(id text, type text, sum text, mention_excerpt jsonb)
+			where exists (select 1 from requested r where r.artifact_id = l.id and r.block_id = b.id)
+			group by l.id, b.id having count(*) = 1
+		)
+		select r.n, o.number, o.declared, c.sum, case when c.block_type = d.type
+			and c.evidence->'targets' @> jsonb_build_array(jsonb_build_object('Kind', r.target_kind, 'ID', r.target))
+			and `+VisibleKind("artifact", "o.ref_key", "$6")+` and `+VisibleKind("block", "r.address", "$6")+`
+			then c.evidence->>'text' end
+		from requested r join owed o on o.id = r.artifact_id
+		left join citations c on c.artifact_id = r.artifact_id and c.block_id = r.block_id
+		left join document_blocks d on d.artifact_id = r.artifact_id and d.block_id = r.block_id and d.node_id = r.address
+	`, artifacts, blocks, addresses, targetKinds, targets, VisibilityArg(who))
+	if err != nil {
+		return fmt.Errorf("read the current excerpts of owed document blocks: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var offset, version, declared int
+		var sum, text *string
+		if err := rows.Scan(&offset, &version, &declared, &sum, &text); err != nil {
+			return fmt.Errorf("scan the current excerpt of an owed document block: %w", err)
+		}
+		edge := &edges[positions[offset-1]]
+		var excerpt *model.GraphExcerpt
+		var source ExcerptSource
+		if text != nil && sum != nil && *sum != "" && pmdoc.AdmitDeclared(declared) == nil {
+			excerpt = &model.GraphExcerpt{BlockID: edge.Node.BlockID, Text: *text}
+			source = ExcerptSource{BlockSum: *sum, OwedVersion: version}
+		}
+		edge.ReplaceExcerpt(excerpt, source)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the current excerpts of owed document blocks: %w", err)
+	}
+	return nil
 }
 
 var citingDocumentNotOwedWhole = `not ` + documentOwedWhole("a.id")

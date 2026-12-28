@@ -27,11 +27,7 @@ func BlockTexts(ctx context.Context, q store.Queryer, who model.Actor, targets [
 		rows, err := q.Query(ctx, `
 			select d.node_id, d.artifact_id::text, d.block_id, held.text
 			from document_blocks d
-			join lateral (
-				select t.text from document_block_texts t
-				where t.artifact_id = d.artifact_id and t.block_id = d.block_id
-				order by t.version desc limit 1
-			) held on true
+			join lateral (select `+BlockSpellingSQL("d.artifact_id", "d.block_id", "")+` as text) held on true
 			where d.node_id = any($1) and held.text is not null`, nodes)
 		if err != nil {
 			return nil, nil, fmt.Errorf("read the texts of document blocks: %w", err)

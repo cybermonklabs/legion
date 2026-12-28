@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -88,6 +89,248 @@ func withHiddenDocument(t *testing.T, database *store.Store, refKey string, fn f
 	setVisibility(graphstore.VisibilityAuthor)
 	defer setVisibility(graphstore.VisibilityProject)
 	fn()
+}
+
+func TestOwedReferenceExcerptsStayWithTheBlocksThatStillCiteTheTarget(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	service := deps.Docs.(*docs.Service)
+	ctx := t.Context()
+	createReferenceAPIProject(t, handler, "CORE")
+	holder := createExcerptTargetIssue(t, handler, "CORE", "Citing document")
+	target := createExcerptTargetIssue(t, handler, "CORE", "Cited issue")
+	targetRef := "dispatch://" + target.Key
+	const firstWords, secondWords, revisedWords = "First passage cites ", "Second passage cites ", "Revised first passage cites "
+	first, second := firstWords+targetRef+".", secondWords+targetRef+"."
+	revised := revisedWords + targetRef + "."
+	heavy := uploadDocument(t, handler, "/api/v1/issues/"+holder.Key, "two-citations.md",
+		"# Two citations\n\n"+first+"\n\n"+second+"\n\n"+strings.Repeat("- One filler item.\n", itemsOverTheBlockBound)).Artifact
+	drain := func(version int) {
+		t.Helper()
+		if result, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || result.Documents != 1 {
+			t.Fatalf("publish document v%d: %+v (%v), want one publication", version, result, err)
+		}
+		requireIndexedAt(t, database, heavy.ID, version)
+	}
+	drain(1)
+	ids := blockIDsByText(t, handler, heavy.ID)
+	firstID, secondID := ids[first], ids[second]
+	if firstID == "" || secondID == "" || firstID == secondID {
+		t.Fatalf("initial citation blocks have IDs %q, %q, want distinct IDs", firstID, secondID)
+	}
+	query := url.Values{"to": {targetRef}, "kind": {"mentions"}}
+	read := func() map[string]string {
+		t.Helper()
+		result := readBothReferencesRoutes(t, handler, "alice", query)
+		if result.Status != http.StatusOK {
+			t.Fatalf("read duplicate citations: status %d", result.Status)
+		}
+		got := make(map[string]string)
+		for _, edge := range result.Edges {
+			if edge.Node.Kind != "block" || edge.Node.Parent == nil || edge.Node.Parent.ID != heavy.ID {
+				t.Fatalf("unexpected citing node: %+v", edge.Node)
+			}
+			id := edge.Node.BlockID
+			if _, duplicate := got[id]; duplicate {
+				t.Fatalf("more than one incoming mention for block %s", id)
+			}
+			got[id] = ""
+			if edge.Excerpt != nil {
+				if edge.Excerpt.BlockID != id {
+					t.Fatalf("edge from %s returned an excerpt for %s", id, edge.Excerpt.BlockID)
+				}
+				got[id] = edge.Excerpt.Text
+			}
+		}
+		return got
+	}
+	if got := read(); len(got) != 2 || got[firstID] != first || got[secondID] != second {
+		t.Fatalf("initial duplicate citations = %v, want both exact excerpts", got)
+	}
+	edit := editDocument(t, handler, heavy.ID, map[string]any{
+		"ops": []map[string]any{
+			{"op": "replace", "find": first, "with": revised},
+			{"op": "replace", "find": second, "with": "The second passage no longer cites the issue."},
+		}, "summary": "Reword one citation and remove the other",
+	})
+	if edit.Code != http.StatusOK {
+		t.Fatalf("edit duplicate citations: status=%d body=%s", edit.Code, edit.Body.String())
+	}
+	if at := blockIndexVersion(t, database, heavy.ID); at != nil {
+		t.Fatalf("the large edit finished its full graph at %d before drain", *at)
+	}
+	if got := read(); got[firstID] != revised || got[secondID] != "" {
+		t.Fatalf("while owed, citations = %v, want %q on %s and no excerpt for %s", got, revised, firstID, secondID)
+	}
+	var origin int
+	if err := database.Pool.QueryRow(ctx, `select schema_version from document_version_listings where artifact_id=$1 and version=2`, heavy.ID).Scan(&origin); err != nil {
+		t.Fatalf("read the writer's schema before altering the stored version: %v", err)
+	}
+	storeDeclaredVersion(t, database, heavy.ID, 2, declaredVariant{declares: pmdoc.SchemaVersion() + 1})
+	if got := read(); got[firstID] != "" || got[secondID] != "" {
+		t.Errorf("a listing from a newer schema served excerpts: %v", got)
+	}
+	admitted := versionText(t, database, heavy.ID, 2)
+	storeDeclaredVersion(t, database, heavy.ID, 2, declaredVariant{declares: origin, unknown: true})
+	if got := read(); got[firstID] != "" || got[secondID] != "" {
+		t.Errorf("a listing for different stored Markdown served excerpts after an unknown block was added: %v", got)
+	}
+	if result, err := database.Pool.Exec(ctx, `update artifact_versions set markdown=$2 where artifact_id=$1 and number=2`, heavy.ID, admitted); err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("restore the accepted bytes before draining: %v", err)
+	}
+	drain(2)
+	if got := read(); len(got) != 1 || got[firstID] != revised {
+		t.Fatalf("after drain, citations = %v, want only %q on %s", got, revised, firstID)
+	}
+}
+
+func TestOwedReferenceExcerptsUseEachActualChildDestination(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	service := deps.Docs.(*docs.Service)
+	createReferenceAPIProject(t, handler, "CORE")
+	holder := createExcerptTargetIssue(t, handler, "CORE", "Citing document")
+	target := uploadDocument(t, handler, "/api/v1/issues/"+holder.Key, "target.md", "First destination.\n\nSecond destination.\n").Artifact
+	ids := blockIDsByText(t, handler, target.ID)
+	first, second := ids["First destination."], ids["Second destination."]
+	if first == "" || second == "" || first == second {
+		t.Fatalf("target's initial block IDs = %v", ids)
+	}
+	root := "dispatch://" + holder.Key + "/artifact/" + target.Slug
+	left, right := root+"#b-"+first, root+"#b-"+second
+	original := "The same paragraph cites " + left + " and " + right + "."
+	updated := "The updated paragraph cites only " + left + "."
+	citer := uploadDocument(t, handler, "/api/v1/issues/"+holder.Key, "citer.md",
+		original+"\n\n"+strings.Repeat("- Filler item.\n", itemsOverTheBlockBound)).Artifact
+	if tick, err := service.ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
+		t.Fatalf("index the first version: %+v, %v", tick, err)
+	}
+	requireIndexedAt(t, database, citer.ID, 1)
+	query := url.Values{"to": {root}, "kind": {"mentions"}}
+	read := func() map[string]string {
+		t.Helper()
+		result := readBothReferencesRoutes(t, handler, "alice", query)
+		if result.Status != http.StatusOK {
+			t.Fatalf("read incoming references to %s and its blocks: %s", root,
+				dispatchRequest(t, handler, http.MethodGet, "/api/v1/references?"+query.Encode(), nil, "alice").Body.String())
+		}
+		got := map[string]string{}
+		for _, edge := range result.Edges {
+			if edge.Node.Kind != "block" || edge.Node.Parent == nil || edge.Node.Parent.ID != citer.ID {
+				continue
+			}
+			if edge.Block == nil {
+				t.Fatalf("incoming edge from %s has no child destination", edge.Node.ID)
+			}
+			if _, held := got[edge.Block.BlockID]; held {
+				t.Fatalf("more than one citing edge to %s", edge.Block.BlockID)
+			}
+			got[edge.Block.BlockID] = ""
+			if edge.Excerpt != nil {
+				got[edge.Block.BlockID] = edge.Excerpt.Text
+			}
+		}
+		return got
+	}
+	if got := read(); len(got) != 2 || got[first] != original || got[second] != original {
+		t.Fatalf("original child destinations = %v, want two edges from the same paragraph", got)
+	}
+	edit := editDocument(t, handler, citer.ID, map[string]any{
+		"ops": []map[string]any{{"op": "replace", "find": original, "with": updated}}, "summary": "Keep just one child citation",
+	})
+	if edit.Code != http.StatusOK {
+		t.Fatalf("edit child citations: status=%d body=%s", edit.Code, edit.Body.String())
+	}
+	if at := blockIndexVersion(t, database, citer.ID); at != nil {
+		t.Fatalf("the citing blocks finished indexing v%d before their drain", *at)
+	}
+	if got := read(); got[first] != updated || got[second] != "" {
+		t.Fatalf("owed child destinations = %v, want the revised excerpt only for %s and no excerpt for %s", got, first, second)
+	}
+	if tick, err := service.ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
+		t.Fatalf("drain the edited citation: %+v, %v", tick, err)
+	}
+	requireIndexedAt(t, database, citer.ID, 2)
+	if got := read(); len(got) != 1 || got[first] != updated {
+		t.Fatalf("indexed child destinations = %v, want only the revised first citation", got)
+	}
+}
+
+func TestAnOwedClippedReferenceExcerptUsesItsExactVersionForTheDisplayTree(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	service := deps.Docs.(*docs.Service)
+	createReferenceAPIProject(t, handler, "CORE")
+	holder := createExcerptTargetIssue(t, handler, "CORE", "Task document")
+	target := createExcerptTargetIssue(t, handler, "CORE", "Task's reference")
+	document := uploadDocument(t, handler, "/api/v1/issues/"+holder.Key, "clipped-task.md",
+		taskFormHead+"Anchor text.\n\n"+strings.Repeat("- Filler item.\n", itemsOverTheBlockBound)).Artifact
+	if tick, err := service.ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
+		t.Fatalf("publish the starting blocks: %+v, %v", tick, err)
+	}
+	requireIndexedAt(t, database, document.ID, 1)
+	edit := editDocument(t, handler, document.ID, map[string]any{
+		"ops": []map[string]any{{"op": "replace", "find": "Anchor text.", "with": "An updated anchor."}}, "summary": "Leave the task form intact",
+	})
+	if edit.Code != http.StatusOK || blockIndexVersion(t, database, document.ID) != nil {
+		t.Fatalf("the large edit did not leave the full index owed: %s", edit.Body.String())
+	}
+	var listing []byte
+	if err := database.Pool.QueryRow(t.Context(), `select blocks from document_version_listings where artifact_id=$1 and version=2`, document.ID).Scan(&listing); err != nil {
+		t.Fatal(err)
+	}
+	var blocks []model.ArtifactBlock
+	if err := json.Unmarshal(listing, &blocks); err != nil {
+		t.Fatal(err)
+	}
+	const cut = "- [x] <!-- -->"
+	markdown := versionText(t, database, document.ID, 2)
+	position := -1
+	var id string
+	for at, block := range blocks {
+		if body := markdown[block.From:block.To]; strings.HasPrefix(body, cut) && strings.Contains(body, "# KEEP") {
+			position, id = at, block.ID
+			break
+		}
+	}
+	if id == "" {
+		t.Fatal("the actual stored listing has no positioned task whose whole text proves the clipped form comment")
+	}
+	// Present an exact short cut from the accepted block while retaining the writer's
+	// original position and digest. The normal excerpt limit need not land on this byte.
+	if result, err := database.Pool.Exec(t.Context(), `
+		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, created_version)
+		select artifact_id, block_id, node_id, 'issue', $3, 1
+		from document_blocks where artifact_id=$1 and block_id=$2`,
+		document.ID, id, target.Key); err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("provide the existing visible reference edge: %v", err)
+	}
+	if result, err := database.Pool.Exec(t.Context(), `
+		update document_version_listings set blocks=jsonb_set(blocks, array[$2::text,'mention_excerpt'],
+			jsonb_build_object('text',$3::text,'targets',jsonb_build_array(jsonb_build_object('Kind','issue','ID',$4::text))))
+		where artifact_id=$1 and version=2`, document.ID, strconv.Itoa(position), cut, target.Key); err != nil || result.RowsAffected() != 1 {
+		t.Fatalf("store the clipped excerpt in the admitted listing: %v", err)
+	}
+	query := url.Values{"to": {"dispatch://" + target.Key}, "kind": {"mentions"}}
+	for _, version := range []string{"v1", "v2"} {
+		type edge struct {
+			Node    model.GraphNode   `json:"node"`
+			Excerpt *graphExcerptRead `json:"excerpt"`
+		}
+		response := treesRequest(t, handler, "/api/"+version+"/references?"+query.Encode(), true)
+		if response.Code != http.StatusOK {
+			t.Fatalf("%s excerpt: status=%d body=%s", version, response.Code, response.Body.String())
+		}
+		answer := decodeBody[struct {
+			Edges []edge `json:"edges"`
+			Items []edge `json:"items"`
+		}](t, response)
+		edges := append(answer.Edges, answer.Items...)
+		if len(edges) != 1 || edges[0].Node.BlockID != id || edges[0].Excerpt == nil {
+			t.Fatalf("%s excerpt edges = %+v, want the clipped task %s", version, edges, id)
+		}
+		requireExcerptDrawing(t, version, *edges[0].Excerpt, cut, true, []int{len("- [x] ")}, 0)
+	}
 }
 
 func createExcerptTargetIssue(t *testing.T, handler http.Handler, project, title string) model.Issue {
@@ -307,6 +550,9 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	if editedLarge.Code != http.StatusOK {
 		t.Fatalf("edit large document: status=%d body=%s", editedLarge.Code, editedLarge.Body.String())
 	}
+	if indexed := blockIndexVersion(t, database, heavy.ID); indexed != nil {
+		t.Fatalf("large edit indexed v%d before the drain, want its blocks owed", *indexed)
+	}
 	assertMention("large document edit (unchanged target)", largeKeepRef, heavy.RefKey, "block", heavy.ID, keepBlock, largeKeepText)
 	assertMention("large document edit (edited target)", largeEditRef, heavy.RefKey, "block", heavy.ID, editBlock, largeEditAfter)
 	if drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, 50, nil); err != nil || len(drifted) != 0 {
@@ -324,6 +570,11 @@ func TestTheReferencesRoutesAnswerEachExcerptState(t *testing.T) {
 	if fresh := readExcerptFreshness(t, database, heavy.ID); fresh == nil || *fresh != 2 {
 		t.Fatalf("large edit freshness = %v, want 2", fresh)
 	}
+	if tick, err := service.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil || tick.Documents != 1 {
+		t.Fatalf("reconcile large edit block index = %+v, %v; want 1 document", tick, err)
+	}
+	requireIndexedAt(t, database, heavy.ID, 2)
+	assertMention("large document after block drain (edited target)", largeEditRef, heavy.RefKey, "block", heavy.ID, editBlock, largeEditAfter)
 
 	tUnrendered := newTarget("unrendered")
 	unrenderedRef := "dispatch://" + tUnrendered.Key

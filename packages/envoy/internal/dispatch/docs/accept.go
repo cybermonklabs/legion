@@ -10,6 +10,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+const suggestionRetryAdvice = "Nothing was stored. The suggestion stays open. If a newer version of Dispatch wrote this text, accept it again once that version serves. Otherwise, reject the suggestion."
+
 func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, with string) (*pmdoc.Node, error) {
 	tree := valid.Node()
 	budget := pmdoc.NewWriteBudget()
@@ -57,7 +59,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 		}
 	}
 	next = settleAccepted(valid, next, found, with)
-	if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
+	if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, suggestionRetryAdvice+" You can also reply asking for text the cell can hold."); err != nil {
 		return nil, err
 	}
 	if !insideAsk(at) {
@@ -150,8 +152,8 @@ func refuseMisreadAccept(before, after *pmdoc.Node, with string) error {
 		return nil
 	}
 	return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
-		"replace_with %q leaves blocks the document reads back otherwise (%s); reject the suggestion", with, misread,
-	)}
+		"replace_with %q leaves blocks the document reads back otherwise (%s)", with, misread,
+	), writeAdvice: suggestionRetryAdvice}
 }
 
 func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, broke error) string {
@@ -169,26 +171,26 @@ func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.Textbl
 			where, ask = "at the start of this list item", "the block to follow text on the item's line"
 		}
 		return fmt.Sprintf(
-			"replace_with %q writes %s %s, which the document cannot read back there (%v); reject the suggestion, or reply asking for %s",
-			with, pmdoc.BlockNames(replacement.Children), where, broke, ask,
+			"replace_with %q writes %s %s, which the document cannot read back there (%v). %s You can also reply asking for %s.",
+			with, pmdoc.BlockNames(replacement.Children), where, broke, suggestionRetryAdvice, ask,
 		)
 	}
 	if emptyTextblock(replacement.Children[0]) && (!found || emptied) {
-		advice := "reject the suggestion, or delete the " + holder + " in the document"
+		alternative := " You can also delete the " + holder + " in the document."
 		if len(at.Ancestors[0].Children) > 1 {
-			advice = "reject the suggestion, since the rest of the " + holder + " cannot be written without this paragraph"
+			alternative = " The rest of the " + holder + " needs this paragraph."
 			if _, err := pmdoc.DeleteBlock(before, at.Node.ID()); err == nil {
-				advice = "reject the suggestion, or delete the paragraph in the document, which leaves the rest of the " + holder
+				alternative = " You can also delete the paragraph in the document and keep the rest of the " + holder + "."
 			}
 		}
 		return fmt.Sprintf(
-			"replace_with %q empties the paragraph this %s holds, and the %s cannot be written with it empty; %s",
-			with, holder, holder, advice,
+			"replace_with %q empties the paragraph this %s holds, and the %s cannot be written with it empty. %s%s",
+			with, holder, holder, suggestionRetryAdvice, alternative,
 		)
 	}
 	return fmt.Sprintf(
-		"replace_with %q leaves text the document reads back as another block where it lands (%v); reject the suggestion, or reply asking for the text inside a line",
-		with, broke,
+		"replace_with %q leaves text the document reads back as another block where it lands (%v). %s You can also reply asking for the text inside a line.",
+		with, broke, suggestionRetryAdvice,
 	)
 }
 
@@ -237,15 +239,15 @@ func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Nod
 			if pmdoc.IsTypedBlock(ancestor.Type) {
 				holder := holderName(ancestor)
 				return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
-					"replace_with %q changes how the %s holding this code block reads back (%v); reject the suggestion, or reply asking for code the %s can hold",
-					with, holder, reshaped, holder,
+					"replace_with %q changes how the %s holding this code block reads back (%v). %s You can also reply asking for code the %s can hold.",
+					with, holder, reshaped, suggestionRetryAdvice, holder,
 				)}
 			}
 		}
 	}
 	return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
-		"replace_with %q changes how the %s reads back (%v); reject the suggestion, or reply asking for a change that stays inside the code block",
-		with, holderName(after.Children[broken]), reshaped,
+		"replace_with %q changes how the %s reads back (%v). %s You can also reply asking for a change that stays inside the code block.",
+		with, holderName(after.Children[broken]), reshaped, suggestionRetryAdvice,
 	)}
 }
 

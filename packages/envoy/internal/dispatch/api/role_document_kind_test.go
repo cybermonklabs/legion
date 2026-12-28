@@ -134,6 +134,7 @@ func convertAPlanStoredAsAFile(t *testing.T, api string) {
 		t.Fatalf("the Markdown upload answered artifact %+v version %d; want %s as the issue's plan document, version 2",
 			answer.Artifact, answer.Version.Number, plan)
 	}
+	requireIndexedAt(t, database, plan, 2)
 	read := dispatchRequest(t, handler, http.MethodGet, api+"/artifacts/"+plan, nil, "alice")
 	if artifact := decodeBody[roleArtifactRead](t, read); read.Code != http.StatusOK || artifact.Kind != "doc" || artifact.Role != model.ArtifactRolePlan {
 		t.Fatalf("the plan reads status=%d body=%s; want kind doc and role plan", read.Code, read.Body.String())

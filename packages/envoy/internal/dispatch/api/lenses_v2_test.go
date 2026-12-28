@@ -362,7 +362,7 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 			}
 
 			spy := &lensReadQueryer{inner: rig.database.Pool}
-			whole, err := readLenses(context.Background(), spy, model.Actor{Kind: "user", ID: "alice"}, chain[0].Address, true)
+			whole, err := readLenses(context.Background(), spy, model.Actor{Kind: "user", ID: "alice"}, chain[0].Address, true, nil)
 			if err != nil {
 				t.Fatalf("readLenses whole chain: %v", err)
 			}
@@ -407,7 +407,7 @@ func TestTheWholeChainReadSendsAFixedNumberOfStatements(t *testing.T) {
 	batches := (len(chain) + lensReadBatch - 1) / lensReadBatch
 
 	spy := &lensReadQueryer{inner: rig.database.Pool}
-	whole, err := readLenses(context.Background(), spy, alice, chain[0].Address, true)
+	whole, err := readLenses(context.Background(), spy, alice, chain[0].Address, true, nil)
 	if err != nil {
 		t.Fatalf("read the whole chain: %v", err)
 	}

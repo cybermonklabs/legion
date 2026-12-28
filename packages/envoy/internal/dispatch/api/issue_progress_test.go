@@ -152,8 +152,10 @@ func TestIssueProgressFollowsReplaceThatTicksAnItem(t *testing.T) {
 			"ops":   []map[string]string{{"op": "replace", "find": "write it again", "with": with}},
 			"actor": sessionActor(),
 		})
-		if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"INVALID_OP"`) || !strings.Contains(refused.Body.String(), "leaves it no text") {
-			t.Fatalf("with %q: status=%d body=%s, want 400 INVALID_OP naming the emptied item", with, refused.Code, refused.Body.String())
+		if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), `"code":"INVALID_OP"`) ||
+			!strings.Contains(refused.Body.String(), "leaves it no text") ||
+			!strings.Contains(refused.Body.String(), "Nothing was stored. If a newer version of Dispatch wrote this text, send it again once that version serves.") {
+			t.Fatalf("with %q: status=%d body=%s, want 400 INVALID_OP naming the emptied item and giving retry advice", with, refused.Code, refused.Body.String())
 		}
 	}
 	wantCount(t, "tasks after the refusals", progressOf(t, handler, issue.Key).Tasks, 0, 2)

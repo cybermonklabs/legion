@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -503,14 +504,14 @@ func lensChildrenBatch(ctx context.Context, q store.Queryer, viewer any, ids []s
 	return nil
 }
 
-func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address string, wholeChain bool) (nodeLenses, error) {
+func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address string, wholeChain bool, texts *refs.VersionTexts) (nodeLenses, error) {
 	ctx = refs.WithResultNodes(ctx)
 	notFound := errorf(apicode.NotFound, "no node %q", address)
 	kind, id, ok := decodeNodeAddress(address)
 	if !ok || !slices.Contains(lensStandsOnKinds, kind) || (wholeChain && kind != graphstore.KindLens) {
 		return nodeLenses{}, notFound
 	}
-	node, found, err := lensReadNode(ctx, q, who, kind, id, address)
+	node, found, err := lensReadNode(ctx, q, who, kind, id, address, texts)
 	if err != nil {
 		return nodeLenses{}, err
 	}
@@ -519,7 +520,19 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 	}
 	on := farEndOf(node, address)
 	named := node.Ref
-	if slices.Contains(pinnedKinds, on.kind) {
+	if on.kind == refs.BlockNodeKind && node.Parent != nil && node.Parent.Kind == graphstore.KindArtifact && node.Pin != nil && node.Pin.State == "removed" {
+		// A listed holder can still await indexing. The caller's indexed pin remains readable.
+		named = node.Pin.Ref
+		if node.ParentVersion != nil {
+			at, err := refs.BlockTextAt(ctx, q, node.Parent.ID, node.BlockID, *node.ParentVersion)
+			if err != nil {
+				return nodeLenses{}, err
+			}
+			if at.Indexed && at.Text != nil {
+				named = node.Ref + "@v" + strconv.Itoa(*node.ParentVersion)
+			}
+		}
+	} else if slices.Contains(pinnedKinds, on.kind) {
 		pinned, err := refs.PinnedParent(ctx, q, on.kind, on.id)
 		if err != nil {
 			return nodeLenses{}, err
@@ -649,7 +662,7 @@ func readLenses(ctx context.Context, q store.Queryer, who model.Actor, address s
 
 var pinnedKinds = refs.PinnedKinds()
 
-func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, id, address string) (model.GraphNode, bool, error) {
+func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, id, address string, texts *refs.VersionTexts) (model.GraphNode, bool, error) {
 	if kind == graphstore.KindArtifact {
 		return documentAtAddress(ctx, q, who, id)
 	}
@@ -658,8 +671,26 @@ func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, i
 		return nodeOf(ctx, q, who, "", kind, id)
 	}
 	node, found, err := refs.Node(ctx, q, who, kind, id, true)
-	if err != nil || found || !slices.Contains(pinnedKinds, kind) {
+	if err != nil || !slices.Contains(pinnedKinds, kind) {
 		return node, found, err
+	}
+	if found {
+		if kind != refs.BlockNodeKind || texts == nil {
+			return node, true, nil
+		}
+		block, owed, err := refs.OwedBlockNode(ctx, q, who, id)
+		if err != nil || !owed {
+			return node, err == nil, err
+		}
+		if !block.Seen || !block.Visible {
+			return model.GraphNode{}, false, nil
+		}
+		missing, err := texts.BlockMissingInListing(ctx, q, block.Node.Parent.ID, block.Version, ref.Block)
+		if err != nil || !missing {
+			return node, err == nil, err
+		}
+		// The old index still resolves this row, but the owed writer has removed it.
+		found = false
 	}
 	var removed model.GraphNode
 	if kind == refs.BlockNodeKind {
@@ -668,7 +699,7 @@ func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, i
 		if readErr != nil || !held {
 			return model.GraphNode{}, false, readErr
 		}
-		removed, err = pinnedBlockNode(ctx, q, who, document, node, false, id, ref)
+		removed, err = pinnedBlockNode(ctx, q, who, document, node, found, id, ref, texts)
 	} else {
 		item, held, readErr := refs.Node(ctx, q, who, ref.Item, ref.ID, true)
 		if readErr != nil || !held {
@@ -722,7 +753,7 @@ func (s *server) answerLenses(w http.ResponseWriter, r *http.Request, address st
 		writeError(w, r, apicode.InvalidQuery, missing)
 		return
 	}
-	answer, err := readLenses(r.Context(), s.deps.Store.Pool, actor.Recorded(), address, wholeChain)
+	answer, err := readLenses(r.Context(), s.deps.Store.Pool, actor.Recorded(), address, wholeChain, &s.owedVersionTexts)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

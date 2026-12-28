@@ -41,7 +41,6 @@ type versionWrite struct {
 	settled          *askBlockSources
 	closedIssue      bool
 	settlement       bool
-	deferBlockIndex  bool
 	keptEditor       *model.Actor
 	// kept for one release: decisions-step
 	steps decisionStepCases
@@ -278,6 +277,9 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	}
 	if err := s.recordLiveOperation(ctx, &op, actor, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, contentChanged, rendering); err != nil {
 		return err
+	}
+	if opts.refuse != nil {
+		ledgerFrom(ctx).wroteReadBack(artifactID, opts.refuse.readBack)
 	}
 	s.logExcusedBlocks(artifactID, excused)
 	if contentChanged && !isLifecycleWrite(ctx) {
@@ -652,7 +654,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	}
 	ledgerFrom(ctx).seeded(artifactID, seeded, actor, owes)
 	ledgerFrom(ctx).wroteReadBack(artifactID, read)
-	ledgerFrom(ctx).wroteWholeText(artifactID, seeded.markdown, seeded.tree, false)
+	ledgerFrom(ctx).wroteWholeText(artifactID, seeded.markdown, seeded.tree, false, renderedTree{})
 	return Stored{Markdown: seeded.markdown, Tree: seeded.tree}, nil
 }
 
@@ -678,6 +680,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	var read pmdoc.WrittenReadBack
 	var unchanged bool
 	var written renderedTree
+	var heldRendering renderedTree
 	var repaired bool
 	var roomRead *pmdoc.Node
 	err = s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{rendered: &written, capRebuild: capRebuildUpload}, func(doc *crdt.Doc, start pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
@@ -735,6 +738,12 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout}
 		if !repairing && currentMarkdown == canonical {
+			// The replacement is skipped, so its freshly assigned IDs are not the room's IDs.
+			held, heldOffsets, err := renderTreeWithOffsets(current)
+			if err != nil {
+				return &textRefusalError{err}
+			}
+			heldRendering = renderedTree{tree: current, markdown: held, offsets: heldOffsets}
 			unchanged = true
 			return nil
 		}
@@ -825,7 +834,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	}
 	ledger := ledgerFrom(ctx)
 	ledger.wroteReadBack(artifactID, read)
-	ledger.wroteWholeText(artifactID, canonical, written.tree, repaired)
+	ledger.wroteWholeText(artifactID, canonical, written.tree, repaired, heldRendering)
 	return Stored{Markdown: canonical, Tree: written.tree}, nil
 }
 
@@ -1836,6 +1845,7 @@ type batchWrite struct {
 	batch        editBatch
 	valid        pmdoc.ValidDocument
 	written      renderedTree
+	readBack     pmdoc.WrittenReadBack
 	precondition *model.EditPrecondition
 }
 
@@ -1855,6 +1865,7 @@ func (w *batchWrite) judgeStored(beforeValid bool, previous string, after *pmdoc
 	if verdict.Refusal != nil {
 		return nil, w.batch.storedRefusal(w.ops, w.valid, verdict)
 	}
+	w.readBack = verdict.ReadBack
 	return verdict.Excused, nil
 }
 
@@ -2435,7 +2446,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err := RecordTaskProgress(ctx, tx, artifactID, tree); err != nil {
 		return versionWriteResult{}, err
 	}
-	changes, blocks, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled, spec.deferBlockIndex)
+	changes, blocks, err := s.indexDocument(ctx, tx, artifactID, version.Number, version.CreatedAt, markdown, rendered, spec.settled)
 	if err != nil {
 		return versionWriteResult{}, err
 	}

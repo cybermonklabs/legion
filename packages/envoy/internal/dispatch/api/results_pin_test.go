@@ -427,7 +427,12 @@ func resultPinWaitsForIndex(t *testing.T, blockID string, saveDuringRead bool) {
 		clock.Set(retryAt)
 	} else {
 		uploadDocument(t, handler, owner, "verification.md", siblingChecks)
+		if indexed := blockIndexVersion(t, database, document); indexed != nil {
+			t.Fatalf("v3 indexed at %d across the still-owed v2, want the real replay to publish both", *indexed)
+		}
+		reconcileBlockIndexPass(t, deps)
 		requireIndexedAt(t, database, document, 3)
+		requireIndexedVersion(t, database, document, 2)
 		read.armed.Store(true)
 		clock.Set(retryAt)
 		testwait.Receive(t, "the retry to read the current document version", read.held)

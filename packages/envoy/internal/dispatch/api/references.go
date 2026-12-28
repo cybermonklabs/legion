@@ -694,7 +694,7 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		if err != nil {
 			return model.GraphNode{}, err
 		}
-		return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
+		return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref, &s.owedVersionTexts)
 	}
 	node, current, err := s.blockWithText(ctx, who, query.ID)
 	if err != nil || current {
@@ -713,7 +713,7 @@ func (s *server) blockWithText(ctx context.Context, who model.Actor, address str
 		node.Text, err = refs.CurrentBlockText(ctx, pool, node.Parent.ID, node.BlockID)
 		return node, true, err
 	}
-	text, held, err := s.owedBlockText(ctx, node.Parent.ID, node.ChangedVersion, node.BlockID)
+	text, held, _, err := s.owedVersionTexts.OwedBlockText(ctx, pool, node.Parent.ID, node.ChangedVersion, node.BlockID)
 	if err != nil {
 		return model.GraphNode{}, false, err
 	}
@@ -721,15 +721,11 @@ func (s *server) blockWithText(ctx context.Context, who model.Actor, address str
 		return model.GraphNode{}, false, blockIndexOwed(node.Document, node.Ref, node.ChangedVersion)
 	}
 	node.Text = text
-	err = refs.KeepUnchangedVersion(ctx, pool, &node)
+	err = refs.KeepUnchangedVersion(ctx, pool, &s.owedVersionTexts, &node)
 	return node, true, err
 }
 
-func (s *server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (string, bool, error) {
-	return s.owedVersionTexts.BlockText(ctx, s.deps.Store.Pool, artifactID, version, blockID)
-}
-
-func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref) (model.GraphNode, error) {
+func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool, nodeID string, ref text.Ref, texts *refs.VersionTexts) (model.GraphNode, error) {
 	at, err := refs.BlockTextAt(ctx, q, document.ID, ref.Block, ref.Pin)
 	if err != nil {
 		return model.GraphNode{}, err
@@ -753,6 +749,12 @@ func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 	}
 	blockRef := refs.BlockRef(document.Ref, ref.Block)
 	pin := &model.BlockPin{Version: ref.Pin, Ref: blockRef + "@v" + strconv.Itoa(ref.Pin), Text: *at.Text}
+	if texts != nil {
+		owed, answered, err := pinnedBlockWhileOwed(ctx, q, who, document, node, current, nodeID, ref.Block, pin, texts)
+		if err != nil || answered {
+			return owed, err
+		}
+	}
 	if !current {
 		pin.State, pin.RemovedVersion = "removed", at.RemovedVersion
 		removed, err := refs.RemovedBlockNode(ctx, q, document, nodeID, ref.Block, at.RemovedVersion)
@@ -771,6 +773,66 @@ func pinnedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, docu
 	}
 	node.Pin = pin
 	return node, nil
+}
+
+func pinnedBlockWhileOwed(ctx context.Context, q store.Queryer, who model.Actor, document, node model.GraphNode, current bool,
+	nodeID, blockID string, pin *model.BlockPin, texts *refs.VersionTexts) (model.GraphNode, bool, error) {
+	block, owed, err := refs.OwedBlockNode(ctx, q, who, nodeID)
+	if err != nil || !owed {
+		return model.GraphNode{}, false, err
+	}
+	if !block.Seen || !block.Visible {
+		return model.GraphNode{}, true, errorf(apicode.NotFound, "no block %q in %s at version %d", blockID, document.Ref, pin.Version)
+	}
+	body, held, listed, err := texts.OwedBlockText(ctx, q, document.ID, block.Version, blockID)
+	if err != nil {
+		return model.GraphNode{}, false, err
+	}
+	if !held {
+		if !listed {
+			return model.GraphNode{}, false, nil
+		}
+		holder, removed, recorded, err := refs.LatestHolder(ctx, q, texts, document.ID, blockID, block.Version)
+		if err != nil {
+			return model.GraphNode{}, false, err
+		}
+		if !current && !recorded {
+			return model.GraphNode{}, false, nil
+		}
+		if !recorded {
+			removed = block.Version
+		}
+		node, err := refs.RemovedBlockNode(ctx, q, document, nodeID, blockID, removed)
+		if err != nil {
+			return model.GraphNode{}, false, err
+		}
+		pin.State, pin.RemovedVersion = "removed", removed
+		node.State, node.Pin = graphstore.StateGone, pin
+		if recorded {
+			node.ParentVersion = &holder
+		}
+		return node, true, nil
+	}
+	if block.Stated {
+		node = block.Node
+	} else if !current {
+		node, err = refs.RemovedBlockNode(ctx, q, document, nodeID, blockID, block.Version)
+		if err != nil {
+			return model.GraphNode{}, false, err
+		}
+		node.State = graphstore.StateLive
+	}
+	node.Text = body
+	node.ChangedVersion, node.ChangedAt, node.ChangedBy, node.ParentVersion = block.Version, &block.VersionAt, block.VersionBy, &block.Version
+	if err := refs.KeepUnchangedVersion(ctx, q, texts, &node); err != nil {
+		return model.GraphNode{}, false, err
+	}
+	pin.State = "unchanged"
+	if pin.Text != body {
+		pin.State = "changed"
+	}
+	node.Pin = pin
+	return node, true, nil
 }
 
 func (s *server) movedBlockNode(ctx context.Context, who model.Actor, address string, ref text.Ref, document model.GraphNode) (model.GraphNode, error) {
@@ -1031,6 +1093,9 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 			if err = documentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
 				return err
 			}
+			if err = refs.RefreshOwedBlockMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
+				return err
+			}
 		}
 		if viewerHidesRows(ctx) {
 			if list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, list.edges); err != nil {
@@ -1038,7 +1103,7 @@ func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 			}
 		}
 		if trees {
-			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
+			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges, &s.owedVersionTexts)
 		}
 		return err
 	})

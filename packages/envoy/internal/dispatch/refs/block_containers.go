@@ -38,11 +38,8 @@ func OutermostContainers(ctx context.Context, q store.Queryer, blocks []Document
 			having bool_and(chain.projected)
 			   and bool_or(chain.depth > 0 and chain.parent_block_id is null)
 		)
-		select array_agg(outermost.ordinality), outermost.artifact_id::text, outermost.block_id, (
-			select t.text from document_block_texts t
-			where t.artifact_id = outermost.artifact_id and t.block_id = outermost.block_id
-			order by t.version desc limit 1
-		)
+		select array_agg(outermost.ordinality), outermost.artifact_id::text, outermost.block_id,
+		       `+BlockSpellingSQL("outermost.artifact_id", "outermost.block_id", "")+`
 		from outermost
 		group by outermost.artifact_id, outermost.block_id`,
 		artifactIDs, blockIDs)
@@ -115,11 +112,7 @@ func OutermostContainerAt(ctx context.Context, q store.Queryer, block DocumentBl
 		           where t.from_kind = $4 and t.from_id = (select blocks from pinned) || $2 and t.kind = $5
 		             and t.at <= (select at from pinned)
 		       ),
-		       (
-		           select t.text from document_block_texts t
-		           where t.artifact_id = $1::uuid and t.block_id = (select block_id from outermost) and t.version <= $3
-		           order by t.version desc limit 1
-		       )
+		       `+BlockSpellingSQL("$1::uuid", "(select block_id from outermost)", "$3")+`
 	`, block.ArtifactID, block.BlockID, version, BlockNodeKind, graphstore.TuplePartOf, "artifact",
 	).Scan(&stated, &outermost); err != nil {
 		return "", false, false, fmt.Errorf("read the outermost container of block %q of %s at version %d: %w", block.BlockID, block.ArtifactID, version, err)

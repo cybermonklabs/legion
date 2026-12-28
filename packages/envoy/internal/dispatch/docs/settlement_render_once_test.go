@@ -26,6 +26,7 @@ func TestSettlementVersionsARepairTheRoomAlreadyHolds(t *testing.T) {
 	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, ":::ask{#ask-block urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Monday.\n- No: Later.\n:::\n\nContext before.\n")
 	service.settleRoom(artifactID, 0)
+	reconcileBlockIndex(t, service, "")
 	editAsPeer(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 			if node.ID() == "ask-block" {
@@ -85,6 +86,7 @@ func TestSettlementVersionsTheTreeOfAStampThatMintedNothing(t *testing.T) {
 	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "before\n\n:::callout{#note kind=\"note\" title=\"\"}\nNoted.\n:::\n")
 	settleCurrentGeneration(t, service, artifactID)
+	reconcileBlockIndex(t, service, "")
 	editLiveTree(t, service, artifactID, appendUnidentifiedBlocks(t, "added"))
 	editLiveTree(t, service, artifactID, appendBlockWithCraftedID(t, ":::callout{kind=\"note\" title=\"\"}\nCopied.\n:::\n", "note"))
 	if repairs := pmdoc.BlockIDRepairCount(liveTree(t, service, artifactID)); repairs == 0 {

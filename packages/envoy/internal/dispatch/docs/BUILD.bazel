@@ -125,6 +125,7 @@ go_library(
         "tree.go",
         "typed_sources.go",
         "upload_rebuild.go",
+        "version_listings.go",
         "version_task_identities.go",
         "websocket.go",
         "write_pauses.go",

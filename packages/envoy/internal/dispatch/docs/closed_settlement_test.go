@@ -259,6 +259,7 @@ func (f closedSettlementFixture) requireSettledFromTheStore(t *testing.T, before
 	if markdown != stored {
 		t.Fatalf("version %d reads %q, want the text the store holds, %q", number, markdown, stored)
 	}
+	reconcileBlockIndex(t, f.service, "")
 	indexed := blockIndexAt(t, f.database, f.artifactID)
 	if indexed == nil {
 		t.Fatalf("the document's block index reads no version, want the settled version %d", number)

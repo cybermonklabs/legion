@@ -253,7 +253,7 @@ var countTreeSource = `select p.position, count(k.kind), count(k.kind) filter(wh
 	group by p.position order by p.position`
 
 var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
-	coalesce(c.body,m.body,ask.question,bt.text,a.name,n.attributes->>'text',n.attributes->>'heading',n.attributes->>'verdict',''),
+	coalesce(c.body,m.body,ask.question,` + refs.BlockSpellingSQL("d.artifact_id", "d.block_id", "") + `,a.name,n.attributes->>'text',n.attributes->>'heading',n.attributes->>'verdict',''),
 	coalesce(d.type,n.supertag,k.kind),coalesce(n.state,'live'),coalesce(n.visibility,'project'),
 	coalesce(n.made_at,c.created_at,m.created_at,ask.created_at,a.created_at),
 	coalesce(n.made_by,c.author,m.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
@@ -267,7 +267,6 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	left join artifacts a on k.kind='artifact' and a.ref_key=k.id
 	left join document_blocks d on k.kind='block' and d.node_id=k.id
 	left join artifacts da on da.id=d.artifact_id
-	left join lateral (select t.text from document_block_texts t where t.artifact_id=d.artifact_id and t.block_id=d.block_id order by t.version desc limit 1) bt on true
 	order by p.position,k.order_key collate "C"`
 
 func (s *StoreSource) arguments(positions []Position) []any {

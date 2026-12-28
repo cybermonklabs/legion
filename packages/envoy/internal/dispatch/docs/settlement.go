@@ -54,6 +54,7 @@ type settlement struct {
 	reconciledAt   settlementRead
 	versioned      *pmdoc.Node
 	reconciliation settlementReconciliation
+	recheckCopies  bool
 	readHead       int64
 	snapshotCursor int64
 	published      []model.Event
@@ -449,7 +450,24 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		if err := ledger.flushThrough(ctx, tx, room, versionRead.point); err != nil {
 			return settleDone, st.abandon(fmt.Errorf("store the room's updates through the settlement's version read: %w", err))
 		}
+		versionRead, err = st.clearRewordedCopyOpeners(ctx, versionRead)
+		if err != nil {
+			return settleDone, st.abandon(err)
+		}
 		st.versioned = versionRead.tree
+	}
+	changedCopies := st.reconciliation.changedCopies(st.versioned)
+	if len(changedCopies) > 0 {
+		pmdoc.Walk(st.versioned, func(node *pmdoc.Node) bool {
+			if changedCopies[node.ID()] && pmdoc.TypeWaitsOnPerson(node.Type) {
+				st.recheckCopies = true
+				return false
+			}
+			return true
+		})
+	}
+	for id := range changedCopies {
+		st.reconciliation.copiedFrom[id] = validatedBlockCopy{}
 	}
 	credit, err := s.settlementCredit(ctx, tx, st.state, room, versionRead)
 	if err != nil {
@@ -465,6 +483,49 @@ func (st *settlement) commitRepairs(ctx context.Context) (settleStep, settleOutc
 		s.afterSettleVersionRead(room)
 	}
 	return settleOn, settleOutcome{}
+}
+
+// A peer can edit again after the live repair installs the opener. Persist the rewording
+// together with removal of the now-unvalidated opener, then take attribution from that read.
+func (st *settlement) clearRewordedCopyOpeners(ctx context.Context, read settlementRead) (settlementRead, error) {
+	r := &st.reconciliation
+	if len(staleCopyOpeners(read.tree, r.changedCopies(read.tree))) == 0 {
+		return read, nil
+	}
+	s, room := st.service, st.room
+	slot, update, err := s.applySuppressed(ctx, room, st.doc, func(doc *crdt.Doc, origin any) error {
+		_, err := rewriteLive(doc, origin, func(live *pmdoc.Node) bool {
+			stale := staleCopyOpeners(live, r.changedCopies(live))
+			for _, node := range stale {
+				withoutStoredAskAttributes(node)
+			}
+			return len(stale) != 0
+		})
+		return err
+	})
+	st.keep(slot, update)
+	if err != nil {
+		return settlementRead{}, fmt.Errorf("clear the stale copy opener: %w", err)
+	}
+	if slot != nil {
+		if err := st.ledger.storeRepair(ctx, st.tx, room, st.cursor, update); err != nil {
+			return settlementRead{}, fmt.Errorf("store removal of the stale copy opener: %w", err)
+		}
+		if err := s.srv.BroadcastUpdate(ctx, room, update); err != nil {
+			return settlementRead{}, fmt.Errorf("broadcast removal of the stale copy opener: %w", err)
+		}
+	}
+	read, err = s.readSettlementTree(st.state, st.doc, room, nil, true)
+	if err != nil {
+		return settlementRead{}, err
+	}
+	if len(staleCopyOpeners(read.tree, r.changedCopies(read.tree))) > 0 {
+		return settlementRead{}, errors.New("the document's reworded copy regained its former opener during settlement")
+	}
+	if err := st.ledger.flushThrough(ctx, st.tx, room, read.point); err != nil {
+		return settlementRead{}, fmt.Errorf("store the room's updates after clearing the stale copy opener: %w", err)
+	}
+	return read, nil
 }
 
 func (st *settlement) appendEvents(ctx context.Context, events []model.Event, caused map[int][]*graphstore.Uncaused) error {

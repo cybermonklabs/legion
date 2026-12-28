@@ -43,7 +43,7 @@ type settlementReconciliation struct {
 	readable         []string
 	follows          []openedFollow
 	answers          []settledAnswer
-	copiedFrom       map[string]string
+	copiedFrom       map[string]validatedBlockCopy
 	opened           map[string]string
 	openedTies       map[string]graphstore.Uncaused
 	sources          askBlockSources
@@ -174,7 +174,7 @@ func (r *settlementReconciliation) causedByEvent(events []model.Event) (map[int]
 	return caused, nil
 }
 
-func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, artifactID string, who model.Actor, at time.Time) (func(b *store.WriteBatch, cause int64) error, error) {
+func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, artifactID string, version int, who model.Actor, at time.Time) (func(b *store.WriteBatch, cause int64) error, error) {
 	standing, err := refs.DocumentCopiedFrom(ctx, tx, artifactID)
 	if err != nil {
 		return nil, fmt.Errorf("read the copies the blocks of %s hold: %w", artifactID, err)
@@ -199,35 +199,52 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 	}
 	slices.Sort(blocks)
 	var claims []graphstore.Claim
+	var pending map[string]validatedBlockCopy
 	for _, blockID := range blocks {
 		node := standing[blockID].Node
-		source, asked := r.copiedFrom[blockID]
-		if asked {
-			held, named := index.NodeOf(blockID)
+		copy, asked := r.copiedFrom[blockID]
+		if copy.source != "" {
+			current, named := index.NodeOfTypeAt(blockID, copy.blockType, version)
 			if !named {
+				if version > 0 {
+					if pending == nil {
+						pending = map[string]validatedBlockCopy{}
+					}
+					pending[blockID] = copy
+				}
 				continue
 			}
-			node = held
+			node = current
+		} else if asked && version > 0 {
+			if pending == nil {
+				pending = map[string]validatedBlockCopy{}
+			}
+			pending[blockID] = validatedBlockCopy{}
+		}
+		if node == "" {
+			continue
 		}
 		claims = append(claims, graphstore.Claim{
 			FromKind: refs.BlockNodeKind, FromID: node, Kind: graphstore.TupleCopiedFrom,
-			ToKind: graphstore.KindAsk, ToID: source,
+			ToKind: graphstore.KindAsk, ToID: copy.source,
 			At: at, Who: who,
 		})
 	}
-	if len(claims) == 0 {
+	if len(claims) == 0 && len(pending) == 0 {
 		return nil, nil
 	}
 	return func(b *store.WriteBatch, cause int64) error {
-		for index := range claims {
-			claims[index].SourceEvent = cause
+		if len(claims) > 0 {
+			for index := range claims {
+				claims[index].SourceEvent = cause
+			}
+			arms, params, err := graphstore.WriteArms(1, nil, nil, claims)
+			if err != nil {
+				return err
+			}
+			b.Queue(fmt.Sprintf("state the copies of %s", artifactID), "with "+arms+"\nselect 1", params...)
 		}
-		arms, params, err := graphstore.WriteArms(1, nil, nil, claims)
-		if err != nil {
-			return err
-		}
-		b.Queue(fmt.Sprintf("state the copies of %s", artifactID), "with "+arms+"\nselect 1", params...)
-		return nil
+		return queueDeferredCopies(b, artifactID, version, pending, at, who, cause)
 	}, nil
 }
 
@@ -289,8 +306,82 @@ type copiedBlock struct {
 	source  copiedSource
 }
 
+type validatedBlockCopy struct {
+	source    string
+	blockType string
+	wording   string
+}
+
+func validatedCopy(node *pmdoc.Node, source copiedSource) validatedBlockCopy {
+	if source.ask.ID == "" {
+		return validatedBlockCopy{}
+	}
+	block, err := parseAskBlock(node)
+	if err != nil {
+		return validatedBlockCopy{}
+	}
+	return validatedBlockCopy{source: source.ask.ID, blockType: node.Type, wording: askWordingDigest(block)}
+}
+
+func (copy validatedBlockCopy) matches(node *pmdoc.Node) bool {
+	if node.Type != copy.blockType {
+		return false
+	}
+	block, err := parseAskBlock(node)
+	return err == nil && copy.wording != "" && askWordingDigest(block) == copy.wording
+}
+
+// changedCopies compares the validated target wording against the current tree. Absence or
+// reuse of the same block ID makes the relation ineligible, even when one holder still matches.
+func (r *settlementReconciliation) changedCopies(tree *pmdoc.Node) map[string]bool {
+	var changed map[string]bool
+	for id, copy := range r.copiedFrom {
+		if copy.source != "" {
+			if changed == nil {
+				changed = make(map[string]bool)
+			}
+			changed[id] = true
+		}
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(changed))
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		id := node.ID()
+		if _, validated := changed[id]; validated {
+			changed[id] = seen[id] || !r.copiedFrom[id].matches(node)
+			seen[id] = true
+		}
+		return true
+	})
+	maps.DeleteFunc(changed, func(_ string, stale bool) bool { return !stale })
+	return changed
+}
+
+func staleCopyOpeners(tree *pmdoc.Node, changed map[string]bool) []*pmdoc.Node {
+	if len(changed) == 0 {
+		return nil
+	}
+	var stale []*pmdoc.Node
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if changed[node.ID()] && pmdoc.TypeWaitsOnPerson(node.Type) {
+			if _, kept := node.Attrs.Block["copied_from"]; kept {
+				stale = append(stale, node)
+			} else if _, kept := node.Attrs.Block["copied_from_document"]; kept {
+				stale = append(stale, node)
+			}
+		}
+		return true
+	})
+	return stale
+}
+
 func (r *settlementReconciliation) logCopiedBlocks(logger *slog.Logger, artifactID string) {
 	for _, block := range r.copied {
+		if r.copiedFrom[block.blockID].source == "" {
+			continue
+		}
 		logTo(logger).Info("dispatch: settled an ask block as a copy of another document's ask",
 			"artifact", artifactID, "block", block.blockID, "source_ask", block.source.ask.ID,
 			"source_document", block.source.document, "source_state", block.source.ask.State)
@@ -422,6 +513,13 @@ func (r *settlementReconciliation) changedTree() bool {
 }
 
 func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
+	changedCopies := r.changedCopies(live)
+	changed := false
+	for _, node := range staleCopyOpeners(live, changedCopies) {
+		if withoutStoredAskAttributes(node) {
+			changed = true
+		}
+	}
 	holders := make(map[string]*pmdoc.Node, len(r.repairs))
 	for _, repair := range r.repairs {
 		holders[repair.blockID] = nil
@@ -435,10 +533,9 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 		}
 		return unfound > 0
 	})
-	changed := false
 	for _, repair := range r.repairs {
 		holder := holders[repair.blockID]
-		if holder == nil {
+		if holder == nil || changedCopies[repair.blockID] {
 			continue
 		}
 		matches := holder.Type == repair.blockType
@@ -574,7 +671,15 @@ func (s *Service) reconcileAskBlocks(
 	if err != nil {
 		return settlementReconciliation{}, err
 	}
-	reconciled := settlementReconciliation{sources: credit.askSources}
+	reconciled := settlementReconciliation{
+		sources: credit.askSources, copiedFrom: make(map[string]validatedBlockCopy, len(blocks)+len(invalidBlocks)),
+	}
+	for _, invalid := range invalidBlocks {
+		reconciled.copiedFrom[invalid.id] = validatedCopy(invalid.node, sources[invalid.id])
+	}
+	for _, block := range blocks {
+		reconciled.copiedFrom[block.id] = validatedCopy(block.node, sources[block.id])
+	}
 	var unindexed map[string]model.Actor
 	for _, invalid := range invalidBlocks {
 		reason := invalid.reason.Error()
@@ -612,19 +717,6 @@ func (s *Service) reconcileAskBlocks(
 			unread = keptAskState(shown(source.ask), source.document)
 		}
 		reconciled.repair(invalid.node, invalid.id, unread)
-	}
-	reconciled.copiedFrom = make(map[string]string, len(blocks)+len(invalidBlocks))
-	for _, invalid := range invalidBlocks {
-		reconciled.copiedFrom[invalid.id] = ""
-		if source, copied := sources[invalid.id]; copied {
-			reconciled.copiedFrom[invalid.id] = source.ask.ID
-		}
-	}
-	for _, block := range blocks {
-		reconciled.copiedFrom[block.id] = ""
-		if source, copied := sources[block.id]; copied {
-			reconciled.copiedFrom[block.id] = source.ask.ID
-		}
 	}
 	for _, block := range blocks {
 		ask, exists := rows[block.id]

@@ -29,12 +29,13 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 			holder := createExcerptTargetIssue(t, handler, "OPS", "Late publication owner")
 			owner := "/api/v1/issues/" + holder.Key
 			cursor := int64(0)
-			for number, kind := range []string{"new mention", "unrecorded version", "published tuple", "document to blocks", "second block", "unpublished tuple"} {
+			for number, kind := range []string{"new mention", "unrecorded version", "published tuple", "document to blocks", "second block", "unpublished tuple", "second block from an owed version"} {
 				t.Run(kind, func(t *testing.T) {
 					ctx := t.Context()
 					targetKey := fmt.Sprintf("CORE-%d", number+1)
 					line := "Track " + targetKey + " closely."
 					first := kind == "new mention" || kind == "unrecorded version"
+					secondBlock := kind == "second block" || kind == "second block from an owed version"
 					if !first {
 						createExcerptTargetIssue(t, handler, "CORE", "Target "+kind)
 					}
@@ -52,12 +53,16 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 						createExcerptTargetIssue(t, handler, "CORE", "Target "+kind)
 					} else {
 						markdown = "# Notes\n\n" + line + "\n"
-						if kind == "document to blocks" || kind == "second block" {
+						if kind == "document to blocks" || secondBlock {
 							markdown += "\nAnother mention of " + targetKey + ".\n"
 						}
 						markdown += "\n" + strings.Repeat("- x\n", itemsOverTheBlockBound)
 						uploadDocument(t, handler, owner, name, markdown)
 						version = 2
+						if kind == "second block from an owed version" {
+							uploadDocument(t, handler, owner, name, markdown+"\nA short note after both mentions.\n")
+							version = 3
+						}
 					}
 					versionType := "artifact.version"
 					if version == 1 {
@@ -252,7 +257,7 @@ func TestALateIndexPublishesTheMentionsNoReadCouldHaveListed(t *testing.T) {
 							if row.Seq == nil || *seq != *row.Seq {
 								t.Errorf("moved block has publication %d, want document %v", *seq, row.Seq)
 							}
-						} else if kind != "second block" || *seq == publicationID {
+						} else if !secondBlock || *seq == publicationID {
 							if *seq != publicationID || source != cause {
 								t.Errorf("block %s tuple = cause %d publication %d, want %d/%d", block, source, *seq, cause, publicationID)
 							}

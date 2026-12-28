@@ -112,6 +112,9 @@ type ExcerptSource struct {
 	// that holds the excerpt it cut from that text (BlockIndexing). It is "" for every other
 	// excerpt, a block of an ask, a comment or a message among them.
 	BlockSum string
+	// OwedVersion identifies the admitted stored version for an excerpt whose block has not yet
+	// been published by the graph index. Its BlockSum names the exact body in that version.
+	OwedVersion int
 }
 
 type edgeRow struct {

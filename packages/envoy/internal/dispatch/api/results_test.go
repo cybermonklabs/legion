@@ -3339,6 +3339,29 @@ func TestAPassKeepsItsChecksWordsAcrossAnotherRenderersSpelling(t *testing.T) {
 	}
 }
 
+func TestAResultCanUseItsPublishedSpellingAcrossABranchEdit(t *testing.T) {
+	t.Parallel()
+	handler, database := resultsGitHub(t, map[string]bool{"acme/widgets": true},
+		func(string, string) string { return "diverged" })
+	issue := issueInRepository(t, handler, "RESRB", "acme/widgets", "A check respelled before its pass")
+	owner := "/api/v1/issues/" + issue.Key
+	document := uploadDocument(t, handler, owner, "verification.md", respelledCheck).Artifact.ID
+	writeHead(t, database, "acme/widgets", 65, headCommit, "open", issue.Key)
+	respellVerification(t, database, document, 1)
+	next := strings.Replace(respelledCheck, "A sibling check nobody reworded.", "The sibling's new words.", 1)
+	uploadDocument(t, handler, owner, "verification.md", next)
+	pass := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k1", "pass", headCommit, nil))).Result
+	if pass.CheckVersion != 1 || pass.CheckSHA256 == refs.BlockTextSum(respelledCheckBlock) {
+		t.Fatalf("recorded result = %+v, want v1 with the newer spelling's digest", pass)
+	}
+	branch := strings.Replace(next, "#k1 surface=", `#k1 branches="work" surface=`, 1)
+	uploadDocument(t, handler, owner, "verification.md", branch)
+	current := checkOf(t, readResults(t, handler, issue.Key), "k1")
+	if current.Version != 3 || len(current.Results) != 1 || current.Results[0].CheckWordsMoved == nil || *current.Results[0].CheckWordsMoved {
+		t.Fatalf("after adding only the branch, the check = %+v, want v3 with the earlier published spelling still proven", current)
+	}
+}
+
 // A CI-named check takes no agent result without evidence of absence. Unknown pull request
 // evidence refuses every role before checking ordinary commit placement.
 func TestResultAgainstACheckWithUnconfirmedCIIsRefused(t *testing.T) {

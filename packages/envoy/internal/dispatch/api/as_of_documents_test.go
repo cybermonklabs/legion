@@ -48,6 +48,45 @@ const notesAtTheCut = "# Notes\n\nThe notes as the cut finds them.\n\n" +
 
 const repeatedBlockText = "To be decided."
 
+func TestACutKeepsTheIDOfAListThatOnlyRespelled(t *testing.T) {
+	t.Parallel()
+	_, handler, database := browserDocumentService(t)
+	issue := createInteractionIssue(t, handler, "ASDS", "A list keeps its ID at a cut", "The spec.\n")
+	owner := "/api/v1/issues/" + issue.Key
+	const before = "- first\n\n* kept\n"
+	const after = "- kept\n"
+	first := uploadDocument(t, handler, owner, "list.md", before)
+	listID := blockIDsByText(t, handler, first.Artifact.ID)["* kept"]
+	if listID == "" {
+		t.Fatal("version 1 did not have a separately identified list spelled '* kept'")
+	}
+	second := uploadDocument(t, handler, owner, "list.md", after)
+	if second.Artifact.ID != first.Artifact.ID || second.Version.Number != 2 {
+		t.Fatalf("upload wrote %+v, want version 2 of %s", second, first.Artifact.ID)
+	}
+	requireIndexedAt(t, database, first.Artifact.ID, 2)
+	cut := databaseCut(t, database)
+	awaitDatabasePast(t, database, cut.Time())
+	uploadDocument(t, handler, owner, "list.md", "The list is no longer here.\n")
+
+	target := withAsOf(t, "/api/v1/artifacts/"+first.Artifact.ID+"/text?blocks=true", cut)
+	read := decodeBody[artifactText](t, wantStatus(t, "read version 2 at the cut",
+		dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK))
+	if read.Markdown != after || read.Version == nil || *read.Version != 2 || read.Blocks == nil {
+		t.Fatalf("at the cut got version %v, text %q and blocks %v, want version 2 and its list", read.Version, read.Markdown, read.Blocks)
+	}
+	for _, block := range *read.Blocks {
+		if block.Type != "bullet_list" {
+			continue
+		}
+		if block.ID != listID || read.Markdown[block.From:block.To] != "- kept" {
+			t.Errorf("at the cut the list is %+v, want ID %s and the version 2 spelling '- kept'", block, listID)
+		}
+		return
+	}
+	t.Fatal("at the cut version 2 has no bullet list")
+}
+
 func TestADocumentReadAtACutIsTheVersionThen(t *testing.T) {
 	t.Parallel()
 	documentService, handler, database := browserDocumentService(t)

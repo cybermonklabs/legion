@@ -45,6 +45,8 @@ type StoredVerdict struct {
 	Refusal error
 	Block   string
 	Excused []StoredMisread
+	// ReadBack holds the accepted reading of the whole stored document, if it could be placed.
+	ReadBack WrittenReadBack
 }
 
 func RefuseMisreadStored(before *Node, previous string, after *Node, markdown string) (StoredVerdict, error) {
@@ -55,7 +57,7 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 	case refused != nil:
 		return refusedStoredVerdict(before, previous, after, refused)
 	case reading.difference == "":
-		return StoredVerdict{}, nil
+		return StoredVerdict{ReadBack: reading.read}, nil
 	}
 	known, err := storedMisreadsOf(before, previous)
 	if err != nil {
@@ -73,6 +75,9 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 	}
 	if len(reading.found) == 0 {
 		verdict.Refusal = refuseMisread(reading.misread(), nil, nil)
+	}
+	if verdict.Refusal == nil {
+		verdict.ReadBack = reading.read
 	}
 	return verdict, nil
 }
@@ -107,6 +112,8 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 	if err != nil {
 		return StoredVerdict{}, err
 	}
+	// This read covers only the blocks that were not set aside.
+	verdict.ReadBack = WrittenReadBack{}
 	verdict.Excused = append(parts, verdict.Excused...)
 	return verdict, nil
 }

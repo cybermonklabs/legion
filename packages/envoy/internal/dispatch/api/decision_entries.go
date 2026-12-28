@@ -172,9 +172,7 @@ func decisionEntriesSQL(scope string) string {
 		        where f.asserted),
 		       (select coalesce(json_agg(json_build_object(
 		                 'id', r.id, 'state', r.state, 'artifact_id', rd.artifact_id, 'block_id', rd.block_id,
-		                 'text', (select x.text from document_block_texts x
-		                          where x.artifact_id = rd.artifact_id and x.block_id = rd.block_id
-		                          order by x.version desc limit 1),
+		                 'text', ` + refs.BlockSpellingSQL("rd.artifact_id", "rd.block_id", "") + `,
 		                 'author_kind', author.to_kind, 'author_id', author.to_id) order by r.id), '[]'::json)
 		        from (` + graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
 		`t.to_kind = m.kind and t.to_id = m.id and t.kind = '`+graphstore.TuplePartOf+`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) part

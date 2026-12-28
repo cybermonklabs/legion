@@ -629,33 +629,54 @@ func TestAnEditedPostsNodeAndItsBlocksCarryTheEditTime(t *testing.T) {
 
 func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
+	const bound = 20
+	handler, database, deps := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now()), deferBlockIndexBlocks: bound})
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
-	issue := createSpecIssue(t, handler, "CORE", "First paragraph.\n\nSecond paragraph.\n")
+	padding := strings.Repeat("- A filler item.\n", bound)
+	issue := createSpecIssue(t, handler, "CORE", "First paragraph.\n\nSecond paragraph.\n\n"+padding)
 	spec := issue.PrimaryArtifactID
 	specRef := "dispatch://" + issue.Key + "/spec"
+	// Make v1 look like a pre-index document before the two real deferred edits.
+	// Those edits supply exact listings without inventing a v1 block identity.
+	for _, statement := range []string{
+		`delete from block_refs where artifact_id = $1`,
+		`delete from document_blocks where artifact_id = $1`,
+		`delete from document_block_texts where artifact_id = $1`,
+		`delete from document_indexed_versions where artifact_id = $1`,
+		`delete from document_version_listings where artifact_id = $1 and version = 1`,
+		`update document_block_versions set version = null, store_version = null where artifact_id = $1`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement, spec); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
 	v2 := editSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "First paragraph.", "with": "First paragraph, revised."}})
 	v3 := editIssueDocumentAs(t, handler, issue.Key, "spec", "bob", []map[string]any{{"op": "replace", "find": "Second paragraph.", "with": "Second paragraph, revised."}})
 	if v2.Number != 2 || v3.Number != 3 {
 		t.Fatalf("the second and third writes are versions %d and %d, want 2 and 3", v2.Number, v3.Number)
 	}
 
-	for _, statement := range []string{
-		`delete from block_refs where artifact_id = $1`,
-		`delete from document_blocks where artifact_id = $1`,
-		`delete from document_block_texts where artifact_id = $1`,
-		`delete from document_indexed_versions where artifact_id = $1`,
-		`update document_block_versions set version = null where artifact_id = $1`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement, spec); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+	if indexed := blockIndexVersion(t, database, spec); indexed != nil {
+		t.Fatalf("the first three writes left a published index at %d, want the real first reconciliation", *indexed)
+	}
+	var listed int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from document_version_listings where artifact_id = $1 and version in (2, 3) and markdown_sha256 is not null
+	`, spec).Scan(&listed); err != nil || listed != 2 {
+		t.Fatalf("v2 and v3 left %d exact listings (%v), want 2 for the first projection", listed, err)
 	}
 	if _, err := deps.Docs.(*docs.Service).ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
 		t.Fatalf("reconcile the block index: %v", err)
 	}
 	requireIndexedAt(t, database, spec, 3)
+	requireIndexedVersion(t, database, spec, 2)
+	var firstIndexed bool
+	if err := database.Pool.QueryRow(ctx, `
+		select exists (select 1 from document_indexed_versions where artifact_id = $1 and version = 1)
+	`, spec).Scan(&firstIndexed); err != nil || firstIndexed {
+		t.Fatalf("the older writer's v1 became indexed = %t (%v), want no proof of its native IDs", firstIndexed, err)
+	}
 
 	v2At, v3At := versionOf(t, database, spec, 2).CreatedAt, versionOf(t, database, spec, 3).CreatedAt
 	ofSpec := &model.NodeParent{Kind: "artifact", ID: spec, Ref: specRef, NamedDocument: model.NamedDocumentOf(model.TextScope{Named: true, Document: spec})}
@@ -676,7 +697,23 @@ func TestABlockSeenFirstAtItsDocumentsFirstIndexingHasNoMaker(t *testing.T) {
 		requireFacts(t, test.paragraph, node, nodeFacts{MadeBy: []string{}, ChangedBy: []string{test.by}, ChangedAt: test.at, Parent: ofSpec, ParentVersion: new(test.version)})
 	}
 
-	v4 := editSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "after": "end", "markdown": "Third paragraph."}})
+	var list string
+	for _, block := range listedBlocks(t, handler, spec) {
+		if block.Type == "bullet_list" {
+			if list != "" {
+				t.Fatal("the fixture has more than one filler list")
+			}
+			list = block.ID
+		}
+	}
+	if list == "" {
+		t.Fatal("the fixture has no filler list")
+	}
+	v4 := editSpec(t, handler, issue.Key, []map[string]any{
+		{"op": "delete", "block": list},
+		{"op": "insert", "after": "end", "markdown": "Third paragraph."},
+	})
+	requireIndexedAt(t, database, spec, v4.Number)
 	v4At := versionOf(t, database, spec, v4.Number).CreatedAt
 	added := readNode(t, handler, specRef+"#b-"+blockIDsByText(t, handler, spec)["Third paragraph."])
 	requireFacts(t, "the block version 4 added", added, nodeFacts{

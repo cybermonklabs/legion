@@ -9,6 +9,9 @@ import (
 	extensionast "github.com/yuin/goldmark/extension/ast"
 )
 
+var ErrTableBlockRow = fmt.Errorf("%w: a table a line opening another block would be a row of - a list item that cannot interrupt a paragraph, or indented code - which the browser editor's parser reads as that block after the table", ErrSchema)
+var ErrTableDashUnderline = fmt.Errorf("%w: a lone - under a table that text stands before in its paragraph, which the browser editor's parser reads as an empty list item after the table, and goldmark as the underline of a heading holding that text", ErrSchema)
+
 func refuseBlocks(root ast.Node, source []byte, firstLine int) error {
 	htmlFlow := htmlFlowLines(root)
 	return ast.Walk(root, func(node ast.Node, entering bool) (ast.WalkStatus, error) {
@@ -41,7 +44,7 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 			return err
 		}
 		if _, underlined := current.Attribute(underlinedTextAttr); underlined {
-			return refuse("a lone - under a table that text stands before in its paragraph, which the browser editor's parser reads as an empty list item after the table, and goldmark as the underline of a heading holding that text")
+			return ErrTableDashUnderline
 		}
 	case *ast.FencedCodeBlock:
 		if languageDecodes(current.Language(source)) {
@@ -78,7 +81,7 @@ func blockRefusal(node ast.Node, source []byte, firstLine int, htmlFlow map[int]
 			return refuse("a table a line continuing its container lazily would be a row of, which the browser editor's parser reads as ending the table and the container")
 		}
 		if _, block := current.Attribute(blockRowAttr); block {
-			return refuse("a table a line opening another block would be a row of - a list item that cannot interrupt a paragraph, or indented code - which the browser editor's parser reads as that block after the table")
+			return ErrTableBlockRow
 		}
 		if value, wide := current.Attribute(wideRowAttr); wide {
 			row := value.(wideRow)

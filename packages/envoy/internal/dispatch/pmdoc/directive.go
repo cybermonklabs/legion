@@ -455,8 +455,11 @@ func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine i
 		if index > 0 {
 			start = lines.At(index - 1).Stop
 		}
-		read := string(bytes.TrimLeftFunc(bytes.TrimSuffix(source[start:segment.Stop], []byte("\n")), jsWhitespace))
-		if reason, ok := browserLineReason(read); ok {
+		read := bytes.TrimLeftFunc(bytes.TrimSuffix(source[start:segment.Stop], []byte("\n")), jsWhitespace)
+		if len(read) == 0 || read[0] != ':' {
+			continue
+		}
+		if reason, ok := browserLineReason(string(read)); ok {
 			return reason, true
 		}
 	}

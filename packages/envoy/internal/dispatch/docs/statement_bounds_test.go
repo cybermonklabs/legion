@@ -289,6 +289,11 @@ func TestASettlementRunsEveryStatementUnderItsOwnBound(t *testing.T) {
 	service.settle = stagedAhead
 	seedServiceText(t, service, artifactID, "First.\n")
 	settleCurrentGeneration(t, service, artifactID)
+	first := latestVersionNumber(t, service, artifactID)
+	reconcileBlockIndex(t, service, "")
+	if indexed := blockIndexAt(t, database, artifactID); indexed == nil || *indexed != first {
+		t.Fatalf("the fixture's predecessor index is %v, want version %d", derefOrNil(indexed), first)
+	}
 	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "alice"})
 	editLiveTree(t, service, artifactID, appendBlocks(t, "Second.\n\nThird.\n\n"+
 		":::ask{#bounded-ask urgency=\"med\" multiple=\"false\"}\nWhich bound does the settlement keep?\n:::\n"))
@@ -390,7 +395,7 @@ func TestAWholeVersionsIndexRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *tes
 			issue := "CORE-1"
 			var indexed error
 			queued := holdDocumentBlocksPastTheDefault(t, database, "the index", tx.Conn().PgConn().PID(), func() {
-				_, indexed = service.indexStoredVersion(joined, tx, artifactOwner{IssueKey: &issue}, owed, 1, time.Now(), markdown, blocks, nil)
+				_, indexed = service.indexStoredVersion(joined, tx, artifactOwner{IssueKey: &issue}, owed, 1, time.Now(), markdown, blocks, nil, true)
 			})
 			if indexed != nil {
 				t.Fatalf("the index answered %v after its read waited %s past the caller's own bound of %s, want nil",

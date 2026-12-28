@@ -28,6 +28,39 @@ The first paragraph of the upload.
 A closing paragraph.
 `
 
+func TestAnAgentEditKeepsItsPositionedStoredReadForIndexing(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "# First\n\nSecond.\n")
+	ctx := t.Context()
+	tx, err := service.store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	joined, ledger := service.Join(ctx, tx)
+	defer ledger.Discard()
+	actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+	if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{
+		{Op: "replace", Find: "Second.", With: "Edited by the agent."},
+	}, actor, nil); err != nil {
+		t.Fatal(err)
+	}
+	const written = "# First\n\nEdited by the agent.\n"
+	placed := ledger.positionedReadOf(artifactID, written)
+	if placed == nil {
+		t.Fatal("the index has no positioned read of the agent's accepted Markdown")
+	}
+	if len(placed.Blocks) != 2 || placed.Blocks[1].Type != "paragraph" ||
+		placed.Blocks[1].From != 9 || placed.Blocks[1].To != len(written)-1 {
+		t.Fatalf("the accepted Markdown held these block ranges: %+v", placed.Blocks)
+	}
+	if ledger.positionedReadOf(artifactID, "# First\n\nSecond.\n") != nil {
+		t.Fatal("the edit's positioned read was reused for different bytes")
+	}
+}
+
 //nolint:paralleltest // it forces collections of the whole process (runtime.GC) and holds the upload's read-back tree to going in them.
 func TestAnUploadsReadBackTreeGoesWhenItsRequestEnds(t *testing.T) {
 	service, artifactID := newTestService(t)
@@ -70,6 +103,37 @@ func TestAnUploadsReadBackTreeGoesWhenItsRequestEnds(t *testing.T) {
 		t.Fatal("the upload's read-back was an empty tree, which proves nothing about what a document's parse retains")
 	}
 	runtime.KeepAlive(joined)
+}
+
+func TestComparisonReadsRequireTheSameVersionArtifactAndStoredBytes(t *testing.T) {
+	t.Parallel()
+	const stored = "# Earlier\n\n- first\n- **second**\n"
+	read, err := pmdoc.ReadVersion(stored)
+	if err != nil || read == nil || len(read.Blocks) == 0 {
+		t.Fatalf("read fixture: %v, %v", read, err)
+	}
+	cache := newDocumentReads(ColdReadBudgetMin)
+	cache.keepPositioned("one", 1, read)
+	if cached := cache.positioned("one", 1); cached != read || cached.ForMarkdown(stored) != read {
+		t.Fatal("an adjacent comparison lost its exact stored read")
+	}
+	if cache.positioned("two", 1) != nil || cache.positioned("one", 2) != nil ||
+		cache.positioned("one", 1).ForMarkdown(stored+"\r\n") != nil {
+		t.Fatal("a different document, version or spelling reused the positioned read")
+	}
+	weight := cache.figures().Bytes
+	if weight <= int64(len(stored)) {
+		t.Fatal("the cache charged no bytes for positions or parsed content")
+	}
+	small := newDocumentReads(weight - 1)
+	small.keepPositioned("one", 1, read)
+	if small.positioned("one", 1) != nil || small.figures().Bytes != 0 {
+		t.Fatal("an oversized read escaped the document cache budget")
+	}
+	cache.keepPositioned("one", 2, read)
+	if cache.positioned("one", 1) != nil || cache.positioned("one", 2) != read || cache.figures().Bytes != weight {
+		t.Fatal("replacing a document's positioned read retained an earlier version")
+	}
 }
 
 //nolint:paralleltest // it forces collections of the whole process (runtime.GC) and holds the tree the upload read of the document it replaced to going in them.

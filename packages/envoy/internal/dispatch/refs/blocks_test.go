@@ -438,7 +438,7 @@ func TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling(t *testing.T
 			t.Fatalf("this build writes block %s as version 1 recorded it, %q; the test needs a spelling no build writes", block.ID, body)
 		}
 		wantVersion, wantAt := 1, versionOneAt
-		if block.ID == quotedList || block.ID == closing {
+		if block.ID == closing {
 			wantVersion, wantAt = 2, versionTwoAt
 		}
 		got := indexed[block.ID]
@@ -457,16 +457,15 @@ func TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling(t *testing.T
 		t.Fatalf("read the block texts of version 2: %v", err)
 	}
 	slices.Sort(textsAtTwo)
-	want := []string{quotedList, closing}
-	slices.Sort(want)
+	want := []string{closing}
 	if !slices.Equal(textsAtTwo, want) {
-		t.Errorf("version 2 records the texts of blocks %v, want those of the list inside the quote and the reworded paragraph alone (%v)", textsAtTwo, want)
+		t.Errorf("version 2 records the texts of blocks %v, want only the reworded paragraph (%v)", textsAtTwo, want)
 	}
 	if slices.Contains(moved, Target{Kind: "block", ID: refKey + "#" + list}) {
 		t.Errorf("version 2 counts the cited top-level list as moved (%v); its text holds the tree it held", moved)
 	}
-	if !slices.Contains(moved, Target{Kind: "block", ID: refKey + "#" + quotedList}) {
-		t.Errorf("version 2 does not count the cited list inside the quote as moved (%v); it took version 2", moved)
+	if slices.Contains(moved, Target{Kind: "block", ID: refKey + "#" + quotedList}) {
+		t.Errorf("version 2 counts the cited list inside the quote as moved (%v); its reading stayed the same", moved)
 	}
 }
 
@@ -536,7 +535,7 @@ var typedDocumentBlocks = []struct{ nodeType, text string }{
 
 func TestABlockInsideATypedBlockKeepsItsChangedVersion(t *testing.T) {
 	t.Parallel()
-	checkKeptAcrossRenderers(t, "typed-md", typedDocument, typedDocumentBlocks, map[int]string{7: "* "}, 13, 18, 19, 23, 26, 27, 30)
+	checkKeptAcrossRenderers(t, "typed-md", typedDocument, typedDocumentBlocks, map[int]string{7: "* "}, 30)
 }
 
 const footnotedDocument = "Opening paragraph, see \\[^1] here.\n\n[^1]: A note.\n"
@@ -607,6 +606,67 @@ func renderedBlocks(t *testing.T, tree *pmdoc.Node) (string, []model.ArtifactBlo
 		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
 	}
 	return markdown, blocks
+}
+
+func TestARespelledListKeepsBothVersionSpellings(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tx := windowFixture(t)
+	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "list-spelling")
+	tree, err := pmdoc.ParseRendering("- first\n\n* kept\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, blocks := renderedBlocks(t, tree)
+	id := tree.Children[1].ID()
+	insertRenderedVersion(t, tx, artifact, 1, before, pmdoc.RendererVersion, versionOneAt)
+	if _, won, _, err := IndexBlocks(ctx, tx, versions.HeadForm, artifact, 1, versionOneAt, before, blocks, nil, nil, text.Origins{}, TypedFacts{}); err != nil || !won {
+		t.Fatalf("index version 1 (won %t): %v", won, err)
+	}
+	tree.Children = tree.Children[1:]
+	after, blocks := renderedBlocks(t, tree)
+	indexVersionTwo(t, tx, artifact, after, blocks)
+	if version, _, _, texts := indexedChange(t, tx, artifact, id, 2); version != 1 || len(texts) != 0 {
+		t.Errorf("respelled list changed version to %d and recorded %q, want version 1 and no change records", version, texts)
+	}
+	for number, want := range map[int]string{1: "* kept", 2: "- kept"} {
+		at, err := BlockTextAt(ctx, tx, artifact, id, number)
+		if err != nil || at.Text == nil || *at.Text != want {
+			t.Errorf("pin to version %d reads %+v (%v), want %q", number, at, err, want)
+		}
+	}
+	if got, err := CurrentBlockText(ctx, tx, artifact, id); err != nil || got != "- kept" {
+		t.Errorf("current list is %q (%v), want %q", got, err, "- kept")
+	}
+}
+
+func TestAMovedListCanChangeItsReadingWithoutChangingItsSlice(t *testing.T) {
+	t.Parallel()
+	tx := windowFixture(t)
+	artifact, _ := createReferenceArtifact(t, tx, "WIND-1", "WIND", "moved-list")
+	const before = "- a\n  - b\n  - c\n"
+	tree, recorded := indexOtherRendererVersionOne(t, tx, artifact, before, []struct{ nodeType, text string }{
+		{"bullet_list", "- a\n  - b\n  - c"},
+		{"paragraph", "a"},
+		{"bullet_list", "- b\n  - c"},
+		{"paragraph", "b"},
+		{"paragraph", "c"},
+	})
+	list := tree.Children[0].Children[0].Children[1]
+	first, second := list.Children[0], list.Children[1]
+	first.Children = append(first.Children, &pmdoc.Node{Type: "bullet_list", Children: []*pmdoc.Node{second}})
+	list.Children = []*pmdoc.Node{first}
+	tree.Children = []*pmdoc.Node{list}
+	pmdoc.EnsureBlockIDs(tree)
+	markdown, blocks := renderedBlocks(t, tree)
+	firstList := blocks[0]
+	if firstList.ID != recorded[2].ID || markdown[firstList.From:firstList.To] != before[recorded[2].From:recorded[2].To] {
+		t.Fatalf("fixture must keep the moved list's ID and byte slice, got %+v in %q", firstList, markdown)
+	}
+	indexVersionTwo(t, tx, artifact, markdown, blocks)
+	if changed, _, _, _ := indexedChange(t, tx, artifact, firstList.ID, 2); changed != 2 {
+		t.Errorf("the lifted list now has c nested under b, but changed_version is %d, want 2", changed)
+	}
 }
 
 func TestAListInsideAListItemTakesTheNewVersionThoughItsTextReadsAloneAsBefore(t *testing.T) {

@@ -22,7 +22,15 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const deferBlockIndexBlocks = 2000
+const deferBlockIndexBlocks = 1500
+const deferBlockComparisonBlocks = 375
+
+func (s *Service) inlineIndexBound(version int) int {
+	if version == 1 {
+		return s.blockIndexBound
+	}
+	return min(s.blockIndexBound, deferBlockComparisonBlocks)
+}
 
 func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	tx, joined := txFromContext(ctx)
@@ -40,7 +48,7 @@ func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string
 			"artifact", artifactID, "version", version)
 		rendered = renderedTree{}
 	}
-	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil, true)
+	return s.indexDocument(ctx, tx, artifactID, version, versionAt, markdown, rendered, nil)
 }
 
 func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
@@ -74,17 +82,37 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
+	located := reader.Mentions(markdown)
+	var excerpts map[refs.Target]model.GraphExcerpt
+	var citations map[int]refs.BlockMentionExcerpt
+	switch {
+	case index.IndexedVersion() > 0:
+		excerpts, citations = refs.MentionExcerptsWithBlocks(markdown, blocks, located, s.origins)
+	case len(blocks) <= s.inlineIndexBound(version):
+		excerpts = refs.MentionExcerpts(markdown, blocks, located, s.origins)
+	}
+	if err := queueVersionListing(ctx, tx, artifactID, version, markdown, false, blocks, rendered.tree, citations); err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, decisions.Moved(), excerpts, false)
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	return changes, decisions.Stated(), endWholeVersionIndex(ctx, tx, end, clearOwed)
 }
 
-func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources, deferBlocks bool) (model.ReferenceChanges, graphstore.Uncaused, error) {
+func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, rendered renderedTree, settled *askBlockSources) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	if rendered.tree == nil {
 		if err := queueDocumentIndexOwed(ctx, tx, artifactID, s.markingRule); err != nil {
 			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+		}
+		if ledger := queueFor(ctx, tx); ledger != nil {
+			held := ledger.wholeTexts[artifactID].unchanged
+			if held.tree != nil && held.markdown == markdown {
+				if err := queueVersionListing(ctx, tx, artifactID, version, markdown, false, offsetBlocks(held.offsets), held.tree, nil); err != nil {
+					return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+				}
+			}
 		}
 		changes, err := s.indexUnrenderedVersion(ctx, tx, artifactID, version, versionAt, markdown)
 		if err != nil {
@@ -93,9 +121,37 @@ func (s *Service) indexDocument(ctx context.Context, tx pgx.Tx, artifactID strin
 		removals, err := queueRemovals(ctx, tx, artifactID)
 		return changes, removals, err
 	}
-	if deferBlocks && len(rendered.offsets) > s.blockIndexBound {
+	if bound := s.inlineIndexBound(version); len(rendered.offsets) > bound {
 		s.log().Info("dispatch: a document version left its blocks to the block-index reconciliation: it holds more blocks than a write indexes in its own request",
-			"artifact", artifactID, "version", version, "blocks", len(rendered.offsets), "bound", s.blockIndexBound)
+			"artifact", artifactID, "version", version, "blocks", len(rendered.offsets), "bound", bound)
+		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled)
+	}
+	end, err := boundWholeVersionIndex(ctx, tx)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	index, err := heldBlockIndex(ctx, tx, artifactID)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	inline := index.IndexedThrough(version) || restoringRetiredDecisions(ctx, artifactID)
+	if !inline && index.IndexedVersion() == 0 {
+		// The first Markdown of a converted file has nothing to compare. A missing prior row
+		// or any earlier Markdown still requires the ordinary version-by-version replay.
+		err := tx.QueryRow(ctx, `
+			select exists (select 1 from artifact_versions v where v.artifact_id = $1 and v.number = $2 - 1
+				and not `+versions.IsDocument("v")+`)
+			and not exists (select 1 from artifact_versions v where v.artifact_id = $1 and v.number < $2
+				and `+versions.IsDocument("v")+`)`, artifactID, version).Scan(&inline)
+		if err != nil {
+			return model.ReferenceChanges{}, graphstore.Uncaused{}, fmt.Errorf("read the document history before version %d of %s: %w", version, artifactID, err)
+		}
+	}
+	if err := end(); err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	recordBlockIndex(ctx, tx, artifactID, index)
+	if !inline {
 		return s.indexDeferredVersion(ctx, tx, artifactID, version, versionAt, markdown, rendered, settled)
 	}
 	return s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, offsetBlocks(rendered.offsets), rendered.tree, settled, nil)
@@ -185,9 +241,10 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	moved, indexBlocks, stated, won, err := planBlockIndex(ctx, tx, s.markingRule, refs.VersionBlocks{
+	moved, indexBlocks, stated, won, err := s.planBlockIndex(ctx, tx, s.markingRule, refs.VersionBlocks{
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers,
+		Read:    queueFor(ctx, tx).positionedReadOf(artifactID, markdown),
 		Origins: s.origins, Typed: facts, Beside: removalsOf(ctx, artifactID),
 		PublicationSeq: publicationSeq,
 	})
@@ -196,6 +253,12 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	}
 	if err := write(ctx, tx, indexBlocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	if won {
+		if err := writeExec(ctx, tx, "drop indexed block listings", `
+			delete from document_version_listings where artifact_id = $1::uuid and version <= $2`, artifactID, version); err != nil {
+			return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+		}
 	}
 	changes, clearOwed, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
 	if err != nil {
@@ -303,14 +366,34 @@ func fleetOwesExcerptsByRow(ctx context.Context, db store.Queryer) (bool, error)
 	return processes.ExcerptsOwedByRow(ctx, db)
 }
 
-func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks) ([]refs.Target, WriteStep, graphstore.Uncaused, bool, error) {
+func (s *Service) planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.VersionBlocks) ([]refs.Target, WriteStep, graphstore.Uncaused, bool, error) {
 	index, err := heldBlockIndex(ctx, tx, version.ArtifactID)
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
+	restoring := restoringRetiredDecisions(ctx, version.ArtifactID)
+	if version.PublicationSeq != nil || restoring {
+		version.Replay, err = refs.ReadBlockReplay(ctx, tx, version.ArtifactID, index.IndexedVersion(), version.Number)
+		if err != nil {
+			return nil, nil, graphstore.Uncaused{}, false, err
+		}
+		if version.Replay != nil && version.Replay.Version != version.Number-1 {
+			return nil, nil, graphstore.Uncaused{}, false, fmt.Errorf("private block replay of %s stops at %d before version %d",
+				version.ArtifactID, version.Replay.Version, version.Number)
+		}
+		if restoring && !index.IndexedThrough(version.Number) && version.Replay == nil {
+			return nil, nil, graphstore.Uncaused{}, false, fmt.Errorf("%w: %s still owes the preceding block index", errBlockIndexOwed, version.ArtifactID)
+		}
+	}
 	now, err := transactionNow(ctx, tx)
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
+	}
+	// An upload or agent edit owns its read-back until this request ends. Only the
+	// indexer's own parse of a live settlement can enter the shared read budget.
+	settled := version.Read == nil && version.PublicationSeq == nil && version.Replay == nil
+	if settled {
+		version.PriorRead = s.reads.positioned(version.ArtifactID, version.Number-1)
 	}
 	indexing, err := refs.PlanBlocks(ctx, tx, versions.HeadForm, index, rule, now, version)
 	if err != nil {
@@ -323,9 +406,16 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 	if err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
+	if settled && indexing.Won() {
+		s.reads.keepPositioned(version.ArtifactID, version.Number, indexing.PositionedRead())
+	}
 	recordBlockIndex(ctx, tx, version.ArtifactID, indexing.Held())
 	indexBlocks := func(b *store.WriteBatch) error {
 		indexing.Queue(b)
+		if indexing.Won() && restoring && version.Replay == nil {
+			b.Queue("drop unused retired decisions replay",
+				`delete from document_block_replay where artifact_id = $1 and version <= $2`, version.ArtifactID, version.Number)
+		}
 		return nil
 	}
 	return slices.Concat(indexing.Moved(), cited), indexBlocks, indexing.Stated(), indexing.Won(), nil

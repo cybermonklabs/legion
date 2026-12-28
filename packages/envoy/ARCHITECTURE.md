@@ -94,6 +94,12 @@ The three share one module, which pins their dependency versions, and one image;
   A new claim wakes that project's pending feeds; the outbox's ordinary retries still run if the claim wake is missed.
   An unread takeover copy that the listener reports expired waits in Dispatch under its takeover key, not a second expiring keep.
 
+- Dispatch compares a document block's reading in the Markdown that each version stored (`internal/dispatch/refs` and `pmdoc.ReadVersion`).
+  Equal readings keep the recorded change date even when their spelling changes. References serves the stored spelling for current and indexed historical text.
+  A write that leaves indexing owed records its block IDs and positions in the version's transaction.
+  Reconciliation prepares earlier owed versions in order, one per transaction. Only the final index publishes the current graph and its reference sequence.
+  Before reconciliation, a decision or reading can keep its last recorded change when every intervening version supports it. References returns 404 for a pin whose version still awaits indexing.
+
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
 - Dispatch runs the push sender under one renewable hold, woken by event commits and a timer.

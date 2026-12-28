@@ -452,6 +452,7 @@ func TestAClosedIssuesDocumentIsLeftOwedLikeAnOpenOneUntilItSettles(t *testing.T
 			t.Fatalf("settle the documents of %s: %v", document.issue, err)
 		}
 	}
+	reconcileBlockIndex(t, service, "")
 	var closed bool
 	if err := database.Pool.QueryRow(ctx, `select closed_at is not null from issues where key = 'CORE-1'`).Scan(&closed); err != nil || !closed {
 		t.Fatalf("CORE-1 reads closed %v (%v) after its settlement, want it still closed", closed, err)

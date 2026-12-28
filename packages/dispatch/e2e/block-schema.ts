@@ -173,12 +173,16 @@ export async function whileKindCreatable<T>(
   const processes = harnessProcessCount === 2 ? dispatchProcesses : [undefined];
   const served = async () =>
     Promise.all(
-      processes.map(
-        async (process) =>
-          (await installedSchema(process)).types.find((type) => type.name === kind)
-            ?.creatable_since ?? 1
-      )
+      processes.map(async (process) => {
+        const schema = await installedSchema(process);
+        const declared = schema.types.find((type) => type.name === kind);
+        if (declared === undefined) {
+          throw new Error(`Process ${process ?? "a"} serves schema ${schema.version} without ${kind}`);
+        }
+        return declared.creatable_since ?? 1;
+      })
     );
+  await served();
   const switchTo = async (creatable: number, written: () => void = () => undefined) => {
     const probes: RoomProbe[] = [];
     try {

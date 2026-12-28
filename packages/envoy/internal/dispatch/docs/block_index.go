@@ -816,112 +816,156 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 
 var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b", "$2::integer")
 
+const blockIndexTransactionBound = 5 * time.Second
+
+type owedDocumentIndexResult int
+
+const (
+	documentStillOwed owedDocumentIndexResult = iota
+	documentLiveAhead
+	documentReplayed
+	documentIndexed
+)
+
 func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
 	if document.version == 0 {
 		return false, false, nil
 	}
-	markdown, blocks, hasState, err := s.textWithBlocksAndState(ctx, document.id)
-	var unreadable error
-	switch {
-	case ctx.Err() != nil:
-		return false, false, ctx.Err()
-	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
-		unreadable = err
-	case err != nil:
-		return false, false, err
+	markdown, blocks, hasState, readErr := s.textWithBlocksAndState(ctx, document.id)
+	for {
+		result, err := s.indexOwedDocumentStep(ctx, document, settle, markdown, blocks, hasState, readErr)
+		if err != nil || result != documentReplayed {
+			return result == documentIndexed, result == documentLiveAhead, err
+		}
 	}
+}
 
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
+func (s *Service) indexOwedDocumentStep(ctx context.Context, document owedDocument, settle *refs.Owed,
+	markdown string, blocks []model.ArtifactBlock, hasState bool, readErr error) (owedDocumentIndexResult, error) {
+	step, cancel := context.WithTimeout(ctx, blockIndexTransactionBound)
+	defer cancel()
+	tx, err := s.store.Pool.BeginTx(step, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
 	if err != nil {
-		return false, false, err
+		return documentStillOwed, err
 	}
 	defer tx.Rollback(ctx)
-	queued, _ := queueWrites(withWholeVersionBound(ctx), tx)
+	queued, _ := queueWrites(withWholeVersionBound(step), tx)
 	owner, _, err := lockArtifactOwner(queued, tx, document.id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, nil
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && owner.Retired {
+		return documentStillOwed, nil
 	}
 	if err != nil {
-		return false, false, err
-	}
-	if owner.Retired {
-		return false, false, nil
+		return documentStillOwed, err
 	}
 	var version int
-	var stored string
-	var stamp *int
-	var declared int
-	var versionAt time.Time
 	var owed bool
 	var markedAt *time.Time
 	err = tx.QueryRow(queued, `
-		select v.number, v.text, v.renderer_version, v.declared, v.created_at,
+		select coalesce((select max(v.number) from artifact_versions v
+		                 where v.artifact_id = b.artifact_id and `+versions.IsDocument("v")+`), 0),
 		       `+owedBlockIndexCondition+`,
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
-		from document_block_versions b
-		join lateral (
-			select latest.number, `+versions.TextOf("latest")+` as text, latest.renderer_version,
-			       coalesce(`+versions.SchemaVersionOf("latest")+`, 0) as declared, latest.created_at
-			from artifact_versions latest
-			where latest.artifact_id = b.artifact_id and `+versions.IsDocument("latest")+`
-			order by latest.number desc limit 1
-		) v on true
-		where b.artifact_id = $1
-	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &declared, &versionAt, &owed, &markedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, nil
+		from document_block_versions b where b.artifact_id = $1`,
+		document.id, s.markingRule).Scan(&version, &owed, &markedAt)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (version != document.version || !owed) {
+		return documentStillOwed, nil
 	}
 	if err != nil {
-		return false, false, fmt.Errorf("re-read the block index owed by %s: %w", document.id, err)
-	}
-	if version != document.version || !owed {
-		return false, false, nil
-	}
-	switch {
-	case unreadable != nil || !hasState:
-		if unreadable != nil {
-			s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
-				"artifact", document.id, "error", LoggedError(unreadable))
-		}
-		markdown, blocks = stored, nil
-	case markedAt != nil && markdown != stored:
-		return false, true, nil
-	case markedAt == nil && !holdsRendering(stored, stamp, declared, markdown):
-		s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
-			"artifact", document.id, "version", version)
-		return false, false, nil
+		return documentStillOwed, fmt.Errorf("re-read the block index owed by %s: %w", document.id, err)
 	}
 	if settle != nil {
 		owes, err := refs.StillOwed(queued, tx, *settle)
 		if err != nil || !owes {
-			return false, false, err
+			return documentStillOwed, err
 		}
 	}
-	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil)
+	replayed, err := advanceBlockReplay(queued, tx, document.id, version)
 	if err != nil {
-		return false, false, err
+		return documentStillOwed, err
+	}
+	if replayed {
+		if err := tx.Commit(step); err != nil {
+			return documentStillOwed, err
+		}
+		return documentReplayed, nil
+	}
+	metadata, saved, err := versions.Version(queued, tx, document.id, version)
+	if err != nil {
+		return documentStillOwed, err
+	}
+	stored, stamp, declared := saved.Text, saved.RendererVersion, saved.SchemaVersion
+	listing, listed, err := readVersionListing(queued, tx, document.id, version, false)
+	if err != nil {
+		return documentStillOwed, err
+	}
+	switch {
+	case errors.Is(readErr, ErrDocumentUnloadable), errors.Is(readErr, ErrDocOutsideSchema):
+		s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
+			"artifact", document.id, "error", LoggedError(readErr))
+		markdown, blocks = stored, nil
+	case readErr != nil:
+		return documentStillOwed, readErr
+	case !hasState:
+		markdown, blocks = stored, nil
+	case markedAt != nil && markdown != stored:
+		return documentLiveAhead, nil
+	case markedAt == nil && !holdsRendering(stored, stamp, declared, markdown):
+		s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
+			"artifact", document.id, "version", version)
+		return documentStillOwed, nil
+	}
+	if listed && readErr == nil {
+		if err := saved.Admit(); err != nil {
+			return documentStillOwed, err
+		}
+		markdown, blocks = stored, listing
+	}
+	placed, exact := refs.StoredVersionBlocks(stored, markdown, blocks)
+	if !exact {
+		s.log().Warn("dispatch: cannot place the block index in the stored version", "artifact", document.id, "version", version)
+		return documentStillOwed, nil
+	}
+	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, metadata.CreatedAt, stored, placed, nil, true)
+	if err != nil {
+		return documentStillOwed, err
 	}
 	if s.afterBlockIndexWrite != nil {
 		if err := s.afterBlockIndexWrite(document.id); err != nil {
-			return false, false, err
+			return documentStillOwed, err
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, false, err
+	if err := tx.Commit(step); err != nil {
+		return documentStillOwed, err
 	}
 	if published.ID != 0 {
 		s.events.Publish(published)
 	}
-	return true, false, nil
+	return documentIndexed, nil
 }
 
-func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node) (model.Event, error) {
+func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []model.ArtifactBlock, tree *pmdoc.Node, announce bool) (model.Event, error) {
+	if owner.IssueKey == nil && owner.Project != "" {
+		var copies bool
+		if err := tx.QueryRow(ctx, `
+			select exists (select 1 from document_block_copy_claims where artifact_id = $1 and version = $2)
+		`, artifactID, version).Scan(&copies); err != nil {
+			return model.Event{}, fmt.Errorf("read whether the project document has deferred copy claims: %w", err)
+		}
+		if copies {
+			if err := lockProjectCopies(ctx, tx, owner); err != nil {
+				return model.Event{}, err
+			}
+		}
+	}
 	eventID, err := versionEventID(ctx, tx, owner, artifactID, version)
 	if err != nil {
 		return model.Event{}, err
 	}
-	publicationSeq := graphstore.LatestEvent
-	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil, &publicationSeq)
+	var publicationSeq *int64
+	if announce {
+		publicationSeq = new(graphstore.LatestEvent)
+	}
+	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil, publicationSeq)
 	if err != nil {
 		return model.Event{}, err
 	}
@@ -930,9 +974,16 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 			return model.Event{}, err
 		}
 	}
-	publishes, err := refs.Unstamped(ctx, tx, "artifact", artifactID)
+	copies, err := deferredCopyClaims(ctx, tx, artifactID, version)
 	if err != nil {
-		return model.Event{}, err
+		return model.Event{}, fmt.Errorf("read deferred copy claims: %w", err)
+	}
+	var publishes bool
+	if announce {
+		publishes, err = refs.Unstamped(ctx, tx, "artifact", artifactID)
+		if err != nil {
+			return model.Event{}, err
+		}
 	}
 	payload := model.ReferencesPublishedEventPayload{ArtifactID: artifactID, Version: version}
 	if eventID != graphstore.NoEvent {
@@ -950,6 +1001,20 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 			refs.QueueStamp(b, "artifact", artifactID)
 		}
 		graphstore.QueueCaused(b, stated, eventID)
+		restore := func() {}
+		if !underWholeVersionBound(ctx) {
+			restore = b.QueueStatementTimeout(wholeVersionStatementTimeout)
+		}
+		if len(copies) > 0 {
+			arms, params, err := graphstore.WriteArms(1, nil, nil, copies)
+			if err != nil {
+				return err
+			}
+			b.Queue("publish the deferred copy claims", "with "+arms+"\nselect 1", params...)
+		}
+		b.Queue("drop completed deferred copy claims",
+			`delete from document_block_copy_claims where artifact_id = $1 and version <= $2`, artifactID, version)
+		restore()
 		return nil
 	}); err != nil {
 		return model.Event{}, err

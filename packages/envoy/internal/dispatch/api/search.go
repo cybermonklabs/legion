@@ -368,9 +368,7 @@ func searchSnippetLaterals(texts string, seen int) string {
       from unnest(r.covers) with ordinality as covered(block_id, ord)
       cross join lateral (
         select case r.kind
-          when 'document' then (select x.text from document_block_texts x
-                                 where x.artifact_id = r.artifact_id and x.block_id = covered.block_id
-                                 order by x.version desc limit 1)
+          when 'document' then %[6]s
           when 'comment' then (select x.text from comment_block_texts x
                                  where x.comment_id = r.id::uuid and x.block_id = covered.block_id
                                  order by x.revision desc limit 1)
@@ -385,7 +383,8 @@ func searchSnippetLaterals(texts string, seen int) string {
      order by ts_rank_cd(to_tsvector('english', search_text(coalesce(block.text, ''))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
-`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars)
+`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars,
+		refs.BlockSpellingSQL("r.artifact_id", "covered.block_id", ""))
 }
 
 func searchPresentPageAndTail(seen int) string {

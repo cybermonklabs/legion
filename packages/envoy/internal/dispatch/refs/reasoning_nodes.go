@@ -251,8 +251,13 @@ func pinnedParentSQL(kindExpr, idExpr string) string {
 		cross join lateral (
 			select case
 				when ` + kindExpr + ` = '` + graphstore.KindArtifact + `'
-					or exists (select 1 from document_blocks held_block where held_block.node_id = ` + idExpr + `)
 				then case when exists (select 1 from artifact_retirements r where r.artifact_id = pinned_document.id) then ` + last + ` end
+				when exists (select 1 from document_blocks held_block where held_block.node_id = ` + idExpr + `)
+				then case
+					when exists (select 1 from artifact_retirements r where r.artifact_id = pinned_document.id) then ` + last + `
+					when exists (select 1 from graph_nodes n where n.kind = '` + BlockNodeKind + `' and n.id = ` + idExpr + ` and n.state = '` + graphstore.StateGone + `')
+					then (select max(v.version) from document_indexed_versions v where v.artifact_id = pinned_document.id)
+				end
 				else ` + indexedBelowSQL("pinned_document.id", removedAtSQL("pinned_document.id", block)) + `
 			end as version
 		) pinned_at

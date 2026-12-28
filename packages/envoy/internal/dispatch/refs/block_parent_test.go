@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -331,22 +332,24 @@ func nestedDocument(tail string) blockDoc {
 	}}
 }
 
-const moverMarkdown = "xy\nxy\n"
+func positionedBlockDoc(markdown string, ids ...string) blockDoc {
+	read, err := pmdoc.ReadVersion(markdown)
+	if err != nil || len(read.Blocks) != len(ids) {
+		panic(fmt.Sprintf("fixture %q: got %v, %v, want %d blocks", markdown, read, err, len(ids)))
+	}
+	doc := blockDoc{markdown: markdown}
+	for i, block := range read.Blocks {
+		doc.blocks = append(doc.blocks, model.ArtifactBlock{ID: ids[i], Type: block.Type, From: block.From, To: block.To})
+	}
+	return doc
+}
 
 func moverUnderLeft() blockDoc {
-	return blockDoc{markdown: moverMarkdown, blocks: []model.ArtifactBlock{
-		{ID: "left", Type: "paragraph", From: 0, To: 3},
-		{ID: "mover", Type: "paragraph", From: 0, To: 2},
-		{ID: "right", Type: "paragraph", From: 3, To: 6},
-	}}
+	return positionedBlockDoc("> Left stays.\n>\n> Mover\n> stays.\n\n> Right stays.\n", "left", "left-stays", "mover", "right", "right-stays")
 }
 
 func moverUnderRight() blockDoc {
-	return blockDoc{markdown: moverMarkdown, blocks: []model.ArtifactBlock{
-		{ID: "left", Type: "paragraph", From: 0, To: 3},
-		{ID: "right", Type: "paragraph", From: 3, To: 6},
-		{ID: "mover", Type: "paragraph", From: 3, To: 5},
-	}}
+	return positionedBlockDoc("> Left stays.\n\n> Right stays.\n>\n> Mover\n> stays.\n", "left", "left-stays", "right", "right-stays", "mover")
 }
 
 func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
@@ -576,8 +579,9 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	}
 
 	mover := newParentDocument(t, database, "MOVE", "mover-md")
-	placed := mover.writeVersion(t, 1, moverMarkdown, writer)
-	if won, _ := mover.indexVersion(t, 1, moverUnderLeft(), placed); !won {
+	beforeMove := moverUnderLeft()
+	placed := mover.writeVersion(t, 1, beforeMove.markdown, writer)
+	if won, _ := mover.indexVersion(t, 1, beforeMove, placed); !won {
 		t.Fatalf("the mover document's first index did not stand")
 	}
 	if tuple := mover.currentParent(t, "mover"); tuple.ToID != mover.address("left") {
@@ -585,11 +589,16 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	}
 	mover.requireParentsProjected(t, "the mover document's first version")
 	wasChanged := mover.changes(t)
-	if len(wasChanged) != 3 {
-		t.Fatalf("before the move document_blocks holds the changes %v, want one for each of the 3 blocks", wasChanged)
+	if len(wasChanged) != len(beforeMove.blocks) {
+		t.Fatalf("before the move document_blocks holds the changes %v, want one for each of %d blocks", wasChanged, len(beforeMove.blocks))
 	}
-	moved := mover.writeVersion(t, 2, moverMarkdown, model.Actor{Kind: "user", ID: "carol"})
-	_, stated = mover.indexVersion(t, 2, moverUnderRight(), moved)
+	memberships := make(map[string]graphstore.Tuple, len(wasChanged))
+	for id := range wasChanged {
+		memberships[id] = mover.currentMembership(t, id)
+	}
+	afterMove := moverUnderRight()
+	moved := mover.writeVersion(t, 2, afterMove.markdown, model.Actor{Kind: "user", ID: "carol"})
+	_, stated = mover.indexVersion(t, 2, afterMove, moved)
 	requireMovedBy := func(what string, tuple graphstore.Tuple) {
 		t.Helper()
 		if !tuple.At.Equal(moved.at) {
@@ -618,12 +627,19 @@ func TestABlockParentIsATupleAndItsColumnIsItsProjection(t *testing.T) {
 	} else {
 		requireMovedBy("retraction of the parent it left", history[left])
 	}
-	wantMoved := map[string]string{"left": "", "right": "", "mover": "right"}
+	wantMoved := map[string]string{"left": "", "right": "", "mover": "right", "left-stays": "left", "right-stays": "right"}
 	if got := mover.projectedParents(t); !maps.Equal(got, wantMoved) {
 		t.Errorf("after the move document_blocks projects %v, want %v", got, wantMoved)
 	}
 	mover.requireParentsProjected(t, "the move")
 	for block, was := range wasChanged {
+		if block == "left" || block == "right" {
+			was = blockChange{version: 2, at: moved.at}
+		}
+		member, before := mover.currentMembership(t, block), memberships[block]
+		if !member.At.Equal(before.At) || member.Who != before.Who || member.SourceEvent != before.SourceEvent {
+			t.Errorf("the move changed %s's membership from %+v to %+v", block, before, member)
+		}
 		if now := mover.changes(t)[block]; now.version != was.version || !now.at.Equal(was.at) {
 			t.Errorf("the move moved block %s's change from version %d at %s to version %d at %s",
 				block, was.version, was.at, now.version, now.at)

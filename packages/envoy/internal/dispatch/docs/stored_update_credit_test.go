@@ -907,6 +907,10 @@ func answeredAskDocument(t *testing.T) (*Service, *gatedAppends, string, string)
 	service, gated := newGatedServiceInstance(t, database)
 	seedServiceText(t, service, artifactID, "First.\n\n"+aboveBoundAsk+"\nSecond.\n")
 	settleCurrentGeneration(t, service, artifactID)
+	reconcileBlockIndex(t, service, "")
+	if indexed := blockIndexAt(t, database, artifactID); indexed == nil || *indexed != latestVersionNumber(t, service, artifactID) {
+		t.Fatalf("the removal fixture has no current answered-block projection: %v", derefOrNil(indexed))
+	}
 	ask := blockAskOn(t, service, artifactID, "ship")
 	text := "Ship it."
 	answerAskOnItsNode(t, service, ask.ID, model.AskAnswer{User: "alice", Selected: []string{}, Text: &text, At: time.Now().UTC()})
