@@ -127,6 +127,8 @@ func TestAnAgentIsAtRestOnceItRunsAndIsOwedNoEnd(t *testing.T) {
 	back := starting.ReportBack()
 	require.Equal(t, gaveUp, back)
 	require.False(t, back.IsAtRest())
+	require.Equal(t, back, back.Suspend().Start(), "the end of the last mark stays owed")
+	require.Equal(t, back, back.Suspend(), "no suspend begins while an end is owed")
 
 	back.IsMarkOver = true
 	require.True(t, back.IsAtRest())

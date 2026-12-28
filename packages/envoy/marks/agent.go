@@ -89,9 +89,11 @@ func (a Agent) IsAtRest() bool {
 	return a.State == AgentRunning && (a.MarkID == "" || a.IsMarkOver)
 }
 
-// Suspend is the record of the agent once its owner wants to suspend it. Only one that runs changes.
+// Suspend is the record of the agent once its owner wants to suspend it. Only one that is at rest changes: while
+// the end of its last mark is owed, no new suspend begins, since the record could then lose that mark. So the
+// owner reads the state that comes back, and asks again later where it is not AgentSuspending.
 func (a Agent) Suspend() Agent {
-	if a.State != AgentRunning {
+	if !a.IsAtRest() {
 		return a
 	}
 	return Agent{State: AgentSuspending}
