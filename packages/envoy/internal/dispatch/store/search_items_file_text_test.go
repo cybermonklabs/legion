@@ -2,14 +2,17 @@ package store
 
 import (
 	"context"
-	"fmt"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func readSearchItemOf(t *testing.T, store *Store, artifactID string) (text, vector string, ok bool) {
@@ -97,7 +100,7 @@ func TestTheQueueDrainsOnASchemaWithoutFileText(t *testing.T) {
 		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'Notes on the quokka.', '[]')`, document)
 	drain := func(fileText bool) error {
 		return pgx.BeginFunc(ctx, store.Pool, func(tx pgx.Tx) error {
-			_, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, fileText)
+			_, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, fileText, SearchItemsAsk{Rows: SearchItemsQueueBatch, Files: 1})
 			return err
 		})
 	}
@@ -112,47 +115,271 @@ func TestTheQueueDrainsOnASchemaWithoutFileText(t *testing.T) {
 	}
 }
 
-// TestABatchIsLimitedByItsFilesTextAndACommentPassesThem: files of 700 KB wait in the queue, more of
-// them than one batch may take, with a comment behind them. The first batch writes the comment and
-// one file, and each batch after it one file. No queue row of an item that the table holds is left
-// after a batch, so each file is written once, and each batch but the last says that more rows wait.
+func seedQueuedTextFiles(t *testing.T, store *Store, names ...string) []string {
+	t.Helper()
+	files := make([]string, len(names))
+	for at, name := range names {
+		files[at] = seedFileTextArtifact(t, store, "file", name)
+		storeFileVersion(t, store, nil, files[at], 1, []byte("the wombat of "+name+"\n"), true)
+	}
+	if read := extractFileTexts(t, store, nil); read != len(names) {
+		t.Fatalf("the extractor read %d files, want %d", read, len(names))
+	}
+	return files
+}
+
+const quokkaComment = `insert into comments (issue_key, author, body) values ('FT-1', '{"kind":"user","id":"alice@d.example"}', 'About the quokka.')`
+
+// TestOtherRowsPassTheTextFilesThatWait: three text files wait in the queue, with a Markdown document
+// and a comment behind them. The first batch writes the document and the comment and no file, and each
+// batch after it one file, all that it was asked for. No queue row of an item that the table holds is
+// left after a batch, so each file is written once. Each batch says that more rows may wait until one
+// finds none.
 //
-// Negative control: a batch limited by its rows alone writes every file at once.
-func TestABatchIsLimitedByItsFilesTextAndACommentPassesThem(t *testing.T) {
+// Negative control: a batch that takes the oldest rows whatever they name writes the files first.
+func TestOtherRowsPassTheTextFilesThatWait(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openTestStore(t)
-	objects := filestest.NewMemory()
 	seedFileTextIssue(t, store)
-	const files = 3
-	for n := range files {
-		file := seedFileTextArtifact(t, store, "file", fmt.Sprintf("service-%d.log", n))
-		storeFileVersion(t, store, objects, file, 1, []byte(strings.Repeat("wombat ", 100_000)), true)
-	}
-	extractFileTexts(t, store, objects)
-	seedSearchItemsExec(t, store, "a comment behind the files", `
-		insert into comments (issue_key, author, body) values ('FT-1', '{"kind":"user","id":"alice@d.example"}', 'About the quokka.')`)
+	files := seedQueuedTextFiles(t, store, "first.log", "second.log", "third.log")
+	document := seedFileTextArtifact(t, store, "doc", "notes.md")
+	seedSearchItemsExec(t, store, "the document's version", `
+		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 1, 'Notes on the quokka.', '[]')`, document)
+	seedSearchItemsExec(t, store, "a comment", quokkaComment)
 
-	for wrote := 1; wrote <= files; wrote++ {
-		batch, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm)
-		if err != nil {
-			t.Fatalf("batch %d: %v", wrote, err)
+	for wrote := range len(files) + 2 {
+		var batch SearchItemsBatch
+		if err := pgx.BeginFunc(ctx, store.Pool, func(tx pgx.Tx) (err error) {
+			batch, err = DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, true, SearchItemsAsk{Rows: SearchItemsQueueBatch, Files: 1})
+			return err
+		}); err != nil {
+			t.Fatalf("batch %d: %v", wrote+1, err)
 		}
-		var comments, documents, again int
+		if wrote > len(files) {
+			if batch.Taken != 0 || batch.More {
+				t.Errorf("the batch over an empty queue answers %+v, want no row and none behind it", batch)
+			}
+			break
+		}
+		var others, again int
+		var written []string
 		if err := store.Pool.QueryRow(ctx, `
-			select (select count(*) from search_items where kind = 'comment'),
-			       (select count(*) from search_items where kind = 'document'),
-			       (select count(*) from search_items_queue q join search_items s on s.kind = q.kind and s.id = q.item_id)`).Scan(&comments, &documents, &again); err != nil {
+			select (select count(*) from search_items where kind = 'comment' or id = $1),
+			       (select coalesce(array_agg(f.id::text order by f.name), '{}') from artifacts f join search_items s on s.kind = 'document' and s.id = f.id::text where f.kind = 'file'),
+			       (select count(*) from search_items_queue q join search_items s on s.kind = q.kind and s.id = q.item_id)`, document).Scan(&others, &written, &again); err != nil {
 			t.Fatal(err)
 		}
-		if comments != 1 || documents != wrote || again != 0 {
-			t.Fatalf("after batch %d the table holds %d comments and %d files, and %d queue rows of items it holds; want 1, %d and 0", wrote, comments, documents, again, wrote)
+		if others != 2 || again != 0 || !slices.Equal(written, files[:wrote]) {
+			t.Fatalf("after batch %d the table holds %d of the document and the comment and the files %v, and the queue %d rows of items it holds; want 2, %v and 0",
+				wrote+1, others, written, again, files[:wrote])
 		}
-		if batch.More != (wrote < files) {
-			t.Fatalf("batch %d of %d says that more rows wait: %v", wrote, files, batch.More)
+		if !batch.More {
+			t.Errorf("batch %d says that no row waits behind it", wrote+1)
 		}
 	}
-	if queued, err := store.SearchItemsQueued(ctx); err != nil || queued {
-		t.Fatalf("the queue still holds a row after the last batch: %v (%v)", queued, err)
+}
+
+// TestABatchOfTextFilesIsSizedByItsTimeInFiles: the store's clock stands still, so each batch holds the
+// lock for no time and the next may be twice as large. Seven files go in batches of one, two and four,
+// each with its three queue rows. Files that come later start at one again, since a larger size says
+// nothing of them, and the size of the other rows stays as it was.
+//
+// Negative control: a size of files kept from one wait to the next writes the later three in one batch.
+func TestABatchOfTextFilesIsSizedByItsTimeInFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openTestStore(t)
+	store.locking.Clock = clocktest.New(time.Unix(0, 0).UTC())
+	seedFileTextIssue(t, store)
+	drainSearchItems(t, store)
+	store.searchItemsQueueRows.Store(64)
+	for _, wait := range []struct {
+		names   []string
+		batches []int
+	}{
+		{[]string{"a.log", "b.log", "c.log", "d.log", "e.log", "f.log", "g.log"}, []int{1, 2, 4}},
+		{[]string{"h.log", "i.log", "j.log"}, []int{1, 2}},
+	} {
+		files := seedQueuedTextFiles(t, store, wait.names...)
+		drainSearchItems(t, store)
+		var batches []int
+		if err := store.Pool.QueryRow(ctx, `select array_agg(files order by files)
+			from (select count(*) as files from search_items where id = any($1) group by xmin::text) batches`, files).Scan(&batches); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(batches, wait.batches) {
+			t.Errorf("%d files were written in batches of %v, want %v", len(files), batches, wait.batches)
+		}
+		if rows := store.searchItemsQueueRows.Load(); rows != 64 {
+			t.Errorf("after batches of files a batch of other rows asks for %d, want 64 as before", rows)
+		}
+	}
+}
+
+// TestTheLimitEndsABatchOfTextFiles: the time limit ends a batch of files. One of several goes on with
+// half of them, so all are written. One of a single file moves its queue rows behind the others, so
+// the file behind it is written, and the error names it. A trigger raises the limit's error, as
+// searchItemsTheLimitEnds does.
+func TestTheLimitEndsABatchOfTextFiles(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := searchItemsTheLimitEnds(t, 1)
+	seedFileTextIssue(t, store)
+	drainSearchItems(t, store)
+	files := seedQueuedTextFiles(t, store, "slow-1.log", "slow-2.log", "slow-3.log", "slow-4.log")
+	store.searchItemsQueueFiles.Store(4)
+	if drained, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil {
+		t.Fatalf("the drain ended after %d rows: %v", drained, err)
+	}
+	written := func(ids []string) (n int) {
+		t.Helper()
+		if err := store.Pool.QueryRow(ctx, `select count(*) from search_items where id = any($1)`, ids).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if n := written(files); n != len(files) {
+		t.Fatalf("the drain wrote %d files, want all %d", n, len(files))
+	}
+
+	seedSearchItemsExec(t, store, "a limit that ends the slow file alone", `
+		create or replace function limit_ends_a_batch() returns trigger language plpgsql as $$
+		begin
+			if exists (select from written where text like 'slow%') then
+				raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+			end if;
+			return null;
+		end $$`)
+	stuck := seedQueuedTextFiles(t, store, "slow-5.log")
+	behind := seedQueuedTextFiles(t, store, "quick.log")
+	_, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm)
+	if err == nil || ReadCancellation(ctx, err) != TimedOut || !strings.Contains(err.Error(), "document "+stuck[0]+" alone, which now waits at the queue's end") {
+		t.Fatalf("the drain over a file that cannot be written answered %v, want the limit, the file's id and its move", err)
+	}
+	if _, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm); err == nil {
+		t.Fatal("the second drain met no file that cannot be written")
+	}
+	if wrote, held := written(behind), written(stuck); wrote != 1 || held != 0 {
+		t.Errorf("after two drains the table holds %d of the file behind and %d of the one that cannot be written, want 1 and 0", wrote, held)
+	}
+}
+
+// TestTextFilesHaveATurnWhileOtherRowsKeepComing: a comment comes in before each batch, so a row that
+// names no file always waits. The batches still take the comments and the files in turns. A comment
+// that can never be written ends the drain each time, and the next drain writes a file before it meets
+// that comment again.
+//
+// Negative control: files that wait for the last other row are never written.
+func TestTextFilesHaveATurnWhileOtherRowsKeepComing(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := searchItemsTheLimitEnds(t, 0)
+	seedFileTextIssue(t, store)
+	drainSearchItems(t, store)
+	files := seedQueuedTextFiles(t, store, "first.log", "second.log", "third.log", "fourth.log")
+	written := func() (n int) {
+		t.Helper()
+		if err := store.Pool.QueryRow(ctx, `select count(*) from search_items where id = any($1)`, files).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	store.searchItemsQueueRows.Store(SearchItemsQueueBatch)
+	for batch, want := range []int{0, 1, 1, 2, 2} {
+		seedSearchItemsExec(t, store, "a comment", quokkaComment)
+		if _, more, _, err := store.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || !more {
+			t.Fatalf("batch %d says that no row waits behind it, or failed: %v", batch+1, err)
+		}
+		if n := written(); n != want {
+			t.Fatalf("after batch %d the table holds %d files, want %d", batch+1, n, want)
+		}
+	}
+
+	seedSearchItemsExec(t, store, "a comment that cannot be written", strings.Replace(quokkaComment, "About the quokka.", "slow", 1))
+	store.searchItemsQueueRows.Store(1)
+	store.searchItemsQueueFilesFirst.Store(false)
+	for drain, want := range []int{2, 3, 4} {
+		_, err := store.DrainSearchItemsQueue(ctx, versions.HeadForm)
+		requireOnlySlowRowEnded(t, ctx, err, searchItemsComment(t, store, "slow"))
+		if n := written(); n != want {
+			t.Fatalf("after drain %d over the comment that cannot be written the table holds %d files, want %d", drain+1, n, want)
+		}
+	}
+}
+
+// TestACommentPassesALongQueueOfTextFiles: 50,000 queue rows of 1,000 text files wait, with a comment
+// behind them, and PostgreSQL last analyzed the queue when it held one row. The first batch takes the
+// comment, and the next one the oldest file with its 50 rows. Neither reads the queue more than a few times, so each takes
+// milliseconds, which the test logs.
+//
+// Negative control: a batch that looks at the oldest 500 rows alone leaves the comment.
+func TestACommentPassesALongQueueOfTextFiles(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	store := openTestStore(t)
+	seedFileTextIssue(t, store)
+	drainSearchItems(t, store)
+	const files, rowsOfAFile, readsOfEachRow = 1_000, 50, 4
+	seedSearchItemsExec(t, store, "no autovacuum of the queue", `alter table search_items_queue set (autovacuum_enabled = false)`)
+	seedSearchItemsExec(t, store, "one row", `insert into search_items_queue (kind, item_id) values ('comment', gen_random_uuid()::text)`)
+	seedSearchItemsExec(t, store, "the queue's statistics", `vacuum analyze search_items_queue`)
+	drainSearchItems(t, store)
+	began := time.Now()
+	seedSearchItemsExec(t, store, "the files", `
+		with files as (
+		  insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+		  select 'FT-1', 'FT', 'log-' || n, 'log-' || n || '.log', 'file', '{"kind":"user","id":"alice@d.example"}' from generate_series(1, $1::int) n
+		  returning id)
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		select id, 1, 'wombat'::bytea, 'text/plain', 6, encode(sha256('wombat'::bytea), 'hex'), '[]' from files`, files)
+	seedSearchItemsExec(t, store, "their text", `update file_text set state = 'text', text = 'wombat'`)
+	seedSearchItemsExec(t, store, "their other queue rows", `
+		insert into search_items_queue (kind, item_id)
+		select 'document', artifact_id::text from file_text f cross join generate_series(1, $1 - 3) n order by n`, rowsOfAFile)
+	seedSearchItemsExec(t, store, "a comment behind them", quokkaComment)
+	var waiting int
+	var oldest string
+	if err := store.Pool.QueryRow(ctx, `select count(*), (array_agg(item_id order by id))[1] from search_items_queue`).Scan(&waiting, &oldest); err != nil {
+		t.Fatal(err)
+	}
+	if want := files*rowsOfAFile + 1; waiting != want {
+		t.Fatalf("the queue holds %d rows, want %d", waiting, want)
+	}
+	t.Logf("%d rows of %d files queued in %v", waiting, files, time.Since(began).Round(time.Millisecond))
+
+	for _, want := range []struct {
+		what   string
+		kind   string
+		id     string
+		taken  int
+		inFile int
+	}{{"the comment", "comment", "", 1, 0}, {"the oldest file", "document", oldest, rowsOfAFile, 1}} {
+		if err := pgx.BeginFunc(ctx, store.Pool, func(tx pgx.Tx) error {
+			rowsRead := func() (read int) {
+				t.Helper()
+				if err := tx.QueryRow(ctx, `select coalesce(sum(seq_tup_read + idx_tup_fetch), 0) from pg_stat_xact_user_tables where relname = 'search_items_queue'`).Scan(&read); err != nil {
+					t.Fatalf("read how many rows of the queue the connection has read: %v", err)
+				}
+				return read
+			}
+			before, began := rowsRead(), time.Now()
+			batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, true, SearchItemsAsk{Rows: SearchItemsQueueBatch, Files: 1})
+			took := time.Since(began)
+			if err != nil {
+				return err
+			}
+			read := rowsRead() - before
+			t.Logf("%s: a batch over %d waiting rows took %v and read %d rows", want.what, waiting, took.Round(time.Microsecond), read)
+			if batch.Taken != want.taken || batch.files != want.inFile || batch.first.kind != want.kind || want.id != "" && batch.first.id != want.id || !batch.More {
+				t.Errorf("%s: the batch took %+v, want %d rows of %s %s and more behind them", want.what, batch, want.taken, want.kind, want.id)
+			}
+			if read < batch.Taken || read > readsOfEachRow*waiting {
+				t.Errorf("%s: the batch read %d rows of a queue of %d, want at most %d", want.what, read, waiting, readsOfEachRow*waiting)
+			}
+			return nil
+		}); err != nil {
+			t.Fatalf("%s: %v", want.what, err)
+		}
 	}
 }

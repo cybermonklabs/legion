@@ -130,7 +130,7 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 		var batch store.SearchItemsBatch
 		if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			batch, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form, r.fileText)
+			batch, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form, r.fileText, store.SearchItemsAsk{Rows: store.SearchItemsQueueBatch, Files: store.SearchItemsQueueBatch})
 			return err
 		}); err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)

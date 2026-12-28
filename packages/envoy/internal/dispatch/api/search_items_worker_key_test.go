@@ -103,14 +103,14 @@ func TestTheDrainBeforeASearchTakesNoWorkerKey(t *testing.T) {
 	}
 	key := searchItemKey{"comment", uuid.NewString()}
 	searchItemsCommit(t, database, "store a comment while the worker's lease is held", []searchItemsStatement{insertSearchComment(key.id, "A comment the drain writes.")})
-	if batch, held, err := database.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || held || batch.Taken != 0 {
+	if taken, _, held, err := database.TryDrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || held || taken != 0 {
 		t.Fatalf("a worker batch took %d queue rows, held=%v, %v, while the test held the worker's lease; want it refused, "+
-			"or the test holds some other lease", batch.Taken, held, err)
+			"or the test holds some other lease", taken, held, err)
 	}
 
-	batch, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
-	if err != nil || batch.Taken == 0 {
-		t.Fatalf("the drain took %d queue rows, %v, while another transaction held the worker's lease; want the comment's", batch.Taken, err)
+	taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm)
+	if err != nil || taken == 0 {
+		t.Fatalf("the drain took %d queue rows, %v, while another transaction held the worker's lease; want the comment's", taken, err)
 	}
 	want := expectedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]
 	if got, held := storedSearchItems(t, database, `where kind = $1 and id = $2`, key.kind, key.id)[key]; !held || got != want {
@@ -161,8 +161,8 @@ func TestTheQueueDrainWaitsForTheSearchItemsLockAndWritesTheNewerRead(t *testing
 	}
 	answered := make(chan drained, 1)
 	go func() {
-		batch, err := drain.DrainSearchItemsQueue(ctx, versions.HeadForm)
-		answered <- drained{batch.Taken, err}
+		taken, err := drain.DrainSearchItemsQueue(ctx, versions.HeadForm)
+		answered <- drained{taken, err}
 	}()
 	if got, early := storetest.WaitForQueuedBehind(t, holder, drainPID, answered); early {
 		t.Fatalf("the drain answered (took %d queue rows, %v) while a writer held the search items lock; want it to wait", got.taken, got.err)

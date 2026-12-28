@@ -164,16 +164,9 @@ func (h *memoryHarness) buildSnapshotFixture(t *testing.T, documentIndexSlot cha
 		return
 	}
 	began := time.Now()
-	drained := 0
-	for {
-		batch, err := h.database.DrainSearchItemsQueue(ctx, dispatchversions.HeadForm)
-		if err != nil {
-			t.Fatalf("project the snapshot's search items: %v", err)
-		}
-		drained += batch.Taken
-		if !batch.More {
-			break
-		}
+	drained, err := h.database.DrainSearchItemsQueue(ctx, dispatchversions.HeadForm)
+	if err != nil {
+		t.Fatalf("project the snapshot's search items: %v", err)
 	}
 	t.Logf("search items after a snapshot build: drained %d queued writes in %s", drained, time.Since(began))
 }
