@@ -448,6 +448,63 @@ func TestAGitTransport429NamesItsOwnClass(t *testing.T) {
 	}
 }
 
+// githubHostsRules binds the rig's one name, made a github-app name by useGitHubAppGrant, to the
+// bound host, github.com and uploads.github.com, with no method or path rule.
+func githubHostsRules() proxyrules.Rules {
+	return proxyrules.Rules{
+		Kinds: []proxyrules.Kind{swapKind("github", []string{boundHost, gitHost, gitHubUploadsHost}, "authorization")},
+		Names: []proxyrules.Binding{swapBinding(workerName, "github")},
+	}
+}
+
+// TestEveryGitHubHostButGitsOwnTransportGetsTheRefusalRule: a 429 from any GitHub host the airlock
+// carries names its class by the refusal rule, as a call to the API does, but for git's smart HTTP
+// on github.com: a release asset upload to uploads.github.com and a call to github.com that is no
+// git call name class and inspection_gap by the rule, and a 429 to git's ref advertisement or pack
+// exchange, with .git or without, names git_transport. The named revert:
+// proxy-github-hosts-rule-on-the-api-alone.
+func TestEveryGitHubHostButGitsOwnTransportGetsTheRefusalRule(t *testing.T) {
+	const secondary = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
+	const plain = "too many requests\n"
+	waited := http.Header{"Retry-After": {"1"}}
+	for _, row := range []struct {
+		name, host, address, method, path string
+		header                            http.Header
+		body, class                       string
+		gap                               bool
+	}{
+		{"a release asset upload naming the secondary limit", gitHubUploadsHost, "93.184.216.39", http.MethodPost, "/repos/zed/widget/releases/1/assets", http.Header{}, secondary, "secondary", false},
+		{"a release asset upload with Retry-After and no JSON", gitHubUploadsHost, "93.184.216.39", http.MethodPost, "/repos/zed/widget/releases/1/assets", waited, plain, "secondary", true},
+		{"a release download from github.com", gitHost, "93.184.216.38", http.MethodGet, "/zed/widget/releases/download/v1/widget.tar.gz", waited, plain, "secondary", true},
+		{"git's ref advertisement", gitHost, "93.184.216.38", http.MethodGet, "/zed/widget.git/info/refs", waited, plain, "git_transport", false},
+		{"git's pack exchange on a path without .git", gitHost, "93.184.216.38", http.MethodPost, "/zed/widget/git-upload-pack", waited, plain, "git_transport", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRuledRig(t, githubHostsRules(), Options{GitHubAPIHost: boundHost})
+			r.useGitHubAppGrant()
+			r.serveGitHubHost(row.host, row.address).AnswerWith(func(w http.ResponseWriter, _ *http.Request, _ proxyrulestest.Request) bool {
+				for name, values := range row.header {
+					w.Header()[name] = values
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, row.body)
+				return true
+			})
+			answer, body := r.do(r.client(workerPlaceholder), row.method, "https://"+row.host+row.path, "", "Authorization", "Bearer "+workerPlaceholder)
+			if answer.StatusCode != http.StatusTooManyRequests || body != row.body {
+				t.Fatalf("the call answered %d %q; want the host's 429 %q as sent", answer.StatusCode, body, row.body)
+			}
+			line := r.logs.callsAtLeast(t, 1)[0]
+			if got := line.fields["class"]; got != row.class {
+				t.Errorf("the call line's class = %#v; want %q (line %v)", got, row.class, line.fields)
+			}
+			if got, named := line.fields["inspection_gap"]; named != row.gap || row.gap && got != true {
+				t.Errorf("the call line's inspection_gap = %#v (named %t); want named %t (line %v)", got, named, row.gap, line.fields)
+			}
+		})
+	}
+}
+
 // heldRecordGrants is the fake grants with the broker's record of Event Streams subscriptions,
 // whose record of a create waits for the row: the proxy records a create's subscription once
 // GitHub has answered it and before any of that answer reaches the command
