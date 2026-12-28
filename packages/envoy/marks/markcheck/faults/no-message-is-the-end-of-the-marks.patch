@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markstore/since.go
++++ b/packages/envoy/marks/markstore/since.go
+@@ -62,7 +62,7 @@
+ 		return News{}, &Outage{Op: op, Err: err}
+ 	}
+ 	news.Entries, news.Next.Number = entries, max(at, summary.LastSeq)
+-	if err := s.compare(ctx, &news); err != nil {
++	if err := ctx.Err(); err != nil {
+ 		return News{}, &Outage{Op: op, Err: err}
+ 	}
+ 	return news, nil

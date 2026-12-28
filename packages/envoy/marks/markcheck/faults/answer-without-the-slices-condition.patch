@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markcheck/fanout.go
++++ b/packages/envoy/marks/markcheck/fanout.go
+@@ -540,8 +540,6 @@
+ 	}
+ 	owned := nats.NewMsg(key{fanoutStore, fmt.Sprintf("written.%d", s.index)}.subject())
+ 	owned.Data = []byte("{}")
+-	owned.Header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(s.term, 10))
+-	owned.Header.Set("Nats-Expected-Last-Subject-Sequence-Subject", s.ownerKey().subject())
+ 	if err := s.w.holds.pass(ctx, s.name+" writes "+state); err != nil {
+ 		return err
+ 	}

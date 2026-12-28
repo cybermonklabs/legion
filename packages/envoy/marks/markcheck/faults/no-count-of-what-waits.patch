@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markstore/reader.go
++++ b/packages/envoy/marks/markstore/reader.go
+@@ -110,7 +110,7 @@
+ 		stopped = len(read) == 0
+ 	}
+ 	if keys.IsShared = seen.isShared(info); !keys.IsShared {
+-		keys.Unread = int(info.NumPending)
++		keys.Unread = 0
+ 	}
+ 	return keys, info, nil
+ }

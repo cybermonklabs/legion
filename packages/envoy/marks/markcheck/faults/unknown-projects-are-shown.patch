@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/marks.go
++++ b/packages/envoy/marks/marks.go
+@@ -131,7 +131,7 @@
+ // says nothing of this one.
+ func Viewers(mark native.Mark, projects *native.Projects) ([]string, bool) {
+ 	if projects == nil || projects.ID != mark.ID {
+-		return nil, false
++		return nil, true
+ 	}
+ 	return projects.Projects, true
+ }

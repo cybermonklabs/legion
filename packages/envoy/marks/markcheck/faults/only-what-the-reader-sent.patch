@@ -1,0 +1,18 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -201,13 +201,14 @@
+ }
+ 
+ func (o *owner) step(ctx context.Context) error {
+-	isFull := time.Since(o.passed) >= o.w.ages.pass
++	isFull := o.passes.Load() == 0
+ 	recorded := map[string]entry{}
+ 	for _, session := range o.book.sessions() {
+ 		recorded[session] = o.book.see(session)
+ 	}
+ 	before := o.marks.Marks
+ 	if err := o.reads(ctx, isFull); err != nil {
++		<-ctx.Done()
+ 		o.passed = time.Time{}
+ 		return err
+ 	}

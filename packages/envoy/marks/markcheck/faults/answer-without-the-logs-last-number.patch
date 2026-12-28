@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/marks/work.go
++++ b/packages/envoy/internal/fanout/marks/work.go
+@@ -288,7 +288,7 @@
+ 				return native.Answer{}, false, err
+ 			}
+ 		}
+-		if !w.slice.Passed(w.of.Session, end) {
++		if false {
+ 			next.waitsFor, next.waitsID, next.asked = end, standing.ID, w.known.asked
+ 			return native.Answer{}, false, nil
+ 		}

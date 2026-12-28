@@ -1,0 +1,12 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -290,7 +290,8 @@
+ 				return o.begins(ctx, session, e)
+ 			}
+ 		}
+-		if o.isStanding(session) {
++		if o.isStanding(session) && !e.isEnded {
++			o.book.changes(session, e, func(e *entry) { e.isEnded = true })
+ 			return o.endsMark(ctx, session, native.MarkEndResumed)
+ 		}
+ 	case isSuspending:

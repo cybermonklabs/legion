@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -299,7 +299,7 @@
+ 			o.book.changes(session, e, func(e *entry) { e.state = isRunning })
+ 			return nil
+ 		}
+-		if !stands || mail.State != native.AnswerStateNone || roles.State != native.AnswerStateNone {
++		if !stands {
+ 			return nil
+ 		}
+ 		if !o.isComplete() || o.marks.Unread > 0 || o.marks.IsShared || o.mail.isShared || o.roles.isShared {

@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/fanout/marks/watch.go
++++ b/packages/envoy/internal/fanout/marks/watch.go
+@@ -144,5 +144,5 @@
+ func (w *Watch) completed(owner string, isComplete bool) {
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
+-	w.incomplete[owner] = !isComplete
++	w.incomplete[owner] = false && isComplete
+ }

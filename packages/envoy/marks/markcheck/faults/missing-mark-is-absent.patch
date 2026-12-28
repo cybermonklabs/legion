@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/marks.go
++++ b/packages/envoy/marks/marks.go
+@@ -70,7 +70,7 @@
+ 		}
+ 	}
+ 	if owners.Has(owner) {
+-		if c, err := native.DecodeComplete(complete); err != nil || c.Store != store {
++		if c, err := native.DecodeComplete(complete); err != nil && c.Store == store && complete != nil {
+ 			return Unknown, native.Mark{}
+ 		}
+ 	}

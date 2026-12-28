@@ -1,0 +1,12 @@
+--- a/packages/envoy/marks/markcheck/roles.go
++++ b/packages/envoy/marks/markcheck/roles.go
+@@ -104,6 +104,9 @@
+ 		return marks.Unknown, err
+ 	default:
+ 		standing, mark = reading.Judge(bothOwners)
++		if answer, err := bus.LastValue(ctx, r.api, fanoutStore, mailKey(owner, session).subject(), r.name); err != nil || standing == marks.Ended && answer.Data != nil {
++			standing = marks.Unknown
++		}
+ 	}
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()

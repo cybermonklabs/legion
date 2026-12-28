@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markstore/reader.go
++++ b/packages/envoy/marks/markstore/reader.go
+@@ -111,6 +111,8 @@
+ 	}
+ 	if keys.IsShared = seen.isShared(info); !keys.IsShared {
+ 		keys.Unread = int(info.NumPending)
++	} else {
++		keys.IsShared, keys.Unread = false, 1
+ 	}
+ 	return keys, info, nil
+ }

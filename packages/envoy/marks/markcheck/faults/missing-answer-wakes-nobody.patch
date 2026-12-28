@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -131,7 +131,7 @@
+ func (a *answers) differs(session string, kept markstore.Value) bool {
+ 	value := a.values[session]
+ 	isSame := value.Revision == kept.Revision && string(value.Data) == string(kept.Data)
+-	return !isSame && (a.isWhole || a.came[session])
++	return !isSame && value.Data != nil && (a.isWhole || a.came[session])
+ }
+ 
+ func (a *answers) to(session, id string) (markstore.Value, native.Answer) {

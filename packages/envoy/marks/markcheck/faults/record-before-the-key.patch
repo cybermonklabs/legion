@@ -1,0 +1,24 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -392,15 +392,15 @@
+ 
+ // ends reads the key, then the record, and then writes on the revision that it read.
+ func (o *owner) endsMark(ctx context.Context, session, reason string) error {
++	if e := o.book.see(session); e.agent != nil && e.state != isRunning {
++		return nil
++	}
++	if err := o.w.holds.pass(ctx, o.name+" has read the key of "+session); err != nil {
++		return err
++	}
+ 	reading, err := o.side.Read(ctx, session)
+ 	if err != nil {
+ 		return err
+-	}
+-	if err := o.w.holds.pass(ctx, o.name+" has read the key of "+session); err != nil {
+-		return err
+-	}
+-	if e := o.book.see(session); e.agent != nil && e.state != isRunning {
+-		return nil
+ 	}
+ 	if err := o.w.holds.pass(ctx, o.name+" ends "+session); err != nil {
+ 		return err

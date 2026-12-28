@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markstore/owner.go
++++ b/packages/envoy/marks/markstore/owner.go
+@@ -147,7 +147,7 @@
+ 	if m.Store == "" {
+ 		return false, false
+ 	}
+-	return m.of("").IsComplete(), m.Complete.Data != nil || m.isWhole()
++	return m.of("").IsComplete(), m.isWhole() || !m.isWhole()
+ }
+ 
+ // Sessions are the sessions under the owner's marks, in order.

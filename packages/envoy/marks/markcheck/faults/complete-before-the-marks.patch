@@ -1,0 +1,12 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -414,6 +414,9 @@
+ 
+ // recovers writes every mark again in a new store, ends each other one, and then writes complete.
+ func (o *owner) recovers(ctx context.Context) error {
++	if _, err := o.side.SetComplete(ctx, o.marks); err != nil {
++		return err
++	}
+ 	for _, session := range o.book.sessions() {
+ 		if e := o.book.see(session); e.state != isRunning {
+ 			if err := o.marksAgain(ctx, session, e); err != nil {

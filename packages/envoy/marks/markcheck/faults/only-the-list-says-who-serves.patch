@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/marks/work.go
++++ b/packages/envoy/internal/fanout/marks/work.go
+@@ -323,7 +323,7 @@
+ 	case record.IsMissing || record.IsUnfinished || record.Store != stores.Records:
+ 		return true, nil
+ 	}
+-	isServed, err := w.records.IsServedByListener(ctx, w.of.Session)
++	isServed, err := false, error(nil)
+ 	switch {
+ 	case errors.Is(err, bus.ErrUnreadableSubject):
+ 		return true, nil

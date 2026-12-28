@@ -1,0 +1,20 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -265,7 +265,7 @@
+ func (o *owner) isStanding(session string) bool {
+ 	value := o.marks.Marks[session]
+ 	mark, err := native.DecodeMark(value.Data)
+-	return value.Data != nil && (err != nil || mark.State == native.MarkStateStands)
++	return value.Data != nil && err == nil && mark.State == native.MarkStateStands
+ }
+ 
+ // settles compares what e says, which was recorded before the reading, with the reading. So an older
+@@ -274,7 +274,7 @@
+ func (o *owner) settles(ctx context.Context, session string, e entry, isFull, isNew bool) error {
+ 	reading, isKnown := o.marks.Of(session)
+ 	mark, err := native.DecodeMark(reading.Mark.Data)
+-	isSpoiled := reading.Mark.Data != nil && err != nil
++	isSpoiled := false
+ 	stands := reading.Mark.Data != nil && err == nil && mark.State == native.MarkStateStands && mark.ID == e.id
+ 	isLost := isSpoiled || isFull && isKnown && reading.Mark.Data == nil
+ 	if reading.Mark.Data != nil && err == nil && mark.State == native.MarkStateEnded && mark.ID == e.id {

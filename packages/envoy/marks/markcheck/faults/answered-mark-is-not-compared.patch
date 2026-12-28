@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/marks/work.go
++++ b/packages/envoy/internal/fanout/marks/work.go
+@@ -233,7 +233,7 @@
+ 			return err
+ 		}
+ 	}
+-	if isAnswered && w.answer.State != native.AnswerStateNone {
++	if isAnswered && (w.answer.State != native.AnswerStateNone || w.known.answer.State == "") {
+ 		w.keep(next)
+ 		return nil
+ 	}

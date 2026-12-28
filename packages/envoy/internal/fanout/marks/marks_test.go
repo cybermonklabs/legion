@@ -103,12 +103,12 @@ func (s *fakeSlice) Answer(_ context.Context, owner, session string) (markstore.
 	defer s.done("answer")
 	s.reads["answer"]++
 	s.looked = append(s.looked, session)
-	return s.answers[key{owner: owner, session: session}], nil
+	return s.answers[key{Owner: owner, Session: session}], nil
 }
 
 func (s *fakeSlice) Write(_ context.Context, change marks.Change) error {
 	defer s.done("write")
-	at := key{owner: change.Owner, session: change.Session}
+	at := key{Owner: change.Owner, Session: change.Session}
 	if s.refuse > 0 {
 		s.refuse--
 		return marks.ErrChanged
@@ -148,7 +148,7 @@ func (s *fakeStore) Read(_ context.Context, owner, session string) (markstore.Re
 	if s.unreadable {
 		return markstore.Reading{}, &markstore.Outage{Op: "read", Err: bus.ErrUnreadableSubject}
 	}
-	return markstore.Reading{Owner: owner, Session: session, Mark: s.values[key{owner: owner, session: session}]}, nil
+	return markstore.Reading{Owner: owner, Session: session, Mark: s.values[key{Owner: owner, Session: session}]}, nil
 }
 
 func (s *fakeStore) End(_ context.Context, at markstore.Reading, reason string, when time.Time) (uint64, error) {
@@ -167,7 +167,7 @@ func (s *fakeStore) put(owner, session string, mark native.Mark) uint64 {
 		panic(err)
 	}
 	s.revision++
-	s.values[key{owner: owner, session: session}] = markstore.Value{Data: value, Revision: s.revision}
+	s.values[key{Owner: owner, Session: session}] = markstore.Value{Data: value, Revision: s.revision}
 	return s.revision
 }
 
@@ -211,7 +211,7 @@ func (r *rig) work() {
 
 func (r *rig) answer() *native.Answer {
 	r.t.Helper()
-	stored, ok := r.slice.answers[key{owner: owner, session: session}]
+	stored, ok := r.slice.answers[key{Owner: owner, Session: session}]
 	if !ok {
 		return nil
 	}
@@ -222,7 +222,7 @@ func (r *rig) answer() *native.Answer {
 
 func (r *rig) standing() native.Mark {
 	r.t.Helper()
-	mark, err := native.DecodeMark(r.store.values[key{owner: owner, session: session}].Data)
+	mark, err := native.DecodeMark(r.store.values[key{Owner: owner, Session: session}].Data)
 	require.NoError(r.t, err)
 	return mark
 }
@@ -254,7 +254,7 @@ func TestAMarkIsAnsweredWithTheNewestCopyTheStoresAndTheProjects(t *testing.T) {
 	r.set(first)
 	r.work()
 	require.Equal(t, r.none(first, 7), r.answer())
-	require.Equal(t, native.Projects{ID: first, Projects: []string{"INFRA"}}, r.slice.projects[key{owner: owner, session: session}])
+	require.Equal(t, native.Projects{ID: first, Projects: []string{"INFRA"}}, r.slice.projects[key{Owner: owner, Session: session}])
 }
 
 func TestAMarkIsAnsweredOnceTheSliceHasPassedTheEndOfTheLog(t *testing.T) {
@@ -430,10 +430,10 @@ func TestACopyWritesThatMailWaitsOnce(t *testing.T) {
 func TestALostWakeIsWrittenAgainWithinAMinute(t *testing.T) {
 	r := newRig(t)
 	r.frozen()
-	before := r.slice.answers[key{owner: owner, session: session}]
+	before := r.slice.answers[key{Owner: owner, Session: session}]
 	r.arrives()
 	r.work()
-	r.slice.answers[key{owner: owner, session: session}] = before
+	r.slice.answers[key{Owner: owner, Session: session}] = before
 	r.marks.Minute()
 	r.work()
 	require.Equal(t, r.waits(first), r.answer())
@@ -442,12 +442,12 @@ func TestALostWakeIsWrittenAgainWithinAMinute(t *testing.T) {
 func TestALostWakeIsJudgedByTheRecordAgain(t *testing.T) {
 	r := newRig(t)
 	r.frozen()
-	before := r.slice.answers[key{owner: owner, session: session}]
+	before := r.slice.answers[key{Owner: owner, Session: session}]
 	r.slice.record.IsUnfinished = true
 	r.marks.ListChanged(session)
 	r.work()
 	require.Equal(t, r.waits(first), r.answer())
-	r.slice.answers[key{owner: owner, session: session}] = before
+	r.slice.answers[key{Owner: owner, Session: session}] = before
 	r.marks.Minute()
 	r.work()
 	require.Equal(t, r.waits(first), r.answer())
@@ -496,7 +496,7 @@ func TestAnEndedOrMissingMarkTakesItsAnswerAndProjectsAlong(t *testing.T) {
 			mark.State, mark.Reason = native.MarkStateEnded, native.MarkEndResumed
 			r.store.put(owner, session, mark)
 		},
-		"missing": func(r *rig) { delete(r.store.values, key{owner: owner, session: session}) },
+		"missing": func(r *rig) { delete(r.store.values, key{Owner: owner, Session: session}) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
@@ -547,7 +547,7 @@ func TestAMarkThatCannotBeReadWakesUnderTheIDOfItsAnswer(t *testing.T) {
 	for name, spoil := range map[string]func(*rig){
 		"by the server": func(r *rig) { r.store.unreadable = true },
 		"by this release": func(r *rig) {
-			r.store.values[key{owner: owner, session: session}] = markstore.Value{Data: json.RawMessage(`{"state":"later"}`), Revision: 99}
+			r.store.values[key{Owner: owner, Session: session}] = markstore.Value{Data: json.RawMessage(`{"state":"later"}`), Revision: 99}
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -587,7 +587,7 @@ func TestAListThatChangesWhileItsRecordIsReadIsReadAgain(t *testing.T) {
 func TestAMarkThatIsSetWhileTheLastOneIsClearedAwayIsAnswered(t *testing.T) {
 	r := newRig(t)
 	r.frozen()
-	delete(r.store.values, key{owner: owner, session: session})
+	delete(r.store.values, key{Owner: owner, Session: session})
 	r.marks.MarkChanged(owner, session)
 	r.slice.after = func(call string) {
 		if call == "write" {
