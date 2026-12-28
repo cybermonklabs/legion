@@ -3918,7 +3918,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         // Active TurnDelivery instances for messages in flight. The conversation
         // watcher calls resume() only on deliveries for the ended conversation.
         // Key is the NATS relay reply subject.
-        const activeTurnDeliveries = new Map<string, { delivery: TurnDelivery; conversation: string }>()
+        const activeTurnDeliveries = new Map<string, { delivery: TurnDelivery; conversation: string; mode: string }>()
 
         // Deliveries awaiting a conversation change (other-conversation refusal).
         // When the conversation watcher reports a new conversation, these get
@@ -4004,7 +4004,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
                 },
                 signal: booting.signal,
               })
-              activeTurnDeliveries.set(key, { delivery: d, conversation: newConv })
+              activeTurnDeliveries.set(key, { delivery: d, conversation: newConv, mode: "aside" })
               void d.request()
             }
           }
@@ -4162,19 +4162,48 @@ export async function runEnvoyChannelServer(): Promise<void> {
             }
           }
 
-          // Single executor: create TurnDelivery to request the turn from the
-          // launcher. This is the ONLY turn request for this message — Dispatch's
-          // acceptance gates it, but does not create a second one.
+          // ---- Mode routing ----
+          // The accepted mode determines how the body reaches the session.
+          // Commands (body starts with "/") are routed through the envoy's
+          // UserTurnState for queueCommand/startCommand tracking. Plain turns
+          // go through TurnDelivery to the launcher. btw mode is never accepted
+          // by the subscriber (isUserTurnCandidate rejects it), so the gate
+          // returns "fallthrough" and the normal routing path handles it.
+          const resolvedMode = acceptedMode ?? rendered.delivery.mode
+          const resolvedConversation = acceptedConversation ?? watcherConversation
+          const resolvedBody = acceptedBody ?? rendered.content
+
+          // Command routing: when the accepted body starts with "/" and the
+          // envoy's routing state is available, record the command in the
+          // durable UserTurnState. The command answer is posted as a Dispatch
+          // reply by the envoy's routing infrastructure.
+          if (resolvedBody.startsWith("/") && vars.routing !== undefined) {
+            const attemptKey = handledAttemptKey(messageId, rendered.delivery.attempt)
+            const { state } = vars.routing
+            const commandReceipt = state.command(attemptKey)
+            if (commandReceipt === "started" || commandReceipt === "answered") {
+              // Command already started or answered — do not re-run.
+              return "done"
+            }
+            await state.queueCommand(attemptKey)
+            // Fall through to the normal routing path so the router's
+            // prepare() can run the command via runTyped/startCommand.
+            // The handled check in prepare() will see the key as handled
+            // (the subscriber already called handle()), and the command
+            // check at state.command(key) will find "queued", so prepare
+            // routes it through the command settlement path.
+            return "fallthrough"
+          }
+
+          // Plain turn: TurnDelivery sends the accepted body to the launcher.
           const { promise, resolve } = Promise.withResolvers<"done" | "nak" | "fallthrough">()
           const replyKey = frame.reply ?? messageId
-          // Use the accepted body, mode and conversation from the disposition
-          // for TurnDelivery, not the original rendered content or watcher state.
           const acceptedBlocks: readonly { type: "text"; text: string }[] = [
-            { type: "text" as const, text: acceptedBody ?? rendered.content },
+            { type: "text" as const, text: resolvedBody },
           ]
           const delivery = new TurnDelivery({
             socket: launcherClient!.socket,
-            conversation: acceptedConversation ?? watcherConversation,
+            conversation: resolvedConversation,
             messageId,
             blocks: acceptedBlocks,
             onConfirmed: () => {
@@ -4191,8 +4220,6 @@ export async function runEnvoyChannelServer(): Promise<void> {
                 // v12: only a returned stopped refusal defers until a genuine
                 // next turn. The delivery stays in activeTurnDeliveries so the
                 // conversation watcher calls resume() on the next turn end.
-                // Do not resolve — the TurnDelivery stays alive and the next
-                // launcher answer resolves the promise.
                 return
               }
               activeTurnDeliveries.delete(replyKey)
@@ -4219,7 +4246,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
             },
             signal: booting.signal,
           })
-          activeTurnDeliveries.set(replyKey, { delivery, conversation: acceptedConversation ?? watcherConversation })
+          activeTurnDeliveries.set(replyKey, { delivery, conversation: resolvedConversation, mode: resolvedMode })
           void delivery.request()
           return promise
         })
