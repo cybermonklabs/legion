@@ -61,6 +61,84 @@ func TestAStoredAnswerTheBrokerRefusesDoesNotHoldBackTheOthers(t *testing.T) {
 	}
 }
 
+// Stored answers the broker refuses hold back no other repository's answer past one pass. Each read
+// stops before its publish, and the refused repositories' answers are the older.
+//   - acme's three answers are refused: the pass tries one of them, its other two wait with it, and
+//     the pass publishes delta's.
+//   - acme's, beta's and gamma's answers are refused: the pass stops after three refusals in a row,
+//     as when the broker refuses every publish, and delta's waits; once the refused answers' retry
+//     waits pass, the next pass publishes delta's first, as its publish never failed.
+//
+// The control: a replay that tries each refused answer in turn stops at acme's third and leaves
+// delta's unpublished; one that takes the oldest answers first, whatever their failures, tries the
+// three refused repositories again on the pass after their waits and leaves delta's unpublished.
+func TestRefusedStoredAnswersHoldBackNoOtherRepositoryPastAPass(t *testing.T) {
+	t.Parallel()
+	type refusedAccount struct {
+		name    string
+		objects int
+	}
+	for _, row := range []struct {
+		name    string
+		refused []refusedAccount
+		passes  int
+	}{
+		{"one repository's three answers", []refusedAccount{{"acme", 3}}, 1},
+		{"three repositories' answers", []refusedAccount{{"acme", 1}, {"beta", 1}, {"gamma", 1}}, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			reset := time.Now().Add(30 * time.Minute).Truncate(time.Second)
+			var accounts []*budgetAccount
+			refused, stored := map[string]bool{}, 1
+			for i, a := range row.refused {
+				accounts = append(accounts, &budgetAccount{name: a.name, id: int64(101 + i), objects: a.objects, used: 1, reset: reset})
+				refused[contracts.GithubCIRepairSubject(a.name, "app")] = true
+				stored += a.objects
+			}
+			delta := &budgetAccount{name: "delta", id: 109, objects: 1, used: 1, reset: reset}
+			accounts = append(accounts, delta)
+			rig := newBudgetRig(t, budgetSetup{}, accounts...)
+			for _, a := range accounts {
+				rig.seen(a)
+			}
+			rig.step.ReadPace = time.Millisecond
+			rig.step.stopBeforePublish = func() bool { return true }
+			rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+			rig.step.stopBeforePublish = nil
+			if rows := rig.outboxRows(""); rows != stored {
+				t.Fatalf("the first pass left %d stored answers, want %d", rows, stored)
+			}
+			rig.exec(`update ci_repair_outbox set stored_at = stored_at - interval '1 minute' where repo <> 'delta/app'`)
+			tried := map[string]int{}
+			rig.step.publishRefused = func(subject string) error {
+				if !refused[subject] {
+					return nil
+				}
+				tried[subject]++
+				return errors.New("the broker refuses the subject")
+			}
+			for pass := range row.passes {
+				if pass > 0 {
+					rig.exec(`update ci_repair_outbox set retry_at = now()`)
+				}
+				clear(tried)
+				rig.step.Run(ctx, time.Now().Add(reconcileInterval))
+				for subject, n := range tried {
+					if n != 1 {
+						t.Fatalf("pass %d tried the refused subject %s %d times, want once: its other answers wait with it",
+							pass+1, subject, n)
+					}
+				}
+			}
+			if n := rig.storedAnswers(delta.name); n != 1 {
+				t.Fatalf("after %d passes the broker holds %d of delta's answers, want its one answer published", row.passes, n)
+			}
+		})
+	}
+}
+
 // A stored answer that does not decode is set aside: no later pass selects it again, so such rows
 // cannot fill a pass's batch, and its claim gets back a lease from when it was stored, so its object
 // is read once more once the lease lapses. acme's object is read and the read stops before its
@@ -200,47 +278,105 @@ func TestAStoredAnswerOfAReplacedCopyStreamIsNotPublished(t *testing.T) {
 	}
 }
 
-// An answered claim whose answer is neither stored to publish nor in the notification stream is
-// released, so its receipt is owed again, and its object read once more; one whose answer the
-// stream holds, or the CI intake applied, stays. In each case acme's object is read first.
+// An answered claim whose answer is neither stored to publish nor in the notification stream, and
+// whose message the CI intake did not take, is released, so its receipt is owed again, and its
+// object read once more; one whose answer the stream holds, or whose message the intake applied,
+// stays. A pass looks for a published answer 30 minutes after its publish, and again every 30
+// minutes while the stream holds it and the intake has not taken it. In each case acme's object is
+// read first.
 //   - The read stops before its publish and the stored row is lost: the next pass releases the
 //     claim and reads the object again.
-//   - The answer is published, and the broker loses it before the intake applies it: the first pass
-//     30 minutes after the store releases the claim and reads the object again.
+//   - The answer is published and the broker loses it before the intake applies it: the first pass
+//     30 minutes after the publish releases the claim and reads the object again.
+//   - The answer is published and the broker keeps it: the pass 30 minutes later finds it, and the
+//     claim stays.
+//   - The broker loses the answer after a pass found it: the next look, 30 minutes later, releases
+//     the claim and reads the object again.
 //   - The answer is published and its stored row lost, as a claim whose lease a pass ended on
-//     finding its answer in the stream is: the next pass finds the answer and records it, so once
-//     the stream forgets it no pass reads the object again.
-//   - The answer is published and applied, and the stream forgets it: no pass reads the object again.
+//     finding its answer in the stream is: the next pass finds the answer and records it, and the
+//     look 30 minutes later finds it again, so the claim stays.
+//   - The same, and the stream then loses the answer: the look 30 minutes later releases the claim
+//     and reads the object again.
+//   - The answer is published and applied, and the stream loses it: no pass reads the object again.
+//   - The broker stores the answer and the process stops before it records the publish; the intake
+//     applies the message, the stored row ages past the replay window, and the stream loses the
+//     answer: the claim stays, and no pass reads the object again.
+//   - The broker stores the answer and the process stops before it records the publish, and the
+//     stored answer then does not decode: a pass sets it aside, and the pass that finds the claim's
+//     lease lapsed finds the answer in the stream and keeps the claim; once the stream loses the
+//     answer, the next pass releases the claim and reads the object again.
 //
 // The control: a repair with no sweep of answered claims leaves the claim of a lost answer at
-// 'infinity', so no pass reads the object again; one that releases every claim whose answer the
-// stream lacks reads a recorded or applied answer's object again.
+// 'infinity', and one that stops looking once it found an answer in the stream, or that counts a
+// set-aside row as an answer, does so once the stream loses it: no pass reads the object again. One
+// that releases a claim whose answer the stream holds, or whose message the intake applied, reads the
+// object again.
 func TestAnAnsweredClaimWhoseAnswerIsNowhereIsReleased(t *testing.T) {
 	t.Parallel()
+	pass := func(rig *budgetRig) { rig.step.Run(rig.t.Context(), time.Now().Add(reconcileInterval)) }
+	later := func(rig *budgetRig) {
+		rig.exec(`update ci_repair_outbox set stored_at = stored_at - interval '31 minutes',
+			retry_at = retry_at - interval '31 minutes'`)
+	}
+	applied := func(rig *budgetRig) {
+		if n := rig.outboxRows(""); n != 1 {
+			rig.t.Fatalf("%d stored answers before the intake applies the answer, want one", n)
+		}
+		rig.exec(`insert into applied_deliveries (delivery_id, effect) select message_id, 'ci_check_run' from ci_repair_outbox`)
+	}
+	stopBeforePublish := func(rig *budgetRig) { rig.step.stopBeforePublish = func() bool { return true } }
+	stopAfterStore := func(rig *budgetRig) { rig.step.stopAfterStore = func() bool { return true } }
 	for _, row := range []struct {
 		name    string
-		stop    bool
+		first   func(rig *budgetRig)
 		between func(rig *budgetRig)
 		reads   int
 	}{
-		{"the stored row is lost before the publish", true, func(rig *budgetRig) {
+		{"the stored row is lost before the publish", stopBeforePublish, func(rig *budgetRig) {
 			rig.exec(`delete from ci_repair_outbox`)
 		}, 2},
-		{"the broker loses the published answer", false, func(rig *budgetRig) {
+		{"the broker loses the published answer", nil, func(rig *budgetRig) {
 			rig.purgeAnswers("acme")
-			rig.exec(`update ci_repair_outbox set stored_at = stored_at - interval '31 minutes'`)
+			later(rig)
 		}, 2},
-		{"the stored row of a published answer is lost", false, func(rig *budgetRig) {
+		{"the broker keeps the published answer", nil, later, 1},
+		{"the broker loses the answer after a pass found it", nil, func(rig *budgetRig) {
+			later(rig)
+			pass(rig)
+			rig.purgeAnswers("acme")
+			later(rig)
+		}, 2},
+		{"the stored row of a published answer is lost", nil, func(rig *budgetRig) {
 			rig.exec(`delete from ci_repair_outbox`)
-			rig.step.Run(rig.t.Context(), time.Now().Add(reconcileInterval))
-			rig.purgeAnswers("acme")
-			rig.exec(`update ci_repair_outbox set stored_at = stored_at - interval '31 minutes'`)
+			pass(rig)
+			later(rig)
 		}, 1},
-		{"the published answer is applied", false, func(rig *budgetRig) {
-			rig.exec(`insert into applied_deliveries (delivery_id, effect) select message_id, 'ci_check_run' from ci_repair_outbox`)
+		{"the stored row of a published answer is lost and the stream loses the answer", nil, func(rig *budgetRig) {
+			rig.exec(`delete from ci_repair_outbox`)
+			pass(rig)
 			rig.purgeAnswers("acme")
-			rig.exec(`update ci_repair_outbox set stored_at = stored_at - interval '31 minutes'`)
+			later(rig)
+		}, 2},
+		{"the published answer is applied", nil, func(rig *budgetRig) {
+			applied(rig)
+			rig.purgeAnswers("acme")
+			later(rig)
 		}, 1},
+		{"the intake applies an answer whose publish was not recorded", stopAfterStore, func(rig *budgetRig) {
+			applied(rig)
+			rig.purgeAnswers("acme")
+			rig.exec(`update ci_repair_outbox set stored_at = stored_at - interval '72 hours'`)
+		}, 1},
+		{"a set-aside answer the broker stored is lost", stopAfterStore, func(rig *budgetRig) {
+			rig.exec(`update ci_repair_outbox set answer = convert_to('not json', 'UTF8')`)
+			pass(rig)
+			rig.ageClaims(CIRepairClaimLease + time.Minute)
+			pass(rig)
+			if reads := rig.github.reads()["70000"]; reads != 1 {
+				rig.t.Fatalf("with the answer in the stream the passes read the object %d times in all, want once", reads)
+			}
+			rig.purgeAnswers("acme")
+		}, 2},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -249,11 +385,11 @@ func TestAnAnsweredClaimWhoseAnswerIsNowhereIsReleased(t *testing.T) {
 			rig := newBudgetRig(t, budgetSetup{}, acme)
 			rig.seen(acme)
 			rig.step.ReadPace = time.Millisecond
-			if row.stop {
-				rig.step.stopBeforePublish = func() bool { return true }
+			if row.first != nil {
+				row.first(rig)
 			}
 			rig.step.Run(ctx, time.Now().Add(reconcileInterval))
-			rig.step.stopBeforePublish = nil
+			rig.step.stopBeforePublish, rig.step.stopAfterStore = nil, nil
 			if reads := rig.github.reads()["70000"]; reads != 1 {
 				t.Fatalf("the first pass read the object %d times, want once", reads)
 			}
