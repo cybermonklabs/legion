@@ -8,7 +8,8 @@ Run it as `bash scripts/e2e/lib/host-records-stack.sh <work>`; the shared TypeSc
 The helper creates separate scratch Dispatch and session databases and never uses the shared sessions database.
 It builds the required Go services, or copies source-matched executables from `HOST_RECORDS_PREBUILT_DIR`, and records their hashes.
 Claude packaging and installation run only when Claude is selected.
-Local Claude runs select the pinned `linux-x64` or `linux-arm64` optional-package binary directly; the main package's command remains a placeholder with install scripts disabled.
+`HOST_RECORDS_CLAUDE_PACKAGE` names the [package files](host-records-claude-version.md) that install Claude Code, and `HOST_RECORDS_CLAUDE_VERSION` the version that the executable must print.
+Local Claude runs select the `linux-x64` or `linux-arm64` optional-package binary directly; the main package's command remains a placeholder with install scripts disabled.
 `HOST_RECORDS_BASE` unpacks and installs the exact base tree for upgrade schedules and builds its Dispatch binary.
 The [local startup command](../host-records-relay.md#local-keeper-startup-check) uses this same installation and packing path.
 It selects Claude alone and uses the source-matched `legion` binary for its real loopback launcher and keeper.
@@ -17,6 +18,7 @@ NATS, two listeners, a development identity issuer and scratch Dispatch run unde
 The listener is built with a two-second cycle in place of one minute (`presenceIntervalBuild`), so that its expiry walk keeps ahead of the mail that a schedule lets expire.
 Pi or Codex selection also starts the loopback fixture broker and configures broker verification.
 Codex selection adds NATS auth-callout keys and `calloutd`; no-auth proof peers remain separate from token-authenticated sessions.
+Dispatch also accepts calls signed for its port at `127.0.0.2` to `127.0.0.32`, where a schedule can put a [route](host-records-dispatch-gate.md) before it.
 Bind and advertised host settings expose only the required forwarding endpoints for pod runs.
 The helper atomically publishes service URLs, private DSN file paths, executable paths and broker/monitor locations in `<work>/rig.json`.
 The session and Dispatch DSN files contain `postgres://` URLs, which the TypeScript readers, Oh My Pi and pod launcher parse as URLs.

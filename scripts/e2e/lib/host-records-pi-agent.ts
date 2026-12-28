@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createConnection, createServer, type Socket } from "node:net";
+import { dirname, join } from "node:path";
 import type { Json } from "./host-records-runtime";
 
 const launch = JSON.parse(process.env.HOST_RECORDS_LAUNCH_JSON ?? "null") as Json | null;
@@ -27,6 +28,10 @@ for (const directory of [
   `${root}/proof`,
 ])
   mkdirSync(directory, { recursive: true, mode: 0o700 });
+for (const [name, content] of Object.entries<string>(launch.files)) {
+  mkdirSync(dirname(join(root, name)), { recursive: true, mode: 0o700 });
+  writeFileSync(join(root, name), content, { mode: 0o600 });
+}
 const home = {
   PATH: process.env.PATH,
   HOME: `${root}/home`,

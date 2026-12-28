@@ -8,7 +8,8 @@ import type { Scenarios } from "./host-records-scenarios";
 
 const THAW_DELAYS_MS = [200, 700, 1_500, 2_500, 6_000];
 
-function claudeProcess(run: string, binary: string): number {
+/** The one running process of `binary` that carries the run's token. */
+export function claudeProcess(run: string, binary: string): number {
   const found = readdirSync("/proc").filter((name) => {
     if (!/^\d+$/.test(name)) return false;
     try {
@@ -42,16 +43,18 @@ export async function stopUnechoed(scenarios: Scenarios, host: Host): Promise<vo
     jsonl(await host.stored("records")).find(
       (row) => row.kind === "completion" && row.payload.identity.person?.id === id
     )?.payload.outcome.kind;
+  const idle = () =>
+    until("Claude Code to be idle", () => {
+      const last = relay.turns.findLast(
+        (row) => row.session === host.id && row.frame.kind === "turn"
+      );
+      return last?.frame.running === true ? undefined : true;
+    });
   const stops: { words: string; outcome: string; rows: number; asked: number; delivery: Json }[] =
     [];
   try {
     for (const thaw of THAW_DELAYS_MS) {
-      await until("Claude Code to be idle", () => {
-        const last = relay.turns.findLast(
-          (row) => row.session === host.id && row.frame.kind === "turn"
-        );
-        return last?.frame.running === true ? undefined : true;
-      });
+      await idle();
       const claude = claudeProcess(host.run, scenarios.rig.claude);
       const words = tag(`unechoed-${thaw}`);
       const turnFloor = relay.turns.length;
@@ -81,6 +84,7 @@ export async function stopUnechoed(scenarios: Scenarios, host: Host): Promise<vo
       const stopped = await stopping;
       const outcome = await until("the outcome of the stopped message", () => outcomeOf(sent.id));
       await relay.done(delivery);
+      await idle();
       const seen = { words, outcome, rows: await rows(words), asked: asked(words), delivery };
       const { deliveries } = (await relay.messageThread(sent.id)).message;
       const saysNotRun =
