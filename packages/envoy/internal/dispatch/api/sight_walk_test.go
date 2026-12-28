@@ -394,11 +394,10 @@ func leakedFields(body string, markers []string, call sightCall) []string {
 //
 // The rows walked and the test hooks left out are held to the rows the server mounts.
 //
-// walkSightPart walks the rows of one part. The test deals the rows, in the order the server lists
-// them, to sightWalkParts parts that run at once, each on a server, a database and a fixture of its
-// own, seeded as above: no walked write is admitted, so no row's answer depends on the rows walked
-// before it. Every part's server must list the same rows; the rows walked, the test hooks left out,
-// the blind rows and the report rows walked are summed over the parts.
+// walkSightPart walks the rows of one part (sightWalkPartOf) in the order the server lists them.
+// The parts run at once, each on a server, a database and a fixture of its own, seeded as above.
+// Every part's server must list the same rows; the rows walked, the test hooks left out, the blind
+// rows and the report rows walked are summed over the parts.
 func walkSightPart(t *testing.T, part int) sightWalkTally {
 	tour := newRouteTour(t)
 	var seenChild, reportIssue string
@@ -443,7 +442,7 @@ func walkSightPart(t *testing.T, part int) sightWalkTally {
 	child.issue = seenChild
 	routes := f.rig.served.routes()
 	for at, route := range routes {
-		if at%sightWalkParts != part {
+		if sightWalkPartOf(at, route) != part {
 			continue
 		}
 		name := route.Method + " " + route.Pattern
@@ -600,6 +599,19 @@ func walkSightPart(t *testing.T, part int) sightWalkTally {
 
 // sightWalkParts is how many parts the sight walk deals its rows to.
 const sightWalkParts = 5
+
+// sightWalkPartOf names the part that walks the row at the given place in the server's list. No
+// walked write is admitted, but some reads store what later reads answer: a search stores a search
+// record, which the search-records rows list, and a related read refreshes the term statistics that
+// later search and related reads rank by. So every row whose pattern names search or related goes
+// to the last part, which walks them in the server's order, as one walk of every row does. The
+// other rows are dealt round robin to the other parts.
+func sightWalkPartOf(at int, route apiRoute) int {
+	if strings.Contains(route.Pattern, "search") || strings.Contains(route.Pattern, "related") {
+		return sightWalkParts - 1
+	}
+	return at % (sightWalkParts - 1)
+}
 
 // sightWalkTally is what one part of the sight walk counted: every row its server lists and how
 // many it mounts, the rows it walked, the test hooks it left out, its blind rows, the rows no
