@@ -44,12 +44,20 @@ if [[ ${*: -1} == "$ON_DISK" ]]; then
 elif [[ $* == *%a* ]]; then
   read -r free <"$FREE_BLOCKS"
   [[ ! -e $FREE_BLOCKS.slow ]] || sleep 0.5
-  echo "25600 $free 4096"
+  echo "$free * 4096"
 else
   PATH=${PATH#*:} exec stat "$@"
 fi
 SH
-chmod +x "$work/launcher" "$work/bin/stat"
+cat >"$work/bin/mktemp" <<'SH'
+#!/usr/bin/env bash
+if [[ -e $FREE_BLOCKS.hold ]]; then
+  touch "$FREE_BLOCKS.held"
+  sleep 0.5
+fi
+PATH=${PATH#*:} exec mktemp "$@"
+SH
+chmod +x "$work/launcher" "$work/bin/stat" "$work/bin/mktemp"
 
 launch() {
   local name=$1 mib=$2 own=${3:-$work/$1/tmp}
@@ -112,6 +120,7 @@ await together-1
 together=$directory
 await together-2
 rm "$work/free-blocks.slow"
+together_launchers=("${launchers[@]: -2}")
 in_memory=0
 for directory in "$together" "$directory"; do
   [[ $directory != "$shm"/* ]] || in_memory=$((in_memory + 1))
@@ -125,6 +134,45 @@ wait "$launched" || true
 echo 25600 >"$work/free-blocks"
 check "a server that ends with the memory full says so" "$(contains "$(cat "$work/filled/stderr")" "ClickHouse: $shm is full")"
 check "and one that ends with room left does not" "$(is "$(grep -c 'is full' "$work/most/stderr")" 0)"
+
+kill -TERM "${together_launchers[@]}"
+wait "${together_launchers[@]}" || true
+
+start beside-others 48
+beside_others_launcher=$launched
+echo 15360 >"$work/free-blocks"
+start others-hold-40 48
+check "memory that others hold is not promised to two servers" "$(is "$directory" "$work/others-hold-40/tmp")"
+echo 25600 >"$work/free-blocks"
+kill -TERM "$beside_others_launcher"
+wait "$beside_others_launcher" || true
+
+touch "$work/free-blocks.hold"
+launch stopped-early 1
+until [[ -e $work/free-blocks.held ]]; do sleep 0.05; done
+kill -TERM "$launched"
+status=0
+wait "$launched" || status=$?
+rm "$work/free-blocks.hold"
+check "a launcher that is stopped before its server starts ends as stopped" "$(is "$status" 143)"
+
+strays=("$shm/legion-test-servers-$UID/stray" "$shm/legion-test-servers-$UID/a[\$(touch ran)].x")
+mkdir -- "${strays[@]}"
+exec {first}<"${strays[0]}" {second}<"${strays[1]}"
+flock "$first"
+flock "$second"
+start beside-stray 1
+check "a name that no launcher gave takes no room and runs nothing" "$([[ $directory == "$shm"/* && ! -e ran ]] && echo true || echo false)"
+exec {first}<&- {second}<&-
+
+foreign="$shm/legion-test-servers-$UID/60.other"
+mkdir -- "$foreign"
+exec {other}<"$foreign"
+flock "$other"
+start beside-foreign 60
+check "a running server of another kind keeps its room" "$(is "$directory" "$work/beside-foreign/tmp")"
+check "and its folder" "$([[ -d $foreign ]] && echo true || echo false)"
+exec {other}<&-
 
 start killed-server 1
 kill -KILL "$server"
@@ -141,6 +189,13 @@ kill -KILL "${outlived[@]}"
 until ! kill -0 "${outlived[@]}" 2>/dev/null; do sleep 0.05; done
 start after-it 1
 check "once it has ended, the next server removes them" "$(absent "$left")"
+
+mv -- "$shm/legion-test-servers-$UID" "$shm/elsewhere"
+ln -s elsewhere "$shm/legion-test-servers-$UID"
+start behind-link 1
+check "a directory that is a link is not used" "$(is "$directory" "$work/behind-link/tmp")"
+rm -- "$shm/legion-test-servers-$UID"
+mv -- "$shm/elsewhere" "$shm/legion-test-servers-$UID"
 
 check "a server that runs keeps its files" "$(present "$running")"
 

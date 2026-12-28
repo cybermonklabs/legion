@@ -5,41 +5,38 @@ runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:?}}
 launcher="$runfiles/${CLICKHOUSE_LAUNCHER:?}"
 room=${CLICKHOUSE_SHM_MIB:?}
 shm=${CLICKHOUSE_SHM:-/dev/shm}
-servers="$shm/legion-clickhouse-$UID"
+servers="$shm/legion-test-servers-$UID"
 memory=
 reason=
-total=
-free=
+server=
 
-measure() {
-  local blocks free_blocks block_size
-  read -r blocks free_blocks block_size < <(stat -f -c '%b %a %S' -- "$shm")
-  total=$((blocks * block_size / 1048576)) free=$((free_blocks * block_size / 1048576))
-}
+free_mib() { echo $(($(stat -f -c '%a * %S' -- "$shm") / 1048576)); }
 
 take_memory() {
-  local entry gate lock taken=0
+  local entry name gate lock taken=0 free
   if [[ $(stat -f -c %T -- "$shm" 2>/dev/null) != tmpfs ]]; then
     reason="$shm is not tmpfs"
     return
   fi
-  if ! mkdir -p -m 0700 -- "$servers" 2>/dev/null || ! { exec {gate}<"$servers"; } 2>/dev/null || ! flock -w 10 "$gate"; then
+  if ! mkdir -p -m 0700 -- "$servers" 2>/dev/null || [[ -L $servers || ! -O $servers ]] ||
+    ! { exec {gate}<"$servers"; } 2>/dev/null || ! flock -w 10 "$gate"; then
     reason="cannot lock $servers"
     return
   fi
   for entry in "$servers"/*; do
+    name=${entry##*/}
+    [[ $name =~ ^[0-9]+\. ]] || continue
     { exec {lock}<"$entry"; } 2>/dev/null || continue
     if flock -n "$lock"; then
       rm -rf -- "$entry"
     else
-      entry=${entry##*/}
-      taken=$((taken + ${entry%%.*}))
+      taken=$((taken + 10#${name%%.*}))
     fi
     exec {lock}<&-
   done
-  measure
-  if ((taken + room > total || room > free)); then
-    reason="$shm has $free of $total MiB free, its servers may use $taken MiB, and this one needs $room MiB"
+  free=$(free_mib)
+  if ((taken + room > free)); then
+    reason="$shm has $free MiB free, the servers that run there may use $taken MiB, and this one needs $room MiB"
   elif memory=$(mktemp -d "$servers/$room.XXXXXXXX" 2>/dev/null); then
     exec {held}<"$memory"
     flock -n "$held"
@@ -50,21 +47,21 @@ take_memory() {
 }
 
 finish() {
+  local free
   [[ -n $memory ]] || return 0
-  measure
+  free=$(free_mib)
   if ((free < 4)); then
-    printf 'ClickHouse: %s is full: %d of %d MiB free, and this server used %s of its %d MiB; a statement that found no space failed for that\n' \
-      "$shm" "$free" "$total" "$(du -sm -- "$memory" 2>/dev/null | cut -f1)" "$room" >&2
+    printf 'ClickHouse: %s is full: %d MiB free, and this server used %s of its %d MiB; a statement that found no space failed for that\n' \
+      "$shm" "$free" "$(du -sm -- "$memory" 2>/dev/null | cut -f1)" "$room" >&2
   fi
   rm -rf -- "$memory"
 }
 
 stop() {
   trap '' HUP INT TERM
-  local pid=${!:-}
-  [[ -n $pid ]] || exit "$1"
-  kill -TERM "$pid" 2>/dev/null || true
-  wait "$pid"
+  [[ -n $server ]] || exit "$1"
+  kill -TERM "$server" 2>/dev/null || true
+  wait "$server"
   exit
 }
 
@@ -82,4 +79,5 @@ if [[ -n $reason ]]; then
 fi
 printf 'ClickHouse: using tmpfs: %s\n' "$memory" >&2
 CLICKHOUSE_RUNTIME_DIR="$memory" "$launcher" &
-wait "$!"
+server=$!
+wait "$server"
