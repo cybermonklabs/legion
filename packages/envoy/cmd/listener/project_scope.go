@@ -171,31 +171,34 @@ func (s *edgeScope) showsIssue(issue string) bool {
 	return ok
 }
 
-func (s *edgeScope) showsAgentConfirmed(ctx context.Context, sessions *session.SessionRegistry, agent legionagents.Agent) (legionagents.Agent, bool, error) {
+func (s *edgeScope) showsAgentConfirmed(ctx context.Context, sessions *session.SessionRegistry, agent legionagents.Entry) (bool, error) {
 	if s == nil {
-		return agent, true, nil
+		return true, nil
 	}
 	project, ok := issueOfProjects(agent.Issue, s.projects)
 	if !ok {
-		return legionagents.Agent{}, false, nil
+		return false, nil
 	}
 	shown, err := sessionInProject(ctx, sessions, agent.SessionID, project)
 	if err != nil {
-		return legionagents.Agent{}, false, s.confirmUnanswered(agent.SessionID, err)
+		return false, s.confirmUnanswered(agent.SessionID, err)
+	}
+	return shown, nil
+}
+
+func (s *edgeScope) replacementConfirmed(ctx context.Context, sessions *session.SessionRegistry, agent legionagents.Agent) (legionagents.Agent, error) {
+	if s == nil || agent.ReplacedBy == nil {
+		return agent, nil
+	}
+	project, _ := issueOfProjects(agent.Issue, s.projects)
+	shown, err := sessionInProject(ctx, sessions, *agent.ReplacedBy, project)
+	if err != nil {
+		return legionagents.Agent{}, s.confirmUnanswered(*agent.ReplacedBy, err)
 	}
 	if !shown {
-		return legionagents.Agent{}, false, nil
+		agent.ReplacedBy, agent.ReplacedAt = nil, nil
 	}
-	if agent.ReplacedBy != nil {
-		replaced, err := sessionInProject(ctx, sessions, *agent.ReplacedBy, project)
-		if err != nil {
-			return legionagents.Agent{}, false, s.confirmUnanswered(*agent.ReplacedBy, err)
-		}
-		if !replaced {
-			agent.ReplacedBy, agent.ReplacedAt = nil, nil
-		}
-	}
-	return agent, true, nil
+	return agent, nil
 }
 
 func (s *edgeScope) confirmUnanswered(sessionID string, err error) error {
@@ -204,19 +207,42 @@ func (s *edgeScope) confirmUnanswered(sessionID string, err error) error {
 	return &edgeHolderHidden{text: "confirm a session's stored record from the bucket's stream leader", err: err}
 }
 
-func (s *edgeScope) agentsConfirmed(ctx context.Context, sessions *session.SessionRegistry, agents []legionagents.Agent) ([]legionagents.Agent, error) {
-	if s == nil {
-		return agents, nil
+func (s *edgeScope) malformedConfirmed(ctx context.Context, sessions *session.SessionRegistry, issue string, err error) error {
+	var malformed legionagents.MalformedEntriesError
+	if s == nil || !errors.As(err, &malformed) {
+		return err
+	}
+	for _, entry := range malformed {
+		shown, confErr := s.showsAgentConfirmed(ctx, sessions, legionagents.Entry{SessionID: entry.SessionID, Issue: issue})
+		if confErr != nil {
+			return confErr
+		}
+		if shown {
+			return entry.Err
+		}
+		s.logger.Warn("edge listener left out a Legion agent registry entry that does not decode, of a session it does not show",
+			slog.String("session_id", entry.SessionID), slog.String("error", entry.Err.Error()))
+	}
+	return nil
+}
+
+func (s *edgeScope) agentsConfirmed(ctx context.Context, sessions *session.SessionRegistry, issue string, agents []legionagents.Agent, err error) ([]legionagents.Agent, error) {
+	if err = s.malformedConfirmed(ctx, sessions, issue, err); err != nil || s == nil {
+		return agents, err
 	}
 	shown := agents[:0]
 	for _, agent := range agents {
-		agent, ok, err := s.showsAgentConfirmed(ctx, sessions, agent)
+		ok, err := s.showsAgentConfirmed(ctx, sessions, agent.LegionAgentEntry)
 		if err != nil {
 			return nil, err
 		}
-		if ok {
-			shown = append(shown, agent)
+		if !ok {
+			continue
 		}
+		if agent, err = s.replacementConfirmed(ctx, sessions, agent); err != nil {
+			return nil, err
+		}
+		shown = append(shown, agent)
 	}
 	return shown, nil
 }

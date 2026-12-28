@@ -78,13 +78,11 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 		return nil, fmt.Errorf("%w: %w", errLegionEntryUnread, errLegionRegistryNotOpen)
 	}
 	agent, answers, err := h.answeringAgent(ctx, target)
+	if errors.Is(err, errHiddenAgent) || errors.Is(err, errPrivateProjectsUnknown) {
+		return nil, err
+	}
 	if held && agent == nil && err != nil {
 		return nil, fmt.Errorf("%w: %w", errLegionEntryUnread, err)
-	}
-	if agent != nil {
-		if refusal := target.hold.agentRefusal(*agent); refusal != nil {
-			return nil, refusal
-		}
 	}
 	if !handsOff {
 		return nil, nil
@@ -256,19 +254,26 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	}
 	ctx, cancel := clock.WithShownTimeout(h.clk(), ctx, legionRegistryReadBound())
 	defer cancel()
-	agent, err := agents.Get(ctx, target.session)
-	read := entryRead(agent, err)
+	agent, err := agents.Entry(ctx, target.session)
 	if target.read != nil {
-		*target.read = read
+		*target.read = entryRead(agent, err)
 	}
 	if errors.Is(err, legionagents.ErrNotFound) || errors.Is(err, legionagents.ErrInvalid) {
 		return nil, false, nil
+	}
+	if err == nil || errors.Is(err, legionagents.ErrMalformedRecord) {
+		if refusal := target.hold.agentRefusal(agent); refusal != nil {
+			if errors.Is(refusal, errHiddenAgent) {
+				warnMalformedEntryHidden(h.logger, target.session, err)
+			}
+			return nil, false, refusal
+		}
 	}
 	if err != nil {
 		return nil, false, err
 	}
 	answers, err = legionProjectAnswers(ctx, agents, agent.LegionProject)
-	return read.entry, answers, err
+	return &agent, answers, err
 }
 
 func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, state session.State, hold *privateHold) bool {
@@ -276,8 +281,8 @@ func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, s
 	if notGone(state) || !h.mayHandOff(target) {
 		return false
 	}
-	agent, answers, err := h.answeringAgent(ctx, target)
-	if agent != nil && target.hold.agentRefusal(*agent) != nil {
+	_, answers, err := h.answeringAgent(ctx, target)
+	if errors.Is(err, errHiddenAgent) || errors.Is(err, errPrivateProjectsUnknown) {
 		return false
 	}
 	if err != nil {

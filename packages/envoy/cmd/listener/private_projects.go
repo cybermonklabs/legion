@@ -491,24 +491,6 @@ func (h *privateHold) agentRefusal(agent legionagents.Entry) error {
 	return nil
 }
 
-func (h *privateHold) shownAgents(agents []legionagents.Agent) ([]legionagents.Agent, error) {
-	if h == nil {
-		return agents, nil
-	}
-	shown := agents[:0]
-	for _, agent := range agents {
-		err := h.agentRefusal(agent.LegionAgentEntry)
-		switch {
-		case errors.Is(err, errHiddenAgent):
-		case err != nil:
-			return nil, err
-		default:
-			shown = append(shown, agent)
-		}
-	}
-	return shown, nil
-}
-
 func (h *privateHold) holdsRole(key string) bool {
 	project, _ := contracts.ParseRoleClaimKey(key)
 	refused, err := h.refuses(project)

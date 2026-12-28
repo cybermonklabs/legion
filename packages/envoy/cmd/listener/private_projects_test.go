@@ -464,6 +464,7 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 			token := rig.namedToken(privIntruder, "INFRA")
 			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the INFRA session's registration")
 			rig.placeElsewhere(t, privOwner, "PRIV")
+			withLegionAgent(t, rig.deps, legionAgentEntry("ses_infra_agent", "INFRA-3", "architect"))
 			row.blind()
 			t.Cleanup(func() { offset.Store(0) })
 			for name, answer := range map[string]*httptest.ResponseRecorder{
@@ -475,6 +476,8 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 				"the list of sessions":                 rig.call(t, http.MethodGet, token, "/v1/sessions", ""),
 				"the list of interests":                rig.call(t, http.MethodGet, token, "/v1/interests/", ""),
 				"a send to PRIV's session":             rig.sendTo(t, token, privOwner),
+				"the agents of an issue of PRIV":       rig.call(t, http.MethodGet, token, "/v1/legion/agents?issue=PRIV-7", ""),
+				"the agents of a role of PRIV":         rig.call(t, http.MethodGet, token, "/v1/legion/agents/roles/"+privRole, ""),
 			} {
 				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, privateProjectsUnknown, name)
 				if answer.Header().Get("Retry-After") != "1" {
@@ -484,6 +487,7 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 			requireStatus(t, rig.claimAs(t, token, privIntruder, "legion-infra-infra-3-architect"), http.StatusOK, "a claim of INFRA's own role")
 			requireStatus(t, rig.claimAs(t, token, privIntruder, "lead-reviewer"), http.StatusOK, "a claim of a role of no project")
 			requireStatus(t, rig.subscribe(t, token, privIntruder, "notifications.dispatch.issue.INFRA.>"), http.StatusOK, "a registration of INFRA's own topic")
+			requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/legion/agents?issue=INFRA-3", ""), http.StatusOK, "the agents of INFRA's own issue")
 			for name, call := range rig.services(t) {
 				for _, path := range []string{"/v1/sessions", "/v1/interests/", "/v1/registry/" + privOwner, "/v1/roles/" + privRole} {
 					if answer := call(http.MethodGet, path, ""); answer.Code == http.StatusServiceUnavailable {
