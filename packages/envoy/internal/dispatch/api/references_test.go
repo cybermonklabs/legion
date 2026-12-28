@@ -363,6 +363,74 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	})
 }
 
+func TestScopedIssueReferencesBudgetStartsWithTheLinks(t *testing.T) {
+	t.Parallel()
+	for _, phase := range []string{"lookup", "links"} {
+		t.Run(phase, func(t *testing.T) {
+			t.Parallel()
+			trace := &closureReadTrace{}
+			want := http.StatusServiceUnavailable
+			if phase == "lookup" {
+				trace.holdSQL = issueRowWithProgressStatement
+				want = http.StatusOK
+			}
+			fake := clocktest.New(time.Now())
+			handler, _, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
+			createReferenceAPIProject(t, handler, "CORE")
+			issue := createReferenceAPIIssue(t, handler, "CORE")
+			held, release := trace.holdRead(t)
+			answered := startRead(t, handler, "/api/v1/issues/"+issue.Key+"/references?graph=true")
+			awaitReadHeld(t, held, answered, phase)
+			fake.Advance(referencesClosureBound)
+			release()
+			response := testwait.Receive(t, "the scoped references answer after "+phase, answered)
+			if response.Code != want {
+				t.Fatalf("delayed %s: status=%d, want %d: %s", phase, response.Code, want, response.Body)
+			}
+			if phase == "links" && (decodeBody[apiErrorBody](t, response).Code != "REFERENCES_TIMEOUT" || response.Header().Get("ETag") != "") {
+				t.Errorf("expected a timeout with no partial answer: %s", response.Body)
+			}
+		})
+	}
+}
+
+func TestIssueReferenceLookupDoesNotSpendTheLinkBudget(t *testing.T) {
+	t.Parallel()
+	for _, route := range []struct{ name, version, query string }{
+		{"ordinary", "v1", ""},
+		{"page", "v1", "?direction=in"},
+		{"linked_from", "v2", "?relation=linked_from"},
+	} {
+		for _, phase := range []string{"lookup", "links"} {
+			t.Run(route.name+"/"+phase, func(t *testing.T) {
+				t.Parallel()
+				trace := &closureReadTrace{}
+				want := http.StatusServiceUnavailable
+				if phase == "lookup" {
+					trace.holdSQL = "from public.issues i join public.projects p"
+					want = http.StatusOK
+				}
+				fake := clocktest.New(time.Now())
+				handler, _, _ := newTestServer(t, testServerOptions{settle: pastTheRun, clock: fake, tracer: trace, referencesBound: referencesClosureBound})
+				createReferenceAPIProject(t, handler, "CORE")
+				issue := createReferenceAPIIssue(t, handler, "CORE")
+				held, release := trace.holdRead(t)
+				answered := startRead(t, handler, "/api/"+route.version+"/issues/"+issue.Key+"/references"+route.query)
+				awaitReadHeld(t, held, answered, phase)
+				fake.Advance(referencesClosureBound)
+				release()
+				response := testwait.Receive(t, "the references answer after "+phase, answered)
+				if response.Code != want {
+					t.Fatalf("delayed %s: status=%d, want %d: %s", phase, response.Code, want, response.Body)
+				}
+				if phase == "links" && (decodeBody[apiErrorBody](t, response).Code != "REFERENCES_TIMEOUT" || response.Header().Get("ETag") != "") {
+					t.Errorf("expected a timeout with no partial answer: %s", response.Body)
+				}
+			})
+		}
+	}
+}
+
 const readBoundLeft = 200 * time.Millisecond
 
 func awaitReadHeld(t *testing.T, held <-chan struct{}, answered <-chan *httptest.ResponseRecorder, what string) {
@@ -389,6 +457,7 @@ type closureReadTrace struct {
 	rolledBack      bool
 	err             error
 	hold, beginHold *readHold
+	holdSQL         string
 }
 
 type readHold struct {
@@ -434,7 +503,10 @@ func (s *closureReadTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, 
 		s.conn, s.budgets = conn, append(s.budgets, gave)
 	case reading && data.SQL == "rollback":
 		s.rolledBack = true
-	case reading && s.hold != nil && !s.hold.taken:
+	case s.holdSQL != "" && s.hold != nil && !s.hold.taken && ctx.Value(readOfTheTest{}) != nil &&
+		(data.SQL == s.holdSQL || (conn.PgConn().TxStatus() == 'T' && strings.Contains(strings.Join(strings.Fields(data.SQL), " "), s.holdSQL))):
+		hold, s.hold.taken = s.hold, true
+	case s.holdSQL == "" && reading && s.hold != nil && !s.hold.taken:
 		hold, s.hold.taken = s.hold, true
 	case s.beginHold != nil && !s.beginHold.taken && strings.HasPrefix(data.SQL, "begin") && ctx.Value(readOfTheTest{}) != nil:
 		hold, s.beginHold.taken = s.beginHold, true

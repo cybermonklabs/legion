@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -216,17 +217,43 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 	return kinds, ids, blockIDs, texts
 }
 
-func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
-	rows, err := q.Query(ctx, `
+var storedExcerptsSQL = sync.OnceValue(func() string {
+	return `
 		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text from refs r
 		join artifacts a on a.id = r.from_id::uuid
 		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
 		  and r.excerpt_text is not null and r.excerpt_version is not null
 		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-		  and `+citingDocumentNotOwedWhole+`
-		  and `+VisibleKind("artifact", "a.ref_key", "$3")+`
-		  and `+VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3")+`
-	`, toKind, toID, VisibilityArg(who))
+		  and ` + citingDocumentNotOwedWhole + `
+		  and ` + VisibleKind("artifact", "a.ref_key", "$3") + `
+		  and ` + VisibleKind("block", `a.ref_key || '#' || r.excerpt_block_id`, "$3") + `
+	`
+})
+
+// Queue the excerpts under the transaction's original deadline. PostgreSQL
+// arms a timeout when each statement starts, so the setting written here only
+// bounds the next statement. The left join arms it even with no excerpts.
+func queueMentionExcerpts(batch *pgx.Batch, timeout time.Duration, who model.Actor, query Query, stored map[string]model.GraphExcerpt) func() {
+	statement := `with saved as materialized (` + store.SaveStatementTimeout + `),
+		bounded as materialized (` + store.StatementTimeoutConfig(timeout) + ` from saved)
+		select excerpt.* from bounded left join (` + storedExcerptsSQL() + `) excerpt on true`
+	batch.Queue(statement, query.Kind, query.ID, VisibilityArg(who)).Query(func(rows pgx.Rows) error {
+		for rows.Next() {
+			var id, block, body *string
+			if err := rows.Scan(&id, &block, &body); err != nil {
+				return fmt.Errorf("scan reference excerpt: %w", err)
+			}
+			if id != nil && block != nil && body != nil {
+				stored[*id] = model.GraphExcerpt{BlockID: *block, Text: *body}
+			}
+		}
+		return rows.Err()
+	})
+	return func() { batch.Queue(store.RestoreStatementTimeout) }
+}
+
+func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
+	rows, err := q.Query(ctx, storedExcerptsSQL(), toKind, toID, VisibilityArg(who))
 	if err != nil {
 		return nil, fmt.Errorf("read reference excerpts: %w", err)
 	}

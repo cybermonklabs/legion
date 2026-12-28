@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The issue references response can include the caller's graph with `graph=true`.
+time: 2026-12-26T10:34:48Z
+custom:
+    Issue: issue-backlinks

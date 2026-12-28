@@ -471,8 +471,12 @@ func (s *server) carryViewer(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *server) holdUntilPrivate(what string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
 	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
-	return holdForFullMembers(what+" does not yet hold what it answers to the projects its caller sees, "+
-		"so it answers no restricted member", viewerOf, refuse, next)
+	return holdForFullMembers(untilPrivateRefusal(what), viewerOf, refuse, next)
+}
+
+func untilPrivateRefusal(what string) string {
+	return what + " does not yet hold what it answers to the projects its caller sees, " +
+		"so it answers no restricted member"
 }
 
 func holdForFullMembers(message string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -356,6 +357,12 @@ type linkRow struct {
 }
 
 func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins) (References, error) {
+	return ClosureWithStatusNames(ctx, q, who, issueKey, origins, nil)
+}
+
+// ClosureWithStatusNames defers generated comment names to a reader that can
+// check access to the issues named in the complete comment.
+func ClosureWithStatusNames(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins, recordStatus func(id, body string)) (References, error) {
 	argument, err := readerAccess(who)
 	if err != nil {
 		return References{}, err
@@ -374,6 +381,56 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 	if err != nil {
 		return References{}, fmt.Errorf("read the links into %s and its own content: %w", issueKey, err)
 	}
+	return resolveClosure(ctx, tagged, who, out, in, origins, recordStatus)
+}
+
+var (
+	pageLinks     = sync.OnceValue(func() string { return closureDirections(linksInQuery()) })
+	heldPageLinks = sync.OnceValue(func() string { return closureDirections(heldLinksInQuery()) })
+)
+
+func closureDirections(incoming string) string {
+	return `select false, outgoing.* from (` + linksOutQuery() + `) as outgoing
+		union all select true, incoming.* from (` + incoming + `) as incoming`
+}
+
+// PageClosure reads both directions under one statement deadline. Pages need
+// both sets to classify reciprocal links before choosing the requested rows.
+func PageClosure(ctx context.Context, q store.Queryer, who model.Actor, issueKey string, origins text.Origins, recordStatus func(id, body string)) (References, error) {
+	argument, err := readerAccess(who)
+	if err != nil {
+		return References{}, err
+	}
+	args, statement := closureArgs(issueKey, who), pageLinks()
+	if argument != nil {
+		args, statement = append(args, argument), heldPageLinks()
+	}
+	tagged := taggedQueryer{q}
+	rows, err := tagged.Query(ctx, statement, args...)
+	if err != nil {
+		return References{}, fmt.Errorf("read the links of %s: %w", issueKey, err)
+	}
+	defer rows.Close()
+	var out, in []linkRow
+	for rows.Next() {
+		var incoming bool
+		var link linkRow
+		if err := rows.Scan(&incoming, &link.kind, &link.id, &link.kinds, &link.via.Kind, &link.via.ID, &link.movedTo); err != nil {
+			return References{}, err
+		}
+		if incoming {
+			in = append(in, link)
+		} else {
+			out = append(out, link)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return References{}, err
+	}
+	return resolveClosure(ctx, tagged, who, out, in, origins, recordStatus)
+}
+
+func resolveClosure(ctx context.Context, tagged taggedQueryer, who model.Actor, out, in []linkRow, origins text.Origins, recordStatus func(id, body string)) (References, error) {
 	lookups := make([]edgeRow, 0, len(out)+len(in))
 	for _, rows := range [...][]linkRow{out, in} {
 		for _, row := range rows {
@@ -406,8 +463,8 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 	slices.SortFunc(members, func(left, right Member) int { return strings.Compare(left.RefKey, right.RefKey) })
 	return References{
 		Members:    members,
-		Links:      related(out, nodes, origins),
-		LinkedFrom: related(in, nodes, origins),
+		Links:      related(out, nodes, origins, recordStatus),
+		LinkedFrom: related(in, nodes, origins, recordStatus),
 	}, nil
 }
 
@@ -427,7 +484,7 @@ func readLinkRows(ctx context.Context, q store.Queryer, statement string, args [
 	})
 }
 
-func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Origins) []model.ReferenceLink {
+func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Origins, recordStatus func(id, body string)) []model.ReferenceLink {
 	list := make([]model.ReferenceLink, 0, len(rows))
 	listed := make(map[[2]string]int, len(rows))
 	for _, row := range rows {
@@ -447,7 +504,14 @@ func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Orig
 			continue
 		}
 		listed[key] = len(list)
-		list = append(list, model.ReferenceLink{Node: node.GraphNode, Name: node.name(origins), Kinds: row.kinds, Via: row.via})
+		var name string
+		if recordStatus != nil && node.Kind == "comment" && len(node.MadeBy) == 1 &&
+			contracts.IsDispatchStatusCommentActor(node.MadeBy[0].Kind, node.MadeBy[0].ID) {
+			recordStatus(node.ID, node.text)
+		} else {
+			name = node.name(origins)
+		}
+		list = append(list, model.ReferenceLink{Node: node.GraphNode, Name: name, Kinds: row.kinds, Via: row.via})
 	}
 	slices.SortFunc(list, func(left, right model.ReferenceLink) int {
 		return cmp.Or(strings.Compare(left.Node.Kind, right.Node.Kind), strings.Compare(left.Node.ID, right.Node.ID))

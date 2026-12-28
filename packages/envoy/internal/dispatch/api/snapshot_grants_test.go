@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -105,6 +107,144 @@ func seedSnapshotReader(t *testing.T, database *store.Store) {
 		insert into people (email, member_kind) values ($1, 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind
 	`, snapshotReader)
+}
+
+type beforeReferenceSnapshot struct{ afterTheViewerRead }
+
+func (h *beforeReferenceSnapshot) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if _, ok := ctx.Value(requestViewerKey{}).(*lazyViewer); ok &&
+		strings.HasPrefix(data.SQL, "begin isolation level repeatable read") && h.armed.CompareAndSwap(true, false) {
+		h.act()
+		h.ran.Store(true)
+	}
+	return h.afterTheViewerRead.TraceQueryStart(ctx, conn, data)
+}
+
+func (*beforeReferenceSnapshot) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (*beforeReferenceSnapshot) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
+func TestReferenceSnapshotsRecheckTheirTargets(t *testing.T) {
+	t.Parallel()
+	for _, route := range []string{"plain", "graph", "counts", "in", "out", "links", "linked_from", "members", "document-v1", "document-v2"} {
+		t.Run(route, func(t *testing.T) {
+			hook := &beforeReferenceSnapshot{}
+			rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+			seedSnapshotReader(t, rig.database)
+			target := rig.issue(t, privateTestProject, "Target of the read", map[string]any{"spec": "# Initial document\n"})
+			other := rig.issue(t, brokerTestProject, "Visible issue", map[string]any{"spec": "# Visible member\n"})
+			path := "/api/v1/issues/" + target + "/references"
+			document := strings.HasPrefix(route, "document-")
+			switch route {
+			case "graph":
+				path += "?graph=true"
+			case "counts":
+				path += "?counts=only"
+			case "in", "out":
+				path += "?direction=" + route
+			case "links", "linked_from", "members":
+				path = "/api/v2/issues/" + target + "/references?relation=" + route
+			case "document-v1", "document-v2":
+				path = "/api/" + strings.TrimPrefix(route, "document-") + "/references?to=" + url.QueryEscape("dispatch://"+target+"/spec")
+				if route == "document-v1" {
+					path += "&since=0"
+				}
+			}
+			read := func(tag string) *httptest.ResponseRecorder {
+				req := withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), snapshotReader)
+				if tag != "" {
+					req.Header.Set("If-None-Match", tag)
+				}
+				return rig.serve(req)
+			}
+			first := read("")
+			requireTaken(t, "visible target", first, http.StatusOK)
+			tag := first.Header().Get("ETag")
+			if !document || tag != "" {
+				if tag == "" {
+					t.Fatal("missing stable validator")
+				}
+				requireTaken(t, "unchanged target", read(tag), http.StatusNotModified)
+			}
+			hook.act = func() {
+				takeProjectFromTheReader(t, rig.database, rig.deps.Events, privateTestProject)
+				switch route {
+				case "in", "linked_from":
+					createReferenceAPIComment(t, rig.handler, other, "See dispatch://"+target)
+				case "document-v1", "document-v2":
+					createReferenceAPIComment(t, rig.handler, other, "See dispatch://"+target+"/spec")
+				default:
+					createReferenceAPIComment(t, rig.handler, target, "See dispatch://"+other+" and dispatch://"+other+"/spec")
+				}
+			}
+			before := hook.reads.Load()
+			hook.armed.Store(true)
+			lost := read(tag)
+			if !hook.ran.Load() || hook.reads.Load() <= before {
+				t.Fatalf("request never reached its reader snapshot: %d %s", lost.Code, lost.Body)
+			}
+			if lost.Code != http.StatusNotFound || lost.Header().Get("ETag") != "" || strings.Contains(lost.Body.String(), other) {
+				t.Errorf("target revoked before snapshot: status=%d, validator=%q", lost.Code, lost.Header().Get("ETag"))
+			}
+			hidden := read("")
+			requireTaken(t, "target stays hidden", hidden, http.StatusNotFound)
+			if lost.Body.String() != hidden.Body.String() {
+				t.Errorf("snapshot refusal %s differs from the usual hidden response %s", lost.Body, hidden.Body)
+			}
+			owner := rig.asPerson(t, http.MethodGet, path, nil)
+			requireTaken(t, "unchanged owner access", owner, http.StatusOK)
+			if first.Body.String() == owner.Body.String() {
+				t.Fatal("owner did not observe the post-revocation citation")
+			}
+		})
+	}
+}
+
+func TestRawReferencesRecheckMembershipDespiteAnExplicitGrant(t *testing.T) {
+	t.Parallel()
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			hook := &beforeReferenceSnapshot{}
+			rig := newPrivateProjectRig(t, testServerOptions{tracer: hook})
+			seedSnapshotReader(t, rig.database)
+			target := rig.issue(t, privateTestProject, "Granted target", nil)
+			rig.makePrivate(t)
+			ctx := t.Context()
+			tx, err := rig.database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			by := model.Actor{Kind: "user", ID: brokerTestPerson}
+			if _, _, err := access.AddPrincipal(ctx, tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, snapshotReader, by); err != nil {
+				t.Fatal(err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			read := func(path string) *httptest.ResponseRecorder {
+				return rig.serve(withPerson(brokerRequest(t, http.MethodGet, path, nil, "", ""), snapshotReader))
+			}
+			raw := "/api/" + version + "/references?to=" + url.QueryEscape("dispatch://"+target)
+			requireTaken(t, "full member reads the raw graph", read(raw), http.StatusOK)
+			hook.act = func() {
+				seedExec(t, rig.database, "keep the project grant but end full membership",
+					"update people set member_kind = 'restricted' where email = $1", snapshotReader)
+			}
+			hook.armed.Store(true)
+			changed := read(raw)
+			if !hook.ran.Load() {
+				t.Fatal("grant never changed before the snapshot")
+			}
+			restricted := read(raw)
+			requireTaken(t, "ordinary restricted refusal", restricted, http.StatusForbidden)
+			if changed.Code != restricted.Code || changed.Body.String() != restricted.Body.String() || changed.Header().Get("ETag") != "" {
+				t.Errorf("the raw snapshot did not enforce restricted membership: %d, expected %d %s", changed.Code, restricted.Code, restricted.Body)
+			}
+			for _, path := range []string{"/api/v1/issues/" + target + "/references?graph=true", "/api/v2/issues/" + target + "/references?relation=links"} {
+				requireTaken(t, "the same project grant still permits scoped reads", read(path), http.StatusOK)
+			}
+		})
+	}
 }
 
 // A delivery rank holds the issues it reads to the grants of its own snapshot: the reader loses
