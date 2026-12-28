@@ -41,9 +41,12 @@ export function CappedGroup({
   name,
   onOpenChange,
   open: heldOpen,
+  ...marks
 }: {
   children: ReactNode;
   className?: string;
+  "data-list-part"?: string;
+  "data-list-form"?: string;
   label: string;
   list?: string;
   max?: number;
@@ -80,6 +83,7 @@ export function CappedGroup({
       </button>
     );
   const attributes = {
+    ...marks,
     className,
     "data-layout-group": name,
     "data-layout-max": max === LAYOUT_GROUP_MAX ? undefined : max,

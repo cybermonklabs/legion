@@ -48,7 +48,7 @@ func (p *Provider) VerifyMachineToken(ctx context.Context, tokenType, raw string
 	if !ok || tt.ActorOnly || !tt.Configured() {
 		return exchange.Claims{}, fmt.Errorf("%w: the token type %q is not one this broker exchanges", ErrMachineTokenInvalid, tokenType)
 	}
-	keysCtx := exchangeKeysContext(ctx, p.exchange.KeysWaitArm)
+	keysCtx := exchangeKeysContext(ctx, p.exchange.KeysWaitArm, readLimit(p.exchange.KeysReadLimit))
 	validate := keyFunc(keysCtx, tt.Keys)
 	if len(tt.Issuers) > 0 {
 		validate = issuersKeyFunc(keysCtx, tt.Issuers)
@@ -129,15 +129,18 @@ func (p *Provider) PaneRegistrar(principal string) bool {
 // VerifyMachineToken answered, proving the key whose thumbprint is jkt may trade under session, as
 // the machine's write of generation (oauthstore.Store.RegisterPaneSession). The caller holds
 // session, jkt and generation to their shape first: the route's decode refuses any other. A
-// machine BROKER_PANE_REGISTRARS does not list is refused ErrPaneRegistrarNotListed; one whose
-// exchange entry names no person or gives a job list, whose panes paneDecision would refuse every
-// trade, ErrMachineRefused; and a session that is another caller's own, a Legion daemon's, a
-// person's pod's or the one the machine's entry fixes, exchange.ErrSessionInvalid, in the words the
-// pod-session registration refuses such a name in. A name bound to another machine is the store's
-// *oauthstore.PaneSessionHeldError.
+// machine BROKER_PANE_REGISTRARS does not list is refused ErrPaneRegistrarNotListed; the actor
+// pilot, and one whose exchange entry names no person or gives a job list, whose panes paneDecision
+// would refuse every trade, ErrMachineRefused; and a session that is another caller's own, a Legion
+// daemon's, a person's pod's or the one the machine's entry fixes, exchange.ErrSessionInvalid, in
+// the words the pod-session registration refuses such a name in. A name bound to another machine
+// is the store's *oauthstore.PaneSessionHeldError.
 func (p *Provider) RegisterPaneSession(ctx context.Context, machine, session, jkt string, generation int64) (oauthstore.PaneSessionRegistration, error) {
 	if !p.PaneRegistrar(machine) {
 		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: %s is not listed to register pane sessions (BROKER_PANE_REGISTRARS)", ErrPaneRegistrarNotListed, machine)
+	}
+	if p.isActorPilot(machine) {
+		return oauthstore.PaneSessionRegistration{}, fmt.Errorf("%w: %s is the actor pilot (BROKER_ACTOR_PILOT), whose credentials come only from its actor binding", ErrMachineRefused, machine)
 	}
 	listing, listed := p.exchange.Registry.Policy().Listed(machine)
 	if !paneEntry(listing, listed) {
@@ -181,7 +184,8 @@ func (p *Provider) ReleasePaneSession(ctx context.Context, machine, session stri
 //
 // Every refusal but one is 400 invalid_grant, in one sentence that names S and nothing else, so a
 // caller cannot tell an unregistered session, a released one, a registration bound to another key,
-// an entry that no longer qualifies, the entry's own fixed session and a legion-daemon: name apart.
+// an entry that no longer qualifies, the entry's own fixed session, a legion-daemon: name and the
+// actor pilot's machine apart.
 // A trade proved with a key other than the registration's also logs a WARN line naming M, S and
 // both thumbprints, since that refusal is the one the key exists to make. The one other refusal is
 // of a request for projects the entry does not give, refused as the entry's own trade refuses it.
@@ -190,7 +194,7 @@ func (p *Provider) paneDecision(ctx context.Context, request oauth2.Requester, p
 	form := request.GetRequestForm()
 	machine, session := form.Get("subject_token"), form.Get(oauthwire.FormSession)
 	refused := oauth2.ErrInvalidGrant.WithHint("No live pane session registration admits this trade's session for this machine and the key this trade proved: a pane trades only under the session its box's daemon registered for its key.")
-	if presented == "" || machine == "" || !exchange.ValidSession(session) || exchange.DaemonNamed(session) {
+	if presented == "" || machine == "" || !exchange.ValidSession(session) || exchange.DaemonNamed(session) || p.isActorPilot(machine) {
 		return exchange.Claims{}, refused
 	}
 	bound, err := p.store.PaneSessionRegistered(ctx, machine, session)

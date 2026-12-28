@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -296,7 +297,7 @@ func requireHandOverOfAGoneSession(t *testing.T, rig *relayRig, sessionID, went 
 	return logs
 }
 
-func answerReceived(relayedFrame) []string { return []string{relayReplyReceived} }
+func answerReceived(relayedFrame) []string { return []string{bus.RelayReplyReceived} }
 
 func instanceRegistration(t *testing.T, sessionID, epoch, instanceID string) string {
 	t.Helper()

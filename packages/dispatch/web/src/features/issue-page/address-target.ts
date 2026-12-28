@@ -20,7 +20,7 @@ import {
   useItemLanding,
 } from "../issue/useItemLanding";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { askQuery, commentQuery, messageQuery, referencesQuery } from "../refs/reference-target";
+import { askQuery, commentQuery, messageQuery, referenceNodeQuery } from "../refs/reference-target";
 import { prefixReference } from "../refs/text-references";
 import { type AddressTarget, historyItem, type IssueAddress, pathToTarget } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
@@ -129,7 +129,7 @@ export interface ConversationReads {
 }
 
 function landingReadKey(route: ItemRoute): QueryKey {
-  if (isIdPrefix(route.id)) return referencesQuery(prefixReference(route)).queryKey;
+  if (isIdPrefix(route.id)) return referenceNodeQuery(prefixReference(route)).queryKey;
   if (route.kind === "ask") return askQuery(route.id).queryKey;
   if (route.kind === "comment") return commentQuery(route.id).queryKey;
   return messageQuery(route.key, route.id).queryKey;

@@ -4,7 +4,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -12,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
@@ -42,14 +42,14 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	bucket := func(replicas int) *natsgo.KeyValueConfig {
 		return &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Replicas: replicas}
 	}
-	listener, listenerJS, listenerErrs := connectGranted(t, cluster.URL(), listenerSeed, 10*time.Second)
+	listener, listenerJS, listenerErrs := connectGrantedWith(t, cluster.URL(), listenerSeed, natsgo.MaxWait(bus.RequestTimeout))
 	cluster.CreateKeyValue(t, listener, bucket(1))
 	testnats.AwaitStreamCopies(t, adminJS, bucketStream, 1)
 
-	refused, err := bus.Connect(cluster.URLs(), bus.WithEnvironment(testnats.SeedOnly(refusedSeed)))
+	refused, err := bus.Connect(cluster.URLs(), bus.WithEnvironment(testnats.SeedOnly(refusedSeed)), bus.WithStartHangGuard(testwait.UntilGiveUp(t)))
 	require.NoError(t, err)
 	t.Cleanup(refused.Close)
-	refusedJS, err := refused.Conn.JetStream(natsgo.MaxWait(2 * time.Second))
+	refusedJS, err := refused.Conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	_, err = bus.EnsureKeyValue(t.Context(), refused.Conn, refusedJS, bucket(3))
 	require.ErrorIs(t, err, bus.ErrPublishDenied, "a client without the bucket's stream update raised it, or its raise did not end at the refusal")
@@ -61,7 +61,7 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	_, err = bus.EnsureKeyValue(t.Context(), listener, listenerJS, bucket(3))
 	require.NoError(t, err, "a client holding ListenerPermissions could not raise the bucket")
 	testnats.AwaitStreamCopies(t, adminJS, bucketStream, 3)
-	require.NoError(t, listener.Flush())
+	require.NoError(t, listener.FlushWithContext(testnats.Context(t)))
 	select {
 	case err := <-listenerErrs:
 		t.Fatalf("the server refused the listener's grant something: %v", err)
@@ -69,12 +69,7 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	}
 }
 
-func connectGranted(t *testing.T, uri, seed string, maxWait time.Duration) (*natsgo.Conn, natsgo.JetStreamContext, <-chan error) {
-	t.Helper()
-	return connectGrantedWith(t, uri, seed, natsgo.MaxWait(maxWait))
-}
-
-func connectGrantedWith(t *testing.T, uri, seed string, wait natsgo.JSOpt) (*natsgo.Conn, natsgo.JetStreamContext, <-chan error) {
+func connectGranted(t *testing.T, uri, seed string) (*natsgo.Conn, <-chan error) {
 	t.Helper()
 	errs := make(chan error, 16)
 	conn, err := testnats.ConnectSeed(t, uri, seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
@@ -85,6 +80,12 @@ func connectGrantedWith(t *testing.T, uri, seed string, wait natsgo.JSOpt) (*nat
 	}))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
+	return conn, errs
+}
+
+func connectGrantedWith(t *testing.T, uri, seed string, wait natsgo.JSOpt) (*natsgo.Conn, natsgo.JetStreamContext, <-chan error) {
+	t.Helper()
+	conn, errs := connectGranted(t, uri, seed)
 	js, err := conn.JetStream(wait)
 	require.NoError(t, err)
 	return conn, js, errs

@@ -4,12 +4,10 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -41,19 +39,9 @@ func (e *Engine) sendOwedOn(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return e.SendOwedEntry(ctx, tx, s, role, entry)
 }
 
-func (e *Engine) repairSilenceOn(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.RoleRun, entry record.Run,
-	fact intake.WorkerSilent, now time.Time,
-) error {
-	s, err := e.PromotedScope(ctx, tx, issue, fact.Role)
-	if err != nil {
-		return err
-	}
-	return e.repairSilence(ctx, tx, s, issue, run, entry, fact, now)
-}
-
-func (e *Engine) ownerOn(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, run record.RoleRun) (suspendedOwner, error) {
+func (e *Engine) ownerOn(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, run record.RoleRun) (queuedOwner, error) {
 	s, err := e.PromotedScope(ctx, tx, issue, role)
-	return suspendedOwner{scope: s, root: issue, role: role, run: run}, err
+	return queuedOwner{scope: s, root: issue, role: role, run: run}, err
 }
 
 func agentClaim(t *testing.T, key string, agent claim.Agent) claim.Token {

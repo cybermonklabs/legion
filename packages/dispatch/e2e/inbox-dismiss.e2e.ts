@@ -175,8 +175,7 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     await expect(rows).toHaveCount(3);
     await expectSidebarInboxCount(page, 3);
     expect(await bandHeadings(page)).toEqual(["P2 (2)", "No priority (1)"]);
-    expect(await typeFilterCount(page, "Comment")).toBe(1);
-    expect(await typeFilterCount(page, "Agent message")).toBe(1);
+    expect(await typeFilterCount(page, "Threads")).toBe(2);
 
     await selectRow(page, replyRowId(seeded.reply));
     const control = page.locator(`[data-inbox-dismiss="${replyRowId(seeded.reply)}"]`);
@@ -198,8 +197,7 @@ test("the row's Dismiss takes a thread out of the list, the counts and the Inbox
     await expectSidebarInboxCount(page, 2);
 
     expect(await bandHeadings(page)).toEqual(["P2 (1)", "No priority (1)"]);
-    expect(await typeFilterCount(page, "Comment")).toBe(0);
-    expect(await typeFilterCount(page, "Agent message")).toBe(1);
+    expect(await typeFilterCount(page, "Threads")).toBe(1);
 
     await expect.poll(async () => dismissedThreads()).toBe(1);
     expect(await inboxThreads()).toBe(1);

@@ -76,8 +76,8 @@ export function documentTexts(nodes: Locator): Promise<string[]> {
   );
 }
 
-export function authorship(block: Locator): Promise<[string, string | null][]> {
-  return block.evaluate((root) => {
+function authorshipIn(target: Element | Element[]): [string, string | null][][] {
+  return (Array.isArray(target) ? target : [target]).map((root) => {
     const runs: [string, string | null][] = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
@@ -91,6 +91,15 @@ export function authorship(block: Locator): Promise<[string, string | null][]> {
     }
     return runs;
   });
+}
+
+export async function authorship(block: Locator): Promise<[string, string | null][]> {
+  const [runs] = await block.evaluate(authorshipIn);
+  return runs;
+}
+
+export function authorships(blocks: Locator): Promise<[string, string | null][][]> {
+  return blocks.evaluateAll(authorshipIn);
 }
 
 export function connectedDot(scope: Page | Locator): Locator {
@@ -483,7 +492,7 @@ export interface DocumentSocketClose {
 export interface DocumentTransport {
   hold(): void;
   holdServerFrames(): void;
-  release(): Promise<void>;
+  release(): Promise<number>;
   releaseServerFrames(): Promise<void>;
   sever(): Promise<void>;
   closes(): readonly DocumentSocketClose[];
@@ -505,6 +514,8 @@ export interface DocumentTransport {
   ): { readonly update: number; readonly step2: number };
 }
 
+/**
+ */
 export async function documentTransport(
   page: Page,
   { holding = false }: { holding?: boolean } = {}
@@ -672,9 +683,11 @@ export async function documentTransport(
     },
     release: async () => {
       releasing = true;
-      for (const connectHeld of connects.splice(0)) {
+      const held = connects.splice(0);
+      for (const connectHeld of held) {
         connectHeld();
       }
+      return held.length;
     },
     releaseServerFrames: async () => {
       holdingServerFrames = false;

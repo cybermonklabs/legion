@@ -25,6 +25,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/appops"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
@@ -48,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 type Config struct {
@@ -110,8 +113,9 @@ type Config struct {
 	DispatchSignIn bool
 	// BROKER_EDGE_LISTEN_ADDR: the host:port the broker's edge binds, a fourth port of the same
 	// process, bound and drained with the API's. Its port is a decimal number, and it is refused
-	// when that number is the port of BROKER_LISTEN_ADDR, BROKER_METRICS_LISTEN_ADDR or
-	// BROKER_AIRLOCK_LISTEN_ADDR, each read as the bind reads it, so 013382 is 13382. The edge is
+	// when that number is the port of BROKER_LISTEN_ADDR, BROKER_METRICS_LISTEN_ADDR,
+	// BROKER_AIRLOCK_LISTEN_ADDR or BROKER_AIRLOCK_TLS_LISTEN_ADDR, each read as the bind reads it,
+	// so 013382 is 13382. The edge is
 	// what a caller outside the deployment's private network reaches through a public load
 	// balancer, and it serves three routes and no other: POST /v1/oauth/device_authorization,
 	// POST /v1/oauth/token and GET /healthz; any other method on the two login paths is 405. On
@@ -274,6 +278,16 @@ type Config struct {
 	// the API's. Bound only when BROKER_PROFILES_FILE declares a kind or holds a dpop block; a
 	// deployment with neither, or with no profiles file, binds no proxy port.
 	AirlockListenAddr string
+	// BROKER_AIRLOCK_TLS_LISTEN_ADDR, BROKER_AIRLOCK_TLS_CERT_FILE, BROKER_AIRLOCK_TLS_KEY_FILE: a
+	// second airlock port that takes proxy requests inside TLS, with the PEM certificate and key it
+	// presents. An Agent Substrate actor's egress gateway passes our services only as TLS with a
+	// matching server name, so an actor reaches the airlock only here. This port carries only hosts
+	// a grant binds: the actor's egress policy stays its only allowlist. All three are set
+	// together, and only where BROKER_PROFILES_FILE gives the airlock a proxy port; unset, no
+	// second port is bound.
+	AirlockTLSListenAddr string
+	AirlockTLSCertFile   string
+	AirlockTLSKeyFile    string
 	// BROKER_AIRLOCK_PROXY_URL: the URL a command reaches the airlock's proxy port at, which
 	// every release of a name behind the airlock carries, so the command points its HTTPS_PROXY
 	// at it. Required when BROKER_PROFILES_FILE declares a kind or holds a dpop block. With
@@ -331,6 +345,15 @@ type Config struct {
 	// start refuses the start. For the broker's local stack alone: refused with
 	// KUBERNETES_SERVICE_HOST set, and on a production start.
 	ProxyTestClockOffsetFile string
+	// BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE: a file holding a Go duration ("0s", "1s") the
+	// clock an introspection answer's valid_for is counted on (oauth.Config.IntrospectionNow) adds
+	// to the system's clock, read again at every reading of that clock as
+	// BROKER_PROXY_TEST_CLOCK_OFFSET_FILE's is, so a local check runs a broker whose clock is ahead
+	// of its holders' by writing the file. The OAuth library's own token-expiry checks keep the
+	// system's clock. A file that cannot be read or holds no duration at start refuses the start.
+	// For the broker's local stack alone: refused with KUBERNETES_SERVICE_HOST set, and on a
+	// production start.
+	IntrospectionTestClockOffsetFile string
 	// BROKER_PROXY_TEST_RENEWAL_MARGIN: how long before its intermediate's end a broker asks
 	// for the next one, a Go duration of 0 or more, in place of 2 days; check k27's negative
 	// control sets 0, where the pod asks only once its intermediate has ended. Needs
@@ -626,6 +649,11 @@ type Config struct {
 	// is signed, and the policy refuses such a secret value-malformed at its first read. Unset, no
 	// github-app-kms secret is bound and none is served.
 	KMSAppSecrets map[string]string
+	// BROKER_SERVICE_ACCOUNT_MINT_SOURCES: optional whitespace-separated PROFILE=account entries
+	// for Google access-token profiles. Each profile must have a target in
+	// BROKER_SERVICE_ACCOUNT_SECRETS. The broker impersonates the source before requesting the
+	// target's token. Unlisted profiles mint with the broker's default Google credentials.
+	GoogleMintSources map[string]string
 	// BROKER_SLACK_CHAIN_KMS_KEY: the Cloud KMS CryptoKey that encrypts and decrypts Slack
 	// login chains. Unset, the broker refuses every slack-login mint.
 	SlackChainKMSKey string
@@ -784,6 +812,19 @@ type Config struct {
 	// it lapses, so taking an entry out stops that registrar's new registrations at once and its
 	// old ones within 24 hours.
 	PodRegistrars api.PodRegistrars
+	// BROKER_RESTRICTED_POD_SERVICES: pod accounts that each have one registrar, whitespace-separated
+	// <service>=<pod account>=<registrar account> entries. An entry binds the pod account to the
+	// service, as BROKER_SERVICES does, and pairs it with its registrar, as BROKER_POD_REGISTRARS
+	// does; this map holds each pod account's one registrar. Refused at start, naming the setting:
+	// an entry without exactly two "=", a service that is not lowercase letters, digits and
+	// hyphens of at most 64, the service "shared", the owner of a secret nobody owns alone, or
+	// "person", the login service of every person's pod, an account of another form or a namespace's
+	// default account, a pod account named twice, one that BROKER_SERVICES binds or
+	// BROKER_POD_REGISTRARS names as a pod account, a service that is not registered, a registrar
+	// that is the pod account or does not log in as the service (BROKER_SERVICE_LOGINS), and a pod
+	// account that no exchange entry names with exactly one pod issuer. Unset or empty, it sets
+	// nothing.
+	PodEnrollmentRegistrars map[string]string
 	// BROKER_PANE_REGISTRARS: the machine identities whose box's daemon may register tmux pane
 	// sessions at POST /v1/oauth/exchange/pane-sessions, whitespace-separated accounts, each as
 	// BROKER_API_ACCOUNTS names one (a Kubernetes ServiceAccount subject,
@@ -800,6 +841,9 @@ type Config struct {
 	// or its machine releases it, so taking an entry out stops that machine's new registrations
 	// at once and its old ones within 24 hours.
 	PaneRegistrars []identity.Account
+	// BROKER_ACTOR_PILOT: optional account=subject=actor-uid=registrar=owner=project=person=session=audience binding for one dedicated Google identity.
+	// The registrar must be an existing service login. Do not list the pilot account in a VM service.
+	ActorPilot *exchange.ActorPilot
 	// BROKER_POD_OPERATORS: the Kubernetes accounts whose pods act for a person,
 	// whitespace-separated <email>=system:serviceaccount:<namespace>:<name> entries, such as
 	// ada@example.com=system:serviceaccount:example-ns:ada. The email is the person, in lower
@@ -958,26 +1002,34 @@ type Config struct {
 	// pair once no live pod runs as the old account. Unset, no account is paired.
 	SessionAccountPairs [][2]string
 	// BROKER_SESSION_HANDOVERS: declared handovers of retained session names, a JSON list of
-	// objects with exactly the string fields session, from, to and registrar. For example:
+	// objects with the string fields session, from, to and, for a pod's account, registrar. For
+	// example:
 	// [{"session":"example-session","from":"person:ada@example.com","to":"account:system:serviceaccount:example-ns:example-worker","registrar":"system:serviceaccount:example-ns:example-daemon"}].
 	// The token exchange lets the pod of to take session from from only after its existing
 	// registration and key checks prove registrar's live registration of that pod under that
 	// name, and only when the holder read under the name's row lock is exactly from. A later
-	// pod of the same account claims the name as its own. This is the reviewed configuration's
-	// declaration, never the holder's consent: whoever may change and deploy it may declare a
-	// handover from another principal.
+	// pod of the same account claims the name as its own. An entry whose to is a person,
+	// person:<login> with the login lowercased, names no registrar:
+	// [{"session":"example-session","from":"google:example-box@example-project.iam.gserviceaccount.com","to":"person:ada@example.com"}].
+	// Any claim by exactly that person, an enrollment or a token trade, takes the name, again only
+	// when the locked holder is exactly from: it is how a person takes back a name a machine's own
+	// identity, a pod's account or another holder kept, which no rule lets a person take. This is
+	// the reviewed configuration's declaration, never the holder's consent: whoever may change and
+	// deploy it may declare a handover from another principal.
 	//
 	// A handover changes that session name's claim alone. It moves no grant, request, login or
-	// withheld secret, and an enrollment never takes a name by it. Removing an entry after a
-	// swap gives nothing back. It never takes a fixed or reserved name, including a name only a
-	// Legion daemon's own entry fixes. A refused claim keeps the same invalid_grant answer;
-	// when the locked holder is not from, the broker logs that holder at WARN for the operator
-	// alone. A committed handover logs the replaced holder, session and new principal at INFO.
+	// withheld secret, and an enrollment takes a name by an entry to a person alone. Removing an
+	// entry after a swap gives nothing back. It never takes a fixed or reserved name, including a
+	// name only a Legion daemon's own entry fixes. A refused claim keeps the same invalid_grant or
+	// SESSION_HELD answer; when the locked holder is not from, the broker logs that holder at WARN
+	// for the operator alone. A committed handover logs the replaced holder, session and new
+	// principal at INFO.
 	//
-	// The broker refuses a value that is not a JSON list, an element that is not an object,
-	// an unknown or missing field, a non-string or blank value, a to that is not a dedicated
-	// pod account's principal, a registrar that is not a dedicated ServiceAccount subject, an
-	// invalid, fixed or reserved session name, and two entries naming one session. It also
+	// The broker refuses a value that is not a JSON list, an element that is not an object, an
+	// unknown or missing field, a non-string or blank value, a to that is neither a dedicated pod
+	// account's principal nor a person with a lowercased login, a registrar that is not a dedicated
+	// ServiceAccount subject, a registrar beside a person, an entry from a person to that person,
+	// an invalid, fixed or reserved session name, and two entries naming one session. It also
 	// refuses an entry whose to, or whose from when it is a pod principal, BROKER_POD_OPERATORS
 	// maps to a person, since a person's account shares no session name with another principal.
 	// Unset, blank and [] declare no handover.
@@ -1009,8 +1061,8 @@ type Config struct {
 	// BROKER_NATS_URLS, BROKER_NATS_SEED_FILE, BROKER_NATS_ISSUER_SEED_FILE,
 	// BROKER_NATS_XKEY_SEED_FILE, BROKER_NATS_SERVICES, BROKER_NATS_K8S_AUDIENCE,
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
-	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE: the NATS
-	// auth service the broker
+	// BROKER_NATS_HOLD_READ, BROKER_NATS_HOLD_SIGNING_KEYS, BROKER_NATS_HOLD_POOL_SIZE,
+	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS: the NATS auth service the broker
 	// runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1022,7 +1074,20 @@ type Config struct {
 	// issuer, which signs every user the service admits; BROKER_NATS_XKEY_SEED_FILE the curve
 	// seed the hub seals each request to. Each file is read at start and refused unless it holds
 	// a seed of its kind (a user, an account, a curve key), naming the variable and never the
-	// value. BROKER_NATS_SERVICES lists the services admitted by platform identity, as
+	// value.
+	// BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS are required while the auth
+	// service runs and read only then: distinct project keys and listener machine ids, whose
+	// protected consumers every issued grant denies unless its owner keeps the call.
+	// Project keys are separated by whitespace or commas.
+	// Machine ids use that form for service ids, or `json=` followed by a JSON array of strings for
+	// static ids with interior spaces or characters a service entry cannot carry.
+	// Only json= selects JSON; a bare [ remains a legacy id.
+	// Every listener, webhook-listener, dispatch and edge-listener entry's machine id must occur
+	// in the machine-id list, and every proof-frontier entry's project in the project list.
+	// Two ids that spell one durable, or an id that spells the CI repair reader's durable, are
+	// refused. An invalid entry is refused by its list and position, and a seed split across
+	// entries by its list, never with its text.
+	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
 	// listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread,
 	// proof-frontier, stepdown, ossv-find or ossv-find-consumers; intake-receiver takes no machine
@@ -1072,7 +1137,9 @@ type Config struct {
 	// BROKER_API_ACCOUNTS entry names them: an entry that names none takes the first issuer of
 	// BROKER_K8S_OIDC_ISSUER alone, a token of another issuer is refused as a token of no listed
 	// service, and the boot refuses the names a BROKER_API_ACCOUNTS entry may not give; every
-	// entry is read once at load (ParseNATSServices). An edge listener's entry,
+	// entry is read once at load (ParseNATSServices), which first refuses an entry that holds an
+	// nkey seed by its position, and a seed split across entries, never with its text. An edge
+	// listener's entry,
 	// edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>[=<issuer name>[,<issuer name>…]], lists
 	// in place of * or - the projects its grant is built for and GET /v1/project-repositories
 	// answers that account about, whether or not the broker runs the auth service:
@@ -1105,13 +1172,15 @@ type Config struct {
 	// signs ClickHouse's NATS user JWTs, whose seed the deployment holds: the service admits a JWT
 	// it signed, presented as the password of the CONNECT user clickhouse (natscred.ClickHouseUser),
 	// with ClickHouse's grant (natsgrant.ClickHouse) in the account BROKER_NATS_ACCOUNT names, until
-	// the JWT's expiry, at most 30 days after its issue. Changing the setting ends no connection
+	// the JWT's expiry, at most 30 days after its issue, or 900 seconds after the decision began,
+	// whichever comes first (natscallout's userLife). Changing the setting ends no connection
 	// already admitted, and from then every JWT the old key signed is refused, the reader's
 	// included: once the reader connects again or restarts, it is refused until a JWT the new key
 	// signed is in its Secret. To revoke a leaked JWT or the old key, take both steps. First, set
 	// the new key and have the deployment's job that mints the reader's JWTs write one the new key
 	// signed to the reader's Secret at once and restart the reader. Second, end the old JWT's live
-	// connections, each of which stays open until that JWT expires unless the hub's servers restart
+	// connections, each of which stays open until its user expires, at most 900 seconds after its
+	// decision began and no later than that JWT's expiry, unless the hub's servers restart
 	// in turn or the connection is kicked (nats-server's $SYS.REQ.SERVER.<id>.KICK); a connection
 	// ended either way connects again and is refused unless it presents a JWT the new key signed.
 	// Any value but an account public key, or the public key of BROKER_NATS_ISSUER_SEED_FILE's
@@ -1140,6 +1209,13 @@ type Config struct {
 	// pool, which it uses rather than the broker's, so a slow hold read takes no connection a secret
 	// request waits on.
 	NATS NATSCallout
+	// BROKER_NATS_HOLD_READERS: comma-separated google:<service-account-email> entries admitted
+	// only on literal GET /v1/nats-hold. Empty or unset admits none. Every entry uses the
+	// provider's account rules; malformed, duplicate and non-Google entries and the
+	// BROKER_ACTOR_PILOT account refuse startup.
+	// Needs BROKER_GOOGLE_OIDC_AUDIENCE; a verified email token for that audience reads only a
+	// verified hold row, never records, cutovers, writes, another broker API or a NATS service.
+	NATSHoldReaders []identity.Account
 	// BROKER_LEASE_SECONDS: an enrollment's lease. A session renews it while it runs; one whose
 	// lease runs out is no longer enrolled and its calls are refused. Time while no broker was
 	// serving is not counted against it: a lease that ran out then stays live until a broker serves
@@ -1160,6 +1236,15 @@ type Config struct {
 	// every ordinary build of the broker refuses it (cmd/cipherd), and so does a broker in a
 	// cluster (KUBERNETES_SERVICE_HOST set) or on a store that is no development store.
 	TestSecond time.Duration
+	// BROKER_TEST_GIVE_UP: an RFC 3339 absolute instant, or none for no added deadline.
+	// Test-issuer, API and judge IO use this give-up instead of their product bounds; earlier
+	// caller, judge-run, Dispatch-phase and assignee parents remain authoritative.
+	// Unset preserves product bounds. Token, proof, grant and hold lifetimes keep their own clocks.
+	// For tests alone: every ordinary build and non-development store refuses it, as does a
+	// cluster unless the existing test-only cluster link permits it.
+	// A diagnostic's declared/default registered backend admits only that process, without
+	// opening a store. Unset imposes no store requirement and preserves ordinary in-pod use.
+	TestGiveUp clock.Deadline
 	// BROKER_SESSION_CARRY_SECONDS: how long what a session holds — its grants and its pending
 	// requests — waits on the enrollment of a box the session has left, for the next enrollment of
 	// that session name under the same principal, or under an account BROKER_SESSION_ACCOUNT_PAIRS
@@ -1344,6 +1429,7 @@ var ignoredVars = []struct{ name, reason string }{
 type NATSCallout struct {
 	URLs                                   []string
 	SeedFile, IssuerSeedFile, XKeySeedFile string
+	Protected                              *natsgrant.ProtectedConsumers
 	Services                               []NATSService
 	K8sAudience, GoogleAudience            string
 	HoldRead                               bool
@@ -1505,6 +1591,65 @@ func parsePodRegistrars(setting, value string) (api.PodRegistrars, error) {
 	return registrars, nil
 }
 
+// Older brokers cannot use these pairs for service enrollment or pod registration because
+// the pairs are absent from both legacy settings.
+func (cfg *Config) readRestrictedPodServices(value string) error {
+	const setting = "BROKER_RESTRICTED_POD_SERVICES"
+	entries := strings.Fields(value)
+	if len(entries) == 0 {
+		return nil
+	}
+	singleIssuer, err := cfg.Identity.SingleIssuerPodAccounts()
+	if err != nil {
+		return err
+	}
+	cfg.PodEnrollmentRegistrars = make(map[string]string, len(entries))
+	for _, text := range entries {
+		if strings.Count(text, "=") != 2 {
+			return fmt.Errorf("%s must be service=pod account=registrar account entries, got %q", setting, text)
+		}
+		last := strings.LastIndexByte(text, '=')
+		service, err := parseServiceAccounts(setting, text[:last], false)
+		if err != nil {
+			return err
+		}
+		entry, registrar := service[0], text[last+1:]
+		if _, err := boot.ParseServiceAccount(setting, text, registrar); err != nil {
+			return err
+		}
+		if cfg.PodEnrollmentRegistrars[entry.subject] != "" {
+			return fmt.Errorf("%s names %s twice", setting, entry.subject)
+		}
+		if _, exists := cfg.ServicesByAccount[entry.subject]; exists {
+			return fmt.Errorf("%s: %s is already bound by BROKER_SERVICES", setting, entry.subject)
+		}
+		if !slices.Contains(cfg.PolicyConfiguration.RegisteredServices, entry.service) {
+			return fmt.Errorf("%s: %s must name an existing service, got %q", setting, entry.subject, entry.service)
+		}
+		for pair := range cfg.PodRegistrars {
+			if pair.Pod == entry.subject {
+				return fmt.Errorf("%s: %s is already named by BROKER_POD_REGISTRARS", setting, entry.subject)
+			}
+		}
+		if registrar == entry.subject || cfg.ServiceLogins[registrar].Service != entry.service {
+			return fmt.Errorf("%s: %s needs one registrar distinct from the pod account and logged in as %s", setting, entry.subject, entry.service)
+		}
+		if !singleIssuer[entry.subject] {
+			return fmt.Errorf("%s: %s needs an exchange entry that names exactly one pod issuer", setting, entry.subject)
+		}
+		if cfg.ServicesByAccount == nil {
+			cfg.ServicesByAccount = map[string]string{}
+		}
+		cfg.PodEnrollmentRegistrars[entry.subject] = registrar
+		cfg.ServicesByAccount[entry.subject] = entry.service
+		if cfg.PodRegistrars == nil {
+			cfg.PodRegistrars = api.PodRegistrars{}
+		}
+		cfg.PodRegistrars[api.PodRegistrar{Registrar: registrar, Pod: entry.subject}] = struct{}{}
+	}
+	return nil
+}
+
 // parsePaneRegistrars reads setting's whitespace-separated accounts, BROKER_PANE_REGISTRARS, each
 // as boot.ParseAccount reads a caller's account, and refuses, naming setting and the entry, an
 // account of no form this build reads. An account given twice is listed once, in the place it was
@@ -1559,7 +1704,7 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 	}
 	var entries []json.RawMessage
 	if err := json.Unmarshal([]byte(value), &entries); err != nil || value[0] != '[' {
-		return nil, fmt.Errorf("%s must be a JSON list of objects with exactly the string fields session, from, to and registrar", setting)
+		return nil, fmt.Errorf("%s must be a JSON list of objects with the string fields session, from, to and, for a pod's account, registrar", setting)
 	}
 	handovers := make([]oauthstore.SessionHandover, 0, len(entries))
 	seen := make(map[string]int, len(entries))
@@ -1572,7 +1717,7 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 		where := fmt.Sprintf("%s entry %d (%s)", setting, i+1, text)
 		var fields map[string]json.RawMessage
 		if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
-			return nil, fmt.Errorf("%s must be an object with exactly the string fields session, from, to and registrar", where)
+			return nil, fmt.Errorf("%s must be an object with the string fields session, from, to and, for a pod's account, registrar", where)
 		}
 		for _, field := range slices.Sorted(maps.Keys(fields)) {
 			switch field {
@@ -1583,13 +1728,17 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 		}
 		var handover oauthstore.SessionHandover
 		for _, field := range []struct {
-			name string
-			dest *string
+			name     string
+			dest     *string
+			optional bool
 		}{
-			{"session", &handover.Session}, {"from", &handover.From},
-			{"to", &handover.To}, {"registrar", &handover.Registrar},
+			{"session", &handover.Session, false}, {"from", &handover.From, false},
+			{"to", &handover.To, false}, {"registrar", &handover.Registrar, true},
 		} {
 			raw, present := fields[field.name]
+			if !present && field.optional {
+				continue
+			}
 			if !present {
 				return nil, fmt.Errorf("%s is missing the field %q", where, field.name)
 			}
@@ -1602,11 +1751,26 @@ func parseSessionHandovers(setting, value string) ([]oauthstore.SessionHandover,
 			}
 			*field.dest = *value
 		}
-		if _, err := boot.ParsePodPrincipal(where, text, handover.To); err != nil {
-			return nil, err
-		}
-		if _, err := boot.ParseServiceAccount(where, text, handover.Registrar); err != nil {
-			return nil, err
+		if person, toPerson := strings.CutPrefix(handover.To, "person:"); toPerson {
+			if canonical := record.CanonicalLogin(person); person != canonical || !strings.Contains(person, "@") {
+				return nil, fmt.Errorf("%s field \"to\" must name a person as person:<login>, with the login lowercased and trimmed (%q)", where, "person:"+canonical)
+			}
+			if handover.Registrar != "" {
+				return nil, fmt.Errorf("%s hands the session name to a person and names a registrar; a handover to a person names none, since the person's own claim takes the name", where)
+			}
+			if handover.From == handover.To {
+				return nil, fmt.Errorf("%s hands the session name from a principal to itself", where)
+			}
+		} else {
+			if handover.Registrar == "" {
+				return nil, fmt.Errorf("%s is missing the field %q, which a handover to a pod's account names", where, "registrar")
+			}
+			if _, err := boot.ParsePodPrincipal(where, text, handover.To); err != nil {
+				return nil, err
+			}
+			if _, err := boot.ParseServiceAccount(where, text, handover.Registrar); err != nil {
+				return nil, err
+			}
 		}
 		if !exchange.ValidSession(handover.Session) {
 			return nil, fmt.Errorf("%s: %s", where, exchange.SessionRule)
@@ -2303,6 +2467,7 @@ func loadProxyChain(cfg *Config, margin string) error {
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", margin},
+		{"BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE", cfg.IntrospectionTestClockOffsetFile},
 	} {
 		if setting.value != "" && cfg.kubernetesServiceHost != "" {
 			return fmt.Errorf("%s is for the broker's local stack alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out", setting.name)
@@ -2595,6 +2760,30 @@ func parseTestDuration(name, raw string, most time.Duration) (time.Duration, err
 	return d, nil
 }
 
+const testGiveUpInClusterOn = "on"
+
+var testGiveUpInCluster = ""
+
+// LoadTestGiveUp reads the test deadline without loading server or store configuration.
+func LoadTestGiveUp(getenv func(string) string) (clock.Deadline, error) {
+	raw := getenv("BROKER_TEST_GIVE_UP")
+	if raw == "" {
+		return clock.Deadline{}, nil
+	}
+	return parseTestGiveUp(raw, getenv("KUBERNETES_SERVICE_HOST"))
+}
+
+func parseTestGiveUp(raw, kubernetesServiceHost string) (clock.Deadline, error) {
+	if kubernetesServiceHost != "" && testGiveUpInCluster != testGiveUpInClusterOn {
+		return clock.Deadline{}, errors.New("BROKER_TEST_GIVE_UP is for tests alone and KUBERNETES_SERVICE_HOST is set, so this broker runs in a cluster; take it out")
+	}
+	giveUp, err := clock.ParseDeadline(raw)
+	if err != nil {
+		return clock.Deadline{}, fmt.Errorf("BROKER_TEST_GIVE_UP: %w", err)
+	}
+	return giveUp, nil
+}
+
 const databasePasswordPlaceholder = "${BROKER_DATABASE_PASSWORD}"
 
 const rdsHostSuffix = ".rds.amazonaws.com"
@@ -2744,42 +2933,46 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	cfg := Config{
-		PolicyConfiguration:       inputs,
-		Secrets:                   storeConfig,
-		ServicesByAccount:         policyInputs.ServicesByAccount,
-		ServiceEnrollers:          policyInputs.ServiceEnrollers,
-		ListenAddr:                orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
-		MetricsListenAddr:         orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
-		DatabaseURL:               getenv("BROKER_DATABASE_URL"),
-		PublicURL:                 getenv("BROKER_PUBLIC_URL"),
-		MachineLoginURL:           strings.TrimSpace(getenv("BROKER_MACHINE_LOGIN_URL")),
-		DispatchSignIn:            dispatchSignIn,
-		EdgeListenAddr:            strings.TrimSpace(getenv("BROKER_EDGE_LISTEN_ADDR")),
-		EdgeURL:                   strings.TrimSpace(getenv("BROKER_EDGE_URL")),
-		EdgeMachineLoginURL:       strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
-		ProfilesFile:              getenv("BROKER_PROFILES_FILE"),
-		AirlockListenAddr:         orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
-		AirlockProxyURL:           strings.TrimSpace(getenv("BROKER_AIRLOCK_PROXY_URL")),
-		AirlockCACertFile:         strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_CERT_FILE")),
-		AirlockCAKeyFile:          strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_KEY_FILE")),
-		ProxyCAPool:               strings.TrimSpace(getenv("BROKER_PROXY_CA_POOL")),
-		ProxyReleaseRootsFile:     strings.TrimSpace(getenv("BROKER_PROXY_RELEASE_ROOTS_FILE")),
-		ProxyTestCAURL:            strings.TrimSpace(getenv("BROKER_PROXY_TEST_CA_URL")),
-		ProxyTestClockOffsetFile:  strings.TrimSpace(getenv("BROKER_PROXY_TEST_CLOCK_OFFSET_FILE")),
-		AirlockTestGitHubAPIBase:  strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GITHUB_API_BASE")),
-		AirlockTestGoogleTokenURL: strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL")),
-		AirlockTestUpstreamCAFile: strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE")),
-		JudgeModelURL:             strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_URL")),
-		JudgeModel:                strings.TrimSpace(getenv("BROKER_JUDGE_MODEL")),
-		JudgeModelProtocol:        orDefault(getenv("BROKER_JUDGE_MODEL_PROTOCOL"), "anthropic-messages"),
-		JudgeModelAudience:        strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_AUDIENCE")),
-		JudgeModelAccount:         strings.TrimSpace(getenv(judgeModelAccountSetting)),
-		ProjectAccessURL:          policyInputs.ProjectAccessURL,
-		ProjectAccessTokenFile:    strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
-		AzureTokenFile:            orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
-		AzureIssuer:               strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
-		EnvoyURL:                  getenv("BROKER_ENVOY_URL"),
-		TrustedProxyHeader:        getenv("BROKER_TRUSTED_PROXY_HEADER"),
+		PolicyConfiguration:              inputs,
+		Secrets:                          storeConfig,
+		ServicesByAccount:                policyInputs.ServicesByAccount,
+		ServiceEnrollers:                 policyInputs.ServiceEnrollers,
+		ListenAddr:                       orDefault(getenv("BROKER_LISTEN_ADDR"), "127.0.0.1:13380"),
+		MetricsListenAddr:                orDefault(getenv("BROKER_METRICS_LISTEN_ADDR"), "127.0.0.1:13382"),
+		DatabaseURL:                      getenv("BROKER_DATABASE_URL"),
+		PublicURL:                        getenv("BROKER_PUBLIC_URL"),
+		MachineLoginURL:                  strings.TrimSpace(getenv("BROKER_MACHINE_LOGIN_URL")),
+		DispatchSignIn:                   dispatchSignIn,
+		EdgeListenAddr:                   strings.TrimSpace(getenv("BROKER_EDGE_LISTEN_ADDR")),
+		EdgeURL:                          strings.TrimSpace(getenv("BROKER_EDGE_URL")),
+		EdgeMachineLoginURL:              strings.TrimSpace(getenv("BROKER_EDGE_MACHINE_LOGIN_URL")),
+		ProfilesFile:                     getenv("BROKER_PROFILES_FILE"),
+		AirlockListenAddr:                orDefault(getenv("BROKER_AIRLOCK_LISTEN_ADDR"), "127.0.0.1:13381"),
+		AirlockTLSListenAddr:             strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_LISTEN_ADDR")),
+		AirlockTLSCertFile:               strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_CERT_FILE")),
+		AirlockTLSKeyFile:                strings.TrimSpace(getenv("BROKER_AIRLOCK_TLS_KEY_FILE")),
+		AirlockProxyURL:                  strings.TrimSpace(getenv("BROKER_AIRLOCK_PROXY_URL")),
+		AirlockCACertFile:                strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_CERT_FILE")),
+		AirlockCAKeyFile:                 strings.TrimSpace(getenv("BROKER_AIRLOCK_CA_KEY_FILE")),
+		ProxyCAPool:                      strings.TrimSpace(getenv("BROKER_PROXY_CA_POOL")),
+		ProxyReleaseRootsFile:            strings.TrimSpace(getenv("BROKER_PROXY_RELEASE_ROOTS_FILE")),
+		ProxyTestCAURL:                   strings.TrimSpace(getenv("BROKER_PROXY_TEST_CA_URL")),
+		ProxyTestClockOffsetFile:         strings.TrimSpace(getenv("BROKER_PROXY_TEST_CLOCK_OFFSET_FILE")),
+		IntrospectionTestClockOffsetFile: strings.TrimSpace(getenv("BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE")),
+		AirlockTestGitHubAPIBase:         strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GITHUB_API_BASE")),
+		AirlockTestGoogleTokenURL:        strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL")),
+		AirlockTestUpstreamCAFile:        strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE")),
+		JudgeModelURL:                    strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_URL")),
+		JudgeModel:                       strings.TrimSpace(getenv("BROKER_JUDGE_MODEL")),
+		JudgeModelProtocol:               orDefault(getenv("BROKER_JUDGE_MODEL_PROTOCOL"), "anthropic-messages"),
+		JudgeModelAudience:               strings.TrimSpace(getenv("BROKER_JUDGE_MODEL_AUDIENCE")),
+		JudgeModelAccount:                strings.TrimSpace(getenv(judgeModelAccountSetting)),
+		ProjectAccessURL:                 policyInputs.ProjectAccessURL,
+		ProjectAccessTokenFile:           strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
+		AzureTokenFile:                   orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
+		AzureIssuer:                      strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
+		EnvoyURL:                         getenv("BROKER_ENVOY_URL"),
+		TrustedProxyHeader:               getenv("BROKER_TRUSTED_PROXY_HEADER"),
 	}
 	cfg.AirlockTestAnthropicTokenURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL"))
 	cfg.AirlockTestIAMCredentialsURL = strings.TrimSpace(getenv("BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL"))
@@ -2967,6 +3160,19 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.KMSAppSecrets, err = parseKMSAppSecrets("BROKER_KMS_APP_SECRETS", getenv("BROKER_KMS_APP_SECRETS")); err != nil {
 		return Config{}, err
 	}
+	const googleMintSourceSetting = "BROKER_SERVICE_ACCOUNT_MINT_SOURCES"
+	if cfg.GoogleMintSources, err = parseServiceAccountSecrets(googleMintSourceSetting, getenv(googleMintSourceSetting)); err != nil {
+		return Config{}, err
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.GoogleMintSources)) {
+		target, ok := inputs.ServiceAccounts[name]
+		if !ok {
+			return Config{}, fmt.Errorf("%s: %s has no target in BROKER_SERVICE_ACCOUNT_SECRETS", googleMintSourceSetting, name)
+		}
+		if cfg.GoogleMintSources[name] == target {
+			return Config{}, fmt.Errorf("%s: %s names its own target as its minting source", googleMintSourceSetting, name)
+		}
+	}
 	if cfg.SlackChainKMSKey = getenv("BROKER_SLACK_CHAIN_KMS_KEY"); cfg.SlackChainKMSKey != "" && !slackChainKeyName.MatchString(cfg.SlackChainKMSKey) {
 		return Config{}, errors.New("BROKER_SLACK_CHAIN_KMS_KEY must be a full Cloud KMS CryptoKey resource name")
 	}
@@ -2997,6 +3203,9 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.ServiceLogins, err = serviceLogins(cfg.Identity, policyInputs.loginEntries); err != nil {
 		return Config{}, err
 	}
+	if cfg.ActorPilot, err = loadActorPilot(getenv("BROKER_ACTOR_PILOT"), cfg); err != nil {
+		return Config{}, err
+	}
 	if slices.Contains(cfg.Identity.Services(), podperson.LoginService) {
 		return Config{}, fmt.Errorf("BROKER_VM_SERVICES names the service %q, the login service of every person's pod, which no setting may name: a secret could then name it as its owner, so name another service", podperson.LoginService)
 	}
@@ -3024,6 +3233,9 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	callerKinds := map[identity.Kind]bool{}
 	for _, entry := range callers {
+		if cfg.ActorPilot != nil && entry.account.Kind == google.Kind && entry.account.Address == cfg.ActorPilot.Account {
+			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_API_ACCOUNTS")
+		}
 		account, known := api.AccountFor(entry.caller)
 		if !known {
 			return Config{}, fmt.Errorf("BROKER_API_ACCOUNTS names the caller %q, which this broker does not know, got %q: its callers are %s", entry.caller, entry.text, strings.Join(api.KnownCallers(), ", "))
@@ -3057,8 +3269,24 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.NATS, err = loadNATSCallout(getenv, cfg.Identity); err != nil {
 		return Config{}, err
 	}
+	if cfg.ActorPilot != nil {
+		for _, service := range cfg.NATS.Services {
+			if service.Account.Kind == google.Kind && service.Account.Address == cfg.ActorPilot.Account {
+				return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_NATS_SERVICES")
+			}
+		}
+	}
 	if err := loadNATSHold(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
+	}
+	if cfg.NATSHoldReaders, err = parseNATSHoldReaders(getenv("BROKER_NATS_HOLD_READERS"), cfg.Identity); err != nil {
+		return Config{}, err
+	}
+	for _, reader := range cfg.NATSHoldReaders {
+		if cfg.ActorPilot != nil && reader.Kind == google.Kind && reader.Address == cfg.ActorPilot.Account {
+			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_NATS_HOLD_READERS")
+		}
+		callerKinds[reader.Kind] = true
 	}
 	if err := natsAuthBindingRefusal("BROKER_EXCHANGE_INTROSPECTORS", cfg.Introspectors, cfg.NATS); err != nil {
 		return Config{}, err
@@ -3082,6 +3310,9 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.PodRegistrars, err = parsePodRegistrars("BROKER_POD_REGISTRARS", getenv("BROKER_POD_REGISTRARS")); err != nil {
 		return Config{}, err
 	}
+	if err := cfg.readRestrictedPodServices(getenv("BROKER_RESTRICTED_POD_SERVICES")); err != nil {
+		return Config{}, err
+	}
 	if len(cfg.PodRegistrars) > 0 {
 		if err := cfg.Identity.PodsServed("BROKER_POD_REGISTRARS"); err != nil {
 			return Config{}, err
@@ -3089,6 +3320,11 @@ func Load(getenv func(string) string) (Config, error) {
 	}
 	if cfg.PaneRegistrars, err = parsePaneRegistrars("BROKER_PANE_REGISTRARS", getenv("BROKER_PANE_REGISTRARS")); err != nil {
 		return Config{}, err
+	}
+	for _, registrar := range cfg.PaneRegistrars {
+		if cfg.ActorPilot != nil && registrar.Kind == google.Kind && registrar.Address == cfg.ActorPilot.Account {
+			return Config{}, fmt.Errorf("BROKER_ACTOR_PILOT must not be listed in BROKER_PANE_REGISTRARS")
+		}
 	}
 	if cfg.PodOperators, err = parsePodOperators("BROKER_POD_OPERATORS", getenv("BROKER_POD_OPERATORS")); err != nil {
 		return Config{}, err
@@ -3143,6 +3379,9 @@ func Load(getenv func(string) string) (Config, error) {
 		if cfg.TestSecond, err = parseTestDuration("BROKER_TEST_SECOND", raw, time.Second); err != nil {
 			return Config{}, err
 		}
+	}
+	if cfg.TestGiveUp, err = LoadTestGiveUp(getenv); err != nil {
+		return Config{}, err
 	}
 	if !cfg.PolicyConfiguration.SignInOff {
 		if cfg.SignIn, err = parseSignIn(getenv, time.Duration(sessionSeconds)*time.Second); err != nil {

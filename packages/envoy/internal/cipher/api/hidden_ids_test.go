@@ -9,12 +9,12 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -77,7 +77,7 @@ func (ts *testServer) askPrivateElsewhere(t *testing.T, box string) (requestID, 
 	enrollmentID, key := ts.newSessionEnrollment(t, "session-"+box+"-"+t.Name(), testApprover)
 	current := ts.machine.Audience
 	ts.machine.Audience = elsewhere
-	created, err := ts.machine.Create(t.Context(), enrollmentID, signAgentSecretRequestFor(t, key, elsewhere, privReason, 600, "SHARED_KEY"), "")
+	created, err := ts.machine.Create(t.Context(), ts.provedSession(t, key, enrollmentID), signAgentSecretRequestFor(t, key, elsewhere, privReason, 600, "SHARED_KEY"), "")
 	ts.machine.Audience = current
 	if err != nil || created.RecordID == nil || created.State != "pending" {
 		t.Fatalf("Create under %s = %+v, %v; want a pending request on a record", elsewhere, created, err)

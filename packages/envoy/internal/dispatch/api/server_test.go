@@ -29,14 +29,18 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/persistence"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -56,6 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -66,31 +71,85 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	sharedwait "github.com/sjawhar/envoy/testwait"
 )
 
 const apiTestParallelism = 8
 
-// TestMain sets the package's default -parallel (apiTestParallelism), points the default logger at
-// a file (sendDefaultLoggerToFile) and runs its tests through the Dispatch harness's Main, which
+type refusalPanics struct{ store.Conn }
+
+func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
+	if err := c.Conn.CheckContext(ctx, method); err != nil {
+		panic(err)
+	}
+	return nil
+}
+
+func panicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
+
+// TestMain sets the package's default -parallel (apiTestParallelism), sends the default log to
+// a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
 // waits for their databases to drop and drops the templates the binary made for itself (Open's,
-// the server's, stays on the server), and inside it through testnats.Main, which removes the NATS
-// server the CI verification tests share; each merge-window harness's origin is a copy of the one
-// built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
+// the server's, stays on the server), and through testnats.Main, which removes the shared NATS
+// server used by the CI verification route tests. Each merge-window harness's origin is a copy of
+// the one built for the binary (mergewindowtest.Run). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Once the tests end it removes the counted test binary that the walks of the list of terms
 // share if they built it under go test (removeCountedWalkBuild). Under Bazel the tests run the
-// binary their target declares and leave it in place.
+// binary their target declares and leave it in place. DISPATCH_API_ISSUE_LIST_CORPORA names the
+// issue-list corpora made before the tests (eagerIssueListCorpora), whose seeds then spend the
+// target's time and not a case's.
 func TestMain(m *testing.M) {
 	PanicOnMisnamedAbsentForTest()
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	storetest.SetDefaultDecorators(asof.Decorate, panicOnARefusalAtACut)
 	if err := sendDefaultLoggerToFile(); err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		os.Exit(1)
 	}
-	code := storetest.Run(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) })
+	filled, from, err := eagerIssueListCorpora()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
+		os.Exit(1)
+	}
+	code := storetest.RunEagerFrom(func() int { return mergewindowtest.Run(func() int { return testnats.Main(m) }) }, from, filled...)
 	removeCountedWalkBuild()
+	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
+			strings.Join(undeclared, "\n\t"))
+		code = max(code, 1)
+	}
+	census := takeContentWriteCensus()
+	switch {
+	case census.requested == 0:
+		fmt.Fprintln(os.Stderr, "UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
+	case census.answered == 0:
+		fmt.Fprintf(os.Stderr, "UNKNOWN: the %d requests of this run that reached routes declared WritesContent were all refused, so none had to write and no route's declaration was judged\n",
+			census.requested)
+	case census.seen == 0:
+		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though routes declared WritesContent answered %d of %d requests with a 2xx, so no route's declaration was judged\n",
+			census.answered, census.requested)
+		code = max(code, 1)
+	case census.routed == 0:
+		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw %d calls of the document service's writes and named the route of none, so no route's declaration was judged\n",
+			census.seen)
+		code = max(code, 1)
+	default:
+		fmt.Fprintf(os.Stderr, "the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
+			census.recorded, census.writing, census.declared, census.requested, census.answered, census.seen, census.routed)
+	}
+	unreached, undeclared, reached := unreachedUndeclaredWrites()
+	if undeclared == 0 {
+		fmt.Fprintln(os.Stderr, "UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
+	} else {
+		fmt.Fprintf(os.Stderr, "%d of the %d mutating routes not declared WritesContent (test hooks left out) were reached by no request of this run, which reached %d routes:\n",
+			len(unreached), undeclared, reached)
+		for _, route := range unreached {
+			fmt.Fprintf(os.Stderr, "\t%s\n", route)
+		}
+	}
 	os.Exit(code)
 }
 
@@ -121,7 +180,7 @@ func withDocumentService(t testing.TB, input DepsInput) DepsInput {
 	origins := text.ServerOrigins(input.ServerURL, input.ServedOrigins, input.FormerOrigins)
 	documents := docs.New(docs.Deps{Store: input.Store, Events: input.Events, Identity: input.Identity, Origins: origins})
 	testcleanup.Add(t, func() {
-		if err := documents.Shutdown(context.Background()); err != nil {
+		if err := docstest.Shutdown(t, testwait.Context(t), documents); err != nil {
 			t.Errorf("shut the document service down: %v", err)
 		}
 	})
@@ -144,9 +203,12 @@ type testServerOptions struct {
 	newIssueSession          string
 	specRoots                string
 	testHooks                bool
+	documentTestHooks        bool
 	searchItemsWorkerRuns    bool
 	servedOrigins            []string
 	formerOrigins            []string
+	pushPublicKey            string
+	pushEndpointOrigins      []string
 	store                    *store.Store
 	ciStamps                 CIStamps
 	telemetry                *telemetry.Reader
@@ -164,6 +226,7 @@ type testServerOptions struct {
 	oidc                     ServiceTokenVerifier
 	admins                   []string
 	accessAccounts           []ServiceSubject
+	privacyStores            PrivacyStores
 	brokerTokens             func(*store.Store) *ciphertoken.Verifier
 	agentSecretsURL          string
 	identity                 identity.Identity
@@ -178,15 +241,16 @@ type testServerOptions struct {
 	agentStream              agentstream.Source
 	agentPublisher           AgentPublisher
 	noAgentPublisher         bool
+	podView                  PodReader
 	embedder                 embed.Embedder
 	answerer                 Answerer
 	answerModel              string
-	goingFrozenSearch        *GoingFrozenSearch
 	files                    files.Store
 	largeFileStorage         string
 	lifetime                 context.Context
 	clock                    clock.Clock
 	credentialCheck          time.Duration
+	noCompactionQueue        bool
 	pageWaits                interface {
 		Sleep(ctx context.Context, d time.Duration) error
 	}
@@ -210,6 +274,7 @@ type testServerOptions struct {
 	issueMapWalkLimit            int
 	inboxStatementBound          time.Duration
 	searchHedgeAfter             time.Duration
+	searchAddedIssues            bool
 	slotWait                     time.Duration
 	cutStatementBound            time.Duration
 	claimWalkStatement           string
@@ -219,8 +284,10 @@ type testServerOptions struct {
 	afterIssueLoad               func(ctx context.Context, key string)
 	relatedBound                 time.Duration
 	metrics                      *metrics.Registry
+	shares                       *accesslog.Shares
 	issueCreateScope             bool
 	outageIssueProjects          []string
+	deployRecorderRows           DeployRecorderRows
 	projectRepositoryReaders     []ServiceSubject
 	sessionMoveConsumers         []ServiceSubject
 	exclusionRosterReaders       map[string]string
@@ -234,6 +301,11 @@ type testServerOptions struct {
 	questionBlocksCache          *refs.QuestionBlocksCache
 	questionMapHooks             *questionMapReadHooks
 	graphExcerptLogs             *slog.Logger
+	ciRecord                     *ciRecordRig
+	ciEvidence                   cievents.Reader
+	dispatchChecks               cievents.DispatchChecks
+	githubRate                   *githubrate.Counter
+	stagedCI                     bool
 }
 
 const testTakeoverWindow = 750 * time.Millisecond
@@ -253,6 +325,8 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 func headerIdentity(database *store.Store) identity.HeaderIdentity {
 	return identity.HeaderIdentity{People: peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)}
 }
+
+var testServerPeople = []string{"alice", "bob"}
 
 func seedPeople(t testing.TB, database *store.Store, emails ...string) {
 	t.Helper()
@@ -279,6 +353,24 @@ func newTestHandlerWithTestHooks(t *testing.T) (http.Handler, *store.Store) {
 	t.Helper()
 	handler, database, _ := newTestServer(t, testServerOptions{testHooks: true})
 	return handler, database
+}
+
+func countRows(t *testing.T, database *store.Store, statement string, args ...any) int64 {
+	t.Helper()
+	var count int64
+	if err := database.Pool.QueryRow(context.Background(), statement, args...).Scan(&count); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+	return count
+}
+
+func withAdmittedCaller(t testing.TB, served *server, request *http.Request) *http.Request {
+	t.Helper()
+	actor, human, err := served.optionalActor(request)
+	if err != nil {
+		t.Fatalf("the caller of %s %s does not resolve, so the caller gate would refuse it: %v", request.Method, request.URL.Path, err)
+	}
+	return request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: actor, human: human}))
 }
 
 func testEnvoyAccountTokenFile(t testing.TB, envoyURL string) string {
@@ -335,16 +427,31 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	logs := testServerLogger(t)
 	settle := options.settle
-	if options.documentClock == nil && settle == 0 {
+	if settle == 0 && options.documentClock == nil {
 		settle = 20 * time.Millisecond
+	}
+	serverClock := options.clock
+	switch {
+	case serverClock == clock.Real():
+		serverClock = nil
+	case options.relay && serverClock == nil:
+		serverClock = clocktest.Held()
 	}
 	lifetime := options.lifetime
 	if lifetime == nil {
 		lifetime = t.Context()
 	}
 	database := options.store
+	// A database the server's own setup opened is dropped once the test ends, so its document
+	// service's Shutdown leaves the settlements it owes there (docs.Deps.ShutdownLeavesOwedSettlements).
+	// A server on a store the test passes shuts down as a production one does: a parent's database
+	// that a subtest's server ran on, or a template a Fill seeds, is read again after the server.
+	leaveOwed := database == nil
 	if database == nil {
 		database = storetest.Open(t)
+	}
+	if options.ciRecord != nil {
+		options.ciRecord.attach(database.Pool)
 	}
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}
@@ -363,16 +470,21 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	if options.documentSocket || options.browserPeers {
 		socketIdentity = headerIdentity(database)
 	}
+	var safeDeleteHooks *safedeletehooks.Switches
+	if options.testHooks {
+		safeDeleteHooks = &safedeletehooks.Switches{}
+	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
 		Origins: origins, Logger: cmp.Or(options.documentLogger, logs), DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		ShutdownLeavesOwedSettlements: leaveOwed,
+		NoCompactionQueue:             options.noCompactionQueue,
+		SafeDeleteHooks:               safeDeleteHooks, TestHooks: options.documentTestHooks,
 	})
 	atEnd(func() {
-		if err := docstest.Shutdown(t, testwait.Context(t), documentService); err != nil {
-			t.Errorf("shutdown document service: %v", err)
-		}
+		finishTestServerCleanup(t, "shutdown document service", documentService.Shutdown)
 	})
-	seedPeople(t, database, "alice", "bob")
+	seedPeople(t, database, testServerPeople...)
 	var people identity.Identity = headerIdentity(database)
 	if options.identity != nil {
 		people = options.identity
@@ -404,6 +516,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		NewIssueSession:          options.newIssueSession,
 		SpecForm:                 specFormOn(t, options.specRoots, origins, documentService),
 		ServerURL:                testServerURL,
+		PushPublicKey:            options.pushPublicKey,
+		PushEndpointOrigins:      options.pushEndpointOrigins,
 		ServedOrigins:            options.servedOrigins,
 		FormerOrigins:            options.formerOrigins,
 		Docs:                     documentService,
@@ -419,6 +533,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		CredentialCheck:          options.credentialCheck,
 		EnvoyURL:                 options.envoyURL,
 		EnvoyTimeout:             options.envoyTimeout,
+		SafeDeleteHooks:          safeDeleteHooks,
 		EnvoyAccountTokenFile:    testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow:   cmp.Or(options.takeoverWindow, testTakeoverWindow),
 		DefineBound:              options.defineBound,
@@ -427,6 +542,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		OIDC:                     options.oidc,
 		Admins:                   options.admins,
 		AccessAccounts:           options.accessAccounts,
+		PrivacyStores:            options.privacyStores,
 		BrokerTokens:             brokerTokens,
 		AgentSecretsURL:          options.agentSecretsURL,
 		AgentSecretsTokenFile:    agentSecretsTokenFile,
@@ -435,8 +551,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		Embedder:                 options.embedder,
 		Answerer:                 options.answerer,
 		AnswerModel:              options.answerModel,
-		GoingFrozenSearch:        options.goingFrozenSearch,
 		Files:                    options.files,
+		PodView:                  options.podView,
 		LargeFileStorage:         options.largeFileStorage,
 		DashboardEntry:           options.dashboardEntry,
 		RewriteDefine:            options.rewriteDefine,
@@ -445,19 +561,26 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		QuestionMapETagKeys:      questionMapKeys,
 		DashboardAssets:          options.dashboardAssets,
 		Metrics:                  options.metrics,
+		Shares:                   options.shares,
 		IssueCreateScope:         options.issueCreateScope,
 		OutageIssueProjects:      options.outageIssueProjects,
+		DeployRecorderRows:       options.deployRecorderRows,
 		ProjectRepositoryReaders: options.projectRepositoryReaders,
 		SessionMoveConsumers:     options.sessionMoveConsumers,
 		ExclusionRosterReaders:   options.exclusionRosterReaders,
 		SearchHedgeAfter:         options.searchHedgeAfter,
+		SearchAddedIssues:        options.searchAddedIssues,
 		ParentStatusRule:         ParentStatusRule{projects: slices.Sorted(slices.Values(options.parentStatusRuleProjects))},
 		ListenerRosterUncached:   options.listenerRosterUncached,
 		MergeWindowQueueCaps:     options.mergeWindowQueueCaps,
-		Clock:                    options.clock,
+		Clock:                    serverClock,
 		Logger:                   cmp.Or(options.logger, logs),
-		CIRecords:                options.ciRecords,
+		CIEvidence:               options.ciEvidence,
+		DispatchChecks:           options.dispatchChecks,
+		GitHubRate:               options.githubRate,
 
+		StagedCI:                     options.stagedCI,
+		CIRecords:                    options.ciRecords,
 		CheckStatesCurrentHeadExpiry: options.checkStatesCurrentHeadExpiry,
 	})
 	if err != nil {
@@ -484,10 +607,11 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	mux := http.NewServeMux()
 	registered := deps
+	registered.Docs = contentWriteRecorder{Service: documentService}
 	if notices != nil {
 		registered.Notices = notices.hub
 	}
-	served := register(mux, lifetime, registered)
+	served := register(routeCounting{mux}, lifetime, registered)
 	maps.Copy(served.liveKinds, options.liveKinds)
 	served.duplicateBound = options.duplicateBound
 	served.referencesBound = cmp.Or(options.referencesBound, testReferencesClosureBound)
@@ -507,7 +631,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.questionMapHooks = options.questionMapHooks
 	served.graphExcerptLogs = cmp.Or(options.graphExcerptLogs, logs)
 	served.withRelatedBound(options.relatedBound)
-	registerQuietServerUntil(atEnd, database, served, documentService, mux, relaying)
+	documentClock, _ := options.documentClock.(*clocktest.Fake)
+	registerQuietServerUntil(atEnd, database, served, documentService, documentClock, mux, relaying)
 	atEnd(func() { waitBackgroundOf(t, served) })
 	if relaying {
 		notices.runUntil(test, atEnd)
@@ -588,19 +713,57 @@ func (h testServerHandler) WithGroup(name string) slog.Handler {
 	}
 }
 
-func waitBackgroundOf(t testing.TB, served *server) {
-	releaseHeld(t)
-	test, ok := t.(*testing.T)
-	if !ok {
-		served.waitBackground()
+func finishTestServerCleanup(t testing.TB, what string, finish func(context.Context) error) {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		if err := finish(context.Background()); err != nil {
+			t.Errorf("%s: %v", what, err)
+		}
 		return
 	}
-	waited := make(chan struct{})
-	go func() {
+	began := time.Now()
+	share := testwait.CleanupShare()
+	deadline := testwait.DeadlineGivingUpAt(end)
+	if late := began.Add(share); late.After(end) {
+		end = late
+	}
+	report := share / 2
+	if latest := deadline.Add(-share - report); latest.Before(end) {
+		end = latest
+	}
+	waitEnd := end.Add(report)
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() { finished <- finish(ctx) }()
+	err, answered := testwait.Within(finished, time.Until(waitEnd))
+	if !answered {
+		sharedwait.Fail(t, fmt.Sprintf("testwait: %s: %s did not return within its cleanup allowance", t.Name(), what),
+			sharedwait.Wait{What: what, Began: began, End: waitEnd,
+				EndDescription: sharedwait.DeadlineLess(deadline.Sub(waitEnd))})
+		return
+	}
+	if err != nil {
+		t.Errorf("%s: %v", what, err)
+	}
+}
+
+func waitBackgroundOf(t testing.TB, served *server) {
+	t.Helper()
+	releaseHeld(t)
+	finishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
 		served.waitBackground()
-		close(waited)
-	}()
-	testwait.Receive(test, "the server's background work to end", waited)
+		return nil
+	})
+}
+
+// registerJoined registers a server on mux with deps for the rest of the test, as Register does on
+// the test's context, and waits out its background work at the test's end (waitBackgroundOf).
+func registerJoined(t testing.TB, mux RouteMux, deps Deps) {
+	t.Helper()
+	served := register(mux, t.Context(), deps)
+	testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 }
 
 func directServer(deps Deps) *server {
@@ -736,7 +899,7 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	rows, err := database.Pool.Query(ctx, `
 		select tablename from pg_tables
 		where schemaname = 'public'
-		  and tablename <> 'duty_holds'
+		  and tablename not in ('duty_holds', 'duty_lease_generations')
 	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
@@ -772,6 +935,73 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 		fingerprint[table] = values[index]
 	}
 	return fingerprint
+}
+
+func TestADatabaseFingerprintHashesEveryTableAndTellsAWriteApart(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	before := databaseFingerprint(t, database)
+
+	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public'`)
+	if err != nil {
+		t.Fatalf("list public tables: %v", err)
+	}
+	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read public table names: %v", err)
+	}
+	tables = slices.DeleteFunc(tables, func(table string) bool { return table == "duty_holds" || table == "duty_lease_generations" })
+	slices.Sort(tables)
+	if got := slices.Sorted(maps.Keys(before)); !slices.Equal(got, tables) {
+		t.Fatalf("fingerprinted tables = %q, want %q", got, tables)
+	}
+	for _, table := range tables {
+		relation := pgx.Identifier{table}.Sanitize()
+		switch table {
+		case "events":
+			relation = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
+				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e)`
+		case "comment_deliveries", "message_deliveries":
+			relation = `(select to_jsonb(d) - 'claimed_at' as written from ` + relation + ` d)`
+		case "delivery_intents":
+			relation = `(select to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
+				'next_attempt_at'] as written from delivery_intents i)`
+		}
+		var want string
+		if err := database.Pool.QueryRow(ctx, `select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from `+relation+` t`).Scan(&want); err != nil {
+			t.Fatalf("compute the per-table fingerprint of %s: %v", table, err)
+		}
+		if got := before[table]; got != want {
+			t.Errorf("fingerprint of %s = %q, want %q", table, got, want)
+		}
+	}
+
+	if _, err := database.Pool.Exec(ctx, `insert into duty_holds (name, holder, expires_at) values ('fingerprint-test', gen_random_uuid(), now() + interval '1 hour')`); err != nil {
+		t.Fatalf("insert an excluded duty hold: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into duty_lease_generations (name, generation) values ('fingerprint-test', 1)`); err != nil {
+		t.Fatalf("insert an excluded lease generation: %v", err)
+	}
+	if after := databaseFingerprint(t, database); !maps.Equal(before, after) {
+		t.Fatalf("an excluded duty hold or lease generation changed the fingerprint: before %v, after %v", before, after)
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('HASH', 'Fingerprint test', 'alice')`); err != nil {
+		t.Fatalf("insert a project: %v", err)
+	}
+	after := databaseFingerprint(t, database)
+	if got := slices.Sorted(maps.Keys(after)); !slices.Equal(got, tables) {
+		t.Fatalf("fingerprinted tables after the insert = %q, want %q", got, tables)
+	}
+	for _, table := range tables {
+		if table == "projects" {
+			if after[table] == before[table] {
+				t.Errorf("fingerprint of %s did not change after the insert: %q", table, after[table])
+			}
+		} else if after[table] != before[table] {
+			t.Errorf("fingerprint of %s changed from %q to %q after the insert into projects", table, before[table], after[table])
+		}
+	}
 }
 
 func assertUnchanged(t *testing.T, request string, before, after map[string]string) {
@@ -1019,7 +1249,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		Persistence: failingLoadStore{VersionedStore: docs.NewPgVersioned(database)},
 		Events:      broker,
 	})
-	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 	deps, err := NewDeps(DepsInput{
 		Store:    database,
 		Identity: headerIdentity(database),
@@ -1030,7 +1260,7 @@ func TestDocumentTextReportsUnavailableService(t *testing.T) {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, Register(mux, t.Context(), deps).Wait)
+	registerJoined(t, mux, deps)
 
 	if response := dispatchRequest(t, mux, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
@@ -1189,7 +1419,7 @@ func TestExternalIssueResolutionAndAutoCreation(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestExternalIssueReferenceResolvesBothGitHubURLShapes(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
+	handler, database, _ := newTestServer(t, testServerOptions{})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -1235,7 +1465,11 @@ func TestExternalIssueReferenceResolvesBothGitHubURLShapes(t *testing.T) {
 		t.Fatalf("resolved issue key = %q, want %q", got, issueLink.Key)
 	}
 
-	link(pullLink.Key, "https://github.com/owner/repo/pull/42")
+	if _, err := database.Pool.Exec(t.Context(), `
+		insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/owner/repo/pull/42', 'url')
+	`, pullLink.Key); err != nil {
+		t.Fatalf("store historical pull request link on %s: %v", pullLink.Key, err)
+	}
 	resolvedPull := dispatchRequest(
 		t,
 		handler,
@@ -1328,7 +1562,7 @@ func TestExternalIssueRejectsAMissingProject(t *testing.T) {
 }
 
 // An external ref already linked to an issue of one project is not imported into another: the
-// refusal names the issue it is linked to.
+// refusal names the issue it is linked to, that issue's project and the project asked for.
 func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -1350,6 +1584,12 @@ func TestExternalIssueLinkedInAnotherProjectIsRefused(t *testing.T) {
 	if refused.Code != http.StatusBadRequest || responseCode(t, refused) != "EXTERNAL_PROJECT_MISMATCH" ||
 		!strings.Contains(refused.Body.String(), key) {
 		t.Fatalf("import owner/repo#1 into OTHER: status=%d body=%s, want 400 EXTERNAL_PROJECT_MISMATCH naming %s", refused.Code, refused.Body.String(), key)
+	}
+	besideTheKey := strings.ReplaceAll(refused.Body.String(), key, "")
+	for _, project := range []string{"CORE", "OTHER"} {
+		if !strings.Contains(besideTheKey, project) {
+			t.Errorf("import owner/repo#1 into OTHER: body=%s, want project %s named beside the issue %s", refused.Body.String(), project, key)
+		}
 	}
 	var issues int
 	if err := database.Pool.QueryRow(context.Background(), `select count(*) from issues`).Scan(&issues); err != nil {
@@ -1714,23 +1954,26 @@ func TestBearerReadRoutesDoNotRequireActor(t *testing.T) {
 		t.Fatalf("create comment: status=%d body=%s", comment.Code, comment.Body.String())
 	}
 
-	for _, target := range []string{
-		"/api/v1/projects",
-		"/api/v1/issues",
-		"/api/v1/issues/resolve?ref=" + issue.Key,
-		"/api/v1/issues/" + issue.Key,
-		"/api/v1/issues/" + issue.Key + "/events",
-		"/api/v1/issues/" + issue.Key + "/artifacts",
-		"/api/v1/asks/" + ask.ID,
-		"/api/v1/issues/" + issue.Key + "/comments",
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID,
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text",
-		"/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1",
+	for _, read := range []struct {
+		name   string
+		target string
+	}{
+		{name: "the project list", target: "/api/v1/projects"},
+		{name: "the issue list", target: "/api/v1/issues"},
+		{name: "the issue reference lookup", target: "/api/v1/issues/resolve?ref=" + issue.Key},
+		{name: "the issue", target: "/api/v1/issues/" + issue.Key},
+		{name: "the issue's events", target: "/api/v1/issues/" + issue.Key + "/events"},
+		{name: "the issue's artifacts", target: "/api/v1/issues/" + issue.Key + "/artifacts"},
+		{name: "the ask", target: "/api/v1/asks/" + ask.ID},
+		{name: "the issue's comments", target: "/api/v1/issues/" + issue.Key + "/comments"},
+		{name: "the primary document", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID},
+		{name: "the primary document's text", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/text"},
+		{name: "the primary document's first version", target: "/api/v1/artifacts/" + issue.PrimaryArtifactID + "/versions/1"},
 	} {
-		t.Run(target, func(t *testing.T) {
-			response := agentRequest(t, handler, http.MethodGet, target, nil, "agent-token")
+		t.Run(read.name, func(t *testing.T) {
+			response := agentRequest(t, handler, http.MethodGet, read.target, nil, "agent-token")
 			if response.Code != http.StatusOK {
-				t.Fatalf("bearer read: status=%d body=%s", response.Code, response.Body.String())
+				t.Fatalf("bearer read %s: status=%d body=%s", read.target, response.Code, response.Body.String())
 			}
 		})
 	}
@@ -2006,7 +2249,7 @@ func TestArtifactSlugsDisambiguateNormalizedNameCollisions(t *testing.T) {
 
 func TestConcurrentStatusPatchesUseCommittedPreimage(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	handler, database, _ := newTestServer(t, testServerOptions{documentClock: clocktest.New(time.Now())})
 	if response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
 		"key": "TEST", "name": "Test project",
 	}, "alice"); response.Code != http.StatusCreated {
@@ -2293,6 +2536,18 @@ func TestADocumentsLinkToATabOfAnIssueIsAnEdgeToTheIssue(t *testing.T) {
 	}
 }
 
+type socketStandIn func(http.ResponseWriter, *http.Request)
+
+func (serve socketStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) { serve(w, r) }
+
+func (socketStandIn) RefuseHiddenDocument(w http.ResponseWriter) {
+	http.Error(w, "document not found", http.StatusNotFound)
+}
+
+func (socketStandIn) RefuseSignIn(w http.ResponseWriter, _ error) {
+	http.Error(w, "unauthorized", http.StatusUnauthorized)
+}
+
 type cookieRequest func(method, target string, body any) *httptest.ResponseRecorder
 
 func newCookieServer(t *testing.T) (http.Handler, *peoplestore.PgSessionStore, *http.Cookie, cookieRequest) {
@@ -2306,10 +2561,11 @@ func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	cookieIdentity := identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions}
 	broker := events.NewBroker()
+	// These tests never move the fake document clock, so no settlement runs during the test.
 	documentService := docs.New(docs.Deps{
-		Store: database, Events: broker, Identity: cookieIdentity, Settle: time.Hour,
+		Store: database, Events: broker, Identity: cookieIdentity, Clock: clocktest.New(time.Now()),
 	})
-	testcleanup.Add(t, func() { _ = documentService.Shutdown(context.Background()) })
+	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, testwait.Context(t), documentService) })
 	deps, err := NewDeps(DepsInput{
 		Store: database, Identity: cookieIdentity, AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documentService, Events: broker, CredentialCheck: check,
@@ -2318,7 +2574,7 @@ func newCookieServerOn(t *testing.T, database *store.Store, check time.Duration)
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	handler := http.NewServeMux()
-	testcleanup.Add(t, Register(handler, t.Context(), deps).Wait)
+	registerJoined(t, handler, deps)
 	generation, err := sessions.EnsureSession(context.Background(), "alice@d.example")
 	if err != nil {
 		t.Fatalf("establish alice's session: %v", err)
@@ -2388,12 +2644,11 @@ func TestRevokedCookieIsRejectedAcrossDispatchSurfaces(t *testing.T) {
 	}
 }
 
-// The document socket takes a sign-in or an access token the secrets broker issued under DPoP, and
-// the shared agent token the HTTP API accepts is no credential for it: the handshake is
-// refused 401 DOC_SOCKET_CREDENTIAL_REFUSED, as JSON, where the same room admits the cookie. A
-// bearer beside a cookie that resolves is not read at all: the cookie's person is who the
-// connection is.
-func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
+// The document socket refuses the shared agent token the HTTP API accepts: that token acts for no
+// person, and a personal bearer needs the person scope (refuseDocumentSocketCredential). The
+// same room admits the person's cookie, and the token sent beside that cookie decides, so it is
+// refused too: a bearer is the connection's credential whatever rides beside it.
+func TestTheDocumentSocketRefusesTheSharedAgentToken(t *testing.T) {
 	t.Parallel()
 	handler, _, cookie, request := newCookieServer(t)
 	if response := request(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
@@ -2417,29 +2672,23 @@ func TestTheDocumentSocketTakesACookieAndNotTheSharedAgentToken(t *testing.T) {
 	if whoamiResponse.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/whoami with the shared agent token: status=%d body=%s, want 200", whoamiResponse.Code, whoamiResponse.Body.String())
 	}
-	connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, http.Header{"Authorization": []string{"Bearer agent-token"}})
-	if connection != nil {
-		_ = connection.Close()
-	}
-	if response == nil {
-		t.Fatalf("the document socket with the shared agent token got no answer: %v", err)
-	}
-	var refusal refusalAnswer
-	if decodeErr := json.NewDecoder(response.Body).Decode(&refusal); err == nil || decodeErr != nil ||
-		response.StatusCode != http.StatusUnauthorized || refusal.Code != "DOC_SOCKET_CREDENTIAL_REFUSED" {
-		t.Fatalf("the document socket with the shared agent token: status=%d code=%q (%v, %v), want a refused handshake, 401 DOC_SOCKET_CREDENTIAL_REFUSED as JSON",
-			response.StatusCode, refusal.Code, err, decodeErr)
-	}
-	for name, header := range map[string]http.Header{
-		"the signed-in person's cookie":             {"Cookie": []string{cookie.Name + "=" + cookie.Value}},
-		"that cookie beside the shared agent token": {"Cookie": []string{cookie.Name + "=" + cookie.Value}, "Authorization": []string{"Bearer agent-token"}},
-	} {
+	refused := func(name string, header http.Header) {
+		t.Helper()
 		connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, header)
-		if err != nil {
-			t.Fatalf("the document socket with %s: response=%#v err=%v", name, response, err)
+		if connection != nil {
+			_ = connection.Close()
 		}
-		_ = connection.Close()
+		if err == nil || response == nil || response.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("the document socket with %s: response=%#v err=%v, want a refused handshake (401)", name, response, err)
+		}
 	}
+	refused("the shared agent token", http.Header{"Authorization": []string{"Bearer agent-token"}})
+	connection, response, err := dialLive(t, gws.DefaultDialer, wsURL, http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}})
+	if err != nil {
+		t.Fatalf("the document socket with the signed-in person's cookie: response=%#v err=%v", response, err)
+	}
+	_ = connection.Close()
+	refused("the person's cookie beside the shared agent token", http.Header{"Cookie": []string{cookie.Name + "=" + cookie.Value}, "Authorization": []string{"Bearer agent-token"}})
 }
 
 func TestArtifactUploadSummaryCreatesNamedVersions(t *testing.T) {
@@ -2469,15 +2718,6 @@ func TestArtifactUploadSummaryCreatesNamedVersions(t *testing.T) {
 				t.Fatalf("upload version = %#v, want named version with summary", upload.Version)
 			}
 		})
-	}
-}
-
-func TestQuiesceDocumentsHookIsGatedByTestHooksEnabled(t *testing.T) {
-	t.Parallel()
-	handler := newTestHandler(t)
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, "alice")
-	if response.Code != http.StatusNotFound {
-		t.Fatalf("quiesce hook without TestHooksEnabled: status=%d, want %d", response.Code, http.StatusNotFound)
 	}
 }
 
@@ -2519,6 +2759,41 @@ func TestUnauthenticatedLargeIssueBodyIsRejectedBeforeDecoding(t *testing.T) {
 	}
 }
 
+const documentSettleReach = docs.DefaultSettle
+
+type settleReading[T any] struct {
+	Read  T
+	Ahead [][]time.Duration
+}
+
+func awaitSettledOn[T any](t testing.TB, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
+	t.Helper()
+	if len(clocks) == 0 {
+		return testwait.Until(t, what, read)
+	}
+	last := testwait.Until(t, what+", with no deadline left within reach on the document services' clocks", func() (settleReading[T], bool) {
+		value, holds := read()
+		reading := settleReading[T]{Read: value, Ahead: make([][]time.Duration, len(clocks))}
+		moved := false
+		for index, fake := range clocks {
+			_, moves := fake.AdvanceWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+				if len(armed) == 0 {
+					return time.Time{}, false
+				}
+				ahead := make([]time.Duration, len(armed))
+				for i, at := range armed {
+					ahead[i] = at.Sub(now)
+				}
+				reading.Ahead[index] = ahead
+				return armed[0], ahead[0] <= documentSettleReach
+			})
+			moved = moved || moves
+		}
+		return reading, holds && !moved
+	})
+	return last.Read
+}
+
 func awaitSettledDocuments(t *testing.T, database *store.Store) {
 	t.Helper()
 	awaitQuietDatabase(t, database, true)
@@ -2527,18 +2802,25 @@ func awaitSettledDocuments(t *testing.T, database *store.Store) {
 func awaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
 	t.Helper()
 	name := database.Pool.Config().ConnConfig.Database
-	if len(quietServersOn(name)) == 0 {
+	servers := quietServersOn(name)
+	if len(servers) == 0 {
 		t.Fatalf("awaitQuietDatabase: no test server is registered on database %s, so nothing tells the wait what runs there past a request (newRegisteredTestServer and newRepairFixtureOn register theirs)", name)
+	}
+	var clocks []*clocktest.Fake
+	for _, quiet := range servers {
+		if quiet.documentClock != nil {
+			clocks = append(clocks, quiet.documentClock)
+		}
 	}
 	ctx := testwait.Context(t)
 	what := "the work the servers on database " + name + " run past their requests to end and no other backend to hold an xid (busy at the last read)"
 	if settled {
 		what = "every document to settle, " + what
 	}
-	testwait.Until(t, what, func() (string, bool) {
+	awaitSettledOn(t, what, func() (string, bool) {
 		busy := quietBusy(t, ctx, database, name, settled)
 		return busy, busy == ""
-	})
+	}, clocks...)
 }
 
 func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name string, settled bool) string {
@@ -2624,10 +2906,11 @@ func workRunning(work *duty.Work) bool {
 }
 
 type quietServer struct {
-	served    *server
-	documents *docs.Service
-	handler   http.Handler
-	relaying  atomic.Bool
+	served        *server
+	documents     *docs.Service
+	documentClock *clocktest.Fake
+	handler       http.Handler
+	relaying      atomic.Bool
 }
 
 var quietServers = struct {
@@ -2635,14 +2918,10 @@ var quietServers = struct {
 	byDatabase map[string][]*quietServer
 }{byDatabase: map[string][]*quietServer{}}
 
-func registerQuietServer(t testing.TB, database *store.Store, served *server, documents *docs.Service) {
-	registerQuietServerUntil(cleanupsOf(t), database, served, documents, nil, false)
-}
-
-func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service, handler http.Handler, relaying bool) {
+func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *server, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
 	served.readWorkers = &duty.Work{}
 	name := database.Pool.Config().ConnConfig.Database
-	entry := &quietServer{served: served, documents: documents, handler: handler}
+	entry := &quietServer{served: served, documents: documents, documentClock: documentClock, handler: handler}
 	entry.relaying.Store(relaying)
 	quietServers.Lock()
 	quietServers.byDatabase[name] = append(quietServers.byDatabase[name], entry)

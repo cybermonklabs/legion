@@ -30,7 +30,7 @@ func schemaJSON(t *testing.T) string {
 	return resp.Schema
 }
 
-type property struct {
+type schemaProperty struct {
 	Type   string `json:"type"`
 	Secret bool   `json:"secret"`
 	Plain  bool   `json:"plain"`
@@ -39,6 +39,9 @@ type property struct {
 		Type string `json:"type"`
 		Ref  string `json:"$ref"`
 	} `json:"items"`
+	AdditionalProperties struct {
+		Type string `json:"type"`
+	} `json:"additionalProperties"`
 }
 
 type schema struct {
@@ -49,15 +52,15 @@ type schema struct {
 		} `json:"go"`
 	} `json:"language"`
 	Resources map[string]struct {
-		IsComponent     bool                `json:"isComponent"`
-		InputProperties map[string]property `json:"inputProperties"`
-		RequiredInputs  []string            `json:"requiredInputs"`
-		Properties      map[string]property `json:"properties"`
-		Required        []string            `json:"required"`
+		IsComponent     bool                      `json:"isComponent"`
+		InputProperties map[string]schemaProperty `json:"inputProperties"`
+		RequiredInputs  []string                  `json:"requiredInputs"`
+		Properties      map[string]schemaProperty `json:"properties"`
+		Required        []string                  `json:"required"`
 	} `json:"resources"`
 	Types map[string]struct {
-		Properties map[string]property `json:"properties"`
-		Required   []string            `json:"required"`
+		Properties map[string]schemaProperty `json:"properties"`
+		Required   []string                  `json:"required"`
 	} `json:"types"`
 }
 
@@ -78,20 +81,14 @@ func TestSchemaNamesTheReleaseDownloadURLAndTheGoImportPath(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSchemaTypes(t *testing.T) {
 	s := servedSchema(t)
-	require.ElementsMatch(t, []string{
-		"envoy-infra:host:Watchdog", "envoy-infra:host:Adopt",
-		"envoy-infra:aws:Authorization", "envoy-infra:aws:User", "envoy-infra:aws:TaskClient", "envoy-infra:nats:Rules", "envoy-infra:nats:AuthCallout",
-		"envoy-infra:gcp:NatsUser", "envoy-infra:gcp:Permissions", "envoy-infra:gcp:HubListener", "envoy-infra:gcp:SessionUser",
-		"envoy-infra:gcp:EventStoreBackup",
-		"envoy-infra:gcp:ClusteredHubTailnet", "envoy-infra:gcp:ClusteredHubListener", "envoy-infra:gcp:ClusteredHubRouteAuthorization", "envoy-infra:gcp:ClusteredHubWebsocket",
-		"envoy-infra:gcp:TailnetIdentity",
-		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchLegionStateToken", "envoy-infra:gcp:DispatchEventStore",
-		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
-		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
-		"envoy-infra:aws:DispatchBroker", "envoy-infra:aws:DispatchEventStore",
-		"envoy-infra:aws:SecretsBrokerAccessTag", "envoy-infra:aws:SecretsBrokerDatabase", "envoy-infra:aws:SecretsBrokerTailnet",
-		"envoy-infra:aws:SecretsBrokerAccessLogs", "envoy-infra:aws:SecretsBrokerPrivateDns",
-	}, slices.Collect(maps.Keys(s.Types)))
+	protected := s.Types["envoy-infra:gcp:ProtectedConsumers"]
+	require.ElementsMatch(t, []string{"projects", "listenerMachineIds"}, slices.Collect(maps.Keys(protected.Properties)))
+	require.ElementsMatch(t, []string{"projects", "listenerMachineIds"}, protected.Required)
+	for name, field := range protected.Properties {
+		require.Equal(t, "array", field.Type, name)
+		require.Equal(t, "string", field.Items.Type, name)
+		require.False(t, field.Secret, name)
+	}
 	callout := s.Types["envoy-infra:nats:AuthCallout"]
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, slices.Collect(maps.Keys(callout.Properties)))
 	require.ElementsMatch(t, []string{"issuer", "xkey", "serviceUser"}, callout.Required)
@@ -130,7 +127,7 @@ func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"users", "tailnetAuthKey", "hostname", "tailnetDnsName", "tags", "zone", "machineType", "diskType",
 		"diskSizeGb", "natsImage", "tailscaleImage", "network", "subnetwork", "listener", "sessionUser",
-		"authCallout", "privateProjects",
+		"authCallout", "privateProjects", "protectedConsumers",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{"tailnetAuthKey", "hostname", "tags", "zone", "natsImage", "tailscaleImage"},
 		hub.RequiredInputs)
@@ -142,6 +139,7 @@ func TestSchemaServesTheNatsHubComponentWithASecretAuthKey(t *testing.T) {
 	require.Equal(t, "#/types/envoy-infra:gcp:SessionUser", hub.InputProperties["sessionUser"].Ref)
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", hub.InputProperties["authCallout"].Ref)
 	require.Equal(t, "boolean", hub.InputProperties["privateProjects"].Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:ProtectedConsumers", hub.InputProperties["protectedConsumers"].Ref)
 	require.ElementsMatch(t, []string{
 		"image", "seedSecret", "nkey", "allowedHosts", "senderMessagesPerMinute", "senderMessageBurst",
 		"agentSecretsUrl", "agentSecretsAudience", "publicUrl",
@@ -178,7 +176,9 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage",
 		"natsReplicas", "streamMaxBytes", "notificationsRetention", "maxFileStoreGb", "diskSizeGb", "storageClassName", "natsCpu", "natsMemory",
 		"priorityClassName", "clientNamespaces", "monitorNamespaces", "metricsNamespaces", "users", "sessionUser",
-		"authCallout", "websocket", "privateProjects", "routeAuthorization", "listener", "tailnet", "tailnetAuthKey", "tailnetIdentity",
+		"authCallout", "websocket", "privateProjects", "accountLayout", "accountLayoutEdgeMachines", "heldRender", "routeAuthorization", "listener",
+		"tailnet", "tailnetAuthKey", "tailnetIdentity",
+		"staticPublishDeny", "protectedConsumers",
 	}, slices.Collect(maps.Keys(hub.InputProperties)))
 	require.ElementsMatch(t, []string{
 		"kubeconfig", "namespace", "name", "serviceName", "natsImage", "reloaderImage", "exporterImage", "clientNamespaces",
@@ -191,9 +191,13 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	}
 	require.Equal(t, "string", hub.InputProperties["notificationsRetention"].Type)
 	require.True(t, hub.InputProperties["notificationsRetention"].Plain)
+	staticPublishDeny := hub.InputProperties["staticPublishDeny"]
+	require.Equal(t, "array", staticPublishDeny.Type)
+	require.Equal(t, "string", staticPublishDeny.Items.Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:NatsUser", hub.InputProperties["users"].Items.Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:SessionUser", hub.InputProperties["sessionUser"].Ref)
 	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", hub.InputProperties["authCallout"].Ref)
+	require.Equal(t, "#/types/envoy-infra:gcp:ProtectedConsumers", hub.InputProperties["protectedConsumers"].Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubWebsocket", hub.InputProperties["websocket"].Ref)
 	websocket := s.Types["envoy-infra:gcp:ClusteredHubWebsocket"]
 	require.ElementsMatch(t, []string{"hostname", "tlsSecretName"}, websocket.Required)
@@ -201,6 +205,10 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "string", websocket.Properties["hostname"].Type)
 	require.Equal(t, "string", websocket.Properties["tlsSecretName"].Type)
 	require.Equal(t, "boolean", hub.InputProperties["privateProjects"].Type)
+	require.Equal(t, "string", hub.InputProperties["accountLayout"].Type)
+	require.Equal(t, "array", hub.InputProperties["accountLayoutEdgeMachines"].Type)
+	require.Equal(t, "string", hub.InputProperties["accountLayoutEdgeMachines"].Items.Type)
+	require.Equal(t, "boolean", hub.InputProperties["heldRender"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubTailnet", hub.InputProperties["tailnet"].Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubListener", hub.InputProperties["listener"].Ref)
 	tailnet := s.Types["envoy-infra:gcp:ClusteredHubTailnet"]
@@ -394,6 +402,55 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.Equal(t, "string", cluster.Properties[field].Type, field)
 	}
 	require.ElementsMatch(t, []string{"name", "location"}, cluster.Required)
+
+	roles := dispatch.InputProperties["roles"]
+	require.Equal(t, "array", roles.Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchRole", roles.Items.Ref)
+	require.NotContains(t, dispatch.RequiredInputs, "roles")
+	role := s.Types["envoy-infra:gcp:DispatchRole"]
+	require.ElementsMatch(t, []string{"name", "roles"}, role.Required)
+	require.Equal(t, "string", role.Properties["name"].Type)
+	require.Equal(t, "array", role.Properties["roles"].Type)
+	require.Equal(t, "string", role.Properties["roles"].Items.Type)
+	require.Equal(t, "integer", role.Properties["replicas"].Type)
+	require.Equal(t, "integer", role.Properties["pdbMinAvailable"].Type)
+	require.Equal(t, "integer", role.Properties["maxSurge"].Type)
+	require.Equal(t, "string", role.Properties["cpu"].Type)
+	require.Equal(t, "string", role.Properties["memory"].Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchAutoscaler", role.Properties["autoscaler"].Ref)
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchPoolSizes", role.Properties["poolSizes"].Ref)
+	autoscaler := s.Types["envoy-infra:gcp:DispatchAutoscaler"]
+	require.ElementsMatch(t, []string{"minReplicas", "maxReplicas", "targetCpuUtilization"}, autoscaler.Required)
+	for _, field := range autoscaler.Required {
+		require.Equal(t, "integer", autoscaler.Properties[field].Type, field)
+	}
+	poolSizes := s.Types["envoy-infra:gcp:DispatchPoolSizes"]
+	require.Empty(t, poolSizes.Required)
+	require.ElementsMatch(t, []string{"shared", "rooms", "roomAppends", "compaction", "eventHorizon", "outbox", "textTrees", "leases"}, slices.Collect(maps.Keys(poolSizes.Properties)))
+	for field, spec := range poolSizes.Properties {
+		require.Equal(t, "integer", spec.Type, field)
+	}
+
+	connectionBudget := dispatch.InputProperties["connectionBudget"]
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchConnectionBudget", connectionBudget.Ref)
+	require.False(t, connectionBudget.Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "connectionBudget")
+	budget := s.Types["envoy-infra:gcp:DispatchConnectionBudget"]
+	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles", "otherProcesses"}, slices.Collect(maps.Keys(budget.Properties)))
+	require.Equal(t, "integer", budget.Properties["maxConnections"].Type)
+	require.Equal(t, "integer", budget.Properties["otherDatabases"].Type)
+	require.Equal(t, "object", budget.Properties["roles"].Type)
+	require.Equal(t, "integer", budget.Properties["roles"].AdditionalProperties.Type)
+	require.Equal(t, "array", budget.Properties["otherProcesses"].Type)
+	require.Equal(t, "#/types/envoy-infra:gcp:DispatchProcess", budget.Properties["otherProcesses"].Items.Ref)
+	require.ElementsMatch(t, []string{"maxConnections", "otherDatabases", "roles"}, budget.Required)
+	process := s.Types["envoy-infra:gcp:DispatchProcess"]
+	require.ElementsMatch(t, []string{"kind", "count", "connections"}, slices.Collect(maps.Keys(process.Properties)))
+	require.Equal(t, "string", process.Properties["kind"].Type)
+	require.Equal(t, "integer", process.Properties["count"].Type)
+	require.Equal(t, "integer", process.Properties["connections"].Type)
+	require.ElementsMatch(t, []string{"kind", "count", "connections"}, process.Required)
+
 	existingDatabaseInstance := dispatch.InputProperties["existingDatabaseInstance"]
 	require.Equal(t, "string", existingDatabaseInstance.Type)
 	require.False(t, existingDatabaseInstance.Plain)
@@ -403,7 +460,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["regionalNetwork"].Plain)
 	require.False(t, dispatch.InputProperties["regionalNetwork"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "regionalNetwork")
-	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid", "sharedAgentToken"} {
+	for _, input := range []string{"callerOwnsNetworkAdmissionAndSeedIam", "natsSeedGrantsByUid", "ownReplyInbox", "sharedAgentToken"} {
 		require.Equal(t, "boolean", dispatch.InputProperties[input].Type, input)
 		require.True(t, dispatch.InputProperties[input].Plain, input)
 		require.False(t, dispatch.InputProperties[input].Secret, input)
@@ -425,9 +482,10 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.False(t, eventStore.Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "eventStore")
 	store := s.Types["envoy-infra:gcp:DispatchEventStore"]
-	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, slices.Collect(maps.Keys(store.Properties)))
-	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, store.Required)
-	for field, secret := range map[string]bool{"url": false, "schemaUser": false, "schemaPassword": true} {
+	eventStoreFields := []string{"url", "schemaUser", "schemaPassword", "readUser", "readPassword"}
+	require.ElementsMatch(t, eventStoreFields, slices.Collect(maps.Keys(store.Properties)))
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPassword"}, store.Required, "the read login is an optional pair")
+	for field, secret := range map[string]bool{"url": false, "schemaUser": false, "schemaPassword": true, "readUser": false, "readPassword": true} {
 		require.Equal(t, "string", store.Properties[field].Type, field)
 		require.False(t, store.Properties[field].Plain, field)
 		require.Equal(t, secret, store.Properties[field].Secret, field)
@@ -498,11 +556,27 @@ func TestSchemaServesTheAWSDispatchComponent(t *testing.T) {
 	require.Equal(t, "#/types/envoy-infra:aws:DispatchListener", dispatch.InputProperties["listener"].Ref)
 	require.Equal(t, "string", dispatch.InputProperties["image"].Type)
 	require.Equal(t, "boolean", dispatch.InputProperties["deletionProtection"].Type)
+	require.Equal(t, "boolean", dispatch.InputProperties["ownReplyInbox"].Type)
 	for _, output := range []string{"url", "executionRoleArn", "taskSecurityGroupId", "databaseCredentialsSecretArn", "backupBucket"} {
 		require.Equal(t, "string", dispatch.Properties[output].Type, output)
 	}
+	require.Equal(t, "array", dispatch.InputProperties["subnetIds"].Type)
+	require.Equal(t, "string", dispatch.InputProperties["subnetIds"].Items.Type)
+	require.False(t, dispatch.InputProperties["subnetIds"].Plain, "a generated SDK takes an output for the whole list")
+	require.Equal(t, "array", dispatch.Properties["subnetIds"].Type)
 	require.NotContains(t, dispatch.InputProperties, "censusReportOnly")
 	require.NotContains(t, dispatch.Properties, "censusReport")
+	awsEventStoreFields := []string{"url", "schemaUser", "schemaPasswordSecretArn", "readUser", "readPasswordSecretArn"}
+	require.Equal(t, "#/types/envoy-infra:aws:DispatchEventStore", dispatch.InputProperties["eventStore"].Ref)
+	require.NotContains(t, dispatch.RequiredInputs, "eventStore")
+	eventStore := schema.Types["envoy-infra:aws:DispatchEventStore"]
+	require.ElementsMatch(t, awsEventStoreFields, slices.Collect(maps.Keys(eventStore.Properties)))
+	require.ElementsMatch(t, []string{"url", "schemaUser", "schemaPasswordSecretArn"}, eventStore.Required, "the read login is an optional pair")
+	for _, field := range awsEventStoreFields {
+		require.Equal(t, "string", eventStore.Properties[field].Type, field)
+		require.False(t, eventStore.Properties[field].Plain, field)
+		require.False(t, eventStore.Properties[field].Secret, "%s is no secret: the passwords stay in Secrets Manager", field)
+	}
 }
 
 // If this test fails because it is brittle, delete it.
@@ -526,6 +600,9 @@ func TestSchemaServesTheAWSSecretsBrokerComponent(t *testing.T) {
 	for _, output := range []string{"brokerUrl", "kmsKeyArn", "executionRoleArn", "taskRoleArn", "serviceName", "albListenerArn"} {
 		require.Equal(t, "string", broker.Properties[output].Type, output)
 	}
+	require.Equal(t, "array", broker.InputProperties["subnetIds"].Type)
+	require.Equal(t, "string", broker.InputProperties["subnetIds"].Items.Type)
+	require.False(t, broker.InputProperties["subnetIds"].Plain, "a generated SDK takes an output for the whole list")
 }
 
 func TestSchemaServesTheAWSEventStoreComponent(t *testing.T) {
@@ -547,6 +624,9 @@ func TestSchemaServesTheAWSEventStoreComponent(t *testing.T) {
 func TestConstructRefusesAFractionInEveryIntegerInput(t *testing.T) {
 	var covered int
 	for typ, component := range servedSchema(t).Resources {
+		if !component.IsComponent {
+			continue
+		}
 		for input, spec := range component.InputProperties {
 			if spec.Type != "integer" {
 				continue

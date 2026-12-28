@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -474,7 +475,7 @@ func TestHandedOffUsesTheStoredTaskRunAndBranchForEveryPlanShape(t *testing.T) {
 				_, _, err = records.EndRun(ctx, tx, run.Ref, "")
 				must(t, err)
 				listed("ended run while the task still waits in implementing", &run, "own-head")
-				must(t, records.HoldTask(ctx, tx, task.ID, HoldEscalated))
+				must(t, recordtest.SeedHeldTask(ctx, tx, task.ID, HoldEscalated))
 				listed("authoritative task hold", nil, "")
 				must(t, records.ReleaseTask(ctx, tx, task.ID))
 				must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, tc.task, StepWaitAgent, &at))

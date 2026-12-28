@@ -30,27 +30,22 @@ func Principal(repository, workflow, ref string) string {
 }
 
 func (p *Provider) workflow(token map[string]any, session string, projects []string) (exchange.Claims, error) {
-	repository, err := exchange.ClaimString(token, "repository")
+	read, err := ReadWorkflowClaims(token)
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	workflowRef, err := exchange.ClaimString(token, "workflow_ref")
-	if err != nil {
-		return exchange.Claims{}, err
-	}
-	jobRef, err := exchange.ClaimString(token, "job_workflow_ref")
-	if err != nil {
-		return exchange.Claims{}, err
-	}
-	ref, err := exchange.ClaimString(token, "ref")
-	if err != nil {
-		return exchange.Claims{}, err
-	}
+	repository, workflowRef, jobRef, ref := read.Repository, read.WorkflowRef, read.JobWorkflowRef, read.Ref
 	workflow, ok := oauthwire.WorkflowPath(workflowRef, repository, ref)
 	if !ok {
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token's workflow_ref %s is not %s/<path>@%s: its repository, the path of its workflow file and its ref", exchange.ErrClaimMissing, workflowRef, repository, ref)
 	}
 	key := workflowKey{repository, workflow, ref}
+	if entry, reserved := p.deploys[resultKey{repository, workflow}]; reserved {
+		if entry.Ref != ref {
+			return exchange.Claims{}, fmt.Errorf("%w: no entry lists the workflow %s of %s on %s", exchange.ErrNoEntry, workflow, repository, ref)
+		}
+		return deployRun(token, key, entry, jobRef, session, projects)
+	}
 	entry, listed := p.workflows[key]
 	if !listed {
 		return p.resultRun(token, repository, workflow, workflowRef, jobRef, ref, session, projects)
@@ -69,6 +64,32 @@ func (p *Provider) workflow(token map[string]any, session string, projects []str
 	return claims, nil
 }
 
+// deployRun checks the remaining identity claims before resolving the caller's fixed grant.
+func deployRun(token map[string]any, key workflowKey, entry DeployEntry, jobRef, session string, projects []string) (exchange.Claims, error) {
+	id, err := exchange.ClaimString(token, "repository_id")
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	if id != entry.RepositoryID {
+		if !repositoryIDPattern.MatchString(id) {
+			return exchange.Claims{}, fmt.Errorf("%w: the subject token's repository_id claim is not a canonical positive decimal string", exchange.ErrClaimMissing)
+		}
+		return exchange.Claims{}, fmt.Errorf("%w: the subject token's repository_id does not match the deploy entry", exchange.ErrNoEntry)
+	}
+	if recorder, ok := oauthwire.WorkflowPath(jobRef, key.repository, key.ref); !ok || recorder != entry.Recorder {
+		return exchange.Claims{}, fmt.Errorf("%w: the deploy entry of %s requires job_workflow_ref %s",
+			exchange.ErrNoEntry, key.address(), key.repository+"/"+entry.Recorder+"@"+key.ref)
+	}
+	name, err := exchange.ResolveSession(entry.Session, session, key.repository+"/"+key.workflow)
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	caller := key.address()
+	if _, err := exchange.EntryProjects(caller, "", projects); err != nil {
+		return exchange.Claims{}, err
+	}
+	return exchange.Claims{Session: name, Service: caller, Scope: exchange.ProjectScopeDeploys, Principal: key.principal()}, nil
+}
 func (p *Provider) resultRun(token map[string]any, repository, workflow, workflowRef, jobRef, ref, session string, projects []string) (exchange.Claims, error) {
 	entries, listed := p.results[jobRef]
 	if !listed {
@@ -131,21 +152,63 @@ func (p *Provider) noResultEntry(repository, workflow, workflowRef, jobRef, ref 
 	return fmt.Errorf("%w: no entry lists the workflow %s of %s on %s", exchange.ErrNoEntry, workflow, repository, ref)
 }
 
-func readCIRun(token map[string]any, repository, jobRef, ref string) (oauthwire.CIRun, error) {
-	run := oauthwire.CIRun{Repository: repository, WorkflowRef: jobRef, Ref: ref}
-	for _, claim := range []struct {
-		name string
-		into *string
-	}{
-		{"job_workflow_sha", &run.JobWorkflowSHA}, {"sha", &run.SHA}, {"event_name", &run.EventName}, {"run_id", &run.RunID},
-		{"run_attempt", &run.RunAttempt}, {"runner_environment", &run.RunnerEnvironment},
-		{"check_run_id", &run.CheckRunID},
-	} {
+type WorkflowClaims struct {
+	Repository, WorkflowRef, JobWorkflowRef, Ref string
+}
+
+func ReadWorkflowClaims(token map[string]any) (WorkflowClaims, error) {
+	var read WorkflowClaims
+	if err := readClaimStrings(token, []claimString{
+		{"repository", &read.Repository}, {"workflow_ref", &read.WorkflowRef}, {"job_workflow_ref", &read.JobWorkflowRef}, {"ref", &read.Ref},
+	}); err != nil {
+		return WorkflowClaims{}, err
+	}
+	return read, nil
+}
+
+type ResultClaims struct {
+	JobWorkflowSHA, SHA, EventName, RunID, RunAttempt, RunnerEnvironment, CheckRunID string
+}
+
+func ReadResultClaims(token map[string]any) (ResultClaims, error) {
+	var read ResultClaims
+	if err := readClaimStrings(token, []claimString{
+		{"job_workflow_sha", &read.JobWorkflowSHA}, {"sha", &read.SHA}, {"event_name", &read.EventName}, {"run_id", &read.RunID},
+		{"run_attempt", &read.RunAttempt}, {"runner_environment", &read.RunnerEnvironment},
+		{"check_run_id", &read.CheckRunID},
+	}); err != nil {
+		return ResultClaims{}, err
+	}
+	return read, nil
+}
+
+type claimString struct {
+	name string
+	into *string
+}
+
+func readClaimStrings(token map[string]any, claims []claimString) error {
+	for _, claim := range claims {
 		value, err := exchange.ClaimString(token, claim.name)
 		if err != nil {
-			return oauthwire.CIRun{}, err
+			return err
 		}
 		*claim.into = value
+	}
+	return nil
+}
+
+// readCIRun reads the run's repository and ref, the matched job_workflow_ref, and its
+// ResultClaims. ParseCIRun holds every field to the same form every resource server requires.
+func readCIRun(token map[string]any, repository, jobRef, ref string) (oauthwire.CIRun, error) {
+	read, err := ReadResultClaims(token)
+	if err != nil {
+		return oauthwire.CIRun{}, err
+	}
+	run := oauthwire.CIRun{
+		Repository: repository, WorkflowRef: jobRef, Ref: ref, JobWorkflowSHA: read.JobWorkflowSHA, SHA: read.SHA,
+		EventName: read.EventName, RunID: read.RunID, RunAttempt: read.RunAttempt, RunnerEnvironment: read.RunnerEnvironment,
+		CheckRunID: read.CheckRunID,
 	}
 	if _, err := oauthwire.ParseCIRun(run); err != nil {
 		return oauthwire.CIRun{}, fmt.Errorf("%w: the subject token's %w", exchange.ErrClaimMissing, err)

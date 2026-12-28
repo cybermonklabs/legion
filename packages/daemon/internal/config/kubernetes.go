@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"gopkg.in/yaml.v3"
@@ -49,7 +48,6 @@ type Kubernetes struct {
 	RepositoryCache        RepositoryCacheConfig
 	TestPostgres           bool
 	TestPostgresDisk       string
-	IdleRelease            IdleReleaseConfig
 	MemoryGuard            MemoryGuardConfig
 	VolumeTrim             VolumeTrimConfig
 }
@@ -69,23 +67,6 @@ var defaultRepositoryCache = RepositoryCacheConfig{
 }
 
 func DefaultRepositoryCache() RepositoryCacheConfig { return defaultRepositoryCache }
-
-type IdleReleaseConfig struct {
-	IdleMinutes     int
-	BackstopMinutes int
-}
-
-func (c IdleReleaseConfig) Releases() bool { return c.IdleMinutes > 0 }
-
-func (c IdleReleaseConfig) Idle() time.Duration { return time.Duration(c.IdleMinutes) * time.Minute }
-
-func (c IdleReleaseConfig) Backstop() time.Duration {
-	return time.Duration(c.BackstopMinutes) * time.Minute
-}
-
-var defaultIdleRelease = IdleReleaseConfig{IdleMinutes: 10, BackstopMinutes: 60}
-
-func DefaultIdleRelease() IdleReleaseConfig { return defaultIdleRelease }
 
 type MemoryGuardConfig struct {
 	IssuePods              MemoryGuardPodConfig
@@ -159,12 +140,19 @@ type MicroVMConfig struct {
 	DefaultMemory int
 	StorageClass  string
 	KeepVolume    bool
+	BlockWork     *BlockWorkConfig
 	Metadata      *MetadataConfig
+}
+
+type BlockWorkConfig struct {
+	Image, WorkerImage string
+	Issues             []string
 }
 
 type MetadataConfig struct {
 	WorkloadPool     string
 	IdentityProvider string
+	ServiceAccount   string
 }
 
 type VirtualConfig struct {
@@ -173,6 +161,7 @@ type VirtualConfig struct {
 	DiskSize     string
 	Listing      VirtualListing
 	GitCache     string
+	WarmPool     map[string]int
 }
 
 type VirtualListing string
@@ -181,8 +170,6 @@ const (
 	VirtualListingWhole VirtualListing = "whole"
 	VirtualListingLazy  VirtualListing = "lazy"
 )
-
-const defaultVirtualGitCache = "https://git-cache-serving.git-cache.svc.cluster.local"
 
 func (c SandboxConfig) VirtualWorkspace(issue, repo string) bool {
 	v := c.Virtual
@@ -546,9 +533,6 @@ func readKubernetes(value *yaml.Node) (*Kubernetes, error) {
 	if block.RepositoryCache, err = readRepositoryCache(fields["repository_cache"], block.Pod); err != nil {
 		return nil, err
 	}
-	if block.IdleRelease, err = readIdleRelease(fields["idle_release"]); err != nil {
-		return nil, err
-	}
 	if block.MemoryGuard, err = readMemoryGuard(fields["memory_guard"]); err != nil {
 		return nil, err
 	}
@@ -708,44 +692,19 @@ func readCacheBucket(fields map[string]*yaml.Node, key string, pod PodConfig) (b
 	return bucket, account, nil
 }
 
-func readIdleRelease(value *yaml.Node) (IdleReleaseConfig, error) {
-	const key = kubernetesKey + ".idle_release"
-	settled := defaultIdleRelease
-	if value == nil || value.Tag == "!!null" {
-		return settled, nil
-	}
-	if value.Kind != yaml.MappingNode {
-		return IdleReleaseConfig{}, fmt.Errorf("%s must be a mapping", key)
-	}
-	fields, err := describedMembers(value, key, kubernetesKey+".idle_release")
-	if err != nil {
-		return IdleReleaseConfig{}, err
-	}
-	idle, err := readInt(fields["idle_minutes"], key+".idle_minutes")
-	if err != nil {
-		return IdleReleaseConfig{}, err
-	}
-	if idle != nil {
-		if *idle < 0 {
-			return IdleReleaseConfig{}, fmt.Errorf("%s.idle_minutes must be a positive number of minutes, or 0 to release no pod", key)
+var retiredKubernetesKeys = map[string]string{
+	"idle_release": "no pod is released for idle time, so an admitted issue keeps its pod until a person or the controller changes the issue's status; remove idle_release from runtime.kubernetes",
+}
+
+func retiredKubernetesWarnings(value *yaml.Node) []string {
+	var warnings []string
+	for i := 0; i+1 < len(value.Content); i += 2 {
+		name := value.Content[i].Value
+		if reason, retired := retiredKubernetesKeys[name]; retired {
+			warnings = append(warnings, fmt.Sprintf("setting %s.%s changes nothing: %s", kubernetesKey, name, reason))
 		}
-		if *idle > maxTimerMinutes {
-			return IdleReleaseConfig{}, fmt.Errorf("%s.idle_minutes must be at most %d", key, maxTimerMinutes)
-		}
-		settled.IdleMinutes = *idle
 	}
-	backstop, err := readPositiveInteger(fields["backstop_minutes"], key+".backstop_minutes", maxTimerMinutes)
-	if err != nil {
-		return IdleReleaseConfig{}, err
-	}
-	if backstop != nil {
-		settled.BackstopMinutes = *backstop
-	}
-	if settled.BackstopMinutes < settled.IdleMinutes {
-		return IdleReleaseConfig{}, fmt.Errorf("%s.backstop_minutes (%d) is below %s.idle_minutes (%d): a backstop that short would wake a pod the daemon has only just released",
-			key, settled.BackstopMinutes, key, settled.IdleMinutes)
-	}
-	return settled, nil
+	return warnings
 }
 
 const (
@@ -808,7 +767,37 @@ func readSandbox(value *yaml.Node, storageClass string) (SandboxConfig, error) {
 			return SandboxConfig{}, err
 		}
 	}
+	if err := checkBlockWorkSelection(settled); err != nil {
+		return SandboxConfig{}, err
+	}
 	return settled, nil
+}
+
+func checkBlockWorkSelection(sandbox SandboxConfig) error {
+	if sandbox.MicroVM == nil || sandbox.MicroVM.BlockWork == nil {
+		return nil
+	}
+	const key = microVMKey + ".block_work"
+	if sandbox.MicroVM.KeepVolume {
+		return fmt.Errorf("%s requires %s.keep_volume to be false: a Block workspace belongs to its Pod", key, microVMKey)
+	}
+	issues := sandbox.MicroVM.BlockWork.Issues
+	for index, issue := range issues {
+		if !sandbox.runsInMicroVM(issue) {
+			return fmt.Errorf("%s names an issue whose pod runs in gVisor: a Block workspace requires a microVM", entryNamed(key+".issues", index, issue))
+		}
+	}
+	if sandbox.Virtual != nil {
+		if len(issues) == 0 && len(sandbox.Virtual.Repositories) != 0 {
+			return fmt.Errorf("%s selects every microVM issue, which includes the issues of %s.repositories: name the selected issues in %s.issues", key, virtualKey, key)
+		}
+		for index, issue := range sandbox.Virtual.Issues {
+			if len(issues) == 0 || slices.Contains(issues, issue) {
+				return fmt.Errorf("%s selects %s, which already uses a virtual workspace", key, entryNamed(virtualKey+".issues", index, issue))
+			}
+		}
+	}
+	return nil
 }
 
 func readIssueKeys(value *yaml.Node, key string) ([]string, error) {
@@ -841,14 +830,11 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 	if value.Kind != yaml.MappingNode {
 		return nil, fmt.Errorf("%s must be a mapping", virtualKey)
 	}
-	if sandbox.MicroVM != nil && sandbox.MicroVM.KeepVolume {
-		return nil, fmt.Errorf("%s cannot be set while %s.keep_volume is true: a virtual pod's edits that jj has not snapshotted are on vws-disk, which goes with the pod, so a kept volume would not keep them; this lifts once vwsd adopts a workspace's upper layer again on a kept disk and Legion keeps vws-disk with the issue's Sandbox", virtualKey, microVMKey)
-	}
 	fields, err := describedMembers(value, virtualKey, virtualKey)
 	if err != nil {
 		return nil, err
 	}
-	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole, GitCache: defaultVirtualGitCache}
+	block := &VirtualConfig{DiskSize: defaultVirtualDiskSize, Listing: VirtualListingWhole}
 	if issues := fields["issues"]; issues != nil {
 		if block.Issues, err = readIssueKeys(issues, virtualKey+".issues"); err != nil {
 			return nil, err
@@ -911,9 +897,17 @@ func readVirtual(value *yaml.Node, sandbox SandboxConfig) (*VirtualConfig, error
 	}
 	if gitCache != nil {
 		if _, ok := GitCacheAddress(*gitCache); !ok {
-			return nil, fmt.Errorf("%s.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /", virtualKey)
+			return nil, fmt.Errorf("%s.git_cache must be https:// in lowercase, a host of letters, digits, . and - with an optional :port from 1 to 65535, and a path of /-separated segments of A-Z a-z 0-9 - . _ ~ alone, with no empty segment or trailing /", virtualKey)
 		}
 		block.GitCache = *gitCache
+	}
+	if pool := fields["warm_pool"]; pool != nil {
+		if block.WarmPool, err = readWarmPool(pool, block.Repositories); err != nil {
+			return nil, err
+		}
+	}
+	if block.GitCache == "" && (len(block.Issues) > 0 || len(block.Repositories) > 0) {
+		return nil, fmt.Errorf("%s.git_cache is required when issues or repositories are selected", virtualKey)
 	}
 	return block, nil
 }
@@ -925,9 +919,14 @@ func GitCacheAddress(address string) (path string, ok bool) {
 	}
 	authority, segments, hasPath := strings.Cut(rest, "/")
 	host, port, hasPort := strings.Cut(authority, ":")
-	if host == "" || !onlyOf(host, func(c rune) bool { return isASCIIAlnum(c) || c == '.' || c == '-' }) ||
-		hasPort && (port == "" || !onlyOf(port, func(c rune) bool { return c >= '0' && c <= '9' })) {
+	if host == "" || !onlyOf(host, func(c rune) bool { return isASCIIAlnum(c) || c == '.' || c == '-' }) {
 		return "", false
+	}
+	if hasPort {
+		n, err := strconv.ParseUint(port, 10, 16)
+		if err != nil || n == 0 {
+			return "", false
+		}
 	}
 	if !hasPath {
 		return "", true
@@ -951,6 +950,48 @@ func onlyOf(s string, allowed func(rune) bool) bool {
 
 func isASCIIAlnum(c rune) bool {
 	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+// readWarmPool reads `runtime.kubernetes.sandbox.virtual.warm_pool`: a mapping of `owner/name` to
+// a positive count, each repository one that repositories names, in any case, since a warm pod
+// serves only an issue of its repository that mounts a virtual workspace, and named once. The map
+// it answers is keyed by the repository as repositories writes it. A repository is named as
+// written only where a refusal may name it (repositoryNamed).
+func readWarmPool(value *yaml.Node, repositories []string) (map[string]int, error) {
+	const key = virtualKey + ".warm_pool"
+	if value.Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%s must be a mapping of owner/name to a count", key)
+	}
+	pool := make(map[string]int, len(value.Content)/2)
+	for index := 0; index+1 < len(value.Content); index += 2 {
+		written, count := value.Content[index].Value, value.Content[index+1]
+		entry := fmt.Sprintf("%s[%d]", key, index/2)
+		if _, err := parseRepository(entry, written); err != nil {
+			return nil, err
+		}
+		named := slices.IndexFunc(repositories, func(repository string) bool { return strings.EqualFold(repository, written) })
+		switch {
+		case named < 0 && !repositoryNamed(written):
+			return nil, fmt.Errorf("%s names a repository that %s.repositories does not name: a warm pod serves only an issue of a repository whose issues mount a virtual workspace", entry, virtualKey)
+		case named < 0:
+			return nil, fmt.Errorf("%s names %s, which %s.repositories does not name: a warm pod serves only an issue of a repository whose issues mount a virtual workspace", key, written, virtualKey)
+		}
+		if _, twice := pool[repositories[named]]; twice {
+			if !repositoryNamed(written) {
+				return nil, fmt.Errorf("%s names a repository an earlier entry names: a repository is named once", entry)
+			}
+			return nil, fmt.Errorf("%s names %s twice", key, repositories[named])
+		}
+		read, err := readPositiveInteger(count, entry, 0)
+		if err != nil {
+			return nil, err
+		}
+		if read == nil {
+			return nil, fmt.Errorf("%s must be a positive integer", entry)
+		}
+		pool[repositories[named]] = *read
+	}
+	return pool, nil
 }
 
 func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) {
@@ -989,6 +1030,41 @@ func readMicroVM(value *yaml.Node, storageClass string) (*MicroVMConfig, error) 
 			return nil, fmt.Errorf("%s.keep_volume must be true or false", microVMKey)
 		}
 	}
+	if work := fields["block_work"]; work != nil {
+		const key = microVMKey + ".block_work"
+		if work.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("%s must be a mapping", key)
+		}
+		members, err := describedMembers(work, key, key)
+		if err != nil {
+			return nil, err
+		}
+		image, err := requiredString(members["image"], key+".image", ": a workdisk image pinned by digest")
+		if err != nil {
+			return nil, err
+		}
+		if !imageDigestRef.MatchString(image) {
+			return nil, fmt.Errorf("%s.image must be pinned by digest (@sha256:…)", key)
+		}
+		worker, err := optionalString(members["worker_image"], key+".worker_image")
+		if err != nil {
+			return nil, err
+		}
+		if worker != "" && !imageDigestRef.MatchString(worker) {
+			return nil, fmt.Errorf("%s.worker_image must be pinned by digest (@sha256:…)", key)
+		}
+		var issues []string
+		if selection := members["issues"]; selection != nil {
+			issues, err = readIssueKeys(selection, key+".issues")
+			if err != nil {
+				return nil, err
+			}
+			if len(issues) == 0 {
+				return nil, fmt.Errorf("%s.issues must be omitted or name at least one issue", key)
+			}
+		}
+		block.BlockWork = &BlockWorkConfig{Image: image, WorkerImage: worker, Issues: issues}
+	}
 	if block.Metadata, err = readMetadata(fields["metadata"]); err != nil {
 		return nil, err
 	}
@@ -1023,6 +1099,16 @@ func readMetadata(value *yaml.Node) (*MetadataConfig, error) {
 			return nil, fmt.Errorf("%s must be %s, %s", wordNamed(key, *member.into), member.what, member.form)
 		}
 	}
+	if node := fields["service_account"]; node != nil {
+		const key = metadataKey + ".service_account"
+		block.ServiceAccount, err = requiredString(node, key, ": a Google service account email")
+		if err != nil {
+			return nil, err
+		}
+		if _, ok := ompsessions.ServiceAccountLogin(block.ServiceAccount); !ok {
+			return nil, fmt.Errorf("%s must be a Google service account email", key)
+		}
+	}
 	return block, nil
 }
 
@@ -1042,6 +1128,10 @@ func checkSandboxAgainstTheBlock(block *Kubernetes) error {
 	}
 	if sandbox.MicroVM == nil || sandbox.MicroVM.Metadata == nil {
 		return nil
+	}
+	if sandbox.MicroVM.Metadata.ServiceAccount != "" && block.SessionStore.Kind == ompsessions.StoreCloudSQLIAM &&
+		block.SessionStore.Database.WriterAudience == "" {
+		return fmt.Errorf("%s.service_account requires %s.writer_audience when using a Cloud SQL session store", metadataKey, sessionDatabaseKey)
 	}
 	for _, name := range metadataVariables {
 		if _, set := block.Pod.Env[name]; set {

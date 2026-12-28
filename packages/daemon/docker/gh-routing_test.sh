@@ -3,7 +3,7 @@ set -euo pipefail
 
 stock=/usr/local/libexec/gh-real
 launcher=/usr/local/bin/gh
-sha=2e0bbd9739d2be4d975727f90f604777e57d175ef134cdaef6206468fbb6ceb2
+sha=d99e247161a28e6518f7ce9e08c60da1713a5956299695d31ea4d87dc1758cc7
 route=/etc/git-cache/routes.gitconfig
 cache=https://git-cache.invalid
 work=$(mktemp -d)

@@ -311,7 +311,7 @@ const claimWalkTimeout = 500 * time.Millisecond
 
 func (s *server) boundClaimWalk() string {
 	bound := cmp.Or(s.claimWalkBound, claimWalkTimeout)
-	return fmt.Sprintf("set local statement_timeout = '%dms'", int64((bound+time.Millisecond-1)/time.Millisecond))
+	return fmt.Sprintf("set local statement_timeout = '%dms'", store.AtLeastMilliseconds(bound))
 }
 
 func (s *server) claimLegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) *bool {
@@ -340,11 +340,18 @@ func (s *server) claimWrite(
 		return claimApplied{}, err
 	}
 	defer tx.Rollback(ctx)
+	mutation := goingMutation(ctx)
+	if err := mutation.prepareIssueWrite(ctx, tx); err != nil {
+		return claimApplied{}, err
+	}
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(key)); err != nil {
 		return claimApplied{}, err
 	}
 	before, err := s.loadIssue(ctx, tx, key)
 	if err != nil {
+		return claimApplied{}, err
+	}
+	if err := mutation.checkIssue(before); err != nil {
 		return claimApplied{}, err
 	}
 	change, err := decide(before)
@@ -384,6 +391,9 @@ func (s *server) claimWrite(
 		}
 		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended}
 	}
+	if err := mutation.keepIssue(ctx, tx, "claim", before, applied.issue, http.StatusOK); err != nil {
+		return claimApplied{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return claimApplied{}, err
 	}
@@ -422,6 +432,7 @@ func (s *server) claimCycle(
 	if applied.event.ID != 0 {
 		s.publish(r.Context(), applied.event)
 	}
+	projectWrittenIssue(r.Context(), s.deps.Store.Pool, &applied.issue)
 	WriteJSON(w, http.StatusOK, claimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
 }
 
@@ -497,9 +508,8 @@ func (s *server) answerContendedClaim(w http.ResponseWriter, r *http.Request, ke
 }
 
 func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, human, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	if !human {
@@ -508,8 +518,8 @@ func (s *server) releaseIssueClaim(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		actor, err = bearerSessionActor(r, actor, input.Actor)
-		if err != nil {
+		var err error
+		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

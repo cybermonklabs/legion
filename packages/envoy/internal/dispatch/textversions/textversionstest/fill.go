@@ -19,7 +19,7 @@ type Fill struct {
 	stopped chan struct{}
 }
 
-func StartFill(t *testing.T, start func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error) *Fill {
+func StartFill(t testing.TB, start func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error) *Fill {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	fill := &Fill{events: make(chan struct{}, 1), logs: &logtest.Buffer{}, cancel: cancel, stopped: make(chan struct{})}
@@ -41,7 +41,7 @@ func (f *Fill) Wake() {
 	}
 }
 
-func (f *Fill) Stop(t *testing.T) {
+func (f *Fill) Stop(t testing.TB) {
 	t.Helper()
 	f.cancel()
 	testwait.Until(t, "the keyword fill's Run to return once its context ended (the fill's log)", func() (string, bool) {

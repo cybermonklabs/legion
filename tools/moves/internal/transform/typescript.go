@@ -639,12 +639,6 @@ func skeletonFiles(entries []gitx.Entry, blobs map[string][]byte) []tsbridge.Tre
 	return files
 }
 
-// FileSpecifiers is a file the specifier pass reads, as ResolveSpecifiers gives it: its path, and
-// either TypeScript's parse diagnostics, for a file TypeScript cannot parse; or Refused, the reason
-// of the refusal the pass gives a file it refuses for another cause (a path or a specifier's
-// literal that is not valid UTF-8, a UTF-16 byte-order mark, or a file nested too deep for
-// TypeScript's parser, which runs out of stack on it at one of its parses); or its relative
-// specifiers in source order, where Resolutions[i] is where Specifiers[i] resolves.
 type FileSpecifiers struct {
 	Path        string
 	Diagnostics []tsbridge.Diagnostic
@@ -653,15 +647,6 @@ type FileSpecifiers struct {
 	Resolutions []tsbridge.Resolution
 }
 
-// ResolveSpecifiers reads, with the bridge tsbridge.Acquire gives ctx, each file of tree that the
-// pass reads (specifierFile) and selected selects, in path order, with the pass's own read step
-// (readFiles, then parseFiles, which parses at no place), and resolves each relative specifier of
-// each file it does not refuse as the pass resolves it in that tree. Where such a file holds one,
-// it writes the pass's own skeleton of every path of the tree, parses each such file again with
-// its path there as its place (parseAgain, which refuses a file that parse finds too deep), and
-// runs the pass's own first batch, which resolves each specifier's value from its file's path
-// there, in its mode there; where none does, it writes no skeleton. A URL answer's URL is
-// relative to the tree's root. With no file to read it starts no bridge.
 func ResolveSpecifiers(ctx context.Context, r *gitx.Repo, tree string, selected func(path string) bool) (_ []FileSpecifiers, err error) {
 	treeOID, err := r.Tree(ctx, tree)
 	if err != nil {

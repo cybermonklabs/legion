@@ -273,11 +273,7 @@ export function VerificationFilterBody({
           />
         </div>
       ))}
-      {/* The page holds one tree on every address, and it holds everything the view draws: the
-          issue's row and the table, or in their place the one line that says the issue holds
-          nothing to draw. While a read is out or has failed it holds nothing, and is still the
-          tree `t k` and the stage focus; the stage hands a focus on it to a refused read's Retry,
-          or to the tree's tab stop once the rows come (`ViewStage`). */}
+      {}
       <div
         aria-label={CONTROL_LABELS.tree}
         className="flex min-w-0 flex-col"

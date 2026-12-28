@@ -154,7 +154,7 @@ func (l *decisionLog) after(t *testing.T, name string, n int) decided {
 
 func requireOperatorDecision(t *testing.T, d decided, phase natsgrant.OperatorPhase) {
 	t.Helper()
-	require.Equal(t, natsgrant.Operator(phase), d.Grant, "the operator was not answered with %s's grant", phase)
+	require.Equal(t, noTagOperatorGrant(t, phase), d.Grant, "the operator was not answered with %s's grant", phase)
 	require.False(t, d.Expires.After(d.done.Add(10*time.Minute)),
 		"the operator's user expires %s after its decision, past 10 minutes", d.Expires.Sub(d.done))
 }
@@ -213,10 +213,10 @@ func (r *operatorRig) admin(t *testing.T) (*nats.Conn, nats.JetStreamContext) {
 	nc, err := testnats.ConnectSeed(t, r.cluster.URL(), r.adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(nc.Close)
-	js, err := nc.JetStream(nats.MaxWait(30 * time.Second))
+	js, err := nc.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	testwait.WithinPolling(t, 30*time.Second, 100*time.Millisecond, "JetStream to answer the admin", func() bool {
-		_, err := js.AccountInfo()
+		_, err := js.AccountInfo(nats.MaxWait(pollAsk))
 		return err == nil
 	})
 	return nc, js
@@ -364,11 +364,7 @@ func (o *operatorConn) reconnect(t *testing.T) {
 	t.Helper()
 	drain(o.reconnected)
 	require.NoError(t, o.ForceReconnect())
-	select {
-	case <-o.reconnected:
-	case <-time.After(15 * time.Second):
-		t.Fatal("the forced reconnect never reconnected")
-	}
+	testwait.Receive(t, "the forced reconnect to reconnect", o.reconnected)
 	drain(o.disconnected)
 }
 
@@ -382,6 +378,8 @@ type apiAnswer struct {
 }
 
 const answerWait = 30 * time.Second
+
+const pollAsk = 5 * time.Second
 
 func requestAnswer(t *testing.T, nc *nats.Conn, subject string, body any) (apiAnswer, error) {
 	t.Helper()

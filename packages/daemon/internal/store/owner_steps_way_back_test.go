@@ -48,7 +48,7 @@ func undoSharedReturnReports(t *testing.T, store *Store) {
 
 var (
 	noticeKindsBeforeOwnerSteps = []record.NoticeKind{
-		"phase-finished", "worker-died", "worker-stalled", "worker-silent", "worker-background-stalled", "held",
+		"phase-finished", "worker-died", "worker-stalled", obsoleteWorkerSilentNotice, "worker-background-stalled", "held",
 		"pr-blocked", "pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
 		"design-approved", "design-changes-requested", "carried-gate-opened",
 		"child-closed", "child-status", "children-first", "child-release-stalled", "child-not-recorded",
@@ -78,20 +78,29 @@ func refusedBeforeOwnerSteps(t *testing.T, row record.OutboxRow) string {
 		}
 		return ""
 	}
+	if row.Kind == record.OutboxKindNotice {
+		var notice record.Notice
+		if err := json.Unmarshal(row.Payload, &notice); err != nil {
+			t.Fatalf("decode notice %d: %v", row.ID, err)
+		}
+		if !slices.Contains(noticeKindsBeforeOwnerSteps, notice.Kind) {
+			return fmt.Sprintf("unknown notice kind %q", notice.Kind)
+		}
+		if notice.StoppedBy != "" {
+			return `unknown field "stoppedBy"`
+		}
+		return ""
+	}
 	payload, err := record.DecodeOutboxPayload(row)
 	if err != nil {
 		t.Fatalf("this release's decode of row %d: %v", row.ID, err)
 	}
-	switch value := payload.(type) {
-	case record.Notice:
-		if !slices.Contains(noticeKindsBeforeOwnerSteps, value.Kind) {
-			return fmt.Sprintf("unknown notice kind %q", value.Kind)
+	if value, ok := payload.(record.SuperviseRequest); ok {
+		op := value.Op
+		if op == "end_session" {
+			op = "suspend"
 		}
-		if value.StoppedBy != "" {
-			return `unknown field "stoppedBy"`
-		}
-	case record.SuperviseRequest:
-		if !slices.Contains(superviseOpsBeforeOwnerSteps, value.Op) {
+		if !slices.Contains(superviseOpsBeforeOwnerSteps, op) {
 			return fmt.Sprintf("unknown supervise operation %q", value.Op)
 		}
 	}
@@ -128,7 +137,7 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				Role: claim.RoleTester, Generation: 1, Reason: "task a of " + key + " was stopped by its owner"}},
 			{name: "a phase-finished notice", payload: record.Notice{Kind: "phase-finished", Role: claim.RoleImplementer, Phase: phase.Implementing}},
 			{name: "a held notice for the controller", payload: record.ControllerNotice{Kind: "held", Role: claim.RoleImplementer, Phase: phase.Implementing}},
-			{name: "a suspend", payload: record.SuperviseRequest{Op: "suspend", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
+			{name: "an end of a session", payload: record.SuperviseRequest{Op: "end_session", Tree: tree, Role: claim.RoleImplementer, Generation: 1}},
 		}
 	}
 	scoped := wayBackOf(t, ownerStepsVersion, ownerStepsRelease)
@@ -146,10 +155,7 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				t.Fatalf("the way back of %s holds no %q to take off: no delete of it names the project that rolls back", ownerStepsMigration,
 					ownerStepsProjectPredicate)
 			}
-			store := emptyStore(t)
-			if _, err := store.Migrate(ctx); err != nil {
-				t.Fatalf("migrate: %v", err)
-			}
+			store := migratedStore(t)
 			type queuedRow struct {
 				project, name string
 				newKind       bool
@@ -160,9 +166,13 @@ func TestTheOwnerStepsWayBackDeletesOnlyItsProjectsRowsTheReleaseBeforeCannotRea
 				for _, q := range rowsOf(project) {
 					var row record.OutboxRow
 					var err error
-					switch q.payload.(type) {
-					case record.ControllerNotice:
+					notice, isNotice := q.payload.(record.Notice)
+					switch _, isController := q.payload.(record.ControllerNotice); {
+					case isController:
 						row = record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: project + "-208", NextAt: queuedAt}
+						row.Payload, err = json.Marshal(q.payload)
+					case isNotice && notice.Kind == "retro-held":
+						row = record.OutboxRow{Kind: record.OutboxKindNotice, Issue: project + "-208", NextAt: queuedAt}
 						row.Payload, err = json.Marshal(q.payload)
 					default:
 						row, err = record.NewOutboxRow(project+"-208", q.payload, queuedAt)
@@ -244,15 +254,22 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 			if !tc.otherKept && unscoped == scoped {
 				t.Fatalf("the way back of %s holds no %q: no update names the project that rolls back", ownerStepsMigration, issuePredicate)
 			}
-			store := emptyStore(t)
-			if _, err := store.Migrate(ctx); err != nil {
-				t.Fatalf("migrate: %v", err)
-			}
+			store := migratedStore(t)
 			for _, h := range holds {
 				hold := h.reason
+				if hold.Reason == record.HoldForChildren {
+					hold.Reason = ""
+				}
 				project := strings.SplitN(h.key, "-", 2)[0]
 				putRunIssue(t, store, record.Issue{Key: h.key, Tree: h.key, Project: project, Title: h.key, Phase: phase.Held, Hold: &hold,
 					Generation: 1, Status: "testing", Rank: "U"})
+				if h.reason.Reason == record.HoldForChildren {
+					if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
+						return seedChildrenHold(ctx, tx, h.key, 1)
+					}); err != nil {
+						t.Fatalf("hold %s for its children: %v", h.key, err)
+					}
+				}
 			}
 			undoSharedReturnReports(t, store)
 			undoTaskAttestations(t, store)

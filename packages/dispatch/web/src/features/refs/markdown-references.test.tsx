@@ -16,7 +16,12 @@ import { readTextReferences, type TextSource } from "./text-references";
 
 const origin = "https://dispatch.test";
 
-const source = { id: "message-1", issue: "CORE-1", kind: "message" } as const satisfies TextSource;
+const source = {
+  document: undefined,
+  id: "message-1",
+  issue: "CORE-1",
+  kind: "message",
+} as const satisfies TextSource;
 
 const testWindow = window as unknown as HappyDOMWindow;
 let pageBefore = "about:blank";
@@ -121,7 +126,7 @@ function cacheOf(row: (typeof DISPATCH_TEXT_REFERENCES)[number], server: string)
   for (const reference of reading.needs.prefixes) {
     const answer = prefixAnswer(reference, row.items ?? {});
     if (answer !== undefined) {
-      queryClient.setQueryData(["references", "to", reference], answer);
+      queryClient.setQueryData(["references", "to", reference, "node"], answer);
     }
   }
   return queryClient;

@@ -548,6 +548,49 @@ func TestAVerbatimJSONFieldIsNamedAsTheJSONItIs(t *testing.T) {
 	}
 }
 
+// TestARecursiveActIsListedOnce: an introspection answer's act is an actor whose own act is another
+// actor, as RFC 8693 nests a delegation's actors. The fields table lists act's fields once and names
+// that table for act.act; listing act.act's own table, and act.act.act's under it, never ends, and
+// the generator then grows until its machine runs out of memory.
+func TestARecursiveActIsListedOnce(t *testing.T) {
+	tree := maps.Clone(brokerTree)
+	tree[apiDir+"/actor.go"] = `package api
+
+// introspection is an introspection answer.
+type introspection struct {
+	// Act is the actor the token was exchanged for.
+	Act *actor ` + "`json:\"act,omitempty\"`" + `
+}
+
+// actor is one actor of a delegation.
+type actor struct {
+	// Sub is the actor's subject.
+	Sub string ` + "`json:\"sub\"`" + `
+	// Act is the actor before it.
+	Act *actor ` + "`json:\"act,omitempty\"`" + `
+}
+`
+	a, err := readAPI(writeTree(t, tree))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref, err := a.g.localStruct("introspection")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	if err := a.g.writeFields(&b, ref, ""); err != nil {
+		t.Fatal(err)
+	}
+	page := b.String()
+	if want := "`act.act` holds the fields the table of `act` lists."; !strings.Contains(page, want) {
+		t.Errorf("the fields table does not say %q: the nested actor is not named by the table that lists an actor's fields:\n%s", want, page)
+	}
+	if strings.Contains(page, "Fields of `act.act`") {
+		t.Errorf("the fields table lists act.act's fields in a table of their own: an actor's table is repeated under itself:\n%s", page)
+	}
+}
+
 func TestTheSignInClassRefusesPastTheRateLimit(t *testing.T) {
 	class := authClassOf(t, readBroker(t), "signInAuth")
 	want := []answer{{Status: http.StatusTooManyRequests, Page: true}}

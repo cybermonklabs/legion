@@ -19,7 +19,9 @@ import (
 
 	"github.com/gorilla/websocket"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -78,6 +80,8 @@ type relaySocketRigConfig struct {
 	closeGrace                time.Duration
 	writeWait                 time.Duration
 	held                      *heldWrites
+	movedAfterAdmission       time.Duration
+	newExpiryTimer            func(time.Duration) clock.Timer
 	connectOptions            []bus.ConnectOption
 }
 
@@ -119,6 +123,14 @@ func withWriteWait(wait time.Duration) relaySocketRigOption {
 
 func withHeldWrites(held *heldWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.held = held }
+}
+
+func withClockMovedAfterAdmission(d time.Duration) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.movedAfterAdmission = d }
+}
+
+func withExpiryTimer(newTimer func(time.Duration) clock.Timer) relaySocketRigOption {
+	return func(c *relaySocketRigConfig) { c.newExpiryTimer = newTimer }
 }
 
 func newRelaySocketRig(t *testing.T, options ...relaySocketRigOption) *relaySocketRig {
@@ -201,13 +213,23 @@ func newRelaySocketReplica(t *testing.T, url string, config relaySocketRigConfig
 	if config.closeGrace > 0 {
 		sockets.closeGrace = config.closeGrace
 	}
+	if config.newExpiryTimer != nil {
+		sockets.newExpiryTimer = config.newExpiryTimer
+	}
 	if config.writeWait > 0 {
 		sockets.writeWait = config.writeWait
 	}
 	sockets.now = clock.now
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &listenerDeps{client: client, relaySockets: sockets}, "edge-b", logger)
-	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, routes))
+	var admitted http.Handler = routes
+	if config.movedAfterAdmission > 0 {
+		admitted = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			clock.advance(config.movedAfterAdmission)
+			routes.ServeHTTP(w, r)
+		})
+	}
+	server := httptest.NewUnstartedServer(apiAuth(listenerAPIAuth{brokers: tokens, logger: logger}, admitted))
 	if config.held != nil {
 		server.Listener = config.held.listen(server.Listener)
 	}
@@ -228,6 +250,7 @@ func relaySocketAnswer(session, jkt string, life time.Duration, projects ...stri
 		ProjectScope: ciphertoken.ProjectScopePerson,
 		Projects:     projects,
 		ExpiresAt:    time.Now().Add(life).Unix(),
+		ValidFor:     new(int64(8)),
 		ClientID:     ciphertoken.ExchangeClientID,
 		Thumbprint:   jkt,
 	}
@@ -279,7 +302,7 @@ func (rig *relaySocketRig) openWith(t *testing.T, session, token string) *relayS
 
 func (rig *relaySocketRig) revoke(token string) {
 	rig.broker.Says(token, ciphertoken.Introspection{})
-	rig.clock.advance(ciphertoken.AffirmativeCacheTTL + time.Second)
+	rig.clock.advance(oauthwire.MaxValidFor + time.Second)
 }
 
 func describeUpgrade(response *http.Response) string {
@@ -352,8 +375,8 @@ func envelopeOf(t *testing.T, frame relayFrameRead) contracts.Envelope {
 }
 
 func answer(client *relaySocketClient, frame relayFrameRead) {
-	client.pub(frame.Reply, relayReplyReceived)
-	client.pub(frame.Reply, relayReplyDone)
+	client.pub(frame.Reply, bus.RelayReplyReceived)
+	client.pub(frame.Reply, bus.RelayReplyDone)
 }
 
 func (c *relaySocketClient) send(frame map[string]any) {

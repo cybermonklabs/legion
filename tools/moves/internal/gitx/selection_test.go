@@ -12,8 +12,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
-// Paths from different trees can include several generations of file/directory conflicts.
-// Every path survives selection, including duplicates and names that require NUL records.
 func TestSelectPathsLayers(t *testing.T) {
 	t.Parallel()
 	ctx := testrepo.Context(context.Background())
@@ -69,7 +67,6 @@ func TestSelectPathsLayers(t *testing.T) {
 	}
 }
 
-// DiffNames distinguishes equality, differences and failures, and never hides a pure rename.
 func TestDiffNamesExitCodes(t *testing.T) {
 	t.Parallel()
 	ctx := testrepo.Context(context.Background())

@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs"
 import { cp, mkdir, rm } from "node:fs/promises"
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import {
   temporaryDirectories,
   temporaryDirectory,
@@ -12,9 +12,9 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { z } from "zod"
 import { buildCodexPlugin } from "../scripts/build"
 import { codexServersDirectory } from "../src/codex/codex-owner"
+import { processStarted } from "../src/codex/codex-process-reads"
 import { codexRuntimesDirectory } from "../src/codex/codex-runtime"
 import { sharedCodexRecordFile, writeSharedCodexRecord } from "../src/codex/codex-session-record"
-import { processStarted } from "../src/session-identity"
 import { connectedBeforeTheDeadline, toolAnswer } from "./mcp-connect"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
@@ -25,13 +25,16 @@ const scratch = temporaryDirectory("codex-pruned-build")
 const built = join(scratch, "codex-envoy")
 
 beforeAll(async () => {
-  await settled("the Codex plugin's build", buildCodexPlugin(built))
-})
+  const dist = process.env["BUN_RUNNER_RUNFILE_ONLY_CLAUDE_ENVOY_BUILT"]
+    ? resolve(import.meta.dir, "../dist")
+    : undefined
+  await settled("the Codex plugin's build", buildCodexPlugin(built, dist))
+}, 150_000)
 
 const stops: (() => Promise<void>)[] = []
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop()
-})
+}, 150_000)
 
 const makeDirectory = temporaryDirectories("codex-pruned")
 

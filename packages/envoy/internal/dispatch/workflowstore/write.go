@@ -560,6 +560,12 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 		}
 		stated = append(stated, answers)
 	}
+	if write.StartOrdinal != nil {
+		if *write.StartOrdinal < 1 {
+			return "", nil, refusal(ErrStepInput, "start_ordinal counts from 1")
+		}
+		number(AttributeStartOrdinal, *write.StartOrdinal)
+	}
 	if err := moment(AttributeStartedAt, write.StartedAt); err != nil {
 		return "", nil, err
 	}
@@ -619,11 +625,10 @@ func (write StepWrite) attributes() (string, []attribute, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	pulled, err := write.pullRequest()
-	if err != nil {
+	if err := write.PullRequest.validate(ErrStepInput); err != nil {
 		return "", nil, err
 	}
-	return id, slices.Concat(stated, rated, drawn, pulled), nil
+	return id, slices.Concat(stated, rated, drawn, write.PullRequest.attributes()), nil
 }
 
 // answersAttribute checks the models that answered a run's agent against the rules of a step
@@ -716,28 +721,30 @@ func (write StepWrite) experiment() ([]attribute, error) {
 	}, nil
 }
 
-// pullRequest checks the pull request a write states, and answers its two attributes, the
-// repository and the number, or none where the write states no pull request. Both are stated, the
-// number counts from 1, and the repository is an owner/name GitHub allows, by the one rule the
-// server holds a repository to (refs.SplitGitHubRepo). The repository is kept as written.
-func (write StepWrite) pullRequest() ([]attribute, error) {
-	if write.PullRequest == nil {
-		return nil, nil
+func (pull *StepPullRequest) validate(sentinel error) error {
+	if pull == nil {
+		return nil
 	}
-	repo, number := write.PullRequest.Repo, write.PullRequest.Number
-	if number < 0 {
-		return nil, refusal(ErrStepInput, "pull_request %d is no pull request: a pull request's number counts from 1", number)
+	if pull.Number < 0 {
+		return refusal(sentinel, "pull_request %d is no pull request: a pull request's number counts from 1", pull.Number)
 	}
-	if repo == "" || number == 0 {
-		return nil, refusal(ErrStepInput, "repo and pull_request are stated together or not at all: a run names the repository of the pull request it worked on with its number")
+	if pull.Repo == "" || pull.Number == 0 {
+		return refusal(sentinel, "repo and pull_request are stated together or not at all: a pull request is named by its repository with its number")
 	}
-	if _, _, err := refs.SplitGitHubRepo(repo); err != nil {
-		return nil, refusal(ErrStepInput, "repo %q is no repository of the pull request: %v", repo, err)
+	if _, _, err := refs.SplitGitHubRepo(pull.Repo); err != nil {
+		return refusal(sentinel, "repo %q is no repository of the pull request: %v", pull.Repo, err)
+	}
+	return nil
+}
+
+func (pull *StepPullRequest) attributes() []attribute {
+	if pull == nil {
+		return nil
 	}
 	return []attribute{
-		{AttributeRepo, repo, repo},
-		{AttributePullRequest, int64(number), strconv.Itoa(number)},
-	}, nil
+		{AttributeRepo, pull.Repo, pull.Repo},
+		{AttributePullRequest, int64(pull.Number), strconv.Itoa(pull.Number)},
+	}
 }
 
 // missingIdentity names each field of a step's identity the write does not state, in the order the
@@ -866,6 +873,7 @@ type stepAttributes struct {
 	Profile      string        `json:"profile"`
 	Answers      *[]StepAnswer `json:"answers"`
 	StartedAt    *time.Time    `json:"started_at"`
+	StartOrdinal *int64        `json:"start_ordinal"`
 	EndedAt      *time.Time    `json:"ended_at"`
 	Result       string        `json:"result"`
 	ReturnedTo   *int          `json:"returned_to"`
@@ -900,7 +908,7 @@ func stepFrom(id string, attributes, madeBy []byte, madeAt time.Time) (Step, err
 		Role: held.Role, Type: held.Type, Agent: held.Agent, Session: held.Session, Model: held.Model,
 		SetModel: held.SetModel, Profile: held.Profile, Answers: held.Answers, Result: held.Result, Report: held.Report,
 		Generation: held.Generation, Place: held.Step, ReturnedTo: held.ReturnedTo,
-		StartedAt: held.StartedAt, EndedAt: held.EndedAt, MadeAt: madeAt,
+		StartedAt: held.StartedAt, StartOrdinal: held.StartOrdinal, EndedAt: held.EndedAt, MadeAt: madeAt,
 		StartCommit: held.StartCommit, EndCommit: held.EndCommit, FixCheck: held.FixCheck, MadeBy: maker,
 	}
 	if held.Rating != 0 {

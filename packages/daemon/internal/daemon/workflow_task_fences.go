@@ -30,7 +30,7 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 			stands = false
 			return nil
 		}
-		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase); err != nil {
+		if stands, err = stepStandsIn(ctx, tx, w.records, c.Issue, generation, c.Token, d.Phase, d.PlanTask); err != nil {
 			return err
 		}
 		if !stands && d.ID == "" {
@@ -38,6 +38,19 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		}
 		if err != nil || !stands {
 			return err
+		}
+		if d.ID != "" && d.Phase != "" && d.Phase != phase.Retro && d.PlanTask == "" && d.OwnerStep == nil {
+			task, bound, err := w.unnamedTaskOf(ctx, tx, c, d, generation)
+			if err != nil || !bound {
+				stands = false
+				return err
+			}
+			d.PlanTask = task
+		}
+		if d.OwnerStep != nil {
+			if stands, err = ownerStepRunsIn(ctx, tx, w.records, *issue, record.NoticeStep(*d.OwnerStep)); err != nil || !stands {
+				return err
+			}
 		}
 		if (d.Entry > 0 || d.PlanTask != "") && d.Phase != "" {
 			run, found, err := w.records.RunOfClaim(ctx, tx, c.Issue, generation, c.Token)
@@ -62,6 +75,24 @@ func (w *workflowRuntime) stepStands(ctx context.Context, c supervise.Claim, d s
 		return false, fmt.Errorf("read %s for the step of its task: %w", c.Issue, err)
 	}
 	return stands, nil
+}
+
+func (w *workflowRuntime) unnamedTaskOf(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery, generation uint64) (string, bool, error) {
+	if d.Entry > 0 {
+		role := d.Role
+		if role == "" {
+			role = c.Role
+		}
+		run, found, err := w.records.RunOfEntry(ctx, tx, c.Issue, generation, c.Token, role, d.Entry)
+		if err != nil || found {
+			return run.Ref.Task().String(), found, err
+		}
+	}
+	tasks, err := w.records.TasksOfClaim(ctx, tx, c.Issue, generation, c.Token)
+	if err != nil || len(tasks) != 1 {
+		return "", false, err
+	}
+	return tasks[0], true, nil
 }
 
 func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, generation uint64, c supervise.Claim, d supervise.Delivery) (bool, error) {
@@ -110,17 +141,21 @@ func reportedJoinedStartStands(ctx context.Context, tx pgx.Tx, records record.St
 	return ok && at == d.Phase, nil
 }
 
-func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase) (bool, error) {
+func stepStandsIn(ctx context.Context, tx pgx.Tx, records record.Store, issue string, generation uint64, token claim.Token, at phase.Phase, task string) (bool, error) {
 	if at == phase.Retro {
 		retro, err := records.RunRetro(ctx, tx, issue, generation)
 		if err != nil {
 			return false, err
 		}
 		if retro != nil && retro.Open() {
-			return retro.Entry > 0, nil
+			return retro.Entry > 0 && retro.Agent == token, nil
 		}
 	}
-	return records.StepStands(ctx, tx, issue, generation, token, at)
+	return records.StepStands(ctx, tx, issue, generation, token, at, task)
+}
+
+func retroStartTaskHolds(payload record.SuperviseRequest, run record.Run) bool {
+	return payload.Phase != phase.Retro || payload.PlanTask == "" || run.Ref.Task().String() == payload.PlanTask
 }
 
 func signOffEntryHolds(ctx context.Context, records record.Store, tx pgx.Tx, issue record.Issue, entry int64) (bool, error) {

@@ -6,6 +6,7 @@ import { type ConsumerInfo, connect, type NatsConnection, headers as natsHeaders
 
 import { webhookSecretVariable } from "./harness-github-events";
 import { harnessPorts, stackValue } from "./harness-ports";
+import { processLogLines } from "./process-control";
 import { sql } from "./psql";
 import { expect } from "./test";
 
@@ -230,7 +231,10 @@ export type GithubEvent =
   | "issue_comment"
   | "issues"
   | "push"
-  | "merge_group";
+  | "merge_group"
+  | "check_run"
+  | "check_suite"
+  | "workflow_run";
 
 export interface Posted {
   readonly delivery: string;
@@ -270,6 +274,55 @@ export async function waitForApplied(delivery: string, timeout = 30_000): Promis
       timeout,
     })
     .toBeGreaterThan(0);
+}
+
+const ciLaneActivatedAt = "2000-01-01T00:00:00Z";
+
+export async function activateCILane(): Promise<void> {
+  await sql(
+    `insert into ci_lane_controls
+       (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
+     values (1, 'activate', 'e2e-long-ago', 'e2e', '${ciLaneActivatedAt}', 0, 0,
+       'lane-control:1:e2e-long-ago', '{}', clock_timestamp(), true)`,
+    `select pg_notify('dispatch_ci_serving', '')`
+  );
+}
+
+export async function ciApplied(
+  deliveries: readonly string[]
+): Promise<{ applied: number; parked: number }> {
+  for (const delivery of deliveries) {
+    if (!/^[0-9a-f-]{36}$/.test(delivery))
+      throw new Error(`ciApplied takes delivery ids, not ${delivery}`);
+  }
+  const ids = deliveries.map((delivery) => `'${delivery}'`).join(", ");
+  const [applied, parked] = (
+    await sql(
+      `select (select count(distinct a.delivery_id) from applied_deliveries a
+                 where a.delivery_id in (${ids}) and a.effect like 'ci\\_%'
+                   and not exists (select 1 from ci_event_held h
+                                   where h.delivery_id = a.delivery_id and h.effect = a.effect))
+          || '|' || (select count(*) from ci_event_parked p where p.delivery in (${ids}))`
+    )
+  )
+    .split("|")
+    .map(Number);
+  return { applied: applied ?? 0, parked: parked ?? 0 };
+}
+
+export async function waitForCIApplied(
+  deliveries: readonly string[],
+  timeout = 30_000
+): Promise<void> {
+  if (deliveries.length === 0) {
+    throw new Error("waitForCIApplied takes the CI deliveries to wait for, and was given none");
+  }
+  await expect
+    .poll(() => ciApplied(deliveries), {
+      message: `Dispatch's CI intake applying the deliveries ${deliveries.join(", ")}`,
+      timeout,
+    })
+    .toEqual({ applied: deliveries.length, parked: 0 });
 }
 
 export async function failApplicationUntilReleased(delivery: string): Promise<{
@@ -370,28 +423,26 @@ function subjectMatches(filter: string, subject: string): boolean {
   return filterTokens.length === tokens.length;
 }
 
-const deliveryIntakeDurable = "delivery-events";
+const consumerBound = /msg="dispatch delivery: NATS consumer bound" name=(\S+) subject=(\S+)/u;
 
-export async function intakeConsumers(
+function durableDispatchBound(subject: string): string {
+  const durables = new Set<string>();
+  for (const line of [...processLogLines("a"), ...processLogLines("b")]) {
+    const [, durable, filters] = consumerBound.exec(line) ?? [];
+    if (durable && filters?.split(",").some((filter) => subjectMatches(filter, subject)))
+      durables.add(durable);
+  }
+  expect([...durables], `the consumer Dispatch bound to read ${subject}`).toHaveLength(1);
+  return [...durables][0] as string;
+}
+
+export async function intakeConsumer(
   nc: NatsConnection,
   stream: string,
   subject: string
-): Promise<ConsumerInfo[]> {
+): Promise<ConsumerInfo> {
   const jsm = await nc.jetstreamManager();
-  const found: ConsumerInfo[] = [];
-  for await (const info of jsm.consumers.list(stream)) {
-    if (info.config.durable_name !== deliveryIntakeDurable) continue;
-    const filters =
-      info.config.filter_subjects ??
-      (info.config.filter_subject ? [info.config.filter_subject] : []);
-    if (filters.length === 0 || filters.some((filter) => subjectMatches(filter, subject)))
-      found.push(info);
-  }
-  expect(
-    found.length,
-    `the durable ${deliveryIntakeDurable} of ${stream} that reads ${subject}`
-  ).toBeGreaterThan(0);
-  return found;
+  return jsm.consumers.info(stream, durableDispatchBound(subject));
 }
 
 export async function republishWithoutDedupe(
@@ -422,13 +473,10 @@ export async function waitForIntakeAck(
   seq: number
 ): Promise<void> {
   await expect
-    .poll(
-      async () =>
-        (await intakeConsumers(nc, stream, subject)).every(
-          (info) => info.ack_floor.stream_seq >= seq
-        ),
-      { message: `the intake's acknowledgment of stream sequence ${seq}`, timeout: 60_000 }
-    )
+    .poll(async () => (await intakeConsumer(nc, stream, subject)).ack_floor.stream_seq >= seq, {
+      message: `the intake's acknowledgment of stream sequence ${seq}`,
+      timeout: 60_000,
+    })
     .toBe(true);
 }
 

@@ -8,8 +8,8 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -32,7 +32,7 @@ func TestDeleteReconciliationNewestReadWaitRunsOnTheRegistryClock(t *testing.T) 
 		defer cancel()
 		ended := make(chan struct{})
 		go func() {
-			reg.reconcileDeleted(ctx, kv, epoch, session, 0, false)
+			reg.reconcileDeleted(ctx, kv, epoch, session, 0)
 			close(ended)
 		}()
 		read := testwait.Receive(t, "the delete reconciliation to begin its read of the key's newest entry", began)
@@ -49,9 +49,6 @@ func TestDeleteReconciliationNewestReadWaitRunsOnTheRegistryClock(t *testing.T) 
 		cancel()
 		testwait.Receive(t, "the delete reconciliation to return after its read ended", ended)
 	})
-	if got := reg.Match(machine, topic); len(got) != 1 || got[0].SessionID != session {
-		t.Fatalf("a read refusal after a delete that removed nothing lost its row: %v", got)
-	}
 }
 
 type deleteNewestDeadlineRead struct {

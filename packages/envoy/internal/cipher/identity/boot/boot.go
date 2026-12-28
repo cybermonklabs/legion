@@ -40,6 +40,7 @@ type entry struct {
 	parsePodPrincipal   func(setting, text, principal string) (string, error)
 	parseServiceAccount func(setting, text, account string) (string, error)
 	accountForm         string
+	holdReader          bool
 	bindingSettings     []string
 	parseBindings       func(getenv func(string) string) (Bindings, error)
 	loadWithBindings    func(getenv func(string) string, bindings Bindings) (identity.ProviderConfig, error)
@@ -241,6 +242,29 @@ func (s Settings) Services() []string {
 	return slices.Compact(services)
 }
 
+// SingleIssuerPodAccounts lists the pod accounts whose exchange entries take one issuer.
+func (s Settings) SingleIssuerPodAccounts() (map[string]bool, error) {
+	for _, e := range entries {
+		if e.parsePodPrincipal == nil {
+			continue
+		}
+		listings, err := s.configOf(e.kind).ExchangeListings()
+		if err != nil {
+			return nil, err
+		}
+		accounts := make(map[string]bool, len(listings))
+		for _, listing := range listings {
+			account, err := e.parsePodPrincipal("pod exchange entry", listing.Principal, listing.Principal)
+			if err != nil {
+				return nil, err
+			}
+			accounts[account] = len(listing.Issuers) == 1
+		}
+		return accounts, nil
+	}
+	return nil, nil
+}
+
 func (s Settings) Reservations() ([]exchange.Reservation, error) {
 	var listings []exchange.Listing
 	for _, e := range entriesByListing() {
@@ -286,6 +310,15 @@ func IsPodKind(kind identity.Kind) bool {
 	for _, e := range entries {
 		if e.parsePodAccount != nil {
 			return e.kind == kind
+		}
+	}
+	return false
+}
+
+func IsHoldReaderKind(kind identity.Kind) bool {
+	for _, e := range entries {
+		if e.kind == kind {
+			return e.holdReader
 		}
 	}
 	return false

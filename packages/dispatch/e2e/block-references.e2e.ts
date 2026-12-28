@@ -32,6 +32,76 @@ async function openCard(page: Page, link: Locator): Promise<Locator> {
   return card;
 }
 
+test("the Plan tab names a current block and a pinned version in one read", async ({ page }) => {
+  const issue = await createIssue({
+    project: "CORE",
+    spec: ":::requirement{#r1}\nThe first release ships on Friday.\n:::\n",
+    title: "Plan with a historical requirement",
+  });
+  const spec = issue.primary_artifact_id;
+  const id = "r1";
+  const live = `dispatch://${issue.key}/spec#b-${id}`;
+  const version = await latestVersion(spec);
+  const pin = `${live}@v${version}`;
+  await editArtifact(spec, { ops: [{ find: "Friday", op: "replace", with: "Monday" }] });
+  await expect.poll(() => latestVersion(spec), PROBE).toBe(version + 1);
+  await createIssueArtifact(issue.key, {
+    name: "plan.md",
+    content: `:::plan_task{#ship serves="${live} ${pin}"}\nShip the release.\n:::\n`,
+  });
+  const names = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    const refs = url.searchParams.getAll("ref");
+    return (
+      url.pathname === "/api/v1/reference-targets" && refs.includes(live) && refs.includes(pin)
+    );
+  });
+  await page.goto(`/issues/${issue.key}/plan`);
+  const serves = page.getByTestId("plan-task-serves");
+  await expect(
+    serves.getByRole("link", { name: "The first release ships on Monday.", exact: true })
+  ).toHaveAttribute("href", `/issues/${issue.key}/spec#b-${id}`);
+  const pinned = serves.getByRole("link", {
+    name: "The first release ships on Friday.",
+    exact: true,
+  });
+  await expect(pinned).toBeVisible();
+  expect((await names).ok()).toBeTruthy();
+});
+
+test("the Spec names a block without fetching the block's backlinks", async ({ page }) => {
+  const target = await createIssue({
+    project: "CORE",
+    spec: "The staging run is required.\n",
+    title: "Target specification",
+  });
+  const paragraph = await blockId(target.primary_artifact_id, "The staging run is required.");
+  const ref = `dispatch://${target.key}/spec#b-${paragraph}`;
+  const linking = await createIssue({
+    project: "CORE",
+    spec: `The release follows ${ref}.\n`,
+    title: "Release specification",
+  });
+  const requested: (string | null)[] = [];
+  page.on("request", (request) => {
+    const outer = new URL(request.url());
+    const members =
+      outer.pathname === "/api/v1/reference-reads"
+        ? outer.searchParams.getAll("read").map((read) => new URL(read, outer))
+        : [outer];
+    for (const member of members) {
+      if (member.pathname === "/api/v1/references" && member.searchParams.get("to") === ref) {
+        requested.push(member.searchParams.get("view"));
+      }
+    }
+  });
+  await page.goto(`/issues/${linking.key}/spec`);
+  const citation = page.getByRole("link", { name: "The staging run is required." });
+  await expect(citation).toHaveAttribute("data-dispatch-href", ref);
+  expect(requested.length, "the browser must actually request this block").toBeGreaterThan(0);
+  expect([...new Set(requested)]).toEqual(["node"]);
+});
+
 test("a pinned link keeps the text of the version it pins, says how the block stands since, and opens that version", async ({
   page,
 }) => {

@@ -1,14 +1,3 @@
-// Command legion-carry takes an open pull request's branch across the structural moves main made,
-// in the branch owner's own git checkout or jj workspace, makes a move's moved files from its
-// map, and prints what the specifier pass reads and resolves in a tree. Exit codes: 0 clean, 1
-// refused or failed before anything was written (a usage error included, and for specifiers a
-// file the specifier pass refuses), 2 conflicts left for the author, 3 failed after writing began.
-// A SIGINT or SIGTERM ends a run's context, so the run stops through its deferred calls, which
-// remove what it made for itself, and exits non-zero.
-//
-//	legion-carry [-C <dir>] [--base <sha>] [--no-commit] [<target>]
-//	legion-carry apply [-C <dir>] [--kind-only] <id> [<onto>]
-//	legion-carry specifiers [-C <dir>] [<revision>] [-- <path>...]
 package main
 
 import (

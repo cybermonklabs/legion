@@ -4,17 +4,21 @@ package helper
 
 import (
 	"bufio"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/go-jose/go-jose/v4"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -51,6 +55,7 @@ func startBrokerTree(t *testing.T, launcherEnv []string, plainEnv string, servic
 			script.WriteString(`(unset OMP_SERVICE_REQUESTER OMP_SESSION_ID; exec sleep "$LIVES") & echo "service $!"` + "\n")
 		case underBroker:
 			script.WriteString(`sleep "$LIVES" & inner=$!` + "\n")
+			script.WriteString(`echo "inner $inner"` + "\n")
 			script.WriteString(`OMP_SERVICE_REQUESTER="$BOOT:$inner:$(cut -d' ' -f22 /proc/$inner/stat)" sleep "$LIVES" & echo "service $!"` + "\n")
 		case inherited:
 			script.WriteString(`sleep "$LIVES" & echo "service $!"` + "\n")
@@ -66,7 +71,8 @@ func startBrokerTree(t *testing.T, launcherEnv []string, plainEnv string, servic
 `+plainEnv+` sleep "$LIVES" & echo "plain $!"
 wait`)
 	cmd.Dir = dir
-	cmd.Env = append(append(os.Environ(), launcherEnv...), "BOOT="+readBootID(), "LIVES="+childOutlives(t))
+	lives := childOutlives(t)
+	cmd.Env = append(append(os.Environ(), launcherEnv...), "BOOT="+readBootID(), "LIVES="+lives)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -77,6 +83,7 @@ wait`)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL); _ = cmd.Wait() })
 	tree := brokerTree{launcher: cmd.Process.Pid}
+	var inners []int
 	lines := bufio.NewScanner(stdout)
 	for (tree.broker == 0 || tree.plain == 0 || len(tree.services) < len(services)) && lines.Scan() {
 		kind, raw, _ := strings.Cut(lines.Text(), " ")
@@ -89,6 +96,8 @@ wait`)
 			tree.broker = pid
 		case "plain":
 			tree.plain = pid
+		case "inner":
+			inners = append(inners, pid)
 		default:
 			tree.services = append(tree.services, pid)
 		}
@@ -96,10 +105,33 @@ wait`)
 	if tree.broker == 0 || tree.plain == 0 || len(tree.services) != len(services) {
 		t.Fatalf("the tree started broker %d, plain %d and %d services, want %d", tree.broker, tree.plain, len(tree.services), len(services))
 	}
+	for _, pid := range slices.Concat([]int{tree.plain}, inners, tree.services) {
+		untilExecd(t, pid, lives)
+	}
 	if broker, err := procServiceBroker(tree.broker); !broker || err != nil {
 		t.Fatalf("procServiceBroker(%d) = %v, %v for the stand-in; want it taken for omp's service broker", tree.broker, broker, err)
 	}
 	return tree
+}
+
+func untilExecd(t *testing.T, pid int, lives string) {
+	t.Helper()
+	want := []string{"sleep", lives}
+	testwait.Until(t, fmt.Sprintf("pid %d's exec of sleep %s", pid, lives), func() ([]string, bool) {
+		cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
+		if err != nil {
+			t.Fatalf("read /proc/%d/cmdline: %v", pid, err)
+		}
+		argv := strings.Split(strings.TrimSuffix(string(cmdline), "\x00"), "\x00")
+		return argv, slices.Equal(argv, want)
+	})
+	testwait.Until(t, fmt.Sprintf("pid %d's post-exec LIVES environment entry", pid), func() (string, bool) {
+		got, err := procEnvValue(pid, "LIVES")
+		if err != nil {
+			t.Fatalf("read /proc/%d/environ: %v", pid, err)
+		}
+		return got, got == lives
+	})
 }
 
 func requesterOf(t *testing.T, pid int, skew uint64) string {
@@ -128,9 +160,12 @@ func zombie(t *testing.T) (int, uint64) {
 		t.Fatal(err)
 	}
 	_ = stdin.Close()
-	testwait.Until(t, fmt.Sprintf("pid %d a zombie", pid), func() (struct{}, bool) {
+	testwait.Until(t, fmt.Sprintf("pid %d to exit and be left a zombie", pid), func() (string, bool) {
 		fields, err := statFields(pid)
-		return struct{}{}, err == nil && fields[0] == "Z"
+		if err != nil {
+			return err.Error(), false
+		}
+		return "state " + fields[0], fields[0] == "Z"
 	})
 	return pid, ticks
 }
@@ -155,7 +190,7 @@ func TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester(t *testing.T) {
 	enrolled := map[string]Response{}
 	for id, root := range map[string]int{"session-a": tree.launcher, "session-b": other.Process.Pid, "session-c": outer} {
 		r.callerPID.Store(int64(root))
-		resp := r.call(t, Request{Op: "register", SessionID: &id, WaitSeconds: 5})
+		resp := replyOf(t, startRegister(t, r, &id), `the helper's answer to "register"`)
 		if !resp.OK || resp.State != "enrolled" || resp.RuntimeID != SessionRuntimeID(id) {
 			t.Fatalf("register %s at pid %d: %+v", id, root, resp)
 		}
@@ -180,11 +215,17 @@ func TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester(t *testing.T) {
 		}
 	}
 	r.callerPID.Store(int64(tree.services[0]))
+	before := time.Now()
 	signed := r.call(t, Request{Op: "sign-request", Secrets: []string{"DEEL_API_KEY"}, Reason: "x"})
+	after := time.Now()
 	if !signed.OK {
 		t.Fatalf("sign-request from a service of session-b's process: %+v", signed)
 	}
-	ro, err := record.VerifyRequestObject(signed.RequestObject, r.srv.Broker.URL.Raw(), time.Minute, time.Now())
+	issuedAt := requestObjectIssuedAt(t, signed.RequestObject)
+	if issuedAt.Before(before.Truncate(time.Second)) || issuedAt.After(after) {
+		t.Fatalf("the request object's issue time is %s; want within the signing interval from %s to %s", issuedAt, before.Truncate(time.Second), after)
+	}
+	ro, err := record.VerifyRequestObject(signed.RequestObject, r.srv.Broker.URL.Raw(), time.Minute, issuedAt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,6 +267,21 @@ func TestSignUnderTheServiceBrokerIsTheSessionOfItsRequester(t *testing.T) {
 	if r.srv.Registry.Get(other.Process.Pid) != nil || r.srv.Registry.Get(tree.launcher) == nil {
 		t.Fatal("unregister from a service of session-b's process must retire session-b, and session-a stays")
 	}
+}
+
+func requestObjectIssuedAt(t *testing.T, compact string) time.Time {
+	t.Helper()
+	signed, err := jose.ParseSigned(compact, []jose.SignatureAlgorithm{jose.ES256})
+	if err != nil {
+		t.Fatalf("the request object does not parse: %v", err)
+	}
+	var claims struct {
+		IssuedAt int64 `json:"iat"`
+	}
+	if err := json.Unmarshal(signed.UnsafePayloadWithoutVerification(), &claims); err != nil {
+		t.Fatalf("the request object's claims do not decode: %v", err)
+	}
+	return time.Unix(claims.IssuedAt, 0)
 }
 
 func TestRequesterNamesAProcessAsSignerReadsIt(t *testing.T) {
@@ -405,9 +461,12 @@ func TestProcServiceBrokerIsOmpsBinaryWithTheArgumentAlone(t *testing.T) {
 	withExtra := start(omp, serviceBrokerArg, "extra")
 	plainSh := start(sh, serviceBrokerArg)
 	for pid, says := range map[int]string{withExtra: "an omp copy with one more argument", plainSh: "sh whose argv0 reads omp"} {
-		testwait.Until(t, fmt.Sprintf("pid %d's argv in its /proc cmdline", pid), func() (struct{}, bool) {
+		testwait.Until(t, fmt.Sprintf("pid %d's argv in its /proc cmdline", pid), func() (string, bool) {
 			cmdline, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
-			return struct{}{}, err == nil && strings.Contains(string(cmdline), serviceBrokerArg)
+			if err != nil {
+				return err.Error(), false
+			}
+			return strings.ReplaceAll(string(cmdline), "\x00", " "), strings.Contains(string(cmdline), serviceBrokerArg)
 		})
 		if broker, err := procServiceBroker(pid); broker || err != nil {
 			t.Fatalf("procServiceBroker(%d), %s = %v, %v; want no broker and no error", pid, says, broker, err)

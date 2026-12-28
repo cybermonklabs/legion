@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -69,7 +70,7 @@ func NewParentStatusRule(ctx context.Context, q store.Queryer, projects []string
 	return ParentStatusRule{projects: slices.Compact(sorted)}, nil
 }
 
-var parentStatusRuleActor = model.Actor{Kind: "system", ID: "parent-status-rule"}
+var parentStatusRuleActor = model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
 
 type issueWriter struct {
 	actor         model.Actor
@@ -79,15 +80,18 @@ type issueWriter struct {
 }
 
 func (s *server) requestWriter(r *http.Request, supplied *model.Actor) (issueWriter, error) {
-	caller, human, err := s.optionalActor(r)
-	if err != nil {
-		return issueWriter{}, err
+	caller, human, ok := admittedCallerOf(r)
+	if !ok {
+		return issueWriter{}, errNoAdmittedCaller
 	}
 	actor, err := recordedActor(r, caller, human, supplied)
 	if err != nil {
 		return issueWriter{}, err
 	}
-	callerProject, _ := s.callerProject(r)
+	callerProject, _, err := s.callerProject(r)
+	if err != nil {
+		return issueWriter{}, err
+	}
 	return issueWriter{actor: actor, credential: caller.Credential, caller: caller, callerProject: callerProject}, nil
 }
 
@@ -407,7 +411,7 @@ func seenConflictIssues(ctx context.Context, issues []parentStatusConflictIssue,
 
 func seenByViewer[T any](ctx context.Context, items []T, projectOf func(T) (string, bool)) []T {
 	viewer, held := viewerFrom(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	if !held || access.SeesEveryRow(viewer) {
 		return items
 	}
 	return slices.DeleteFunc(slices.Clone(items), func(item T) bool {
@@ -421,7 +425,7 @@ func seesAnswerProject(ctx context.Context, caller, project string, private bool
 		return false
 	}
 	viewer, held := viewerFrom(ctx)
-	return !held || viewerSeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
+	return !held || access.SeesEveryRow(viewer) || slices.Contains(viewer.Sees, project)
 }
 
 func seenBy[T any](ctx context.Context, caller string, items []T, projectOf func(T) (string, bool)) []T {
@@ -586,7 +590,7 @@ func (s *server) planReopenAbove(
 		if err != nil {
 			return reopenAbove{}, err
 		}
-		restored, err := s.recordRestoredAsksTx(documentCtx, ledger, key, restore, parentStatusRuleActor)
+		restored, err := s.recordRestoredAsksTx(documentCtx, tx, ledger, key, restore, parentStatusRuleActor)
 		if err != nil {
 			return reopenAbove{}, err
 		}

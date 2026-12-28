@@ -2,13 +2,11 @@ package api
 
 import (
 	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 )
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
 		Read:  declaredRead("GET /api/v1/ci-reconcile/passes"),
 		Description: "The CI reconcile passes that started within from and to, RFC3339, from inclusive and to " +
@@ -26,7 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.listCIReconcilePassesV2,
 		Resource: "ci-reconcile-passes", Kind: kindCollection, TimeFields: []string{"started_at"},
 		Query:    ciReconcilePassesV2Query{},
-		Shape:    routeShape{Status: http.StatusOK, Response: page[cireconcile.PassRecord]{}},
+		Shape:    routeShape{Status: http.StatusOK, Response: page[passRecord]{}},
 		Refusals: listRefusals(),
 	}
 })

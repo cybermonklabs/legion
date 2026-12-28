@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { callerMiseEnvironment } from "@legion/test-fixtures/mise-environment";
 import { fileLimit, spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
@@ -24,13 +25,11 @@ const scratch = temporaryDirectory("skill-scenarios-judge", {
 });
 const operatorHome = path.join(scratch, "operator-home");
 const callerPath = process.env.PATH ?? "";
-const childEnv = {
+const childEnv: Record<string, string> = {
   ...bunCacheOff,
   HOME: operatorHome,
   PATH: callerPath,
   TMPDIR: scratch,
-  MISE_DATA_DIR: process.env.MISE_DATA_DIR,
-  MISE_CONFIG_DIR: process.env.MISE_CONFIG_DIR,
 };
 
 const runfiles = process.env.TEST_SRCDIR;
@@ -42,6 +41,7 @@ const bubblewrap = runfiles
 beforeAll(() => {
   mkdirSync(path.join(operatorHome, ".ssh"), { recursive: true });
   writeFileSync(path.join(operatorHome, ".ssh", "id_ed25519"), "not a key\n", { mode: 0o600 });
+  Object.assign(childEnv, callerMiseEnvironment(path.join(scratch, "mise-state")));
 });
 
 let dirs = 0;

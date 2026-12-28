@@ -31,11 +31,15 @@ const (
 	// dials (checkedAddresses).
 	codeAddressRefused = "ADDRESS_REFUSED"
 	// serveConnect and servePlain: a minted capability's grant asked for a tunnel or a plain
-	// forward to anything but the one host its grant binds (mintedHostOnly).
+	// forward to anything but the one host and port its grant binds (mintedHostOnly).
 	codeMintedHostOnly = "MINTED_GRANT_HOST_ONLY"
 	// servePlain: plain HTTP to a host a name of the password's grant, or of another live grant
 	// of its enrollment, is bound to (sessionBinds).
 	codePlainHTTP = "PLAIN_HTTP_TO_BOUND_HOST"
+	// serveConnect and servePlain on a port ServeBoundOnly serves: a tunnel to a host no grant
+	// of the enrollment binds, or any plain forward. A minted capability's request to any host
+	// and port but its grant's is refused before this, as codeMintedHostOnly.
+	codeHostNotBound = "HOST_NOT_BOUND"
 	// serveConnect's 500: a connection the outer server cannot hand over.
 	codeNotHijackable = "CONNECTION_NOT_HIJACKABLE"
 	// connectTunnel's and badGateway's 502: a service the proxy could not reach.
@@ -287,6 +291,17 @@ const (
 	forwardedHeader = "Cipher-Proxy-Forwarded"
 	codeHeader      = "Cipher-Proxy-Code"
 )
+
+// valuesRemovedHeader is the count a request's 407 carries when the read that refused it found
+// its grant ended and took the grant's entry out of this pod's value cache (valuesRemoved): the
+// entries taken out, in broker_airlock_value_entries' own units, set once that removal has
+// finished and before the 407 is written. An answer that took nothing out carries none, nor does
+// a refusal of a placeholder no row holds, which names no grant. A service's answer the proxy
+// carried never carries one, to a bound host (serveBound's ModifyResponse, statusWriter) or in the
+// clear to an unbound one (servePlain's ModifyResponse, plainWriter); a tunnel's bytes the proxy
+// never reads. So the header reads as the proxy's own only on an answer that says
+// Cipher-Proxy-Forwarded: false.
+const valuesRemovedHeader = "Cipher-Proxy-Values-Removed"
 
 // ownAnswer marks an answer the proxy writes itself, before its status is written.
 func ownAnswer(w http.ResponseWriter, code string) {

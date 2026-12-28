@@ -87,6 +87,7 @@ const SharedPool = "github.com/sjawhar/envoy/internal/dispatch/store.Pool"
 // pool or connection handed out beside it, whose transactions the step never joins either.
 var PoolStatementReceivers = []string{
 	SharedPool,
+	"github.com/sjawhar/envoy/internal/dispatch/store.RawLeasePool",
 	"github.com/jackc/pgx/v5/pgxpool.Pool",
 	"github.com/jackc/pgx/v5/pgxpool.Conn",
 	"github.com/jackc/pgx/v5.Conn",
@@ -106,12 +107,27 @@ type Exception struct {
 
 const pool = "the pool itself: its statement methods are what the rule looks for at their call sites"
 
+const decorated = "the cut decorator under the pool: the rule reads each statement at the pool's call site, and a transaction at a cut is read-only"
+
+const rawLeasePool = "the lease pool's raw handle wraps the pgx pool it opens on demand, and its statement methods are what the rule looks for at their call sites; following into it would judge every call an interface could send there"
+
 // Stops are the functions the rule does not follow, each with the reason what it runs is no write
 // of the request's.
 var Stops = []Exception{
 	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
 	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
 	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.Exec"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.Query"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.QueryRow"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.SendBatch"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.BeginTx"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "decorator.BeginRead"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Exec"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Query"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.QueryRow"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.SendBatch"}, Reason: decorated},
+	{Function: Function{"internal/dispatch/asof/decorator.go", "cutTx.Begin"}, Reason: decorated},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
@@ -119,7 +135,17 @@ var Stops = []Exception{
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.CopyFrom"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
 	{Function: Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, Reason: pool},
-	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.Exec"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.Query"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.QueryRow"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.SendBatch"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.BeginTx"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "baseConn.BeginRead"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Exec"}, Reason: rawLeasePool},
+	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Query"}, Reason: rawLeasePool},
+	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.QueryRow"}, Reason: rawLeasePool},
+	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.Begin"}, Reason: rawLeasePool},
+	{Function: Function{"internal/dispatch/store/pool.go", "RawLeasePool.BeginTx"}, Reason: rawLeasePool},
 }
 
 // Allowed are the bare writes a keyed route may make, each with the reason the request's key
@@ -133,36 +159,41 @@ var Allowed = []Exception{
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations
 // create whose body, as the latest migration to define it leaves it, writes a row: a write
 // statement of its own, or a call of another such function. A statement that selects one writes
-// as an insert does. The list is sorted, and api's
-// TestTheWritingSQLFunctionsAreTheKeyedWriteAnalyzersList
-// (internal/dispatch/api/keyed_write_guard_test.go) holds it to the migrations.
+// as an insert does. The list is sorted. No test holds it to the migrations: one missing here makes
+// the rule read its caller's statement as a read.
 var WritingSQLFunctions = []string{
 	"artifact_deletions_question_revisions", "artifact_reviews_event_seq",
-	"artifact_versions_document_search", "artifact_versions_issues_search",
+	"artifact_versions_document_search", "artifact_versions_file_text", "artifact_versions_issues_search",
 	"artifact_versions_question_revisions", "artifacts_question_revisions", "asks_question_revisions",
 	"asks_search_term_queue", "attribution_database_refusal", "block_grammar_owe", "check_states_owe",
-	"check_states_owe_check_block", "check_states_owe_external_link", "check_states_owe_former_head",
-	"check_states_owe_head", "check_states_owe_issue_tree", "check_states_owe_project",
-	"check_states_owe_pull_request", "check_states_owe_result", "check_states_owe_retraction",
-	"check_states_rekey_former_heads", "comment_side_table_watermark", "comment_watermark_bump",
+	"check_states_owe_check_block", "check_states_owe_commit", "check_states_owe_external_link",
+	"check_states_owe_former_head", "check_states_owe_head", "check_states_owe_issue_tree",
+	"check_states_owe_project", "check_states_owe_project_approval_requirement",
+	"check_states_owe_pull_request", "check_states_owe_reparented_approval", "check_states_owe_result",
+	"check_states_owe_retraction", "check_states_owe_verification_approval",
+	"check_states_rekey_former_heads", "ci_check_map_heads_owe", "comment_list_mark", "comment_side_table_watermark",
+	"comment_watermark_bump",
 	"comments_question_revisions", "comments_search_term_queue", "comments_watermark",
 	"dashboard_builds_last_live", "delivery_change_log", "delivery_change_log_pending",
 	"delivery_changes_drain", "delivery_pull_requests_changed", "delivery_rank_advance_issue",
 	"delivery_rank_advance_project", "delivery_rank_issue_revision", "delivery_rank_link_revision",
 	"delivery_rank_setting_revision", "delivery_rank_visibility_revision",
 	"delivery_run_jobs_changed", "delivery_runs_changed", "delivery_session_groups_changed",
-	"delivery_settings_changed", "document_block_versions_owe", "document_blocks_question_revisions",
+	"delivery_settings_changed", "document_block_versions_owe", "document_blocks_owe_asks_added",
+	"document_blocks_owe_asks_gone", "document_blocks_owe_asks_moved", "document_blocks_question_revisions",
 	"document_search_items_queue", "document_search_term_queue", "embeddings_enqueue",
 	"embeddings_enqueue_ask", "embeddings_enqueue_comment", "embeddings_enqueue_document",
 	"embeddings_enqueue_issue", "embeddings_enqueue_issue_spec", "embeddings_enqueue_message",
-	"embeddings_enqueue_window", "events_issue_sessions_deleted", "events_issue_sessions_inserted",
+	"embeddings_enqueue_window", "events_issue_last_event_delete", "events_issue_last_event_insert",
+	"events_issue_last_event_truncate", "events_issue_sessions_deleted", "events_issue_sessions_inserted",
 	"events_issue_sessions_truncated", "events_issue_sessions_updated", "events_session_title",
 	"graph_nodes_question_revisions", "graph_tuples_question_revisions",
 	"issue_components_issue_resolved", "issue_facts_changed", "issue_filings_changed",
 	"issue_resolved_recompute", "issues_issue_resolved", "issues_priority_members_delete",
 	"issues_priority_members_fields", "issues_priority_members_pair", "issues_priority_members_rank",
 	"issues_priority_members_recompute", "issues_search_items_queue", "issues_search_term_queue",
-	"item_blocks_owe", "legion_observations_current", "merge_bot_index_staging_prefixes",
+	"item_blocks_owe", "legion_observations_current", "meaning_vectors_fill_batch", "meaning_vectors_repair_owner",
+	"merge_bot_index_staging_prefixes",
 	"merge_bot_mark_notice_told", "merge_window_design_gate_rows", "merge_window_dispatch_rows",
 	"merge_window_event_rows", "merge_window_group_rows",
 	"merge_window_journal_claimed_dispatch_changes", "merge_window_journal_dispatch_changes",
@@ -180,9 +211,11 @@ var WritingSQLFunctions = []string{
 	"refs_forms_owe", "refs_forms_owe_deleted", "refs_forms_owe_deleted_ask_block_refs",
 	"refs_forms_owe_deleted_block_refs", "refs_forms_owe_deleted_comment_block_refs",
 	"refs_forms_owe_deleted_message_block_refs", "refs_forms_owe_version", "refs_grammar_owe",
-	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_result_forms_relay",
-	"refs_store_forms_relay", "role_holders_mirror", "search_items_bm25_counts_write",
-	"search_items_queue_by_id", "sync_route_roster_session_projects", "task_progress_owe",
+	"refs_grammar_owe_ask_scope", "refs_grammar_owe_version", "refs_one_source_relay", "refs_result_forms_relay",
+	"refs_store_forms_relay", "role_holders_mirror", "search_coverage_issue_refresh", "search_items_bm25_counts_write",
+	"search_items_queue_by_id", "search_items_word_counts_after_delete",
+	"search_items_word_counts_after_insert", "search_items_word_counts_after_update",
+	"search_word_counts_add", "sync_route_roster_session_projects", "task_progress_owe",
 	"user_agent_thread_dismissed_clear", "user_threads_ask", "user_threads_comment",
 	"user_threads_message", "user_threads_record",
 }

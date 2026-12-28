@@ -451,13 +451,11 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	const skipped = 20261201154351
-	for _, migration := range all {
-		if migration.Version == skipped {
-			continue
-		}
-		if _, err := store.apply(ctx, migration); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
+	baseline := slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
+		return migration.Version == skipped
+	})
+	if _, err := store.migrate(ctx, baseline); err != nil {
+		t.Fatalf("migrate the baseline without %d: %v", skipped, err)
 	}
 	admissionRank := func() bool {
 		t.Helper()
@@ -730,22 +728,25 @@ func TestTxRollsBackWhatTheFunctionWroteBeforeFailing(t *testing.T) {
 
 func migrateThrough(t *testing.T, store *Store, version int) int {
 	t.Helper()
-	ctx := context.Background()
+	applied, err := store.pool.pg.Migrate(context.Background(), migrationsThrough(t, version))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return applied
+}
+
+func migrationsThrough(t *testing.T, version int) []migrations.Migration {
+	t.Helper()
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	for i, migration := range all {
 		if migration.Version > version {
-			all = all[:i]
-			break
+			return all[:i]
 		}
 	}
-	applied, err := store.pool.pg.Migrate(ctx, all)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return applied
+	return all
 }
 
 func applyVersion(t *testing.T, store *Store, version int) {
@@ -770,7 +771,16 @@ const (
 	claimAnsweredModelVersion = 20261220022005
 )
 
+const deliveryPluginContractFloorVersion = 20261223101324
+
 const coreAgentWaitVersion = 20261217084907
+
+const (
+	endedUnmergedVersion = 20261224115612
+	verifyingOverVersion = 20261224115613
+)
+
+const carriedTaskAttestationsVersion = 20261224115614
 
 var answerRecordVersions = []int{
 	20261202073000, 20261202073001, 20261202073002, 20261202073003,

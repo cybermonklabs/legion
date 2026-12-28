@@ -17,7 +17,7 @@ type Copy[V any] struct {
 
 type Rows[V any] struct {
 	Decode  func(entry Entry) (value V, keep bool, err error)
-	Stored  func(key string, value V)
+	Stored  func(key string, value, previous V, replaced bool)
 	Removed func(key string, value V)
 	Swept   func(key string, value V)
 }
@@ -173,11 +173,15 @@ func (c *Copy[V]) store(key string, value V, revision uint64) {
 	if c.entries == nil {
 		c.entries = map[string]V{}
 	}
+	if c.rows.Stored == nil {
+		c.entries[key] = value
+		c.setRevision(key, revision)
+		return
+	}
+	previous, replaced := c.entries[key]
 	c.entries[key] = value
 	c.setRevision(key, revision)
-	if c.rows.Stored != nil {
-		c.rows.Stored(key, value)
-	}
+	c.rows.Stored(key, value, previous, replaced)
 }
 
 func (c *Copy[V]) evict(key string, revision uint64) {

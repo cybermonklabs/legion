@@ -116,11 +116,6 @@ function EditorForm({
       onKeyDown={(event) => {
         if (event.key !== "Escape") return;
         if (inputMethodKey(event)) {
-          // The input method's Escape that arrives after its compositionend (Safari's keyCode 229,
-          // `isComposing` false) is marked with preventDefault, so an enclosing Escape that passes
-          // over a press already taken leaves it alone too, as the key registry does with every
-          // input method's key (`shell/keymap.ts`), and the editor is not cancelled. A press still
-          // composing is the input method's alone.
           if (!event.nativeEvent.isComposing) event.preventDefault();
           return;
         }
@@ -147,8 +142,6 @@ function RouteForm({
   saving: boolean;
 }): ReactNode {
   const input = useRef<HTMLInputElement>(null);
-  // Focus the input once when the editor opens: the trigger button unmounts, so without this
-  // focus would drop to the body and a keyboard user would have to find the form again.
   useEffect(() => {
     input.current?.focus();
   }, []);
