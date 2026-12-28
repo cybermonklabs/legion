@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "delivery",
     srcs = [
@@ -14,6 +16,7 @@ go_library(
         "ci_event_intake.go",
         "ci_event_intake_gaps.go",
         "ci_event_intake_open.go",
+        "ci_event_intake_testhooks.go",
         "ci_event_intake_tuning.go",
         "ci_event_intake_window.go",
         "ci_merged_heads.go",
