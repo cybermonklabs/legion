@@ -47,8 +47,6 @@ audit:
   pending_limits:
     msgs: 500000
     bytes: 256
-nats:
-  store_gib: 1000
 phases:
   - name: stepped
     profile: provisional-measure-2026-12-01

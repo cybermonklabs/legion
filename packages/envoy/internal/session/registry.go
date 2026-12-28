@@ -15,7 +15,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	envoyclock "github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/store"
@@ -439,9 +438,7 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 		return nil, err
 	}
 	ttl := opts.ttl
-	status, statusErr := kv.Status()
-	eventline.APIError("OpenSessionRegistry", "STREAM.INFO", statusErr)
-	if statusErr == nil {
+	if status, statusErr := kv.Status(); statusErr == nil {
 		if bucketTTL := status.TTL(); bucketTTL > 0 {
 			ttl = bucketTTL
 		}
@@ -685,7 +682,6 @@ func (r *SessionRegistry) applyMaxAge(ctx context.Context) error {
 	}
 	kv, _ := r.watcher.Handle()
 	status, err := kv.Status()
-	eventline.APIError("SessionRegistry.applyMaxAge", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("read the %s bucket's maximum age: %w", bus.SessionBucket, err)
 	}
@@ -911,9 +907,6 @@ func (r *SessionRegistry) writeEntryAt(ctx context.Context, kv bus.KeyValue, epo
 			return 0, true, nil
 		}
 		return 0, false, err
-	}
-	if priorUpdatedAt == 0 {
-		eventline.NewSessionStart(sessionID).Write()
 	}
 	return written, false, nil
 }
@@ -1361,7 +1354,6 @@ func (r *SessionRegistry) Lookup(sessionID string) (SessionEntry, State) {
 func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (SessionEntry, error) {
 	kv, epoch := r.watcher.Handle()
 	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(sessionID) })
-	eventline.APIError("SessionRegistry.Refresh", "DIRECT.GET", err)
 	if !answered {
 		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
@@ -1369,32 +1361,15 @@ func (r *SessionRegistry) Refresh(ctx context.Context, sessionID string) (Sessio
 }
 
 func (r *SessionRegistry) RefreshFromLeader(ctx context.Context, sessionID string) (SessionEntry, error) {
-	entry, _, err := r.RefreshNewestFromLeader(ctx, sessionID)
-	return entry, err
-}
-
-// RefreshNewestFromLeader is RefreshFromLeader that also reports absent: the key's newest message
-// on the bucket's stream, which its one read takes from the stream's leader
-// (bus.KeyValue.NewestFromLeader), is none at all, neither a record nor a delete or purge marker
-// nor a put the server wrote. A record the bucket's maximum age drops leaves its key so, while a
-// delete or a purge leaves its marker there until that age; that state of the bucket is the one
-// thing that tells a session whose record lapsed from one a stop or the reaper ended, whatever any
-// listener's copy heard. A marker is answered not found, as RefreshFromLeader answers it.
-func (r *SessionRegistry) RefreshNewestFromLeader(ctx context.Context, sessionID string) (entry SessionEntry, absent bool, err error) {
 	kv, epoch := r.watcher.Handle()
-	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.NewestFromLeader(ctx, sessionID) })
+	got, answered, err := bus.BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.GetFromLeader(ctx, sessionID) })
 	if !answered {
-		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-		return SessionEntry{}, false, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
+		return SessionEntry{}, fmt.Errorf("read session %s from the bucket: %w", sessionID, err)
 	}
-	absent = errors.Is(err, nats.ErrKeyNotFound)
-	if err == nil && got.Operation() != nats.KeyValuePut {
-		got, err = nil, nats.ErrKeyNotFound
-	}
-	entry, err = r.applyRead(sessionID, epoch, got, err)
-	return entry, absent, err
+	return r.applyRead(sessionID, epoch, got, err)
 }
 
 func (r *SessionRegistry) StoredByWriter(ctx context.Context, sessionID string) (SessionEntry, bool, error) {

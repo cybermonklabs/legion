@@ -201,10 +201,10 @@ func reconcileStoredDiscards(cut faultCut, records []StoredDiscard) (DropReconci
 			received[key], handledBy[key] = true, f.ListenerInstance
 		}
 	}
-	for _, m := range cut.Stored {
-		for forward := m.RoleForwards; forward != nil; forward = forward.Previous {
+	for _, m := range cut.Forwarded {
+		for _, forward := range m.Forwards {
 			if forwarded := (storedDeliveryKey{forward.SessionID, forward.StreamSeq}); received[forwarded] {
-				key := storedDeliveryKey{forward.SessionID, m.StreamSeq}
+				key := storedDeliveryKey{m.SessionID, m.StreamSeq}
 				received[key], handledBy[key] = true, handledBy[forwarded]
 			}
 		}

@@ -303,14 +303,19 @@ func (s *corpusSnapshot) verify(name, hash string, size *int64) error {
 	return nil
 }
 
-var committedCorpora = map[string]string{
-	"fixtures-ea0093ba8dcec959294374276f9ad0811307d79a34dd2064f377a06ad9be3398":       "ca79fdc2b98012cf580f2a4c253e1b89da6aae4c5fd611a22a1c7a340d997ed8",
-	"webhook-corpus-e0391df271d58b2e9cc165e7dbb9ee528a22b3dcd17c76e2f0d7f689a940d7d6": "e0391df271d58b2e9cc165e7dbb9ee528a22b3dcd17c76e2f0d7f689a940d7d6",
+type committedCorpus struct {
+	manifestSHA256 string
+	deliveries     int
+}
+
+var committedCorpora = map[string]committedCorpus{
+	"fixtures-ea0093ba8dcec959294374276f9ad0811307d79a34dd2064f377a06ad9be3398":       {"ca79fdc2b98012cf580f2a4c253e1b89da6aae4c5fd611a22a1c7a340d997ed8", 38},
+	"webhook-corpus-e0391df271d58b2e9cc165e7dbb9ee528a22b3dcd17c76e2f0d7f689a940d7d6": {"e0391df271d58b2e9cc165e7dbb9ee528a22b3dcd17c76e2f0d7f689a940d7d6", 9},
 }
 
 func checkCommittedCorpus(manifestSHA256 string) error {
 	for _, committed := range committedCorpora {
-		if manifestSHA256 == committed {
+		if manifestSHA256 == committed.manifestSHA256 {
 			return nil
 		}
 	}
