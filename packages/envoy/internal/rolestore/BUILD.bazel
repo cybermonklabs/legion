@@ -44,6 +44,7 @@ go_test(
         "faults_test.go",
         "records_test.go",
         "rig_test.go",
+        "split_test.go",
         "spoiled_test.go",
     ],
     args = [

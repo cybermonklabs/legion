@@ -18,12 +18,16 @@ func TestOneOfAHundredClaimsWins(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	const claimants = 100
-	answers := make(chan native.RoleClaimAnswer)
+	answers, start := make(chan native.RoleClaimAnswer), make(chan struct{})
 	for i := range claimants {
 		a := r.agent(fmt.Sprintf("ses_%d", i))
 		a.beat()
-		go func() { answers <- a.claim(native.RoleClaimModeSoft) }()
+		go func() {
+			<-start
+			answers <- a.claim(native.RoleClaimModeSoft)
+		}()
 	}
+	close(start)
 	held := 0
 	for range claimants {
 		if got := testwait.Receive(t, "the answer of a claim", answers); got.Result == native.RoleClaimResultHeld {
