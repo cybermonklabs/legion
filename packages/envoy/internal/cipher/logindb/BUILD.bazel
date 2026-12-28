@@ -20,6 +20,7 @@ go_test(
     size = "small",
     srcs = [
         "logindb_test.go",
+        "pool_test.go",
         "silent_test.go",
     ],
     services = ["postgres"],

@@ -74,6 +74,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/wake"
@@ -439,7 +440,7 @@ func main() {
 	}
 	introspectionNow, err := introspectionClock(cfg)
 	fatal(err)
-	pathPool, err := openPool(login.Pool, "the sessions' mail paths", cfg.NATS.PathPoolSize)
+	pathPool, err := login.OpenPool("the sessions' mail paths", cfg.NATS.PathPoolSize, sessionpath.Store{Schema: login.Schema}.PrepareAdmit)
 	fatal(err)
 	defer pathPool.Close()
 	paths := newSessionPaths(pathPool, login.Schema, cfg.NATS.SessionPaths, natsMetrics)
@@ -617,7 +618,7 @@ func main() {
 			ClickHouseIssuer: cfg.NATS.ClickHouseIssuer,
 		}
 		if cfg.NATS.HoldRead {
-			holdPool, err := openPool(login.Pool, "the hold read", cfg.NATS.HoldPoolSize)
+			holdPool, err := login.OpenPool("the hold read", cfg.NATS.HoldPoolSize, nil)
 			fatal(err)
 			defer holdPool.Close()
 			deps.Hold = natscallout.NewHoldView(holdReader(holdPool, login.Schema), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)

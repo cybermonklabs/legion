@@ -1,0 +1,14 @@
+# nats-session-path-login-pool-prepares-nothing: a new connection to the login's database prepares no statement, so the first sign-in on it takes six trips.
+# package: ./internal/cipher/logindb/
+# must fail: TestASignInTakesOneTripForEachStatement
+--- a/packages/envoy/internal/cipher/logindb/logindb.go
++++ b/packages/envoy/internal/cipher/logindb/logindb.go
+@@ -107,7 +107,7 @@
+ 	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
+ 		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
+ 	}
+-	if ready != nil {
++	if ready == nil {
+ 		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+ 			readying, cancel := context.WithTimeout(ctx, readyingLimit)
+ 			defer cancel()

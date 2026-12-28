@@ -87,6 +87,43 @@ func (d *Database) LabelKey(ctx context.Context) ([]byte, error) {
 	return key, nil
 }
 
+const readyingLimit = 5 * time.Second
+
+// OpenPool opens a pool of size connections of its own to d for use, and does not wait for them. The pool
+// opens them all at once and keeps them, since a login that waits for a new one can run out of its time
+// where the database stands far away. Their ages are spread, so that they do not all end together.
+//
+// A login that takes a connection nobody used for a second does not wait for a ping of it, as it would in
+// pgxpool: that is one more trip. The pool looks for the end of the connection without a question to the
+// server, and leaves only one that has ended.
+//
+// The pool calls ready, where it is given, on each new connection. One that the database refuses
+// something there stays in the pool, since the tables may be missing still. One that gives no answer
+// leaves it.
+func (d *Database) OpenPool(use string, size int, ready func(context.Context, *pgx.Conn) error) (*pgxpool.Pool, error) {
+	config := d.Pool.Config()
+	config.MaxConns, config.MinConns, config.MinIdleConns = int32(size), int32(size), 0
+	config.MaxConnLifetimeJitter = max(config.MaxConnLifetimeJitter, config.MaxConnLifetime)
+	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
+		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
+	}
+	if ready != nil {
+		config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+			readying, cancel := context.WithTimeout(ctx, readyingLimit)
+			defer cancel()
+			if err := ready(readying, conn); err != nil && conn.IsClosed() {
+				return err
+			}
+			return nil
+		}
+	}
+	pool, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		return nil, fmt.Errorf("open the connection pool of %s: %w", use, err)
+	}
+	return pool, nil
+}
+
 // Close closes the database that Open answered.
 func (d *Database) Close() { d.store.Close() }
 

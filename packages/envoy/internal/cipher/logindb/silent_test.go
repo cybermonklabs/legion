@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func silentFrom(t *testing.T, databaseURL, statement string) (throughARelay string, silent <-chan struct{}, endRelay func()) {
+func relayed(t *testing.T, databaseURL string, connected func() (passes func(sent []byte) bool), answered func()) (throughARelay string, endRelay func()) {
 	t.Helper()
 	address, err := url.Parse(databaseURL)
 	require.NoError(t, err)
@@ -31,8 +31,6 @@ func silentFrom(t *testing.T, databaseURL, statement string) (throughARelay stri
 	query.Set("sslmode", "disable")
 	address.RawQuery = query.Encode()
 
-	quieted := make(chan struct{})
-	var once sync.Once
 	ctx, end := context.WithCancel(context.Background())
 	var passing sync.WaitGroup
 	pass := func(client net.Conn) {
@@ -47,29 +45,13 @@ func silentFrom(t *testing.T, databaseURL, statement string) (throughARelay stri
 			_ = server.Close()
 		})()
 		passing.Go(func() {
-			_, _ = io.Copy(client, server)
-			_ = client.Close()
+			defer client.Close()
+			copyThrough(client, server, func([]byte) bool {
+				answered()
+				return true
+			})
 		})
-		quiet := false
-		sent := make([]byte, 64<<10)
-		for {
-			n, err := client.Read(sent)
-			if err != nil {
-				return
-			}
-			if bytes.Contains(sent[:n], []byte(statement)) {
-				once.Do(func() {
-					quiet = true
-					close(quieted)
-				})
-			}
-			if quiet {
-				continue
-			}
-			if _, err := server.Write(sent[:n]); err != nil {
-				return
-			}
-		}
+		copyThrough(server, client, connected())
 	}
 	passing.Go(func() {
 		for {
@@ -86,7 +68,42 @@ func silentFrom(t *testing.T, databaseURL, statement string) (throughARelay stri
 		passing.Wait()
 	})
 	t.Cleanup(endRelay)
-	return address.String(), quieted, endRelay
+	return address.String(), endRelay
+}
+
+func copyThrough(to io.Writer, from io.Reader, passes func([]byte) bool) {
+	read := make([]byte, 64<<10)
+	for {
+		n, err := from.Read(read)
+		if err != nil {
+			return
+		}
+		if !passes(read[:n]) {
+			continue
+		}
+		if _, err := to.Write(read[:n]); err != nil {
+			return
+		}
+	}
+}
+
+func silentFrom(t *testing.T, databaseURL, statement string) (throughARelay string, silent <-chan struct{}, endRelay func()) {
+	t.Helper()
+	quieted := make(chan struct{})
+	var once sync.Once
+	throughARelay, endRelay = relayed(t, databaseURL, func() func([]byte) bool {
+		quiet := false
+		return func(sent []byte) bool {
+			if bytes.Contains(sent, []byte(statement)) {
+				once.Do(func() {
+					quiet = true
+					close(quieted)
+				})
+			}
+			return !quiet
+		}
+	}, func() {})
+	return throughARelay, quieted, endRelay
 }
 
 func TestARollbackThatGetsNoAnswerEndsAndItsConnectionIsClosed(t *testing.T) {

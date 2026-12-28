@@ -68,17 +68,6 @@ func holdRoutes(cfg config.Config, login *loginDatabase, services []config.NATSS
 	return hold
 }
 
-func openPool(like *pgxpool.Pool, use string, size int) (*pgxpool.Pool, error) {
-	cfg := like.Config()
-	cfg.MaxConns = int32(size)
-	cfg.MinConns, cfg.MinIdleConns = 0, 0
-	pool, err := pgxpool.NewWithConfig(context.Background(), cfg)
-	if err != nil {
-		return nil, fmt.Errorf("open the connection pool of %s: %w", use, err)
-	}
-	return pool, nil
-}
-
 func holdReader(pool *pgxpool.Pool, schema string) func(ctx context.Context) (natshold.Reading, bool, error) {
 	return func(ctx context.Context) (natshold.Reading, bool, error) {
 		return natshold.Read(ctx, pool, schema)
