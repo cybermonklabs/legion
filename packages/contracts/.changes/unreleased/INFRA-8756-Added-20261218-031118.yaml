@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  The `rewrite` record of a rewrite's `ask.edited` gains optional `kept`: the names of the rules
-  of what a rewrite keeps that the person's instructions asked it to change and it kept. An ask
-  read's `rewrite` in state `rewritten` then carries each such rule's sentence as its `reason`.
-time: 2026-12-18T03:11:18Z
-custom:
-  Issue: INFRA-8756
