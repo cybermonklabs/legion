@@ -226,13 +226,14 @@ func TestATemplateRetirementUsesItsBoundsWithoutChangingProduction(t *testing.T)
 		if err != nil || !slices.Equal(dropped, store.RetiredIndexes()) {
 			t.Fatalf("%s: retirement dropped %q, %v; want %q", mode, dropped, err, store.RetiredIndexes())
 		}
-		if bounds.err != nil || len(bounds.rows) != 1 {
-			t.Fatalf("%s: read the retirement DROP: rows=%+v, read error %v", mode, bounds.rows, bounds.err)
+		if bounds.err != nil || len(bounds.rows) != len(dropped) {
+			t.Fatalf("%s: read the retirement DROPs: rows=%+v, read error %v; want one for each of %q", mode, bounds.rows, bounds.err, dropped)
 		}
-		row := bounds.rows[0]
-		if !strings.HasPrefix(row.sql, "drop index concurrently") || row.lock != lockTimeout.Milliseconds() || row.statement != statementTimeout.Milliseconds() || row.transaction != 0 {
-			t.Errorf("%s: retirement ran under %+v; want DROP with lock_timeout=%dms, statement_timeout=%dms, transaction_timeout=0ms",
-				mode, row, lockTimeout.Milliseconds(), statementTimeout.Milliseconds())
+		for _, row := range bounds.rows {
+			if !strings.HasPrefix(row.sql, "drop index concurrently") || row.lock != lockTimeout.Milliseconds() || row.statement != statementTimeout.Milliseconds() || row.transaction != 0 {
+				t.Errorf("%s: retirement ran under %+v; want DROP with lock_timeout=%dms, statement_timeout=%dms, transaction_timeout=0ms",
+					mode, row, lockTimeout.Milliseconds(), statementTimeout.Milliseconds())
+			}
 		}
 		for _, name := range dropped {
 			var remaining *string
@@ -240,7 +241,7 @@ func TestATemplateRetirementUsesItsBoundsWithoutChangingProduction(t *testing.T)
 				t.Errorf("%s: retired index %s still resolves to %v, %v", mode, name, remaining, err)
 			}
 		}
-		t.Logf("%s: retirement read %+v", mode, row)
+		t.Logf("%s: retirement read %+v", mode, bounds.rows)
 	}
 }
 
