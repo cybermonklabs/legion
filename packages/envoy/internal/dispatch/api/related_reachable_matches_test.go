@@ -107,7 +107,7 @@ func TestACheckFetchesEveryMatchWhereADeletedOneLeavesItsKindShort(t *testing.T)
 	embedder := &fakeEmbedder{}
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	host := createInteractionIssue(t, handler, "CUT", "Harbour survey", "").Key
-	other := createInteractionIssue(t, handler, "CUT", "Pier survey", "").Key
+	other := createSearchIssue(t, handler, "CUT", "Pier survey", "")
 	const beyond = 5
 	seedExec(t, database, "the comments", `
 		insert into comments (issue_key, author, body)
@@ -116,15 +116,22 @@ func TestACheckFetchesEveryMatchWhereADeletedOneLeavesItsKindShort(t *testing.T)
 	awaitBackgroundWrites(t, served)
 	drainThenAnalyze(t, t.Context(), database, "analyze")
 	picked := relatedTerms{Terms: []relatedTerm{{Lexeme: "quagga", IDF: 3}, {Lexeme: "zebra", IDF: 2}}, TSQuery: "'quagga' | 'zebra'"}
-	for _, excluded := range [][]string{nil, {"issue:" + other}} {
+	exclusions := [][]string{nil, {"issue:" + other}}
+	fetched := make([]relatedMatches, len(exclusions))
+	for index, excluded := range exclusions {
 		matches, err := relatedMatchKeywords(t.Context(), database.Pool, "CUT", everyProjectViewer, picked, excluded)
 		if err != nil {
 			t.Fatalf("match the comments: %v", err)
 		}
-		if len(matches.ids) != contracts.SearchKindDepth || !slices.Equal(matches.cut, []string{"comment"}) || len(matches.every) < contracts.SearchKindDepth+beyond-1 {
-			t.Fatalf("the check fetches %d of %d matches and cut %q, want %d and the comments cut", len(matches.ids), len(matches.every), matches.cut, contracts.SearchKindDepth)
+		if len(matches.ids) != contracts.SearchKindDepth || !slices.Equal(matches.cut, []string{"comment"}) || len(matches.every) != contracts.SearchKindDepth+beyond {
+			t.Fatalf("the check, excluding %q, fetches %d of %d matches and cut %q, want %d of %d and the comments cut",
+				excluded, len(matches.ids), len(matches.every), matches.cut, contracts.SearchKindDepth, contracts.SearchKindDepth+beyond)
 		}
-		seedExec(t, database, "a comment's delete", `update comments set deleted_at = now() where id = $1::uuid`, matches.ids[0])
+		fetched[index] = matches
+	}
+	seedExec(t, database, "a comment's delete", `update comments set deleted_at = now() where id = $1::uuid`, fetched[0].ids[0])
+	for index, excluded := range exclusions {
+		matches := fetched[index]
 		alone := matches
 		alone.cut, alone.every = nil, nil
 		for _, statement := range []struct {
