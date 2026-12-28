@@ -335,6 +335,8 @@ It reaches the services through a `RoleWire` that it is given; the one for the h
 
 The host names a role with its project.
 `want` takes a role that nobody live has, and `take` takes one by force from the holder whose epoch `holder` gave.
+A session in which a process goes on names its last session as `previous` in its first `want`, since that one still counts as live and holds the role.
+The library names it in each claim until the role is held, and never after that.
 `holder` asks the service each time, and says `not-known` when 5 seconds bring no answer.
 `release` lets a role go once the host has answered its open calls and the service their receipts, or after 10 seconds.
 These 10 seconds start again where a late claim gives the session the role anew, since its receipts must go first.
@@ -374,7 +376,7 @@ Two rules are the host's:
 
 | Word | Meaning |
 | --- | --- |
-| `held`, `pending`, `lost`, `not-allowed` | Whether the session has the role. `pending` means that another process of the session still counts as live. `lost` comes once, and names the holder where the service says it within 5 seconds |
+| `held`, `pending`, `lost`, `not-allowed` | Whether the session has the role. `pending` means that another process of the session still counts as live. `lost` names the holder where the service says it within 5 seconds, and comes again where the library then hears of another one |
 | `newer` | A message waits whose `format` only a newer release can read. It stays in the mailbox |
 | `silent` | For two minutes the role has had no connection, or one of its calls has had no definite answer, whatever the other calls have |
 | `answers` | After `silent`: neither is so any more |
