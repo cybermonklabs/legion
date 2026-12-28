@@ -33,7 +33,7 @@ func failedChecker(t *testing.T, handler intake.Handler) (*harness, claim.Token)
 	}
 	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209", Role: "checker", State: supervise.StateQueued,
-	}, "role prompt")
+	})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}

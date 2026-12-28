@@ -20,6 +20,7 @@ COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
 COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
+COPY plugins/pi-dispatch/package.json plugins/pi-dispatch/package.json
 COPY packages/design/package.json packages/design/package.json
 COPY packages/dispatch/package.json packages/dispatch/package.json
 COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
@@ -39,8 +40,7 @@ RUN bun install --frozen-lockfile --ignore-scripts \
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
-COPY packages/design/src/theme.css packages/design/src/theme.css
-COPY packages/design/src/ui packages/design/src/ui
+COPY packages/design/src packages/design/src
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/contracts

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -14,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type issueDesignGate struct {
@@ -85,14 +83,9 @@ func (s *server) putIssueDesignGates(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback(r.Context())
 	var issue string
-	if err := store.LockOwnerAndRead(r.Context(), tx, store.IssueOwner(r.PathValue("key")), `
-		select key from issues where key = $1
-	`, []any{r.PathValue("key")}, &issue); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			writeError(w, r, apicode.IssueNotFound, fmt.Sprintf("no issue %s", r.PathValue("key")))
-			return
-		}
-		s.writeHandlerError(w, r, err)
+	err = lockFoundIssueAndRead(r.Context(), tx, key, `select key from issues where key = $1`, &issue)
+	if err != nil {
+		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
 		return
 	}
 	var stored issueDesignGates

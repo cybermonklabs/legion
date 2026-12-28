@@ -47,14 +47,6 @@ func (s *server) postLegionOutage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	project := r.PathValue("key")
-	if covers, scoped := s.callerProject(r); scoped && covers != project {
-		s.writeHandlerError(w, r, outsideProjectScopeError(covers))
-		return
-	}
-	if !writer.provesProjectDaemon(project) {
-		writeError(w, r, apicode.RoleHolderForbidden, "only the proven daemon of this project can write its outage")
-		return
-	}
 	if input.Item <= 0 || input.Effect <= 0 {
 		writeError(w, r, apicode.InvalidBody, "item and effect must be positive")
 		return
@@ -201,7 +193,7 @@ func (s *server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if event, _, err = s.queueIssueComment(ctx, tx, ledger, issue, writer.actor, outageJoinComment(input)); err != nil {
+		if event, _, err = s.queueIssueComment(ctx, tx, ledger, issueOwner(issue), writer.actor, outageJoinComment(input)); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

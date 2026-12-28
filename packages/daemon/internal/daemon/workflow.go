@@ -82,6 +82,7 @@ type workflowRuntime struct {
 	catchUpBound, catchUpEvery                                         time.Duration
 	outbox                                                             *outbox
 	outboxWake                                                         atomic.Pointer[outbox]
+	overSupervisor                                                     atomic.Pointer[supervisor]
 	gatewayClassLane                                                   atomic.Pointer[outbox]
 	stopGatewayClassLane                                               func()
 	stopLaunchMarks                                                    func()
@@ -106,11 +107,9 @@ type workflowRuntime struct {
 	workerTicks                                                        <-chan time.Time
 	owedWorkerEvents                                                   func(context.Context)
 	keptSweepTicks                                                     <-chan time.Time
-	idlePeriod                                                         time.Duration
 	idleStore                                                          *store.Store
 	idleRuntime                                                        issuePods
 	idleTick                                                           time.Duration
-	idleRepositoryDrifted                                              func(ctx context.Context, issue string) bool
 	releaseMark                                                        *projectRelease
 	releaseStopped                                                     *releaseStoppedClaims
 	now                                                                func() time.Time
@@ -202,13 +201,9 @@ type workflowRuntime struct {
 	rateEvents                                                         *rateEvents
 	receipts                                                           *githubrate.ReceiptStream
 	ownsTransport                                                      bool
-
-	watchedRunClock interface {
-		Sleep(context.Context, time.Duration) error
-	}
 }
 
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, quota *gitHubQuotaListener) (opened *workflowRuntime, _ error) {
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run string, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs, quota *gitHubQuotaListener, beginStop func()) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -232,9 +227,14 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		events = newRateEvents(counter, st.Pool(), cfg.GitHubApps, cfg.Project, rates.listedScopes, log)
 	}
 	ownsTransport := owned != nil
+	var w *workflowRuntime
 	defer func() {
 		if opened != nil {
 			return
+		}
+		beginStop()
+		if w != nil {
+			w.stampRecordedBoot()
 		}
 		if owned != nil {
 			owned.Close()
@@ -257,7 +257,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		return nil, fmt.Errorf("the GitHub App token source cannot drop a token GitHub refused, which a review's reads mint again")
 	}
 	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
-	w := &workflowRuntime{
+	w = &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
 		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log, release: release,
 		failed:     make(chan error, 1),
@@ -305,8 +305,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	} else {
 		w.recordStore = record.NewStore()
 	}
-	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, log: log, catchUps: w.catchUps,
-		gateSteps: cfg.Gates.Steps(), publishGates: true}
+	w.records = projectRecords{Store: w.recordStore, project: cfg.Project, wake: w.wakeOutbox, live: w.wakeLive, overMoved: w.overMoved,
+		log: log, catchUps: w.catchUps, gateSteps: cfg.Gates.Steps(), publishGates: true}
 	w.pool = st.Pool()
 	w.startFailures = newStartFailureQueue(func(ctx context.Context, token claim.Token, identity supervise.StartObligation, launch uint64, text string) (bool, error) {
 		if identity.Project != w.dispatchProject {
@@ -331,10 +331,12 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	w.keptFactsConfig(&engineCfg)
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
+	engineCfg.FinalWriteStarted = w.finalWriteStarted
 	if pacer != nil {
 		engineCfg.HoldCatchUp = w.catchUps.hold
 	}
 	engineCfg.MessageMarked = w.messageMarked
+	engineCfg.BootRelaunches = w.bootRelaunches
 	engineCfg.PublishRoleHolders = w.enqueueRoleHolders
 	engineCfg.Clock = clock
 	engineCfg.ExperimentSource = source
@@ -342,13 +344,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	engineCfg.IssueLocks = w.issueLocks
 	var handlers []intake.Handler
 	w.engine, w.admission, handlers = composeWorkflow(w.records, cfg, engineCfg, w.workflowCore, clock, log)
-	releaseToken, err := claim.ProjectToken(cfg.Project)
-	if err != nil {
-		return nil, err
-	}
-	w.admission.UseReleasedWakes(func(ctx context.Context, tx pgx.Tx, claims []supervise.Claim) ([]workflow.ReleasedWake, error) {
-		return strandedReleaseWakes(ctx, st, tx, releaseToken, claims, clock().UTC())
-	})
 	w.lingerWake = newLingerWake()
 	w.admission.UseLingerWake(w.lingerWake.arm)
 	w.owedPasses = newOwedPassTimer()
@@ -359,11 +354,6 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 	if err := w.recordBoot(ctx, st, run, api.SettingsOf(cfg)); err != nil {
 		return nil, err
 	}
-	defer func() {
-		if opened == nil {
-			w.stampRecordedBoot()
-		}
-	}()
 	left, err := backfillRepositories(ctx, repositoryBackfill{
 		pool: w.pool, records: w.records, client: w.dispatch, project: cfg.Project, stateDir: cfg.StateDir,
 		acts: w.acts, named: w.defaultBranches, renames: cfg.RepositoryRenames, reads: w.reads(), log: log,

@@ -1,12 +1,12 @@
 import type { ReactNode } from "react";
 import type { DispatchEvent } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
 import { EventBody, EventEditedMark, isAskEvent } from "../activity/EventBody";
 import { AgentName } from "../refs/AgentName";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import type { PinnedConversationCard } from "./useMarginItems";
@@ -40,7 +40,8 @@ export function PinnedTab({
                 source={textSourceOf(
                   textSourceKind(conversation.kind),
                   conversation.recordId,
-                  conversation.issue
+                  conversation.issue,
+                  conversation.questionDocument
                 )}
                 surface="margin-pinned-conversation"
                 tree={conversation.tree}

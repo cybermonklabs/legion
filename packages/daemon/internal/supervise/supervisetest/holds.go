@@ -70,9 +70,10 @@ func (h *Holds) ClaimHolds(_ context.Context, project string, token claim.Token)
 	return holds, nil
 }
 
-func (h *Holds) ReleaseWith(ctx context.Context, put func(context.Context, supervise.Claim) error, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
-	if err := put(ctx, c); err != nil {
-		return nil, err
+func (h *Holds) ReleaseWith(ctx context.Context, put func(context.Context, supervise.Claim) (bool, error), c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, bool, error) {
+	over, err := put(ctx, c)
+	if err != nil {
+		return nil, false, err
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -85,5 +86,8 @@ func (h *Holds) ReleaseWith(ctx context.Context, put func(context.Context, super
 		}
 	}
 	slices.SortFunc(freed, supervise.CompareHolds)
-	return freed, nil
+	return freed, over, nil
 }
+
+// HighestRoleEpoch is 0: a fake with these holds has seen no holder of any role.
+func (h *Holds) HighestRoleEpoch(context.Context, string) (uint64, error) { return 0, nil }

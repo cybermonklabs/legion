@@ -15,7 +15,7 @@ export const ROUTES = [
     paths: ["/", "/credentials/*"],
     module: "inbox-page.tsx",
     component: "InboxPage",
-    load: "eager",
+    load: "lazy",
     markdown: true,
     screen: "inbox",
   },
@@ -168,9 +168,11 @@ export const ROUTES = [
   {
     id: "delivery",
     paths: ["/delivery"],
-    module: "features/delivery/DeliveryPage.tsx",
-    component: "DeliveryPage",
-    load: "lazy",
+    module: "route-redirect.tsx",
+    component: "RouteRedirect",
+    load: "eager",
+    redirectTo: "/",
+    screen: "inbox",
   },
   {
     id: "person",

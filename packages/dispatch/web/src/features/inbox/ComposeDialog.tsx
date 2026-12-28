@@ -9,8 +9,8 @@ import {
   useState,
 } from "react";
 
-import { api, type WriteMethod } from "../../api/client";
-import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
+import type { WriteMethod } from "../../api/client";
+import { agentMessageThreadQuery, broadcastQuery } from "../../api/queries";
 import type {
   Agent,
   BroadcastCreated,
@@ -40,17 +40,8 @@ import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageCo
 import { AgentRecipientList } from "../agents/AgentRecipientList";
 import { BroadcastComposer } from "../agents/BroadcastComposer";
 import { compositionDelivery, useBroadcastComposition } from "../agents/broadcast-composition";
-import {
-  type BroadcastPlan,
-  type BroadcastRequest,
-  composedBroadcast,
-} from "../agents/broadcast-plan";
-import {
-  type BroadcastSend,
-  broadcastWrite,
-  defineBroadcastKind,
-  keptBroadcastInput,
-} from "../agents/broadcast-queue";
+import { type BroadcastPlan, composedBroadcast } from "../agents/broadcast-plan";
+import { type BroadcastSend, broadcastWrite } from "../agents/broadcast-queue";
 import { COMPOSER_WORDS } from "../conversation/composer-words";
 import { deliveryOutcomeState, queuedWait } from "../conversation/delivery";
 import {
@@ -82,7 +73,6 @@ import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
-import { type Shape, shape } from "../writes/tab-storage";
 import { useWriteSelection, useWrites } from "../writes/write-store";
 import {
   KEYED_SEND_LATE_TEXT,
@@ -90,15 +80,7 @@ import {
   SEND_KIND_WORDS,
 } from "../writes/write-words";
 
-interface ComposedSend {
-  readonly input: BroadcastRequest;
-}
-
-const composeBroadcast = defineBroadcastKind<ComposedSend>({
-  kept: shape.record({ input: keptBroadcastInput }) satisfies Shape<ComposedSend>,
-  name: "inbox-compose-broadcast",
-  recoverInIndicator: () => true,
-});
+import { composeBroadcast } from "./compose-broadcast-kind";
 
 function issueCommentDraft(
   body: string,
@@ -224,11 +206,7 @@ function SentOutcomes({
   const messageId = one?.answer?.id;
   const commentId = sent.kind === "comment" ? sent.answer?.id : undefined;
   const broadcastId = sent.kind === "broadcast" ? sent.answer?.id : undefined;
-  const message = useQuery({
-    enabled: messageId !== undefined,
-    queryFn: () => api.getMessageThread(messageId ?? ""),
-    queryKey: [...agentMessagesQuery(one?.sessionId ?? "").queryKey, "message", messageId],
-  });
+  const message = useQuery(agentMessageThreadQuery(one?.sessionId ?? "", messageId));
   const comment = useQuery({ ...commentQuery(commentId), enabled: commentId !== undefined });
   const broadcast = useQuery({
     ...broadcastQuery(broadcastId ?? ""),
@@ -263,6 +241,7 @@ function SentOutcomes({
 
   return (
     <section aria-label="Where your message went" className="space-y-3">
+      {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
       <button className={`min-h-11 ${primaryButton}`} onClick={onDone} ref={doneRef} type="button">
         Done
       </button>
@@ -317,8 +296,18 @@ const STATE_WORDS: Record<RecipientState, string> = {
   unresponsive: `It has not ended: ${UNRESPONSIVE_KEEPS_MESSAGES}`,
 };
 
-export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
-  const dialog = useDialog<HTMLDivElement>({ onClose: () => closeOrAsk(), open: true });
+export function ComposeDialog({
+  onClose,
+  restoreFocusTo,
+}: {
+  onClose: () => void;
+  restoreFocusTo?: () => HTMLElement | null | undefined;
+}): ReactNode {
+  const dialog = useDialog<HTMLDivElement>({
+    onClose: () => closeOrAsk(),
+    open: true,
+    restoreFocusTo,
+  });
   const writes = useWrites();
   const heldSends = useHeldSends();
   const { agents, current, refilling } = useAgentRows();
@@ -622,9 +611,12 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
 
   return (
     <>
+      {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
       <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={closeOrAsk} />
+      {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
       <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
         {}
+        {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
         <div
           aria-label="New message"
           aria-modal="true"
@@ -637,6 +629,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
           ref={dialog.containerRef}
           role="dialog"
         >
+          {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
           <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>New message</h2>
           {sent !== null ? (
             <SentOutcomes
@@ -718,6 +711,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
                 />
               ) : null}
               <div className="flex justify-end">
+                {/* biome-ignore lint/plugin: the composer's markup, older than these design rules */}
                 <button
                   aria-disabled={sending}
                   className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText}`}

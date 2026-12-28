@@ -17,184 +17,23 @@ func unownedIssue() pods.IdleView {
 		StepStanding: pods.StepStanding{Phase: phase.Implementing}, Status: "in_progress", Generation: 4,
 		Root: pods.IdleRoot{Phase: phase.Implementing, Status: "in_progress", Generation: 4},
 		Claims: []pods.IdleClaim{
-			{
-				Role: claim.RoleArchitect, State: supervise.StateFailed,
-				UpdatedAt: idleNow.Add(-90 * time.Minute),
-			},
-			{
-				Role: claim.RolePlanner, State: supervise.StateRetired,
-				UpdatedAt: idleNow.Add(-60 * time.Minute),
-			},
-			{
-				Role: claim.RoleImplementer, State: supervise.StateSuspended,
-				SuspendedBy: supervise.SuspendedByDaemon,
-				UpdatedAt:   idleNow.Add(-40 * time.Minute),
-			},
+			{Role: claim.RoleArchitect, State: supervise.StateFailed},
+			{Role: claim.RolePlanner, State: supervise.StateQueued},
+			{Role: claim.RoleImplementer, State: supervise.StateQueued},
 		},
 	}
 }
 
-func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
+func TestTheDiskHoldOfAPodNoRoleRuns(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		view    pods.IdleView
-		sandbox bool
-		kept    bool
-		want    IdleHold
+		name string
+		view pods.IdleView
+		kept bool
+		want IdleHold
 	}{
 		{
-			name: "every condition holds", view: unownedIssue(), sandbox: true, want: IdleHoldNone,
-		},
-		{
-			name: "the merged issue still verifies",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Phase, v.Status = phase.Verifying, "testing"
-				v.Root.Phase, v.Root.Status = phase.Verifying, "testing"
-				return v
-			}(),
-			sandbox: true, want: IdleHoldVerifying,
-		},
-		{
-			name: "a claim of the issue is live",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[2].State, v.Claims[2].SuspendedBy = supervise.StateIdle, ""
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedClaimLive,
-		},
-		{
-			name: "a claim is suspended by an operator",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[2].SuspendedBy = supervise.SuspendedByOperator
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedSuspensionHolds,
-		},
-		{
-			name: "the issue's Sandbox is gone", view: unownedIssue(), sandbox: false,
-			want: IdleHoldUnownedSandboxGone,
-		},
-		{
-			name: "a suspended claim still records a process",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[2].HasProcess = true
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedClaimProcess,
-		},
-		{
-			name:    "a delivery waits for a role of the issue",
-			view:    func() pods.IdleView { v := unownedIssue(); v.Waiting = true; return v }(),
-			sandbox: true, want: IdleHoldUnownedDelivery,
-		},
-		{
-			name:    "the issue has left the workflow",
-			view:    func() pods.IdleView { v := unownedIssue(); v.Status = "backlog"; return v }(),
-			sandbox: true, want: IdleHoldUnownedTreeNotLive,
-		},
-		{
-			name:    "the tree lingers after its close",
-			view:    func() pods.IdleView { v := unownedIssue(); v.Root.LingerUntil = &idleNow; return v }(),
-			sandbox: true, want: IdleHoldUnownedTreeNotLive,
-		},
-		{
-			name:    "the resume left an unused pod held",
-			view:    func() pods.IdleView { v := unownedIssue(); v.PauseHeld = true; v.PauseUnused = true; return v }(),
-			sandbox: true, want: IdleHoldNone,
-		},
-		{
-			name: "a pause still holds the pod",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.Paused = true, true
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedPauseHeld,
-		},
-		{
-			name:    "a held row or an owed launch keeps the post-pause pod",
-			view:    func() pods.IdleView { v := unownedIssue(); v.PauseHeld = true; return v }(),
-			sandbox: true, want: IdleHoldUnownedPauseHeld,
-		},
-		{
-			name: "an update round owns the unused post-pause pod",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.PauseUnused, v.Claims[0].UpdateRound = true, true, "pod:round"
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedPauseHeld,
-		},
-		{
-			name: "a post-pause claim still records its process",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.Claims[0].HasProcess = true, true
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedClaimProcess,
-		},
-		{
-			name: "a post-pause role waits for a slot",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.Claims[0].State = true, supervise.StateQueued
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedClaimLive,
-		},
-		{
-			name: "a post-pause role is launching",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.PauseHeld, v.Claims[0].State = true, supervise.StateLaunching
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedClaimLive,
-		},
-		{
-			name:    "the project is paused and no pause holds the pod",
-			view:    func() pods.IdleView { v := unownedIssue(); v.Paused = true; return v }(),
-			sandbox: true, want: IdleHoldPaused,
-		},
-		{
-			name: "the project is paused and the pod is not idle",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Paused = true
-				v.Claims[0].UpdatedAt = idleNow.Add(-time.Minute)
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedNotIdle,
-		},
-		{
-			name:    "a release of that Sandbox is already under way",
-			view:    func() pods.IdleView { v := unownedIssue(); v.Releasing = true; return v }(),
-			sandbox: true, want: IdleHoldUnownedReleasing,
-		},
-		{
-			name: "the newest claim write is inside the idle period",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[0].UpdatedAt = idleNow.Add(-time.Minute)
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedNotIdle,
-		},
-		{
-			name:    "the record holds no claim of the issue",
-			view:    func() pods.IdleView { v := unownedIssue(); v.Claims = nil; return v }(),
-			sandbox: true, want: IdleHoldUnownedNoClaim,
-		},
-		{
-			name:    "the record does not hold the issue at all",
-			view:    func() pods.IdleView { v := unownedIssue(); v.Found = false; return v }(),
-			sandbox: true, want: IdleHoldUnownedNoClaim,
+			name: "no decline on record", view: unownedIssue(), want: IdleHoldNone,
 		},
 		{
 			name: "a decline for unpushed work on the pod's disk",
@@ -204,7 +43,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.Claims[2].LastStartRow = 5
 				return v
 			}(),
-			sandbox: true, want: IdleHoldUnownedUnpushedWork,
+			want: IdleHoldUnownedUnpushedWork,
 		},
 		{
 			name: "a turn start after the decline's check ends it",
@@ -216,7 +55,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.PodUID = "pod-a"
 				return v
 			}(),
-			sandbox: true, want: IdleHoldNone,
+			want: IdleHoldNone,
 		},
 		{
 			name: "the project is paused and a decline holds the pod",
@@ -226,7 +65,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.Declined = pods.IdleDecline{At: idleNow.Add(-30 * time.Minute), Reason: pods.DeclineUnpushedWork}
 				return v
 			}(),
-			sandbox: true, want: IdleHoldUnownedUnpushedWork,
+			want: IdleHoldUnownedUnpushedWork,
 		},
 		{
 			name: "a start row after the decline in the same pod ends it",
@@ -237,7 +76,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.Claims[2].LastStartRow = 6
 				return v
 			}(),
-			sandbox: true, want: IdleHoldNone,
+			want: IdleHoldNone,
 		},
 		{
 			name: "a decline in the same pod with no start and no turn since keeps it",
@@ -248,7 +87,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.Declined = pods.IdleDecline{At: idleNow.Add(-30 * time.Minute), Reason: pods.DeclineUnpushedWork, StartedRow: 5, PodUID: "pod-a"}
 				return v
 			}(),
-			sandbox: true, want: IdleHoldUnownedUnpushedWork,
+			want: IdleHoldUnownedUnpushedWork,
 		},
 		{
 			name: "a start row after a decline that names no pod lets the pod go",
@@ -259,7 +98,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.Claims[2].LastStartRow = 6
 				return v
 			}(),
-			sandbox: true, want: IdleHoldNone,
+			want: IdleHoldNone,
 		},
 		{
 			name: "a start row after the decline where the runtime names no pod lets the pod go",
@@ -269,7 +108,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.Claims[2].LastStartRow = 6
 				return v
 			}(),
-			sandbox: true, want: IdleHoldNone,
+			want: IdleHoldNone,
 		},
 		{
 			name: "a decline read in another pod than the one the runtime holds now",
@@ -279,7 +118,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.Declined = pods.IdleDecline{At: idleNow.Add(-30 * time.Minute), Reason: pods.DeclineUnpushedWork, PodUID: "pod-a"}
 				return v
 			}(),
-			sandbox: true, want: IdleHoldNone,
+			want: IdleHoldNone,
 		},
 		{
 			name: "a decline for a workspace the check could not read after a read that found work",
@@ -289,7 +128,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.Declined = pods.IdleDecline{At: idleNow.Add(-30 * time.Minute), Reason: pods.DeclineWorkspaceUnread, PodUID: "pod-a", Work: true}
 				return v
 			}(),
-			sandbox: true, want: IdleHoldUnownedUnpushedWork,
+			want: IdleHoldUnownedUnpushedWork,
 		},
 		{
 			name: "a decline for a workspace the check could not read and no work on record",
@@ -299,7 +138,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.Declined = pods.IdleDecline{At: idleNow.Add(-30 * time.Minute), Reason: pods.DeclineWorkspaceUnread, PodUID: "pod-a"}
 				return v
 			}(),
-			sandbox: true, want: IdleHoldUnownedWorkspaceUnread,
+			want: IdleHoldUnownedWorkspaceUnread,
 		},
 		{
 			name: "a decline for a workspace the check could not read, past its retry",
@@ -309,7 +148,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.Declined = pods.IdleDecline{At: idleNow.Add(-pods.DeclineUnreadRetry - time.Minute), Reason: pods.DeclineWorkspaceUnread, PodUID: "pod-a"}
 				return v
 			}(),
-			sandbox: true, want: IdleHoldNone,
+			want: IdleHoldNone,
 		},
 		{
 			name: "a kept volume and a decline for a workspace the check could not read",
@@ -319,7 +158,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.Declined = pods.IdleDecline{At: idleNow.Add(-30 * time.Minute), Reason: pods.DeclineWorkspaceUnread, PodUID: "pod-a"}
 				return v
 			}(),
-			sandbox: true, kept: true, want: IdleHoldNone,
+			kept: true, want: IdleHoldNone,
 		},
 		{
 			name: "a decline of a pod no path can read, past the retry of a failed read",
@@ -329,7 +168,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.Declined = pods.IdleDecline{At: idleNow.Add(-2 * pods.DeclineUnreadRetry), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a"}
 				return v
 			}(),
-			sandbox: true, want: IdleHoldUnownedWorkspaceNoReader,
+			want: IdleHoldUnownedWorkspaceNoReader,
 		},
 		{
 			name: "a kept volume and a decline of a pod no path can read",
@@ -339,7 +178,7 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.Declined = pods.IdleDecline{At: idleNow.Add(-30 * time.Minute), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a"}
 				return v
 			}(),
-			sandbox: true, kept: true, want: IdleHoldNone,
+			kept: true, want: IdleHoldNone,
 		},
 		{
 			name: "a decline of a pod no path can read and a confirmation that holds",
@@ -350,45 +189,18 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 					Confirmation: pods.ReleaseConfirmation{ID: 1, PodUID: "pod-a"}}
 				return v
 			}(),
-			sandbox: true, want: IdleHoldNone,
-		},
-		{
-			name: "a claim an earlier release suspended",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[2].SuspendedBy = supervise.SuspendedByReleased
-				return v
-			}(),
-			sandbox: true, want: IdleHoldNone,
-		},
-		{
-			name: "a claim suspended before the source was recorded",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[2].SuspendedBy = supervise.SuspendedByUnknown
-				return v
-			}(),
-			sandbox: true, want: IdleHoldNone,
+			want: IdleHoldNone,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			view := tc.view
-			got := UnownedPodRelease(view, idleNow, idlePeriod, tc.sandbox)
-			if got.TurnsOnKeptVolume() {
+			got := NoRoleDiskHold(view, idleNow)
+			if (IdleDecision{Hold: got}).TurnsOnKeptVolume() {
 				view.KeptVolume = tc.kept
-				got = UnownedPodRelease(view, idleNow, idlePeriod, tc.sandbox)
+				got = NoRoleDiskHold(view, idleNow)
 			}
-			if got.Hold != tc.want {
-				t.Fatalf("hold = %s, want %s", got.Hold, tc.want)
-			}
-			if want := tc.want == IdleHoldNone; got.Release != want {
-				t.Fatalf("release = %v, want %v (hold %s)", got.Release, want, got.Hold)
-			}
-			if want := got.Release && !tc.kept; got.Read != want {
-				t.Fatalf("read = %v, want %v: a release reads the disk it deletes, and a kept volume is not deleted", got.Read, want)
-			}
-			if len(got.Roles()) != 0 {
-				t.Fatalf("roles = %v, want none: this release suspends no role", got.Roles())
+			if got != tc.want {
+				t.Fatalf("hold = %s, want %s", got, tc.want)
 			}
 		})
 	}
@@ -434,16 +246,6 @@ func TestTheCloseOfALeftPodReadsTheWorkspaceOfALiveRoleFirst(t *testing.T) {
 				return v
 			}(),
 			want: IdleHoldWorkspaceUnread,
-		},
-		{
-			name: "a live role, a standing decline and a pod that recorded something inside the period",
-			view: func() pods.IdleView {
-				v := leftChild()
-				v.Declined = standing
-				v.Claims[0].UpdatedAt = idleNow.Add(-time.Minute)
-				return v
-			}(),
-			want: IdleHoldNotIdle,
 		},
 		{
 			name: "no live claim and a decline that says the disk holds work",
@@ -507,8 +309,8 @@ func TestTheCloseOfALeftPodReadsTheWorkspaceOfALiveRoleFirst(t *testing.T) {
 		{name: "no live claim and no decline", view: failedImplementer()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := LeftPodClose(tc.view, idleNow, idlePeriod)
-			if got.Hold != tc.want || got.Close != (tc.want == IdleHoldNone) || got.Release {
+			got := LeftPodClose(tc.view, idleNow)
+			if got.Hold != tc.want || got.Close != (tc.want == IdleHoldNone) {
 				t.Fatalf("decision = %+v, want hold %s and a close only where nothing holds", got, tc.want)
 			}
 			if !slices.Equal(got.Roles(), tc.roles) {

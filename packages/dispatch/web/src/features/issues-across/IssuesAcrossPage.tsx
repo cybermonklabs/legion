@@ -1,5 +1,5 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import type { CellContext } from "@tanstack/react-table";
+import { type CellContext, flexRender } from "@tanstack/react-table";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo } from "react";
 
 import { api } from "../../api/client";
@@ -9,10 +9,10 @@ import {
   DataTable,
   type DataTableNames,
   type DataTableState,
-  flexRender,
   useDataTable,
 } from "../../components/DataTable";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { IssueRow } from "../../components/list/IssueRow";
 import { QueryError } from "../../components/QueryError";
 import { ShowMore } from "../../components/ShowMore";
 import { useTableLayout } from "../../components/table-layout";
@@ -30,7 +30,6 @@ import {
   ISSUE_ROW_ATTRIBUTE,
   type Item,
 } from "../project/issues-table-model";
-import { IssueRow } from "../project/issues-table-rows";
 import { useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -38,7 +37,8 @@ import { InheritedRank } from "./InheritedRank";
 import { useIssuesAcrossPreview } from "./IssuesAcrossPreference";
 import { type IssueRanks, useIssuesAcrossRank } from "./issues-across-rank";
 
-type IssuesPage = Json200<Op<"/api/v2/issues", "get">>;
+type IssuesAnswer = Json200<Op<"/api/v2/issues", "get">>;
+type IssuesPage = IssuesAnswer & { readonly total: number };
 
 const PAGE_SIZE = 100;
 const NEAR_END_ROWS = 20;
@@ -68,6 +68,15 @@ const NO_COUNTS: ReadonlyMap<string, number> = new Map();
 const NO_MOVES: ReadonlySet<string> = new Set();
 const RankContext = createContext<IssueRanks | undefined>(undefined);
 const ignoreTableChange = () => {};
+
+function countedPage(page: IssuesAnswer): IssuesPage {
+  if (page.total === null) {
+    throw new Error(
+      "the Issues list's page answered no total, which only a changed_after read may"
+    );
+  }
+  return { ...page, total: page.total };
+}
 
 function nextIssuesOffset(page: IssuesPage): number | undefined {
   const shown = (page.items ?? []).length;
@@ -177,6 +186,7 @@ function IssuesAcrossTable({
         renderGroup={() => null}
         renderRow={({ index, measure, row }) => (
           <IssueRow
+            allIn={issues.length === total}
             busy={false}
             index={index}
             measure={measure}
@@ -207,11 +217,13 @@ function IssuesAcross(): ReactNode {
     getNextPageParam: nextIssuesOffset,
     initialPageParam: 0,
     queryKey: ["issues-across", "open-rank"],
-    queryFn: ({ pageParam }) =>
-      api.get(
-        "/api/v2/issues",
-        {},
-        { limit: PAGE_SIZE, offset: pageParam, open: true, sort: "rank" }
+    queryFn: async ({ pageParam }) =>
+      countedPage(
+        await api.get(
+          "/api/v2/issues",
+          {},
+          { limit: PAGE_SIZE, offset: pageParam, open: true, sort: "rank" }
+        )
       ),
     refetchOnWindowFocus: false,
     staleTime: 0,

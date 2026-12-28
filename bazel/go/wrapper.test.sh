@@ -48,9 +48,10 @@ SH
 chmod +x "$work/inner" "$work/clock/date" "$work/check" "$work/late-inner"
 
 assert_timeout() {
-  local want=$1 got
+  local want=$1 got outputs="$work/timeout-$1"
   shift
-  got=$(env PATH="$work/clock:$PATH" TEST_TIMEOUT=300 "$@" "$wrapper" "$work/inner")
+  mkdir -p "$outputs/casecap"
+  got=$(env TEST_UNDECLARED_OUTPUTS_DIR="$outputs" PATH="$work/clock:$PATH" TEST_TIMEOUT=300 "$@" "$wrapper" "$work/inner")
   if [ "$got" != "$want" ]; then
     printf 'inner received timeout %s, want %s\n' "$got" "$want" >&2
     exit 1
@@ -59,6 +60,7 @@ assert_timeout() {
 assert_timeout 21 LEGION_DEADLINE_END=1025
 assert_timeout 1 LEGION_DEADLINE_END=995
 assert_timeout 300 LEGION_DEADLINE_END=
+diff -r "$work/timeout-21/casecap" "$work/timeout-1/casecap"
 
 TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs setsid "$wrapper" --check "$work/check" "$work/late-inner" > "$work/out" &
 outer=$!
@@ -80,9 +82,64 @@ cmp "$work/expected" "$work/outputs/inner.log"
 
 for want in 0 7; do
   rm -f "$work/check-ran"
+  outputs=$work/check-$want
+  mkdir -p "$outputs/casecap"
   status=0
-  TEST_TIMEOUT=30 WRAPPER_CHECK_STATUS=$want TEST_UNDECLARED_OUTPUTS_DIR=$work/outputs \
+  TEST_TIMEOUT=30 WRAPPER_CHECK_STATUS=$want TEST_UNDECLARED_OUTPUTS_DIR="$outputs" \
     "$wrapper" --check "$work/check" "$work/inner" || status=$?
   [ -f "$work/check-ran" ]
   [ "$status" = "$want" ]
 done
+
+cat > "$work/native" <<'SH'
+#!/bin/sh
+exec "$@"
+SH
+chmod +x "$work/native"
+mkdir -p "$work/native-outputs/casecap"
+for _ in 1 2; do
+  TEST_TIMEOUT=30 TEST_UNDECLARED_OUTPUTS_DIR="$work/native-outputs" \
+    "$wrapper" --native native "$work/inner" >/dev/null
+done
+records=("$work/native-outputs"/casecap/go-*.jsonl)
+[[ ${#records[@]} == 2 && -s ${records[0]} && -s ${records[1]} ]]
+
+cat >"$work/filter-inner" <<'SH'
+#!/bin/sh
+if [ "${1:-}" = -test.list ]; then
+  printf '%s\n' TestFirst
+  exit 0
+fi
+printf 'shards=%s\n' "${TEST_TOTAL_SHARDS:-0}"
+filter=${TESTBRIDGE_TEST_ONLY:-}
+while [ "$#" -gt 0 ]; do
+  case $1 in
+    -test.run) shift; filter=$1 ;;
+    -test.run=*) filter=${1#*=} ;;
+  esac
+  shift
+done
+if [ "$filter" = '^TestFirst$' ]; then
+  printf '{"case":"TestFirst","status":"pass","seconds":0}\n'
+fi >"$LEGION_GO_CASE_RECORD"
+printf '{"complete":true}\n' >>"$LEGION_GO_CASE_RECORD"
+SH
+chmod +x "$work/filter-inner"
+filter_wrapper() {
+  local outputs
+  outputs=$(mktemp -d "$work/filter.XXXXXX")
+  mkdir "$outputs/casecap"
+  env TEST_UNDECLARED_OUTPUTS_DIR="$outputs" TEST_TOTAL_SHARDS=0 TEST_TMPDIR="$work" \
+    LEGION_GO_TARGET_ARG_COUNT=1 TESTBRIDGE_TEST_ONLY="$1" \
+    "$wrapper" --shard 1 3 "$work/filter-inner" -test.run='^TestFirst$' "${@:2}"
+}
+[[ $(filter_wrapper '') == shards=3 ]] || { echo 'declared Go args must not bypass sharding' >&2; exit 1; }
+[[ $(filter_wrapper '-^TestOmitted$,-^TestAlsoOmitted$') == shards=3 ]] || { echo 'Bazel exclusions must not bypass sharding' >&2; exit 1; }
+[[ $(filter_wrapper '^TestFirst$') == shards=0 ]] || { echo 'Bazel filter did not bypass sharding' >&2; exit 1; }
+[[ $(filter_wrapper '-^TestOmitted$,^TestFirst$') == shards=0 ]] || { echo 'Bazel inclusion after an exclusion did not bypass sharding' >&2; exit 1; }
+[[ $(filter_wrapper '' -test.count=2 -test.run '^TestFirst$') == shards=0 ]] || { echo 'caller Go filter did not bypass sharding' >&2; exit 1; }
+if filter_wrapper '' '-test.run=^TestDoesNotExist$' >"$work/filter.out" 2>"$work/filter.err"; then
+  echo 'an empty filtered selection passed' >&2
+  exit 1
+fi
+grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestDoesNotExist$' "$work/filter.err"

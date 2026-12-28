@@ -164,8 +164,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		}
 		mark := trace.mark()
 		record := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
-			state, _, err := src.Record(ctx, tx, key, nil)
-			return state, err
+			return src.Record(ctx, tx, key)
 		})
 		if len(record.Issues) != 1 {
 			t.Errorf("the record of %s projects %d issues, want one", key, len(record.Issues))
@@ -242,8 +241,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	}
 	mark := trace.mark()
 	missing := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
-		state, _, err := src.Record(ctx, tx, "LEGION-999999", nil)
-		return state, err
+		return src.Record(ctx, tx, "LEGION-999999")
 	})
 	if len(missing.Issues) != 0 {
 		t.Errorf("the missing issue projected %d entries, want none", len(missing.Issues))
@@ -260,8 +258,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	withoutRoot := *src
 	withoutRoot.records = omitRecordIssue{Store: src.records, key: root}
 	control := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
-		state, _, err := withoutRoot.Record(ctx, tx, withRecords, nil)
-		return state, err
+		return withoutRoot.Record(ctx, tx, withRecords)
 	})
 	if got := control.Issues[withRecords].RootRank; got == whole.Issues[withRecords].RootRank {
 		t.Fatalf("control omitted root %s but the record still has its rank %q", root, got)
@@ -307,10 +304,14 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 		(token, project, tree, issue, role, generation, session, session_file, state, failure, failure_cause,
 		 launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values
-		('carried-retired','legion','LEGION-99012','LEGION-99011','tester',1,'','','retired','carried failure','died',0,0,0,0),
-		('ended-retired','legion','LEGION-99013','LEGION-99013','tester',1,'','','retired','ended failure','died',0,0,0,0),
-		('operator-retired','legion','LEGION-99015','LEGION-99014','tester',1,'','','retired','operator failure','died',0,0,0,0)`); err != nil {
+		('carried-over','legion','LEGION-99012','LEGION-99011','tester',1,'','','queued','carried failure','died',0,0,0,0),
+		('ended-over','legion','LEGION-99013','LEGION-99013','tester',1,'','','queued','ended failure','died',0,0,0,0),
+		('operator-over','legion','LEGION-99015','LEGION-99014','tester',1,'','','queued','operator failure','died',0,0,0,0)`); err != nil {
 		t.Fatal(err)
+	}
+	var over int
+	if err := r.pool.QueryRow(ctx, `select count(*) from claims where token like '%-over' and over`).Scan(&over); err != nil || over != 3 {
+		t.Fatalf("%d of the three claims are over (%v), want each: the fixture stands for over claims", over, err)
 	}
 	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		whole, _, err := r.src.State(ctx, tx)
@@ -322,7 +323,7 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 			if !ok {
 				t.Fatalf("state has no %s", key)
 			}
-			got, _, err := r.src.Record(ctx, tx, key, nil)
+			got, err := r.src.Record(ctx, tx, key)
 			if err != nil {
 				return err
 			}
@@ -341,7 +342,7 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 			t.Errorf("open operator tree's failure = %+v", operator)
 		}
 		if _, ok := whole.Issues["LEGION-99013"].Workers["tester"]; ok {
-			t.Error("ended tree still shows its retired tester")
+			t.Error("ended tree still shows its over tester")
 		}
 		return nil
 	})

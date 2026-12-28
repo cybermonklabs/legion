@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
+import { timeTitle } from "../../components/list/age";
 import { linkHoverText, linkText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { buildIssuePath } from "../refs/page-routes";
-import { timeTitle } from "../refs/Timestamp";
 import type { RankExplanation, RankStackLoan } from "./issues-across-rank";
 
 function IssueRankLink({ issue }: { issue: string }) {
