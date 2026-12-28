@@ -17,12 +17,12 @@ import (
 func correctionDeleteRoutes(t *testing.T) map[refs.ItemKind]string {
 	t.Helper()
 	routes := map[refs.ItemKind]string{}
-	for _, declared := range packageRegistries().declarations() {
-		if declared.Method != http.MethodDelete || declared.ID == nil || !strings.HasSuffix(declared.Pattern, "/{id}") {
+	for _, route := range composedTable(false) {
+		if route.Version != apiV1 || route.Method != http.MethodDelete || route.IDs == nil || !strings.HasSuffix(route.Pattern, "/{id}") {
 			continue
 		}
-		path := declared.Pattern
-		kind := refs.ItemKind(declared.ID.Kind)
+		path := route.Pattern
+		kind := refs.ItemKind(route.IDs.Kind)
 		if _, _, err := postHistoryOwner(kind); err != nil {
 			continue
 		}

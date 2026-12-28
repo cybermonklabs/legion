@@ -35,7 +35,7 @@ var fieldRegistryCases = []fieldRegistryCase{
 func TestEveryWriteToolNamesItsRoutes(t *testing.T) {
 	t.Parallel()
 	mounted := map[string]bool{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		if route.Method != http.MethodGet && route.Read.Writes != readWritesNothing {
 			mounted[route.Method+" "+route.Pattern] = true
 		}

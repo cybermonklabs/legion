@@ -420,6 +420,10 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	markers := f.hiddenMarkers()
 	mounted := len(f.rig.served.routeIndex) + len(f.rig.served.routeIndexV2)
 	walked, hooks, blind := 0, 0, 0
+	visits := visitsOf(t, false, func(route apiRoute) bool {
+		return route.Method == http.MethodGet || answersEveryBrowserItsRule(route) ||
+			sightWalkWant(route, sightRestricted, true) || sightWalkWant(route, sightOutsider, true)
+	})
 	unheld := map[string]bool{}
 	checkLeaks := func(route apiRoute, call sightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
@@ -434,7 +438,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 	waiting.issue = f.seenWaiting
 	child := f.seen
 	child.issue = seenChild
-	for _, route := range f.rig.served.routes() {
+	for _, route := range composedOf(f.rig.served) {
 		name := route.Method + " " + route.Pattern
 		if strings.Contains(route.Pattern, "~test") || strings.Contains(route.Pattern, "/_test") {
 			hooks++
@@ -446,6 +450,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 			for _, login := range []string{sightRestricted, sightOutsider} {
 				if answersEveryBrowserItsRule(route) {
 					response := f.serve(route, call, login)
+					visits.add(route)
 					if !answersCode(gateRefusalOf(response).Code, callerRuleRefusalCode(route.Caller)) {
 						t.Errorf("%s at %s as %s answered %d %.600s, want its caller rule's refusal, %s", name, call.target, login,
 							response.Code, response.Body.String(), callerRuleRefusalCode(route.Caller))
@@ -468,6 +473,7 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 					continue
 				}
 				response := f.serve(route, call, login)
+				visits.add(route)
 				if route.Sight == sightUntilPrivate && !refused {
 					if refusedByTheGate(route, response) {
 						t.Errorf("%s (%s) at %s as %s answered %d %.600s, want the gate to admit a full member", name, route.Sight,

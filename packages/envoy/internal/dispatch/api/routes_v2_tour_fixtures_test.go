@@ -145,7 +145,7 @@ func newRouteTour(t *testing.T) *routeTour {
 
 func tourRouteIndex(served *server) map[string]apiRoute {
 	routes := map[string]apiRoute{}
-	for _, route := range served.routes() {
+	for _, route := range composedOf(served) {
 		if route.v2Bound() {
 			routes[route.Method+" "+route.Pattern] = route
 		}

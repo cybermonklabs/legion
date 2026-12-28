@@ -348,7 +348,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		callerHookedDocuments(t, served, &deps, database)
 	}
 	routes := map[string]apiRoute{}
-	for _, route := range served.routes() {
+	for _, route := range composedOf(served) {
 		if route.v2Bound() {
 			routes[route.Method+" "+route.Pattern] = route
 		}
@@ -392,14 +392,14 @@ func (w *callerWorld) forCaller(t *testing.T, mount callerMount, kind capturedCa
 			deps.Identity = identities.iap
 		}
 		mux := http.NewServeMux()
-		served := register(mux, w.served.lifetime, deps)
+		served, _ := mountComposed(composedByApp, mux, w.served.lifetime, deps)
 		testcleanup.Add(t, func() { waitBackgroundOf(t, served) })
 		copy := *w
 		copy.handler, copy.served, copy.deps = mux, served, deps
 		selected = &copy
 		w.signIns[name] = selected
 	}
-	for _, route := range selected.served.routes() {
+	for _, route := range composedOf(selected.served) {
 		if route.Method == mount.method && route.Pattern == mount.pattern {
 			mount.route = route
 			return selected, mount

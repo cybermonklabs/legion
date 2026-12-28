@@ -161,7 +161,7 @@ type scopeDependencyFixture struct {
 func TestTextReadValidatorTracksEachScopeDependency(t *testing.T) {
 	t.Parallel()
 	mounted := map[string]bool{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		mounted[route.Method+" "+route.Pattern] = true
 	}
 	for _, route := range scopeDependencyRoutes {

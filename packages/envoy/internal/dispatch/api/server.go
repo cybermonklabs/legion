@@ -1190,12 +1190,16 @@ func (s *server) background() Background {
 		WarmCommentLists: func() {
 			s.detached.Go(func() { s.warmCommentLists(s.lifetime, commentListWarm) })
 		},
+		registered: s,
 	}
 }
 
 // Background is the work a registered server does beside answering its requests, for the process
 // that serves it to drive.
 type Background struct {
+	// registered is the server whose work this is. A test of this package that mounts through the
+	// composition gets its server from here, since the composition answers a Background alone.
+	registered *server
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
 	// ListenAgent binds the private socket the worker supervisor uses.

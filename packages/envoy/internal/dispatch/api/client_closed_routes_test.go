@@ -70,14 +70,14 @@ func serveClosedClient(t *testing.T, name string, handler http.Handler, request 
 //
 //nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
-	_, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	logged := captureLog(t)
+	visits := visitsOf(t, false, everyRoute)
 
 	walked, requests := 0, 0
 	var failures []string
-	for row, route := range served.routes() {
+	for row, route := range composedOf(served) {
 		name := route.Method + " " + route.Pattern
-		handler := served.routeHandler(route)
 		for _, sender := range closedClientSenders {
 			if sender.keyedOnly && !keyedMethod(route) {
 				continue
@@ -107,6 +107,7 @@ func TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine(t *testing.T) {
 				failures = append(failures, fmt.Sprintf("%s as %s: %s", name, sender.name, strings.Join(wrong, "; ")))
 			}
 		}
+		visits.add(route)
 		walked++
 	}
 

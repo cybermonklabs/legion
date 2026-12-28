@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"maps"
 	"slices"
 	"testing"
@@ -18,6 +19,12 @@ func WithFrozenHandlerKey(t testing.TB, deps Deps, name string, key HandlerKey) 
 	declared[index].Handler, declared[index].HandlerKey = nil, key
 	deps.registries = withRouteRegistry(declared)
 	return deps
+}
+
+// SetComposition gives this package's tests the composition their servers mount and the routes it
+// composes (composedByApp).
+func SetComposition(mount func(RouteMux, context.Context, Deps) Background, routes func(Deps) []Route) {
+	composedByApp = composition{Mount: mount, Routes: routes}
 }
 
 // GoingExempt is why the going catalogue leaves the route's write out, as its declaration states

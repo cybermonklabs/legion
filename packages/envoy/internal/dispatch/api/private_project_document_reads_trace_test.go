@@ -12,7 +12,8 @@ func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testin
 	t.Parallel()
 	s := &server{}
 	answered := map[string]string{}
-	for _, route := range s.routes() {
+	visits := visitsOf(t, false, func(route apiRoute) bool { return readsDocumentByID(route, documentPathOf(route)) })
+	for _, route := range composedTable(false) {
 		of := documentPathOf(route)
 		if !readsDocumentByID(route, of) {
 			continue
@@ -26,6 +27,7 @@ func TestAHiddenDocumentWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testin
 		request.SetPathValue("id", "no-document-id")
 		response := httptest.NewRecorder()
 		hidden(response, request)
+		visits.add(route)
 		answered[route.Method+" "+route.Pattern] = strings.TrimSpace(response.Body.String())
 		if body := response.Body.String(); ran != 0 || response.Code != http.StatusNotFound {
 			t.Errorf("%s %s: an {id} Postgres reads as no uuid ran the handler %d times and answered %d %s, want no run and a 404",

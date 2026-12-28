@@ -12,7 +12,11 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 	t.Parallel()
 	s := &server{}
 	walked := 0
-	for _, route := range s.routes() {
+	visits := visitsOf(t, false, func(route apiRoute) bool {
+		resolve, _ := s.seenTargetOf(route, func(http.ResponseWriter, *http.Request) {})
+		return resolve != nil && strings.Contains(route.Pattern, "{id}")
+	})
+	for _, route := range composedTable(false) {
 		ran := 0
 		resolve, hidden := s.seenTargetOf(route, func(w http.ResponseWriter, _ *http.Request) {
 			ran++
@@ -37,6 +41,7 @@ func TestAHiddenAskWhoseIDPostgresDoesNotReadAnswersAsAMissingOne(t *testing.T) 
 			request.SetPathValue("kind", kind)
 			response := httptest.NewRecorder()
 			withMountedRoute(route, loneCRWarner{}, hidden)(response, request)
+			visits.add(route)
 			if ran != 0 || response.Code != want {
 				t.Errorf("%s %s (kind %q): an {id} Postgres reads as no uuid ran the handler %d times and answered %d %s, want no run and %d",
 					route.Method, route.Pattern, kind, ran, response.Code, strings.TrimSpace(response.Body.String()), want)

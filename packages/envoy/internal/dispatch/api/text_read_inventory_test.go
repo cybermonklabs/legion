@@ -793,7 +793,7 @@ func reachesScopedText(typ reflect.Type, seen map[reflect.Type]bool) bool {
 func requireScopedReadCoverage(t *testing.T, reads []scopedRead) {
 	t.Helper()
 	mounted := map[string]apiRoute{}
-	for _, route := range (&server{}).routes() {
+	for _, route := range composedTable(false) {
 		if route.Method == http.MethodGet {
 			mounted[route.Method+" "+route.Pattern] = route
 		}
