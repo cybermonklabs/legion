@@ -39,7 +39,11 @@ func (m *Machine) refuseStopFencedTry(ctx context.Context) error {
 		m.claim.State = StateQueued
 		unwritten = m.persist(ctx)
 	}
-	return errors.Join(m.stopFenceRefusal("launch"), unwritten)
+	refusal := m.stopFenceRefusal("launch")
+	if unwritten != nil {
+		return fmt.Errorf("the stop refused the claim's launch, and the write of its return to queued failed: %w", unwritten)
+	}
+	return refusal
 }
 
 func stopFencedAlone(err error) bool {

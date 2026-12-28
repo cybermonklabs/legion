@@ -245,11 +245,14 @@ func (s *supervision) letOutOwedHoldLaunches(ctx context.Context, relaunched []c
 		if o.By == store.HoldByController {
 			by = supervise.AskedByController
 		}
-		s.log.Info("supervise: an earlier daemon committed the consumption of this claim's hold and did not make the launch it lets out; the boot lets it out",
-			"claim", o.Token, "consumedBy", string(o.By))
 		switch err := m.Handle(pg.Worker(ctx, pg.ClassSupervise), supervise.ConsumeHold{Claim: o.Token, By: by, Owed: true,
 			Hold: o.Hold, Generation: uint64(o.Generation)}); {
-		case err == nil, errors.Is(err, supervise.ErrStopFenced):
+		case err == nil:
+			s.log.Info("supervise: an earlier daemon committed the consumption of this claim's hold and did not make the launch it lets out; the boot let it out",
+				"claim", o.Token, "hold", o.Hold, "consumedBy", string(o.By))
+		case errors.Is(err, supervise.ErrStopFenced):
+			s.log.Info("supervise: an earlier daemon committed the consumption of this claim's hold, and the stop that released its session refuses the launch it owes; the boot lets out nothing",
+				"claim", o.Token, "hold", o.Hold, "consumedBy", string(o.By), "reason", err.Error())
 		case errors.Is(err, supervise.ErrHoldLaunchMade):
 			s.log.Info("supervise: the claim launched after an earlier daemon consumed its hold; the boot lets out nothing",
 				"claim", o.Token, "hold", o.Hold, "reason", err.Error())
