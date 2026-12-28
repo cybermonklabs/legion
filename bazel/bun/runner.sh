@@ -6,6 +6,7 @@ if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
     { printf 'runner.sh: TEST_TIMEOUT is %s, not whole seconds\n' "$TEST_TIMEOUT" >&2; exit 2; }
   now=$(date +%s)
   started=$now
+  from=now
   if [ -r /proc/stat ] && { read -r stat </proc/self/stat; } 2>/dev/null; then
     btime=
     while read -r key value _; do
@@ -18,6 +19,8 @@ if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
       read -ra fields <<<"${stat##*) }"
       [[ ${fields[1]:-} =~ ^[0-9]+$ && ${fields[19]:-} =~ ^[0-9]+$ ]] || break
       started=$((btime + fields[19] / hz))
+      from=${root:+wrapper}
+      from=${from:-oldest}
       parent=${fields[1]}
       [ -z "$root" ] && [ -n "${TEST_TIMEOUT:-}" ] && [ -n "${TEST_TMPDIR:-}" ] && ((parent >= 1 && ++hops <= 64)) || break
       { read -r stat <"/proc/$parent/stat"; } 2>/dev/null || break
@@ -27,13 +30,15 @@ if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
         root=$parent
         continue
       fi
-      parent_timeout= parent_tmpdir=
+      parent_timeout=''
+      parent_tmpdir=''
       while IFS= read -r -d '' kv; do
         case $kv in
           TEST_TIMEOUT=*) parent_timeout=${kv#*=} ;;
           TEST_TMPDIR=*) parent_tmpdir=${kv#*=} ;;
         esac
       done < <(grep -zE '^TEST_(TIMEOUT|TMPDIR)=' "/proc/$parent/environ" 2>/dev/null)
+      [ -z "$parent_timeout" ] || [ "$parent_timeout" = "$TEST_TIMEOUT" ] || { from=parent; break; }
       [ "$parent_timeout" = "$TEST_TIMEOUT" ] && [ -n "$parent_tmpdir" ] && [[ $TEST_TMPDIR == "$parent_tmpdir" || $TEST_TMPDIR == */"$parent_tmpdir" ]] || break
       case $comm in
         linux-sandbox*) root=$parent ;;
@@ -41,10 +46,11 @@ if [ -z "${LEGION_DEADLINE_END:-}" ] && [ -n "${TEST_TIMEOUT:-}" ]; then
         *) ((parent > 1)) || break ;;
       esac
     done
-    ((started <= now)) || started=$now
+    ((started <= now)) || { started=$now; from=now; }
   fi
+  ((TEST_TIMEOUT > 5)) || [ "$from" != wrapper ] || from=short
   LEGION_DEADLINE_END=$((started + (TEST_TIMEOUT > 5 ? TEST_TIMEOUT - 5 : 1)))
-  export LEGION_DEADLINE_END LEGION_DEADLINE_BUDGET=$TEST_TIMEOUT
+  export LEGION_DEADLINE_END LEGION_DEADLINE_BUDGET=$TEST_TIMEOUT LEGION_DEADLINE_FROM=$from
 fi
 
 bun="$TEST_SRCDIR/$1"

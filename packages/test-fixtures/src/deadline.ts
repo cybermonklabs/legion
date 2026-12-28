@@ -238,10 +238,26 @@ export function useBazelDeadline(caller: string, marginMs = 0): void {
   process.env["LEGION_PROOF_DEADLINE_MS"] = String(end - marginMs);
 }
 
+const endFromText = new Map([
+  ["wrapper", ", 5 s before its TERM"],
+  ["own", ", 5 s before the TERM deadline.sh sends"],
+  ["short", ", 1 s after the test's start, as its budget is 5 s or less"],
+  [
+    "parent",
+    ", counted from a parent that gave it a TEST_TIMEOUT of its own (as rules_itest's svcinit does, from its own start), not from Bazel's start, so it can come after the TERM",
+  ],
+  [
+    "oldest",
+    ", counted from the oldest process of the test that could be read, not from Bazel's start, so it can come after the TERM",
+  ],
+  ["now", ", counted from when it was set, not from Bazel's start, so it can come after the TERM"],
+]);
+
 function rowDeadline(start: number, caller: string): Deadline {
   runner ??= runnerFrom(ownCommandLine(), declaredGuardMs);
   const end = bazelDeadlineEndMs(caller);
-  const endSource = "at the end of the target's budget (LEGION_DEADLINE_END), 5 s before its TERM";
+  const from = endFromText.get(process.env["LEGION_DEADLINE_FROM"] ?? "") ?? "";
+  const endSource = `at the end of the target's budget (LEGION_DEADLINE_END)${from}`;
   const guard = rowGuardMs ?? runner.guardMs;
   if (guard === 0) {
     if (end === undefined) {
