@@ -25,6 +25,7 @@ import (
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/privacyanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	dispatchstoretest "github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1390,6 +1391,44 @@ func TestAFrameHoldsNoMoreThanItsReceiverMayRead(t *testing.T) {
 	}
 	if restored, err := replaceFrameField(projected, "payload", item.Payload); err != nil || !bytes.Equal(restored, stored) {
 		t.Errorf("the outside receiver's frame differs beside its payload (%v): %s, want %s", err, restored, stored)
+	}
+}
+
+// TestALimitedMembersFrameLeavesOutAParentOfAProjectTheyMayNotSee: no project is private, and one person is held to INFRA.
+func TestALimitedMembersFrameLeavesOutAParentOfAProjectTheyMayNotSee(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRigWith(t, privateRigOptions{nakDelay: time.Millisecond})
+	database := seedListenerAccess(t)
+	for _, statement := range []string{
+		`insert into issues(key, project_key, number, title, created_by, rank) values ('PRIV-1', 'PRIV', 1, 'The parent', '{"kind":"user","id":"alice"}', 'U')`,
+		`insert into issues(key, project_key, number, title, created_by, rank, parent_key) values ('INFRA-1', 'INFRA', 1, 'The child', '{"kind":"user","id":"alice"}', 'U', 'PRIV-1')`,
+	} {
+		if _, err := database.Pool.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if restricted, err := privacyanswer.Required(t.Context(), database.Pool); err != nil || !restricted {
+		t.Fatalf("with one limited member and no private project the stored answer is restricted=%t (%v), want true", restricted, err)
+	}
+	canonicalListenerAccess(t, rig, database)
+	subject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "issue.updated")
+	receivers := map[string]*sessionStandIn{}
+	for sessionID, person := range map[string]string{privOwner: "alice", privIntruder: "outside@example.com"} {
+		receivers[sessionID] = startSessionStandIn(t, rig.url, sessionID, answerDone)
+		token := listenerCredentialToken(t, rig, sessionID, person, "INFRA")
+		requireStatus(t, rig.subscribe(t, token, sessionID, subject), http.StatusOK, "the registration of "+sessionID)
+	}
+	item := listenerStoredEvent(t, database, "INFRA-1", "issue.updated",
+		map[string]any{"key": "INFRA-1", "title": "The child", "parent": "PRIV-1", "ancestors": []string{"PRIV-1"}})
+	stored := marshalListenerEnvelope(t, item)
+	publishItem(t, rig, subject, item)
+
+	if whole := receivers[privOwner].noneBefore(t, item).msg.Data; !bytes.Equal(whole, stored) {
+		t.Errorf("the full member's frame = %s, want the stored bytes %s", whole, stored)
+	}
+	limited := receivers[privIntruder].noneBefore(t, item).msg.Data
+	if bytes.Contains(limited, []byte("PRIV")) || !bytes.Contains(limited, []byte(`\"title\":\"The child\"`)) {
+		t.Errorf("the limited member's frame = %s, want the issue without its parent", limited)
 	}
 }
 
