@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  `envoy_dispatch_ci_intake_bound` now has one series for each lane of Dispatch's CI intake, with
+  the label `durable`: `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications`, and
+  `other`, which stays 0. Each lane sets its own series to 1 while its process holds the lane's hold
+  and is bound to its durable, and to 0 when it loses the hold or its bind fails. Before, the gauge
+  had no label and only the copy lane set it, so the receipts and notifications lanes could be
+  bound nowhere while it read 1. A reader of the copy lane alone now reads
+  `envoy_dispatch_ci_intake_bound{durable="dispatch-ci"}`; a sum over the name counts every bound
+  lane.
+time: 2026-12-28T23:34:03Z
+custom:
+    Issue: INFRA-3663

@@ -95,6 +95,15 @@ var dedicatedCILanes = [...]struct{ stream, durable, positionKey string }{
 	{bus.Stream, bus.DispatchCINotificationsDurable, bus.DispatchCINotificationsDurable},
 }
 
+// ciLaneDurables are the durables of the dedicated CI lanes, the values of the bound gauge's label.
+func ciLaneDurables() []string {
+	var durables []string
+	for _, lane := range dedicatedCILanes {
+		durables = append(durables, lane.durable)
+	}
+	return durables
+}
+
 // CIIntake is one process's CI-lane intake.
 type CIIntake struct {
 	tuning         *ciIntakeTuning
@@ -241,6 +250,7 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		return nil
 	}
 	if c.replayer == nil {
+		c.metrics.bound.Set(1, c.durable)
 		return hold
 	}
 	if err := cievents.Rederive(ctx, c.pool, c.registry); err != nil {
@@ -252,7 +262,7 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		c.tuning.log.Error("dispatch ci intake: read whether a parked row is due", "error", err)
 	}
 	c.replaying = true
-	c.metrics.bound.Set(1)
+	c.metrics.bound.Set(1, c.durable)
 	c.openHeads.start(ctx, hold)
 	return hold
 }
@@ -373,12 +383,12 @@ func (c *CIIntake) releaseNow(hold *duty.Hold) {
 }
 
 func (c *CIIntake) clearHolderGauges() {
+	c.metrics.bound.Set(0, c.durable)
 	if c.replayer == nil {
 		return
 	}
 	c.metrics.lag.Set(0)
 	c.metrics.oldestPending.Set(0)
-	c.metrics.bound.Set(0)
 }
 
 func (c *CIIntake) deliver(ctx context.Context, hold *duty.Hold) {

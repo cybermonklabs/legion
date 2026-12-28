@@ -76,9 +76,11 @@ The intake closes a row it wrote for a lost prefix only at a quiet check that fi
 the intake, `envoy-dispatch ci-purge`, or an operator.
 A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.
 Each count logs one ERROR line naming its reason.
-The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest_pending_seconds` metrics show the pending count and oldest uncommitted age;
-`envoy_dispatch_ci_intake_bound` is 1 on the process that holds the intake and is bound to `dispatch-ci`.
-A process that loses the hold sets all three to 0, so the largest value across Dispatch's processes is the holder's.
+The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest_pending_seconds` metrics show the pending count and oldest uncommitted age of `dispatch-ci`.
+`envoy_dispatch_ci_intake_bound` has one series for each lane, labelled `durable`: `dispatch-ci`, `dispatch-ci-receipts` and `dispatch-ci-notifications` (and `other`, always 0).
+A series is 1 on the process that holds that lane's hold and is bound to its durable, else 0.
+A process that loses the copy lane's hold sets the copy lane's three gauges to 0, and a process that loses another lane's hold sets that lane's series to 0, so the largest value of each series across Dispatch's processes is its holder's.
+A lane whose series reads 0 on every process is bound nowhere: its durable is missing, its stream is missing, or no process can take its hold.
 `envoy_dispatch_ci_intake_parked_total` counts parked messages by kind and reason, and `envoy_dispatch_ci_intake_refused_total` counts subject and duplicate refusals.
 `envoy_dispatch_ci_intake_applied_total` is Dispatch's own count of applied messages.
 

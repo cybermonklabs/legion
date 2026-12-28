@@ -50,7 +50,7 @@ type ciIntakeMetrics struct {
 	applySeconds  *metrics.Histogram
 	lag           *metrics.Gauge
 	oldestPending *metrics.Gauge
-	bound         *metrics.Gauge
+	bound         *metrics.FixedGauge
 	gapMessages   *metrics.Counter
 	applied       *metrics.Counter
 	parked        *metrics.Counter
@@ -80,8 +80,9 @@ func registerCIIntakeMetrics(registry *metrics.Registry, held func() int, attemp
 			"CI-lane messages the dispatch-ci durable has not delivered yet (its num_pending)"),
 		oldestPending: registry.NewGauge("envoy_dispatch_ci_intake_oldest_pending_seconds",
 			"Age in seconds of the oldest uncommitted CI message; 0 while the intake is quiet"),
-		bound: registry.NewGauge("envoy_dispatch_ci_intake_bound",
-			"1 while this process holds the CI intake's hold and is bound to its durable dispatch-ci, else 0"),
+		bound: registry.NewFixedGauge("envoy_dispatch_ci_intake_bound",
+			"1 while this process holds the hold of the CI lane of the durable the label names and is bound to that durable, else 0",
+			metrics.Label{Name: "durable", Values: ciLaneDurables()}),
 		gapMessages: registry.NewCounter("envoy_dispatch_ci_intake_gap_messages_total",
 			"CI gaps, 1 for each ci_event_gaps row whoever wrote it, counted once, and 1 for each changed durable or re-created stream that extends an open row"),
 		parked: registry.NewCounter("envoy_dispatch_ci_intake_parked_total",

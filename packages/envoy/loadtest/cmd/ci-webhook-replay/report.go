@@ -228,7 +228,7 @@ func reduce(samplesPath, phasesPath, backlogPath string, limit int64) (reportRes
 		if s.at.Before(peak) || s.at.After(peak.Add(10*time.Minute)) {
 			continue
 		}
-		bound, okBound := metric(s.Metrics, "envoy_dispatch_ci_intake_bound")
+		bound, okBound := series(s.Metrics, `envoy_dispatch_ci_intake_bound{durable="dispatch-ci"}`)
 		if !okBound || s.Consumer.NumPending == nil || s.Consumer.NumAckPending == nil {
 			return reportResult{}, unknownError(fmt.Sprintf("a sample at %s, within 10 minutes of the 10x end, holds no bound gauge, no broker pending count or no acknowledgement-pending count", s.Time))
 		}
@@ -372,6 +372,18 @@ func metric(text, name string) (float64, bool) {
 		sum, found = sum+v, true
 	}
 	return sum, found
+}
+
+// series reads the one sample whose name and labels are exactly name, such as
+// envoy_dispatch_ci_intake_bound{durable="dispatch-ci"}; metric sums every series of a name.
+func series(text, name string) (float64, bool) {
+	for _, line := range strings.Split(text, "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 && fields[0] == name {
+			v, err := strconv.ParseFloat(fields[1], 64)
+			return v, err == nil
+		}
+	}
+	return 0, false
 }
 
 func counter(text, name string) (float64, bool) {

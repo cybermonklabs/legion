@@ -103,7 +103,7 @@ holds:
 - the lag curve: each sample's `envoy_dispatch_ci_intake_lag_messages`, oldest pending age,
   `dispatch-ci` counts, stream bytes and live snapshot, and the largest stream fill;
 - `peak_catchup_seconds`, from the end of the 10x phase to the first sample whose lag reads 0
-  while the intake holds `dispatch-ci` (`envoy_dispatch_ci_intake_bound` 1) and `dispatch-ci`
+  while the intake holds `dispatch-ci` (`envoy_dispatch_ci_intake_bound{durable="dispatch-ci"}` 1) and `dispatch-ci`
   reads nothing pending and nothing awaiting an acknowledgement: an intake that loses its hold
   writes a lag of 0 with work still pending, so that sample does not count;
 - `rebind`: the offline hour's CI messages by kind, the time from Dispatch's restart until
