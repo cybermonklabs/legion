@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var (
@@ -251,7 +252,7 @@ func serveSideBySideWorld(t *testing.T, database *store.Store, of sidebyside.Wor
 		callerHookedDocuments(t, registered, &deps, served)
 	}
 	// An armed socket pause holds the next socket of its document, so the rooms open first.
-	holdSideBySideRooms(t, handler, registered, of.Rooms)
+	holdSideBySideRooms(t, registered, of.Rooms)
 	armSideBySidePauses(t, handler, of.Armed)
 	world.handler, world.served, world.database = handler, registered, served
 	runRelayBesideUntil(registered, world.outbox, cleanupsOf(t))
@@ -285,14 +286,20 @@ func openSideBySideRooms(t *testing.T, served *server) []string {
 	return rooms.ResidentRooms()
 }
 
-// holdSideBySideRooms opens the room of each document of rooms on the server handler serves, as a page
-// that shows the document to alice does, and closes the page's socket: the room stays open.
-func holdSideBySideRooms(t *testing.T, handler http.Handler, served *server, rooms []string) {
+// holdSideBySideRooms opens the room of each document of rooms in served's document service, as a page that
+// shows the document to alice does, and closes the page's socket: the room stays open. The router keeps
+// the document service it was registered with, which holds none of a world's rooms once the world writes
+// through one with the test hooks (callerHookedDocuments), so the pages open on a mux of their own.
+func holdSideBySideRooms(t *testing.T, served *server, rooms []string) {
 	t.Helper()
-	pages := httptest.NewServer(handler)
+	mux := http.NewServeMux()
+	documentSocketPath.Handle(mux, served.documentSocketHandler(served.deps.Docs.(documentSocket)))
+	pages := httptest.NewServer(mux)
 	testcleanup.Add(t, pages.Close)
 	for _, room := range rooms {
-		openRigRoom(t, pages, room, http.Header{"X-Dispatch-User": {"alice"}}, "alice").Close()
+		page := openRigRoom(t, pages, room, http.Header{"X-Dispatch-User": {"alice"}}, "alice")
+		testwait.Receive(t, "the first state of the room "+room, page.Answers)
+		page.Close()
 	}
 	if opened := openSideBySideRooms(t, served); !slices.Equal(opened, rooms) {
 		t.Fatalf("the server holds the rooms %q open, want the recorder's %q", opened, rooms)
