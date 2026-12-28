@@ -106,8 +106,8 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `markRequestKeyCommitted` (`internal/dispatch/api/request_keys.go`), which marks the request's `Idempotency-Key` in the transaction that makes the write.
     A statement on the pool itself marks no key.
 
-  - Text that is cut and that Dispatch draws with its links: does each reference in it stay whole, as in `refs.FirstLine` and `refs.BlockExcerpt` (`internal/dispatch/refs/heads.go`)?
-    Otherwise a part of an issue key can link to another issue.
+  - Text that is cut and that Dispatch draws with its links: can the cut leave a part of a reference, such as an issue key, which then links to something else?
+    Compare `refs.FirstLine` and `refs.BlockExcerpt` (`internal/dispatch/refs/heads.go`).
 
   - A link or a node of the graph that ends: does every row of `graph_nodes` and `graph_tuples` stay, so that a past time still reads as it was?
     Compare the removal of a document (`internal/dispatch/api/artifact_removal.go`).
