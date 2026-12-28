@@ -1942,13 +1942,22 @@ The retry uses the same receipt message id (`owed.ID`), so JetStream suppresses 
 The retryable failure counts no terminal outcome; the later attempt counts only when it is acknowledged, refused for good or given up.
 The record keeps a completed message's entry until the receipt is sent and the relay acknowledged the message, or until a floor passes it, which first claims a receipt still owed.
 A copy framed after the receipt went out, whose message the record holds as a done sequence, sends none.
+
+A missing receipt does not say that no session took the message.
+None reaches the sender in these cases:
+
+- The relay no longer holds the message when its `done` comes: it was removed from the stream, it left the record at the record's limit ("What the record holds", above), or a floor dropped it after another path, such as a role takeover, acknowledged it.
+- The session's client took the notice of a too-large message and its whole copy as one delivery, and answered the notice first.
+- Storing the receipt failed for a reason that can pass, and no copy of the message comes again, so the receipt counts `not_stored`.
+- The receipt is refused for good, so it is not sent again and counts `refused`.
+
 The answer stays the word `done`, which a
 relay of an earlier release acknowledges as before; a relay socket older still sets neither
 header, so during
 a roll a frame such a socket withholds still sends its receipt, until the roll ends. Only a sender
 that asked for receipts gets one: a Legion daemon's
-role publish under its own session, on the daemon's own broker token (`daemonSendsAsItself`), whose
-notice core reads them; the publish route marks its keep and its frames with `Envoy-Keep-Receipts`,
+role publish under its own session, on the daemon's own broker token (`daemonSendsAsItself`).
+The publish route marks its keep and its frames with `Envoy-Keep-Receipts`,
 and every later forward of the message, from a kept lane or of a takeover's copy, carries the
 mark. Each forward of such a message that Envoy tells its sender the end of
 (`bus.KeptCopySession`) - the publish route's own and the walk's - carries the receipt it owes in
@@ -1965,14 +1974,12 @@ message, for a frame from a kept lane, or when the stream stored it for that ses
 the publish route forwarded at once, and when the session took it. The dead letter of a copy whose
 sender asked for receipts goes to that report subject too, with the sender's key in
 `source_dedupe_key`; every other sender's dead letter stays on its agent subject and carries no
-key. A Legion daemon's notice core reads the report subject alone and maps each report to its
-notice by that key: a receipt ends the notice, and a dead letter ends its wait at that recipient,
-so the core decides its next step without reading the report's text. Who may write
-there is the trust boundary of the notice core's reports: a shared listener's grant publishes every
+key. A reader of the report subject can trust a report as far as it trusts whoever may write
+there: a shared listener's grant publishes every
 project's report subject; an edge listener's grant publishes the report subject of each project it
 serves alone (`natsgrant.Edge`), beside that project's role subjects, so its relay's receipt of a
 frame its session answered done is stored, and an edge machine can write a report for its own
-projects' daemon notices only, as it can already message their roles; no session's grant publishes
+projects only, as it can already message their roles; no session's grant publishes
 any (`natsgrant.Session`), and the publish route refuses it to every caller as it refuses the wake
 subjects (`bus.IsLegionReportSubject`). A host user its sessions share can write one too, the
 trust every wake subject already carries.
@@ -1991,7 +1998,7 @@ A claim with no frame, including a claim at a drop, also gives up its first retr
 A retryable failure below delivery 20 counts nothing while the in-frame claim's message is unacknowledged and no floor or removal dropped it.
 A receipt itself wakes nobody: on the agent subject of a session with no record, or one whose consumer did
 not take it, it is acknowledged with no wake and no hand-off (`envoyReceipt`). A frame that no
-relay sends sends no receipt, and its sender's notice core moves it on at its own bound: a frame
+relay sends sends no receipt: a frame
 to a session whose record names no consumer delivery.
 
 A shared listener's relay sends a role frame only while the role's claim names its session: it

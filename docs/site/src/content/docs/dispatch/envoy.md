@@ -571,6 +571,10 @@ stream storing the message for the holder is no receipt: a holder that loses the
 session answers the message sends none, and on a shared listener the message goes on to the role's
 next holder or to its dead letter. An edge listener cannot move a message on, so it sends a former
 holder's session every message on its subject, at least once under one event id, and loses none.
+A missing receipt does not prove that no session took the message. None comes where the listener no
+longer holds the message when the session answers it, where the session answered the notice of a
+too-large message before the message itself, where the receipt is refused for good, or where it
+could not be stored and no copy of the message comes again.
 No other sender gets a receipt. A dead letter's key opens with `envoy.dead-letter.`, so a sender
 tells the two apart, and
 a daemon's dead letter and receipt each carry the key the daemon gave the message in
