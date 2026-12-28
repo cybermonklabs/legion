@@ -15,6 +15,7 @@ var subjectProjectCensus = map[string][]string{
 		"notifications.dispatch.project.>",
 		"notifications.dispatch.record.>",
 		"notifications.dispatch.server.>",
+		"notifications.dispatch.agent.>",
 	},
 	"notifications.github.>":                               {"notifications.github.>"},
 	"notifications.slack.>":                                {"notifications.slack.>"},

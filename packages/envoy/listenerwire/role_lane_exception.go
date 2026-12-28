@@ -20,22 +20,13 @@ const (
 // source session - the session the forward went to, and why the message was not delivered. A
 // reader decides what the report does by Reason alone.
 type RoleLaneException struct {
-	OriginalTopic string `json:"original_topic"`
-	EventID       string `json:"event_id"`
-	// Reason is why the message was not delivered: one of the listener's reasons
-	// (delivery_failed, no_holder, unclaimed, holder_lapsed), or a stored notice's final reason
-	// (ReasonExpired, ReasonRecipientRefused). It is an open string.
+	OriginalTopic    string `json:"original_topic"`
+	EventID          string `json:"event_id"`
 	Reason           string `json:"reason"`
 	RecipientSession string `json:"recipient_session,omitempty"`
 	PayloadSummary   string `json:"payload_summary"`
-	// Payload is the original message's payload whole, as its sender wrote it: for a notice of the
-	// daemon's outbox, that notice's own JSON, which the daemon decodes strictly. No field of
-	// this report goes inside it. The report of a publish the listener refused leaves out a payload
-	// past 64 KiB (cmd/listener's refusalExceptionBound) and keeps PayloadSummary.
-	Payload string `json:"payload"`
-	// DedupeKey is the original message's own dedupe key. A stored notice's own id is its
-	// Nats-Msg-Id header, never this field.
-	DedupeKey     string `json:"dedupe_key"`
-	Source        string `json:"source"`
-	SourceSession string `json:"source_session"`
+	Payload          string `json:"payload"`
+	DedupeKey        string `json:"dedupe_key"`
+	Source           string `json:"source"`
+	SourceSession    string `json:"source_session"`
 }

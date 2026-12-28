@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -194,10 +193,9 @@ func TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices(t *testing.T) {
 	}
 }
 
-// The kept durable runs under each grant the real NATS auth service answers a daemon with, on a
-// connection natsauth.ConnectService makes with the daemon's service token: the one of a daemon/-/*
-// entry (natsgrant.Daemon), and the one of a daemon/-/- entry with scoped intake, which holds only
-// the consumers of natsgrant.DaemonConsumers, each with its own filter:
+// The kept durable runs under the grant the real NATS auth service answers a daemon with
+// (natsgrant.Daemon), on a connection natsauth.ConnectService makes with the daemon's service
+// token:
 //
 //   - OpenConsumers creates it, filtered to its project's notices and acknowledged one by one, and
 //     the stored notice published to it waits there, Lag reading it with its time.
@@ -208,20 +206,9 @@ func TestEachDaemonReadsOnlyItsOwnProjectsKeptNotices(t *testing.T) {
 //
 // Nothing is refused but each start's delete of the consumer its earlier releases made: no
 // "NATS refused the daemon a permission" line in the daemon's log, and no "Publish Violation" or
-// "Subscription Violation" in the hub's. The scoped grant then refuses the daemon a kept durable on
-// another project's notices, under that project's name and under its own.
+// "Subscription Violation" in the hub's.
 func TestTheKeptDurableRunsUnderTheAuthServicesDaemonGrant(t *testing.T) {
 	t.Parallel()
-	for _, scoped := range []bool{false, true} {
-		t.Run(map[bool]string{false: "a daemon/-/* entry", true: "a daemon/-/- entry"}[scoped], func(t *testing.T) {
-			t.Parallel()
-			keptDurableRunsUnderTheDaemonGrant(t, scoped)
-		})
-	}
-}
-
-func keptDurableRunsUnderTheDaemonGrant(t *testing.T, scoped bool) {
-	t.Helper()
 	ctx := context.Background()
 	notice := expiredKeptNotice()
 	logs := &lockedBuffer{}
@@ -229,19 +216,12 @@ func keptDurableRunsUnderTheDaemonGrant(t *testing.T, scoped bool) {
 	spec.Clock = clocktest.New(time.Now())
 	spec.Project = keptNoticeProject(t, notice)
 	name := keptConsumerName(spec.Project)
-	spec.Scoped = scoped
-	entry, projects := "daemon/-/*=", []testnatscallout.Option(nil)
-	connection := []nats.Option{nats.Timeout(10 * time.Second), natsauth.LogEvents(spec.Logger), natsauth.ReconnectForever()}
-	if scoped {
-		entry, projects = "daemon/-/-=", []testnatscallout.Option{testnatscallout.DaemonProjects(daemonGrantAccount, spec.Project)}
-		connection = append(connection, nats.CustomInboxPrefix(natsgrant.InboxPrefix(daemonGrantAccount)))
-	}
-	hub := testnatscallout.Start(t, entry+daemonGrantAccount, readDaemonGrantToken, projects...)
+	hub := testnatscallout.Start(t, "daemon/-/*="+daemonGrantAccount, readDaemonGrantToken)
 	admin, err := jetstream.New(hub.Admin(t))
 	if err != nil {
 		t.Fatalf("open JetStream as the hub's admin: %v", err)
 	}
-	stream, err := admin.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
+	stream, err := admin.CreateStream(ctx, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>"}})
 	if err != nil {
 		t.Fatalf("create the notification stream as the hub's admin: %v", err)
 	}
@@ -250,7 +230,8 @@ func keptDurableRunsUnderTheDaemonGrant(t *testing.T, scoped bool) {
 	refusals := func() string { return daemonGrantRefusals(logs, hub, spec.Project) }
 	connect := func(which string) jetstream.JetStream {
 		t.Helper()
-		conn, err := natsauth.ConnectService([]string{hub.URL()}, file, natsauth.ServiceTokenFileKey, t.Name()+" "+which, connection...)
+		conn, err := natsauth.ConnectService([]string{hub.URL()}, file, natsauth.ServiceTokenFileKey, t.Name()+" "+which,
+			nats.Timeout(10*time.Second), natsauth.LogEvents(spec.Logger), natsauth.ReconnectForever())
 		if err != nil {
 			t.Fatalf("connect the %s daemon through the auth service: %v\nthe auth service's log:\n%s", which, err, hub.ServiceLog())
 		}
@@ -277,8 +258,7 @@ func keptDurableRunsUnderTheDaemonGrant(t *testing.T, scoped bool) {
 	awaitWaiting(t, stream, name, 1)
 	first.Conn().Close()
 
-	restarted := connect("restarted")
-	consumers, err := OpenConsumers(ctx, restarted, testpg.ForProject(pool), spec)
+	consumers, err := OpenConsumers(ctx, connect("restarted"), testpg.ForProject(pool), spec)
 	if err != nil {
 		t.Fatalf("OpenConsumers on a new connection, over the durable the first made: %v\n%s", err, refusals())
 	}
@@ -311,31 +291,6 @@ func keptDurableRunsUnderTheDaemonGrant(t *testing.T, scoped bool) {
 	if lines := refusals(); lines != "" {
 		t.Fatalf("the daemon's connection was refused a permission under the auth service's daemon grant:\n%s", lines)
 	}
-	if !scoped {
-		return
-	}
-	const other = "PRIV"
-	for _, durable := range []string{keptConsumerName(other), name} {
-		asked := daemonGrantCreate(durable, keptNoticeFilter(other))
-		create, cancel := context.WithTimeout(ctx, 2*time.Second)
-		_, err := restarted.CreateOrUpdateConsumer(create, notificationStream, jetstream.ConsumerConfig{
-			Durable: durable, FilterSubject: keptNoticeFilter(other), AckPolicy: jetstream.AckExplicitPolicy})
-		cancel()
-		if err == nil {
-			t.Fatalf("the scoped grant let the daemon of %s make %s on another project's notices, %s", spec.Project, durable, keptNoticeFilter(other))
-		}
-		testwait.Eventually(t, "the hub refusing "+asked, func() bool { return strings.Contains(refusals(), asked) })
-	}
-	if _, err := stream.Consumer(ctx, keptConsumerName(other)); !errors.Is(err, jetstream.ErrConsumerNotFound) {
-		t.Errorf("reading %s after its refused create = %v, want no such consumer", keptConsumerName(other), err)
-	}
-	if kept, err := stream.Consumer(ctx, name); err != nil || kept.CachedInfo().Config.FilterSubject != keptNoticeFilter(spec.Project) {
-		t.Errorf("%s after the refused change of its filter: %v, want it still on %s", name, err, keptNoticeFilter(spec.Project))
-	}
-}
-
-func daemonGrantCreate(durable, filter string) string {
-	return "$JS.API.CONSUMER.CREATE." + notificationStream + "." + durable + "." + filter
 }
 
 // The failure sweep reads the kept durable as it reads the other three: a stored notice whose

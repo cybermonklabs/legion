@@ -29,7 +29,7 @@ func TestOnlyTheDaemonsDurableTakesTheKeptDaemonLane(t *testing.T) {
 		KeptDaemonSubject(other, "legion-infra-controller"),
 		KeptDaemonSubject(contracts.NoProject, "legion-infra-infra-12-architect"),
 	}
-	filters := slices.Concat(consumerFilterSubjects(StreamCarriedSubjects()), StreamSubjects(), SessionConsumerFilters(StreamSubjects()))
+	filters := slices.Concat(consumerFilterSubjects(StreamCarriedSubjects()), StreamSubjects(), SessionConsumerFilters(SessionOwnSubjects("ses_a"), StreamSubjects()))
 	if len(filters) < 2*len(StreamSubjects()) {
 		t.Fatalf("the general consumer-filter computation gave %d filters, want at least %d: a check over a handful covers nothing", len(filters), 2*len(StreamSubjects()))
 	}

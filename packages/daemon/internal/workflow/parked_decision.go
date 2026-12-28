@@ -217,7 +217,11 @@ func (e *Engine) HandOverKept(ctx context.Context, tx pgx.Tx, from int64, now ti
 	return e.CatchUpTheTreesOwed(ctx, tx, trees, now)
 }
 
-func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, named record.KeptDecisions, catchUp bool, now time.Time) error {
+// ReturnUnreadKept owes again what a catch-up of issue, sent at generation, named and nobody read,
+// and with catchUp queues a new one. The approval comes back only in the run of the tree that sent
+// the catch-up: a new admission keeps the approval that stands by itself, and clears the gates that
+// could say whether a newer one replaced this one.
+func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, generation uint64, named record.KeptDecisions, catchUp bool, now time.Time) error {
 	root, err := e.store.Issue(ctx, tx, issue)
 	if err != nil || root == nil {
 		return err
@@ -242,7 +246,7 @@ func (e *Engine) ReturnUnreadKept(ctx context.Context, tx pgx.Tx, issue string, 
 	if err != nil {
 		return err
 	}
-	if keptApprovalStands(gates, e.cfg.Steps, root.Tree, named.KeptApproval) {
+	if generation >= root.TreeRun() && keptApprovalStands(gates, e.cfg.Steps, root.Tree, named.KeptApproval) {
 		if err := e.store.OweApprovalAgain(ctx, tx, root.Tree, named.KeptApproval); err != nil {
 			return err
 		}
