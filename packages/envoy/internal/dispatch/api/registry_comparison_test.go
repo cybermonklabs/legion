@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -18,24 +19,69 @@ import (
 )
 
 // TestTheRegistryKeepsTodaysSchemas builds the schema of every type that an /api/v2 row or a listed
-// module's operation reads or answers, and compares it with the one in the document. A type that a
-// set of humadoc.Sets reaches is held to every difference that a client reads, but for a place that
-// humadoc lists. The old emitter still writes every other type, so there only the pass's rules for
-// null are held, over the members they touch.
+// module's operation reads or answers, and compares it with the one that the old emitter writes. A
+// type that a set of humadoc.Sets reaches is held to every difference that a client reads, but for a
+// place that humadoc lists. The old emitter still writes every other type, so there only the pass's
+// rules for null are held, over the members they touch.
 func TestTheRegistryKeepsTodaysSchemas(t *testing.T) {
 	t.Parallel()
+	for _, difference := range differencesFromToday(t, humadoc.Sets()) {
+		t.Error(difference)
+	}
+}
+
+type loanedPaint struct {
+	Lender *scratchops.Finish `json:"lender"`
+}
+
+func (loanedPaint) SchemaName() (string, reflect.Type) {
+	return "PaintOnLoan", reflect.TypeFor[loanedPaint]()
+}
+
+// TestAListedModuleNeedsNoRow lists modules whose types no row of the table names, a type that names
+// its own schema among them.
+func TestAListedModuleNeedsNoRow(t *testing.T) {
+	t.Parallel()
+	loans := routing.NewSet("loans", routing.Policy{Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment, Resource: "loans"})
+	routing.Declare(loans, routing.Operation[struct{}, struct{}]{
+		Huma:    huma.Operation{Method: http.MethodGet, Path: "/loans", Description: "Read the paint on loan."},
+		Policy:  routing.Policy{Kind: routing.KindItem, Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}},
+		Answers: routing.AnswerSet{Status: http.StatusOK, Response: loanedPaint{}},
+	})
+	for _, difference := range differencesFromToday(t, append(humadoc.Sets(), scratchops.Operations, loans)) {
+		t.Error(difference)
+	}
+}
+
+// differencesFromToday is registryDifferences for the types of every /api/v2 row and of moved's
+// operations, against the document that the old emitter writes for the rows and the operations.
+func differencesFromToday(t *testing.T, moved []*routing.Set) []string {
+	t.Helper()
+	routes := openAPIRoutes(apiV2)
 	var values []any
-	for _, route := range openAPIRoutes(apiV2) {
-		if !route.columns {
-			continue
+	for _, route := range routes {
+		if route.columns {
+			values = append(values, humadoctest.JSONValues(routing.OperationFacts{Body: route.Body, Answers: answerSetOf(route.shape())})...)
 		}
-		body := route.Body
-		values = append(values, humadoctest.JSONValues(routing.OperationFacts{Body: body, Answers: answerSetOf(route.shape())})...)
 	}
 	if len(values) == 0 {
 		t.Fatal("the table holds no /api/v2 row")
 	}
-	files, err := RenderOpenAPI()
+	var facts []routing.OperationFacts
+	var operations []StampedOperation
+	for _, set := range moved {
+		for _, each := range set.Operations() {
+			if _, served := each.Registration(2); served {
+				operation := StampedOperation{Facts: each}
+				facts, operations, routes = append(facts, each), append(operations, operation), append(routes, operation.route(2))
+			}
+		}
+	}
+	sets, err := SchemaSets(2, operations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := renderV2OpenAPIDocument(routes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,27 +90,19 @@ func TestTheRegistryKeepsTodaysSchemas(t *testing.T) {
 			Schemas map[string]json.RawMessage `json:"schemas"`
 		} `json:"components"`
 	}
-	if err := json.Unmarshal(files[1].Bytes, &today); err != nil {
+	if err := json.Unmarshal(rendered, &today); err != nil {
 		t.Fatal(err)
 	}
-	sets, err := SchemaSets(2, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, difference := range registryDifferences(t, values, humadoc.Sets(), sets, today.Components.Schemas) {
-		t.Error(difference)
-	}
+	return registryDifferences(t, values, facts, sets, today.Components.Schemas)
 }
 
 // registryDifferences names each difference that the registry makes in the schemas of values and of
-// the types of moved's operations, against the ones of today.
-func registryDifferences(t *testing.T, values []any, moved []*routing.Set, sets routing.SchemaSets, today map[string]json.RawMessage) []string {
+// the types of moved, against the ones of today.
+func registryDifferences(t *testing.T, values []any, moved []routing.OperationFacts, sets routing.SchemaSets, today map[string]json.RawMessage) []string {
 	t.Helper()
 	var movedValues []any
-	for _, set := range moved {
-		for _, facts := range set.Operations() {
-			movedValues = append(movedValues, humadoctest.JSONValues(facts)...)
-		}
+	for _, facts := range moved {
+		movedValues = append(movedValues, humadoctest.JSONValues(facts)...)
 	}
 	reached := registryOf(movedValues, sets).Map()
 	registry := registryOf(slices.Concat(values, movedValues), sets)
@@ -203,7 +241,7 @@ func TestAMovedTypeIsHeldToEveryDifference(t *testing.T) {
 		if got := registryDifferences(t, values, nil, routing.SchemaSets{}, test.today); !slices.Equal(got, test.unmoved) {
 			t.Errorf("%s in a type that no listed set reaches is reported as\n%q\nwant\n%q", test.why, got, test.unmoved)
 		}
-		got := registryDifferences(t, values, []*routing.Set{lent}, routing.SchemaSets{}, test.today)
+		got := registryDifferences(t, values, lent.Operations(), routing.SchemaSets{}, test.today)
 		slices.Sort(got)
 		if !slices.Equal(got, test.listed) {
 			t.Errorf("%s in a type that a listed set reaches is reported as\n%q\nwant\n%q", test.why, got, test.listed)

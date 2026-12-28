@@ -156,6 +156,9 @@ func (e *openAPIEmitter) defName(t reflect.Type, defaultDefName string) string {
 }
 
 func documentSchemaName(t reflect.Type) string {
+	if name, named := routing.NameMethod(t); named {
+		return name
+	}
 	if name, overridden := schemaNames[t]; overridden {
 		return name
 	}
