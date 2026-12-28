@@ -61,12 +61,12 @@ type admittedGrant struct {
 	grant natsgrant.Permissions
 }
 
-// everyAdmittedGrant is each grant this service admits for every kind config declares
-// (config.NATSServiceKinds), the operator's under each phase of the hold row, and a session's.
+// everyAdmittedGrant is each grant this service admits for every kind with a grant at the hub
+// (hubServiceKinds), the operator's under each phase of the hold row, and a session's.
 func everyAdmittedGrant(t *testing.T) []admittedGrant {
 	t.Helper()
 	var admitted []admittedGrant
-	for _, kind := range config.NATSServiceKinds() {
+	for _, kind := range hubServiceKinds(t) {
 		for _, phase := range operatorPhases {
 			for _, grant := range admittedServiceGrants(t, kind, []natsgrant.OperatorPhase{phase}) {
 				admitted = append(admitted, admittedGrant{fmt.Sprintf("%s (%s)", kind, phase), grant})

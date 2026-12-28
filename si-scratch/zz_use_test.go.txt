@@ -1,0 +1,74 @@
+package api_test
+
+import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
+
+func TestZZUse(t *testing.T) {
+	stored, changes := sessionpath.Legacy, []sessionpath.RecordedChange{}
+	broken := false
+	store := &fakePaths{}
+	store.change = func(r sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
+		if broken {
+			return sessionpath.Changed{}, nil, errors.New("the table is away")
+		}
+		for _, c := range changes {
+			if c.Transfer == r.Transfer && string(c.To) == r.To {
+				return sessionpath.Changed{Path: string(stored), Change: &c.Change}, nil, nil
+			}
+		}
+		if string(stored) != r.From {
+			newest := changes[len(changes)-1].Change
+			return sessionpath.Changed{}, &sessionpath.ChangeRefused{Code: "other_path", Changed: sessionpath.Changed{Path: string(stored), Change: &newest}}, nil
+		}
+		c := pathChange()
+		c.Place, c.Transfer, c.From, c.To, c.At = int64(len(changes)+1), r.Transfer, sessionpath.Path(r.From), sessionpath.Path(r.To), time.Now()
+		c.FromPathEnds = c.At.Add(12 * time.Minute)
+		stored, changes = c.To, append(changes, sessionpath.RecordedChange{Change: c})
+		return sessionpath.Changed{Path: string(stored), Change: &c}, nil, nil
+	}
+	store.read = func(string) (sessionpath.State, error) {
+		return sessionpath.State{Path: string(stored), Programs: []sessionpath.Path{"legacy", "native"}, Changes: changes}, nil
+	}
+	store.changedSince = func(changedSinceCall) ([]sessionpath.SessionChange, string, error) {
+		newest := changes[len(changes)-1].Change
+		return []sessionpath.SessionChange{{Session: pathSession, Changed: sessionpath.Changed{Path: string(stored), Change: &newest}}}, "", nil
+	}
+	var deps api.Deps
+	rig := newPathRig(t, store, func(d *api.Deps) { deps = *d })
+	mux := http.NewServeMux()
+	api.Register(mux, deps)
+	server := httptest.NewServer(answer.Middleware(mux, answer.NewAnswers(metrics.New())))
+	defer server.Close()
+	curl := func(what, token string, args ...string) {
+		t.Helper()
+		out, err := exec.Command("curl", append([]string{"-sS", "-w", "\n-> %{http_code}  Retry-After: %header{retry-after}\n", "-H", "Authorization: Bearer " + token}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s: %v %s", what, err, out)
+		}
+		os.Stdout.WriteString("### " + what + "\n" + string(out) + "\n")
+	}
+	tool, path := rig.token(t, pathMoverAccount), server.URL+pathRoute
+	curl("the move tool moves the session", tool, "-X", "PUT", path, "-d", pathMove)
+	curl("the same request again", tool, "-X", "PUT", path, "-d", pathMove)
+	curl("another move of the same direction", tool, "-X", "PUT", path, "-d", `{"transfer":"ffffffffffffffffffffffffffffffff","from":"legacy","to":"native"}`)
+	curl("back, under its own id", tool, "-X", "PUT", path, "-d", `{"transfer":"`+pathTransfer+`","from":"native","to":"legacy"}`)
+	curl("the stored path", tool, path)
+	curl("the changed sessions", tool, server.URL+pathListRoute)
+	curl("wrong input: a misspelt field", tool, "-X", "PUT", path, "-d", `{"transfer":"`+pathTransfer+`","from":"legacy","too":"native"}`)
+	curl("wrong caller: another entry", rig.token(t, holdListenerAccount), "-X", "PUT", path, "-d", pathMove)
+	curl("wrong method", tool, "-X", "POST", path, "-d", pathMove)
+	broken = true
+	curl("the store is away", tool, "-X", "PUT", path, "-d", pathMove)
+}
