@@ -156,7 +156,7 @@ At expiry, the listener advances the kept-lane cursor and writes the sender a de
 The daemon replay starts an outbox notice in PostgreSQL and runs the current executor and HTTP publisher.
 A test endpoint returns Envoy's publish responses for the role state in the trace or closes the connection without a response.
 The replay reads the first publish from PostgreSQL when the HTTP request arrives, checks the pending row through retry backoff, and checks that HTTP 200 settles it.
-The daemon sends `keep: false`. A missing holder, an ambiguous response or a lost reply leaves the row pending. The eventual retry sends the same key and request bytes.
+The daemon sends `keep: false`. A definite refusal because no worker holds the role leaves the row pending and clears the saved send. The retry after the first refusal uses a new key ending in `:r1` and the current notice. If storage is uncertain or the reply is lost, the daemon keeps the row pending and retries with the original key and request bytes.
 Quint models the historical daemon's timed retries, fallback to the controller on an expired copy, and receipt-driven completion.
 Issue comments use a separate outbox handler.
 
