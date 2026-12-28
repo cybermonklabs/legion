@@ -476,12 +476,16 @@ func TestTheLaunchAdoptsACurrentPodInPlaceOfTheRecordedOne(t *testing.T) {
 				}
 				if tc.held {
 					g.setHold(true)
-					go func() {
-						for len(evictionsOf(g)) == 0 && g.ctx.Err() == nil {
-							time.Sleep(5 * time.Millisecond)
+					var released atomic.Bool
+					g.kube.PrependReactor("create", "pods", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+						if a.GetSubresource() != "eviction" || !released.CompareAndSwap(false, true) {
+							return false, nil, nil
 						}
+						g.record(a)
+						handled, answer, err := g.evict(a)
 						g.hold.Store(false)
-					}()
+						return handled, answer, err
+					})
 				}
 				if err := g.kube.Tracker().Delete(podsGVR, testNamespace, sandboxName); err != nil {
 					t.Error(err)

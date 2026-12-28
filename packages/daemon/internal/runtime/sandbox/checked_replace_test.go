@@ -3,7 +3,10 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"reflect"
+	goruntime "runtime"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 var errApplyRefused = errors.New("the caller's transaction refused")
@@ -35,11 +39,16 @@ func TestACheckedReplacementMarksInsideApplyWhileTheTurnIsHeld(t *testing.T) {
 		_, free := g.r.tryLockPod(name)
 		heldInApply = !free
 		g.clearActions()
+		header := make(chan string, 1)
 		go func() {
+			header <- goroutineHeader()
 			_, err := g.r.Resume(g.ctx, &loc, testerResume(t))
 			launched <- err
 		}()
-		time.Sleep(300 * time.Millisecond)
+		resuming := testwait.Receive(t, "the launch into the Sandbox to start", header)
+		testwait.Eventually(t, "the launch into the Sandbox to wait for the pod's launch turn, or to write or end", func() bool {
+			return len(launched) > 0 || len(g.writes()) > 0 || waitsForItsPodsTurn(resuming)
+		})
 		launchWroteInApply = g.writes()
 		return nil
 	})
@@ -249,4 +258,41 @@ func TestACheckedReplacementWhoseMarkFindsThePodGoneRecordsNothing(t *testing.T)
 			t.Fatal("the replacement stopped a role, want none stopped: it recorded no decision")
 		}
 	}
+}
+
+var (
+	takeTurnFrame = frameOf((*Runtime).takeTurn)
+	lockPodFrame  = frameOf((*Runtime).lockPod)
+)
+
+func frameOf(method any) string {
+	return goruntime.FuncForPC(reflect.ValueOf(method).Pointer()).Name() + "("
+}
+
+func goroutineHeader() string {
+	buf := make([]byte, 64)
+	header, _, _ := strings.Cut(string(buf[:goruntime.Stack(buf, false)]), "[")
+	return header + "["
+}
+
+func waitsForItsPodsTurn(header string) bool {
+	buf := make([]byte, 1<<20)
+	n := goruntime.Stack(buf, true)
+	for n == len(buf) {
+		buf = make([]byte, 2*len(buf))
+		n = goruntime.Stack(buf, true)
+	}
+	for dump := range strings.SplitSeq(string(buf[:n]), "\n\n") {
+		rest, ok := strings.CutPrefix(dump, header)
+		if !ok {
+			continue
+		}
+		status, frames, _ := strings.Cut(rest, "\n")
+		for strings.HasPrefix(frames, "runtime.") {
+			_, frames, _ = strings.Cut(frames, "\n")
+			_, frames, _ = strings.Cut(frames, "\n")
+		}
+		return strings.HasPrefix(status, "select") && strings.HasPrefix(frames, takeTurnFrame) && strings.Contains(frames, lockPodFrame)
+	}
+	return false
 }
