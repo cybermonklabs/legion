@@ -1,0 +1,16 @@
+# nats-heartbeat-hears-every-reply: a session's grant subscribes its whole reply prefix in place of the parts of the two services.
+# package: ./natsgrant/
+# must fail: TestARoleSessionIsBoundToItsSessionAndItsContext
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionSendsItsOwnHeartbeatAndHearsItsOwnAnswerAlone/as-answered/subscribe/its-whole-reply-prefix
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -84,7 +84,7 @@
+ 	if err != nil {
+ 		return Permissions{}, err
+ 	}
+-	grant.Subscribe = append(grant.Subscribe, live, replies+"."+native.CatchupReplyToken+".>")
++	grant.Subscribe = append(grant.Subscribe, live, replies+".>")
+ 	return grant, nil
+ }
+ 

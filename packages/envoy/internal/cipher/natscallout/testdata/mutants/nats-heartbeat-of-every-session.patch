@@ -1,0 +1,17 @@
+# nats-heartbeat-of-every-session: a session's grant publishes the heartbeat of every session and context in place of its own alone.
+# package: ./natsgrant/
+# must fail: TestARoleSessionIsBoundToItsSessionAndItsContext
+# package: ./internal/cipher/natscallout/
+# must fail: TestASessionSendsItsOwnHeartbeatAndHearsItsOwnAnswerAlone/as-answered/publish/another-sessions-heartbeat
+# must fail: TestASessionSendsItsOwnHeartbeatAndHearsItsOwnAnswerAlone/as-answered/publish/its-own-under-another-context
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -75,7 +75,7 @@
+ 	if err != nil {
+ 		return Permissions{}, err
+ 	}
+-	grant.Publish = append(grant.Publish, heartbeat)
++	grant.Publish = append(grant.Publish, heartbeat[:len(heartbeat)-len(sessionID+"."+contextID)]+"*.*")
+ 	live, err := native.SessionLiveSubject(sessionID, contextID)
+ 	if err != nil {
+ 		return Permissions{}, err
