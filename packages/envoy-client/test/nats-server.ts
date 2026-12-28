@@ -1,5 +1,6 @@
 import { closeSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
+import { endedAs } from "@legion/test-fixtures/child-ending";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import sessionGrantFixture from "../../contracts/fixtures/session-grant.json";
@@ -96,23 +97,29 @@ async function docker(
   });
   const out = run.stdout.getReader();
   const err = run.stderr.getReader();
+  let reading = 2;
   const textOf = async (reader: typeof out) => {
     const decoder = new TextDecoder();
     let text = "";
     for (let read = await reader.read(); !read.done; read = await reader.read()) {
       text += decoder.decode(read.value, { stream: true });
     }
+    reading -= 1;
     return text + decoder.decode();
   };
   let timedOut = false;
+  let cutOff = false;
   const timer = setTimeout(
     () => {
       if (run.exitCode === null && run.signalCode === null) {
         timedOut = true;
         run.kill("SIGKILL");
       }
-      void out.cancel().catch(() => undefined);
-      void err.cancel().catch(() => undefined);
+      if (reading > 0) {
+        cutOff = true;
+        void out.cancel().catch(() => undefined);
+        void err.cancel().catch(() => undefined);
+      }
     },
     Math.max(1, Math.ceil(deadline - performance.now()))
   );
@@ -127,6 +134,11 @@ async function docker(
   }
   if (exitCode !== 0) {
     throw new Error(`docker ${args.join(" ")} exited ${exitCode}: ${stderr.trim()}`);
+  }
+  if (cutOff) {
+    throw new Error(
+      `docker ${args.join(" ")} exited 0, but a process it started still held its output open when ${whose} time ran out, so its output is incomplete: ${stderr.trim()}`
+    );
   }
   return { stdout: stdout.trim(), stderr: stderr.trim() };
 }
@@ -269,8 +281,14 @@ export function natsServerWithConfig(directory: string, configuration: string): 
               })
             ).stderr;
         if (log.includes("Server is ready")) break;
-        if (native && (processUnderTest?.exitCode !== null || performance.now() >= deadline)) {
-          throw new Error(`NATS process ${name} did not become ready: ${log}`);
+        if (native) {
+          const ending = processUnderTest === undefined ? undefined : endedAs(processUnderTest);
+          if (ending !== undefined) {
+            throw new Error(`NATS process ${name} exited (${ending}) before it was ready: ${log}`);
+          }
+          if (performance.now() >= deadline) {
+            throw new Error(`NATS process ${name} did not become ready: ${log}`);
+          }
         }
         await Bun.sleep(100);
       }
