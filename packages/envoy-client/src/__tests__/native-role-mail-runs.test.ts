@@ -9,28 +9,35 @@ import {
   readRuns,
   singleRuns,
   stuckRuns,
-  type Went,
 } from "../../test/native/role-mail-runs/data";
-import { play } from "../../test/native/role-mail-runs/world";
+import { type Outcome, play } from "../../test/native/role-mail-runs/world";
 import { END_MS } from "../native/role";
 
 const runs = readRuns();
 const singles = process.env.LEGION_TEST_EVERY_CALL === "1" ? everyRun : singleRuns;
 
-/** The calls of each script as it stands. */
-async function callsOf(name: string): Promise<Map<string, readonly Went[]>> {
-  const stood = new Map<string, readonly Went[]>();
-  for (const run of asTheyStand(runs).filter(({ script }) => script.name === name)) {
-    stood.set(name, (await play(runs, run, END_MS, startRoleMail)).calls);
-  }
-  return stood;
+/** The script `name` as it stands. */
+async function plainOf(name: string): Promise<Outcome> {
+  const [run] = asTheyStand(runs).filter(({ script }) => script.name === name);
+  if (run === undefined) throw new Error(`the file has no script ${name}`);
+  return play(runs, run, END_MS, startRoleMail);
 }
 
-async function faultsOf(list: readonly Run[]): Promise<string[]> {
+const eventsOf = ({ log }: Outcome) => log.filter((line) => !line.includes(" fault: ")).join("\n");
+
+/** What fails in each run of `list`. A fault that leaves the run as `plain` tests nothing, except a
+ * request that comes twice, which the service may answer alike. */
+async function faultsOf(list: readonly Run[], plain?: Outcome): Promise<string[]> {
   const faults: string[] = [];
+  const events = plain && eventsOf(plain);
   for (const run of list) {
-    const { broken } = await play(runs, run, END_MS, startRoleMail);
-    if (broken[0] !== undefined) faults.push(`${nameOf(run)}: ${broken[0]}`);
+    const outcome = await play(runs, run, END_MS, startRoleMail);
+    const [first] = outcome.broken;
+    if (first !== undefined) faults.push(`${nameOf(run)}: ${first}`);
+    const isTwice = run.faults.some(({ fault }) => fault.name === "request_twice");
+    if (events !== undefined && !isTwice && eventsOf(outcome) === events) {
+      faults.push(`${nameOf(run)}: the fault changes nothing in this run`);
+    }
   }
   return faults;
 }
@@ -59,9 +66,11 @@ for (const run of asTheyStand(runs)) {
 
 for (const { name } of runs.scripts) {
   test(`${name}: each fault at each call`, async () => {
-    const list = singles(runs, await callsOf(name)).filter(({ script }) => script.name === name);
+    const plain = await plainOf(name);
+    const calls = new Map([[name, plain.calls]]);
+    const list = singles(runs, calls).filter(({ script }) => script.name === name);
     expect(list.length).toBeGreaterThan(0);
-    expect(await faultsOf(list)).toEqual([]);
+    expect(await faultsOf(list, plain)).toEqual([]);
   });
 }
 
