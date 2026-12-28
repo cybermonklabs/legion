@@ -51,8 +51,8 @@ func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Age
 				token := agentClaimToken(r.t, reconcileRoot, step.agent)
 				tokens[step.agent] = token
 				if _, err := tx.Exec(r.ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-					serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry, suspended_by)
-					values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1, '')`,
+					serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak, given_entry)
+					values ($1, 'legion', $2, $2, $3, 1, $4, '/sessions/agent.jsonl', 'idle', 1, 0, 0, 0, 0, 1)`,
 					string(token), reconcileRoot, string(step.role), "ses-"+string(step.agent)); err != nil {
 					return err
 				}
@@ -188,12 +188,6 @@ func (r *newsReconcileRig) wantRecord(when, issue string, agent claim.Agent, ver
 	}
 }
 
-// An agent that moves to another task before it is told its news is told it there. Agent q works
-// task b's step and is owed the spec from 4 to 5, and agent p, at task a, takes it. q's step in b
-// ends and its next step is task a's second: its entry there keeps its own record, written for its
-// session, so its start hands it version 5 since version 4, and p's record stays as p took it.
-// With one record for each task, q would start from what task a's agent took and be handed
-// nothing.
 func TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -219,16 +213,6 @@ func TestAnAgentThatMovesToAnotherTaskBeforeItsNewsIsToldItThere(t *testing.T) {
 	r.wantRecord("after q moved to task a", reconcileRoot, "q", 4)
 }
 
-// An agent that comes back to its task is told an approved change it never took. In the first row
-// two tasks run, each step on its agent's own claim: q leaves task b's first step owing version 5,
-// p takes 5 at b's review and requests changes, and q's step of b comes back; q's entry keeps its
-// own record, written for its session, so it is handed 4 to 5. In the second, an issue of one task,
-// through the engine: its implementer leaves owing version 5, the reviewer, a fresh agent starting
-// from the tester's record at 4, takes 5 by its phase task and requests changes, and the
-// implementer's step comes back: its entry keeps its record, so it is handed 4 to 5. With one
-// record for the issue, the reviewer's credit would raise the row the implementer reads, and the
-// implementer would be handed nothing. With one record for each task, neither q nor the
-// implementer would be handed it.
 func TestAnAgentThatComesBackToItsTaskIsToldWhatItNeverTook(t *testing.T) {
 	t.Parallel()
 	t.Run("two tasks", func(t *testing.T) {
@@ -320,12 +304,6 @@ func (r *newsPathRig) requestChanges(key string) {
 	}
 }
 
-// A name given to a new session starts as a fresh agent. Agent name n took version 5 in its
-// session at task a. Task a is done, and task b's next step is n's, the name now given to a new
-// session, whose record was written for the old one: its entry writes it afresh from what m, the
-// agent of b's step before it, took, version 4, so its start hands it 4 to 5, and m's record stays
-// as m took it. With a record keyed by the name alone, the new session would keep the old one's
-// version 5 and be handed nothing.
 func TestANameGivenToANewSessionStartsAsAFreshAgent(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -350,12 +328,6 @@ func TestANameGivenToANewSessionStartsAsAFreshAgent(t *testing.T) {
 	r.wantRecord("after n's new session started", reconcileRoot, "m", 4)
 }
 
-// A stopped task's agent that a later version starts again is told what its record lacks. Agents
-// p, at task a, and q, at task b, each started at version 4 of the spec. The owner stops task a
-// before p is told version 5, and q takes it. A later version starts task a again at p's step: p's
-// entry keeps its own record, so its start hands it 4 to 5, and q's record stays as q took it.
-// With one record for the issue, q's credit would raise the record p reads, and p would be handed
-// nothing.
 func TestAnAgentStartedAgainIsToldWhatItsRecordLacks(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -378,13 +350,6 @@ func TestAnAgentStartedAgainIsToldWhatItsRecordLacks(t *testing.T) {
 	r.wantRecord("after task a ran again", reconcileRoot, "q", 5)
 }
 
-// A retried agent carries its news. Agents p, at task a, and q, at task b, each started at version
-// 4 of the spec and are each owed version 5: the reconcile queues a news-only start for each, and
-// each is handed its task. q's turn takes its task, which raises q's record alone. p's claim fails
-// before its turn takes its task and is retried in the session its record names: the retry's entry
-// keeps p's record, and the send of p's task again tells it version 5 since version 4 on p's
-// record. With one record for the issue, q's credit would raise the record p's task is weighed on,
-// and its send again would tell p nothing.
 func TestARetriedAgentCarriesItsNews(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -406,7 +371,7 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 		role := map[claim.Agent]claim.Role{"p": "checker", "q": "critic"}[agent]
 		machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: tokens[agent], Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot,
 			Role: role, State: supervise.StateIdle, Generation: 1, Session: "ses-" + string(agent), SessionFile: "/tmp/" + string(agent) + ".jsonl",
-			GivenEntry: 1}, "")
+			GivenEntry: 1})
 		if err != nil {
 			t.Fatalf("create the claim of %s: %v", agent, err)
 		}
@@ -439,15 +404,6 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 	r.wantRecord("after p's retry", reconcileRoot, "q", 5)
 }
 
-// The news of an accepting member is credited to the record of its accepting step alone. A child
-// of the root stands in accepting, which the root's architect holds in the holder form, and two
-// records of the child stand at version 4 of the spec: its reviewer's own, whose step ran before,
-// and the record of its accepting step, the owner's acceptance, whose agent has no name on the
-// issue (record.RunningStep.Agent ""), so the step reads and writes the issue's own record
-// (record.DesignTold.Agent ""), which its entry keeps. The root architect's news-only start
-// carries the child's news on that record, and its turn takes it, which raises that record to 5
-// and leaves the reviewer's at 4. With one record for the issue, the architect's credit would
-// raise the record the reviewer reads too.
 func TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -459,7 +415,7 @@ func TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone(t *testing.T) 
 	r.enter(reconcileChild, reviewer, "ses-reviewer", "")
 	r.enter(reconcileChild, accepting, "", reviewer)
 	r.record(reconcilePair, "")
-	token := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, "", 0)
+	token := r.holder(reconcileRoot, claim.RoleArchitect, supervise.StateWorking, 0)
 
 	if err := r.reconcile(0); err != nil {
 		t.Fatalf("reconcile the tree's news: %v", err)
@@ -468,7 +424,7 @@ func TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone(t *testing.T) 
 	if got := startsTo(starts); !reflect.DeepEqual(got, []string{reconcileRoot + "/architect@"}) {
 		t.Fatalf("the news-only starts = %v, want the root architect's one", got)
 	}
-	machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, "", 0)
+	machine := r.machine(reconcileRoot, claim.RoleArchitect, supervise.StateIdle, 0)
 	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
 		t.Fatalf("run the root architect's news-only start: %v", err)
 	}

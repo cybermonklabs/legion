@@ -158,8 +158,9 @@ test("the page reads its agents' states together, asks nothing per agent, and sh
     await setSessionLive(runId, false);
     await page.clock.fastForward(15_000);
     await page.clock.runFor(1);
-    await expect(claim).toHaveAttribute("data-agent-state", "not-running");
-    await expect(claim.getByRole("img", { exact: true, name: "Not running" })).toBeVisible();
+    const stopped = agentIn(messageTurn(page, seeded.runMessage), runId);
+    await expect(stopped).toHaveAttribute("data-agent-state", "not-running");
+    await expect(stopped.getByRole("img", { exact: true, name: "Not running" })).toBeVisible();
     expect(listReads).toEqual([]);
     expect(perAgentReads).toEqual([]);
   } finally {

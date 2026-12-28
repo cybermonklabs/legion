@@ -11,8 +11,9 @@ import (
 type Rename struct{ Former, Current string }
 
 type Renames struct {
-	pairs  []Rename
-	former map[string]renamed
+	pairs   []Rename
+	former  map[string]renamed
+	current map[string]string
 }
 
 type renamed struct {
@@ -83,12 +84,15 @@ func Parse(value string) (Renames, error) {
 	}
 
 	renames := Renames{
-		pairs:  make([]Rename, 0, len(accepted)),
-		former: make(map[string]renamed, len(accepted)),
+		pairs:   make([]Rename, 0, len(accepted)),
+		former:  make(map[string]renamed, len(accepted)),
+		current: make(map[string]string, len(accepted)),
 	}
 	for _, kept := range accepted {
 		renames.pairs = append(renames.pairs, kept.pair)
 		renames.former[kept.current] = renamed{formerPrefix: kept.formerPrefix, pair: kept.pair}
+		canonical, _ := repositoryPrefix(kept.pair.Current)
+		renames.current[strings.ToLower(kept.formerPrefix)] = canonical
 	}
 	return renames, nil
 }
@@ -106,6 +110,25 @@ func (r Renames) rewrite(subject string) (former string, pair Rename, named bool
 		return "", Rename{}, false
 	}
 	return renamed.formerPrefix + subject[end:], renamed.pair, true
+}
+
+func (r Renames) FormerTopic(subject string) string {
+	former, _, _ := r.rewrite(subject)
+	if len(former) > contracts.SubjectMaxBytes {
+		return ""
+	}
+	return former
+}
+
+func (r Renames) CanonicalTopic(subject string) string {
+	if r.current != nil {
+		if end := repositoryPrefixEnd(subject); end >= 0 {
+			if canonical := r.current[strings.ToLower(subject[:end])]; canonical != "" {
+				return canonical + subject[end:]
+			}
+		}
+	}
+	return subject
 }
 
 func (r Renames) IsZero() bool { return len(r.pairs) == 0 }

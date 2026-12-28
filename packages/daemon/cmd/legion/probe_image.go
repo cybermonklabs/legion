@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clicmd"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/natsauth"
@@ -84,7 +85,7 @@ func newProbeImageCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&f.testPostgres, "test-postgres", "", "prove the pod's own test database in this directory — the image's legion-testpg checked and started, a database made and dropped through LEGION_TEST_PG_DSN, and the server stopped — and refuse when it fails (the probe Sandbox passes it for a deployment that sets runtime.kubernetes.test_postgres; the image build does not)")
 	flags.BoolVar(&f.virtualWorkspace, "virtual-workspace", false, "refuse an image whose jj takes no --working-copy on jj workspace add, the option every virtual workspace is registered with (the probe Sandbox passes it for a deployment that sets runtime.kubernetes.sandbox.virtual; the image build does not)")
 	flags.Var(&f.roleOverlays, strings.TrimPrefix(bootprobe.RoleConfigFilesFlag, "--"), "<role>=<file>[:<file>…]: one whole PI_CONFIG_FILES tail of a role (role_config_files, and the overlays of one arm of one declared experiment), read after the environment's PI_CONFIG_FILES as that role's Oh My Pi starts on it; repeatable, once per role per arm, and each occurrence is read on its own (the probe Sandbox passes it)")
-	cmd.RunE = runs(func(ctx context.Context, args []string) int { return runProbeImage(ctx, f, args, stdout, stderr) })
+	cmd.RunE = clicmd.Runs(func(ctx context.Context, args []string) int { return runProbeImage(ctx, f, args, stdout, stderr) })
 	return cmd
 }
 
@@ -335,7 +336,6 @@ func (f *roleConfigFilesFlag) String() string {
 	return strings.Join(values, " ")
 }
 
-// Type is how the flag's help names its value.
 func (f *roleConfigFilesFlag) Type() string { return "role=files" }
 
 func (f *roleConfigFilesFlag) Set(value string) error {

@@ -9,7 +9,7 @@ import (
 
 func TestLoadedMergingStepsNeverImplement(t *testing.T) {
 	t.Parallel()
-	r := newRig(t, phase.Planning, nil)
+	r := newRig(t, phase.Planning)
 	state := r.load(workflow.Event{})
 	merges, implementations := 0, 0
 	for _, task := range state.Tasks {

@@ -11,8 +11,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -81,6 +81,16 @@ func (h *retiring) retire(t *testing.T) (State, time.Time) {
 	return stopped, at
 }
 
+func (h *retiring) giveUpClaim(t *testing.T) (State, time.Time) {
+	t.Helper()
+	at := h.fake.Now()
+	claim := h.claimed.Claim
+	stopped, marked, err := h.s.stopVerify(verifyRecordKey, claim.Generation, claim.Hash, claim.ID, claim.ClaimedAt, at.UnixMilli())
+	if err != nil || !marked {
+		t.Fatalf("the listener's give-up of the claim = %v, %v; want it written", marked, err)
+	}
+	return stopped, at
+}
 func (h *retiring) deleteRequest(t *testing.T) {
 	t.Helper()
 	if err := h.writer.DoneVerifying(t.Context(), h.request.Head, h.request.Revision); err != nil {
@@ -145,7 +155,8 @@ func requireNoErrorLogged(t *testing.T, who string, logs *logtest.Buffer) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestARetiredEpisodeIsWhatTheListenersGiveUpWrites(t *testing.T) {
+func TestARetiredEpisodeWritesTheListenersGiveUpWithoutARetry(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		idle    time.Duration
@@ -165,31 +176,30 @@ func TestARetiredEpisodeIsWhatTheListenersGiveUpWrites(t *testing.T) {
 			if tc.foreign && (before.Claim.Hash != foreignSnapshot || before.Hash() == foreignSnapshot) {
 				t.Fatalf("the claim carries snapshot %s on a record that hashes to %s; the row needs another release's snapshot", before.Claim.Hash, before.Hash())
 			}
-			retired, at := h.retire(t)
+			retired, _ := h.retire(t)
 			want := before
 			want.Claim = nil
 			want.Generation = before.Generation + 1
 			want.VerifyStopped, want.VerifyStops, want.VerifyRetryAt = before.Claim.Hash, 1, 0
-			if tc.retry != 0 {
-				want.VerifyRetryAt = at.Add(tc.retry).UnixMilli()
-			}
 			if !reflect.DeepEqual(retired, want) {
 				t.Fatalf("the retirement wrote %+v, want %+v: the stop of claim %+v and nothing else", retired, want, before.Claim)
 			}
 
 			changeRecord(t, h.s, "put the claimed record back", func(st *State) { *st = before })
-			if _, marked, err := h.s.stopVerify(verifyRecordKey, before.Generation, before.Claim.Hash, before.Claim.ID, before.Claim.ClaimedAt, at.UnixMilli()); err != nil || !marked {
-				t.Fatalf("the listener's give-up of the claim = %v, %v; want it written", marked, err)
+			h.claimed = before
+			given, at := h.giveUpClaim(t)
+			if tc.retry != 0 {
+				want.VerifyRetryAt = at.Add(tc.retry).UnixMilli()
 			}
-			given, _ := recordRunsStored(t, h.s)
-			if !reflect.DeepEqual(retired, given) {
-				t.Fatalf("the retirement wrote %+v and the listener's give-up %+v; want the same record", retired, given)
+			if !reflect.DeepEqual(given, want) {
+				t.Fatalf("the listener's give-up wrote %+v, want %+v", given, want)
 			}
 		})
 	}
 }
 
 func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		change func(t *testing.T, h *retiring) contracts.CIVerifyRequest
@@ -287,14 +297,15 @@ func TestARetirementStopsOnlyTheEpisodeOfItsRequest(t *testing.T) {
 	}
 }
 
-func TestRetirementsOfOneSnapshotBackOffAsTheListenersGiveUpsDo(t *testing.T) {
+func TestListenerGiveUpsOfOneSnapshotBackOff(t *testing.T) {
+	t.Parallel()
 	h := retiringHead(t, 24*time.Hour, 0)
 	const minute = time.Minute
 	for i, backoff := range []time.Duration{5 * minute, 10 * minute, 20 * minute, 30 * minute, 30 * minute} {
 		if i > 0 {
 			h.claim(t)
 		}
-		stopped, at := h.retire(t)
+		stopped, at := h.giveUpClaim(t)
 		retryAt := time.UnixMilli(stopped.VerifyRetryAt)
 		if stopped.VerifyStops != i+1 || stopped.VerifyStopped != h.claimed.Claim.Hash || retryAt.Sub(at) != backoff {
 			t.Fatalf("stop %d left %d stops of %s until %v after it; want %d of %s, %v after it",
@@ -310,13 +321,14 @@ func TestRetirementsOfOneSnapshotBackOffAsTheListenersGiveUpsDo(t *testing.T) {
 		h.fake.Set(retryAt)
 	}
 	if h.pub.count() != 0 {
-		t.Fatalf("the listener published %d settlements of retired episodes", h.pub.count())
+		t.Fatalf("the listener published %d settlements of episodes it gave up", h.pub.count())
 	}
 	requireNoErrorLogged(t, "the listener", h.logs)
 }
 
 // If this test fails because it is brittle, delete it.
 func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
+	t.Parallel()
 	t.Run("a refresh during the stop", func(t *testing.T) {
 		h := retiringHead(t, time.Hour, 0)
 		h.fake.Advance(verifyTimeout)
@@ -483,7 +495,7 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 		waitHeadCached(t, func(st State) bool { return st.Claim != nil }, b)
 		zb, pubB, logsB := testSummarizer(b, 0), &recPub{}, &logtest.Buffer{}
 		loggerB := logging.NewWithWriter("b", logsB)
-		stopped, _ := h.retire(t)
+		stopped, at := h.retire(t)
 		h.deleteRequest(t)
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s, b)
 		now := h.fake.Now().UnixMilli()
@@ -494,14 +506,29 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 		if heldA || heldB || h.pub.count() != 0 || pubB.count() != 0 {
 			t.Fatalf("after the stop the listeners hold waits (%v, %v) and published %d and %d settlements", heldA, heldB, h.pub.count(), pubB.count())
 		}
-		h.fake.Set(time.UnixMilli(stopped.VerifyRetryAt))
-		zb.pass(t.Context(), pubB, loggerB, stopped.VerifyRetryAt)
-		renewed, heldB := waiting(zb)
-		waitHeadCached(t, func(st State) bool { return st.Claim != nil }, h.s)
-		h.z.pass(t.Context(), h.pub, h.logger, stopped.VerifyRetryAt)
-		if _, heldA := waiting(h.z); heldA || !heldB || renewed.generation != stopped.Generation || renewed.requested <= h.request.Revision {
-			t.Fatalf("once the stop ran out the first listener holds a wait (%v) and the second %+v (held %v); want the second alone on a new episode of generation %d",
-				heldA, renewed, heldB, stopped.Generation)
+		h.fake.Set(at.Add(verifyBackoffMax + time.Minute))
+		zb.pass(t.Context(), pubB, loggerB, h.fake.Now().UnixMilli())
+		h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
+		if revision, held := heldRequest(t, h.s); held {
+			t.Fatalf("the listeners asked about the retired head again without a new observation: request %d", revision)
+		}
+		if h.pub.count() != 0 || pubB.count() != 0 {
+			t.Fatalf("the listeners published %d and %d settlements after retirement", h.pub.count(), pubB.count())
+		}
+
+		if err := h.s.Record(t.Context(), recordRunsCheck("ci-ok", 2, "completed", "success", h.fake.Now().Format(time.RFC3339))); err != nil {
+			t.Fatalf("record a new check run on the same head: %v", err)
+		}
+		waitHeadCached(t, func(st State) bool { return st.Hash() != stopped.VerifyStopped }, h.s, b)
+		retired := h.request
+		h.claim(t)
+		waitHeadCached(t, func(st State) bool { return st.Claim != nil }, b)
+		zb.pass(t.Context(), pubB, loggerB, h.fake.Now().UnixMilli())
+		if next := h.request; next.ClaimID == retired.ClaimID || next.Episode <= retired.Episode || next.Revision <= retired.Revision {
+			t.Fatalf("the observation did not start a new episode: retired %+v, next %+v", retired, next)
+		}
+		if wait, held := waiting(zb); held {
+			t.Fatalf("the second listener also waits on a request after the observation: %+v", wait)
 		}
 		requireNoErrorLogged(t, "the first listener", h.logs)
 		requireNoErrorLogged(t, "the second listener", logsB)
@@ -519,11 +546,12 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 		if wait, held := waiting(zr); !held || wait.claimID != h.claimed.Claim.ID || wait.requested != h.request.Revision {
 			t.Fatalf("the restarted listener holds wait %+v (held %v); want claim %q taken over on request %d", wait, held, h.claimed.Claim.ID, h.request.Revision)
 		}
-		stopped, _ := h.retire(t)
+		h.retire(t)
 		h.deleteRequest(t)
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil }, restarted)
 		zr.pass(t.Context(), pubR, loggerR, lapse.UnixMilli())
-		zr.pass(t.Context(), pubR, loggerR, time.UnixMilli(stopped.VerifyRetryAt).Add(-time.Second).UnixMilli())
+		h.fake.Advance(verifyBackoffMax + time.Minute)
+		zr.pass(t.Context(), pubR, loggerR, h.fake.Now().UnixMilli())
 		if wait, held := waiting(zr); held || pubR.count() != 0 {
 			t.Fatalf("after the stop the restarted listener holds wait %+v (held %v) and published %d settlements", wait, held, pubR.count())
 		}
@@ -532,10 +560,12 @@ func TestARetirementAgainstTheListenersOwnWrites(t *testing.T) {
 }
 
 func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		idle    time.Duration
 		foreign bool
+		giveUp  bool
 		after   func(t *testing.T, h *retiring, stopped State)
 		stopped bool
 	}{
@@ -546,15 +576,15 @@ func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 		{name: "another release's snapshot", foreign: true, stopped: true},
 		{name: "claimed", after: func(t *testing.T, h *retiring, _ State) {
 			if err := h.s.Record(t.Context(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
-				t.Fatalf("record a changed snapshot within the stop's backoff: %v", err)
+				t.Fatalf("record a changed snapshot after retirement: %v", err)
 			}
 			waitHeadCached(t, func(st State) bool { return len(st.Checks) == 2 && st.Claim == nil }, h.s)
 			h.claim(t)
-			if h.claimed.VerifyStopped == "" || h.claimed.VerifyRetryAt <= h.fake.Now().UnixMilli() {
-				t.Fatalf("the new claim lost the active stop fields: %+v", h.claimed)
+			if h.claimed.VerifyStopped == "" || h.claimed.VerifyRetryAt != 0 {
+				t.Fatalf("the new claim did not preserve the previous snapshot's final stop fields: %+v", h.claimed)
 			}
 		}},
-		{name: "backoff run out", after: func(t *testing.T, h *retiring, stopped State) {
+		{name: "backoff run out after a give-up", giveUp: true, after: func(t *testing.T, h *retiring, stopped State) {
 			h.fake.Set(time.UnixMilli(stopped.VerifyRetryAt))
 		}},
 		{name: "settled", after: func(t *testing.T, h *retiring, _ State) {
@@ -569,7 +599,12 @@ func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 			if tc.foreign {
 				changeRecord(t, h.s, "carry another release's snapshot in the claim", func(st *State) { st.Claim.Hash = foreignSnapshot })
 			}
-			stopped, _ := h.retire(t)
+			var stopped State
+			if tc.giveUp {
+				stopped, _ = h.giveUpClaim(t)
+			} else {
+				stopped, _ = h.retire(t)
+			}
 			if tc.after != nil {
 				tc.after(t, h, stopped)
 			}
@@ -591,6 +626,7 @@ func TestCarriesHeadReportsAStoppedRecordAsNotCarried(t *testing.T) {
 }
 
 func TestAClearEmptiesTheStopsThreeFieldsAndNothingElse(t *testing.T) {
+	t.Parallel()
 	h := retiringHead(t, time.Hour, 0)
 	h.retire(t)
 	h.deleteRequest(t)
@@ -616,9 +652,8 @@ func TestAClearEmptiesTheStopsThreeFieldsAndNothingElse(t *testing.T) {
 
 	waitHeadCached(t, func(st State) bool { return st.VerifyStopped == "" }, h.s)
 	h.claim(t)
-	if h.claimed.Generation != after.Generation || h.fake.Now().UnixMilli() >= stopped.VerifyRetryAt {
-		t.Fatalf("the listener claimed generation %d at %v; want the cleared record's generation %d claimed within the stop's backoff, before %d",
-			h.claimed.Generation, h.fake.Now(), after.Generation, stopped.VerifyRetryAt)
+	if h.claimed.Generation != after.Generation {
+		t.Fatalf("the listener claimed generation %d; want the cleared record's generation %d", h.claimed.Generation, after.Generation)
 	}
 	answer(t, h.writer, h.request.Revision, h.s)
 	h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
@@ -630,6 +665,7 @@ func TestAClearEmptiesTheStopsThreeFieldsAndNothingElse(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAClearPreservesAnOlderRecordsSchema(t *testing.T) {
+	t.Parallel()
 	h := retiringHead(t, time.Hour, 0)
 	stopped, _ := h.retire(t)
 	stopped.Schema = 0
@@ -656,10 +692,15 @@ func TestAClearPreservesAnOlderRecordsSchema(t *testing.T) {
 }
 
 func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
-	stoppedHead := func(t *testing.T, idle time.Duration) (*retiring, Carriage) {
+	t.Parallel()
+	stoppedHead := func(t *testing.T, idle time.Duration, giveUp bool) (*retiring, Carriage) {
 		t.Helper()
 		h := retiringHead(t, time.Hour, idle)
-		h.retire(t)
+		if giveUp {
+			h.giveUpClaim(t)
+		} else {
+			h.retire(t)
+		}
 		h.deleteRequest(t)
 		carriage, err := h.writer.CarriesHead(recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
 		if err != nil || !carriage.Stopped {
@@ -682,7 +723,7 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 	}
 
 	t.Run("each guard value", func(t *testing.T) {
-		h, read := stoppedHead(t, 0)
+		h, read := stoppedHead(t, 0, false)
 		for name, change := range map[string]func(*VerifyStop){
 			"Revision":      func(stop *VerifyStop) { stop.Revision++ },
 			"zero Revision": func(stop *VerifyStop) { stop.Revision = 0 },
@@ -698,7 +739,7 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 	})
 
 	t.Run("any write between read and clear", func(t *testing.T) {
-		h, read := stoppedHead(t, 0)
+		h, read := stoppedHead(t, 0, false)
 		changeRecord(t, h.s, "move an unrelated field", func(st *State) { st.LastEventAt++ })
 		newer, revision := recordRunsStored(t, h.s)
 		if revision == read.Stop.Revision || stopOf(newer, read.Stop.Revision) != read.Stop ||
@@ -710,7 +751,7 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 	})
 
 	t.Run("a claim taken since", func(t *testing.T) {
-		h, read := stoppedHead(t, 0)
+		h, read := stoppedHead(t, 0, true)
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s)
 		h.fake.Set(time.UnixMilli(read.Stop.VerifyRetryAt))
 		h.claim(t)
@@ -721,13 +762,13 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 	})
 
 	t.Run("settled since", func(t *testing.T) {
-		h, read := stoppedHead(t, 0)
+		h, read := stoppedHead(t, 0, false)
 		changeRecord(t, h.s, "mark the record settled", func(st *State) { st.SettledEmitted = true })
 		refused(t, h, read.Stop, read.Stream, nil)
 	})
 
 	t.Run("a newer stop", func(t *testing.T) {
-		h, read := stoppedHead(t, 0)
+		h, read := stoppedHead(t, 0, true)
 		waitHeadCached(t, func(st State) bool { return st.Claim == nil }, h.s)
 		h.z.pass(t.Context(), h.pub, h.logger, h.fake.Now().UnixMilli())
 		h.fake.Set(time.UnixMilli(read.Stop.VerifyRetryAt))
@@ -740,7 +781,7 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 	})
 
 	t.Run("a stop that repeats the three values", func(t *testing.T) {
-		h, read := stoppedHead(t, time.Hour)
+		h, read := stoppedHead(t, time.Hour, false)
 		if read.Stop.VerifyStops != 1 || read.Stop.VerifyRetryAt != 0 {
 			t.Fatalf("the stop read is %+v; the row needs a first stop for good", read.Stop)
 		}
@@ -758,12 +799,12 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 	})
 
 	t.Run("another stream", func(t *testing.T) {
-		h, read := stoppedHead(t, 0)
+		h, read := stoppedHead(t, 0, false)
 		refused(t, h, read.Stop, read.Stream+1, errStreamChanged)
 	})
 
 	t.Run("record gone", func(t *testing.T) {
-		h, read := stoppedHead(t, 0)
+		h, read := stoppedHead(t, 0, false)
 		deleteRecord(t, h.s)
 		refused(t, h, read.Stop, read.Stream, nil)
 	})
@@ -771,6 +812,7 @@ func TestAClearRefusesAStopItDidNotRead(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
+	t.Parallel()
 	for _, reader := range []struct {
 		name      string
 		wrap      func(base bus.KeyValue, replace, got func(key string)) natsgo.KeyValue
@@ -801,7 +843,7 @@ func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 			if err != nil {
 				t.Fatalf("encode the new stream's stopped record: %v", err)
 			}
-			js, err := h.conn.JetStream()
+			js, err := h.conn.JetStream(testnats.MaxWait(t))
 			if err != nil {
 				t.Fatalf("bind JetStream: %v", err)
 			}
@@ -867,6 +909,7 @@ func TestCarriesHeadDoesNotPairAnOldStopWithARecreatedStream(t *testing.T) {
 }
 
 func TestAClearRefusesAStopOfARecordCreatedAgain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		idle time.Duration

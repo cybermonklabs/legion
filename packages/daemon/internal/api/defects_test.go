@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -292,11 +293,11 @@ func TestReportDefectAnswersEachCase(t *testing.T) {
 		}
 	})
 
-	t.Run("the owning architect of a parent held before its retro records the defect", func(t *testing.T) {
+	t.Run("the owning architect of an issue whose task its owner stopped at its retro records the defect", func(t *testing.T) {
 		t.Parallel()
 		h, _, _ := statusHarness(t)
 		setIssue(t, h, statusRoot, func(issue *record.Issue) {
-			issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren}
+			issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Retro, Reason: record.HoldTaskStopped}
 		})
 		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 		if answer := answeredDefect(t, reportDefectAs(h, architect.grant(t), statusRoot, defectText, defectHead, "")); answer.State != "recorded" {
@@ -662,12 +663,12 @@ func TestAWithdrawalStaysInTheWaitUntilAVersionShowsIt(t *testing.T) {
 					t.Errorf("close-wait.md lacks the reason %q:\n%s", reason, document)
 				}
 			}
-			for _, line := range strings.Split(dispatchbody.LineFeeds(document), "\n") {
+			for _, line := range strings.Split(lineending.ToLF(document), "\n") {
 				if strings.TrimSpace(line) == "## Closed" && !strings.HasPrefix(line, "      ") {
 					t.Errorf("close-wait.md holds a line of a reason where CommonMark reads a heading:\n%s", document)
 				}
 			}
-			if !strings.Contains(dispatchbody.LineFeeds(document), "\n      ## Closed\n") {
+			if !strings.Contains(lineending.ToLF(document), "\n      ## Closed\n") {
 				t.Errorf("close-wait.md = %q, want the reason's second line inside the item's code block", document)
 			}
 		})

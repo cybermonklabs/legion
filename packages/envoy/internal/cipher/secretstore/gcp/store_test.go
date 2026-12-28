@@ -35,7 +35,6 @@ func servedSecret(value string) gcptest.Stored {
 	}
 }
 
-// noVersionCreated is when the fake's no-version secret was created, as its create_time names it.
 var noVersionCreated = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 
 // If this test fails because it is brittle, delete it.
@@ -100,10 +99,6 @@ func TestGCPListReadsAnnotationsKeyStateAndExpiry(t *testing.T) {
 	}
 }
 
-// TestGCPListAndDescribeReadNoLabel: the broker reads a secret's tags from its annotations alone,
-// so the label `agent-secrets secret create` leaves on a secret it made (agent-secrets-create,
-// a random value of that create's) reaches neither List's nor Describe's tags: the secret lists
-// and describes with exactly its annotations as tags, and is served as the same secret without it.
 // If this test fails because it is brittle, delete it.
 func TestGCPListAndDescribeReadNoLabel(t *testing.T) {
 	labelled := servedSecret("v1")
@@ -135,10 +130,6 @@ func TestGCPListAndDescribeReadNoLabel(t *testing.T) {
 	}
 }
 
-// TestGCPListingIsUnfilledOnlyForALabelledSecretWithNoVersion: a listing is Unfilled - a secret
-// `agent-secrets secret create` made and has not yet given a value - only where the secret carries
-// the create label and holds no version at all: one without the label, or with a version (a
-// disabled one included), is not, however young.
 // If this test fails because it is brittle, delete it.
 func TestGCPListingIsUnfilledOnlyForALabelledSecretWithNoVersion(t *testing.T) {
 	label := map[string]string{secretstore.CreateLabel: "0123456789abcdef0123456789abcdef"}
@@ -208,10 +199,6 @@ func TestGCPDescribeAndRead(t *testing.T) {
 	}
 }
 
-// TestGCPListingNamesTheLatestVersionsNumber: List and Describe answer, as each Listing's
-// Version, the number of the version versions/latest resolves to, read from the GetSecretVersion
-// each already makes, so the policy learns of a new value with no call of its own; a secret whose
-// latest version holds no value (disabled) or that has no version answers "".
 func TestGCPListingNamesTheLatestVersionsNumber(t *testing.T) {
 	seventh := servedSecret("v7")
 	seventh.Number = "7"
@@ -285,10 +272,6 @@ func TestGCPValidNameAndPrefix(t *testing.T) {
 	}
 }
 
-// TestGCPReadQuotaCost pins what each operation costs against Secret Manager's 600-per-minute read
-// quota, which the whole project shares (AccessSecretVersion has its own, 90,000 per minute): a
-// List of N secrets under the prefix is one ListSecrets and N GetSecretVersion, a Describe is one
-// GetSecret and one GetSecretVersion, and a Read is one GetSecret and one AccessSecretVersion.
 func TestGCPReadQuotaCost(t *testing.T) {
 	f := gcptest.NewFake(map[string]gcptest.Stored{
 		fakePrefix + "a": servedSecret("v"),
@@ -317,8 +300,6 @@ func TestGCPReadQuotaCost(t *testing.T) {
 	}
 }
 
-// TestGCPRetriesAnUnavailableMetadataCall pins NewGCPClient's retry: a transient UNAVAILABLE on
-// ListSecrets, GetSecret or GetSecretVersion is retried, so it fails neither a reload nor a reread.
 func TestGCPRetriesAnUnavailableMetadataCall(t *testing.T) {
 	f := gcptest.NewFake(map[string]gcptest.Stored{fakePrefix + "a": servedSecret("v")})
 	f.Unavailable = map[string]int{"ListSecrets": 1, "GetSecret": 1, "GetSecretVersion": 2}
@@ -335,9 +316,6 @@ func TestGCPRetriesAnUnavailableMetadataCall(t *testing.T) {
 	}
 }
 
-// TestGCPReadChecksDeletionOncePerWindow pins Read's cache: releasing the same secret again within
-// gcpHeldFor costs no metadata read, the first release after it reads again, and a secret
-// scheduled for deletion since is refused from that read on.
 // If this test fails because it is brittle, delete it.
 func TestGCPReadChecksDeletionOncePerWindow(t *testing.T) {
 	f := gcptest.NewFake(map[string]gcptest.Stored{fakePrefix + "a": servedSecret("v")})
@@ -370,9 +348,6 @@ func TestGCPReadChecksDeletionOncePerWindow(t *testing.T) {
 	}
 }
 
-// TestGCPReadCachesARefusalAndCoalescesConcurrentChecks pins the rest of Read's bound: repeated
-// releases of a secret scheduled for deletion cost one metadata read per window, as readable ones
-// do, and concurrent releases of a cold secret wait for one check.
 // If this test fails because it is brittle, delete it.
 func TestGCPReadCachesARefusalAndCoalescesConcurrentChecks(t *testing.T) {
 	gone := servedSecret("v")
@@ -404,11 +379,6 @@ func TestGCPReadCachesARefusalAndCoalescesConcurrentChecks(t *testing.T) {
 	}
 }
 
-// TestGCPBoundsItsRetriesAndKeepsAKeyFailureAnError pins two failure answers. A metadata call that
-// keeps answering UNAVAILABLE is made gcpMetadataAttempts times — the count below is what bounds
-// the work, not a reading of the clock — and then fails with its own code. A FAILED_PRECONDITION
-// on an enabled version (an unusable key, say) is an error the broker logs, not a secret with no
-// value.
 // If this test fails because it is brittle, delete it.
 func TestGCPBoundsItsRetriesAndKeepsAKeyFailureAnError(t *testing.T) {
 	broken := servedSecret("v")
@@ -433,26 +403,6 @@ func TestGCPBoundsItsRetriesAndKeepsAKeyFailureAnError(t *testing.T) {
 	}
 }
 
-// TestNewClientRetriesEachMetadataCallWithinItsAttemptsAndBackoffCeilings reads the retry
-// NewClient wires into each metadata call - ListSecrets, GetSecret and GetSecretVersion - as
-// gax.Invoke reads it: the call's options, the library's and NewClient's, resolved in order into a
-// gax.CallSettings, whose Retry makes the retryer one call runs on. Asked about UNAVAILABLE until
-// it stops, that retryer retries gcpMetadataAttempts-1 times, so a call through a lasting outage
-// is made gcpMetadataAttempts times in all, the AWS SDK standard retryer's three, which the row
-// holds as its own number (standardAttempts) so that a change of gcpMetadataAttempts fails here.
-// Each pause the retryer answers, which gax waits out as answered, is within the ceiling
-// gax.Backoff draws it under: 200 ms before the first retry, twice the ceiling before it for each
-// retry after, at most 2 s. NewClient writes those in its gax.Backoff unnamed, so the row writes
-// them again. The row reads the retryer and calls nothing, so no pause is waited out and no clock
-// is read.
-//
-// gax draws each pause at random up to its ceiling, so a pause past its ceiling - one doubled, say,
-// which passes its ceiling for every draw above half of it - shows only in some draws: the row asks
-// retryersPerCall fresh retryers of each call, as each call gax makes takes a fresh one, which is
-// sixty pauses, and a doubled pause passes all of them with a chance of one in 2^60.
-//
-// The named reverts: boundedRetryer.Retry answers twice the pause it drew; gcpMetadataAttempts is
-// raised by one; NewClient leaves the retry out of one of the three calls. Each fails this row.
 // If this test fails because it is brittle, delete it.
 func TestNewClientRetriesEachMetadataCallWithinItsAttemptsAndBackoffCeilings(t *testing.T) {
 	const (
@@ -522,9 +472,6 @@ func TestNewClientRetriesEachMetadataCallWithinItsAttemptsAndBackoffCeilings(t *
 	}
 }
 
-// TestGCPReadDoesNotCacheAFailedCheck pins that a metadata check failing for another reason than
-// not-found (a denied call, an outage past its retries) is not remembered: the next release
-// checks again, so one caller's failure never refuses every release of the secret for 30 s.
 func TestGCPReadDoesNotCacheAFailedCheck(t *testing.T) {
 	f := gcptest.NewFake(map[string]gcptest.Stored{fakePrefix + "a": servedSecret("v")})
 	f.Unavailable = map[string]int{"GetSecret": gcp.MetadataAttemptsForTest}
@@ -538,8 +485,6 @@ func TestGCPReadDoesNotCacheAFailedCheck(t *testing.T) {
 	}
 }
 
-// TestGCPReadCachesADisabledVersionsVerdict pins that a secret whose latest version is disabled
-// costs one GetSecretVersion per window however often it is released, as Read's other check does.
 // If this test fails because it is brittle, delete it.
 func TestGCPReadCachesADisabledVersionsVerdict(t *testing.T) {
 	off := servedSecret("v")

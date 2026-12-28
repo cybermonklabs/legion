@@ -95,6 +95,28 @@ func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 	return row
 }
 
+func (e *Engine) endSessions(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, reason string) error {
+	targets, err := e.claimTargets(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	found := false
+	for _, target := range targets {
+		if target.role != role {
+			continue
+		}
+		found = true
+		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: role,
+			Claim: target.token, Generation: issue.Generation, Reason: reason}); err != nil {
+			return err
+		}
+	}
+	if found {
+		return nil
+	}
+	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "end_session", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason})
+}
+
 func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.Role, work string, from phase.Phase,
 	movedBack bool, awaiting *record.Awaiting, pull taskPull,
 ) (int64, string, error) {
@@ -248,26 +270,6 @@ func leftByAnother(runs []record.Run, issue, task string, row record.PhaseRow, t
 	return found && latest.Claim != token && latest.EndCommit == row.ReviewedHead
 }
 
-// EnterArchitect raises the phase entry a root's architect is handed on root, writes task as the
-// work of that entry, the wait a person answered where a resume raises it (awaiting, enter) and
-// the moment it was raised, and answers the number for the start that hands it
-// (record.SuperviseRequest.Entry). A root's architect holds a row of the phases record exactly as
-// every phase worker does, so what it was handed, what that work is and how long it has stood are
-// read from the record rather than from the outbox row that carried it.
-//
-// It is the one way a root architect's entry is raised, and two starts that hand the architect
-// work it was not on make it. StartArchitect does, for admission's promotion of a queued root
-// (admit's LineQueuedRoot branch) and for the sweep's raise for an architect whose row names no
-// entry, with the derivation's task and no wait, and the sweep derives that task again.
-// ResumeAwaitedRoot does, for the resume of a root a person answered, with the task that names
-// the answer and the wait it answers, from which the sweep renders that task again at its send.
-// Each composes the architect's task itself and enqueues its start itself, because an
-// architect's start waits for no admission slot, so neither writes through start or started, both
-// of which are a phase worker's. The rule it is held to is enter's own, which is why it is one
-// call and not a second implementation: it is made in the transaction that writes that start. The
-// entry is raised by no move back (record.RunEntry.MovedBack is a worker's): the workflow core reads
-// that mark when it takes a completion (rule 8 of its report), and the architect completes nothing
-// there.
 func (e *Engine) EnterArchitect(ctx context.Context, tx pgx.Tx, root record.Issue, task string, awaiting *record.Awaiting) (int64, error) {
 	scope := noPlanScope(root)
 	entry, _, err := e.enter(ctx, tx, &scope, claim.RoleArchitect, task, "", false, awaiting, taskPull{})

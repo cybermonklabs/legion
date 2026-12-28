@@ -1,8 +1,0 @@
-exit 1
-jobs	pull_request	2
-FAIL	ci.yaml:test-browser	continue-on-error: true	ci-ok needs this job, and continue-on-error passes its failure
-FAIL	ci.yaml:pr-title	-	advisorySteps entries name steps of this job, and ci-ok does not reach it
-FAIL	ci.yaml:targets	-	advisorySteps entries name steps of this job, and ci-ok does not reach it
-FAIL	ci.yaml:test-arm64	-	advisorySteps entries name steps of this job, and ci-ok does not reach it
-FAIL	ci.yaml:test-x86_64	-	advisorySteps entries name steps of this job, and ci-ok does not reach it
-FAIL	ci-job-daily-report.yaml:daily-report	-	advisorySteps entries name steps of this job, and ci-ok does not reach it

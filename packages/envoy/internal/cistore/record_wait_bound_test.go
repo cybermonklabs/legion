@@ -12,9 +12,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -24,6 +24,7 @@ import (
 
 // If this test fails because it is brittle, delete it.
 func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	ciHead := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
 	streamInfo := "$JS.API.STREAM.INFO.KV_" + bus.CIStateBucket
@@ -245,7 +246,7 @@ type boundRig struct {
 
 func newBoundRig(t *testing.T) *boundRig {
 	t.Helper()
-	url := testnats.URL(t)
+	url := serverURL(t)
 	direct := bustest.Connect(t, url)
 	t.Cleanup(direct.Close)
 	listener := openStore(t, direct)

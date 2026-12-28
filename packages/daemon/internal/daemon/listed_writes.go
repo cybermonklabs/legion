@@ -48,7 +48,7 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 		if listed.Status == recorded.Status {
 			return nil, nil
 		}
-		if recorded.Phase != phase.Done || recorded.Status != record.DoneStatus {
+		if (recorded.Phase != phase.Done || recorded.Status != record.DoneStatus) && !record.VerificationParked(recorded) {
 			open, err := w.outOfWorkflowSource(ctx, recorded)
 			if err != nil || !open {
 				return nil, err
@@ -105,6 +105,7 @@ func (w *workflowRuntime) oweListedWrites(owed map[string]listedWriteOwed) {
 	w.listedWritesMu.Lock()
 	defer w.listedWritesMu.Unlock()
 	w.listedWritesOwed = owed
+	w.flowReasonVersion.Add(1)
 }
 
 func (w *workflowRuntime) owesListedWrites() bool {

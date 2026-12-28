@@ -188,29 +188,27 @@ func TestALateEventOfAMergedPullRequestChangesNothing(t *testing.T) {
 	}
 }
 
-func TestALateReviewOlderThanTheNewestChangesNothing(t *testing.T) {
+func TestAReviewDeliveredAfterALaterOneKeepsTheLaterState(t *testing.T) {
 	t.Parallel()
 	submitted := lateApplied
-	webhook := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
-		CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)}
-	read := webhook
-	read.HeadSHA = ""
 	for _, tc := range []struct {
-		name   string
-		newest intake.PullRequestReview
+		name    string
+		olderID int64
+		olderAt time.Time
 	}{
-		{"after the newest review's webhook", webhook},
-		{"after the daemon's read of the newest review", read},
+		{"earlier timestamp wins over a larger ID", 13, submitted.Add(-time.Hour)},
+		{"lower ID breaks a timestamp tie", 11, submitted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedReviewOf(t, pool, headOne, "green")
 			apply := githubFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-			apply("newest-review", tc.newest)
+			apply("newest-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: submitted, State: "approved",
+				CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: reviewerSubmitted(headOne)})
 			if got := pullRequestAt(t, pool); got.decision != "approved" {
 				t.Fatalf("after the newest review the round's decision is %q, want approved", got.decision)
 			}
-			lateChangesNothing(t, pool, apply, "late-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 11, SubmittedAt: submitted.Add(-time.Hour),
+			lateChangesNothing(t, pool, apply, "late-review", intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: tc.olderID, SubmittedAt: tc.olderAt,
 				State: "changes_requested", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "rename the widget", Submitted: reviewerSubmitted(headOne)})
 		})
 	}
@@ -228,20 +226,27 @@ func TestAReviewOfAnEarlierRoundDecidesNoLaterRound(t *testing.T) {
 		return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 12, SubmittedAt: at, State: "changes_requested", CommitID: headOne,
 			Author: "a-writer", AuthorCanWrite: true, Body: "rename the widget"}
 	}
+	asked := func(entry int64, head string, at time.Time) *record.SubmittedReview {
+		submitted := submittedAt(reviewClaim, head, entry)
+		submitted.RecordedAt = at
+		return submitted
+	}
 	for _, tc := range []struct {
 		name    string
 		review  intake.PullRequestReview
 		decides string
 	}{
 		{name: "a review-App approval whose record names the earlier entry",
-			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), before)},
+			review: app("approved", "ship it", asked(1, headOne, before), before)},
 		{name: "a person's changes request submitted before the entry was raised", review: person(before)},
 		{name: "a review-App changes request of the earlier entry whose record names another head",
-			review: app("changes_requested", "rename the widget", submittedAt(reviewClaim, headTwo, 1), before)},
+			review: app("changes_requested", "rename the widget", asked(1, headTwo, before), before)},
 		{name: "a review-App approval of the earlier entry submitted after the raise",
-			review: app("approved", "ship it", submittedAt(reviewClaim, headOne, 1), after), decides: "approved"},
-		{name: "a review-App approval whose record names no entry",
-			review: app("approved", "ship it", reviewerSubmitted(headOne), before), decides: "approved"},
+			review: app("approved", "ship it", asked(1, headOne, after), after), decides: "approved"},
+		{name: "a review-App approval whose record names no entry, asked for after the raise",
+			review: app("approved", "ship it", asked(0, headOne, after), before), decides: "approved"},
+		{name: "a review-App approval whose record names no entry, asked for before the raise",
+			review: app("approved", "ship it", asked(0, headOne, before), after)},
 		{name: "a person's changes request with no submission time", review: person(time.Time{}), decides: "changes_requested"},
 		{name: "a person's changes request submitted after the raise", review: person(after), decides: "changes_requested"},
 	} {

@@ -11,11 +11,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -183,7 +185,7 @@ func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) erro
 	if owner.IssueKey != nil || owner.Project == "" {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, projectCopiesLock, copiedAsksLockNamespace, owner.Project); err != nil {
+	if err := store.ExecLockWait(ctx, tx, projectCopiesLock, copiedAsksLockNamespace, owner.Project); err != nil {
 		return fmt.Errorf("lock the project's copied asks: %w", err)
 	}
 	return nil
@@ -430,10 +432,10 @@ func likeLiteral(text string) string {
 }
 
 func (block askBlock) asks(content model.AskEditPrevious) bool {
-	return block.question == pmdoc.LineFeeds(content.Question) &&
+	return block.question == lineending.ToLF(content.Question) &&
 		slices.EqualFunc(block.options, content.Options, func(read, stored model.AskOption) bool {
-			return read.ID == stored.ID && read.Label == pmdoc.LineFeeds(stored.Label) &&
-				read.Description == pmdoc.LineFeeds(stored.Description)
+			return read.ID == stored.ID && read.Label == lineending.ToLF(stored.Label) &&
+				read.Description == lineending.ToLF(stored.Description)
 		}) &&
 		block.multiple == content.Multiple && block.urgency == content.Urgency
 }

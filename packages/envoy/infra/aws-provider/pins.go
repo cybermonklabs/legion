@@ -1,5 +1,3 @@
-// Package awsprovider is the manifest of the corrected aws plugin that build.sh builds, pins.json,
-// embedded so that the components and the build read one record of the plugin's version.
 package awsprovider
 
 import (
@@ -11,7 +9,6 @@ import (
 //go:embed pins.json
 var pinsJSON []byte
 
-// Pins are the fields of pins.json that Go code reads.
 type Pins struct {
 	Package   string `json:"package"`
 	Version   string `json:"version"`
@@ -33,5 +30,4 @@ func parse(raw []byte) Pins {
 	return p
 }
 
-// Read returns the fields of the embedded pins.json.
 func Read() Pins { return pins }

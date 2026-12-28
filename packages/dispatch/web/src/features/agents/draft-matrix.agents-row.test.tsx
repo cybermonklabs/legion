@@ -143,6 +143,7 @@ async function openAgents(): Promise<Page> {
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([planner]),
+    spyOn(api, "listAgentPods").mockResolvedValue([]),
     messages,
     spyOn(api, "listIssues").mockResolvedValue([coreIssue]),
     spyOn(api, "listProjects").mockResolvedValue([]),
@@ -380,8 +381,9 @@ for (const held of HELD) {
 }
 
 async function leaveTheAgentsPageAndComeBack(user: UserEvent): Promise<void> {
+  const leaving = row();
   await user.click(screen.getByRole("link", { name: "Inbox" }));
-  await waitFor(() => expect(screen.queryByRole("region", { name: "Agents" })).toBe(null));
+  await waitFor(() => expect(leaving.isConnected).toBe(false));
   await user.click(screen.getByRole("button", { name: "Open navigation" }));
   await user.click(await screen.findByRole("link", { name: /^Agents/ }));
 }

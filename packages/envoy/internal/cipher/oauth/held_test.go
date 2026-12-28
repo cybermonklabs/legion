@@ -18,30 +18,19 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// servedBob is a person the Dispatch stand-in never holds, the control a trade serves beside
-// person (ada), whom it answers held once a test holds her.
 const servedBob = "bob@example.com"
 
-// heldWords is the broker's refusal of a held person's credential, naming person: the description
-// of the token endpoint's membership_held.
 func heldWords(person string) string {
 	return person + "'s credentials are held by Dispatch; they work again when " + person +
 		" signs in to Dispatch, or when Dispatch can confirm " + person + " with Google again"
 }
 
-// unkeptWords is the description of the token endpoint's server_error for a held person whose
-// answer the broker could not keep: a fixed reason, never the error behind it.
 func unkeptWords(person string) string {
 	return "whether Dispatch holds " + person + " cannot be read: the broker could not keep Dispatch's answer that holds them"
 }
 
-// refusedAccount is what the token endpoint's server_error says while Dispatch refuses the
-// broker's own account (refusedByDispatch's hint).
 const refusedAccount = "Dispatch refused the broker's own account token"
 
-// brokerAccount is the bearer the broker presents to the Dispatch stand-in: the stand-in's own, or,
-// once refused is set, one the stand-in answers 403, as a Dispatch that does not list the broker's
-// account answers it.
 type brokerAccount struct {
 	bearer  string
 	refused atomic.Bool
@@ -54,12 +43,6 @@ func (a *brokerAccount) Read() (string, error) {
 	return a.bearer, nil
 }
 
-// holdDispatch is the broker's hold of refused people as cmd/cipherd builds it where
-// BROKER_PROJECT_ACCESS_URL is set: a real hold.Gate over the Dispatch stand-in, on the Dispatch
-// client the exchange asks too, keeping Dispatch's answers in a broker database of its own. The
-// gate writes apart from the token endpoint's transaction, so which database holds
-// person_standing is no part of what a trade decides. The gate and its client read a clock the
-// test moves past the client's cache of an answer.
 type holdDispatch struct {
 	standIn *projectaccesstest.Server
 	account *brokerAccount
@@ -69,8 +52,6 @@ type holdDispatch struct {
 	ahead   atomic.Int64
 }
 
-// newHoldDispatch is the stand-in holding rows and each of people as a full member, and the gate
-// over it.
 func newHoldDispatch(t *testing.T, rows map[string]projectaccesstest.Row, people ...string) *holdDispatch {
 	t.Helper()
 	kinds := map[string]string{}
@@ -94,36 +75,27 @@ func newHoldDispatch(t *testing.T, rows map[string]projectaccesstest.Row, people
 
 func (d *holdDispatch) now() time.Time { return time.Now().Add(time.Duration(d.ahead.Load())) }
 
-// configure gives the exchange the gate, beside the Dispatch client it is built on.
 func (d *holdDispatch) configure(c *oauth.Config) {
 	c.Exchange.Projects, c.Exchange.Hold = d.access, d.gate
 }
 
-// pastCache moves the clock past every answer the client keeps, so the gate's next check of a
-// person asks Dispatch again.
 func (d *holdDispatch) pastCache() { d.ahead.Add(int64(projectaccess.CacheTTL + time.Second)) }
 
-// hold has Dispatch answer person held from the gate's next check of them.
 func (d *holdDispatch) hold(person string) {
 	d.standIn.SetHeld(person, true)
 	d.pastCache()
 }
 
-// loseStore closes the gate's database, so from its next check on it can keep no answer Dispatch
-// gives, while Dispatch answers as before.
 func (d *holdDispatch) loseStore() {
 	d.store.Close()
 	d.pastCache()
 }
 
-// refuseAccount has Dispatch refuse the broker's own account from the gate's next check on.
 func (d *holdDispatch) refuseAccount() {
 	d.account.refused.Store(true)
 	d.pastCache()
 }
 
-// expectTrade fails t unless the trade what was answered wantStatus: 200 with an access token, or
-// the refusal code with no access token and a description holding says.
 func expectTrade(t *testing.T, what string, status int, body map[string]any, wantStatus int, code, says string) {
 	t.Helper()
 	description, _ := body["error_description"].(string)
@@ -135,7 +107,6 @@ func expectTrade(t *testing.T, what string, status int, body map[string]any, wan
 	}
 }
 
-// expectNothingMinted fails t unless the database holds the access tokens it held before what.
 func expectNothingMinted(t *testing.T, f *exchangeFixture, what string, before int) {
 	t.Helper()
 	if after := f.count(t, "oauth_access_tokens"); after != before {
@@ -143,12 +114,6 @@ func expectNothingMinted(t *testing.T, f *exchangeFixture, what string, before i
 	}
 }
 
-// TestHeldMachineLoginTokenExchangeIsRefused: a dev box session's trade of its machine login's
-// token, which names the person who approved the login, is refused membership_held while Dispatch
-// holds that person, minting nothing; a login that ended gets its own refusal first; bob's is
-// served. While the gate can keep no answer the held person's trade is server_error, never
-// membership_held, and bob's is served; while Dispatch refuses the broker's own account every
-// trade is server_error.
 // If this test fails because it is brittle, delete it.
 func TestHeldMachineLoginTokenExchangeIsRefused(t *testing.T) {
 	t.Parallel()
@@ -191,11 +156,6 @@ func TestHeldMachineLoginTokenExchangeIsRefused(t *testing.T) {
 	expectTrade(t, "bob's machine token trade while Dispatch refuses the broker's account", status, body, http.StatusInternalServerError, "server_error", refusedAccount)
 }
 
-// TestHeldPersonSignInTradeIsRefused: a person's sign-in trade is refused membership_held while
-// Dispatch holds them, minting nothing; a box key the person revoked gets its own refusal first;
-// bob's trade is served. While the gate can keep no answer the held person's trade is
-// server_error and bob's is served; while Dispatch refuses the broker's own account every trade
-// is server_error, though a sign-in naming no project asks Dispatch nothing else.
 // If this test fails because it is brittle, delete it.
 func TestHeldPersonSignInTradeIsRefused(t *testing.T) {
 	t.Parallel()
@@ -234,11 +194,6 @@ func TestHeldPersonSignInTradeIsRefused(t *testing.T) {
 	expectTrade(t, "bob's sign-in trade while Dispatch refuses the broker's account", status, body, http.StatusInternalServerError, "server_error", refusedAccount)
 }
 
-// TestHeldExchangeEntryIsRefused: a pod whose exchange entry names a person Dispatch holds is
-// refused membership_held, minting nothing, so a Legion pod acting for a held person gets no new
-// token naming them; a pod whose entry names another person is served, and so is one whose entry
-// names nobody, which asks nothing even while Dispatch refuses the broker's own account. While the
-// gate can keep no answer the held person's pod is server_error.
 // If this test fails because it is brittle, delete it.
 func TestHeldExchangeEntryIsRefused(t *testing.T) {
 	t.Parallel()

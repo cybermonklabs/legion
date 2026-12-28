@@ -91,7 +91,7 @@ function memberError(member: ReadMember): ApiError {
   );
 }
 
-const OPENING_PAUSE_MS = 5_000;
+export const OPENING_PAUSE_MS = 5_000;
 
 export class ReadsTogether {
   readonly #readSeveral: ReadSeveral;
@@ -379,5 +379,13 @@ export function ReadTogether({
     ReadsTogetherContext.Provider,
     { value: together },
     createElement(FirstWaveMountedContext.Provider, { value: firstWaveMounted }, children)
+  );
+}
+
+export function IndependentReadTogether({ children }: { children: ReactNode }): ReactNode {
+  return createElement(
+    PageReadsTogetherContext.Provider,
+    { value: undefined },
+    createElement(ReadTogether, { children, waiting: false })
   );
 }

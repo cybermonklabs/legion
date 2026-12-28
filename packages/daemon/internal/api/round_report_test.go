@@ -22,13 +22,6 @@ func roundReportServed(t *testing.T, body []byte) (carried map[string]int, views
 	return carried, views
 }
 
-// A credential shapes no answer, so it knows a plugin by the pod the request came from, and a
-// caller that states its own contract is placed by what it states. A caller below
-// shapedAnswersContract is served neither part this contract added: no `lowestPluginContract` on
-// the body, and no claim view carrying `updateState` or `wake`. That caller's plugin reads the
-// state with a schema that names none of the three keys and refuses the whole body for one of
-// them. A caller at this daemon's own contract, a pod whose claims record no contract, and a
-// caller the daemon cannot place in a pod are served both.
 func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 	t.Parallel()
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
@@ -41,70 +34,41 @@ func TestTheStateRouteServesAPodItsPluginContractsRoundReport(t *testing.T) {
 			t.Fatalf("no claim view of the fixture's state %s carries %q; this test proves nothing", full, key)
 		}
 	}
-	_, olderViews := roundReportServed(t, withoutDeploymentRoleKeys(t, full))
 
 	for _, tc := range []struct {
 		name   string
 		remote string
 		claims []supervise.Claim
-		stated int
-		served bool
 	}{
-		{name: "a pod at the floor", remote: statePodAddr + ":41000", claims: podClaims(ServingFloor)},
-		{name: "a caller that states the floor", remote: "192.0.2.1:41000", claims: podClaims(DaemonAPIVersion()), stated: ServingFloor},
-		{name: "a pod whose plugin is the contract before this one", remote: statePodAddr + ":41000", claims: podClaims(shapedAnswersContract - 1)},
-		{name: "the same pod asking over IPv6", remote: "[::ffff:" + statePodAddr + "]:41000", claims: podClaims(shapedAnswersContract - 1)},
-		{name: "a pod at this contract", remote: statePodAddr + ":41000", claims: podClaims(DaemonAPIVersion()), served: true},
-		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0), served: true},
-		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(shapedAnswersContract - 1), served: true},
+		{name: "a pod at this contract", remote: statePodAddr + ":41000", claims: podClaims(DaemonAPIVersion())},
+		{name: "a pod whose claims record no contract", remote: statePodAddr + ":41000", claims: podClaims(0)},
+		{name: "a caller in no pod", remote: "192.0.2.1:41000", claims: podClaims(ServingFloor)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			handler := stateServer(t, populatedState(t), tc.claims)
-			body := stateStating(t, handler, tc.remote, tc.stated)
+			body := stateFrom(t, populatedState(t), tc.remote, tc.claims)
 			carried, views := roundReportServed(t, body)
-			if want := map[bool]int{true: wantViews, false: olderViews}[tc.served]; views != want {
-				t.Fatalf("the state %s carries %d claim views, want %d", body, views, want)
+			if views != wantViews {
+				t.Fatalf("the state %s carries %d claim views, want %d", body, views, wantViews)
 			}
-			if _, reports := lowestServed(t, body); reports != tc.served {
-				t.Errorf("the state %s reports a lowest plugin contract = %v, want %v", body, reports, tc.served)
+			if _, reports := lowestServed(t, body); !reports {
+				t.Errorf("the state %s reports no lowest plugin contract, want the daemon's own body", body)
 			}
 			for _, key := range roundReportKeys {
-				want := 0
-				if tc.served {
-					want = wantCarried[key]
-				}
-				if carried[key] != want {
-					t.Errorf("%d claim views of %s carry %q, want %d", carried[key], body, key, want)
+				if carried[key] != wantCarried[key] {
+					t.Errorf("%d claim views of %s carry %q, want %d", carried[key], body, key, wantCarried[key])
 				}
 			}
 		})
 	}
-}
 
-// If this test fails because it is brittle, delete it.
-// The body a pod below the contract is served is a copy: the next caller of the same daemon, at
-// this contract, is served the state as the source answered it, the round report and the fleet's
-// lowest contract and all.
-func TestTheStateServedBelowThisContractLeavesTheNextCallersStateWhole(t *testing.T) {
-	t.Parallel()
-	handler := stateServer(t, populatedState(t), podClaims(shapedAnswersContract-1))
-
-	behind := stateAsked(t, handler, statePodAddr+":41000")
-	operator := stateAsked(t, handler, "192.0.2.1:41000")
-
-	if carried, _ := roundReportServed(t, behind); len(carried) > 0 {
-		t.Fatalf("the pod below the contract was served %v, want no claim view carrying one: %s", carried, behind)
+	floor := stateStating(t, stateServer(t, populatedState(t), podClaims(ServingFloor)), "192.0.2.1:41000", ServingFloor)
+	if _, reports := lowestServed(t, floor); !reports {
+		t.Errorf("the state served at the floor %s reports no lowest plugin contract, want it: every contract from the floor reads it", floor)
 	}
-	if _, reports := lowestServed(t, behind); reports {
-		t.Fatalf("the pod below the contract was served a lowest plugin contract: %s", behind)
-	}
-	carried, _ := roundReportServed(t, operator)
+	carried, _ := roundReportServed(t, floor)
 	for _, key := range roundReportKeys {
 		if carried[key] == 0 {
-			t.Errorf("the caller after it was served no claim view carrying %q: %s", key, operator)
+			t.Errorf("no claim view of the state served at the floor carries %q, want the round report every contract from the floor reads: %s", key, floor)
 		}
-	}
-	if _, reports := lowestServed(t, operator); !reports {
-		t.Fatalf("the caller after it was served no lowest plugin contract: %s", operator)
 	}
 }

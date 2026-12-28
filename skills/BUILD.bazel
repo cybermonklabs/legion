@@ -1,14 +1,11 @@
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/sh:defs.bzl", "harness_test")
 
-# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
 workspace_sources(name = "tree")
 
-# Each skill's SKILL.md, the one file of this directory that //docs/site:build reads: its generator
-# (docs/site/generators/legion-skills.ts) lists the skills by each one's frontmatter, so a change to
-# any other file of a skill reaches no target of docs/site.
 filegroup(
     name = "skill_files",
     srcs = glob(["*/SKILL.md"]),
@@ -21,4 +18,15 @@ filegroup(
 exports_files(
     ["dispatch-first/SKILL.md"],
     visibility = ["//packages/envoy-client:__pkg__"],
+)
+
+harness_test(
+    name = "decision_support_validator_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "skills/dispatch-decision-support/scripts",
+        "test_validate_list",
+    ],
+    data = glob(["dispatch-decision-support/scripts/*.py"]),
 )

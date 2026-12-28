@@ -9,15 +9,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
 
-// mintedDestination is BROKER_PROXY_PRIVATE_UPSTREAM for the host the dpop blocks below bind:
-// an address inside a private range, which the start takes and nothing here dials.
 const mintedDestination = "BROKER_PROXY_PRIVATE_UPSTREAM=dispatch.test=http://10.0.0.5:8766"
 
-// dpopKeyLine is the line the broker logs its airlock's DPoP key by, its thumbprint alone.
 const dpopKeyLine = "broker: the proxy's DPoP key"
 
-// mintedProfiles is a profiles file of one dpop block per name, each binding hosts (a JSON list's
-// inside), carried in Authorization alone with an allow list.
 func mintedProfiles(hosts string, names []string) string {
 	var profiles []string
 	for _, name := range names {
@@ -27,12 +22,6 @@ func mintedProfiles(hosts string, names []string) string {
 	return `{"profiles": [` + strings.Join(profiles, ", ") + `]}`
 }
 
-// TestTheBootHoldsEveryDPoPBlockToItsOwnDestinationsHost: a broker whose profiles hold a dpop block
-// binding a "*." name or two hosts, a dpop block with no private destination or with destinations
-// of other hosts only, a kind whose hosts hold the dpop block's host, or a destination no dpop
-// block binds, refuses to start, naming the profile, the kind or the setting and what is wrong,
-// without ever binding. The database it is given is unreachable, so a broker that checked the
-// blocks after opening the store would fail on the host instead.
 func TestTheBootHoldsEveryDPoPBlockToItsOwnDestinationsHost(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
@@ -62,9 +51,6 @@ func TestTheBootHoldsEveryDPoPBlockToItsOwnDestinationsHost(t *testing.T) {
 	}
 }
 
-// TestTheBootTakesDPoPBlocksOfTheDestinationsHost is the control of the rows above: two dpop blocks
-// of the private destination's one host start, and the broker logs its airlock's DPoP key by its
-// thumbprint alone and goes on to serve.
 func TestTheBootTakesDPoPBlocksOfTheDestinationsHost(t *testing.T) {
 	t.Parallel()
 	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")

@@ -37,6 +37,7 @@ type Input struct {
 type Merge struct {
 	Tree      string
 	Conflicts []string
+	Marked    string
 }
 
 func (m Merge) Clean() bool { return len(m.Conflicts) == 0 }
@@ -54,7 +55,10 @@ type Git interface {
 	ForkPoints(ctx context.Context, main, head string) ([]string, error)
 	Unique(ctx context.Context, commit, base string) ([]string, error)
 	Contains(ctx context.Context, commit, ancestor string) (bool, error)
+	Edited(ctx context.Context, head string, bases []string, path string) (bool, error)
 	Commit(ctx context.Context, parent, tree string, number int, head string) (string, error)
+	SameTree(ctx context.Context, base, main string) (string, error)
+	Bridge(ctx context.Context, base, main string) (string, error)
 }
 
 var DefaultMigrations = regexp.MustCompile(`^((?:.*/)?migrations)/([0-9]{14})[^/]*$`)
@@ -88,6 +92,7 @@ func (o Options) withDefaults() (Options, error) {
 type Grouping struct {
 	Main       string   `json:"main"`
 	Base       string   `json:"base"`
+	Bridge     *Bridge  `json:"bridge,omitempty"`
 	Pairs      Pairs    `json:"pairs"`
 	Edges      []Edge   `json:"edges"`
 	Rounds     []Round  `json:"rounds"`
@@ -95,6 +100,12 @@ type Grouping struct {
 	Repaired   []int    `json:"repaired"`
 	Chain      Chain    `json:"chain"`
 	Candidates []Status `json:"candidates"`
+}
+
+type Bridge struct {
+	Commit string `json:"commit"`
+	From   string `json:"from"`
+	Match  string `json:"match"`
 }
 
 type Pairs struct {
@@ -165,7 +176,6 @@ const (
 	DoMergeMain       Action = "merge-main"
 	DoMergeBaseBranch Action = "merge-base-branch"
 	DoMergeBase       Action = "merge-base"
-	DoMergeChainHead  Action = "merge-chain-head"
 	DoWait            Action = "wait"
 )
 
@@ -187,20 +197,44 @@ func Plan(ctx context.Context, git Git, in Input, opts Options) (Grouping, error
 	if err != nil {
 		return Grouping{}, err
 	}
+	var bridge *Bridge
 	if in.Base != in.Main {
 		holds, err := git.Contains(ctx, in.Base, in.Main)
 		if err != nil {
 			return Grouping{}, fmt.Errorf("check whether --main %s is an ancestor of --base %s: %w", in.Main, in.Base, err)
 		}
 		if !holds {
-			return Grouping{}, refuse("cleangroups: --main %s is not an ancestor of --base %s", in.Main, in.Base)
+			if bridge, err = bridgeMain(ctx, git, in.Base, in.Main); err != nil {
+				return Grouping{}, err
+			}
+			in.Base = bridge.Commit
 		}
 	}
 	p, err := newPlanner(git, in, opts)
 	if err != nil {
 		return Grouping{}, err
 	}
-	return p.plan(ctx)
+	grouping, err := p.plan(ctx)
+	if err != nil {
+		return Grouping{}, err
+	}
+	grouping.Bridge = bridge
+	return grouping, nil
+}
+
+func bridgeMain(ctx context.Context, git Git, base, main string) (*Bridge, error) {
+	match, err := git.SameTree(ctx, base, main)
+	if err != nil {
+		return nil, fmt.Errorf("look in --base %s for the tree of --main %s: %w", base, main, err)
+	}
+	if match == "" {
+		return nil, refuse("cleangroups: --main %s is not an ancestor of --base %s, and no commit of --base's history has its tree", main, base)
+	}
+	commit, err := git.Bridge(ctx, base, main)
+	if err != nil {
+		return nil, fmt.Errorf("bridge --main %s into --base %s: %w", main, base, err)
+	}
+	return &Bridge{Commit: commit, From: base, Match: match}, nil
 }
 
 type InputError struct{ message string }

@@ -6,9 +6,9 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/buckets",
     visibility = ["//visibility:public"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -21,6 +21,7 @@ go_test(
         "break_glass_test.go",
         "buckets_test.go",
         "create_test.go",
+        "main_test.go",
         "recreate_test.go",
         "restore_test.go",
     ],
@@ -28,11 +29,11 @@ go_test(
     embed = [":buckets"],
     shards = 3,  # keep
     deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/core",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
-        "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",

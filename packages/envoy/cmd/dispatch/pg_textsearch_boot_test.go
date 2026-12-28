@@ -13,8 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-// A real boot creates pg_textsearch rather than inheriting it, and a second boot keeps it.
-// DISPATCH_TEST_DATABASE_URL needs a PostgreSQL 18 superuser, pgvector and pg_textsearch preloaded.
+// If this test fails because it is brittle, delete it.
 func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 	t.Parallel()
 	serverURL := strings.TrimSpace(os.Getenv(storetest.DatabaseURLEnv))
@@ -48,7 +47,7 @@ func TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0(t *testing.T) {
 		t.Fatalf("read pg_textsearch before the first boot: %v", err)
 	}
 	if inherited {
-		t.Fatal("the database made from template0 already holds pg_textsearch, so a boot cannot prove the migration creates it")
+		t.Fatal("the database made from template0 already holds pg_textsearch, so a boot cannot prove that it creates the extension")
 	}
 	t.Log("before the first boot: pg_extension holds no pg_textsearch")
 

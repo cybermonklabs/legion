@@ -92,41 +92,10 @@ func TestALaterGiveOfASlugIsANameNoFirstGiveHas(t *testing.T) {
 	}
 }
 
-func TestEveryBranchLegionMakesForAnIssueNamesIt(t *testing.T) {
-	for _, branch := range []string{
-		IssueBranch("ACME-1"),
-		TaskBranch("ACME-1", "d"),
-		TaskBranchOfGive("ACME-1", "d", 2),
-		IssueBranch("ACME-1") + JoinBranchSuffix,
-		TaskBranch("ACME-1", "d") + JoinBranchSuffix,
-		TaskBranchOfGive("ACME-1", "d", 2) + JoinBranchSuffix,
-	} {
-		if got, ok := MadeBranchIssue(branch); !ok || got != "ACME-1" {
-			t.Errorf("MadeBranchIssue(%q) = %q, %t; want ACME-1, true", branch, got, ok)
-		}
-	}
-	if _, ok := BranchIssue(IssueBranch("ACME-1") + JoinBranchSuffix); ok {
-		t.Errorf("BranchIssue reads the join branch %q as the issue's; it reads a pull request's head, where Legion records none", IssueBranch("ACME-1")+JoinBranchSuffix)
-	}
-	for _, branch := range []string{"main", "release/2026-12", "acme-1/task-base", "legion/ACME-1.join.join", "legion/ACME-1.lock", "legion/ACME-1.removing", "legion/acme-1"} {
-		if got, ok := MadeBranchIssue(branch); ok {
-			t.Errorf("MadeBranchIssue(%q) = %q, true; want no issue", branch, got)
-		}
-	}
-}
-
-func TestAJoinBranchIsMergedIntoTheBranchItWasMadeOf(t *testing.T) {
+func TestJoinBranchesAreNotPullRequestHeads(t *testing.T) {
 	for _, branch := range []string{IssueBranch("ACME-1"), TaskBranch("ACME-1", "d"), TaskBranchOfGive("ACME-1", "d", 2)} {
-		if got := JoinedBranch(branch + JoinBranchSuffix); got != branch {
-			t.Errorf("JoinedBranch(%q) = %q, want %q", branch+JoinBranchSuffix, got, branch)
-		}
-		if got := JoinedBranch(branch); got != branch {
-			t.Errorf("JoinedBranch(%q) = %q, want the branch itself", branch, got)
-		}
-	}
-	for _, branch := range []string{"main", "release.join", "legion/ACME-1.join.join", "legion/acme-1.join"} {
-		if got := JoinedBranch(branch); got != branch {
-			t.Errorf("JoinedBranch(%q) = %q, want the branch itself", branch, got)
+		if _, ok := BranchIssue(branch + JoinBranchSuffix); ok {
+			t.Errorf("BranchIssue(%q) succeeded, want the join branch excluded from pull request heads", branch+JoinBranchSuffix)
 		}
 	}
 }

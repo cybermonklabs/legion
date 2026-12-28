@@ -98,9 +98,7 @@ func TestARepeatAfterTheStreamForgetsTheIdStoresANewCopy(t *testing.T) {
 
 	first := held(t, rig.publishFrom(t, sender, subject, key))
 	first.requireStatus(t, "the first publish", http.StatusOK)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	stored, err := readStored(ctx, rig.harness.client, subject)
+	stored, err := readStored(testwait.Context(t), rig.harness.client, subject)
 	if err != nil || len(stored) != 1 {
 		t.Fatalf("the stream holds %d copies on %s (%v), want the first publish's one", len(stored), subject, err)
 	}
@@ -129,7 +127,7 @@ func awaitARepeatStoredOnceForgotten(t *testing.T, rig *senderLimitRig, sender, 
 	t.Helper()
 	var fresh heldAnswer
 	cutAt := time.Now()
-	if !testwait.Holds(listenerWaitBound(t), testwait.Poll, func() bool {
+	if !testwait.HeldBeforeGiveUp(t, func() bool {
 		fresh = held(t, rig.publishFrom(t, sender, subject, key))
 		return fresh.status == http.StatusOK && !fresh.Duplicate
 	}) {

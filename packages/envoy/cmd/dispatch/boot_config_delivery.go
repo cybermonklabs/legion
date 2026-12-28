@@ -7,25 +7,13 @@ import (
 	"strings"
 )
 
-// The two things DISPATCH_TEST_DELIVERY_COMMIT has a test process do inside the transaction of a
-// write that makes a delivery, after its write batch and before its commit.
 const (
-	// deliveryCommitHold logs deliveryHoldMessage and blocks until the request ends, so a run can
-	// kill the process between its delivery intents and its commit.
-	deliveryCommitHold = "hold"
-	// deliveryCommitRollback fails there, so the write rolls back.
+	deliveryCommitHold     = "hold"
 	deliveryCommitRollback = "rollback"
 )
 
-// deliveryHoldMessage is the one line a held delivery write logs, which an end-to-end run waits
-// for before it kills the process (scripts/e2e/dispatch-delivery-intents.sh).
 const deliveryHoldMessage = "test hold: delivery write held before commit"
 
-// testHookDeliveryCommit reads the test-only DISPATCH_TEST_DELIVERY_COMMIT into target, leaving
-// target as it is when the setting is unset. It is refused without DISPATCH_TEST_HOOKS=1, as
-// every other test hook is, and so is any value but hold and rollback: a word meant as one of
-// them in another spelling would leave every delivery write committing, which is what such a run
-// is testing it does not do.
 func testHookDeliveryCommit(env settingValues, testHooksEnabled bool, target *string) error {
 	const name = "DISPATCH_TEST_DELIVERY_COMMIT"
 	raw := strings.TrimSpace(env.get(name))
@@ -42,10 +30,6 @@ func testHookDeliveryCommit(env settingValues, testHooksEnabled bool, target *st
 	return nil
 }
 
-// beforeDeliveryCommit is what boot.DeliveryCommit makes of every delivery write's seam
-// (api.Deps.BeforeDeliveryCommit): nil for the commit every deployment makes, the hold, or the
-// rollback. The hold returns the request's own error once that request ends, so the write rolls
-// back rather than committing after its client has gone.
 func beforeDeliveryCommit(mode string) func(context.Context, string, string) error {
 	switch mode {
 	case deliveryCommitHold:

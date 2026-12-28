@@ -1,6 +1,5 @@
 import { sessionAnswersFailureLine } from "@legion/envoy-client/session-answers";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
-import { ANSWERS_SENT_ENTRY } from "../src/session-answers-context";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { MESSAGE_TAKEN_ENTRY } from "../src/untaken-messages";
 
@@ -174,7 +173,7 @@ export function storedSession(
     if (step % 48 === 0) {
       put({
         type: "custom",
-        customType: ANSWERS_SENT_ENTRY,
+        customType: "envoy-answers-sent",
         data: {
           after: `toolResult@${time}#${call}`,
           blocks: [sessionAnswersFailureLine("Dispatch did not answer"), words(300, step)],

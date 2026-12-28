@@ -16,8 +16,8 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -742,6 +742,7 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 	holdRoomsResident(t, service)
 	stop := testwait.Context(t)
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := docstest.Shutdown(t, stop, service); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}

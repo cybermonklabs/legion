@@ -18,12 +18,12 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
@@ -232,7 +232,8 @@ func (h *harness) startListener(options ...cistore.Option) {
 	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
 	options = append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
-		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary), cistore.WithMergeWindowApp(h.mergeWindowApp)}, options...)
+		cistore.WithClock(clocktest.TimeoutsAtGiveUp(h.t, h.ciClock)), cistore.WithVerify(h.verify),
+		cistore.WithSummaryObserver(h.summary), cistore.WithMergeWindowApp(h.mergeWindowApp), cistore.WithVerdictApp(h.verdict)}, options...)
 	listener := listenertest.OpenCIStore(h.t, bustest.Fixture(h.bus.Conn), options...)
 	ci, err := bus.OpenKeyValue(h.giveUp, h.bus.Conn, h.bus.JS(), bus.CIStateBucket)
 	if err != nil {
@@ -309,6 +310,13 @@ func (h *harness) replica() *Reconciler {
 		Pace:         0,
 		now:          h.ciClock.Now,
 	}
+}
+
+func (h *harness) restart() {
+	h.t.Helper()
+	fresh := h.replica()
+	fresh.Logger, fresh.now = h.reconciler.Logger, h.reconciler.now
+	h.reconciler = fresh
 }
 
 var longAgo = time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
@@ -397,6 +405,13 @@ func (h *harness) firstRunReads(from int, pulls ...fakePull) []int64 {
 func (h *harness) pass() {
 	h.t.Helper()
 	h.reconciler.Pass(h.ctx)
+}
+
+func (h *harness) clearLimits() {
+	h.t.Helper()
+	if _, err := h.pool.Exec(h.ctx, `delete from github_rate_limits`); err != nil {
+		h.t.Fatalf("clear the rate limits: %v", err)
+	}
 }
 
 func (h *harness) subscribe() *nats.Subscription {

@@ -1,12 +1,15 @@
+import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { text } from "node:stream/consumers";
 import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { type StackBus, stackBus } from "./harness-bus";
 import { githubEventsRun, webhookSecretVariable } from "./harness-github-events";
 import { type HarnessListener, harnessSigningKey } from "./harness-listeners";
@@ -16,7 +19,13 @@ import {
   type StackDatabase,
   stackPostgres,
 } from "./harness-postgres";
-import { harnessProcessCount, isDispatchProcess } from "./harness-processes";
+import {
+  harnessProcessCount,
+  isDispatchProcess,
+  servesThisTree,
+  webDistOf,
+} from "./harness-processes";
+import { directoryKey, reaperStarted, reapIfAbandoned, stopReaping } from "./harness-reaper";
 import { harnessSignIn } from "./harness-signin";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
@@ -28,6 +37,35 @@ import {
 import { armsStopListener } from "./signal-ignores";
 
 const named = "e2e/harness-pool.ts";
+const execFileAsync = promisify(execFile);
+const dispatchPackage = fileURLToPath(new URL("..", import.meta.url));
+const envoyDirectory = fileURLToPath(new URL("../../envoy", import.meta.url));
+const migrateDatabase = fileURLToPath(new URL("./migrate-database.sh", import.meta.url));
+
+function templateMigration(env: NodeJS.ProcessEnv): ((url: string) => Promise<void>) | undefined {
+  const server = (env.DISPATCH_E2E_SERVER_BIN ?? "").trim();
+  if (server === "" || env.DISPATCH_E2E_IDENTITY === "iap") return undefined;
+  if (harnessProcessCount === 2 && !servesThisTree("b")) return undefined;
+  const settings = Object.fromEntries(
+    Object.entries(env).filter(([name]) => !/^(DISPATCH|ENVOY|NATS)_/.test(name))
+  );
+  const rule = env.DISPATCH_PARENT_STATUS_RULE_PROJECTS;
+  const exports = rule === undefined ? [] : [`DISPATCH_PARENT_STATUS_RULE_PROJECTS=${rule}`];
+  return async (url) => {
+    try {
+      await execFileAsync(
+        "bash",
+        [migrateDatabase, resolve(dispatchPackage, server), url, webDistOf("a"), ...exports],
+        { cwd: envoyDirectory, env: settings, maxBuffer: 64 * 1024 * 1024 }
+      );
+    } catch (error) {
+      throw new Error(
+        "The Dispatch e2e harness cannot start: the stacks' Postgres template did not take this " +
+          `build's migrations (e2e/migrate-database.sh): ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  };
+}
 
 export interface Stack {
   readonly index: number;
@@ -38,6 +76,8 @@ export interface StackPoolOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly bus?: boolean;
   readonly listeners?: readonly HarnessListener[];
+  readonly databaseTemplate?: string;
+  readonly signal?: AbortSignal;
 }
 
 interface ControlServer {
@@ -73,7 +113,18 @@ type TerminatingSignal = (typeof terminatingSignals)[number];
 
 async function terminate(signal: TerminatingSignal): Promise<void> {
   stopping.abort();
-  if (starting !== undefined) await Promise.race([starting, sleep(terminateGraceMs)]);
+  const failure =
+    starting === undefined
+      ? undefined
+      : await Promise.race([starting, sleep(terminateGraceMs).then(() => undefined)]);
+  if (failure !== undefined) {
+    try {
+      writeSync(
+        2,
+        `${named}: the start ended: ${failure instanceof Error ? failure.message : String(failure)}\n`
+      );
+    } catch {}
+  }
   await stopStacks(true, false);
   process.kill(process.pid, signal);
 }
@@ -226,24 +277,35 @@ async function startControlServer(control: HarnessProcessControl): Promise<Contr
     );
   };
 
+  let closing = false;
+  const inFlight = new Set<Promise<void>>();
   const server = createServer((req, res) => {
-    handle(req, res).catch((error: unknown) => {
-      if (!res.headersSent) {
-        sendControl(res, 500, error instanceof Error ? error.message : String(error));
-      } else {
-        res.end();
-      }
-    });
+    if (closing) {
+      sendControl(res, 503, "The Dispatch test stack is stopping.");
+      return;
+    }
+    const operation = handle(req, res)
+      .catch((error: unknown) => {
+        if (!res.headersSent) {
+          sendControl(res, 500, error instanceof Error ? error.message : String(error));
+        } else {
+          res.end();
+        }
+      })
+      .finally(() => inFlight.delete(operation));
+    inFlight.add(operation);
   });
+  server.keepAliveTimeout = 0;
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   const { port } = server.address() as AddressInfo;
   return {
     close: async () => {
+      closing = true;
       const closed = Promise.withResolvers<void>();
       server.close(() => closed.resolve());
       server.closeAllConnections?.();
-      await closed.promise;
+      await Promise.allSettled([closed.promise, ...inFlight]);
     },
     port,
   };
@@ -296,8 +358,9 @@ function clearRunDir(keepLogs: boolean): void {
     keepLogs &&
     (process.env.DISPATCH_E2E_KEEP_LOGS === "1" ||
       stacks.some((stack) => stack.logDir !== undefined));
+  const entries = keep ? entriesOf(root) : [];
   const removed = keep
-    ? readdirSync(root).flatMap((entry) => [
+    ? (entries ?? []).flatMap((entry) => [
         join(root, entry, "pgdata"),
         join(root, entry, "nats-store"),
       ])
@@ -309,32 +372,90 @@ function clearRunDir(keepLogs: boolean): void {
       console.error(`${named}: ${path} is left behind: ${(error as Error).message}`);
     }
   }
-  if (keep) console.error(`${named}: the stacks' logs are in ${root}`);
+  stopReaping(directoryKey(root));
+  if (keep && entries !== undefined) console.error(`${named}: the stacks' logs are in ${root}`);
+}
+
+function entriesOf(root: string): string[] | undefined {
+  try {
+    return readdirSync(root);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+function reapRunDir(root: string, count: number): void {
+  const command =
+    count === 1
+      ? ["rm", "-rf", "--", root]
+      : [
+          "find",
+          root,
+          "-mindepth",
+          "2",
+          "-maxdepth",
+          "2",
+          "(",
+          "-name",
+          "pgdata",
+          "-o",
+          "-name",
+          "nats-store",
+          ")",
+          "-exec",
+          "rm",
+          "-rf",
+          "--",
+          "{}",
+          "+",
+        ];
+  reapIfAbandoned(directoryKey(root), { commands: [command] });
 }
 
 export async function startStacks(
   count: number,
   options: StackPoolOptions = {}
 ): Promise<readonly Stack[]> {
+  const abort = () => stopping.abort();
+  if (options.signal?.aborted === true) throw new Interrupted();
+  options.signal?.addEventListener("abort", abort, { once: true });
   const start = startPool(count, options);
-  starting = start.catch(() => undefined);
+  starting = start.then(
+    () => undefined,
+    (error: unknown) => error ?? new Error("the start rejected with nothing")
+  );
   try {
     return await start;
   } finally {
+    options.signal?.removeEventListener("abort", abort);
     starting = undefined;
   }
 }
 
 async function startPool(count: number, options: StackPoolOptions): Promise<readonly Stack[]> {
   const env = options.env ?? process.env;
-  watchSignals();
+  if (options.signal === undefined) watchSignals();
   try {
     const given = (env.DATABASE_URL ?? "").trim();
+    await reaperStarted();
     runDir = mkdtempSync(join(tmpdir(), "dispatch-e2e-run-"));
+    reapRunDir(runDir, count);
     const postgres =
       count === 1 && given !== ""
         ? undefined
-        : stackPostgres({ dir: runDir, env, run: String(process.pid) });
+        : stackPostgres({
+            dir: runDir,
+            env,
+            prepare: templateMigration(env),
+            templateArchive: options.databaseTemplate,
+            run: String(process.pid),
+          });
+    if (options.databaseTemplate && postgres === undefined) {
+      throw new Error(
+        "preparing a Postgres template requires a private Postgres, not DATABASE_URL"
+      );
+    }
     if (count > 1 && postgres === undefined) {
       throw new Error(
         `${count} Playwright workers run ${count} stacks, each with a Postgres of its own, so ` +
@@ -375,6 +496,7 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
         }
         harness = await startHarness({
           env: own,
+          label: `stack ${index}`,
           listeners: options.listeners,
           logDir,
           processLogDir,
@@ -395,8 +517,9 @@ async function startPool(count: number, options: StackPoolOptions): Promise<read
           logDir,
         });
       } catch (error) {
-        await control?.close();
+        const closed = Promise.allSettled([control?.close()]);
         await harness?.stop();
+        await closed;
         await stackOwnBus?.stop();
         await database?.stop(true);
         throw error;
@@ -456,8 +579,9 @@ export function stopStacks(
 
 async function stopEveryStack(keepLogs: boolean, printContainerLogs: boolean): Promise<void> {
   stopped = true;
-  await Promise.allSettled(stacks.map((stack) => stack.control?.close()));
+  const closed = Promise.allSettled(stacks.map((stack) => stack.control?.close()));
   await Promise.allSettled(stacks.map((stack) => stack.harness.stop()));
+  await closed;
   await Promise.allSettled(stacks.map((stack) => stack.bus?.stop()));
   await Promise.allSettled(stacks.map((stack) => stack.database?.stop(printContainerLogs)));
   clearRunDir(keepLogs);

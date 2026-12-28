@@ -8,19 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// TestATradeUnderASignInRecordingNoAccountEndsItsCredentialAndSessions: a sign-in from before
-// migration 0047 records no account, so the sessions enrolled under its launcher credential might
-// be any account's. Where the broker asks Dispatch (store.SignInTrade.EndUnrecorded, which
-// cmd/cipherd sets with BROKER_PROJECT_ACCESS_URL), a trade under its key ends that sign-in
-// (store.RecordPersonSignIn) and, in
-// the same transaction, the credential it held and every session enrolled under it, the grant
-// revoked and the pending request cancelled, as revoking the sign-in does, each naming
-// NoAccountSignInActor; the trade's own sign-in records its account. Left live, those sessions
-// would go on reading on that box after a revoke of the account that enrolled them, which no
-// longer finds a row that recorded it or none.
-//
-// Control: adopt the row in place, as the previous head did (the credential and the session stay
-// live).
 func TestATradeUnderASignInRecordingNoAccountEndsItsCredentialAndSessions(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -79,15 +66,6 @@ func TestATradeUnderASignInRecordingNoAccountEndsItsCredentialAndSessions(t *tes
 	}
 }
 
-// TestATradeUnderASignInRecordingNoAccountKeepsItWithoutDispatch: where the broker does not ask
-// Dispatch (store.SignInTrade.EndUnrecorded false, BROKER_PROJECT_ACCESS_URL unset), a trade under
-// the key of a sign-in from before migration 0047 is that sign-in's, as before the release: the
-// row stays, recording no account, and the credential it held, its session, the session's grant
-// and its pending request all stay live. A revoke of any account at the address still ends that
-// row, since it records none (store.SubjectSignInsTx).
-//
-// Control: end the row whatever EndUnrecorded says (store.RecordPersonSignIn's delete without
-// its `$4`); the credential is revoked and this test fails.
 func TestATradeUnderASignInRecordingNoAccountKeepsItWithoutDispatch(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
@@ -146,14 +124,6 @@ func TestATradeUnderASignInRecordingNoAccountKeepsItWithoutDispatch(t *testing.T
 	}
 }
 
-// TestATradeUnderASignInRecordingNoAccountLeavesAnotherCredentialOfItsKey: the credential a trade
-// ends with a sign-in recording no account is that sign-in's own, the one its trades minted under
-// the subject google.PersonSubject names, found by key and subject. A live credential holding
-// the same key under another subject (a machine login that came to hold the key once the
-// sign-in's own credential ended, since the database lets one live credential hold a key) is not
-// the sign-in's, and the trade leaves it and its sessions alone.
-//
-// Control: the credential found by key alone, as round 11 did; the machine login is revoked.
 func TestATradeUnderASignInRecordingNoAccountLeavesAnotherCredentialOfItsKey(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()

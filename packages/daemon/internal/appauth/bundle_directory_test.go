@@ -11,13 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
-// Every installed owner's directory holds that owner's installation-wide lease. A resolving
-// rename gives an owner with no installation an alias for the moved-to owner's lease, but never
-// replaces a lease when the old owner has its own installation.
-//
-// The project serves cybermonklabs/legion, cybermonklabs/tools and sjawhar/tools, and the pair
-// sjawhar/legion -> cybermonklabs/legion resolves. Both accounts have installations, so each
-// directory holds its own owner's lease whichever repository the issue is recorded on.
 func TestEveryDirectoryHoldsTheLeaseOfTheOwnerItsNameMeans(t *testing.T) {
 	names := []string{"cybermonklabs/legion", "cybermonklabs/tools", "sjawhar/tools"}
 	served := servesOneOf(names...)

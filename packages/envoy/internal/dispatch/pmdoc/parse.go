@@ -15,6 +15,7 @@ import (
 	"github.com/yuin/goldmark/parser"
 	"github.com/yuin/goldmark/util"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -223,13 +224,8 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 }
 
 func LineFeeds(text string) string {
-	if !strings.Contains(text, "\r") {
-		return text
-	}
-	return lineEndings.Replace(text)
+	return lineending.ToLF(text)
 }
-
-var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
 
 func loneCRsAsLineFeeds(source []byte) bool {
 	wrote := false
@@ -255,18 +251,18 @@ func LineFeedAttrs(attrs map[string]any) map[string]any {
 	for name, value := range attrs {
 		switch value := value.(type) {
 		case string:
-			out[name] = LineFeeds(value)
+			out[name] = lineending.ToLF(value)
 		case []string:
 			items := make([]string, len(value))
 			for index, item := range value {
-				items[index] = LineFeeds(item)
+				items[index] = lineending.ToLF(item)
 			}
 			out[name] = items
 		case []any:
 			items := make([]any, len(value))
 			for index, item := range value {
 				if text, ok := item.(string); ok {
-					item = LineFeeds(text)
+					item = lineending.ToLF(text)
 				}
 				items[index] = item
 			}
@@ -708,7 +704,7 @@ func textOutside(paragraph ast.Node, source []byte) string {
 	return rest
 }
 
-func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, bool, error) {
+func parseTableRows(markdown string, width int, labels []string, budget *WriteBudget) ([]*Node, bool, error) {
 	if width == 0 {
 		return nil, false, nil
 	}
@@ -735,12 +731,23 @@ func parseTableRows(markdown string, width int, budget *WriteBudget) ([]*Node, b
 
 	header := syntheticTableHeader(width)
 	firstLine := 1 + strings.Count(markdown[:start], "\n") - strings.Count(header, "\n")
-	parsed, err := parseStampedAt(header+markdown[start:end]+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, mintBlockID)
+	parse := func(rows string, budget *WriteBudget) (*Node, error) {
+		return parseStampedAt(header+rows+"\n", origin{line: firstLine, server: len(header)}, keepLeadingMark, budget, mintBlockID)
+	}
+	before := *budget
+	parsed, err := parse(markdown[start:end], budget)
 	if wide := (wideRow{}); errors.As(err, &wide) && wide.firstBlock {
 		return nil, true, fmt.Errorf("%w: got %d cells, table has %d", ErrTableWidth, wide.cells, wide.width)
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	if referred := referredLabels(markdown[start:end], labels); len(referred) > 0 {
+		if doc, err := parse(WithStandInDefinitions(markdown[start:end], referred), &before); err == nil {
+			if kept, ok := withoutStandIns(doc, referred); ok && sameButReferences(parsed.Children, kept.Children) {
+				parsed, *budget = kept, before
+			}
+		}
 	}
 	if len(parsed.Children) != 1 || parsed.Children[0].Type != "table" {
 		return nil, false, nil

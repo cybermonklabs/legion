@@ -17,8 +17,8 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/shapetest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -120,7 +120,7 @@ func TestReducingTheLargestRegistrationInProductionWeighsEachPairOnce(t *testing
 	for index, filter := range reduced {
 		filters[index] = filter.subject
 	}
-	if want := SessionConsumerFilters(topics); !slices.Equal(filters, want) {
+	if want := SessionConsumerFilters(nil, topics); !slices.Equal(filters, want) {
 		t.Fatalf("the pass reduced here gives %d filters and SessionConsumerFilters %d: this case is not weighing the list SessionConsumerFilters reduces", len(filters), len(want))
 	}
 	if subjects == len(filters) {
@@ -219,18 +219,6 @@ func streamIDOf(t *testing.T, consumers *SessionConsumers) string {
 		t.Fatalf("stream id: %v", err)
 	}
 	return id
-}
-
-func consumerCreatedAt(t *testing.T, consumers *SessionConsumers, sessionID string) time.Time {
-	t.Helper()
-	info, err := consumers.Info(context.Background(), sessionID)
-	if err != nil {
-		t.Fatalf("read %s's consumer creation time: %v", sessionID, err)
-	}
-	if info.Created.IsZero() {
-		t.Fatalf("the server reported no creation time for %s's consumer", sessionID)
-	}
-	return info.Created
 }
 
 func pullSession(t *testing.T, consumers *SessionConsumers, sessionID string) *SessionPull {
@@ -360,15 +348,15 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
-	if start != (SessionConsumerStart{Name: fixedName(t, "ses_settings"), CreatedAt: consumerCreatedAt(t, consumers, "ses_settings"), Created: true, StartSeq: 1, StreamID: streamIDOf(t, consumers)}) {
-		t.Fatalf("Ensure of a new consumer on an empty stream = %+v, want created at 1 with no gap", start)
-	}
 	var info *jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		info, err = consumers.Info(ctx, "ses_settings")
 		return err
 	}); err != nil {
 		t.Fatalf("info: %v", err)
+	}
+	if start != (SessionConsumerStart{Name: fixedName(t, "ses_settings"), Created: true, StartSeq: 1, StreamID: streamIDOf(t, consumers), CreatedAt: info.Created}) {
+		t.Fatalf("Ensure of a new consumer on an empty stream = %+v, want created at 1 with no gap, naming the consumer it created", start)
 	}
 	config := info.Config
 	if config.Durable != "s-ses_settings" {
@@ -395,16 +383,26 @@ func TestEnsureCreatesTheConsumerWithTheSessionSettings(t *testing.T) {
 	if config.Replicas != 0 {
 		t.Errorf("replicas = %d, want 0 (the stream's)", config.Replicas)
 	}
-	if want := []string{"notifications.agent.*.ses_settings", contracts.LegacyAgentSubject("ses_settings"), "notifications.github.o.r.>"}; !slices.Equal(config.FilterSubjects, want) {
+	if want := []string{
+		"notifications.agent.*.ses_settings",
+		contracts.LegacyAgentSubject("ses_settings"),
+		"notifications.dispatch.agent.*.ses_settings",
+		"notifications.envoy.brokerwake.ses_settings",
+		"notifications.envoy.notice.*.ses_settings",
+		"notifications.github._._.merge_state.ses_settings.>",
+		"notifications.github.o.r.>",
+	}; !slices.Equal(config.FilterSubjects, want) {
 		t.Errorf("filters = %q, want %q", config.FilterSubjects, want)
 	}
 
 	var again SessionConsumerStart
-	if err := madeAgainOnceBack(ctx, func() (err error) {
+	againErr := madeAgainOnceBack(ctx, func() (err error) {
 		again, err = consumers.Ensure(ctx, "ses_settings", []string{contracts.LegacyAgentSubject("ses_settings"), "notifications.github.o.r.>"}, 0)
 		return err
-	}); err != nil || again != (SessionConsumerStart{Name: fixedName(t, "ses_settings"), CreatedAt: info.Created, StartSeq: config.OptStartSeq}) {
-		t.Fatalf("Ensure of a consumer as it stands = %+v, %v; want nothing done and its start %d", again, err, config.OptStartSeq)
+	})
+	want := SessionConsumerStart{Name: fixedName(t, "ses_settings"), StartSeq: config.OptStartSeq, PriorDelivered: info.Delivered.Stream, PriorCreated: info.Created, PriorSent: info.Delivered.Consumer, CreatedAt: info.Created}
+	if againErr != nil || again != want {
+		t.Fatalf("Ensure of a consumer as it stands = %+v, %v; want %+v, nothing done and its start %d", again, againErr, want, config.OptStartSeq)
 	}
 }
 
@@ -445,8 +443,10 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: info.Created, StartSeq: last + 1, StreamID: streamIDOf(t, consumers), AckFloor: last}) {
-		t.Fatalf("RestartAtFloor of a consumer that delivered nothing = %+v, want it kept at %d with no gap", start, last+1)
+	want := SessionConsumerStart{Name: fixedName(t, session), StartSeq: last + 1, StreamID: streamIDOf(t, consumers), AckFloor: last, LastSeq: last,
+		PriorDelivered: info.Delivered.Stream, PriorCreated: info.Created, PriorSent: info.Delivered.Consumer, CreatedAt: info.Created}
+	if start != want {
+		t.Fatalf("RestartAtFloor of a consumer that delivered nothing = %+v, want %+v, it kept at %d with no gap", start, want, last+1)
 	}
 
 	held := publishStored(t, owner, agent, "held")
@@ -610,8 +610,10 @@ func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: before.Created, StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written}) {
-		t.Fatalf("RestartAtFloor with nothing awaiting an ack = %+v, want the consumer kept at %d", start, written+1)
+	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, LastSeq: written,
+		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: before.Created}
+	if start != kept {
+		t.Fatalf("RestartAtFloor with nothing awaiting an ack = %+v, want %+v, the consumer kept at %d", start, kept, written+1)
 	}
 	var after *jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -677,15 +679,17 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testi
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: held, StreamID: streamIDOf(t, consumers)}) {
-		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want the consumer created again at %d", start, held)
-	}
 	var after *jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		after, err = consumers.Info(ctx, session)
 		return err
 	}); err != nil {
 		t.Fatalf("info after the restart: %v", err)
+	}
+	recreated := SessionConsumerStart{Name: fixedName(t, session), Created: true, StartSeq: held, StreamID: streamIDOf(t, consumers), AckFloor: held - 1, Redeliver: true, LastSeq: held,
+		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: after.Created}
+	if start != recreated {
+		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want %+v, the consumer created again at %d, reported as a recreation for the message awaiting an ack", start, recreated, held)
 	}
 	if after.Created.Equal(before.Created) {
 		t.Fatalf("the consumer created at %s was kept, want it created again", before.Created)
@@ -764,6 +768,7 @@ func TestAStartBelowTheStreamsFirstSequenceIsAGap(t *testing.T) {
 			t.Fatalf("delete %d: %v", seq, err)
 		}
 	}
+	before := consumerInfo(t, consumers, session)
 	var start SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		start, err = consumers.RestartAtFloor(ctx, session, []string{agent})
@@ -771,8 +776,10 @@ func TestAStartBelowTheStreamsFirstSequenceIsAGap(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers)}) {
-		t.Fatalf("RestartAtFloor below the stream's first sequence = %+v, want it kept at %d with a gap", start, gone[0])
+	kept := SessionConsumerStart{Name: fixedName(t, session), StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers), AckFloor: gone[0] - 1, LastSeq: last,
+		PriorDelivered: before.Delivered.Stream, PriorCreated: before.Created, PriorSent: before.Delivered.Consumer, CreatedAt: before.Created}
+	if start != kept {
+		t.Fatalf("RestartAtFloor below the stream's first sequence = %+v, want %+v, it kept at %d with a gap", start, kept, gone[0])
 	}
 
 	var seeded SessionConsumerStart
@@ -782,8 +789,9 @@ func TestAStartBelowTheStreamsFirstSequenceIsAGap(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ensure seeded: %v", err)
 	}
-	if seeded != (SessionConsumerStart{Name: fixedName(t, "ses_seeded"), CreatedAt: consumerCreatedAt(t, consumers, "ses_seeded"), Created: true, StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers)}) {
-		t.Fatalf("Ensure seeded below the stream's first sequence = %+v, want created at %d with a gap", seeded, gone[0])
+	if want := (SessionConsumerStart{Name: fixedName(t, "ses_seeded"), Created: true, StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers), AckFloor: gone[0] - 1, LastSeq: last,
+		CreatedAt: consumerInfo(t, consumers, "ses_seeded").Created}); seeded != want {
+		t.Fatalf("Ensure seeded below the stream's first sequence = %+v, want %+v, created at %d with a gap", seeded, want, gone[0])
 	}
 	var held SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -820,6 +828,10 @@ func TestRestartsAtOnceReportEachGap(t *testing.T) {
 		}
 	}
 	streamID := streamIDOf(t, consumers)
+	before := make([]*jetstream.ConsumerInfo, sessions)
+	for i := range ids {
+		before[i] = consumerInfo(t, consumers, ids[i])
+	}
 	starts := make([]SessionConsumerStart, sessions)
 	errs := make([]error, sessions)
 	var wg sync.WaitGroup
@@ -833,7 +845,8 @@ func TestRestartsAtOnceReportEachGap(t *testing.T) {
 	}
 	wg.Wait()
 	for i := range ids {
-		want := SessionConsumerStart{Name: fixedName(t, ids[i]), CreatedAt: consumerCreatedAt(t, consumers, ids[i]), StartSeq: seqs[i], Gap: i < gone, StreamID: streamID, AckFloor: seqs[i] - 1}
+		want := SessionConsumerStart{Name: fixedName(t, ids[i]), StartSeq: seqs[i], Gap: i < gone, StreamID: streamID, AckFloor: seqs[i] - 1, LastSeq: seqs[sessions-1],
+			PriorDelivered: before[i].Delivered.Stream, PriorCreated: before[i].Created, PriorSent: before[i].Delivered.Consumer, CreatedAt: before[i].Created}
 		if errs[i] != nil || starts[i] != want {
 			t.Errorf("RestartAtFloor of %s = %+v, %v; want %+v", ids[i], starts[i], errs[i], want)
 		}
@@ -1019,11 +1032,95 @@ func TestEnsureAddsAFilterAtTheConsumersPosition(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("info: %v", err)
 	}
-	if want := []string{"notifications.agent.*." + session, agent}; !slices.Equal(info.Config.FilterSubjects, want) {
-		t.Fatalf("filters after UpdateFilter = %q, want only %s in both forms", info.Config.FilterSubjects, agent)
+	want := []string{
+		"notifications.agent.*." + session,
+		agent,
+		"notifications.dispatch.agent.*." + session,
+		"notifications.envoy.brokerwake." + session,
+		"notifications.envoy.notice.*." + session,
+		"notifications.github._._.merge_state." + session + ".>",
+	}
+	if !slices.Equal(info.Config.FilterSubjects, want) {
+		t.Fatalf("filters after UpdateFilter = %q, want only %s in both forms and the session's other own subjects, %q", info.Config.FilterSubjects, agent, want)
 	}
 	if err := madeAgainOnceBack(ctx, func() error { return consumers.UpdateFilter(ctx, "ses_missing", []string{agent}) }); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("UpdateFilter of a missing consumer = %v, want ErrSessionConsumerNotFound", err)
+	}
+}
+
+// TestAFilterChangeCountsAMessageTwoKeptFiltersMatchOnce holds the passed-over count of a filter
+// change whose kept filters overlap in part, where a message a follow and an own form both match is
+// kept once: it is taken off the count once, and an overlap that another contains is left out of
+// the counting consumer, whose create the server would refuse. A change that drops no filter
+// reports nothing.
+func TestAFilterChangeCountsAMessageTwoKeptFiltersMatchOnce(t *testing.T) {
+	t.Parallel()
+	const session = "ses_passed_over_once"
+	const everyDispatch, infraForms, infra = "notifications.dispatch.>", "notifications.dispatch.agent.INFRA.>", "notifications.dispatch.*.INFRA.>"
+	const ownForm, otherIssue = "notifications.dispatch.agent.INFRA." + session, "notifications.dispatch.issue.OTHER.OTHER-1.comment.created"
+	for _, row := range []struct {
+		name            string
+		before, follows []string
+		stored          []string
+		want            map[string]uint64
+	}{
+		{"one message passed over, one matched by both kept filters", []string{everyDispatch}, []string{infra}, []string{ownForm, otherIssue}, map[string]uint64{everyDispatch: 1}},
+		{"two messages passed over, one matched by both kept filters", []string{everyDispatch}, []string{infra}, []string{ownForm, otherIssue, otherIssue}, map[string]uint64{everyDispatch: 2}},
+		{"two overlaps with the dropped filter that are one subject", []string{infraForms}, []string{"notifications.dispatch.*.INFRA." + session}, []string{ownForm, "notifications.dispatch.agent.INFRA.ses_b"}, map[string]uint64{infraForms: 1}},
+		{"the same follow, from its own filters to the session's", followFilters(session, []string{infra}), []string{infra}, []string{ownForm, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created"}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			owner, consumers := sessionConsumersOnStream(t)
+			addSessionConsumer(t, owner.JS(), session, row.before, 1)
+			for _, subject := range row.stored {
+				publishStored(t, owner, subject, "pending at the change")
+			}
+			var reports []map[string]uint64
+			consumers.SetNarrowed(func(_ string, passedOver map[string]uint64, _ bool) {
+				reports = append(reports, maps.Clone(passedOver))
+			})
+			if err := consumers.UpdateFilter(testwait.Context(t), session, row.follows); err != nil {
+				t.Fatalf("change the filters: %v", err)
+			}
+			switch {
+			case row.want == nil && len(reports) != 0:
+				t.Fatalf("the change reported %v passed over, want nothing", reports)
+			case row.want != nil && (len(reports) != 1 || !maps.Equal(reports[0], row.want)):
+				t.Fatalf("the change reported %v passed over, want %v once", reports, row.want)
+			}
+		})
+	}
+}
+
+// TestAFilterChangeWhoseOverlapGoesUncountedReportsNoNumber holds a dropped filter whose own messages
+// are counted and whose overlap with a kept filter is not, since the second counting consumer is
+// refused: the count is unknown, and the change reports nothing rather than the whole of it.
+func TestAFilterChangeWhoseOverlapGoesUncountedReportsNoNumber(t *testing.T) {
+	t.Parallel()
+	const session, everyDispatch, infra = "ses_passed_over_unknown", "notifications.dispatch.>", "notifications.dispatch.*.INFRA.>"
+	owner, consumers := sessionConsumersOnStream(t)
+	addSessionConsumer(t, owner.JS(), session, []string{everyDispatch}, 1)
+	publishStored(t, owner, "notifications.dispatch.issue.INFRA.INFRA-1.comment.created", "kept by the change")
+	var reports []map[string]uint64
+	consumers.SetNarrowed(func(_ string, passedOver map[string]uint64, _ bool) {
+		reports = append(reports, maps.Clone(passedOver))
+	})
+	counts := 0
+	consumers.SetCreateFault(func(consumer string) error {
+		if !strings.HasPrefix(consumer, passedOverConsumerPrefix) {
+			return nil
+		}
+		if counts++; counts == 2 {
+			return errors.New("the overlap's counting consumer is refused")
+		}
+		return nil
+	})
+	if err := consumers.UpdateFilter(testwait.Context(t), session, []string{infra}); err != nil {
+		t.Fatalf("change the filters: %v", err)
+	}
+	if counts != 2 || len(reports) != 0 {
+		t.Fatalf("%d counting consumers were asked for and the change reported %v; want 2 and nothing, since the count is unknown", counts, reports)
 	}
 }
 
@@ -1072,15 +1169,12 @@ func TestAConsumerCreatedAgainAtTheRecordedFloorHandsBackNothingTheSessionAcked(
 		info.AckFloor.Stream, info.Delivered.Stream, info.NumAckPending, ackFloor(info))
 
 	waitForStoredState(t, owner, session)
-	var floor uint64
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		floor, err = consumers.Delete(ctx, session, nil)
-		return err
-	}); err != nil {
+	deleted, err := deleteOnceBack(ctx, consumers, session, nil)
+	if err != nil {
 		t.Fatalf("delete: %v", err)
 	}
-	if floor != last {
-		t.Fatalf("the delete recorded floor %d, want %d, everything the session acked", floor, last)
+	if want := (SessionConsumerDelete{Floor: last, Deleted: true}); deleted != want {
+		t.Fatalf("the delete answered %+v, want %+v: the floor recorded is everything the session acked, and the consumer owed nothing", deleted, want)
 	}
 	var created SessionConsumerStart
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -1484,10 +1578,21 @@ func TestSessionsWithoutAConsumer(t *testing.T) {
 func TestSessionConsumersStreamID(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	var stored []uint64
+	for i := range 3 {
+		stored = append(stored, publishStored(t, owner, contracts.LegacyAgentSubject("ses_stream_id"), fmt.Sprintf("stored %d", i)))
+	}
+	if err := owner.JS().DeleteMsg(Stream, stored[0]); err != nil {
+		t.Fatalf("delete the stream's first message: %v", err)
+	}
 	info, err := owner.JS().StreamInfo(Stream)
 	if err != nil {
 		t.Fatalf("stream info: %v", err)
 	}
+	if info.State.FirstSeq != stored[1] {
+		t.Fatalf("the stream's first sequence is %d after its first message %d was deleted, want %d", info.State.FirstSeq, stored[0], stored[1])
+	}
+	want := info.Config.Metadata[StreamIDMetadataKey]
 	ctx := testwait.Context(t)
 	var id string
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -1496,8 +1601,12 @@ func TestSessionConsumersStreamID(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("stream id: %v", err)
 	}
-	if want := info.Config.Metadata[StreamIDMetadataKey]; id == "" || id != want {
+	if id == "" || id != want {
 		t.Fatalf("StreamID = %q, want %q", id, want)
+	}
+	id, first, err := consumers.StreamIDAndFirstSequence(context.Background())
+	if err != nil || id != want || first != info.State.FirstSeq {
+		t.Fatalf("StreamIDAndFirstSequence = %q, %d, %v; want %q and the stream's first sequence %d", id, first, err, want, info.State.FirstSeq)
 	}
 }
 
@@ -1658,7 +1767,9 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 		start, ok, err = consumers.KeepListed(ctx, kept, []string{contracts.LegacyAgentSubject(kept)}, listed[kept])
 		return err
 	})
-	if want := (SessionConsumerStart{Name: fixedName(t, kept), CreatedAt: listed[kept].Created, StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written}); err != nil || !ok || start != want {
+	want := SessionConsumerStart{Name: fixedName(t, kept), StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written, LastSeq: unacked,
+		PriorDelivered: listed[kept].Delivered.Stream, PriorCreated: listed[kept].Created, PriorSent: listed[kept].Delivered.Consumer, CreatedAt: listed[kept].Created}
+	if err != nil || !ok || start != want {
 		t.Fatalf("KeepListed of an acked consumer = %+v, %t, %v; want %+v kept, its AckFloor StartSeq-1", start, ok, err, want)
 	}
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -2226,7 +2337,7 @@ func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, sing
 	}); err != nil {
 		t.Fatalf("subscribe the stand-in list: %v", err)
 	}
-	if err := stand.FlushWithContext(testwait.Context(t)); err != nil {
+	if err := stand.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the stand-in list's subscription: %v", err)
 	}
 	return func() []int {
@@ -2238,20 +2349,26 @@ func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, sing
 
 func TestDeleteRemovesTheConsumerAndIsNoErrorWithoutOne(t *testing.T) {
 	t.Parallel()
-	_, consumers := sessionConsumersOnStream(t)
+	owner, consumers := sessionConsumersOnStream(t)
 	ctx := testwait.Context(t)
 	const session = "ses_deleted"
+	agent := contracts.LegacyAgentSubject(session)
 	if err := madeAgainOnceBack(ctx, func() error {
-		_, err := consumers.Ensure(ctx, session, []string{contracts.LegacyAgentSubject(session)}, 0)
+		_, err := consumers.Ensure(ctx, session, []string{agent}, 0)
 		return err
 	}); err != nil {
 		t.Fatalf("ensure: %v", err)
 	}
-	if err := madeAgainOnceBack(ctx, func() error {
-		_, err := consumers.Delete(ctx, session, nil)
-		return err
-	}); err != nil {
-		t.Fatalf("delete: %v", err)
+	publishStored(t, owner, agent, "owed 1")
+	publishStored(t, owner, agent, "owed 2")
+	var listed *jetstream.ConsumerInfo
+	waitUntil(t, "the consumer of "+session+" to count both messages stored for it as pending", func() (bool, string) {
+		listed = consumerInfo(t, consumers, session)
+		return listed.NumPending == 2, fmt.Sprintf("it counted %d", listed.NumPending)
+	})
+	deleted, err := deleteOnceBack(ctx, consumers, session, nil)
+	if want := (SessionConsumerDelete{Floor: 0, Deleted: true, Owed: 2}); err != nil || deleted != want {
+		t.Fatalf("Delete of a consumer that acked nothing and had two messages to deliver = %+v, %v; want %+v", deleted, err, want)
 	}
 	if err := madeAgainOnceBack(ctx, func() error {
 		_, err := consumers.Info(ctx, session)
@@ -2259,18 +2376,14 @@ func TestDeleteRemovesTheConsumerAndIsNoErrorWithoutOne(t *testing.T) {
 	}); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("the consumer's info after the delete = %v, want ErrSessionConsumerNotFound", err)
 	}
-	var floor uint64
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		floor, err = consumers.Delete(ctx, session, nil)
-		return err
-	}); err != nil || floor != 0 {
-		t.Fatalf("a second Delete of a consumer the stream no longer holds = %d, %v; want the floor 0 and no error", floor, err)
+	if deleted, err := deleteOnceBack(ctx, consumers, session, nil); err != nil || deleted != (SessionConsumerDelete{}) {
+		t.Fatalf("a second Delete of a consumer the stream no longer holds = %+v, %v; want the floor 0, nothing deleted, nothing owed and no error", deleted, err)
 	}
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		floor, err = consumers.Delete(ctx, "ses.dotted", nil)
-		return err
-	}); err != nil || floor != 0 {
-		t.Fatalf("Delete of a session id that names no consumer = %d, %v; want the floor 0 and no error", floor, err)
+	if deleted, err := deleteOnceBack(ctx, consumers, session, listed); err != nil || deleted != (SessionConsumerDelete{}) {
+		t.Fatalf("a Delete handed the info of a consumer since deleted = %+v, %v; want the floor 0 that info holds, nothing deleted, nothing owed and no error", deleted, err)
+	}
+	if deleted, err := deleteOnceBack(ctx, consumers, "ses.dotted", nil); err != nil || deleted != (SessionConsumerDelete{}) {
+		t.Fatalf("Delete of a session id that names no consumer = %+v, %v; want the floor 0, nothing deleted, nothing owed and no error", deleted, err)
 	}
 }
 
@@ -2281,13 +2394,8 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("precondition: the new client's consumer request was already answered")
 		}
-		ctx := testwait.Context(t)
-		var floor uint64
-		if err := madeAgainOnceBack(ctx, func() (err error) {
-			floor, err = consumers.Delete(ctx, "ses.no.consumer", nil)
-			return err
-		}); err != nil || floor != 0 {
-			t.Fatalf("Delete of an id that names no consumer = %d, %v; want 0, nil", floor, err)
+		if deleted, err := deleteOnceBack(testwait.Context(t), consumers, "ses.no.consumer", nil); err != nil || deleted != (SessionConsumerDelete{}) {
+			t.Fatalf("Delete of an id that names no consumer = %+v, %v; want the zero answer, nil", deleted, err)
 		}
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("a fixed-mode delete that sent no consumer request recorded an answer")
@@ -2298,13 +2406,8 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("precondition: the new client's consumer request was already answered")
 		}
-		ctx := testwait.Context(t)
-		var floor uint64
-		if err := madeAgainOnceBack(ctx, func() (err error) {
-			floor, err = consumers.Delete(ctx, "ses.no.consumer", nil)
-			return err
-		}); err != nil || floor != 0 {
-			t.Fatalf("Delete of a key the naming rule refuses = %d, %v; want 0, nil", floor, err)
+		if deleted, err := deleteOnceBack(testwait.Context(t), consumers, "ses.no.consumer", nil); err != nil || deleted != (SessionConsumerDelete{}) {
+			t.Fatalf("Delete of a key the naming rule refuses = %+v, %v; want the zero answer, nil", deleted, err)
 		}
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("a fresh-mode delete of a refused key recorded a consumer answer")
@@ -2315,13 +2418,8 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("precondition: the new client's consumer request was already answered")
 		}
-		ctx := testwait.Context(t)
-		var floor uint64
-		if err := madeAgainOnceBack(ctx, func() (err error) {
-			floor, err = consumers.Delete(ctx, "ses_no_selection_record", nil)
-			return err
-		}); err != nil || floor != 0 {
-			t.Fatalf("Delete of a session with no selection record = %d, %v; want 0, nil", floor, err)
+		if deleted, err := deleteOnceBack(testwait.Context(t), consumers, "ses_no_selection_record", nil); err != nil || deleted != (SessionConsumerDelete{}) {
+			t.Fatalf("Delete of a session with no selection record = %+v, %v; want the zero answer, nil", deleted, err)
 		}
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("a fresh-mode delete with no current consumer recorded a consumer answer")
@@ -2359,14 +2457,14 @@ func TestOnlyAConsumerRequestTheServerAnsweredIsRecorded(t *testing.T) {
 	})
 }
 
-func deleteAnsweredOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID string, listed *jetstream.ConsumerInfo) (floor uint64, answered, earlier bool, err error) {
+func deleteAnsweredOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID string, listed *jetstream.ConsumerInfo) (deleted SessionConsumerDelete, answered, earlier bool, err error) {
 	err = madeAgainOnceBack(ctx, func() error {
-		earlier = earlier || answered || floor != 0
+		earlier = earlier || answered || deleted != (SessionConsumerDelete{})
 		var callErr error
-		floor, answered, callErr = consumers.DeleteAnswered(ctx, sessionID, listed)
+		deleted, answered, callErr = consumers.DeleteAnswered(ctx, sessionID, listed)
 		return callErr
 	})
-	return floor, answered, earlier, err
+	return deleted, answered, earlier, err
 }
 
 func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
@@ -2374,15 +2472,15 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 	t.Run("fixed mode: not-found reply then no-call cleanup", func(t *testing.T) {
 		_, consumers := sessionConsumersOnStream(t)
 		ctx := testwait.Context(t)
-		if floor, answered, _, err := deleteAnsweredOnceBack(ctx, consumers, "ses_missing_answer", nil); floor != 0 || !answered || err != nil {
-			t.Fatalf("DeleteAnswered of a missing consumer = %d, %t, %v; want 0, true, nil", floor, answered, err)
+		if deleted, answered, _, err := deleteAnsweredOnceBack(ctx, consumers, "ses_missing_answer", nil); deleted != (SessionConsumerDelete{}) || !answered || err != nil {
+			t.Fatalf("DeleteAnswered of a missing consumer = %+v, %t, %v; want the zero answer, true, nil", deleted, answered, err)
 		}
 		if !consumers.ConsumerCallAnswered() {
 			t.Fatal("the real not-found reply did not set the permanent reply record")
 		}
 		for range 2 {
-			if floor, answered, earlier, err := deleteAnsweredOnceBack(ctx, consumers, "ses.no.consumer", nil); floor != 0 || answered || earlier || err != nil {
-				t.Fatalf("no-call DeleteAnswered after an earlier reply = %d, %t (an invocation sent again before it answered: %t), %v; want 0, false, nil", floor, answered, earlier, err)
+			if deleted, answered, earlier, err := deleteAnsweredOnceBack(ctx, consumers, "ses.no.consumer", nil); deleted != (SessionConsumerDelete{}) || answered || earlier || err != nil {
+				t.Fatalf("no-call DeleteAnswered after an earlier reply = %+v, %t (an invocation sent again before it answered: %t), %v; want the zero answer, false, nil", deleted, answered, earlier, err)
 			}
 		}
 	})
@@ -2430,17 +2528,17 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 			t.Fatal("the answered fresh cleanup left no permanent reply record")
 		}
 		for _, key := range []string{sessionID, "ses_no_selection_record", "ses.no.consumer"} {
-			if floor, answered, earlier, err := deleteAnsweredOnceBack(ctx, consumers, key, nil); floor != 0 || answered || earlier || err != nil {
-				t.Fatalf("fresh no-call DeleteAnswered(%q) after an earlier reply = %d, %t (an invocation sent again before it answered: %t), %v; want 0, false, nil", key, floor, answered, earlier, err)
+			if deleted, answered, earlier, err := deleteAnsweredOnceBack(ctx, consumers, key, nil); deleted != (SessionConsumerDelete{}) || answered || earlier || err != nil {
+				t.Fatalf("fresh no-call DeleteAnswered(%q) after an earlier reply = %+v, %t (an invocation sent again before it answered: %t), %v; want the zero answer, false, nil", key, deleted, answered, earlier, err)
 			}
 		}
 	})
 	t.Run("a real request the grant refuses", func(t *testing.T) {
 		conn, _ := grantedClient(t, clocktest.New(time.Now()))
 		consumers := sessionConsumersOn(clientOwning(conn), 0, nil)
-		floor, answered, earlier, err := deleteAnsweredOnceBack(testwait.Context(t), consumers, "ses_denied_delete", nil)
-		if floor != 0 || answered || earlier || !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
-			t.Fatalf("denied DeleteAnswered = %d, %t (an invocation sent again before it answered: %t), %v; want 0, false, ErrConsumerNotGranted wrapping ErrPublishDenied", floor, answered, earlier, err)
+		deleted, answered, earlier, err := deleteAnsweredOnceBack(testwait.Context(t), consumers, "ses_denied_delete", nil)
+		if deleted != (SessionConsumerDelete{}) || answered || earlier || !errors.Is(err, ErrConsumerNotGranted) || !errors.Is(err, ErrPublishDenied) {
+			t.Fatalf("denied DeleteAnswered = %+v, %t (an invocation sent again before it answered: %t), %v; want the zero answer, false, ErrConsumerNotGranted wrapping ErrPublishDenied", deleted, answered, earlier, err)
 		}
 		if consumers.ConsumerCallAnswered() {
 			t.Fatal("the denied request set the permanent reply record")
@@ -2488,8 +2586,8 @@ func TestDeleteAnsweredReportsOnlyRepliesToItsOwnOperation(t *testing.T) {
 		}
 		for range 256 {
 			for _, key := range []string{"ses.no.consumer", "ses_concurrent_no_selection"} {
-				if floor, answered, earlier, err := deleteAnsweredOnceBack(ctx, consumers, key, nil); floor != 0 || answered || earlier || err != nil {
-					t.Fatalf("no-call DeleteAnswered(%q) beside answered Info calls = %d, %t (an invocation sent again before it answered: %t), %v; want 0, false, nil", key, floor, answered, earlier, err)
+				if deleted, answered, earlier, err := deleteAnsweredOnceBack(ctx, consumers, key, nil); deleted != (SessionConsumerDelete{}) || answered || earlier || err != nil {
+					t.Fatalf("no-call DeleteAnswered(%q) beside answered Info calls = %+v, %t (an invocation sent again before it answered: %t), %v; want the zero answer, false, nil", key, deleted, answered, earlier, err)
 				}
 			}
 		}
@@ -2527,12 +2625,9 @@ func TestAConsumerCreatedAgainStartsAtTheRecordedResumeFloor(t *testing.T) {
 	waitForAckFloor(t, consumers, session, acked)
 	waitForStoredState(t, owner, session)
 
-	var floor uint64
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		floor, err = consumers.Delete(ctx, session, nil)
-		return err
-	}); err != nil || floor != acked {
-		t.Fatalf("delete = %d, %v; want the floor %d it recorded", floor, err, acked)
+	deleted, err := deleteOnceBack(ctx, consumers, session, nil)
+	if err != nil || deleted.Floor != acked {
+		t.Fatalf("delete = %+v, %v; want the floor %d it recorded", deleted, err, acked)
 	}
 	away := publishStored(t, owner, agent, "stored while the session was away")
 	var start SessionConsumerStart
@@ -2641,6 +2736,7 @@ func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 		t.Fatalf("ensure: %v", err)
 	}
 	acked := publishStored(t, owner, agent, "acked")
+	held := publishStored(t, owner, agent, "held")
 	pull := pullSession(t, consumers, session)
 	msg := next(t, pull)
 	if msg.StreamSeq != acked {
@@ -2649,8 +2745,12 @@ func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 	if err := msg.Ack(); err != nil {
 		t.Fatalf("ack: %v", err)
 	}
+	if msg := next(t, pull); msg.StreamSeq != held {
+		t.Fatalf("second message = %d, want %d left unacked", msg.StreamSeq, held)
+	}
 	pull.Stop()
 	waitForAckFloor(t, consumers, session, acked)
+	waitForAckPending(t, consumers, session, 1)
 
 	var listed map[string]*jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -2662,12 +2762,20 @@ func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 	if listed[session] == nil {
 		t.Fatalf("the list holds no consumer for %s (%d listed)", session, len(listed))
 	}
-	var floor uint64
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		floor, err = consumers.Delete(ctx, session, listed[session])
-		return err
-	}); err != nil || floor != acked {
-		t.Fatalf("Delete from the listed info = %d, %v; want the floor %d it recorded", floor, err, acked)
+	if info := listed[session]; info.NumAckPending != 1 || info.NumPending != 0 {
+		t.Fatalf("the list holds the consumer of %s with %d awaiting an ack and %d pending, want the held message awaiting one and nothing pending", session, info.NumAckPending, info.NumPending)
+	}
+	later := publishStored(t, owner, agent, "later")
+	again := pullSession(t, consumers, session)
+	if msg := next(t, again); msg.StreamSeq != later {
+		t.Fatalf("the message after the list = %d, want %d left unacked", msg.StreamSeq, later)
+	}
+	again.Stop()
+	waitForAckPending(t, consumers, session, 2)
+
+	deleted, err := deleteOnceBack(ctx, consumers, session, listed[session])
+	if want := (SessionConsumerDelete{Floor: acked, Deleted: true, Owed: 1}); err != nil || deleted != want {
+		t.Fatalf("Delete from the listed info = %+v, %v; want %+v, the floor it recorded and what the listed consumer owed", deleted, err, want)
 	}
 	if err := madeAgainOnceBack(ctx, func() error {
 		_, err := consumers.Info(ctx, session)
@@ -2681,8 +2789,8 @@ func TestADeleteFromListedInfoRecordsAndAnswersThatInfosFloor(t *testing.T) {
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		recordedFloor, recorded, err = consumers.resumeFloor(ctx, session, streamID)
 		return err
-	}); err != nil || !recorded || recordedFloor != floor {
-		t.Fatalf("the resume record after the delete = %d, %t, %v; want the floor %d the delete answered", recordedFloor, recorded, err, floor)
+	}); err != nil || !recorded || recordedFloor != deleted.Floor {
+		t.Fatalf("the resume record after the delete = %d, %t, %v; want the floor %d the delete answered", recordedFloor, recorded, err, deleted.Floor)
 	}
 }
 
@@ -2734,12 +2842,9 @@ func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 		t.Fatalf("the consumer's info after the faulted restart = %v, want it deleted", err)
 	}
 
-	var deleted uint64
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		deleted, err = consumers.Delete(ctx, session, nil)
-		return err
-	}); err != nil || deleted != held-1 {
-		t.Fatalf("a delete that found no consumer = %d, %v; want the floor %d it recorded, the sequence before the pending start it dropped", deleted, err, held-1)
+	deleted, err := deleteOnceBack(ctx, consumers, session, nil)
+	if want := (SessionConsumerDelete{Floor: held - 1}); err != nil || deleted != want {
+		t.Fatalf("a delete that found no consumer = %+v, %v; want %+v, the floor it recorded, the sequence before the pending start it dropped, and no consumer deleted", deleted, err, want)
 	}
 	streamID := streamIDOf(t, consumers)
 	var floor uint64
@@ -2747,8 +2852,8 @@ func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		floor, recorded, err = consumers.resumeFloor(ctx, session, streamID)
 		return err
-	}); err != nil || !recorded || floor != deleted {
-		t.Fatalf("the resume record after a delete that found no consumer = %d, %t, %v; want the floor %d it answered", floor, recorded, err, deleted)
+	}); err != nil || !recorded || floor != deleted.Floor {
+		t.Fatalf("the resume record after a delete that found no consumer = %d, %t, %v; want the floor %d it answered", floor, recorded, err, deleted.Floor)
 	}
 	if start, ok := consumers.pendingStart("s-" + session); ok {
 		t.Fatalf("the pending start after the delete = %d, want none: the next registration would undo the delete", start)
@@ -2774,11 +2879,8 @@ func TestADeleteThatFindsNoConsumerRecordsThePendingStartItDrops(t *testing.T) {
 	requireMarkerNext(t, owner, again, agent)
 
 	const never = "ses_never_had_a_consumer"
-	if err := madeAgainOnceBack(ctx, func() (err error) {
-		floor, err = consumers.Delete(ctx, never, nil)
-		return err
-	}); err != nil || floor != 0 {
-		t.Fatalf("Delete of a session that never had a consumer = %d, %v; want the floor 0 and no error", floor, err)
+	if deleted, err := deleteOnceBack(ctx, consumers, never, nil); err != nil || deleted != (SessionConsumerDelete{}) {
+		t.Fatalf("Delete of a session that never had a consumer = %+v, %v; want the floor 0, nothing deleted and no error", deleted, err)
 	}
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		_, recorded, err = consumers.resumeFloor(ctx, never, streamID)
@@ -2876,6 +2978,14 @@ func TestAConsumerCarriesTheInactiveThresholdItsHandleWasOpenedWith(t *testing.T
 			}
 		})
 	}
+}
+
+func deleteOnceBack(ctx context.Context, consumers *SessionConsumers, sessionID string, listed *jetstream.ConsumerInfo) (deleted SessionConsumerDelete, err error) {
+	err = madeAgainOnceBack(ctx, func() (err error) {
+		deleted, err = consumers.Delete(ctx, sessionID, listed)
+		return err
+	})
+	return deleted, err
 }
 
 func TestGitHubWildcardNarrowingCountsOnlyNamedKindsPassedOver(t *testing.T) {
@@ -2986,7 +3096,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 				waitForAckPending(t, consumers, session, 2)
 			}
 			info := consumerInfo(t, consumers, session)
-			filters := SessionConsumerFilters([]string{agent})
+			filters := SessionConsumerFilters(SessionOwnSubjects(session), []string{agent})
 			call := func() error {
 				if row.fresh {
 					_, err := consumers.freshRestartAtFloor(ctx, session, []string{agent}, false)
@@ -3007,7 +3117,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 				if _, err := observer.ChanSubscribe("$JS.API.STREAM.INFO."+Stream, streamRequests); err != nil {
 					t.Fatal(err)
 				}
-				if err := observer.FlushWithContext(ctx); err != nil {
+				if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 					t.Fatal(err)
 				}
 				consumers.SetInfoFault(func(string) error {

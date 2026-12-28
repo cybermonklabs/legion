@@ -188,7 +188,6 @@ func entryOrder(entries map[int]contractEntry, stamp string) ([]int, bool, error
 func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 	r.stateNarrowings = slices.Clone(frozenStateNarrowings)
 	r.valueStrips = frozenValueStrips()
-	r.standIns = slices.Clone(frozenStandIns)
 	r.answers = slices.Clone(frozenAnswers)
 	r.identityAnswers = make(map[AnswerID]bool, len(frozenIdentityAnswers))
 	for _, id := range frozenIdentityAnswers {
@@ -197,7 +196,6 @@ func (r *contractRegistry) deriveTables(ordered []contractEntry) error {
 	fields := enumeratedFields()
 	r.typedSettings = slices.Clone(frozenTypedSettings)
 	r.removedRoutes = maps.Clone(frozenRemovedRoutes)
-	r.acceptedByName = slices.Clone(frozenAcceptedByName)
 	for _, entry := range ordered {
 		r.stateNarrowings = append(r.stateNarrowings, entry.bands...)
 		r.valueStrips = append(r.valueStrips, entry.valueStrips...)
@@ -347,11 +345,27 @@ func ContractRegistryError() error {
 func DaemonAPIVersion() int { return registry().version }
 
 func entryNumber(id int) int {
-	built := registry()
-	if number, ofAnEntry := built.numbers[id]; ofAnEntry {
+	if number, known := ContractNumber(id); known {
 		return number
 	}
-	return built.version + 1
+	return DaemonAPIVersion() + 1
+}
+
+// ContractNumber is the number this build gives the entry whose id is entryID, and false for an
+// id the registry holds no entry for. A task that needs a plugin which speaks an entry's change
+// carries that number as its floor (record.SuperviseRequest.MinPluginContract).
+func ContractNumber(entryID int) (int, bool) {
+	number, found := registry().numbers[entryID]
+	return number, found
+}
+
+// TaskPluginFloor is the plugin contract a phase worker's task needs (workflow.Config.TaskPluginFloor,
+// record.SuperviseRequest.MinPluginContract): the number of the entry that adds the Legion plugin's
+// ask for its agent's task (claimTaskContract, POST /legion/v1/claims/task). The daemon sends no
+// task again because an agent is silent, so a plugin below it would never recover a task its agent
+// missed.
+func TaskPluginFloor() int {
+	return entryNumber(claimTaskContract)
 }
 
 func NumberedEntries() []NumberedEntry { return slices.Clone(registry().entries) }

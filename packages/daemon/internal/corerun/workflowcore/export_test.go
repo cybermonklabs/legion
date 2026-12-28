@@ -1,9 +1,14 @@
 package workflowcore
 
 import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+
 	composed "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -11,7 +16,7 @@ func ScriptedRunner(pool corerun.Pool, c Core, script func(workflow.State, workf
 ) *corerun.Runner[composed.WorkflowState, composed.WorkflowEvent, composed.WorkflowEffect] {
 	adapter := composedCore{Core: c, step: func(s composed.WorkflowState, e composed.WorkflowEvent) (composed.WorkflowState, []composed.WorkflowEffect) {
 		if e.Part != composed.PartWorkflow || len(s.Issues) != 1 || s.Issues[0].Issue != e.Issue {
-			return stepWorkflow(s, e)
+			return composed.StepWorkflow(s, e)
 		}
 		at := e.Workflow.At
 		issue, effects := script(s.Issues[0], e.Workflow)
@@ -30,7 +35,7 @@ func ScriptedRunner(pool corerun.Pool, c Core, script func(workflow.State, workf
 				out = append(out, composed.WorkflowEffect{Part: composed.PartWorkflow, Issue: issue.Issue, Workflow: f})
 				continue
 			}
-			table, answered := composed.StepTable(composed.DefaultLimits(), s.Table, given)
+			table, answered := composed.StepTable(s.Table, given)
 			s.Table = table
 			for _, t := range answered {
 				out = append(out, composed.WorkflowEffect{Part: composed.PartTable, Table: t})
@@ -43,10 +48,24 @@ func ScriptedRunner(pool corerun.Pool, c Core, script func(workflow.State, workf
 
 type ComposedCore = composedCore
 
-func Composed(c Core) ComposedCore { return composedCore{Core: c, step: stepWorkflow} }
+func Composed(c Core) ComposedCore { return composedCore{Core: c, step: composed.StepWorkflow} }
+
+var (
+	LostWorkerKey      = lostWorkerKey
+	ParseLostWorkerKey = parseLostWorkerKey
+)
 
 var SettleSubject = settleSubject
 
 func (c Core) PullRequestOf(issue record.Issue, pr record.PullRequest) workflow.PullRequest {
 	return c.pullRequestOf(issue, pr)
+}
+
+func (c Core) StartReportOf(ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) (record.PhaseRow, phase.Phase, error) {
+	on, err := c.owedOn(ctx, tx, subject, f.Owe.Task, f.Owe.Place)
+	if err != nil {
+		return record.PhaseRow{}, "", err
+	}
+	s, err := c.owedStart(ctx, tx, subject, f, on, owedIdentity{}, false)
+	return s.handoff, s.from, err
 }

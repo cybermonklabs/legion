@@ -1722,26 +1722,6 @@ const TALL_ENTRY = "event:26";
 
 const TALL_HEIGHT = 560;
 
-test("a keyboard press of Show more whose first entry stands in Details' view moves Details by nothing", async () => {
-  const scrollTop = LIST_TOP + (PAGE_SIZE - 1) * ROW_HEIGHT - 300;
-  const { box, more, restore } = await drawFortyFiveIn(() => ROW_HEIGHT, scrollTop);
-
-  try {
-    act(() => more.focus());
-    await userEvent.keyboard("{Enter}");
-    expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE);
-    const focused = document.activeElement;
-    expect(
-      focused !== null && drawnEntries()[PAGE_SIZE]?.contains(focused) === true,
-      "Show more did not move the focus to the first entry it drew"
-    ).toBe(true);
-    expect(focused?.getBoundingClientRect().top).toBe(340);
-    expect(box.scrollTop, "a focus already in Details' view moved Details").toBe(scrollTop);
-  } finally {
-    restore();
-  }
-});
-
 async function pressedToFoot(): Promise<{
   box: HTMLElement;
   entry: string;

@@ -15,12 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// heldPlanTasks puts version 1 of the plan of planIssue at generation 1: task a running at its
-// second step, task b waiting, and task c running at its first step, each with the steps
-// implementer and reviewer.
 func heldPlanTasks(t *testing.T, tx pgx.Tx) {
 	t.Helper()
 	v := PlanVersion{Issue: planIssue, Generation: 1, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
@@ -38,10 +36,6 @@ func heldPlanTasks(t *testing.T, tx pgx.Tx) {
 	putPlan(t, tx, v, tasks, steps)
 }
 
-// refusedEach fails unless each write is refused, each in a transaction of its own so a refusal by
-// the database leaves the next one a usable transaction. check names the constraint a write the
-// database refuses must break ("" for a write the store refuses before it writes), and the
-// refusal of a write the store refuses must name its task.
 func refusedEach(t *testing.T, st *store.Store, writes []refusedWrite) {
 	t.Helper()
 	for _, write := range writes {
@@ -58,38 +52,18 @@ func refusedEach(t *testing.T, st *store.Store, writes []refusedWrite) {
 	}
 }
 
-// refusedWrite is one write refusedEach expects refused: its name in a failure, the task the
-// store's refusal names, and the check the database refuses it by ("" for the store's refusal).
 type refusedWrite struct {
 	name, task, check string
 	write             func(tx pgx.Tx) error
 }
 
-// A task is held where it stands, for the reason of its hold: a running task held as its owner
-// escalated it keeps its place and reads held with that reason, and its release writes it running
-// at the same place with no reason. A hold of a held task takes the new reason, as a failed claim
-// its owner then escalates does, a stop of a held task ends the hold with it, and a move of a held
-// task ends its hold's reason. A task that is not running or held, a hold for a stop's reason, a
-// release of a task that is not held and a move into held are refused before anything is written,
-// and the store itself refuses a hold reason on a task that is not held.
-//
-// The fault it catches is a hold or a release that moves the task (its control: a release that
-// writes the task at the first place of its line, which fails on the place).
 func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) { heldPlanTasks(t, tx) })
 	second := TaskPlace{Kind: PlaceStep, Position: 2}
 	refusedEach(t, st, []refusedWrite{
-		{name: "a hold of a waiting task", task: "b", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "b").ID, HoldEscalated)
-		}},
-		{name: "a hold for the reason of a stop", task: "a", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldTaskStopped)
-		}},
-		{name: "a hold of a task the plan does not hold", task: "z", write: func(tx pgx.Tx) error {
-			return NewStore().HoldTask(ctx, tx, removedTask(t, tx, planIssue, 1, "z"), "")
-		}},
 		{name: "a release of a running task", task: "a", write: func(tx pgx.Tx) error {
 			return NewStore().ReleaseTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID)
 		}},
@@ -103,26 +77,23 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 	})
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
+		must(t, recordtest.SeedHeldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskHeld || a.Place != second || a.HoldReason != HoldEscalated {
-			t.Fatalf("task a held as escalated reads %s at %+v for %q, want held at %+v for escalated", a.State, a.Place, a.HoldReason, second)
+			t.Fatalf("UNKNOWN: task a seeded held as escalated reads %s at %+v for %q, want held at %+v for escalated: the case's premise",
+				a.State, a.Place, a.HoldReason, second)
 		}
 		must(t, NewStore().ReleaseTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID))
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskRunning || a.Place != second || a.HoldReason != "" {
 			t.Fatalf("task a released reads %s at %+v for %q, want running at %+v for none", a.State, a.Place, a.HoldReason, second)
 		}
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, ""))
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
-		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskHeld || a.HoldReason != HoldEscalated {
-			t.Fatalf("task a held for a failed claim, then escalated, reads %s for %q, want held for escalated", a.State, a.HoldReason)
-		}
+		must(t, recordtest.SeedHeldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
 		must(t, NewStore().StopTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, "the owner stopped it"))
 		if a := taskOf(t, tx, planIssue, 1, "a"); a.State != TaskStopped || a.Place != second || a.HoldReason != "" || a.StoppedReason != "the owner stopped it" {
 			t.Fatalf("held task a stopped reads %s at %+v for %q, stopped for %q; want stopped at %+v, no hold reason, for the stop's reason",
 				a.State, a.Place, a.HoldReason, a.StoppedReason, second)
 		}
 
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, HoldForChildren))
+		must(t, recordtest.SeedHeldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, HoldEscalated))
 		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "c").ID, second, TaskRunning))
 		if c := taskOf(t, tx, planIssue, 1, "c"); c.State != TaskRunning || c.Place != second || c.HoldReason != "" {
 			t.Fatalf("held task c moved reads %s at %+v for %q, want running at %+v with no hold reason", c.State, c.Place, c.HoldReason, second)
@@ -130,18 +101,8 @@ func TestAHeldTaskKeepsItsPlaceAndItsReason(t *testing.T) {
 	})
 }
 
-// The step at a running task's place waits for its agent since a moment, and the store keeps the
-// two together: a wait names its moment, no wait names none, and a later wait takes its own moment.
-// A move of the task ends its wait and why its step was started (PlanTask.StartReason), since both
-// were of the place it moves from, and a stop ends its wait. A wait of a task that is not running,
-// a wait with no moment, no wait with a moment, a wait of no kind and a wait of a task the plan does
-// not hold are refused before anything is written, naming the task, and the store itself refuses a
-// wait with no moment.
-//
-// The fault it catches is a move that leaves the wait of the step the task left, so the step it
-// moves to would read as one that waits (its control: the move without its end of the wait, under
-// which task a still waits at step 1).
 func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) { heldPlanTasks(t, tx) })
@@ -201,13 +162,8 @@ func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
 	})
 }
 
-// A passed task waits for the verifying of another task (StepWaitVerifying), since a moment, and
-// the move that rejoins it ends that wait; a running task's step waits for that verifying in place
-// of its attestation, and the settle that finds no task verifying gives it its attestation wait
-// back; a passed task waits for nothing else. The fault it catches is a record that refuses the
-// core's verifying wait (the check on plan_tasks.step_wait, or a running-only or passed-only write),
-// so the apply that saves it fails; its control is the agent wait of the passed task, refused.
 func TestAHeldTaskWaitsForAVerifyingAndItsRejoinOrReleaseEndsIt(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	inTx(t, st, func(tx pgx.Tx) {
@@ -249,20 +205,8 @@ func TestAHeldTaskWaitsForAVerifyingAndItsRejoinOrReleaseEndsIt(t *testing.T) {
 	})
 }
 
-// The step that has waited longest for its agent is the one the agent goes to next: of the steps
-// of running tasks that wait for agent k, the one whose wait began first, and of two that began at
-// one moment the first in task id order. Tasks x and y each have a step of agent k, which waits
-// since t2 and t1: the first of AgentWaiters whose agent is k is y; once y waits no more, x; with
-// x and y both waiting since t2, x. A step of another agent (m, since t0) and a step that waited
-// for k before its task was stopped (v, since t0) are never k's answer, and with no step left
-// waiting for k the answer is "". The agent of a step is read as a running step's is, at the task's
-// place (stepOfRow): u stands
-// at its second step, the tester's, so its wait is the tester's and not the agent of its first
-// step. The store itself refuses a wait for the agent with no moment.
-//
-// The fault it catches is a freed agent that goes to a step other than the one that waited longest
-// for it (its control: the read ordered by task id alone, which answers x).
 func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	t0 := planGivenAt.Add(time.Minute)
@@ -330,22 +274,14 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 	})
 }
 
-// A hand-over that carries its run copies each task's hold with the rest of where it stands, since
-// the run goes on there, but no step's wait for its agent: that wait is the workflow core's, of the
-// generation that opened it, and the new generation's start is handed to the core again. The copy
-// that starts the plan from its start holds no task and has no step wait.
-//
-// The faults it catches are a carried hold lost, and a carried wait for an agent with the start it
-// kept, which the core holds no obligation of, so its step would wait for good (its control: the
-// carried copy without the update that ends a wait for an agent, under which task c's wait and its
-// reason are carried).
 func TestACarriedPlanKeepsEachTasksHoldAndNoWaitForAnAgent(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	t0 := planGivenAt.Add(time.Minute)
 	inTx(t, st, func(tx pgx.Tx) {
 		heldPlanTasks(t, tx)
-		must(t, NewStore().HoldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
+		must(t, recordtest.SeedHeldTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, HoldEscalated))
 		must(t, NewStore().SetStepWait(ctx, tx, planIssue, 1, "c", StepWaitAgent, &t0))
 		must(t, NewStore().KeepWaitedStart(ctx, tx, planIssue, 1, "c", WaitedStart{StepWaitFrom: "implementing", StartReason: "the owner sends it back",
 			AgentWaitEffect: 7}))
@@ -372,16 +308,8 @@ func TestACarriedPlanKeepsEachTasksHoldAndNoWaitForAnAgent(t *testing.T) {
 	})
 }
 
-// A step that waits for its agent is no running step: nothing of it has started. Tasks x and y
-// stand at their first step, whose agent is k, and z at its second, the reviewer r's; y's step
-// waits for k, which runs x's. The issue's own read (Issue.Running) and the read of its running
-// steps alone (RunningSteps) hold x's step and z's and not y's, so x's step is the one step of k.
-// Once y's wait ends, its step is among the running steps again, in task id order.
-//
-// The fault it catches is a read of the running steps that keeps a step that waits, which would
-// give the agent two steps (its control: pods.RunningColumn without its condition on the wait,
-// under which y's step is read).
 func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -409,8 +337,6 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 		must(t, records.SetStepWait(ctx, tx, issue.Key, issue.Generation, "y", StepWaitAgent, &t0))
 	})
 
-	// k and r are keys, and a keyed agent runs on its own named claim (PlaceAgents' claimAgent),
-	// which the step's second name, RunsAsAgent, names: the key's name, here the plan's name too.
 	stepOf := func(task string, position int, role claim.Role, p phase.Phase, agent claim.Agent) RunningStep {
 		place := TaskPlace{Kind: PlaceStep, Position: position}
 		return RunningStep{Task: task, Place: place, At: place, Role: role, Phase: p, Agent: agent, RunsAsAgent: agent}
@@ -440,13 +366,8 @@ func TestAStepThatWaitsForItsAgentIsNoRunningStep(t *testing.T) {
 	reads([]RunningStep{x, y, z})
 }
 
-// An issue's running steps come in byte order of their task IDs (pods.RunningColumn). The loader
-// uses that order for RunningAgents. Tasks ab and a-c both run their first step: a-c comes first
-// because '-' is below 'b'. The database's en_US collation instead puts ab first.
-//
-// The fault it catches is a read in the database's collation (its control: RunningColumn ordered
-// by t.task alone, under which ab reads first).
 func TestTheRunningStepsComeInByteOrderOfTheirTasks(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()

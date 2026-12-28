@@ -12,8 +12,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -26,7 +26,7 @@ var verdictNames = map[verdict]string{verdictIdle: "idle", verdictWait: "wait", 
 type predicates struct{ due, claimFresh, heldBack, stuck bool }
 
 func heldBack(st State, now int64, debounce time.Duration) bool {
-	return !st.SettledEmitted && SettlementReady(st) && legacyBacklog(cachedOf(st, 0), now, debounce)
+	return !st.SettledEmitted && SettlementReady(st) && legacyBacklog(cachedOf(st, 0, ""), now, debounce)
 }
 
 func stuck(st State, now int64) bool {
@@ -34,12 +34,13 @@ func stuck(st State, now int64) bool {
 }
 
 func predicatesAt(st State, now int64, debounce time.Duration) predicates {
-	row := cachedOf(st, 0)
+	row := cachedOf(st, 0, "")
 	return predicates{due(row, now, debounce), claimFresh(row, now, debounce), heldBack(st, now, debounce), stuck(st, now)}
 }
 
 // If this test fails because it is brittle, delete it.
 func TestScheduleMatchesThePredicates(t *testing.T) {
+	t.Parallel()
 	const last = int64(10_000_000)
 	grace := handoverGrace.Milliseconds()
 	ready := func(edits ...func(*State)) State {
@@ -94,7 +95,7 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 		{"attempt", ready(), d, reasonAttempt, "attempt", verdictAttempt},
 	} {
 		t.Run("reason/"+tc.name, func(t *testing.T) {
-			reason, _ := schedule(cachedOf(tc.state, 0), tc.now, debounce)
+			reason, _ := schedule(cachedOf(tc.state, 0, ""), tc.now, debounce)
 			if reason != tc.reason || reason.String() != tc.label {
 				t.Fatalf("schedule reason = %d (%q), want %d (%q)", reason, reason.String(), tc.reason, tc.label)
 			}
@@ -134,7 +135,7 @@ func TestScheduleMatchesThePredicates(t *testing.T) {
 				marks = append(marks, claim.ClaimedAt, claim.ClaimedAt+2*wait+1)
 			}
 			far := last + 10*grace
-			row := cachedOf(tc.st, 0)
+			row := cachedOf(tc.st, 0, "")
 			seen := map[verdict]bool{}
 			for _, mark := range marks {
 				for now := mark - 50; now <= mark+50; now++ {
@@ -270,6 +271,7 @@ const (
 var loopStart = time.Date(2026, 9, 7, 3, 0, 0, 0, time.UTC)
 
 func TestARecordFallingDueSettlesWithNoOtherChange(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := clocktest.New(loopStart)
@@ -315,6 +317,7 @@ func TestARecordFallingDueSettlesWithNoOtherChange(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestASummaryLoopStartedAfterThePreviousOneIsDoneTakesOverTheStore(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)
@@ -338,23 +341,22 @@ func TestASummaryLoopStartedAfterThePreviousOneIsDoneTakesOverTheStore(t *testin
 	if err := recordCheck(store, owner, repo, "41", sha, "build", "810", "https://example.test/810", "completed", "success", "2026-09-07T03:00:00Z"); err != nil {
 		t.Fatalf("record the first check: %v", err)
 	}
-	select {
-	case <-inPass:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first loop never began publishing")
-	}
+	testwait.Receive(t, "the first loop to begin publishing", inPass)
 	cancel()
-	select {
-	case <-done:
-		t.Fatal("the first loop reported itself done while its pass was still publishing")
-	case <-time.After(200 * time.Millisecond):
+	// A loop that let go of the store before its pass returned could close done late, past any
+	// span, so the row reads the state that says it, the store's change feed, once the span has
+	// given such a loop the time to let go. The span is 1 s because other tests run beside this one:
+	// a loop that let go after 170 ms of work outlasted a span of 200 ms in 2 of 10 runs.
+	testwait.Quiet(t, "the channel the first loop closes once it is done", done, time.Second,
+		"a loop that lets go of the store before its pass returns does so on no step the row can wait for, and synctest.Wait does not reach a loop on a real NATS connection")
+	store.mu.RLock()
+	attached := store.feedAttached
+	store.mu.RUnlock()
+	if !attached {
+		t.Fatal("the first loop let go of the store's change feed while its pass was still publishing")
 	}
 	close(release)
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first loop never reported itself done after its pass returned")
-	}
+	testwait.Receive(t, "the first loop to report itself done after its pass returned", done)
 
 	second := &recPub{}
 	ctx2, cancel2 := context.WithCancel(context.Background())
@@ -372,6 +374,7 @@ func TestASummaryLoopStartedAfterThePreviousOneIsDoneTakesOverTheStore(t *testin
 
 // If this test fails because it is brittle, delete it.
 func TestAPassPastItsInstantLooksAgainAtTheNextOne(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := clocktest.New(loopStart)
@@ -419,6 +422,7 @@ func TestAPassPastItsInstantLooksAgainAtTheNextOne(t *testing.T) {
 }
 
 func TestAStaleClaimIsReclaimedWithNoOtherChange(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := clocktest.New(loopStart)
@@ -473,6 +477,7 @@ func TestAStaleClaimIsReclaimedWithNoOtherChange(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestARecordPastTheGraceIsCountedWithNoOtherChange(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := clocktest.New(loopStart)
@@ -512,6 +517,7 @@ func TestARecordPastTheGraceIsCountedWithNoOtherChange(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	now := time.Date(2026, 9, 25, 12, 0, 0, 0, time.UTC)
@@ -607,6 +613,7 @@ func TestTheSummaryLoopSleepsWhileNothingChanges(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAFailingPublisherIsRetriedOncePerTick(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -648,6 +655,7 @@ func TestAFailingPublisherIsRetriedOncePerTick(t *testing.T) {
 }
 
 func TestARecreatedBucketForgetsTheOldBucketsRecords(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	store := openStore(t, conn)

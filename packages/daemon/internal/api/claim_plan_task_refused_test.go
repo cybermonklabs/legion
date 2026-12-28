@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -12,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
@@ -22,7 +25,7 @@ func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 	}
 	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 		Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, State: supervise.StateQueued,
-	}, "role prompt")
+	})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -67,7 +70,7 @@ func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
 			launches := len(h.runtime.Calls())
 
 			for _, route := range []string{
-				"/legion/v1/agents/stop", "/legion/v1/agents/retry", "/legion/v1/agents/suspend", "/legion/v1/agents/resume",
+				"/legion/v1/agents/stop", "/legion/v1/agents/retry",
 				"/legion/v1/claims/fresh-session", "/legion/v1/claims/compact",
 			} {
 				for _, named := range []claim.Token{"", implB} {
@@ -77,7 +80,7 @@ func TestAPlanTaskThatStandsForNoStepOfTheRoleIsRefused(t *testing.T) {
 				}
 			}
 			wantRefusal(t, h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{Tree: "LEGION-208", Issue: key,
-				Role: claim.RoleImplementer, Prompt: "role prompt", PlanTask: tc.planTask}), http.StatusConflict,
+				Role: claim.RoleImplementer, OldPrompt: "role prompt", PlanTask: tc.planTask}), http.StatusConflict,
 				"spawn refused: "+tc.want+". This request launched no agent and sent no task.")
 
 			for token, was := range before {
@@ -136,11 +139,96 @@ func TestControllerStopNamesTheStoppedClaim(t *testing.T) {
 			}
 			var answer map[string]any
 			decodeInto(t, recorder, &answer)
-			if answer["claim"] != string(token) || answer["state"] != "retired" {
-				t.Fatalf("stop answer = %v, want claim %s retired", answer, token)
+			if answer["claim"] != string(token) || answer["state"] != "queued" {
+				t.Fatalf("stop answer = %v, want claim %s queued", answer, token)
 			}
 		})
 	}
+}
+
+func TestControllerStopByClaimAlone(t *testing.T) {
+	t.Parallel()
+	const tree, issue = "LEGION-208", "LEGION-209"
+	h := freshSessionHarness(t, &phaseRestarter{})
+	implementersOfTwoTasks(t, h, true)
+	sibling := readyPlanAgent(t, h, "impl-a")
+	selected := readyPlanAgent(t, h, "impl-b")
+
+	unknown, err := claim.AgentToken(testProject, issue, "impl-unknown")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const outside = "outside"
+	foreign, err := claim.AgentToken(outside, issue, "impl-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.OpenTreeLifecycle(h.ctx, outside, tree, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the foreign tree: %v", err)
+	}
+	_, release, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+		Token: foreign, Project: outside, Tree: tree, Issue: issue, Role: claim.RoleImplementer, State: supervise.StateQueued,
+	})
+	if err != nil {
+		t.Fatalf("create the foreign claim: %v", err)
+	}
+	release()
+
+	stop := func(t *testing.T, token claim.Token) *httptest.ResponseRecorder {
+		t.Helper()
+		return h.request(http.MethodPost, "/legion/v1/agents/stop", map[string]string{
+			"grantId": controllerGrant(t, h).GrantID,
+			"claim":   string(token),
+		}, nil)
+	}
+	before := map[claim.Token]supervise.Claim{
+		sibling: h.stored(sibling), selected: h.stored(selected), foreign: h.stored(foreign),
+	}
+	for _, token := range []claim.Token{sibling, selected} {
+		if c := before[token]; c.State != supervise.StateReady || c.Locator == nil {
+			t.Fatalf("claim %s starts in %s with locator %v, want ready with a live process", token, c.State, c.Locator)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		token claim.Token
+	}{
+		{"unknown", unknown},
+		{"foreign", foreign},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := len(h.runtime.Calls())
+			refused(t, stop(t, tc.token), http.StatusNotFound, "NO_CLAIM")
+			for token, was := range before {
+				if got := h.stored(token); !reflect.DeepEqual(got, was) {
+					t.Errorf("refusal changed claim %s: before %+v, after %+v", token, was, got)
+				}
+			}
+			if got := len(h.runtime.Calls()); got != calls {
+				t.Errorf("the refused stop made %d runtime calls, want none", got-calls)
+			}
+		})
+	}
+	t.Run("selected worker", func(t *testing.T) {
+		h.handler = NewServer("127.0.0.1", 8437, Options{
+			Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,
+			OperatorToken: testOperatorToken, Controller: h.store, Releaser: h.runtime, Trees: h.store,
+		}).Handler
+		releases := len(h.runtime.CallsOf("Release"))
+		wantAgentActionAnswer(t, stop(t, selected), http.StatusOK, AgentActionResponse{
+			Claim: string(selected), State: "queued",
+		})
+		if got := h.stored(selected); got.State != supervise.StateQueued || got.Locator != nil {
+			t.Errorf("selected claim %s is %s with locator %v, want queued with no process", selected, got.State, got.Locator)
+		}
+		if got := h.stored(sibling); !reflect.DeepEqual(got, before[sibling]) {
+			t.Errorf("stop changed sibling claim %s: before %+v, after %+v", sibling, before[sibling], got)
+		}
+		if got := h.runtime.CallsOf("Release")[releases:]; len(got) != 1 || got[0].Released.Claim != selected ||
+			!reflect.DeepEqual(got[0].Released.Locator, before[selected].Locator) {
+			t.Errorf("stop released %+v, want only claim %s at %v", got, selected, before[selected].Locator)
+		}
+	})
 }
 
 func TestOperatorSpawnRefusesAnAmbiguousRole(t *testing.T) {
@@ -150,7 +238,7 @@ func TestOperatorSpawnRefusesAnAmbiguousRole(t *testing.T) {
 	first := readyPlanAgent(t, h, "implementer")
 	second := readyPlanAgent(t, h, "impl-b")
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{
-		Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Prompt: "role prompt",
+		Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, OldPrompt: "role prompt",
 	})
 	if recorder.Code != http.StatusConflict || !strings.Contains(recorder.Body.String(), string(first)) ||
 		!strings.Contains(recorder.Body.String(), string(second)) {
@@ -183,7 +271,7 @@ func TestSpawnNamingAPlanTaskSelectsItsClaimAmongSameRole(t *testing.T) {
 	readyPlanAgent(t, h, "implementer")
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", SpawnRequest{
 		Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer,
-		Prompt: "role prompt", PlanTask: "b",
+		OldPrompt: "role prompt", PlanTask: "b",
 	})
 	if recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn naming task b beside two live implementer claims = %d %s, want 201", recorder.Code, recorder.Body)
@@ -208,8 +296,8 @@ func TestStopNamingAPlanTaskSelectsItsClaimAmongSameRole(t *testing.T) {
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("stop naming task b beside two live implementer claims = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	if got := h.stored(b).State; got != supervise.StateRetired {
-		t.Fatalf("impl-b is %s, want retired", got)
+	if got := h.stored(b).State; got != supervise.StateQueued {
+		t.Fatalf("impl-b is %s, want queued", got)
 	}
 	if got := h.stored(a).State; got != supervise.StateReady {
 		t.Fatalf("impl-a is %s, want ready", got)

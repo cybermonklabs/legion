@@ -42,7 +42,20 @@ var gcpConfigEnv = []string{
 	"GOOGLE_CLOUD_UNIVERSE_DOMAIN", "GCE_METADATA_HOST", "SECRET_MANAGER_ENDPOINT",
 }
 
+type gcpConfigSource struct {
+	lookupEnv     func(string) (string, bool)
+	clientOptions []option.ClientOption
+}
+
 func OpenGCP(ctx context.Context, region, account string) (Store, error) {
+	store, err := openGCP(ctx, region, account, gcpConfigSource{lookupEnv: os.LookupEnv})
+	if err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+func openGCP(ctx context.Context, region, account string, source gcpConfigSource) (*gcpStore, error) {
 	if account != "" {
 		return nil, refuse("--expect-account is not accepted with --store %s: it checks an AWS account, and the secret's name names its project", GCPSecretManager)
 	}
@@ -50,11 +63,11 @@ func OpenGCP(ctx context.Context, region, account string) (Store, error) {
 		return nil, refuse("--region is not accepted with --store %s: its secrets are global, named projects/<project>/secrets/<secret>", GCPSecretManager)
 	}
 	for _, name := range gcpConfigEnv {
-		if bus.HoldsSeed(os.Getenv(name)) {
+		if value, _ := source.lookupEnv(name); bus.HoldsSeed(value) {
 			return nil, gcpConfigSeed(name)
 		}
 	}
-	opts, err := gcpClientOptions()
+	opts, err := gcpClientOptions(source)
 	if err != nil {
 		return nil, err
 	}
@@ -65,15 +78,17 @@ func OpenGCP(ctx context.Context, region, account string) (Store, error) {
 	return &gcpStore{client: client}, nil
 }
 
-func gcpClientOptions() ([]option.ClientOption, error) {
-	opts := []option.ClientOption{option.WithLogger(slog.New(slog.DiscardHandler))}
-	if token, ok := os.LookupEnv("GOOGLE_OAUTH_ACCESS_TOKEN"); ok {
+func gcpClientOptions(source gcpConfigSource) ([]option.ClientOption, error) {
+	opts := make([]option.ClientOption, 0, len(source.clientOptions)+3)
+	opts = append(opts, source.clientOptions...)
+	opts = append(opts, option.WithLogger(slog.New(slog.DiscardHandler)))
+	if token, ok := source.lookupEnv("GOOGLE_OAUTH_ACCESS_TOKEN"); ok {
 		if token == "" {
 			return nil, refuse("GOOGLE_OAUTH_ACCESS_TOKEN is set but empty; unset it to use Application Default Credentials")
 		}
 		opts = append(opts, option.WithTokenSource(oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token})))
 	}
-	if raw, ok := os.LookupEnv("SECRET_MANAGER_ENDPOINT"); ok {
+	if raw, ok := source.lookupEnv("SECRET_MANAGER_ENDPOINT"); ok {
 		endpoint, err := gcpEndpoint(raw)
 		if err != nil {
 			return nil, err

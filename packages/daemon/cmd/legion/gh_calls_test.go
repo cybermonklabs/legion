@@ -283,7 +283,6 @@ func ghOneCallLine(t *testing.T, run ghShimRun) map[string]any {
 	return lines[0]
 }
 
-// A process gh left holding its output cannot delay the wrapper's final line.
 func TestALegionGhCallEndsOnceGhsLeftoverProcessWritesNothing(t *testing.T) {
 	t.Parallel()
 	help, err := filepath.Abs(ghHelpDir)
@@ -325,9 +324,6 @@ func wantStandInCounts(t *testing.T, line map[string]any) {
 	wantRouteCounts(t, line, map[string]ghRouteCounts{"pulls/*": {Charged: 1}, "actions/runs/*/jobs": {Charged: 1}})
 }
 
-// The relay counts requests while stdout, stderr and exit status remain the caller's own.
-// The line identifies the role, issue, App, owner, repository and command without leaking into
-// either output stream.
 func TestLegionGhLogsEachCallsRequestsOnTheContainersLog(t *testing.T) {
 	t.Parallel()
 	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
@@ -361,7 +357,6 @@ func TestLegionGhLogsEachCallsRequestsOnTheContainersLog(t *testing.T) {
 	}
 }
 
-// Verbose output passes unchanged; its text neither adds nor removes requests.
 func TestLegionGhCountsGhAPIVerboseAtTheRelay(t *testing.T) {
 	t.Parallel()
 	const ownErr = "gh: a line of its own\n"
@@ -391,10 +386,6 @@ func TestLegionGhCountsGhAPIVerboseAtTheRelay(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// A call that runs a while writes its line while it runs, at most ghCallReportEvery apart (set short
-// here), each with the requests made since the line before: a line written while gh waits counts
-// the requests made before the wait, the lines after it count the one after it, whichever of them
-// was written when it was made, and the lines' sum is every request once.
 func TestALongLegionGhCallWritesItsLineWhileItRuns(t *testing.T) {
 	t.Parallel()
 	env, _ := ghCountRig(t, ghCheckAt(t, ghCheckPasses))
@@ -442,12 +433,6 @@ func TestALongLegionGhCallWritesItsLineWhileItRuns(t *testing.T) {
 	}
 }
 
-// In-process guard reads belong to the enclosing call even without a hand-over file.
-// Their attempts stay in guard_rest, and their outcomes share the call's totals and routes.
-//
-// The call log is under the state home (xdgstate.StateHome): a call told no XDG_STATE_HOME, or a
-// relative one, under a HOME keeps its call log under `$HOME/.local/state` and makes nothing
-// beside its working directory.
 func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 	t.Parallel()
 	write := []string{"pr", "comment", "1", "-R", "acme/widgets", "--body", "a plain comment"}
@@ -523,9 +508,6 @@ func TestTheGuardsOwnVisibilityReadIsCountedOnTheCallsLine(t *testing.T) {
 	}
 }
 
-// A guard's visibility read that ran past ghCallReportEvery wrote a line of its own with what it
-// had made by then; its hand-over to the call that ran the guard carries only what that line did
-// not, so the sum of the two counts each request once.
 func TestAVisibilityReadHandsOverOnlyWhatNoLineCarried(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "guard-reads")
@@ -547,11 +529,6 @@ func TestAVisibilityReadHandsOverOnlyWhatNoLineCarried(t *testing.T) {
 	}
 }
 
-// `legion gh auth git-credential` writes a line only where it reads a fork from GitHub, for a
-// fork whose owner the bundle holds no directory for: one REST read of the fork with
-// GH_CONFIG_DIR's token, and its line of the call log names the fork as its repository. A
-// repository the bundle serves is answered from its files, with no read, no line, and a line of the
-// call log naming no repository.
 func TestTheCredentialHelpersForkReadIsCountedOnItsLine(t *testing.T) {
 	t.Parallel()
 	root, acme := gitCredentialBundle(t)
@@ -595,8 +572,6 @@ func TestTheCredentialHelpersForkReadIsCountedOnItsLine(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-// The real gh's upstream requests, including guard reads and gh's own on-disk cache hits,
-// are counted exactly as the capture proxy received them. Output is unchanged.
 func TestRealGhsRequestsAreCountedAsTheProxyReceivedThem(t *testing.T) {
 	t.Parallel()
 	candidates, named := realGHCandidates()
@@ -768,9 +743,6 @@ func wantRoute(t *testing.T, line map[string]any, route string, want map[string]
 	}
 }
 
-// A REST request is counted by its path after the repository, up to four segments, each segment
-// that holds a digit (an id, a number, a commit) written *, and a request outside a repository by
-// its first two segments after a slash.
 func TestGhRESTKeyNamesThePathAfterTheRepository(t *testing.T) {
 	t.Parallel()
 	for path, want := range map[string]string{
@@ -1028,11 +1000,6 @@ func ghCallInPod(t *testing.T, dir string) *ghCallRecord {
 	return record
 }
 
-// A read of a finished object, which GitHub never changes once it exists (a job's log, an
-// attempt's logs, an artifact's archive, a blob), counts on its route as first where no call of
-// the pod read that exact path before, and as repeated where one did, in the same call or an
-// earlier one. A read GitHub refused or never answered is no read, a read in another pod is no
-// repeat, and no other route counts either, a run's logs among them, which a re-run replaces.
 func TestGhLinesCountRepeatedReadsOfFinishedObjects(t *testing.T) {
 	t.Parallel()
 	pod := filepath.Join(t.TempDir(), "legion-gh")
@@ -1079,9 +1046,6 @@ func TestGhLinesCountRepeatedReadsOfFinishedObjects(t *testing.T) {
 	wantRoute(t, ghReportLine(t, elsewhere, true), "actions/jobs/*/logs", map[string]int{"charged": 1, "first": 1})
 }
 
-// A read the pod's record cannot be checked against, where its directory or its file is not this
-// user's alone or is a link, counts as a cache error and as neither first nor repeated, so its
-// route shows a read that nobody can say was repeated; nothing outside the record is written.
 func TestGhLinesCountNoRepeatWhereThePodsRecordCannotBeRead(t *testing.T) {
 	t.Parallel()
 	for _, obstruction := range []string{"directory", "link", "non-private"} {
@@ -1125,9 +1089,6 @@ func TestGhLinesCountNoRepeatWhereThePodsRecordCannotBeRead(t *testing.T) {
 	}
 }
 
-// The pod's record keeps at most its bound of paths and drops the least recently read first, as
-// the cache drops its least recently used answers: a path read again stays, and a path every other
-// path was read after is read as first again.
 func TestThePodsRecordOfFinishedReadsDropsTheLeastRecentlyRead(t *testing.T) {
 	t.Parallel()
 	call := ghCallInPod(t, filepath.Join(t.TempDir(), "legion-gh"))
@@ -1141,9 +1102,6 @@ func TestThePodsRecordOfFinishedReadsDropsTheLeastRecentlyRead(t *testing.T) {
 	}
 }
 
-// A record that is no whole list of digests, as no writer of it leaves one, says nothing of the
-// read that finds it, which counts as a cache error; the record is replaced, so the next read of
-// that path is repeated.
 func TestAMalformedRecordOfFinishedReadsIsReplaced(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "legion-gh")
@@ -1163,8 +1121,6 @@ func TestAMalformedRecordOfFinishedReadsIsReplaced(t *testing.T) {
 	}
 }
 
-// The legion binary takes a `worker-shim` as the role's, and writes a `legion gh` call's line on
-// its standard error, only where the shim's environment names a role (ghRoleShim).
 func TestGhRoleShimTakesOnlyTheShimAboveARole(t *testing.T) {
 	t.Parallel()
 	if !ghRoleShim(map[string]string{"LEGION_ROLE": "tester"}, 2) {

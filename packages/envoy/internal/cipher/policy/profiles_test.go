@@ -247,6 +247,44 @@ func TestParseProfilesHoldsTheResultsProfileToANameAndAProxyBlock(t *testing.T) 
 	})
 }
 
+func TestParseProfilesChecksExactAllowRows(t *testing.T) {
+	for scope, file := range map[string]func(string) string{
+		"kind": func(row string) string {
+			return `{"kinds":[{"name":"example","hosts":["api.example.com"],"ways":["swap"],"allow":[` + row + `]}],"profiles":[]}`
+		},
+		"profile": func(row string) string {
+			return `{"profiles":[{"name":"EXAMPLE_READ","allow":[` + row + `]}]}`
+		},
+		"inline": func(row string) string {
+			return `{"profiles":[{"name":"EXAMPLE_READ","proxy":{"hosts":["api.example.com"],"allow":[` + row + `]}}]}`
+		},
+	} {
+		for _, c := range []struct {
+			name, fields, wantError string
+		}{
+			{"prefix", `"pathPrefix":"/v1/item"`, ""},
+			{"exact without a query restriction", `"pathExact":"/v1/item"`, ""},
+			{"exact with an empty query", `"pathExact":"/v1/item","queryExact":""`, ""},
+			{"exact with a specific query", `"pathExact":"/v1/item","queryExact":"view=full"`, ""},
+			{"both paths", `"pathPrefix":"/v1","pathExact":"/v1/item"`, "pathExact"},
+			{"no path", `"host":""`, "pathExact"},
+			{"empty prefix", `"pathPrefix":""`, "pathPrefix"},
+			{"empty exact path", `"pathExact":""`, "pathExact"},
+			{"query on a prefix", `"pathPrefix":"/v1/item","queryExact":""`, "queryExact"},
+			{"null query", `"pathExact":"/v1/item","queryExact":null`, "queryExact"},
+			{"numeric query", `"pathExact":"/v1/item","queryExact":1`, "queryExact"},
+			{"unknown sibling", `"pathExact":"/v1/item","unknown":true`, `unknown field "unknown"`},
+		} {
+			t.Run(scope+"/"+c.name, func(t *testing.T) {
+				_, err := policy.ParseProfiles([]byte(file(`{"method":"GET",` + c.fields + `}`)))
+				if c.wantError == "" && err != nil || c.wantError != "" && (err == nil || !strings.Contains(err.Error(), c.wantError)) {
+					t.Errorf("ParseProfiles returned %v, want error containing %q", err, c.wantError)
+				}
+			})
+		}
+	}
+}
+
 // TestParseProfilesRefusesUnknownFieldsAndASecondValue: a field the broker does not know, at any
 // depth of the file, is refused rather than ignored, so a file written for a later broker is not
 // served with that field's rule missing; so is anything after the file's one object, which its
@@ -806,4 +844,42 @@ func TestAnAllowRowOfAnOperationIsAPOSTOfAQuery(t *testing.T) {
 			t.Errorf("RowWords names a row of the operation query as one of no operation: %q", policy.RowWords(want[0]))
 		}
 	})
+}
+
+func TestLegionStatusOperationRequiresTheExactStatusPath(t *testing.T) {
+	const entry = `{"name":"GITHUB_LEGION_FULL_SUITE_STATUS","source":"LEGION_IMPLEMENT_APP","proxy":"github",
+	"github":{"accounts":["cybermonklabs"],"repositories":["cybermonklabs/legion"],"permissions":{"metadata":"read","statuses":"write"},"value":"token"},
+	"allow":[{"method":"POST","pathPrefix":"/repos/cybermonklabs/legion/statuses/","operation":"legion-full-suite-status"}]}`
+	if _, err := policy.ParseProfiles([]byte(profilesFile(entry))); err != nil {
+		t.Fatalf("read the scoped status profile: %v", err)
+	}
+	const legacy = `{"profiles":[{"name":"GITHUB_LEGION_FULL_SUITE_STATUS","source":"LEGION_IMPLEMENT_APP",
+	"requesters":["legion-full-suite-publisher"],
+	"github":{"accounts":["cybermonklabs"],"repositories":["cybermonklabs/legion"],"permissions":{"metadata":"read","statuses":"write"},"value":"token"},
+	"proxy":{"hosts":["api.github.com"],"headers":["Authorization"],
+	"allow":[{"method":"GET","pathPrefix":"/repos/cybermonklabs/legion/commits/"},
+	{"method":"POST","pathPrefix":"/repos/cybermonklabs/legion/statuses/","operation":"legion-full-suite-status"}]}}]}`
+	p, err := policy.ParseProfiles([]byte(legacy))
+	if err != nil {
+		t.Fatalf("read the deployed profile shape: %v", err)
+	}
+	found := false
+	for _, k := range p.FileRules().Kinds {
+		for _, row := range k.Allow {
+			found = found || row.Method == "POST" && row.PathPrefix == "/repos/cybermonklabs/legion/statuses/" &&
+				row.Operation == "legion-full-suite-status"
+		}
+	}
+	if !found {
+		t.Fatal("the proxy rules lost the status operation from the deployed profile")
+	}
+	for name, invalid := range map[string]string{
+		"other repository": strings.Replace(entry, "/repos/cybermonklabs/legion/", "/repos/cybermonklabs/other/", 1),
+		"other path":       strings.Replace(entry, "/statuses/", "/check-runs/", 1),
+		"other method":     strings.Replace(entry, `"method":"POST"`, `"method":"PUT"`, 1),
+	} {
+		if _, err := policy.ParseProfiles([]byte(profilesFile(invalid))); err == nil {
+			t.Errorf("ParseProfiles accepted a status allow row with %s", name)
+		}
+	}
 }

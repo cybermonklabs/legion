@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -17,20 +16,12 @@ type slowWriteInput struct {
 	DelayMS int64  `json:"delay_ms"`
 }
 
-type slowWriteRecord struct {
-	runs   atomic.Int64
-	waited atomic.Int64
-}
-
 type slowWriteArm struct {
 	delay    time.Duration
 	released chan struct{}
 }
 
 func (s *server) armSlowWrite(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input slowWriteInput
 	if err := decodeJSONTestHook(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -65,7 +56,7 @@ func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		route := r.Method + " " + r.URL.Path
 		if held, armed := s.slowWrites.Load(route); armed {
-			if !s.waitSlowWrite(r.Context(), route, held.(*slowWriteArm)) {
+			if !s.waitSlowWrite(r.Context(), held.(*slowWriteArm)) {
 				writeError(w, r, apicode.SlowWriteCutOff,
 					"the slow-write test hook's wait was cut off before the handler ran")
 				return
@@ -75,21 +66,15 @@ func (s *server) slowedByTestHook(handler http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func (s *server) waitSlowWrite(ctx context.Context, route string, arm *slowWriteArm) bool {
-	held, _ := s.slowWriteRuns.LoadOrStore(route, &slowWriteRecord{})
-	record := held.(*slowWriteRecord)
-	clock := s.clock()
-	entered := clock.Now()
-	timer := clock.NewTimer(arm.delay)
+func (s *server) waitSlowWrite(ctx context.Context, arm *slowWriteArm) bool {
+	timer := s.clock().NewTimer(arm.delay)
 	defer timer.Stop()
-	goesOn := true
 	select {
 	case <-timer.C():
+		return true
 	case <-arm.released:
+		return true
 	case <-ctx.Done():
-		goesOn = false
+		return false
 	}
-	record.runs.Add(1)
-	record.waited.Add(int64(clock.Now().Sub(entered)))
-	return goesOn
 }

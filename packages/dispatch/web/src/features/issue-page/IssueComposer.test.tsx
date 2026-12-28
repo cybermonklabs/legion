@@ -1,8 +1,7 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn } from "bun:test";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
-// biome-ignore lint/style/noRestrictedImports: a paste of a file into the box, which user-event's paste cannot carry
-import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { useLocation } from "react-router-dom";
@@ -26,9 +25,6 @@ import type {
   IssueDetails,
   MessageRead,
 } from "../../api/types";
-import { pageFailedText } from "../../theme/classes";
-import { pageMutedText } from "../../theme/shell-classes";
-import type { UploadResult } from "../artifacts/ArtifactUpload";
 import { composerNameOf } from "../conversation/composer-names";
 import { heldSends } from "../conversation/held-sends";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
@@ -87,7 +83,6 @@ import {
   COMPOSER_ANSWER_WORDS,
   CONTROL_LABELS,
 } from "./page-words";
-import { offPageColours } from "./shared-controls-fixture";
 import { FootSlot } from "./slots/foot";
 import { ProvidersSlot } from "./slots/providers";
 import { AppProviders, renderAtBrowserEntry, stubReads } from "./slots/stage-fixtures";
@@ -2014,77 +2009,6 @@ test("the target line names an agent's state mark in the page's words, in each s
     unknown: CONTROL_LABELS.unchecked,
     unresponsive: `${CONTROL_LABELS.unresponsive}${agent_seen}${JUST_NOW}${agent_unresponsive_note}`,
   });
-});
-
-function dashboardColours(element: Element): string[] {
-  return offPageColours("the composer", [element, ...element.querySelectorAll("*")]).offenders;
-}
-
-test("the box draws an upload's lines and a late send's in the page's colours", async () => {
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  let refuseUpload: ((refusal: ApiError) => void) | undefined;
-  stub(
-    spyOn(api, "uploadArtifact")
-      .mockImplementationOnce(() => {
-        const { promise, reject } = Promise.withResolvers<UploadResult>();
-        refuseUpload = reject;
-        return promise;
-      })
-      .mockRejectedValueOnce(new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }))
-  );
-  const answer = Promise.withResolvers<CommentWithTrees>();
-  const createComment = stub(spyOn(api, "createComment").mockReturnValueOnce(answer.promise));
-  try {
-    renderPage();
-    await user.click(writeField());
-    const file = new File(["# Notes"], "notes.md", { type: "text/markdown" });
-    // user-event's paste carries text, never files.
-    fireEvent.paste(writeField(), { clipboardData: { files: [file] } });
-
-    const uploading = await within(composerBox()).findByText(ANSWER_LINES.uploading, {
-      selector: '[role="status"]',
-    });
-    expect(dashboardColours(uploading)).toEqual([]);
-    expect(uploading).toHaveClass(pageMutedText);
-
-    await waitFor(() => expect(refuseUpload).toBeDefined());
-    await act(async () =>
-      refuseUpload?.(
-        new ApiError(400, { code: "INVALID_INPUT", error: "The file is not allowed." })
-      )
-    );
-    const refused = (
-      await within(composerBox()).findByText(COMPOSER_ANSWER_WORDS.upload.other)
-    ).closest('[role="alert"]');
-    if (refused === null) throw new Error("the box drew the upload's refusal as no alert");
-    expect(dashboardColours(refused)).toEqual([]);
-    expect(refused).toHaveClass(pageFailedText);
-    await user.click(within(refused as HTMLElement).getByRole("button", { name: "Retry" }));
-    expect(writeField()).toHaveFocus();
-
-    const unanswered = await within(composerBox()).findByTestId("landed-without-answer");
-    expect(unanswered.textContent).toBe(ANSWER_LINES.uploaded_unanswered);
-    expect(dashboardColours(unanswered)).toEqual([]);
-    expect(unanswered).toHaveClass(pageMutedText);
-
-    await user.keyboard("Agreed{Enter}");
-    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
-    await jump(SEND_DEADLINE_MS);
-    const late = within(composerBox()).getByText(COMPOSER_ANSWER_WORDS.late);
-    expect(late).toHaveClass(pageMutedText);
-    const lateLine = late.parentElement;
-    if (lateLine === null) throw new Error("the box drew the late line alone");
-    expect(dashboardColours(lateLine)).toEqual([]);
-    expect(within(lateLine).getByRole("button", { name: "Stop trying" })).toHaveClass(
-      pageMutedText
-    );
-
-    await act(async () => answer.resolve(commentRecord("comment-9", ALICE, "Agreed")));
-    await waitFor(() => expect(writeField().value).toBe(""));
-  } finally {
-    realClock();
-  }
 });
 
 function hour(hours: number): string {

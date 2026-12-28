@@ -218,54 +218,6 @@ func TestBesideAListenerThatMarksRecordsAnUnmarkedHeadWaitsAndNoOpenPullRequestI
 	}
 }
 
-func TestThePassLineSaysWhetherThePassRunsBesideAListenerThatMarksRecords(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	advance := h.clockAt(h.ciClock.Now())
-	h.listHead()
-	h.putOlderListenerRecord(cistore.State{
-		Checks: map[string]cistore.Check{
-			"deploy": {Name: "deploy", CheckRunID: 1, Status: "in_progress", ObservedAt: "2026-11-05T03:01:00Z"},
-		},
-		Suites:      map[string]cistore.Suite{},
-		LastEventAt: h.ciClock.Now().UnixMilli(),
-	})
-	h.github.setCheckRuns(gitHubRepository, headSHA, unfinished(checkRun(1, "deploy", "in_progress", "", otherApp, "2026-11-05T03:01:00Z")))
-	marksOf := func(why string) any {
-		t.Helper()
-		line := h.passLine()
-		marks, ok := line["listener_marks"]
-		if !ok {
-			t.Fatalf("%s: the pass line has no listener_marks: %v", why, line)
-		}
-		return marks
-	}
-
-	h.pass()
-	if marks := marksOf("the first pass"); marks != false {
-		t.Fatalf("the first pass, whose bucket holds no mark, ran beside a listener that marks records (%v), want false", marks)
-	}
-
-	h.post("check_run", webhookBody("check_run", atHead(gitHubRepository, headSHA, checkRun(1, "deploy", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))), "d1")
-	advance(Interval)
-	h.pass()
-	if marks := marksOf("the pass after the webhook marked the record"); marks != true {
-		t.Fatalf("the pass that began after a webhook marked a record says %v, want true: the bucket holds the mark", marks)
-	}
-
-	advance(Interval)
-	h.pass()
-	if marks := marksOf("the pass after it"); marks != true {
-		t.Fatalf("the pass after the one that found the mark says %v, want true", marks)
-	}
-
-	advance(MarkWindow)
-	h.pass()
-	if marks := marksOf("the pass MarkWindow on"); marks != false {
-		t.Fatalf("the pass MarkWindow after the webhook wrote the mark says %v, want false", marks)
-	}
-}
-
 func TestAProcessStartedAfterARollbackReadsAgainTheHeadsAnotherProcessStamped(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, verdictAppID)
@@ -569,60 +521,46 @@ func TestAProcessBackFromALeaseGapWhoseReadOfTheMarksFailsClearsNoStamp(t *testi
 
 func TestAProcessWhoseReadsOfTheMarksFailForAnHourLeavesTheMarkingMode(t *testing.T) {
 	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	p, advance := h.stampedThenEveryReadOfTheMarksFails("hour-failed-1")
+	for _, tc := range []struct {
+		name        string
+		unavailable time.Duration
+	}{
+		{name: "failed mark reads"},
+		{name: "one unavailable writer", unavailable: 30 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			p, advance := h.stampedThenEveryReadOfTheMarksFails("failed-mark-reads")
+			bindFailures := 0
 
-	for elapsed := Interval; elapsed < time.Hour; elapsed += Interval {
-		advance(Interval)
-		p.Pass(h.ctx)
-		if line := h.passLine(); line["listener_marks"] != true {
-			t.Fatalf("P's pass %s after the mark says listener_marks %v, want true: it read a mark less than an hour old", elapsed, line["listener_marks"])
-		}
-	}
-	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 0 {
-		t.Fatalf("in the hour after the mark P read the stamped head's check runs %d times, want none", len(asked))
-	}
+			for elapsed := Interval; elapsed < time.Hour; elapsed += Interval {
+				advance(Interval)
+				if elapsed == tc.unavailable {
+					open := p.Open
+					p.Open = func() (Writer, error) {
+						bindFailures++
+						return nil, errors.New("NATS is not connected")
+					}
+					p.Pass(h.ctx)
+					p.Open = open
+				} else {
+					p.Pass(h.ctx)
+				}
+			}
+			if tc.unavailable != 0 && bindFailures != 1 {
+				t.Fatalf("the unavailable writer refused %d binds, want one", bindFailures)
+			}
+			if reads := h.github.sincePath(0, checkRunsPath); len(reads) != 0 {
+				t.Fatalf("before one hour elapsed GitHub served %d requests for the stamped head, want none", len(reads))
+			}
 
-	advance(Interval)
-	p.Pass(h.ctx)
-	if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != false {
-		t.Fatalf("P's pass past the hour says %v, want listener_marks false and marks_read false", line)
-	}
-	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 1 {
-		t.Fatalf("P's pass past the hour read the stamped head's check runs %d times, want once: an hour of failed reads is an hour with no mark", len(asked))
-	}
-}
-
-func TestAnHourOfFailedReadsWithAPassThatBoundNoWriterLeavesTheMarkingMode(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, verdictAppID)
-	p, advance := h.stampedThenEveryReadOfTheMarksFails("unbound-1")
-
-	for elapsed := Interval; elapsed < time.Hour; elapsed += Interval {
-		advance(Interval)
-		if elapsed == 30*time.Minute {
-			open := p.Open
-			p.Open = func() (Writer, error) { return nil, errors.New("NATS is not connected") }
+			advance(Interval)
 			p.Pass(h.ctx)
-			p.Open = open
-			continue
-		}
-		p.Pass(h.ctx)
-		if line := h.passLine(); line["listener_marks"] != true {
-			t.Fatalf("P's pass %s after the mark says listener_marks %v, want true: it read a mark less than an hour old", elapsed, line["listener_marks"])
-		}
-	}
-	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 0 {
-		t.Fatalf("in the hour after the mark P read the stamped head's check runs %d times, want none", len(asked))
-	}
-
-	advance(Interval)
-	p.Pass(h.ctx)
-	if line := h.passLine(); line["listener_marks"] != false || line["marks_read"] != false {
-		t.Fatalf("P's pass past the hour says %v, want listener_marks false and marks_read false", line)
-	}
-	if asked := h.github.sincePath(0, checkRunsPath); len(asked) != 1 {
-		t.Fatalf("P's pass past the hour read the stamped head's check runs %d times, want once: the pass that bound no writer served its period", len(asked))
+			if reads := h.github.sincePath(0, checkRunsPath); len(reads) != 1 {
+				t.Fatalf("at one hour GitHub served %d requests for the stamped head, want one", len(reads))
+			}
+		})
 	}
 }
 

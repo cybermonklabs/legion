@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
-// fixtures are the real entries the rows copy, each picked by its shape from testdata.
 type fixtures struct {
 	waitCreated, automaticCreated, deniedCreated, twoNameCreated   map[string]any
 	granted, denied, cancelled                                     map[string]any
@@ -24,7 +23,6 @@ type fixtures struct {
 	newCreated, newExpired                                         map[string]any
 }
 
-// readEntries reads a testdata file of log entries.
 func readEntries(t *testing.T, name string) []map[string]any {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", name))
@@ -38,7 +36,6 @@ func readEntries(t *testing.T, name string) []map[string]any {
 	return entries
 }
 
-// pick is the one entry of entries whose jsonPayload has every member want names, with that value.
 func pick(t *testing.T, entries []map[string]any, want map[string]any) map[string]any {
 	t.Helper()
 	var found []map[string]any
@@ -54,7 +51,6 @@ func pick(t *testing.T, entries []map[string]any, want map[string]any) map[strin
 	return found[0]
 }
 
-// secretCount is how many secrets a payload names, for pick.
 func secretCount(e map[string]any) int {
 	secrets, _ := e["jsonPayload"].(map[string]any)["secrets"].([]any)
 	return len(secrets)
@@ -93,7 +89,6 @@ func loadFixtures(t *testing.T) fixtures {
 	return f
 }
 
-// clone is a deep copy of an entry.
 func clone(t *testing.T, e map[string]any) map[string]any {
 	t.Helper()
 	data, err := json.Marshal(e)
@@ -107,7 +102,6 @@ func clone(t *testing.T, e map[string]any) map[string]any {
 	return copied
 }
 
-// rawText is members as a grant-log line's raw, the JSON text store.LogGrantEvent writes.
 func rawText(t *testing.T, members map[string]any) string {
 	t.Helper()
 	data, err := json.Marshal(members)
@@ -117,31 +111,23 @@ func rawText(t *testing.T, members map[string]any) string {
 	return string(data)
 }
 
-// absent leaves a raw member out, as a legacy line does.
 type absent struct{}
 
-// scope is a new-format request's scope: its target and GitHub narrowing as its request.created
-// raw writes them, either one absent{} to leave it out, and its pending deadline.
 type scope struct {
 	target, narrowing any
 	deadline          time.Time
 }
 
-// none is a scope of no target and no narrowing, with a deadline twelve hours after at, the
-// broker's PendingTTL.
 func none(at time.Time) scope {
 	return scope{target: "", narrowing: nil, deadline: at.Add(12 * time.Hour)}
 }
 
-// scene builds one row's entries from the fixtures, in the order its calls make them.
 type scene struct {
 	t       *testing.T
 	f       fixtures
 	entries []map[string]any
 }
 
-// add appends a copy of template as an entry at at, with each of set's members set on its payload
-// and each member set gives nil left out.
 func (s *scene) add(template map[string]any, at time.Time, set map[string]any) {
 	s.t.Helper()
 	e := clone(s.t, template)
@@ -174,9 +160,6 @@ func namesOf(names []string) []any {
 	return out
 }
 
-// created appends a legacy request.created line of template: request id, enrollment enr, the
-// lifetime asked (0 leaves it out, a grant until the session ends), and names, each decided
-// decision.
 func (s *scene) created(template map[string]any, id, enr string, at time.Time, lifetime int, decision, state string, names ...string) {
 	s.t.Helper()
 	set := map[string]any{
@@ -193,7 +176,6 @@ func (s *scene) created(template map[string]any, id, enr string, at time.Time, l
 	}
 }
 
-// wait is a legacy request.created line that waits for a person: approval on each name.
 func (s *scene) wait(id, enr string, at time.Time, lifetime int, names ...string) {
 	s.t.Helper()
 	template := s.f.waitCreated
@@ -203,8 +185,6 @@ func (s *scene) wait(id, enr string, at time.Time, lifetime int, names ...string
 	s.created(template, id, enr, at, lifetime, "approval", "pending", names...)
 }
 
-// newWait is a request.created line that records its scope, as the broker writes it, pending for
-// a person, with sc's scope.
 func (s *scene) newWait(id, enr string, at time.Time, lifetime int, sc scope, names ...string) {
 	s.t.Helper()
 	raw := map[string]any{
@@ -223,8 +203,6 @@ func (s *scene) newWait(id, enr string, at time.Time, lifetime int, sc scope, na
 	})
 }
 
-// granted is a request.granted line for request id: decidedBy, and the lifetime its grant got.
-// A person decides as human:<login>; any other decider is its own actor.
 func (s *scene) granted(id, enr string, at time.Time, decidedBy string, lifetime int) {
 	s.t.Helper()
 	actor := decidedBy
@@ -234,7 +212,6 @@ func (s *scene) granted(id, enr string, at time.Time, decidedBy string, lifetime
 	s.add(s.f.granted, at, map[string]any{"request_id": id, "enrollment_id": enr, "decided_by": decidedBy, "actor": actor, "lifetime_seconds": lifetime})
 }
 
-// deniedBy is a request.denied line for request id, decided as granted says.
 func (s *scene) deniedBy(id, enr string, at time.Time, decidedBy string) {
 	s.t.Helper()
 	actor := decidedBy
@@ -254,8 +231,6 @@ func (s *scene) expired(id, enr string, at time.Time) {
 	s.add(s.f.newExpired, at, map[string]any{"request_id": id, "enrollment_id": enr})
 }
 
-// revoked is a grant.revoked line of template for request id's grant, held by enr: the session's
-// own (actor session:<enr>), or the broker's or a launcher's as the template's actor says.
 func (s *scene) revoked(template map[string]any, id, enr string, at time.Time) {
 	s.t.Helper()
 	set := map[string]any{"request_id": id, "enrollment_id": enr}
@@ -265,9 +240,6 @@ func (s *scene) revoked(template map[string]any, id, enr string, at time.Time) {
 	s.add(template, at, set)
 }
 
-// judged is the request.judged line the judge's verdict on request id writes (derived: no capture
-// holds a judge's line, so the line is the captured request.granted shape with the members
-// logGrantRow writes for the verdict's row and no others): the judge's actor and its verdict.
 func (s *scene) judged(id, enr string, at time.Time, verdict string) {
 	s.t.Helper()
 	s.add(s.f.granted, at, map[string]any{
@@ -277,7 +249,6 @@ func (s *scene) judged(id, enr string, at time.Time, verdict string) {
 	})
 }
 
-// The row's ids and its base time, a Wednesday of the period the rows count.
 const (
 	enrollment      = "00000000-0000-4000-8000-0000000000e1"
 	otherEnrollment = "00000000-0000-4000-8000-0000000000e2"
@@ -290,40 +261,21 @@ var t0 = time.Date(2026, 11, 25, 10, 0, 0, 0, time.UTC)
 
 func after(d time.Duration) time.Time { return t0.Add(d) }
 
-// tallies is a row's expected class rows, by class; a class it does not name is zero.
 type tallies map[Class]Tally
 
-// TestEachWaitIsPutInItsClass counts one scene for each row, and the whole report must be the
-// row's: every class's waits and person decisions, the part of each that is scope-unverified, the
-// totals, the waits without recorded scope, the names and the unclassified waits. A legacy row's
-// every wait is scope-unverified; a new-format row's none, unless the row says otherwise.
-//
-// The named reverts: take the class from any live grant of the key and
-// an_older_live_grant_covers_while_the_latest_requests_grant_does_not lands in the covering class;
-// take only pending requests as earlier requests and after_a_denial_by_the_policy_at_creation is a
-// first ask; treat an explicit empty target as legacy and
-// an_explicit_empty_target_and_null_narrowing_is_not_legacy fails; remove the unanswered-expiry
-// branch and the request.expired and deadline-only rows fail; count a broker: actor as a person and
-// the broker:policy and broker:signin-off rows' person totals rise; take no grant from a
-// request.created line the policy granted, and the two rows of a grant the policy made at creation
-// report their waits unclassified.
 func TestEachWaitIsPutInItsClass(t *testing.T) {
 	t.Parallel()
 	f := loadFixtures(t)
 	for _, row := range []struct {
-		name    string
-		from    string
-		to      string
-		scene   func(s *scene)
-		reverse bool
-		classes tallies
-		// unverified is the scope-unverified part of classes where it is neither all of them
-		// (legacy) nor none (newFormat).
-		unverified tallies
-		newFormat  bool
-		total      Tally
-		// names is the report's waits and person decisions by name, for a row whose waits are not
-		// all of key's: a row that names none has every wait under key, so key holds its total.
+		name         string
+		from         string
+		to           string
+		scene        func(s *scene)
+		reverse      bool
+		classes      tallies
+		unverified   tallies
+		newFormat    bool
+		total        Tally
 		names        map[string]Tally
 		unclassified []UnclassifiedWait
 	}{

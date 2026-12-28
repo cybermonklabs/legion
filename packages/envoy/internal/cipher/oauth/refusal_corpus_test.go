@@ -16,12 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
-// The refusal texts the TypeScript broker client prints whole (packages/cipher-client,
-// isKnownBrokerRefusal), as this broker's own OAuth library and its own Refusal write them on the
-// wire. testdata/refusal-descriptions.json holds them, and cipher-client's refusal-corpus test
-// reads that file, so neither the library's sentence ahead of a hint nor a hint's words can change
-// without a test that names it. Each hint's format string must also stand in the broker's source,
-// so a sentence changed there fails here.
 type corpusRefusal struct {
 	base   *oauth2.RFC6749Error
 	format string
@@ -85,15 +79,12 @@ var corpusRefusals = []corpusRefusal{
 	{oauth2.ErrInvalidRequest, "The '%s' parameter names a time later than this trade, and a cut is a time that has passed.", []any{oauthwire.FormAsOf}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The scope '%s' narrows a token to reading, and a job entry's token is minted whole, with no scope: ask for it without that scope.", []any{oauthwire.ScopeRead}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "A Dispatch sign-in is minted whole with its approved scopes and cannot trade for '%s'.", []any{oauthwire.ScopeRead}, "exchange.go"},
+	{oauth2.ErrInvalidScope, "A result entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", []any{oauthwire.ScopeResults, oauthwire.ScopeRead}, "exchange.go"},
+	{oauth2.ErrInvalidScope, "A deploy entry's run is granted the scope %s alone, and its trade may not ask for the scope %s.", []any{oauthwire.ScopeDeploys, oauthwire.ScopeRead}, "exchange.go"},
 	{oauth2.ErrInvalidRequest, "The key this read token would be bound to signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Send a DPoP-Holder proof by a key made for the token's holder, and the token is bound to that key.", nil, "../oauthstore/store.go"},
 	{oauth2.ErrInvalidRequest, "The key this proof was signed with signs launcher proofs: a live launcher credential is bound to it, and no read token is bound to such a key. Ask for the scope read with a DPoP-Holder proof by a key made for the token's holder, or trade with a key that holds no launcher credential.", nil, "../oauthstore/store.go"},
 }
 
-// The exchange policy's refusals of a subject token, which the broker hands on as "The subject
-// token was refused: <the policy's error>." Each is the format the policy writes it with, filled
-// with values of the shape cipher-client's slots take; the format must stand in the policy's
-// source. The refusal that quotes an error text of its own (`not a person's Google identity token
-// (%v)`) is not among them: cipher-client withholds it.
 type policyRefusal struct {
 	format string
 	args   []any
@@ -101,13 +92,12 @@ type policyRefusal struct {
 }
 
 const (
-	corpusAccount    = "system:serviceaccount:legion:worker"
-	corpusMachine    = "builder@legion-prod.iam.gserviceaccount.com"
-	corpusRepository = "cybermonklabs/legion"
-	corpusWorkflow   = ".github/workflows/ci.yaml"
-	corpusRef        = "refs/heads/main"
-	policySource     = "../exchange/exchange.go"
-	// Each identity provider decides its own subject tokens, in its own package.
+	corpusAccount       = "system:serviceaccount:legion:worker"
+	corpusMachine       = "builder@legion-prod.iam.gserviceaccount.com"
+	corpusRepository    = "cybermonklabs/legion"
+	corpusWorkflow      = ".github/workflows/ci.yaml"
+	corpusRef           = "refs/heads/main"
+	policySource        = "../exchange/exchange.go"
 	kubernetesSource    = "../identity/kubernetes/pods.go"
 	githubSource        = "../identity/github/workflow.go"
 	googleMachineSource = "../identity/google/machine.go"
@@ -131,6 +121,9 @@ var policyRefusals = []policyRefusal{
 	{"%w: the result entries of the workflow %s of %s under the ref patterns %s all match %s; list the workflow under patterns no ref matches two of", []any{exchange.ErrTwoEntries, corpusWorkflow, corpusRepository, "refs/heads/*, refs/heads/main", corpusRef}, githubSource},
 	{"%w: a run of %s on %s ran a job written in %s, and the result entry of that workflow takes it at %s: a copy at any other ref, the branch's own among them, is not the entry's workflow, since a push to that ref can change it", []any{exchange.ErrNoEntry, corpusRepository, "refs/heads/legion/INFRA-1", corpusRepository + "/" + corpusWorkflow + "@refs/heads/legion/INFRA-1", corpusRef}, githubSource},
 	{"%w: a run of %s on %s ran a job written in %s, the workflow of a result entry of %s, and a result entry takes the runs of its own repository alone", []any{exchange.ErrNoEntry, "example-org/other", "refs/heads/topic", corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, corpusRepository}, githubSource},
+	{"%w: the subject token's repository_id claim is not a canonical positive decimal string", []any{exchange.ErrClaimMissing}, githubSource},
+	{"%w: the subject token's repository_id does not match the deploy entry", []any{exchange.ErrNoEntry}, githubSource},
+	{"%w: the deploy entry of %s requires job_workflow_ref %s", []any{exchange.ErrNoEntry, corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, corpusRepository + "/.github/workflows/dispatch-record.yaml@" + corpusRef}, githubSource},
 	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("sha")}, githubSource},
 	{"%w: the subject token's %w", []any{exchange.ErrClaimMissing, runClaimRefusal("run_id")}, githubSource},
 	{"%w: the subject token carries no email claim, so it names no account (ask for it with format=full)", []any{exchange.ErrClaimMissing}, googleMachineSource},
@@ -167,10 +160,6 @@ var policyRefusals = []policyRefusal{
 	{"the subject token was not minted for %s, which is the audience this broker accepts from %s", []any{"legion-broker", "https://kubernetes.default.svc"}, "exchange.go"},
 }
 
-// The OAuth error codes cipher-client shows (refusal-text.ts, KNOWN_OAUTH_ERROR_CODES), as this
-// broker's library writes them: each is the library's own error value's code, so the client's
-// list and the codes the broker can answer are read from one place. Every library error the
-// broker's token endpoint returns (exchange.go, provider.go, clientauth.go) must be one of these.
 var corpusCodes = map[string]*oauth2.RFC6749Error{
 	"ErrInvalidRequest":         oauth2.ErrInvalidRequest,
 	"ErrInvalidClient":          oauth2.ErrInvalidClient,
@@ -217,15 +206,8 @@ func TestTheCodeCorpusIsWhatTheLibraryWrites(t *testing.T) {
 	}
 }
 
-// The broker's own refusal, as its token endpoint writes its rate limit.
 const corpusRateLimit = "too many token requests; try again later"
 
-// The broker's own refusals of a device login, its grants and its trade, written as WriteRefusal
-// writes each ("<Code>: <Message>"): a Dispatch sign-in on a broker that serves none, at every
-// step (oauth.DispatchSignInOff); a device scope that is not exactly one of machine and dispatch;
-// a sign-in asking for a scope no sign-in may hold, filled with a word of the shape the client's
-// slot takes; and an actions member on a machine login's detail. Each message's format must stand
-// in its source.
 var brokerRefusals = []struct {
 	code, format string
 	args         []any
@@ -266,7 +248,6 @@ func corpusDescriptions(t *testing.T) []string {
 	return out
 }
 
-// writtenDescription is the error_description of the refusal recorder holds.
 func writtenDescription(t *testing.T, recorder *httptest.ResponseRecorder) string {
 	t.Helper()
 	var body struct {
@@ -278,8 +259,6 @@ func writtenDescription(t *testing.T, recorder *httptest.ResponseRecorder) strin
 	return body.Description
 }
 
-// TestDispatchSignInOffIsTheCorpusRefusal: the one refusal every step of a Dispatch sign-in answers
-// on a broker that serves none is the corpus's, code and words, and is invalid_scope.
 // If this test fails because it is brittle, delete it.
 func TestDispatchSignInOffIsTheCorpusRefusal(t *testing.T) {
 	t.Parallel()
@@ -316,9 +295,6 @@ func TestTheRefusalCorpusIsWhatTheBrokerWrites(t *testing.T) {
 	}
 }
 
-// runClaimRefusal is oauthwire.ParseCIRun's refusal of a run that is whole but for claim, which
-// holds a value of no form ParseCIRun takes. A claim it does not break, or a run it takes, is an
-// error that names it, which no row of the corpus matches.
 func runClaimRefusal(claim string) error {
 	run := oauthwire.CIRun{
 		Repository: corpusRepository, WorkflowRef: corpusRepository + "/" + corpusWorkflow + "@" + corpusRef, JobWorkflowSHA: strings.Repeat("b", 40),

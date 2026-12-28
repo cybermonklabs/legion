@@ -10,6 +10,7 @@ import {
 import { bootLegionClaim, claimStepRecord } from "@legion/pi-shared/legion-claim-core";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { registerRetryBudgetMs } from "@legion/pi-shared/register-retry-budget";
 import { claimEnvoyRole, onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
 import { roleClaimRetryFirstDelayMs } from "@legion/pi-shared/role-claim-retry-delay";
 import { claimRefusedForStop } from "@legion/pi-shared/role-claim-stopping";
@@ -24,6 +25,7 @@ const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 export interface ClaimSession {
   readonly bootstrap: (context: SessionContext) => Promise<void>;
   readonly capability: (sessionID: string) => ClaimCapability | undefined;
+  readonly registered: () => Pick<ClaimCapability, "issue" | "sessionID"> | undefined;
   readonly firstTurnStarted: () => void;
   readonly stop: () => void;
 }
@@ -45,6 +47,7 @@ export function attributionInputs(
 export function createClaimSession(
   deps: HostStopExit & {
     readonly daemon: () => LegionDaemonClient;
+    readonly startShutdown?: () => Promise<void> | undefined;
     readonly persistedTranscript: (
       context: SessionContext
     ) => Promise<{ readonly sessionFile: string; readonly agentId: string }>;
@@ -95,13 +98,22 @@ export function createClaimSession(
       },
       firstTurnBoundMs: claimFirstTurnBoundMs(process.env, logger),
       roleClaimRetryFirstDelayMs: roleClaimRetryFirstDelayMs(process.env, logger),
+      registerRetryBudgetMs: registerRetryBudgetMs(process.env, logger),
       recordClaimStep: claimStepRecord(process.env),
       onRoleRegained: onEnvoyRoleRegained,
       log: (line) => console.error(`[legion] ${line}`),
       signal: stopped.signal,
       stopping: "exiting so the daemon launches it again",
-      stop: () => {
-        if (!stopped.signal.aborted) void exitAfterHostStop(deps, 1);
+      stop: (stage) => {
+        if (stopped.signal.aborted) return;
+        if (stage === "registered") return exitAfterHostStop(deps, 1);
+        return exitAfterHostStop(
+          {
+            exitProcess: deps.exitProcess,
+            hostStop: () => deps.hostStop() ?? deps.startShutdown?.(),
+          },
+          1
+        );
       },
     });
   };
@@ -125,6 +137,10 @@ export function createClaimSession(
   return {
     bootstrap,
     capability: (sessionID) => (capability?.sessionID === sessionID ? capability : undefined),
+    registered: () => {
+      if (capability === undefined) return undefined;
+      return { issue: capability.issue, sessionID: capability.sessionID };
+    },
     firstTurnStarted: () => {
       turnStarted = true;
       reportFirstTurn?.();

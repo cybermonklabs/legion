@@ -5,12 +5,6 @@ import (
 	"testing"
 )
 
-// URL prints a URL value without its query and fragment, and with its authority, when it holds an
-// "@", as URLWithCredentials: a password holding a "'" (which ends a URL for URLCredentials), and
-// one holding an unencoded "@" with or without a host after it, included. It prints none of a value
-// that does not parse as a URL with a host, or that holds an "@" past its host, where a credential
-// holding a "/", "?" or "#" written as the user lands with its head read as the host. The
-// credentials are made up.
 func TestURLPrintsNoCredentialOfAURLValue(t *testing.T) {
 	const password, user = "madeUpUrl'Password0123", "madeUpUrlUser0123"
 	for _, tc := range []struct{ name, raw, want string }{
@@ -38,7 +32,6 @@ func TestURLPrintsNoCredentialOfAURLValue(t *testing.T) {
 			}
 		})
 	}
-	// The control: the rule on text keeps a password holding a "'" whole.
 	if shown := URLCredentials("http://" + user + ":" + password + "@127.0.0.1:13370"); !strings.Contains(shown, password[10:]) {
 		t.Fatalf("URLCredentials = %q, which this row expects to keep the password past its \"'\"", shown)
 	}

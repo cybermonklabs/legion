@@ -163,7 +163,8 @@ export function optionalNumber(args: Record<string, unknown>, name: string): num
 
 export function optionalPrecondition<Guard>(args: Record<string, unknown>): Guard | undefined {
   const { precondition } = args;
-  return precondition as Guard | undefined;
+  if (typeof precondition !== "object" || precondition === null) return undefined;
+  return precondition as Guard;
 }
 
 export function defined<K extends string, V>(name: K, value: V | undefined): { [P in K]?: V } {
@@ -239,7 +240,7 @@ export interface CommandContext extends SessionContext {
     owner: string,
     upload: (upload: CreateArtifactInput) => Promise<ArtifactUploadResponse>
   ): Promise<string>;
-  writePictures(resolved: ResolvedArtifact | undefined, text: string): Promise<string>;
+  writePictures(owner: Owner, text: string): Promise<string>;
   readonly shown: Set<string> | undefined;
 }
 

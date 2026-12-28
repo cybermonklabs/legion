@@ -8,8 +8,9 @@ import (
 	"os"
 	"time"
 
+	legionclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
-	legionclock "github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -68,11 +69,8 @@ func takeProjectHold(ctx context.Context, st *store.Store, project string, o ove
 	log.Info("legion daemon took its project's hold", "project", project, "host", lock.Host(), "pid", lock.PID(), "serverPid", lock.ServerPID())
 	hold := &projectHold{
 		lock: lock, project: project, log: log,
-		every: cmp.Or(o.projectLockCheck, projectLockCheck), clock: cmp.Or(o.projectLockClock, legionclock.Real()), exit: o.exitProcess, holdStep: o.holdStep,
+		every: cmp.Or(o.projectLockCheck, projectLockCheck), clock: cmp.Or(o.projectLockClock, legionclock.Real()), exit: o.exit(), holdStep: o.holdStep,
 		done: make(chan struct{}),
-	}
-	if hold.exit == nil {
-		hold.exit = func(code int, _ string) { os.Exit(code) }
 	}
 	var checking context.Context
 	checking, hold.cancel = context.WithCancel(ctx)
@@ -80,19 +78,37 @@ func takeProjectHold(ctx context.Context, st *store.Store, project string, o ove
 	return hold, nil
 }
 
+func deposed(o overrides, log *slog.Logger) func(*pg.DeposedError) {
+	exit := o.exit()
+	return func(e *pg.DeposedError) {
+		log.Error("legion daemon was deposed: another boot of its project took a newer leader epoch",
+			"project", e.Project, "epoch", e.Epoch, "storedEpoch", e.StoredEpoch, "storedBoot", e.StoredBoot)
+		exit(1, "")
+	}
+}
+
+func (o overrides) exit() func(code int, holder string) {
+	if o.exitProcess != nil {
+		return o.exitProcess
+	}
+	return func(code int, _ string) { os.Exit(code) }
+}
+
 func (h *projectHold) watch(ctx context.Context) {
 	defer close(h.done)
-	ticker := h.clock.NewTicker(h.every)
+	ticker := legionclock.NewTicker(h.clock, h.every, false)
 	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C():
+			ticker.Took()
 		}
 		if !h.check(context.WithoutCancel(ctx)) {
 			return
 		}
+		ticker.Next()
 	}
 }
 

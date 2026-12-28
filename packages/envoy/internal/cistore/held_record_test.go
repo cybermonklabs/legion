@@ -11,8 +11,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -99,6 +99,7 @@ func settledRecord(t *testing.T, s *Store, h head, fake *clocktest.Fake) State {
 }
 
 func TestRecordHeldFoldsTheRunIntoEveryRecordOfItsCommit(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -146,6 +147,7 @@ func TestRecordHeldFoldsTheRunIntoEveryRecordOfItsCommit(t *testing.T) {
 }
 
 func TestRecordHeldMakesNoRecord(t *testing.T) {
+	t.Parallel()
 	t.Run("a commit with no record", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
@@ -167,7 +169,7 @@ func TestRecordHeldMakesNoRecord(t *testing.T) {
 		purged := State{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha, Generation: 1, Schema: recordSchema}
 		_, epoch := s.watcher.Handle()
 		s.mu.Lock()
-		s.cache.Put(s.watcher, epoch, h.key(), cachedOf(purged, 1), 1)
+		s.cache.Put(s.watcher, epoch, h.key(), cachedOf(purged, 1, ""), 1)
 		s.mu.Unlock()
 		if heads := s.heldHeads(h.owner, h.repo, h.sha); len(heads) != 1 {
 			t.Fatalf("the commit index names %+v for the purged key, want the one row the copy holds", heads)
@@ -197,6 +199,7 @@ func (kv *staleKV) Get(key string) (natsgo.KeyValueEntry, error) {
 }
 
 func TestRecordHeldConfirmsAMissingRecordWithTheLeader(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -219,6 +222,7 @@ func TestRecordHeldConfirmsAMissingRecordWithTheLeader(t *testing.T) {
 }
 
 func TestRecordHeldFoldsACompletedSuiteIntoTheRecordsOfItsCommit(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()
@@ -248,6 +252,7 @@ func TestRecordHeldFoldsACompletedSuiteIntoTheRecordsOfItsCommit(t *testing.T) {
 }
 
 func TestTheCommitIndexFollowsTheCopy(t *testing.T) {
+	t.Parallel()
 	t.Run("a put and an update", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
 		defer cleanup()
@@ -335,6 +340,7 @@ func waitDropped(t *testing.T, s *Store, key string) {
 }
 
 func TestRecordHeldKeepsTheWebhookMarkAsFound(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := standingFake()

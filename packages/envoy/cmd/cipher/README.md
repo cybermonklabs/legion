@@ -209,9 +209,16 @@ takes its broker identity from the first of four sources that has one for the ca
 this order, and needs no registered agent session:
 
 1. `key-dir`: the `key.pem` and `enrollment` a launcher put in `AGENT_SECRETS_KEY_DIR` (default
-   `$XDG_RUNTIME_DIR/agent-secrets`), a box's or a pod's. Absent without `key.pem`; a `key.pem`
-   that does not parse, one with no `enrollment`, or a fresh `enrollment.pending` still without
-   `key.pem` after `AGENT_SECRETS_ENROLL_WAIT` (a launcher still enrolling), stops the command.
+   `$XDG_RUNTIME_DIR/agent-secrets`), a box's or a pod's. Absent without `key.pem`, unless the
+   directory `AGENT_SECRETS_KEY_DIR` names shows a launcher's enrollment that did not finish: a
+   stale `enrollment.pending`, the launcher's `enrollment.error`, an `enrollment` with no
+   `key.pem`, an `enrollment.wait` with no `key.pem` (an `enroll --pod` stopped before it wrote
+   the key), or a `key.pem` that cannot be read; an entry of one of those names counts whatever it
+   is, a link to nothing among them. That stops the command, as do a `key.pem` that does not
+   parse, one with no `enrollment`, and a fresh `enrollment.pending` still without `key.pem` after
+   `AGENT_SECRETS_ENROLL_WAIT` (a launcher still enrolling), and a directory `AGENT_SECRETS_KEY_DIR`
+   names that cannot be looked in. The default directory is never read that way, since a launcher
+   always names the directory it enrolls.
    While it waits on a fresh `enrollment.pending`, the command says so on stderr, naming the files
    it waits for, and again once `key.pem` is there and `enrollment` is not.
 2. `sign-in`: a person's `agent-secrets login` on this machine. Absent when nobody signed in, and
@@ -359,7 +366,9 @@ another file, takes the pod's UID from that token's own `kubernetes.io/pod/uid` 
 enrollment's runtime id, and writes `key.pem` and `enrollment` into `AGENT_SECRETS_KEY_DIR`
 (`--out` names another directory), printing the enrollment id, alone, on stdout. Re-running it on
 the same directory keeps that key, gets its own live enrollment back and renews that enrollment's
-lease; concurrent runs on one directory take turns on `<out>/enroll.lock`. A pod holds its lease
+lease; concurrent runs on one directory take turns on `<out>/enroll.lock`. A run that finds that
+lock held says so on stderr, then waits for it with no limit of its own. The holder may be waiting
+out a lost key's lease (below), a wait it gives up an hour after it made its key. A pod holds its lease
 with `renew --pod-token-file <file>`, which re-reads the file before every renewal because the
 kubelet rotates the token in place. `renew` finds its identity through `AGENT_SECRETS_KEY_DIR`
 and never through `--out`, so the command `enroll --pod` prints names that directory as well —
@@ -372,13 +381,49 @@ refused `ALREADY_ENROLLED` — and records what the broker said in `<out>/enroll
 every later `agent-secrets` call in that directory reads out to the caller. A run that succeeds
 removes it.
 
+One refusal is waited out instead: `ALREADY_ENROLLED` to a key `enroll --pod` made itself, while
+an enrollment of another key for the same pod is live. That is a pod whose key directory was
+emptied while its enrollment stayed live, as when the pod's microVM restarts and the in-memory
+volume that held `key.pem` starts empty under the same pod UID. The broker keeps that slot for the
+lost key until its lease ends (`BROKER_LEASE_SECONDS`, 900 s by default, held longer while no
+broker serves) and gives a token copied out of a pod no way to push a live key aside. A run that
+finds no `key.pem` writes `<out>/enrollment.wait`, naming the new key's thumbprint, when it was
+made and the projects the run names, then removes any `enrollment` left from the lost key, so no
+command pairs the new key with it, then writes the key. Until the key is there, the directory
+holds `enrollment.wait`, which stops other commands as an unfinished enrollment. The run asks
+again every minute, and starts no ask that a minute's wait would put past an hour from when it
+made the key; every call it makes while it waits, the renewal of an enrollment its key already
+holds included, ends by then. A made time in `enrollment.wait` later than the run's clock, as after
+that clock was set back, counts as the run's own time, and the run writes that time back to
+`enrollment.wait`, so a later run keeps the same hour. Its first such refusal writes one line to stderr and
+`<out>/enrollment.error` naming the pod, when it made the key and when the wait ends, and a run
+whose slot frees enrols its key and removes both files. A run whose last ask is still refused
+exits 1 with a line saying the slot stayed live through every ask: something still renews it, or
+a broker outage holds its lease. A later run on the same directory, such as the next of a start
+script's tries after a run stopped, finds `enrollment.wait` naming its `key.pem` and keeps every
+call and wait inside what is left of that hour, from its first login on; once the hour has passed,
+it makes the one ask any run makes, waiting out an outage as any run does, and exits 1 at the
+refusal with the line saying the slot stayed live. A run waits only for a
+key whose every ask named the same projects: the broker refuses one key under other projects
+`ALREADY_ENROLLED` too, as when an earlier run's enrollment went through and its answer was lost,
+so a run that names other projects than `enrollment.wait` removes that file and waits for nothing,
+nor does any run after it. A run that finds a `key.pem` that `enrollment.wait` does not name, or
+one beside an `enrollment`, exits 1 at the refusal, as before. Before each ask, and before each ask
+again after an outage's wait, the run reads the token file again, since the kubelet rotates it in
+place, and logs in again when its login has two minutes left. A broker that refuses its login
+`LAUNCHER_INVALID`, as when another login of the pod replaced it, gets one new login and the same
+ask again.
+
 A broker that cannot check the pod's token, because the discovery document or the key set of the
-token's issuer cannot be read, refuses nothing: it answers 503 with `Retry-After`. `enroll --pod`
-waits that wait out and asks again, on its login, its enrolment and the renewal of an enrollment
+token's issuer cannot be read, refuses nothing: it answers 503 with `Retry-After`. A broker that
+turns a call away as one of too many answers 429 `RATE_LIMITED` with `Retry-After`. `enroll --pod`
+waits either wait out and asks again, on its login, its enrolment and the renewal of an enrollment
 its key already holds, reading a wait above 60 s as 60 s, for at most two minutes from its start
-across all three; it then exits 1 with a line naming the outage and how long it tried, which it
-records in `<out>/enrollment.error` where a key is there, as it records a refusal. `renew` waits
-the larger of its own backoff (2 s, doubling to 10 s) and that wait before its next renewal.
+across all three, or, once it waits for a lost key's lease, for the hour of that wait; it then
+exits 1 with a line naming the outage and how long it tried, which it records in
+`<out>/enrollment.error` where a key is there, as it records a refusal. `renew` waits the larger of
+its own backoff (2 s, doubling to 10 s) and the wait of a 503 for the token's issuer before its
+next renewal.
 
 A pod whose account the broker's `BROKER_POD_OPERATORS` maps to a person acts for that person, and
 names its Dispatch projects as that person's session does: `enroll --pod` sends the list
@@ -429,17 +474,21 @@ placeholder of a result grant (`requested_token_type=urn:envoy:params:oauth:toke
 proving the trade with a key it makes in memory and never writes. It needs
 `AGENT_SECRETS_MACHINE_IDENTITY=github-actions` (or a run's token in
 `AGENT_SECRETS_MACHINE_TOKEN_FILE`), and runs nothing when the broker refuses the trade, nothing
-when the placeholder it answers is not of the form the broker mints a result grant's in, and
-nothing when `DISPATCH_URL` names a host the grant does not bind, or is not `https` on port 443,
+when the placeholder it answers is not of the form the broker mints a result grant's in
+(`agent-secrets-placeholder-result-` and 32 letters and digits) or a proxy password of the
+broker's own is not 22 to 43 letters, digits and dashes, and nothing when `DISPATCH_URL` names a
+host the grant does not bind, or is not `https` on port 443,
 since the command's writes would then go around the proxy with the placeholder in them: the
 child's `HTTPS_PROXY` covers https alone, and the proxy reads a bound host on 443 alone. In a GitHub job
 (`GITHUB_ACTIONS=true`) it first prints an `::add-mask::` line for the placeholder, one for the
 proxy's password where the broker answers a password of its own, and one for the proxy's basic
-credential, so the job's log shows `***` for each. The broker client that makes the trade
-(`internal/cipherclient`) refuses a placeholder not of that form, `agent-secrets-placeholder-result-`
-and 32 letters and digits, and a proxy password of its own that is not 22 to 43 letters, digits and
-dashes: a line break in either would end its `::add-mask::` line and let the broker's answer write
-workflow commands of its own after it. The child receives only the `DISPATCH_RESULTS_TOKEN` placeholder, its
+credential, so the job's log shows `***` for each. A line break in the placeholder or that
+password would end its `::add-mask::` line and let the broker's answer write workflow commands of
+its own after it. A refusal of the broker's answer names what it refuses and quotes no text the
+broker chose: of the answer's `error` it prints only a registered code (an OAuth error code or a
+Google API status), and it names each other member it leaves out. Such a refusal prints on stderr
+before those lines, so the job's log shows it unmasked. The child receives only the
+`DISPATCH_RESULTS_TOKEN` placeholder, its
 proxy and certificate settings, and no `AGENT_SECRETS_MACHINE_IDENTITY`; the broker's airlock
 proxy holds the run's results token and the key it is bound to. No personal sign-in or secret
 approval is used. A refused, expired or lost grant never changes to a session's identity.
@@ -694,6 +743,25 @@ session's grants. For a secret behind the airlock, its placeholder goes in each 
 declares and in the variable of its own name where that name is a shell name. An AWS key pair
 fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`
 from its slots and takes no `=VARIABLE`.
+
+Such a run points the command's `HTTPS_PROXY` at the proxy URL the broker's release names. In an
+Agent Substrate actor, whose first process sets `CIPHER_AIRLOCK_TLS_URL` to the airlock's TLS port
+(`https://HOST` or `https://HOST:PORT`), it points there instead, a proxy the command speaks TLS
+to, and sets `GIT_PROXY_SSL_CAINFO` and `CURL_HOME` (whose `.curlrc` the run writes, so curl reads
+no curlrc of the command's own there) so that curl verifies that port by the release's airlock roots
+alone and git by those and the machine's CA directory, since git has no proxy CA directory setting
+(a Go program verifies it by those, its own trusted roots and its CA directories, since Go has one
+root set for the proxy and the origin); any other value of the
+variable refuses the release before the command starts (exit 2; `result-grant` exits 1). Python's
+`urllib` and GNU Wget cannot use a TLS proxy, so they do not reach the airlock from an actor.
+
+`agent-secrets status` shows an invalid stored session name as a Go-quoted ASCII string.
+Its JSON response marks that case with `session_id_escaped: true`.
+If you compare session IDs, decode the string only when that flag is present; a valid ID can
+itself look like an escaped string.
+A `REQUEST_PENDING` refusal names the pending request's session and reason.
+It also shows the printable title reported with that request, from `ENVOY_SESSION_TITLE` or the matching Oh My Pi session's Dispatch title file.
+The broker does not look up a title from the claimed ID.
 
 From your own shell (outside every agent session), under this machine's login:
 

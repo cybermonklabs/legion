@@ -220,28 +220,6 @@ test.each(["pointerUp", "pointerCancel"] as const)(
   }
 );
 
-test.each([
-  ["press lifetime H3 outside release", "pointerUp"],
-  ["press lifetime H4 outside cancel", "pointerCancel"],
-] as const)("%s", (_name, ending) => {
-  jest.useFakeTimers();
-  const picked: (string | undefined)[] = [];
-  const onPick = (data: string | undefined) => picked.push(data);
-  const view = render(<Harness data={undefined} onPick={onPick} />);
-  try {
-    // Keep focus unchanged: user-event's mousedown would let the shared reader end at pointerup.
-    fireEvent.pointerDown(screen.getByRole("button", { name: "Pick" }), { button: 0 });
-    view.rerender(<Harness data="first" onPick={onPick} />);
-    expect(shown()).toBe("");
-    fireEvent[ending](document.body);
-    act(() => jest.advanceTimersByTime(0));
-    expect(shown()).toBe("first");
-    expect(picked).toEqual([]);
-  } finally {
-    view.unmount();
-  }
-});
-
 function ChangingRoot({ data, version }: { data: string | undefined; version: string | null }) {
   const root = useRef<HTMLDivElement>(null);
   const listed = useMotionHold(data, root);

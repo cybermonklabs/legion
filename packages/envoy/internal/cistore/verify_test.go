@@ -13,10 +13,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -88,6 +88,52 @@ func waiting(z *summarizer) (verifyWait, bool) {
 	return z.waitOf(verifyRecordKey)
 }
 
+func TestTurningVerifyOffDoesNotPublishARetiredHead(t *testing.T) {
+	t.Parallel()
+	h := retiringHead(t, time.Hour, 0)
+	_, at := h.retire(t)
+	h.deleteRequest(t)
+
+	s := openStore(t, h.conn, WithTTL(time.Hour), WithVerify(false), WithClock(stampsOn(t, h.fake)))
+	waitHeadCached(t, func(st State) bool { return st.Claim == nil && st.VerifyStopped != "" }, s)
+	z, pub := testSummarizer(s, 0), &recPub{}
+	const currentSHA = "1234567890abcdef1234567890abcdef12345678"
+	first := recordRunsCheck("ci-ok", 2, "completed", "success", at.Format(time.RFC3339))
+	first.SHA = currentSHA
+	if err := s.Record(t.Context(), first); err != nil {
+		t.Fatalf("record the pull request's current head: %v", err)
+	}
+	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, currentSHA, 1)
+	z.pass(t.Context(), pub, h.logger, h.fake.Now().UnixMilli())
+	if pub.count() != 1 {
+		t.Fatalf("turning verify off published %d settlements before the retirement could retry; want one", pub.count())
+	}
+
+	h.fake.Set(at.Add(30 * time.Minute))
+	later := recordRunsCheck("lint", 3, "completed", "success", h.fake.Now().Format(time.RFC3339))
+	later.SHA = currentSHA
+	if err := s.Record(t.Context(), later); err != nil {
+		t.Fatalf("record another check run on the current head: %v", err)
+	}
+	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, currentSHA, 2)
+	z.pass(t.Context(), pub, h.logger, h.fake.Now().UnixMilli())
+
+	var currentSettlements int
+	for _, envelope := range pub.all() {
+		var sum Summary
+		if err := json.Unmarshal([]byte(envelope.Payload), &sum); err != nil {
+			t.Fatalf("decode the settlement: %v", err)
+		}
+		if sum.SHA != currentSHA {
+			t.Errorf("verify off published a settlement for retired SHA %s after 30 minutes", sum.SHA)
+		} else {
+			currentSettlements++
+		}
+	}
+	if currentSettlements != 2 {
+		t.Fatalf("verify off published %d current-head settlements; want one before and one after the new check run", currentSettlements)
+	}
+}
 func asked(t *testing.T, z *summarizer) uint64 {
 	t.Helper()
 	wait, ok := waiting(z)
@@ -134,6 +180,7 @@ func waitHeadCached(t *testing.T, done func(State) bool, caches ...*Store) {
 }
 
 func TestAVerifyReadThatBeganBeforeTheRequestAuthorizesNothing(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -163,6 +210,7 @@ func TestAVerifyReadThatBeganBeforeTheRequestAuthorizesNothing(t *testing.T) {
 }
 
 func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -226,6 +274,7 @@ func TestARetriedAnswerKeepsTheRevisionItReadFirst(t *testing.T) {
 }
 
 func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeWindow(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		mergeWindow string
@@ -322,6 +371,7 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 }
 
 func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	s := openVerifyingStore(t, conn, verifyFake())
@@ -358,6 +408,7 @@ func TestDoneVerifyingLeavesANewerRequest(t *testing.T) {
 }
 
 func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -411,6 +462,7 @@ func TestAnAnswerForAReclaimedClaimPublishesNothing(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -493,6 +545,7 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 
 // If this test fails because it is brittle, delete it.
 func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
+	t.Parallel()
 	fake := verifyFake()
 	s, storeConn, z, pub, _ := answeredVerifyWait(t, fake)
 	storeConn.Close()
@@ -515,7 +568,7 @@ func TestAFailedAuthorizationReadKeepsTheWaitDueWithinASecond(t *testing.T) {
 
 func answeredVerifyWait(t *testing.T, fake *clocktest.Fake) (*Store, *natsgo.Conn, *summarizer, *recPub, *Store) {
 	t.Helper()
-	url := testnats.URL(t)
+	url := serverURL(t)
 	writerConn := testnats.Connect(t, url)
 	t.Cleanup(writerConn.Close)
 	storeConn := bustest.Connect(t, url)
@@ -530,6 +583,7 @@ func answeredVerifyWait(t *testing.T, fake *clocktest.Fake) (*Store, *natsgo.Con
 }
 
 func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -621,6 +675,7 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 }
 
 func TestRecordRunsAppliesEveryRuleAgainAfterLosingItsCompareAndSwap(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	ctx := context.Background()
@@ -661,6 +716,7 @@ func TestRecordRunsAppliesEveryRuleAgainAfterLosingItsCompareAndSwap(t *testing.
 
 // If this test fails because it is brittle, delete it.
 func TestAnExpiredClaimIsNotPublishedOnTheAnswerToItsOldRequest(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -759,6 +815,7 @@ func (run *verifyRun) until(offset time.Duration) {
 
 // If this test fails because it is brittle, delete it.
 func TestAHeadWhoseReadDispatchGivesUpIsAskedAgainAfterADoublingBackoffAndPublished(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -788,6 +845,7 @@ func TestAHeadWhoseReadDispatchGivesUpIsAskedAgainAfterADoublingBackoffAndPublis
 
 // If this test fails because it is brittle, delete it.
 func TestAHeadGivenUpOnceItsRecordIsATTLOldWaitsForANewObservation(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -826,6 +884,7 @@ func TestAHeadGivenUpOnceItsRecordIsATTLOldWaitsForANewObservation(t *testing.T)
 
 // If this test fails because it is brittle, delete it.
 func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testing.T) {
+	t.Parallel()
 	h := head{recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA}
 	const statusAt = "2026-11-22T00:05:30Z"
 	for _, tc := range []struct {
@@ -922,6 +981,7 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 
 // If this test fails because it is brittle, delete it.
 func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()
@@ -969,6 +1029,7 @@ func TestARequestDispatchGaveUpGivesTheEpisodeUp(t *testing.T) {
 }
 
 func TestADeletedAnsweredRequestPublishesWhileTheCacheLags(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	fake := verifyFake()

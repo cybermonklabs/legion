@@ -7,11 +7,6 @@ import (
 	"testing"
 )
 
-// TestTheJudgeLeavesAPrivateProjectsSecretToItsPerson: a request for a secret whose
-// dispatch-project tag names a private project, or a project Dispatch does not hold, stops at the
-// project check and is handed to its person: no refusal, since a person may decide it. The model
-// is never asked and Dispatch is never read. A project whose state could not be read hands the
-// request over too: the judge fails closed.
 func TestTheJudgeLeavesAPrivateProjectsSecretToItsPerson(t *testing.T) {
 	for _, c := range []struct {
 		name, wantDetail string

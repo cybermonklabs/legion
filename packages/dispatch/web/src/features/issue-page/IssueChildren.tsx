@@ -2,12 +2,13 @@ import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { IssueChild } from "../../api/types";
+import { HolderLine } from "../../components/list/holder";
+import { StatusWord } from "../../components/list/status";
 import { pageKindTag } from "../../theme/classes";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
-import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
+import { PAGE_WORDS } from "./NoTooltips";
 import { authorText, pageChrome } from "./page-structure";
-import { issueStatusWord } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 
 export function ChildIssueTag({
@@ -44,7 +45,7 @@ export function ChildIssueFacts({
       data-child-facts=""
       data-child-status={child.status}
     >
-      <span {...pageChrome}>{issueStatusWord(child.status)}</span>
+      <StatusWord status={child.status} wording="page" words={PAGE_WORDS} {...pageChrome} />
       {blockers.length === 0 ? null : (
         <span data-testid="issue-child-blocked-by">
           <span {...pageChrome}> · </span>
@@ -65,15 +66,7 @@ export function ChildIssueFacts({
         </span>
       )}
       {}
-      {child.claim == null ? null : (
-        <span>
-          <span {...pageChrome}> · </span>
-          <span {...pageChrome}>{PROPERTY_LABELS.claim}</span>{" "}
-          <span data-child-holder="" {...authorText}>
-            <AgentName actor={child.claim.actor} author kind="static" />
-          </span>
-        </span>
-      )}
+      {child.claim == null ? null : <HolderLine claim={child.claim} words={PAGE_WORDS} />}
     </span>
   );
 }

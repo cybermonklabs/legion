@@ -17,14 +17,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// claudeArgvRecorder replaces the bridge executable, not the shell that selects its
-// plugins. Both this inventory and the manifest tests can inspect the effective
-// command without depending on the selector's text or running Claude Code.
 type claudeArgvRecorder struct {
 	path, root, dir, record string
 }
@@ -43,8 +39,6 @@ func newClaudeArgvRecorder(t *testing.T, root string) claudeArgvRecorder {
 	if err := os.Mkdir(capture, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	// A root-run permission row gives only its child an unprivileged identity.
-	// Its record is outside the plugin tree and writable by that identity.
 	if err := os.Chmod(capture, 0o777); err != nil {
 		t.Fatal(err)
 	}
@@ -59,9 +53,6 @@ func newClaudeArgvRecorder(t *testing.T, root string) claudeArgvRecorder {
 	return r
 }
 
-// run substitutes the image's plugin root in every word, including positional
-// arguments inside an outer wrapper. The recorder keeps word boundaries with NULs.
-// A caller can run several commands through the same recorder, one at a time.
 func (r claudeArgvRecorder) run(t *testing.T, argv []string, credential *syscall.Credential) claudeArgvRun {
 	t.Helper()
 	if err := os.Remove(r.record); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -78,10 +69,8 @@ func (r claudeArgvRecorder) run(t *testing.T, argv []string, credential *syscall
 	if credential != nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential}
 	}
-	var stdout, stderr testlog.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
-	run := claudeArgvRun{startRun: startRun{stdout: stdout.String(), stderr: stderr.String()}}
+	stdout, stderr, err := runCapturedStreams(t, cmd)
+	run := claudeArgvRun{startRun: startRun{stdout: stdout, stderr: stderr}}
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
@@ -183,6 +172,7 @@ func TestClaudePluginLayoutInventory(t *testing.T) {
 					name = strings.TrimSuffix(name, "/fresh") + "/resumed"
 				}
 				t.Run(name, func(t *testing.T) {
+					t.Parallel()
 					checkClaudePluginLayout(t, row, role, resume)
 				})
 			}
@@ -194,10 +184,6 @@ func checkClaudePluginLayout(t *testing.T, row claudePluginLayoutRow, role claim
 	t.Helper()
 	dir := searchableClaudeFixture(t)
 	root := filepath.Join(dir, "plugin root 'quoted' $value [glob]")
-	// Keep the complete current image fixture owned by capabilitiestest. These
-	// rows remove or damage only the parts needed to model the selected image.
-	// Copied, not renamed: testtmp.Dir can fall back to /tmp, another filesystem
-	// than t.TempDir's.
 	if err := os.CopyFS(root, os.DirFS(capabilitiestest.ClaudeRoot(t, "1"))); err != nil {
 		t.Fatal(err)
 	}
@@ -237,8 +223,6 @@ func checkClaudePluginLayout(t *testing.T, row claudePluginLayoutRow, role claim
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The recorder tests transport, not Claude's validation of model or session
-	// names. Shell metacharacters and spaces must remain part of each word.
 	const session = "session id 'quoted' $value [glob]"
 	const model = "provider/model with spaces 'quoted' $value [glob]"
 	l := launch{
@@ -341,8 +325,6 @@ func checkClaudePluginLayout(t *testing.T, row claudePluginLayoutRow, role claim
 	}
 }
 
-// plantClaudeMarker changes a marker of the shared image fixture. A path fault
-// belongs to faultDir; marker faults belong to the marker itself. No FIFO is opened.
 func plantClaudeMarker(t *testing.T, marker, faultDir, state string) string {
 	t.Helper()
 	if state == "" {
@@ -427,9 +409,6 @@ func chmodClaudeFixture(t *testing.T, path string, mode os.FileMode) {
 	}
 }
 
-// claudePluginTree records types, modes, symlink targets and readable file bytes.
-// Permission errors are part of the fixture too; symlinks are never followed and
-// non-regular entries, including the bare FIFO, are never opened.
 func claudePluginTree(t *testing.T, root string) string {
 	t.Helper()
 	var state strings.Builder
@@ -474,8 +453,6 @@ func checkClaudePluginDiagnostic(t *testing.T, stderr string, paths []string, fa
 	}
 	line := lines[0]
 	for _, path := range paths {
-		// A diagnostic naming a descendant does not name the faulty directory
-		// itself: P/legion/roles/... cannot stand in for a root fault at P.
 		if !strings.Contains(strings.ReplaceAll(line, path+"/", ""), path) {
 			t.Errorf("selector diagnostic %q does not name %s", line, path)
 		}
@@ -505,8 +482,6 @@ func checkClaudePluginDiagnostic(t *testing.T, stderr string, paths []string, fa
 	}
 }
 
-// Setup may change the image's plugin files. The start wrapper must finish it
-// before the selector inspects the layout, even though the daemon built argv first.
 func TestClaudePluginSelectionRunsAfterSetup(t *testing.T) {
 	t.Parallel()
 	root := capabilitiestest.ClaudeRoot(t, "1")
@@ -545,7 +520,6 @@ func TestClaudePluginSelectionRunsAfterSetup(t *testing.T) {
 	}
 }
 
-// agentArgv executes a rendered launch through the inventory's bridge recorder.
 func (r claudeArgvRecorder) agentArgv(t *testing.T, l launch, agent []string) []string {
 	t.Helper()
 	l.claude.legion = r.path

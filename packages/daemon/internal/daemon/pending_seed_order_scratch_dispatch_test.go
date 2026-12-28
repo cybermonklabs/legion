@@ -31,13 +31,13 @@ func (r *personHandoverRig) refuseSignOff(run pendingRun) {
 	}
 	refused := r.applyAsTheDaemon("api", "sign-off-"+run.parent.Key, intake.SignOff{Issue: run.parent.Key,
 		By: r.architectToken(run.parent.Key), Generation: r.record(run.parent.Key).Generation, Entry: entry})
-	if refused.Refusal == nil || refused.Refusal.Code != "SIGNOFF_RESTING_ROOT_IN_WORKFLOW" || !strings.Contains(refused.Refusal.Message, run.root.Key) {
-		t.Fatalf("the sign-off of %s while %s waits on its request = %+v, want SIGNOFF_RESTING_ROOT_IN_WORKFLOW naming %s", run.parent.Key, run.root.Key, refused.Refusal, run.root.Key)
+	if refused.Refusal == nil || refused.Refusal.Code != "SIGNOFF_CHILD_OPEN" || !strings.Contains(refused.Refusal.Message, run.root.Key) {
+		t.Fatalf("the sign-off of %s with the open child %s = %+v, want SIGNOFF_CHILD_OPEN naming the child", run.parent.Key, run.root.Key, refused.Refusal)
 	}
 	if standing := r.record(run.parent.Key).Phase; standing != phase.Accepting {
 		t.Fatalf("%s stands at %s after its refused sign-off, want accepting: the daemon does not record it in retro", run.parent.Key, standing)
 	}
-	r.pendingRegistered(run.basisRun, run.ask, true, phase.Admitted)
+	r.pendingRegistered(run.basisRun, run.ask, phase.Admitted)
 	t.Logf("the sign-off of %s was refused while %s waits on its request: %s", run.parent.Key, run.root.Key, refused.Refusal.Message)
 }
 
@@ -49,7 +49,7 @@ func retroWorld(t *testing.T, held *outboxHold, names []string) (*personHandover
 	recordOutboxWrites(t, r.pool)
 	run := r.pendingWorld(names, pendingOptions{place: ancestorLive})
 	r.registerOn(run.basisRun)
-	r.pendingRegistered(run.basisRun, run.ask, true, phase.Admitted)
+	r.pendingRegistered(run.basisRun, run.ask, phase.Admitted)
 	r.dispatchRowsDone(run.root.Key)
 	r.refuseSignOff(run)
 	r.dispatchRowsDone(run.root.Key)
@@ -74,7 +74,7 @@ func (r *personHandoverRig) seedRanAfterStatusWrite(held *outboxHold, run pendin
 		return r.outboxCount(run.root.Key, record.OutboxKindPendingBasisSeed) == 0
 	})
 	r.waitEndedAfterTheSeed(run, shown)
-	r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
+	r.pendingEnded(run.basisRun, run.ask, "", phase.Admitted)
 }
 
 func (r *personHandoverRig) waitEndedAfterTheSeed(run pendingRun, shown string) {
@@ -95,8 +95,8 @@ func (r *personHandoverRig) waitEndedAfterTheSeed(run pendingRun, shown string) 
 	}
 }
 
-//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite(t *testing.T) {
+	t.Parallel()
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Compost bay thermometer", "Allotment soil stewardship"})
 	held.hold(run.root.Key, record.OutboxKindPendingBasisSeed)
@@ -109,13 +109,13 @@ func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsAfterPsStatusWrite(t *testing.T)
 	t.Logf("the person's retro of %s ended the wait of %s with the seed run after %s's status rows", run.parent.Key, run.root.Key, run.parent.Key)
 }
 
-//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroEndsTheWaitWhenTheSeedRunsBeforePsStatusWrite(t *testing.T) {
+	t.Parallel()
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Beehive scale logger", "Rooftop pollinator gardens"})
 	held.hold(run.parent.Key, record.OutboxKindDispatchStatus)
 	r.setStatus(run.parent.Key, "retro")
-	r.pendingEnded(run.basisRun, run.ask, "", true, phase.Admitted)
+	r.pendingEnded(run.basisRun, run.ask, "", phase.Admitted)
 	testwait.Eventually(t, "the pass "+run.parent.Key+"'s retro owes to move it to awaiting_children", func() bool {
 		return r.record(run.parent.Key).Phase == phase.AwaitingChildren
 	})
@@ -137,8 +137,8 @@ func (r *personHandoverRig) bootFacts() int {
 	return count
 }
 
-//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroWhileTheDaemonIsDownEndsTheWaitAfterTheBoot(t *testing.T) {
+	t.Parallel()
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Lighthouse lamp rotator", "Coastal navigation heritage"})
 	booted := r.bootFacts()
@@ -203,8 +203,8 @@ func (r *personHandoverRig) retroOnAWaitingParent(held *outboxHold, run pendingR
 	r.applied(r.newestEvent(run.parent.Key, "issue.updated", func(e scratchEvent) bool { return e.status() == "retro" }))
 }
 
-//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick(t *testing.T) {
+	t.Parallel()
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Weir gauge logger", "River flow survey"})
 	r.retroOnAWaitingParent(held, run)
@@ -213,8 +213,8 @@ func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheStatusRepairsTick(t *t
 	t.Logf("the person's retro of %s, awaiting its children, ended the wait of %s before the status repair's tick wrote over it", run.parent.Key, run.root.Key)
 }
 
-//nolint:paralleltest // the scratch-Dispatch rig holds its boot (1 min), Dispatch's readiness (2 min) and each reply (10 s) to fixed spans, which rigs beside it can push it past.
 func TestAPersonsRetroOnAWaitingParentEndsTheWaitBeforeTheBootsStatusRepair(t *testing.T) {
+	t.Parallel()
 	held := &outboxHold{}
 	r, run := retroWorld(t, held, []string{"Sluice gate timer", "Canal lock renewal"})
 	r.retroOnAWaitingParent(held, run)

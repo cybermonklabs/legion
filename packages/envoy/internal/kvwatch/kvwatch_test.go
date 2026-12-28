@@ -14,9 +14,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -519,6 +519,11 @@ func TestTheCacheIsReadyAfterTheFirstScan(t *testing.T) {
 	if err := w.Servable(); !errors.Is(err, kvwatch.ErrRefilling) {
 		t.Fatalf("Servable before any read = %v, want %v", err, kvwatch.ErrRefilling)
 	}
+	ended, end := context.WithCancel(t.Context())
+	end()
+	if err := w.WaitFollowing(ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitFollowing before any read = %v, want its context's end", err)
+	}
 
 	w.Start()
 	for range 2 {
@@ -529,6 +534,9 @@ func TestTheCacheIsReadyAfterTheFirstScan(t *testing.T) {
 	}
 	if !w.Ready() || !into.has("before-start") {
 		t.Fatalf("ready %v with the existing key applied %v, want both", w.Ready(), into.has("before-start"))
+	}
+	if err := w.WaitFollowing(testwait.Context(t)); err != nil {
+		t.Fatalf("WaitFollowing after the first complete read: %v", err)
 	}
 	if err := w.Servable(); err != nil || !w.Following() || w.NeedsRead() {
 		t.Fatalf("after the first complete read: Servable %v, Following %v, NeedsRead %v; want nil, true, false",
@@ -604,6 +612,23 @@ type startReadingStreams struct {
 func (s *startReadingStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
 	s.once.Do(func() { s.id <- goroutinetest.ID() })
 	return s.JetStream.Stream(ctx, name)
+}
+
+type heldStreamReads struct {
+	jetstream.JetStream
+	once             sync.Once
+	reading, release chan struct{}
+}
+
+func (s *heldStreamReads) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	held := false
+	s.once.Do(func() { held = true })
+	if !held {
+		return s.JetStream.Stream(ctx, name)
+	}
+	close(s.reading)
+	<-s.release
+	return nil, natsgo.ErrConnectionClosed
 }
 
 func TestAFirstStartFailingAfterARewatchLeavesTheLiveWatcherHealthy(t *testing.T) {
@@ -691,6 +716,29 @@ func TestAFailedFirstStartLogsItsErrorOnlyWhileItIsTheLiveWatch(t *testing.T) {
 		eventually(t, "the live watcher's delivery", func() bool { return into.has("after-start") })
 		if logged := atError(records()); len(logged) != 0 {
 			t.Fatalf("the live watcher logged %v, want no ERROR", logged)
+		}
+	})
+
+	t.Run("stopped before it failed", func(t *testing.T) {
+		t.Parallel()
+		uri := testnats.URL(t)
+		_, kv := clientBucket(t, uri)
+		logger, records := jsonLogger(t)
+		streams := &heldStreamReads{JetStream: kv.Streams(), reading: make(chan struct{}), release: make(chan struct{})}
+		w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), streams), newSeen(), kvwatch.WithLogger(logger))
+
+		w.Start()
+		testwait.Receive(t, "Start to send its stream read", streams.reading)
+		w.Stop()
+		close(streams.release)
+		if err := w.WaitReady(testwait.Context(t)); err != nil {
+			t.Fatalf("WaitReady: %v", err)
+		}
+		if logged := records(); len(atError(logged)) != 0 || len(matching(logged, "INFO", replaced)) != 0 {
+			t.Fatalf("a first watch the shutdown cut after Stop logged %v, want nothing", logged)
+		}
+		if err := w.Err(); err != nil {
+			t.Fatalf("a first watch the shutdown cut after Stop recorded %v, want nothing", err)
 		}
 	})
 }
@@ -827,6 +875,11 @@ func TestARewatchOntoARecreatedBucketKeepsTheCopyUntilTheReadCompletes(t *testin
 	if w.Following() || w.Servable() != nil || len(into.completions()) != 1 {
 		t.Fatalf("while the new read runs: Following %v, Servable %v, %d reads completed; want not following, served, one",
 			w.Following(), w.Servable(), len(into.completions()))
+	}
+	ended, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := w.WaitFollowing(ended); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitFollowing while the new read runs = %v, want its context's end: the old copy is served, but not followed", err)
 	}
 	reads := into.reads()
 	if last := reads[len(reads)-1]; len(reads) != 2 || !last.Recreated || last.Epoch != 1 || w.Epoch() != 1 {

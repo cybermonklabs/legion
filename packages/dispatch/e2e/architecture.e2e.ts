@@ -11,6 +11,7 @@ import {
   putArchitectureSource,
   syncArchitectureSource,
 } from "./api";
+import { expectFieldRow } from "./design-audits";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectStillOnBody, scrollOffsets } from "./frames";
 import { openIssueDetails } from "./issue-details";
@@ -33,7 +34,7 @@ const model = {
   "observability.md": `---\ntitle: ${longTitle}\n---\nTraces and metrics.\n`,
   "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n",
   "web.md":
-    "---\ntitle: Web\nparent: platform\ndepends_on: [api]\npaths: [packages/web]\n---\nThe **SPA**.\n",
+    "---\ntitle: Web\nparent: platform\ndepends_on: {api: build}\npaths: [packages/web]\n---\nThe **SPA**.\n",
 };
 const modelCommit = createHash("sha1").update(JSON.stringify(model)).digest("hex");
 
@@ -267,7 +268,7 @@ test("the Architecture page keeps its titles inside their links and its Unassign
     const search = page.getByRole("combobox", { name: "Search components" });
     await expect(page.getByRole("option", { name: "web · Web" })).toBeVisible();
     await expectTouchTarget(attach);
-    await expectTouchTarget(search);
+    await expectFieldRow(search);
     await screenshot(page, testInfo.project.name, "architecture-unassigned-picker");
   } finally {
     await context.close();

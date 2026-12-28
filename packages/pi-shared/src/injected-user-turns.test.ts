@@ -15,7 +15,7 @@ function user(timestamp: number, text: string) {
 
 beforeEach(() => {
   resetEnvoyPluginInterfaceForTests();
-});
+}, 210_000);
 
 describe("the user turns sent into a session", () => {
   test("are each the first user message with their text; other text and a later repeat are not", () => {

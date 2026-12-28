@@ -1,116 +1,5 @@
 //go:build e2e
 
-// The live proof's driver for dispatch://INFRA-3518: the report of a production check's look gives
-// the look's secret id, which only that look's own task text carries, and the daemon takes the
-// look a report is of from that id, never from the turn the report came in (the turn match,
-// supervise.Claim.ServingCheck). scripts/e2e/production-check-look-id.sh builds this driver with
-// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against; with `--base-commit`
-// it lays this one file over a `git archive` of that commit and runs it there under
-// PRODUCTION_CHECK_LOOK_ID_BASE=1, which is the proof's negative control.
-//
-// Each step is one check of the issue's Verification document, in the document's order, and
-// prints `== <step>`, what it observed and `ok <step>`, or `FAIL <step> at <assertion>`:
-//
-//   - late turn (c-late-turn), four parts, each on a daemon and a check of its own: a look-2 task
-//     whose send runs out of its deadline after the prompt reached the agent, and whose late turn
-//     reports with the look's id (part 1); the same with the daemon restarted between that prompt
-//     and its turn (part 2); an implementer's check, seeded as a check opened before the rule that
-//     the tester checks production (part 3); and, on the wall clock, an acknowledged prompt whose
-//     turn starts only after the daemon's wait for it ran out and its next send is in flight
-//     (part 4).
-//   - testing turn behind the close (c-no-id): a tester's testing turn that starts while the
-//     first look's task is in flight is no report of that look, whatever it names, and the look's
-//     own task reaches the connection after that turn.
-//   - ended look (c-ended-look), two parts on one check: a report of a look whose bound ended it
-//     counts until the next look starts, and a report of a look the next one replaced records
-//     nothing.
-//   - task ends with its look (c-task-ends), each part on a daemon and a check of its own: the
-//     task of a look the turn match fails for ends with its look, however the look ends — a
-//     report of it (part 1), its bound (part 2), an operator's hold that the next look's start
-//     meets (part 3), a claim that failed once its prompt failures ran out (part 4), or the next
-//     change a todo on the merged child starts, which closes its check, whose next merge opens a
-//     check of its own (part 5) — and the next look's task takes its place, also behind an
-//     acknowledged prompt of the ended look whose turn starts late (part 6). Parts 7 to
-//     10 set the checked issue, whose work merged, back to todo while the late turn of look 1's
-//     task runs: a root inside its tree's linger (parts 7 and 9, and the second half of part 10)
-//     and a child under its live tree (part 8 and the first half of part 10). That todo is a
-//     request for new work, which starts the issue's next change, and the change closes the open
-//     check not_run and ends look 1's task: D17 of the done-by-checks plan (its
-//     table's column S, "an open earlier check, closed not_run") and D6 ("A next change supersedes
-//     the open check"), which replaced c-task-ends' rule that such a check stays open. So the
-//     report of look 1 from the session whose turn ran its task is refused CHECK_NOT_OPEN and
-//     records nothing (parts 7 and 8, and in part 8 again from the new run's testing turn), the
-//     change's next merge opens a check of its own and leaves the old one as the change closed it
-//     (part 9), and so does a move to backlog (part 10). A last part, which no check numbers,
-//     holds that the ready after a fresh session sends nothing of a look that ended.
-//   - upgrade (c-upgrade), the ten parts the check names, each on a daemon and a check of its own,
-//     part 6 in both of its orders: the store left as a daemon of the release before this change
-//     leaves it after the way back, written with the daemon stopped, and the daemon booted on it.
-//     What the way back does is the guide's section "Rolling back the release whose look report
-//     gives its look id" (docs/rollbacks/20261127171352_production_check_look_id.md), and which open looks the boot gives a new look id
-//     and a new task is workflow.Engine.RepairOpenChecks's, with its lookTaskRepairReason. Each
-//     part seeds one look: an open look with no look id (part 1), the last look (part 2), a look
-//     whose tester the operator holds (part 3), a look whose check holds the id made for the
-//     previous look (part 4), a look that ended at the operator's hold (part 5), a look beside a
-//     start row of it that release queued (part 6), a look whose check holds the id made for the
-//     check a later merge replaced (part 7), a look whose task gives no check_opened_at (part 8),
-//     a look of a root out of the workflow whose tester holds a task that gives the look's kept
-//     id in a delivery that holds none (part 9), and a look of a root that still runs again when
-//     the way back runs, whose tester holds the look's id (part 10): the state 8a83649a leaves
-//     once a person's todo re-admits the root under it, which the part writes before the way
-//     back. Parts 1 to 9 hold that no text that release left reaches a connection; parts 1 to 4
-//     and 6 to 9, that the look gets a new id and its new task reaches the tester once it
-//     registers on this change's contract; part 5, that the next look's task does; part 10, that
-//     no task of a look reaches the tester and the look keeps its id; and each, that a report with
-//     the look id the look's task gave the tester is taken.
-//   - id hidden (c-id-hidden): the last step. It searches every look id the run saw in the routes
-//     a role reads and in the daemon's whole log. Every step feeds it: each prompt a role's agent
-//     reads goes through lookIDAgent, which records the look id of each task it reads
-//     (lookIDSeen.task), and a step reads the routes a role reads at each moment its check names
-//     through lookIDFixture.surfaces.
-//
-// Each step, and each part of `late turn`, `task ends with its look` and `upgrade`, runs as a
-// subtest of its own on a daemon of its own, booted as this package's other whole-daemon proofs
-// boot it (startDaemonLogging over the fake runtime, liveIssueProof of live_issue_proof_test.go),
-// so one that fails ends there and the next still runs: the negative control's one run shows every
-// step's own failure, each at the assertion the step names (lookIDLive.fails), as
-// busy_relaunch_live_test.go's steps do. Each fixture is a tree of the run's own project: a root
-// in accepting and its child, the issue whose production check a part drives, as
-// api/handoff_check_route_test.go's fixture holds them, or, for a part whose checked issue is a
-// root, that root alone (rootFixture). The checked issue reaches testing as production's does —
-// its implementer, a launch the previous daemon never recorded that the boot relaunches, takes
-// the implementing task the daemon sends it and completes over HTTP in that task's turn, and its
-// tester takes the testing task over the worker stream — and closes merged as that fixture closes
-// it, since a merge during testing closes nothing: GitHub's merge of its pull request arrives
-// while it is in testing, and a person then moves it to done on Dispatch, which opens the check
-// and starts its first look on the tester's claim, which a child's close spares and a root's
-// linger suspends and the look resumes.
-//
-// The checking role's agent is a raw shim (lookIDAgent over liveClaimant): it reads every frame
-// the daemon sends on a goroutine of its own, answers the protocol negotiation and the state probe
-// (get_state) as the real shim and Oh My Pi do, answers busy (the pinned Oh My Pi's session_busy)
-// each prompt that arrives in a turn, and hands every other prompt to the step, which answers it,
-// late, busy or not at all. The implementer that walks the child to testing is liveClaimant,
-// which takes the implementing task the daemon sends it at its ready (takeTask), and the step
-// records that task too (lookIDSeen.task); the implementer of a run after a re-entry is a
-// lookIDAgent, so every task that reaches a connection is recorded. The daemon's own send
-// deadline is the configuration's (Config.WorkerRPCTimeout), and its wait for a turn is the
-// machines' clock: still (fakeRuntime's stillClock) everywhere but part 4 of `late turn`, which
-// boots on the wall clock (overrides.clock nil). The runtime's sweep of the claims' processes,
-// which sends again a task that waits after a failed send or a turn that never came, is the
-// driver's (lookIDFixture.sweep), since the fake runtime makes none. A look's bound and a look's
-// wake are brought forward by SQL on outbox.next_at, and every seed a part writes with the
-// daemon stopped (lookIDFixture.restartWith) is written so. Each report is the raw JSON body the
-// plugin's `handoff_complete` sends (checkOpenedAt, lookId, verdict, summary, wakeAt). An issue
-// that runs again gets its branch from GitHub's stand-in (liveGitHub) and its next pull request
-// from GitHub's events; the rows a person's move queues are read from the database's own record
-// of every outbox write (recordOutboxWrites), since the outbox deletes a row once it has run.
-//
-// The driver names no Go symbol the base commit lacks, so it builds over it: it reads the routes
-// as raw JSON, takes the look id from the task's text, and reads and writes each column the change
-// adds by SQL alone. Under PRODUCTION_CHECK_LOOK_ID_BASE=1 it sends no lookId, reads no look id,
-// reads and writes no column the change adds, and runs only the parts each check's negative control
-// names (lookIDLive.base).
 package daemon
 
 import (
@@ -183,10 +72,6 @@ type lookIDLive struct {
 	daemonLog string
 }
 
-// TestProductionCheckLookIDLive drives the proof's steps, each on a daemon of its own, in the
-// order of the Verification document. `id hidden` stays last, since it searches every look id the
-// steps before it saw.
-//
 //nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names, which writes the file LEGION_E2E_DAEMON_LOG names, and whose steps watch spans for what must not happen.
 func TestProductionCheckLookIDLive(t *testing.T) {
 	if os.Getenv(liveNATSURLEnv) == "" {
@@ -757,7 +642,6 @@ func (f *lookIDFixture) toTesting() *lookIDAgent {
 	t := f.t
 	t.Helper()
 	imp := f.claimant(claim.RoleImplementer, "ses_implementer")
-	time.Sleep(time.Second)
 	implementing := imp.takeTask("Phase: implementing")
 	f.r.seen.task(f.where, implementing.Message, f.r.base)
 	status, body := f.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{
@@ -802,9 +686,8 @@ func (f *lookIDFixture) stopImplementer() {
 		return
 	}
 	token := f.token(claim.RoleImplementer)
-	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the close to stop the implementer's claim", func() bool {
-		state := f.d.claim(token).State
-		return state == string(supervise.StateRetired) || state == string(supervise.StateSuspended)
+	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the close to end the implementer's session", func() bool {
+		return claimHeldIn(f.d.claim(token), supervise.StateQueued, nil)
 	})
 	_ = f.implementer.sh.conn.Close()
 	f.implementer = nil
@@ -940,10 +823,6 @@ func (a *lookIDAgent) busy(prompt shimwire.Prompt) {
 	a.sh.send(busyAnswer(prompt))
 }
 
-func busyAnswer(prompt shimwire.Prompt) shimwire.Response {
-	return shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: keptBusyRefusal, Code: shimwire.CodeSessionBusy}
-}
-
 func (a *lookIDAgent) refuse(prompt shimwire.Prompt) {
 	a.sh.send(shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: "the session could not take the prompt"})
 }
@@ -981,7 +860,8 @@ func (a *lookIDAgent) awaitIdle(what string) {
 	a.f.t.Helper()
 	testwait.WithinPolling(a.f.t, lookIDWait, 50*time.Millisecond, what, func() bool {
 		held := a.f.d.claim(a.token)
-		return held.State == string(supervise.StateIdle) && held.Pending == nil
+		return claimHeldIn(held, supervise.StateIdle, func() supervise.ClaimState { return storedClaimState(a.f.t, a.f.st.Pool(), a.token) }) &&
+			held.Pending == nil
 	})
 }
 
@@ -1166,8 +1046,9 @@ func (f *lookIDFixture) awaitSuspended(role claim.Role, what string) {
 	f.t.Helper()
 	token := f.token(role)
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, what, func() bool {
-		return f.d.claim(token).State == string(supervise.StateSuspended) &&
-			storedClaimState(f.t, f.st.Pool(), token) == supervise.StateSuspended
+		return claimHeldIn(f.d.claim(token), supervise.StateQueued, func() supervise.ClaimState {
+			return storedClaimState(f.t, f.st.Pool(), token)
+		})
 	})
 }
 
@@ -1179,9 +1060,8 @@ func (f *lookIDFixture) awaitWaiting(role claim.Role, what string) {
 	}
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, what, func() bool {
 		held := f.claimView(role)
-		state := supervise.ClaimState(held.State)
-		return (state == supervise.StateIdle || state == supervise.StateReady) && held.Pending == nil &&
-			storedClaimState(f.t, f.st.Pool(), f.token(role)) == state
+		stored := func() supervise.ClaimState { return storedClaimState(f.t, f.st.Pool(), f.token(role)) }
+		return (claimHeldIn(held, supervise.StateIdle, stored) || claimHeldIn(held, supervise.StateReady, stored)) && held.Pending == nil
 	})
 }
 
@@ -1276,12 +1156,17 @@ func (r *lookIDLive) lateTurnReport(f *lookIDFixture, tester *lookIDAgent, read 
 	}
 	r.note("the tester's claim is %s holding %s, with 0 prompt failures and 0 prompt retirements", held.State, describeHeld(held.Pending))
 	quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
-	time.Sleep(quiet)
-	for _, got := range tester.since(reported) {
-		if lookTask(got.prompt.Message, 2) {
-			r.fails("silent", "the task of look 2 reached the connection %s after the report (answered busy: %t): %s",
-				got.at.Sub(reported).Round(time.Millisecond), got.busy, firstLine(got.prompt.Message))
+	var late lookIDPrompt
+	if testwait.Holds(quiet, 50*time.Millisecond, func() bool {
+		arrived := tester.since(reported)
+		at := slices.IndexFunc(arrived, func(got lookIDPrompt) bool { return lookTask(got.prompt.Message, 2) })
+		if at >= 0 {
+			late = arrived[at]
 		}
+		return at >= 0
+	}) {
+		r.fails("silent", "the task of look 2 reached the connection %s after the report (answered busy: %t): %s",
+			late.at.Sub(reported).Round(time.Millisecond), late.busy, firstLine(late.prompt.Message))
 	}
 	r.note("no text of look 2 reached the connection in the %s after the report", quiet)
 }
@@ -1329,7 +1214,7 @@ func (f *lookIDFixture) seedImplementerCheck() time.Time {
 	implementer := f.token(claim.RoleImplementer)
 	if _, err := f.st.AdmitClaim(ctx, supervise.Claim{
 		Token: implementer, Project: f.project, Tree: f.root, Issue: f.key, Role: claim.RoleImplementer, Generation: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_implementer",
+		State: supervise.StateQueued, Session: "ses_implementer",
 		SessionFile: "/sessions/ses_implementer.jsonl", ServingGeneration: 1,
 	}); err != nil {
 		t.Fatalf("record the implementer's suspended claim: %v", err)
@@ -1502,12 +1387,11 @@ func (f *lookIDFixture) lookReports(n int, verdict string) int {
 
 func (r *lookIDLive) taskEndsWithItsLook() {
 	if r.base {
-		r.note("parts 1, 5, 6, 7, 8, 9 and 10 and the ready after a fresh session do not run at the base commit: the check's negative control names no answer of them there")
+		r.note("parts 1, 5, 6, 7, 8, 9, 10 and 11 and the ready after a fresh session do not run at the base commit: the check's negative control names no answer of them there")
 	} else {
 		r.part(1, "look 1 ends by its report, made in the late turn of its task", r.endsByReport)
 	}
 	r.part(2, "look 1 ends by its bound, brought forward while a turn the daemon took for no task's runs", r.endsByBound)
-	r.part(3, "the operator suspends the tester, look 1 ends by its bound, look 2's start meets the operator's hold, and the operator resumes the tester", r.endsByOperatorHold)
 	r.part(4, "look 1 ends with the tester's claim, failed once its prompt failures and its prompt retirements ran out", r.endsByFailedClaim)
 	if r.base {
 		return
@@ -1519,6 +1403,7 @@ func (r *lookIDLive) taskEndsWithItsLook() {
 	r.part(9, "a merged root whose todo closed its check merges the next pull request of its change", r.rootMergesAgain)
 	r.part(10, "first half: a merged child whose todo closed its check moves to backlog before any merge of its change", r.childParked)
 	r.part(10, "second half: a merged root whose todo closed its check moves to backlog before any merge of its change", r.rootParked)
+	r.part(11, "look 1 ends by its bound while the agent refuses each send of its task with an answer", r.endsByBoundRefused)
 	r.partNamed("fresh session", "the tester's claim gets a fresh session after look 1 ended", r.freshSessionReady)
 }
 
@@ -1579,15 +1464,33 @@ func isLook(text string, n int, opened time.Time) bool {
 	return ok && got == n && at.Equal(opened)
 }
 
-func (r *lookIDLive) silent(assertion string, since time.Time, n int, opened time.Time, agents ...*lookIDAgent) {
-	r.t.Helper()
+func endedLookTask(since time.Time, n int, opened time.Time, agents ...*lookIDAgent) string {
 	for _, a := range agents {
 		for _, got := range a.since(since) {
 			if strings.Contains(got.prompt.Message, checkTaskLeadText) && !isLook(got.prompt.Message, n, opened) {
-				r.fails(assertion, "the task of an ended look reached the %s's connection %s after it ended (answered busy: %t): %s",
+				return fmt.Sprintf("the task of an ended look reached the %s's connection %s after it ended (answered busy: %t): %s",
 					a.role, got.at.Sub(since).Round(time.Millisecond), got.busy, firstLine(got.prompt.Message))
 			}
 		}
+	}
+	return ""
+}
+
+func (r *lookIDLive) staysSilent(assertion string, span time.Duration, since time.Time, agents ...*lookIDAgent) {
+	r.t.Helper()
+	var heard string
+	if testwait.Holds(span, 50*time.Millisecond, func() bool {
+		heard = endedLookTask(since, 0, time.Time{}, agents...)
+		return heard != ""
+	}) {
+		r.fails(assertion, "%s", heard)
+	}
+}
+
+func (r *lookIDLive) silent(assertion string, since time.Time, n int, opened time.Time, agents ...*lookIDAgent) {
+	r.t.Helper()
+	if heard := endedLookTask(since, n, opened, agents...); heard != "" {
+		r.fails(assertion, "%s", heard)
 	}
 	r.note("no text of an ended look reached the tester's connection after it ended")
 }
@@ -1695,20 +1598,12 @@ func (f *lookIDFixture) wakeComesDue(n int) {
 	f.surfaces(fmt.Sprintf("after look %d starts", n))
 }
 
-func (f *lookIDFixture) operate(role claim.Role, request string) {
-	f.t.Helper()
-	status, body := f.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token(role))+"/"+request, nil, true)
-	if status != http.StatusOK && status != http.StatusAccepted {
-		f.t.Fatalf("the operator's %s of the %s = %d %s, want 200 or 202", request, role, status, body)
-	}
-}
-
 func (f *lookIDFixture) awaitSuspensionsRan(what string) {
 	f.t.Helper()
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, what, func() bool {
 		var left int
 		if err := f.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1
-			and ((kind = $2 and payload->>'op' = 'suspend') or kind = $3)`,
+			and ((kind = $2 and payload->>'op' = 'end_session') or kind = $3)`,
 			f.key, string(record.OutboxKindSupervise), string(record.OutboxKindIssueSuspend)).Scan(&left); err != nil {
 			f.t.Fatalf("count the suspensions queued for %s: %v", f.key, err)
 		}
@@ -1767,61 +1662,63 @@ func (r *lookIDLive) endsByBound() {
 	r.nextLookOnWaitingTester(f, tester, 2, check.OpenedAt, ended, read.id)
 }
 
-func (r *lookIDLive) endsByOperatorHold() {
-	f, tester, check := r.firstLook("task ends with its look part 3", nil)
+func (r *lookIDLive) endsByBoundRefused() {
+	f, tester, check := r.firstLook("task ends with its look part 11", nil)
+	launched, limit := f.launches(claim.RoleTester), f.cfg.PromptFailureLimit
 	task := tester.prompt("the look-1 task", checkTaskLeadText)
 	read := tester.readLook(task)
-	r.holdInATurn(f, tester, task)
-	ended := time.Now()
-	r.secondLookMeetsTheHold(f)
-	launched := f.launches(claim.RoleTester)
-	f.operate(claim.RoleTester, "resume")
-	resumed := f.resume(claim.RoleTester, "ses_tester", launched, "the operator's resume to launch the tester again")
-	f.wakeComesDue(3)
-	r.nextLook(f, resumed, 3, check.OpenedAt, read.id)
-	r.silent("silent", ended, 3, check.OpenedAt, tester, resumed)
-}
-
-func (r *lookIDLive) holdInATurn(f *lookIDFixture, tester *lookIDAgent, task shimwire.Prompt) {
-	r.t.Helper()
-	r.busyTurn(f, tester, task)
-	f.operate(claim.RoleTester, "suspend")
-	tester.finish()
-	token := f.token(claim.RoleTester)
-	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, "the operator's suspension to land at the end of the tester's turn", func() bool {
-		held := f.claimView(claim.RoleTester)
-		return held.State == string(supervise.StateSuspended) && held.SuspendedBy == string(supervise.SuspendedByOperator) &&
-			storedClaimState(f.t, f.st.Pool(), token) == supervise.StateSuspended
+	for refused := 1; refused <= limit; refused++ {
+		if refused > 1 {
+			f.sweep(claim.RoleTester)
+			task = tester.prompt("look 1's task sent again", checkTaskLeadText)
+		}
+		mark := f.logMark()
+		tester.refuse(task)
+		f.awaitLogged("the daemon to read the refusal", mark, claim.RoleTester, "supervise: the agent refused the prompt", map[string]any{"delivery": task.DeliveryID})
+	}
+	var held api.OperatorClaim
+	testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the daemon to count each refused send", func() bool {
+		held = f.claimView(claim.RoleTester)
+		return held.Pending != nil && held.Pending.SendFailures == limit
 	})
-	f.stopAgent(tester)
-	r.note("the operator suspended the tester in a turn of its own, look 1's task unread; the suspension landed at that turn's end")
-}
-
-func (r *lookIDLive) secondLookMeetsTheHold(f *lookIDFixture) {
-	r.t.Helper()
+	if held.Pending.ID != task.DeliveryID || held.Budgets.PromptFailures != 0 || held.Budgets.PromptRetires != 0 || f.launches(claim.RoleTester) != launched {
+		r.fails("kept", "after %d refused sends the tester's claim holds %s, with %d prompt failures, %d prompt retirements and %d new launches; want look 1's task, and none of the three",
+			limit, describeHeld(held.Pending), held.Budgets.PromptFailures, held.Budgets.PromptRetires, f.launches(claim.RoleTester)-launched)
+	}
+	if now := f.check(); now.Looks != 1 || !now.LookOpen {
+		r.fails("open", "after %d refused sends the check is at look %d (open: %t), want look 1 open", limit, now.Looks, now.LookOpen)
+	}
+	r.note("the agent refused %d sends of look 1's task with an answer; the daemon charged none, kept the process and the task, and look 1 stayed open", limit)
+	ended := time.Now()
 	f.boundComesDue()
-	f.exec("bring the wake of look 2 forward", "update outbox set next_at = now() where issue = $1 and kind = $2", f.key, string(record.OutboxKindCheckWake))
-	held := f.awaitCheck("look 2's start to meet the operator's hold, which ends it", func(c record.ProductionCheck) bool { return c.Looks == 2 && !c.LookOpen })
-	r.note("look 1's bound ended it, and look 2's start met the operator's hold, which ended look 2; its next wake is at %v", held.WakeAt)
-	f.awaitSuspensionsRan("the suspensions the ends of looks 1 and 2 queued to run")
+	r.note("look 1's bound, brought forward, ended it")
+	r.nextLookOnWaitingTester(f, tester, 2, check.OpenedAt, ended, read.id)
 }
 
 func (r *lookIDLive) endsByFailedClaim() {
-	f, tester, check := r.firstLook("task ends with its look part 4", nil)
+	clock := &heldClock{}
+	f, tester, check := r.firstLook("task ends with its look part 4", func(f *lookIDFixture) {
+		f.tune = func(o *overrides) { o.clock = clock }
+	})
 	task := tester.prompt("the look-1 task", checkTaskLeadText)
 	r.busyTurn(f, tester, task)
 	read := tester.readLook(task)
 	tester.finish()
 	r.note("look 1's task reached the tester, which answered it busy in a turn of its own; that turn ended")
 	agents, agent := []*lookIDAgent{tester}, tester
+	var ended time.Time
 	for retired := 1; retired <= f.cfg.PromptRetireLimit; retired++ {
 		launched := f.launches(claim.RoleTester)
-		for refused := 1; refused <= f.cfg.PromptFailureLimit; refused++ {
+		for unturned := 1; unturned <= f.cfg.PromptFailureLimit; unturned++ {
 			again := agent.prompt("look 1's task sent again", checkTaskLeadText)
 			mark := f.logMark()
-			agent.refuse(again)
-			if refused < f.cfg.PromptFailureLimit {
-				f.awaitLogged("the daemon to count the refusal a prompt failure", mark, claim.RoleTester, "supervise: prompt failure", nil)
+			agent.ack(again)
+			ended = time.Now()
+			testwait.WithinPolling(f.t, lookIDWait, 50*time.Millisecond, "the daemon's wait for the acknowledged prompt's turn to be armed, which the test then ends", func() bool {
+				return clock.fireKind(supervise.TimerTurn) == 1
+			})
+			if unturned < f.cfg.PromptFailureLimit {
+				f.awaitLogged("the daemon to count the send that began no turn a prompt failure", mark, claim.RoleTester, "supervise: prompt failure", nil)
 				f.sweep(claim.RoleTester)
 			}
 		}
@@ -1832,12 +1729,11 @@ func (r *lookIDLive) endsByFailedClaim() {
 			agents = append(agents, agent)
 		}
 	}
-	ended := time.Now()
 	testwait.WithinPolling(f.t, lookIDWait, 100*time.Millisecond, "the last prompt retirement to fail the tester's claim", func() bool {
-		return f.claimView(claim.RoleTester).State == string(supervise.StateFailed)
+		return claimHeldIn(f.claimView(claim.RoleTester), supervise.StateFailed, nil)
 	})
 	f.awaitCheck("the failed claim to end look 1", func(c record.ProductionCheck) bool { return c.Looks == 1 && !c.LookOpen })
-	r.note("the agent refused each send of look 1's task: %d prompt failures retired the process and %d more failed the claim, which ended look 1",
+	r.note("the agent acknowledged each send of look 1's task and began no turn: %d prompt failures retired the process and %d more failed the claim, which ended look 1",
 		f.cfg.PromptFailureLimit, f.cfg.PromptFailureLimit)
 	f.stopAgent(agent)
 	launched := f.launches(claim.RoleTester)
@@ -2024,9 +1920,13 @@ func (r *lookIDLive) parked(f *lookIDFixture, who, twin string, closed lookIDChe
 	twinMoved := f.move(twin, "backlog")
 	f.awaitMoved(twinMoved)
 	r.sameRowsAsTheTwin(f, who+" rows", moved, twinMoved, twin)
-	time.Sleep(liveSettle)
-	if got, status := f.statusWrites(f.key), f.boardStatus(f.key); got != writes || status != "backlog" {
-		r.fails(who+" status", "the daemon wrote %d Dispatch statuses on %s after the move, which stands at %s on the board; want none, and backlog", got-writes, f.key, status)
+	var written int
+	var shown string
+	if testwait.Holds(liveSettle, 50*time.Millisecond, func() bool {
+		written, shown = f.statusWrites(f.key)-writes, f.boardStatus(f.key)
+		return written != 0 || shown != "backlog"
+	}) {
+		r.fails(who+" status", "the daemon wrote %d Dispatch statuses on %s after the move, which stands at %s on the board; want none, and backlog", written, f.key, shown)
 	}
 	r.note("the daemon wrote no Dispatch status on %s, which stays backlog", f.key)
 }
@@ -2062,7 +1962,7 @@ func (r *lookIDLive) freshSessionReady() {
 	r.note("look 1 ended by its bound; the controller then gave the tester's claim a fresh session (phaseNotRestarted %q)", notRestarted)
 	fresh := f.comeUp(claim.RoleTester, "ses_tester_fresh", "", launched, "the fresh session's start of the tester")
 	quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
-	time.Sleep(quiet)
+	r.staysSilent("ready-silent", quiet, ended, tester, fresh)
 	r.silent("ready-silent", ended, 0, time.Time{}, tester, fresh)
 	r.note("nothing of look 1 reached the fresh session's connection at its ready, nor in the %s after it", quiet)
 	f.wakeComesDue(2)
@@ -2153,7 +2053,7 @@ func (r *lookIDLive) refusedFromThatSession(f *lookIDFixture, tester *lookIDAgen
 	r.t.Helper()
 	if watch {
 		quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
-		time.Sleep(time.Until(ended.Add(quiet)))
+		r.staysSilent("silent", time.Until(ended.Add(quiet)), ended, tester)
 		r.note("the driver read the tester's connection for %s past the turn's end before the report", quiet)
 	}
 	before := f.checkRow(read.opened)
@@ -2282,7 +2182,7 @@ func (f *lookIDFixture) movedRows(assertion, moved, key string) []string {
 	}
 	rows, err := f.st.Pool().Query(context.Background(), `select w.kind, w.payload::text from outbox_written w
 		join processed_events p on w.xmin = p.xmin
-		where p.event_id = $1 and ((w.kind = $2 and w.payload->>'op' in ('issue_close', 'suspend')) or w.kind = $3)`,
+		where p.event_id = $1 and ((w.kind = $2 and w.payload->>'op' in ('issue_close', 'end_session')) or w.kind = $3)`,
 		moved, string(record.OutboxKindSupervise), string(record.OutboxKindIssueSuspend))
 	if err != nil {
 		f.t.Fatalf("read the rows the move %s queued: %v", moved, err)
@@ -2342,11 +2242,9 @@ func (r *lookIDLive) upgrade() {
 	r.part(2, "the same, the look marked the last look of its check, whose pass closes the check", func() {
 		r.upgradeOpenLook("upgrade part 2", true, true)
 	})
-	r.part(3, "the same, the tester held by the operator's suspension, which the operator lifts after the boot", r.upgradeHeldLook)
 	if !r.base {
 		r.part(4, "a stored look id made for look 1 while the check is open at look 2: the way back kept it while the checked root was out of the workflow, and the release before's wake then started look 2", r.upgradeRolledBackLook)
 	}
-	r.part(5, "a look that ended at the operator's hold, the tester held and the text of an earlier look pending; the operator resumes the tester after the boot, and the next look's wake comes due", r.upgradeEndedLook)
 	r.part(6, "first order: an open look with no look id, and a start row of that look the release before queued, which waits on `a delivery is already pending` and runs after the boot's row", func() {
 		r.upgradeOlderStart("older-row-after ", time.Hour)
 	})
@@ -2678,56 +2576,6 @@ func (r *lookIDLive) upgradeOpenLook(where string, last, namesCheck bool) {
 	r.noOlderText("", stopped, []string{older}, tester, a)
 }
 
-func (r *lookIDLive) upgradeHeldLook() {
-	f, tester, check := r.firstLook("upgrade part 3", nil)
-	task := tester.prompt("the look-1 task", checkTaskLeadText)
-	r.holdInATurn(f, tester, task)
-	older := f.olderTask(check, 1, "the merge", false, true)
-	stopped, launched := r.bootOver(f, nil, lookIDSeed{task: older, look: 1}, nil)
-	r.lookGivenAnID(f, 1, check.OpenedAt, "")
-	if !r.base {
-		r.reissueWaitsOnTheHold(f, check.OpenedAt)
-	}
-	f.operate(claim.RoleTester, "resume")
-	a := r.cameUpOnThisContract(f, launched, "the operator's resume to launch the tester again")
-	if !r.base {
-		f.exec("bring the boot's start row of look 1 due now", `update outbox set next_at = now() where issue = $1 and kind = $2
-			and payload->>'op' = 'start' and payload->>'lookReissue' = 'true'`, f.key, string(record.OutboxKindSupervise))
-	}
-	prompt, read := r.upgradedLook(f, a, 1, check.OpenedAt, "", "", older)
-	a.ack(prompt)
-	a.begin(prompt.ID)
-	r.reportUpgraded(f, a, read, "pending")
-	r.noOlderText("", stopped, []string{older}, tester, a)
-}
-
-func (r *lookIDLive) reissueWaitsOnTheHold(f *lookIDFixture, opened time.Time) {
-	r.t.Helper()
-	given := f.storedLookID(1, opened)
-	var attempts int
-	var why string
-	if !testwait.Holds(lookIDWait, 100*time.Millisecond, func() bool {
-		err := f.st.Pool().QueryRow(context.Background(), `select attempts, last_error from outbox where issue = $1 and kind = $2
-			and payload->>'op' = 'start' and payload->>'lookReissue' = 'true'`, f.key, string(record.OutboxKindSupervise)).Scan(&attempts, &why)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return false
-		}
-		if err != nil {
-			f.t.Fatalf("read the boot's start row of look 1 of %s: %v", f.key, err)
-		}
-		return attempts > 0 && why != ""
-	}) {
-		r.fails("hold-waits", "the boot's start row of look 1 did not meet the operator's hold and wait within %s: %d attempts, last error %q", lookIDWait, attempts, why)
-	}
-	check, held := f.check(), f.claimView(claim.RoleTester)
-	if kept := f.storedLookID(1, opened); !check.Open() || check.Looks != 1 || !check.LookOpen || kept == "" || kept != given ||
-		held.State != string(supervise.StateSuspended) || held.SuspendedBy != string(supervise.SuspendedByOperator) {
-		r.fails("hold-waits", "while the boot's start row waits the check is open: %t, at look %d (open: %t), with the look id the boot gave it: %t, and the tester is %s by %q; want look 1 open with that id and the tester held by the operator",
-			check.Open(), check.Looks, check.LookOpen, kept != "" && kept == given, held.State, held.SuspendedBy)
-	}
-	r.note("the boot's start row of look 1 met the operator's hold and waits (%d attempts, last error %q); look 1 stays open with the id the boot gave it, and the tester stays held", attempts, why)
-}
-
 func (r *lookIDLive) upgradeRolledBackLook() {
 	f, tester, check := r.rootLook("upgrade part 4", nil)
 	first := tester.prompt("the look-1 task", checkTaskLeadText)
@@ -2806,7 +2654,7 @@ func (r *lookIDLive) upgradeRunningRoot() {
 	after, stored := f.checkRow(closed.opened), f.storedLookID(1, check.OpenedAt)
 	r.note("after the boot the check is open: %t, at look %d (open: %t), and holds as look 1's id the id the tester's task gave: %t", after.closedAt == nil, after.looks, after.lookOpen, stored == read.id)
 	quiet := lookIDQuietSends * f.cfg.WorkerRPCTimeout
-	time.Sleep(time.Until(booted.Add(quiet)))
+	r.staysSilent("silent", time.Until(booted.Add(quiet)), stopped, tester)
 	r.silent("silent", stopped, 0, time.Time{}, tester)
 	r.note("no task of a look reached the tester's connection in the %s after the boot, while %s runs again", quiet, f.key)
 	wake := r.pendingTakenFromThatSession(f, tester, read)
@@ -2839,24 +2687,6 @@ func (r *lookIDLive) pendingTakenFromThatSession(f *lookIDFixture, tester *lookI
 		r.fails("report", "the report of look 1 = %d %s %s, want 200", status, failure.Code, failure.Error)
 	}
 	return wake
-}
-
-func (r *lookIDLive) upgradeEndedLook() {
-	f, tester, check := r.firstLook("upgrade part 5", nil)
-	task := tester.prompt("the look-1 task", checkTaskLeadText)
-	r.holdInATurn(f, tester, task)
-	r.secondLookMeetsTheHold(f)
-	older := f.olderTask(check, 1, "the merge", false, true)
-	stopped, launched := r.bootOver(f, nil, lookIDSeed{task: older, look: 1}, nil)
-	f.operate(claim.RoleTester, "resume")
-	a := r.cameUpOnThisContract(f, launched, "the operator's resume to launch the tester again")
-	r.olderTextStaysAway(f, a, older)
-	f.wakeComesDue(3)
-	prompt, read := r.upgradedLook(f, a, 3, check.OpenedAt, "", "", older)
-	a.ack(prompt)
-	a.begin(prompt.ID)
-	r.reportUpgraded(f, a, read, "pending")
-	r.noOlderText("", stopped, []string{older}, a)
 }
 
 func (r *lookIDLive) upgradeOlderStart(who string, due time.Duration) {

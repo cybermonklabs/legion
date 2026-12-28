@@ -24,15 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// gateProbeBound is how long the carrier's probe waits for a shared request of the pool's fact gate
-// to show as waiting, a bound on the scheduler, not a wait the test needs to pass.
 const gateProbeBound = 10 * time.Second
 
-// gateCheckingEngine checks, while the real carrier runs, what the apply holds, from outside it: a
-// connection of its own is refused the project barrier shared and legion.apply_fact, the key every
-// exclusive holder takes after the barrier, which tells a lock the apply holds from a reentrant
-// take on the apply's own connection; and a shared request of the pool's fact gate waits. The real
-// engine still writes the outbox row afterward.
 type gateCheckingEngine struct {
 	workflowcore.Engine
 	pool  *pgxpool.Pool
@@ -86,10 +79,6 @@ func (c *gateCheckingEngine) Enqueue(ctx context.Context, tx pgx.Tx, issue strin
 	return c.Engine.Enqueue(ctx, tx, issue, payload)
 }
 
-// A direct composed apply, outside any fact, waits in the pool's fact gate and takes the project
-// barrier exclusive before it takes the project and issue locks, as every writer of the workflow's
-// tables does (store.TransactScoped): otherwise a later run-end callback can deadlock against a
-// fact that took the locks in the reverse order, and nothing keeps it from writing beside a fact.
 func TestADirectComposedApplyHoldsTheFactGateAndTheExclusiveBarrier(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -105,9 +94,6 @@ func TestADirectComposedApplyHoldsTheFactGateAndTheExclusiveBarrier(t *testing.T
 	}
 }
 
-// A composed apply in a transaction store.TransactScoped did not open, which waited in no fact gate,
-// is refused before it sends anything (treelock.ErrNotRunner), so even a caller that commits that
-// transaction writes nothing of the apply.
 func TestAComposedApplyInAPlainTransactionIsRefusedWithNothingWritten(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -136,7 +122,6 @@ func TestAComposedApplyInAPlainTransactionIsRefusedWithNothingWritten(t *testing
 	}
 }
 
-// outboxCount is how many rows the outbox holds.
 func outboxCount(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	var n int

@@ -1,0 +1,10 @@
+{
+  "runner": "playwright",
+  "target": "//packages/dispatch:e2e_full_shard_203",
+  "tests": [
+    {
+      "id": "e2e/table-controls-interactions.e2e.ts › each chip the Tab key reaches in the Inbox's Filter panel stands wholly inside the panel's visible box while the panel scrolls, at 390 @firefox › firefox › ",
+      "assertion": "390x664: \"Remove Assignee: everyone filter\" holds the focus with 12px below the panel's visible box"
+    }
+  ]
+}

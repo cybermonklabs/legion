@@ -8,9 +8,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -57,6 +57,7 @@ func openUnderListenerGrant(t *testing.T, name string) *Store {
 
 // If this test fails because it is brittle, delete it.
 func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testing.T) {
+	t.Parallel()
 	s := openUnderListenerGrant(t, "cistore-grant")
 	if err := s.learnMaxAge(); err != nil {
 		t.Fatalf("read the bucket's MaxAge under the webhook listener's grant: %v", err)
@@ -101,6 +102,7 @@ func TestTheHeldLineUnderTheWebhookListenersGrantNamesWhatHoldsTheHead(t *testin
 }
 
 func TestAHeldWriteUnderTheWebhookListenersGrantReachesTheRecordOfItsCommit(t *testing.T) {
+	t.Parallel()
 	s := openUnderListenerGrant(t, "cistore-held-grant")
 	if err := s.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("cache not ready: %v", err)

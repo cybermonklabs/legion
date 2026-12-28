@@ -31,9 +31,9 @@ func TestSlackLoginReleasedToItsRequesterAndRefusedToAnother(t *testing.T) {
 	// Not parallel: the AWS client and in-process CLI's stdin and identity are test fixtures set for the process.
 	const (
 		name      = "SLACK_MCP"
-		requester = "sami@theorem.dev"
-		other     = "ada@theorem.dev"
-		seed      = `{"client_id":"1601185624273.8899143856786","token_url":"https://slack.com/api/oauth.v2.user.access","resource":"https://mcp.slack.com","refresh_token":"xoxe-1-test"}`
+		requester = "maia@example.org"
+		other     = "rowan@example.org"
+		seed      = `{"client_id":"1000000000000.2000000000000","token_url":"https://slack.com/api/oauth.v2.user.access","resource":"https://mcp.slack.com","refresh_token":"xoxe-1-test"}`
 		keyName   = "projects/acme/locations/global/keyRings/broker/cryptoKeys/login-chains"
 		access    = "xoxe.xoxp-A1"
 	)
@@ -74,7 +74,7 @@ func TestSlackLoginReleasedToItsRequesterAndRefusedToAnother(t *testing.T) {
 			return slack.Client().Transport.RoundTrip(clone)
 		})},
 	}
-	rig, local := awsRig(t, ciphertest.WithMinters(map[string]requests.Minter{policy.TypeSlackLogin: minter.Mint}))
+	rig, local := awsRig(t, ciphertest.WithMinters(map[string]requests.TypeMinter{policy.TypeSlackLogin: {Mint: minter.Mint, Metadata: minter.Metadata}}))
 	minter.Chains = rig.Store.SecretStoreDatabase()
 	rig.Operator = requester
 	secret := awstest.Secret(name, requester, policy.TierHuman, strings.ReplaceAll(seed, "xoxe-1-test", "xoxe-1-old"))

@@ -14,6 +14,7 @@ import {
   runLegionPane,
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
+import { caseHookTimeout } from "../../../bazel/bun/case-hook";
 
 const guard = ompNatsGuard();
 
@@ -21,8 +22,22 @@ const COLD_PANE_GUARD_MS = 600_000;
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
-  for (const step of cleanup.splice(0).reverse()) await step();
-}, COLD_PANE_GUARD_MS);
+  useRowGuard(COLD_PANE_GUARD_MS);
+  const failures: unknown[] = [];
+  for (const step of cleanup.splice(0).reverse()) {
+    try {
+      await step();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} cleanup steps failed`, {
+      cause: failures[0],
+    });
+  }
+}, 600_000);
 
 const SUPERPOWERS_START_MARKER = "superpowers:using-superpowers bootstrap for pi";
 
@@ -111,11 +126,18 @@ async function pane(
   who: "architect" | "tester" | "person"
 ): Promise<LegionPane> {
   const person = who === "person";
-  const read: Reply = [call("read", { path: `skill://ce-dogfood/${DOGFOOD_REFERENCE}:raw` })];
+  const read: Reply =
+    who === "tester"
+      ? [call("read", { path: `skill://ce-dogfood/${DOGFOOD_REFERENCE}:raw` })]
+      : [
+          call("read", { path: "skill://sdd" }),
+          call("read", { path: "skill://legion-fast-feedback/SKILL.md:raw" }),
+          call("read", { path: "skill://legion-goal-check/assets/goal-check.md:raw" }),
+        ];
   const settle: Reply = [{ type: "text", text: "Done for now." }];
   return runLegionPane(
     binary,
-    who === "tester" ? [read, settle] : [settle],
+    [read, settle],
     {
       name: `role-skills-${who}`,
       role: person ? "implementer" : who,
@@ -137,7 +159,9 @@ async function pane(
 test.skipIf(guard.skip)(
   "a role lists every skill of its row alone and reads a listed skill's reference through skill://, with no community start text and no ask tool, and keeps the dispatch-first text; a person's session keeps what it had; every session offers the plugin's agents",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
+    useRowGuard(
+      caseHookTimeout({ "//packages/pi-legion:bun_test_plugin": 300_000 }) ?? COLD_PANE_GUARD_MS
+    );
     const { binary, nats } = guard.setup();
     const every = everyRowSkills();
     const ours = new Set(Object.values(every).flat());
@@ -157,6 +181,19 @@ test.skipIf(guard.skip)(
     expect(theirs(person)).toContain("dispatch-first");
     const catalog = taskAgents(person);
     expect(catalog.filter((name) => SHIPPED_AGENTS.includes(name))).toEqual(SHIPPED_AGENTS);
+
+    for (const [who, run] of [
+      ["person", personPane],
+      ["architect", architectPane],
+    ] as const) {
+      const [missing, feedback, reference] = run.toolResults();
+      expect(missing?.is_error, who).toBe(true);
+      expect(missing?.text, who).toContain("Unknown skill: sdd");
+      expect(feedback?.is_error, who).toBe(false);
+      expect(feedback?.text, who).toContain("# Fast feedback");
+      expect(reference?.is_error, who).toBe(false);
+      expect(reference?.text, who).toContain("# Goal check of <ROOT>");
+    }
 
     for (const [role, run] of [
       ["architect", architectPane],
@@ -183,5 +220,5 @@ test.skipIf(guard.skip)(
       expect(taskAgents(turn), role).toEqual(catalog);
     }
   },
-  COLD_PANE_GUARD_MS
+  600_000
 );

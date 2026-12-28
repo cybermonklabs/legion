@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,7 +16,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -242,6 +246,61 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 	})
 }
 
+// A gap of the CI lane the watch records changes what an open head reads with no fact of the head:
+// a status the record holds from before the gap's end reads status_before_lane_gap, so its name
+// reads unread. So the watch marks owed every issue with an open head in the transaction that
+// stores the gap, and the settler reads those heads again; a check that records no gap, or only
+// closes a row, marks nothing.
+//
+// Mutant: the watch marks nothing (the issue is unmarked after the stall's gap; fails).
+func TestAGapTheWatchRecordsMarksEveryOpenHeadOwed(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	ctx := t.Context()
+	issue := seedHeadIssue(t, ctx, pool, 44)
+	readAt := time.Now()
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: "octo-org/octo-repo", Number: 44, HeadSHA: strings.Repeat("cd", 20), HeadRef: "legion/" + issue, BaseRef: "main", State: "open",
+		IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		URL: "https://github.com/octo-org/octo-repo/pull/44", EventAt: &readAt, CheckedAt: &readAt,
+	}); err != nil {
+		t.Fatalf("store octo-org/octo-repo#44: %v", err)
+	}
+	marks := func() int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(ctx, `select count(*) from check_states_owed where issue_key = $1`, issue).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	reading := ciStreamReading{epoch: 1, lastSeq: 5, consumerCreated: 7, now: base, maxAge: time.Hour, quiet: true}
+	check := func(at time.Time, quiet bool) {
+		t.Helper()
+		reading.now, reading.quiet = at, quiet
+		if _, _, err := watchCIPosition(ctx, pool, "dispatch-ci", func(context.Context) (ciStreamReading, error) {
+			return reading, nil
+		}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(base, true)
+	if _, err := pool.Exec(ctx, `delete from check_states_owed`); err != nil {
+		t.Fatal(err)
+	}
+	check(base.Add(time.Minute), true)
+	if got := marks(); got != 0 {
+		t.Fatalf("a quiet check that recorded no gap left %s %d marks, want none", issue, got)
+	}
+	check(base.Add(2*time.Hour), false)
+	if got := marks(); got == 0 {
+		t.Errorf("the stall's gap left %s unmarked, want its open head marked owed", issue)
+	}
+}
+
+// A continuous stream of committed work does not become behind merely because
+// the intake never becomes quiet. Mutant: advance behind_since only when quiet.
 func TestConstantTrafficWithHoldsLongerThanMaxAgeRecordsNoGap(t *testing.T) {
 	// Not parallel: its holds of a second under a 2-second MaxAge are a bound a busy process can pass, which records a gap the row does not make.
 	counts := &heldCalls{}
@@ -487,4 +546,105 @@ func TestAChangeOfHolderBindsTheCIDurableAndNeverDeletesIt(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The receipts lane binds the durable the hub provisions and never creates or changes it. A change
+// of holder binds that durable: the next holder applies what it kept while no process held the
+// lane, and it keeps its creation and its configuration.
+func TestAChangeOfHolderBindsTheReceiptsDurableAndNeverDeletesIt(t *testing.T) {
+	t.Parallel()
+	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})
+	makeDedicatedTestStream(t, r.js, cievidence.ReceiptsStream, cievidence.ReceiptsSubjects)
+	if _, err := r.js.AddConsumer(cievidence.ReceiptsStream, &natsgo.ConsumerConfig{
+		Durable: cievidence.ReceiptsDurable, FilterSubject: cievidence.ReceiptsSubjects, AckPolicy: natsgo.AckExplicitPolicy,
+		DeliverPolicy: natsgo.DeliverAllPolicy, ReplayPolicy: natsgo.ReplayInstantPolicy, MaxDeliver: -1, MaxAckPending: 1000,
+		AckWait: 2 * time.Minute,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	provisioned, err := r.js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, stop := r.startLane(cievidence.ReceiptsDurable)
+	before := r.publish(laneReceipt("receipt-before-handover", 3421, 42))
+	r.awaitLane(first, before, provisioned.Created)
+	stop()
+	after := r.publish(laneReceipt("receipt-after-handover", 3422, 43))
+	second, _ := r.startLane(cievidence.ReceiptsDurable)
+	r.awaitLane(second, after, provisioned.Created)
+	r.requireHeldBy(second)
+	info, err := r.js.ConsumerInfo(cievidence.ReceiptsStream, cievidence.ReceiptsDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(info.Config, provisioned.Config) {
+		t.Errorf("after the change of holder %s is configured %+v, want as provisioned %+v", cievidence.ReceiptsDurable, info.Config, provisioned.Config)
+	}
+	rows, err := r.pool.Query(t.Context(), `select delivery_guid || '@' || receipt_seq from ci_receipt_debts order by receipt_seq`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	debts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if want := []string{fmt.Sprintf("receipt-before-handover@%d", before), fmt.Sprintf("receipt-after-handover@%d", after)}; err != nil || !slices.Equal(debts, want) {
+		t.Errorf("receipt debts %v (%v), want %v: each receipt applied once, from the sequence it was published at", debts, err, want)
+	}
+}
+
+// The notifications lane creates its durable with its own configuration, the repair filter from the
+// stream's start, where the hub holds none, and binds the one the hub holds as it stands. A change
+// of holder binds the durable the first holder created: the next holder applies what it kept while
+// no process held the lane, and it keeps its creation and its configuration.
+func TestAChangeOfHolderBindsTheNotificationsDurableAndNeverDeletesIt(t *testing.T) {
+	t.Parallel()
+	calls := &recordingCI{}
+	r := newCIRig(t, recordingRegistry(calls), ciRigOptions{noDurable: true})
+	r.standIn()
+	const repair = `{"repair":true,"kind":"check_run","repo":"octo-org/octo-repo","reason":"read_failed","status":502}`
+	before := r.publishDelivery(contracts.GithubCIRepair, "repair-before-handover", repair)
+	first, stop := r.startLane(bus.DispatchCINotificationsDurable)
+	created := testwait.Until(t, "the first holder to create "+bus.DispatchCINotificationsDurable, func() (*natsgo.ConsumerInfo, bool) {
+		info, err := r.js.ConsumerInfo(bus.Stream, bus.DispatchCINotificationsDurable)
+		if errors.Is(err, natsgo.ErrConsumerNotFound) {
+			return nil, false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		return info, true
+	})
+	if got := created.Config; got.FilterSubject != "notifications.github.*.*.ci.repair" || len(got.FilterSubjects) != 0 || got.DeliverPolicy != natsgo.DeliverAllPolicy {
+		t.Fatalf("the first holder created %s filtering %q and %v by deliver policy %d; want only notifications.github.*.*.ci.repair by %d, from the stream's start",
+			bus.DispatchCINotificationsDurable, got.FilterSubject, got.FilterSubjects, got.DeliverPolicy, natsgo.DeliverAllPolicy)
+	}
+	r.awaitLane(first, before, created.Created)
+	stop()
+	after := r.publishDelivery(contracts.GithubCIRepair, "repair-after-handover", repair)
+	second, _ := r.startLane(bus.DispatchCINotificationsDurable)
+	r.awaitLane(second, after, created.Created)
+	r.requireHeldBy(second)
+	info, err := r.js.ConsumerInfo(bus.Stream, bus.DispatchCINotificationsDurable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(info.Config, created.Config) {
+		t.Errorf("after the change of holder %s is configured %+v, want as the first holder created it %+v", bus.DispatchCINotificationsDurable, info.Config, created.Config)
+	}
+	var applied []string
+	for _, msg := range calls.all() {
+		applied = append(applied, fmt.Sprintf("%s@%d", msg.ID, msg.StreamSeq))
+	}
+	if want := []string{fmt.Sprintf("repair-before-handover@%d", before), fmt.Sprintf("repair-after-handover@%d", after)}; !slices.Equal(applied, want) {
+		t.Errorf("applied %v, want %v: each repair applied once, from the sequence it was published at", applied, want)
+	}
+}
+
+func laneReceipt(delivery string, object, rawSeq int) contracts.Envelope {
+	receipt := ciEnvelope(contracts.GitHubCIReceiptKind, delivery, fmt.Sprintf(`{"repository":{"full_name":"octo-org/octo-repo","id":1},`+
+		`"head_sha":"%s","kind":"check_run","object_id":%d,"raw_stream":"ENVOY_CI_COPIES","raw_epoch":123456,"raw_sequence":%d}`,
+		strings.Repeat("a", 40), object, rawSeq))
+	receipt.Source = "envoy"
+	receipt.DedupeKey = contracts.GitHubCIReceiptDedupeKey(delivery)
+	receipt.Topic = cievidence.ReceiptsSubjectPrefix + "octo-org.octo-repo.check_run.completed"
+	return receipt
 }

@@ -5,12 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -131,11 +133,19 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 	}
 	m.message, m.pending = pending.message, pending
 	m.isConnectedOnly = pending.connectedOnly || isSessionSwitch(m.message, pending.resolved.Delivery)
+	var directSend *listenerwire.DirectSend
+	if !m.isConnectedOnly && m.message.IssueKey == nil && m.message.BroadcastID == nil &&
+		m.message.Author.Kind == "user" && m.message.Author.Act == nil &&
+		strings.HasPrefix(messageTarget(m.message.Target), "session:") &&
+		(pending.resolved.Delivery == "steer" || pending.resolved.Delivery == "aside") {
+		directSend = &listenerwire.DirectSend{MessageID: m.message.ID, Attempt: pending.attempt}
+	}
 	return resolvedDelivery{
 		target: pending.resolved, route: messageTarget(m.message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: m.isConnectedOnly,
+		directSend: directSend,
 	}, nil, nil
 }
 
@@ -218,6 +228,23 @@ func (m *messageRelay) settled(row model.MessageDelivery) settledAttempt {
 		state: row.State, error: row.Error, replied: row.ReplyID != nil, sessionID: row.SessionID,
 		createdAt: row.CreatedAt, receipt: messageDeliveryReceipt(m.message, m.actor, row, m.title), reached: true,
 	}
+}
+
+func (m *messageRelay) endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error) {
+	err = tx.QueryRow(ctx, `
+		with ended as (
+			update message_deliveries
+			set state = 'failed', error = $2, claimed_at = null
+			where message_id = $3 and attempt = $4 and state = 'pending' and `+intentClaimHeldHere("$1")+`
+			returning state, error
+		)
+		select state, error from ended
+		union all
+		select state, error from message_deliveries
+		where message_id = $3 and attempt = $4 and not exists (select 1 from ended)
+	`,
+		m.intent.ID, failure, m.intent.PostID, m.intent.Attempt).Scan(&state, &lastError)
+	return state, lastError, err
 }
 
 func (s *server) prepareMessageIntentSend(
@@ -313,10 +340,7 @@ func (s *server) renewMessageIntentClaim(
 }
 
 func lockMessageAttemptTx(ctx context.Context, tx pgx.Tx, messageID string, attempt int) error {
-	_, err := tx.Exec(ctx, `
-		select 1 from message_deliveries where message_id = $1 and attempt = $2 for update
-	`, messageID, attempt)
-	return err
+	return store.ExecLockWait(ctx, tx, `select 1 from message_deliveries where message_id = $1 and attempt = $2 for update`, messageID, attempt)
 }
 
 func (s *server) unpinStoppedMessageIntent(

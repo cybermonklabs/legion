@@ -27,13 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The copy of Dispatch's issues holds each issue's labels and its rank from every reading that
-// carries them, each at the sequence of that reading: an issue event, a listing of the project,
-// the periodic turn's re-read of one issue, and Dispatch's answer to the daemon's own status
-// write. Each reaches the copy through the daemon's own wiring (copyRuntime): the event and the
-// answer through the runtime's own handlers, the listing through the boot's reconcile, and the
-// re-read through the turn itself, the last three read over HTTP by the daemon's own Dispatch
-// client from a board whose JSON names each field as Dispatch's own model does.
 func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-3"
@@ -90,23 +83,6 @@ func TestTheCopyHoldsLabelsAndRank(t *testing.T) {
 	})
 }
 
-// Every kind of reading of Dispatch writes the blockers it carries at its own sequence, before the
-// decisions that read them, so admission starts no issue an unfinished blocker holds. In each case
-// W waits on B and B is unfinished: an issue event of W names B, while the copy shows B in
-// progress; the first boot's listing, which refills the project's rows of the copy, lists W
-// waiting on B and B in progress; the periodic turn re-reads B; and the release's read of W, as it
-// adopts W into a live tree, shows W waiting on B. In the first three W is a labelled todo root on
-// the waiting line with a slot free for it; in the fourth the tree's root waits on W, its open
-// child, in awaiting_children and holds no slot (dispatch://INFRA-3320 R11), so both slots stand
-// free. In each W takes a slot only if the pass of the same fact reads a copy in which W waits on
-// nothing.
-//
-// The turn re-reads a blocker only while the copy shows it unfinished
-// (TestThePeriodicTurnReReadsOnlyWhatSomethingWaitsOn), so its case holds B todo in the copy,
-// where W already waits on it, and makes B a labelled todo root on the waiting line too, behind W:
-// the turn reads B in progress and waiting on another issue, and B, which the copy showed waiting
-// on nothing, takes no slot, which is the tick's admission pass reading B's row as that reading
-// wrote it.
 func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 	t.Parallel()
 	const waiter, blocker, other = "CAPTURE-3", "CAPTURE-7", "CAPTURE-8"
@@ -207,14 +183,6 @@ func TestEachReadingKindWritesItsBlockers(t *testing.T) {
 	})
 }
 
-// An event that moves a child to another parent is in the copy before that same event's decisions
-// read it: P is a root at admitted whose design gate is open, and its one open child C, in backlog
-// under P in the copy at 5, holds P's first phase by the children-first rule
-// (record.ChildrenFirstCandidates, record.ChildWaitsOf), with a slot free. A fact that changes
-// nothing leaves P waiting. C's event at 6 shows C under another parent, and after that one fact P
-// has started its first phase: the event's own admission pass read C under its new parent, so the
-// wait ended in that pass and not at a later fact. With the mirror after admission in the handler
-// list, P would still wait after the event, so the test holds the order of the handlers.
 func TestAnEventsParentIsInTheCopyBeforeItsDecisions(t *testing.T) {
 	t.Parallel()
 	const root, child, elsewhere = "CAPTURE-1", "CAPTURE-3", "CAPTURE-9"

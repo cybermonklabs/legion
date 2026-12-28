@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -33,7 +34,7 @@ func TestTheRunJobsReadKeysTheJobsItNames(t *testing.T) {
 		for i, name := range held {
 			jobs[i] = DeliveryRunJob{Repo: "acme/widgets", RunID: id, Name: name, StartedAt: &started, CompletedAt: &started, Conclusion: &success}
 		}
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, jobs, true); err != nil {
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, jobs, ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("UpsertRunJobs %d: %v", id, err)
 		}
 	}
@@ -111,7 +112,7 @@ func TestTheTimelinesRunJobsReadKeysTheNamedJobsAndTheFailedOnes(t *testing.T) {
 		for j := range held[id] {
 			held[id][j].Repo, held[id][j].RunID = "acme/widgets", id
 		}
-		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, held[id], true); err != nil {
+		if err := UpsertRunJobs(ctx, pool, "acme/widgets", id, nil, held[id], ListedAfterEnd(nil)); err != nil {
 			t.Fatalf("UpsertRunJobs %d: %v", id, err)
 		}
 	}
@@ -222,7 +223,7 @@ func requireTheNamedJobsReadIsIndexOnly(t *testing.T, ctx context.Context, pool 
 		t.Fatalf("commit synchronously: %v", err)
 	}
 	testwait.Until(t, "every page of delivery_run_jobs all-visible", func() (int, bool) {
-		if _, err := pool.Exec(ctx, `vacuum (freeze) delivery_run_jobs`); err != nil {
+		if err := testdb.ExecSetupMaintenance(ctx, pool, `vacuum (freeze) delivery_run_jobs`); err != nil {
 			t.Fatalf("vacuum delivery_run_jobs: %v", err)
 		}
 		var pages, visible int
@@ -231,7 +232,7 @@ func requireTheNamedJobsReadIsIndexOnly(t *testing.T, ctx context.Context, pool 
 		}
 		return pages - visible, pages > 0 && pages == visible
 	})
-	if _, err := pool.Exec(ctx, `analyze delivery_run_jobs`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze delivery_run_jobs`); err != nil {
 		t.Fatalf("analyze delivery_run_jobs: %v", err)
 	}
 	plan, raw := explaintest.AnalyzedPlan(t, ctx, pool, runJobsNamedForRunsQuery, "acme/widgets", runs, names)
@@ -295,7 +296,7 @@ func TestTheRunJobsReadsUseTheirIndexesOnEveryPlanAtScale(t *testing.T) {
 			t.Fatalf("seed the runs' jobs: %v", err)
 		}
 	})
-	if _, err := pool.Exec(ctx, `analyze delivery_runs, delivery_run_jobs`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, pool, `analyze delivery_runs, delivery_run_jobs`); err != nil {
 		t.Fatalf("analyze the seeded runs: %v", err)
 	}
 	runs := []int64{19997, 19998, 19999}
@@ -426,7 +427,7 @@ func TestTheFailedJobsIndexAndReadHaveTheContractsMembershipOnAGenericPlan(t *te
 		}
 	}
 	slices.Sort(want)
-	if err := UpsertRunJobs(ctx, pool, repo, id, nil, jobs, false); err != nil {
+	if err := UpsertRunJobs(ctx, pool, repo, id, nil, jobs, ListedWhileRunning()); err != nil {
 		t.Fatal(err)
 	}
 	failed, err := listRunJobsFailedForRuns(ctx, pool, repo, []int64{id}, nil)
@@ -511,7 +512,7 @@ func TestTheShippingSQLUsesTheConclusionTable(t *testing.T) {
 				if err := UpsertRun(ctx, pool, run); err != nil {
 					t.Fatal(err)
 				}
-				if err := UpsertRunJobs(ctx, pool, repo, id, nil, []DeliveryRunJob{job}, true); err != nil {
+				if err := UpsertRunJobs(ctx, pool, repo, id, nil, []DeliveryRunJob{job}, ListedAfterEnd(nil)); err != nil {
 					t.Fatal(err)
 				}
 				runs = append(runs, run)

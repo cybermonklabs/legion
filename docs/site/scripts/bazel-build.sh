@@ -28,10 +28,11 @@ keep() {
 trap keep EXIT
 
 test_runfiles=${TEST_SRCDIR:?Bazel sets TEST_SRCDIR}
-bash .github/scripts/dispatch-browser-built-inputs.sh \
+bash packages/dispatch/e2e/tools/dispatch-browser-built-inputs.sh \
   --web-dist "$BUN_RUNNER_RUNFILE_ONLY_WEB_DIST" \
   --binaries "$BUN_RUNNER_RUNFILE_ONLY_E2E_BINARIES" \
   -- bun run docs:media
 DOCS_REFERENCE_BINARIES="$test_runfiles/$BUN_RUNNER_RUNFILE_ONLY_DOCS_REFERENCE_BINARIES" \
   DOCS_BROKER_REFERENCE="$test_runfiles/$BUN_RUNNER_RUNFILE_ONLY_DOCS_BROKER_REFERENCE" \
   bun run docs:build
+test -s docs/site/dist/THIRD_PARTY_NOTICES.txt

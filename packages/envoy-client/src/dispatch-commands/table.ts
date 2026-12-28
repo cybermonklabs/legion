@@ -39,6 +39,7 @@ import {
   artifactRenameCommand,
   docEditCommand,
   docReadCommand,
+  parentApproveCommand,
   planApproveCommand,
   requestApprovalCommand,
 } from "./documents";
@@ -173,6 +174,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_spec_form: acting(specFormCommand),
   dispatch_request_approval: acting(requestApprovalCommand),
   dispatch_plan_approve: acting(planApproveCommand),
+  dispatch_parent_approve: acting(parentApproveCommand),
   dispatch_review: acting(reviewCommand),
   dispatch_result: acting(resultCommand),
   dispatch_results: reading(resultsCommand),

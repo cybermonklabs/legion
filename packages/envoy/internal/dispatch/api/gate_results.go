@@ -41,36 +41,55 @@ func NewGateReader(deps Deps, worker *conflicts.Client) *GateReader {
 	return &GateReader{s: &server{deps: deps}, worker: worker}
 }
 
-// ResultsAt reads the issue's acceptance and the checks that apply to the pull request at head.
-// It uses the stored pull request heads to place checks, with the open heads in repo taken from
-// the issue's explicit claims (gateOpenHeads), and fails an applicable check if the requested head
-// is not the stored open head. A missing stored pull request is an error.
-// CI checks use the window snapshot rather than a GitHub check-run listing. CIHeads counts the
-// heads a listing read would have selected, including when a later read fails.
+// ResultsAt reads the issue's acceptance and the checks that apply to pull request number in repo
+// at head, a full lowercase commit SHA. It uses the stored pull request heads to place checks,
+// with the open heads in repo taken from the issue's explicit claims (gateOpenHeads), and fails an
+// applicable check if the requested head is not the stored open head. A missing stored pull
+// request is an error. The check answer is the results route's readIssueChecks at that exact
+// head: a retracted pass, another head's pass or a pass whose check's words moved does not stand.
+// Before the CI serving switch and after rollback, a check CI proves is answered at head from the
+// listener's CI record of each of the issue's pull requests there, through the reader the
+// check-state settler reads (readCIRecordedHead), by the one selection the results routes and the
+// settler apply (readCIRecordsAt): a run of another App than the one the CI checks map gives the
+// name proves nothing, and a name the map renames is read through its entry. A record that is
+// missing, not whole, or lacks a needed suite's facts reads no pass (record_undecided), and the
+// results stay read: a record gap is never read_failed at the gate, while a failed read of the
+// bucket stays read_failed. The read writes one line with the number of watches of the record's
+// keys and gets of a key it sent (ciRecordReadsCounted), where a check CI proves selected a head.
+// After the switch it takes CI only from Dispatch's record at the requested head. Evidence the
+// record cannot decide for the current activation fails the check without making the results
+// unread. A failed evidence read makes the results unread. Neither mode lists check runs at GitHub
+// for the gate.
 // A pull request needs its own acceptance at head or across only merges of the base.
 // For a Legion pull request, every owner acceptance step the newest plan names must pass too.
-// A failed read returns an error, which the bot takes as facts not read.
-func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int, checks mergebot.SnapshotChecks) (mergebot.IssueResults, error) {
+// An error leaves the bot without results.
+func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base string, number int) (mergebot.IssueResults, error) {
 	if !commitid.Valid(head) {
 		return mergebot.IssueResults{}, errorf(apicode.InvalidQuery, "the head must be a commit of "+commitid.Words)
 	}
 	if err := g.s.requireIssueExists(ctx, issueKey); err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	claims := &gateOpenHeads{repo: repo, number: number}
-	body, _, ciHeads, err := g.s.readIssueChecks(ctx, issueKey, head, &ciSnapshotEvidence{repo: repo, checks: checks}, nil, claims)
+	counted, reads := ciRecordReadsCounted(ctx)
+	gate := newCIGate(repo, number)
+	body, _, err := g.s.readIssueChecks(counted, issueKey, head, false, gate, nil)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, claims)
-	if err != nil {
-		return mergebot.IssueResults{CIHeads: ciHeads}, err
+	if gate.listenerHeads > 0 {
+		watches, gets := reads()
+		g.s.log().Info("dispatch: merge gate: read the listener's CI record at a head", "issue", issueKey, "repo", repo,
+			"number", number, "head", head, "ci_heads", gate.listenerHeads, "watches", watches, "gets", gets)
 	}
-	results.CIHeads = ciHeads
+	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, gate.heads, gate.ciOKAbsent)
+	if err != nil {
+		return mergebot.IssueResults{}, err
+	}
+	results.RecordKeys = gate.records
 	return results, nil
 }
 
-func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, claims *gateOpenHeads) (mergebot.IssueResults, error) {
+func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, claims *gateOpenHeads, ciOKAbsent map[string]bool) (mergebot.IssueResults, error) {
 	row, err := g.storedGateHead(ctx, issueKey, repo, number, claims)
 	if err != nil {
 		return mergebot.IssueResults{}, err
@@ -89,7 +108,11 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	results := gateResultsOf(atHead, applicable, known)
+	results, unread := gateResultsOf(atHead, applicable, known, ciOKAbsent)
+	for _, u := range unread {
+		g.s.log().Info("dispatch: merge gate: a read that failed decides a check, so the issue's results are not read",
+			"issue", issueKey, "repo", repo, "number", number, "head", head, "check", u.check, "read", gateReadAtHead, "cause", u.cause())
+	}
 	if len(results.Failing) > 0 {
 		results.StaleHead = stale
 	}
@@ -98,7 +121,7 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 }
 
 func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, number int, claims *gateOpenHeads) (delivery.AttributedHead, error) {
-	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{})
+	heads, err := g.s.deps.Attributor.HeadsAttributedTo(ctx, g.s.deps.Store.Pool, issueKey, delivery.HeadAnswers{}, nil, nil)
 	if err == nil {
 		heads, err = claims.heads(ctx, g.s, issueKey, heads)
 	}
@@ -204,9 +227,10 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 	return value, nil
 }
 
-func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool) mergebot.IssueResults {
+func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known bool, ciOKAbsent map[string]bool) (mergebot.IssueResults, []gateUnread) {
 	results := mergebot.IssueResults{Read: true}
 	interim := !slices.ContainsFunc(atHead, namesBranches)
+	var unread []gateUnread
 	for _, check := range atHead {
 		if check.When != docs.CheckWhenBeforeMerge || !slices.Contains(applicable, check.BlockID) {
 			continue
@@ -218,6 +242,10 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 		answer, reason := check.PassStands.Answer, check.PassStands.Reason
 		if answer == model.PassStandsUnknown && reason == model.PassStandsReasonReadFailed {
 			results.Read = false
+			unread = append(unread, gateUnread{check: check.BlockID, block: check})
+		}
+		if answer == model.PassStandsUnknown && reason == passStandsReasonRecordUndecided {
+			results.RecordUndecided = append(results.RecordUndecided, check.BlockID)
 		}
 		if answer != model.PassStandsYes {
 			results.Failing = append(results.Failing, check.BlockID)
@@ -226,12 +254,50 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 				results.UnreadableCIRepo = append(results.UnreadableCIRepo, mergebot.UnreadableCIRepo{Check: check.BlockID, Value: check.CIRepo})
 			}
 			if interim && readable && answer == model.PassStandsNo && reason == model.PassStandsReasonNoResult &&
-				(check.CI == nil || check.CI.Case == ciCaseAbsent) {
+				(check.CI == nil || check.CI.Case == ciCaseAbsent && ciOKAbsent[check.BlockID]) {
 				results.NoBranchNoResult = append(results.NoBranchNoResult, check.BlockID)
 			}
 		}
 	}
-	return results
+	return results, unread
+}
+
+const gateReadAtHead = "at head"
+
+type gateUnread struct {
+	check string
+	block displaymodel.CheckBlock
+}
+
+func (u gateUnread) cause() string {
+	var causes []string
+	subjects := u.block.PassStands.Subjects
+	for _, subject := range subjects {
+		if subject.Reason != model.PassSubjectReasonReadFailed {
+			continue
+		}
+		pull := "no pull request"
+		if subject.Basis.PullRequest != nil {
+			pull = fmt.Sprintf("#%d", *subject.Basis.PullRequest)
+		}
+		cause := fmt.Sprintf("subject %s %s at %s", subject.Basis.Kind, pull, subject.Basis.Commit)
+		if subject.CI != nil {
+			cause += fmt.Sprintf(": ci %s %s", subject.CI.Case, subject.CI.Detail)
+		}
+		causes = append(causes, cause)
+	}
+	if ci := u.block.CI; ci != nil && ci.Case == string(ciCaseReadFailed) {
+		causes = append(causes, fmt.Sprintf("ci %s at %s: %s", ci.Case, ci.Commit, ci.Detail))
+	}
+	for _, result := range u.block.Results {
+		if stands := result.CommitStands; stands != nil && stands.Reason == model.ReasonReadFailed {
+			causes = append(causes, fmt.Sprintf("result %s: its commit's place %s", result.ID, stands.Reason))
+		}
+	}
+	if len(causes) == 0 {
+		return "no failed read named"
+	}
+	return strings.Join(causes, "; ")
 }
 
 func namesBranches(check displaymodel.CheckBlock) bool {

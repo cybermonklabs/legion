@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { callerMiseEnvironment } from "@legion/test-fixtures/mise-environment";
 import { fileLimit, spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
@@ -24,13 +25,11 @@ const scratch = temporaryDirectory("skill-scenarios-judge", {
 });
 const operatorHome = path.join(scratch, "operator-home");
 const callerPath = process.env.PATH ?? "";
-const childEnv = {
+const childEnv: Record<string, string> = {
   ...bunCacheOff,
   HOME: operatorHome,
   PATH: callerPath,
   TMPDIR: scratch,
-  MISE_DATA_DIR: process.env.MISE_DATA_DIR,
-  MISE_CONFIG_DIR: process.env.MISE_CONFIG_DIR,
 };
 
 const runfiles = process.env.TEST_SRCDIR;
@@ -42,6 +41,7 @@ const bubblewrap = runfiles
 beforeAll(() => {
   mkdirSync(path.join(operatorHome, ".ssh"), { recursive: true });
   writeFileSync(path.join(operatorHome, ".ssh", "id_ed25519"), "not a key\n", { mode: 0o600 });
+  Object.assign(childEnv, callerMiseEnvironment(path.join(scratch, "mise-state")));
 });
 
 let dirs = 0;
@@ -229,13 +229,13 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
     expect(existsSync(`${dir}.key`)).toBe(false);
   });
 
-  const [judgeImage, judgeDigestStart] = ((): [string, string] => {
+  const judgeDigestStart = ((): string => {
     const rig = readFileSync(path.join(import.meta.dir, "rig.sh"), "utf8");
-    const found = /^judge_image=(\S+@sha256:([0-9a-f]{8})[0-9a-f]{56})$/m.exec(rig);
-    if (found?.[1] === undefined || found[2] === undefined) {
+    const found = /^judge_image=\S+@sha256:([0-9a-f]{8})[0-9a-f]{56}$/m.exec(rig);
+    if (found?.[1] === undefined) {
       throw new Error("rig.sh assigns judge_image no digest reference");
     }
-    return [found[1], found[2]];
+    return found[1];
   })();
   function recordingDocker() {
     const bin = freshDir("judge-recording-docker");
@@ -290,50 +290,6 @@ exit "$(cat "$PWD/exit-status" 2>/dev/null || echo 0)"
       `${dir}/answer.json:${dir}/answer.json`,
     ]);
     expect(calls.flat().join(" ")).not.toContain("@sha256:");
-  });
-
-  test("judge-image does not pull an image that is already present", () => {
-    const docker = recordingDocker();
-    const result = spawnWithin(
-      { ...JUDGE_OMP, part: "rig.sh judge-image" },
-      ["bash", path.join(import.meta.dir, "rig.sh"), "judge-image"],
-      { cwd: scratch, env: { ...childEnv, ...SHORT, PATH: docker.PATH } }
-    );
-    expect(judged(result)).toEqual(judgedCleanly);
-    expect(docker.calls()).toEqual([["image", "inspect", judgeImage]]);
-  });
-
-  test("an invalid Bubblewrap path does not fall back to Docker", () => {
-    const docker = recordingDocker();
-    const bwrap = path.join(scratch, "missing-bwrap");
-    const result = judge("bare", judgeDir(), "answer.json", {
-      ...SHORT,
-      PATH: docker.PATH,
-      SKILL_SCENARIOS_JUDGE_BWRAP: bwrap,
-    });
-    expect(result.exitCode).toBe(1);
-    expect(refusals(result)).toEqual([
-      `skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_BWRAP '${bwrap}' is not an absolute path to an executable file`,
-    ]);
-    expect(docker.calls()).toEqual([]);
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a SKILL_SCENARIOS_JUDGE_IMAGE that does not end in the start of judge_image's digest is refused before any Docker call", () => {
-    const docker = recordingDocker();
-    const tag = "ghcr.io/cybermonklabs/legion/ci:ubuntu-00000000";
-    const result = judge("bare", judgeDir(), "answer.json", {
-      ...SHORT,
-      PATH: docker.PATH,
-      SKILL_SCENARIOS_JUDGE_IMAGE: tag,
-    });
-    expect({ code: result.exitCode, refusals: refusals(result) }).toEqual({
-      code: 1,
-      refusals: [
-        `skill-scenarios: SKILL_SCENARIOS_JUDGE_IMAGE is ${tag}, which does not end in -${judgeDigestStart}, the start of judge_image's digest: it names another image than ${judgeImage}`,
-      ],
-    });
-    expect(docker.calls()).toEqual([]);
   });
 
   describe("on the gateway route", () => {

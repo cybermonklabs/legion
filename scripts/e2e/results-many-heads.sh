@@ -52,6 +52,7 @@ stack_dir=''
 nats_pid=''
 fake_envoy_pid=''
 fake_github_pid=''
+listener_pid=''
 dispatch_pid=''
 dispatch_proxy_pid=''
 dispatch_port_keeper_pid=''
@@ -60,17 +61,18 @@ dispatch_kept=''
 stop_stack() {
   stop_pid "$dispatch_proxy_pid"
   stop_pid "$dispatch_pid"
+  stop_pid "$listener_pid"
   stop_pid "$fake_github_pid"
   stop_pid "$fake_envoy_pid"
   stop_pid "$nats_pid"
-  nats_pid='' fake_envoy_pid='' fake_github_pid='' dispatch_pid='' dispatch_proxy_pid=''
+  nats_pid='' fake_envoy_pid='' fake_github_pid='' listener_pid='' dispatch_pid='' dispatch_proxy_pid=''
   if [ -n "$stack_dir" ]; then
     rm -rf "${stack_dir:?}/nats-store" "${stack_dir:?}/web-dist" "${stack_dir:?}/tmp"
   fi
   stack_dir=''
 }
 
-admin_sql() { psql "$database_url" -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
+admin_sql() { psql_env database_url -X -q -v ON_ERROR_STOP=1 -c "$1" >/dev/null; }
 
 cleanup() {
   local rc=$1
@@ -138,7 +140,11 @@ base_bin=$work/bin/envoy-dispatch-base
 go -C "$root/packages/envoy" build -tags testhooks -o "$head_bin" ./cmd/dispatch || fail "the head's ./cmd/dispatch did not build"
 go -C "$root/packages/envoy" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
-note "built the head's envoy-dispatch from $head_commit ($changed paths changed in the working copy)"
+go -C "$root/packages/envoy" build -o "$work/bin/listener" ./cmd/listener ||
+  fail "the head's ./cmd/listener did not build"
+go -C "$root/packages/envoy" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+  fail "./internal/testnats/cmd/fixturebuckets did not build"
+note "built the head's envoy-dispatch and envoy-listener from $head_commit ($changed paths changed in the working copy)"
 origin=$(git -C "$root" remote get-url origin) || fail "the checkout has no origin to fetch the baseline from"
 git init -q "$work/baseline-git"
 git -C "$work/baseline-git" remote add origin "$origin"
@@ -206,6 +212,7 @@ if [ -z "$dispatch_port" ]; then
   keep_port dispatch_port_keeper dispatch_port
   dispatch_kept=yes
 fi
+webhook_secret=$(openssl rand -hex 32)
 dispatch_url=http://127.0.0.1:$dispatch_port
 note "every stack's server serves $dispatch_url"
 pass
@@ -213,6 +220,7 @@ pass
 start_stack() {
   local dir=$1 server=$2 db=$3 port nats_address nats_url stack_envoy_port=$envoy_port
   local stack_github_port=$github_port stack_proxy_port=$proxy_port github_url proxy_url
+  local listener_url='' listener_address
   local -a fixed=("$envoy_port" "$github_port" "$proxy_port") settings
   [ -n "$dispatch_kept" ] || fixed+=("$dispatch_port")
   stack_dir=$dir
@@ -248,6 +256,22 @@ start_stack() {
       --data-binary @"$work/github-seed.json" "$github_url/__fixture/repos" >/dev/null ||
       fail "the fake GitHub did not take the case's seed"
   fi
+  if [ "$server" = "$head_bin" ]; then
+    start_with_settings listener \
+      PATH="$PATH" \
+      TMPDIR="$dir/tmp" \
+      DISPATCH_E2E_LISTENER_BIN="$work/bin/listener" \
+      DISPATCH_E2E_NATS_URLS="$nats_url" \
+      DISPATCH_E2E_GITHUB_WEBHOOK_SECRET="$webhook_secret" \
+      -- bash "$root/packages/dispatch/e2e/run-github-listener.sh"
+    await_start listener "$listener_pid" 60 "the listener to report its address" \
+      grep -qE '"msg":"envoy-listener listening".*"addr":"127\.0\.0\.1:[0-9]+"' "$dir/logs/listener.log"
+    listener_address=$(grep -m1 -oE '"addr":"127\.0\.0\.1:[0-9]+"' "$dir/logs/listener.log")
+    listener_address=${listener_address#'"addr":"'}
+    listener_url=http://${listener_address%'"'}
+    await_start listener "$listener_pid" 60 "the listener's /healthz to report it healthy" \
+      bash -c 'curl -fsS --max-time 2 "$1/healthz" | grep -qF "\"status\":\"healthy\""' _ "$listener_url"
+  fi
   settings=(
     PATH="$PATH"
     TMPDIR="$dir/tmp"
@@ -267,6 +291,7 @@ start_stack() {
     DISPATCH_PORT="$dispatch_port"
     DISPATCH_SERVER_URL="$dispatch_url"
     DISPATCH_TEST_HOOKS=1
+    DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=720h
     DISPATCH_WEB_DIST="$dir/web-dist"
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
     ENVOY_URL="http://127.0.0.1:$stack_envoy_port"
@@ -290,16 +315,18 @@ start_stack() {
   await_start dispatch_proxy "$dispatch_proxy_pid" 60 "the capturing proxy to listen" port_answers "$stack_proxy_port"
   proxy_url=http://127.0.0.1:$stack_proxy_port
   jq -n --arg dispatch "$dispatch_url" --arg proxy "$proxy_url" --arg github "$github_url" \
-    --arg nats "$nats_url" --arg log "$dir/logs/dispatch.log" --arg exchanges "$dir/exchanges" \
-    --arg cell "$dir" \
+    --arg nats "$nats_url" --arg listener "$listener_url" --arg log "$dir/logs/dispatch.log" \
+    --arg exchanges "$dir/exchanges" --arg cell "$dir" \
     '{dispatch_url: $dispatch, proxy_url: $proxy, github_url: $github, nats_url: $nats,
-      server_log: $log, exchanges_dir: $exchanges, cell_dir: $cell}' >"$dir/stack.json"
+      listener_url: $listener, server_log: $log, exchanges_dir: $exchanges, cell_dir: $cell}' >"$dir/stack.json"
 }
 
 driver_db=''
 driver() {
   RESULTS_MANY_HEADS_AGENT_TOKEN=$agent_token \
-    RESULTS_MANY_HEADS_DATABASE_URL=$driver_db \
+    RESULTS_MANY_HEADS_DATABASE_URL=$database_url \
+    RESULTS_MANY_HEADS_DATABASE=$driver_db \
+    RESULTS_MANY_HEADS_WEBHOOK_SECRET=$webhook_secret \
     RESULTS_MANY_HEADS_WORK=$work \
     RESULTS_MANY_HEADS_EVIDENCE=$evidence_root \
     bun "$root/scripts/e2e/results-many-heads.ts" "$@"
@@ -310,7 +337,7 @@ admin_sql "drop database if exists $seed_db with (force)" || fail "could not dro
 admin_sql "create database $seed_db" || fail "could not create the seed database $seed_db"
 seed_created=1
 start_stack "$evidence_root/seed" "$base_bin" "$seed_url"
-driver_db=$seed_url
+driver_db=$seed_db
 status=0
 driver seed "$evidence_root/seed/stack.json" || status=$?
 stop_stack
@@ -319,7 +346,7 @@ pass
 
 mapfile -t cells < <(bun "$root/scripts/e2e/results-many-heads.ts" cells)
 [ "${#cells[@]}" -gt 0 ] || fail "the driver listed no cells"
-driver_db=$cell_url
+driver_db=$cell_db
 for line in "${cells[@]}"; do
   read -r id server <<<"$line"
   check=$id

@@ -31,6 +31,7 @@ import { asUser } from "./users";
 const GROUPS = [
   [
     ["rewrite", "Rewrite", "r"],
+    ["rewrite-with-instructions", "Rewrite with instructions…", "⇧R"],
     ["hand-on", "Hand this question to…", "a"],
   ],
   [["decline", "Decline to answer", "n"]],
@@ -111,6 +112,11 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
     await expect(hand.frame).toContainText("High");
   } else if (ISSUE_PAGE_SURFACES.includes(surface)) {
     await expect(card.getByText("High", { exact: true })).toHaveCount(1);
+  } else if (surface === "margin") {
+    const high = card.getByText("High", { exact: true });
+    await expect(high).toHaveCount(1);
+    await expect(high).toBeVisible();
+    await expect(card).toHaveAttribute("aria-label", "Urgency: High");
   } else {
     await expect(card.getByText("High", { exact: true })).toHaveCount(0);
     await expect(card).toHaveAttribute("aria-label", "Urgency: High");

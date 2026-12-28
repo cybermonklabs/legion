@@ -1,12 +1,13 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import type { AgentStreamFrame } from "@legion/contracts";
+import type { AgentInterruptResponse, AgentStreamFrame } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
-import { afterFrameAndTasks } from "../../__tests__/frames";
+import { disarm } from "../../__tests__/armed-press";
+import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
@@ -20,8 +21,8 @@ import {
   type WatchedScroll,
   watchScrolls,
 } from "../../__tests__/scroll-box";
-import { answerAgentStates } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { answerAgentStates, answerRoute } from "../../__tests__/send-answers";
+import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { userAgentStateQuery } from "../../api/queries";
 import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
@@ -176,7 +177,10 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
   return putAgentState;
 }
 
+let shellDraws = 0;
+
 function Shell({ login }: { login: string }): ReactNode {
+  shellDraws += 1;
   const workspace = useAgentWorkspace(login, false);
   const navigate = useNavigate();
   const { pathname, search } = useLocation();
@@ -200,16 +204,18 @@ function Shell({ login }: { login: string }): ReactNode {
         <Route element={<LiveViewRoute />} path="/agents/:sessionId/live" />
         <Route element={<LiveViewRoute />} path="/agents/workspace" />
       </Routes>
-      <MountedLiveViews
-        collapsed={false}
-        compact={false}
-        onCollapsedChange={() => {}}
-        onSheetClose={() => {}}
-        onWidthChange={() => {}}
-        sheetOpen={false}
-        width={240}
-        workspace={workspace}
-      />
+      <main>
+        <MountedLiveViews
+          collapsed={false}
+          compact={false}
+          onCollapsedChange={() => {}}
+          onSheetClose={() => {}}
+          onWidthChange={() => {}}
+          sheetOpen={false}
+          width={240}
+          workspace={workspace}
+        />
+      </main>
     </AgentWorkspaceNavigation.Provider>
   );
 }
@@ -317,6 +323,113 @@ test("a live address opens that session's view, in front of everything else", as
   expect(view.getAttribute("aria-hidden")).toBeNull();
   await waitFor(() => expect(document.title).toContain("Planner"));
   expect(watched(openSocket())).toEqual([PLANNER]);
+});
+
+test("a mounted workspace hands Stop focus to Delivery mode when a timed-out turn ends", async () => {
+  mockDispatch();
+  const answer = Promise.withResolvers<AgentInterruptResponse>();
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockReturnValue(
+    answer.promise
+  );
+  const user = userEvent.setup();
+  renderShell(`/agents/${PLANNER}/live`);
+  await within(viewOf(PLANNER)).findByTestId("agent-conversation");
+  const socket = openSocket();
+  replay(socket, PLANNER, [
+    { kind: "turn", running: true, seq: 2, stoppable: true, turnId: "turn-1", v: 1 },
+  ]);
+  const view = within(viewOf(PLANNER));
+  const stop = await view.findByRole("button", { name: "Stop" });
+  const mode = view.getByRole("combobox", { name: "Delivery mode" });
+  try {
+    act(() => stop.focus());
+    await user.keyboard("{Enter}");
+    await view.findByRole("button", { name: "Stopping…" });
+    await act(async () =>
+      answer.reject(
+        new ApiError(409, { cause: "timeout", code: "AGENT_NO_ANSWER", error: "no answer" })
+      )
+    );
+    expect(await view.findByTestId("agent-stop-outcome")).toHaveTextContent(
+      "The session did not answer. The turn may still stop."
+    );
+    await afterFrameAndTasks();
+    expect(stop).toHaveFocus();
+    act(() =>
+      socket.receive({
+        type: "agent",
+        sub: subscriptionOf(socket, PLANNER),
+        event: "frame",
+        data: { kind: "turn", running: false, seq: 3, stoppable: true, v: 1 },
+      })
+    );
+    await afterFrameAndTasks();
+    expect(stop.isConnected).toBe(false);
+    expect(mode.isConnected).toBe(true);
+    expect(view.getByRole("combobox", { name: "Delivery mode" })).toBe(mode);
+    expect(mode).toHaveFocus();
+  } finally {
+    disarm();
+  }
+});
+
+test("a mounted Stop landing leaves focus where the reader moved after its timeout", async () => {
+  mockDispatch();
+  const answer = Promise.withResolvers<AgentInterruptResponse>();
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockReturnValue(
+    answer.promise
+  );
+  const user = userEvent.setup();
+  renderShell(`/agents/${PLANNER}/live`);
+  await within(viewOf(PLANNER)).findByTestId("agent-conversation");
+  const socket = openSocket();
+  replay(socket, PLANNER, [
+    { kind: "turn", running: true, seq: 2, stoppable: true, turnId: "turn-1", v: 1 },
+  ]);
+  const view = within(viewOf(PLANNER));
+  const stop = await view.findByRole("button", { name: "Stop" });
+  try {
+    act(() => stop.focus());
+    await user.keyboard("{Enter}");
+    await view.findByRole("button", { name: "Stopping…" });
+    await act(async () =>
+      answer.reject(
+        new ApiError(409, { cause: "timeout", code: "AGENT_NO_ANSWER", error: "no answer" })
+      )
+    );
+    await view.findByTestId("agent-stop-outcome");
+    const reader = view.getByRole("textbox");
+    act(() => reader.focus());
+    act(() =>
+      socket.receive({
+        type: "agent",
+        sub: subscriptionOf(socket, PLANNER),
+        event: "frame",
+        data: { kind: "turn", running: false, seq: 3, stoppable: true, v: 1 },
+      })
+    );
+    await afterFrameAndTasks();
+    expect(stop.isConnected).toBe(false);
+    expect(reader).toHaveFocus();
+  } finally {
+    disarm();
+  }
+});
+
+test("a focus moved into the only pane draws the shell that holds the workspace no further", async () => {
+  mockDispatch();
+  renderShell(`/agents/${PLANNER}/live`);
+  await within(viewOf(PLANNER)).findByTestId("agent-conversation");
+  await act(async () => {
+    await frameAndTasks();
+  });
+  const before = shellDraws;
+  act(() => viewOf(PLANNER).focus());
+  await act(async () => {
+    await frameAndTasks();
+  });
+  expect(viewOf(PLANNER)).toHaveFocus();
+  expect(shellDraws).toBe(before);
 });
 
 test("leaving a live view hides it but keeps it watching, and coming back costs no new watch", async () => {

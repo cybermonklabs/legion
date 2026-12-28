@@ -43,21 +43,6 @@ func bothApps(owners ...string) appOwnersSource {
 
 type roleOwners struct{ implementer, reviewer, controller []string }
 
-// A launch's addressing names the installed owners for which the role's container holds
-// a directory. Each token reaches every repository held by its installation there, including
-// repositories outside this project's work.
-//
-// An owner whose lease GitHub refuses is still in the installations the bundle read, and the
-// bundle holds no directory for it. The alias directory a resolving rename puts in the bundle is
-// the other way round, a directory for an account the App is not installed on. Neither is
-// named. The runtimes differ in what is read: a tmux pane holds its own role's bundle, while
-// under Kubernetes a role's owners are read for both Apps of its pod (sandbox.PodAppRoles), as
-// the drift check reads the pod, so an owner the other App is not installed on, or one the other
-// App's mint left out, is not named, whichever App the role runs as. The project controller's pod holds the
-// review App alone and answers alike under both runtimes. The owners an App was read installed on
-// come from the boot's proof of its key first (proveAppKeys, appauth.Installed.RecordProof) and
-// then from its last bundle; until either has read every App the container's directories come
-// from, there is no read to report and the answer is none.
 func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *testing.T) {
 	t.Parallel()
 	moved := ghrepo.MustRenames(ghrepo.MustRename("sjawhar/legion", "cybermonklabs/legion"))
@@ -70,14 +55,12 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 		built   []claim.Role
 		repo    string
 		tmux    roleOwners
-		pod     roleOwners
 	}{
 		{
 			name:   "every installed owner's lease is minted",
 			served: []string{"acme/widgets"}, source: bothApps("acme", "globex"),
 			built: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, repo: "acme/widgets",
 			tmux: roleOwners{[]string{"acme", "globex"}, []string{"acme", "globex"}, []string{"acme", "globex"}},
-			pod:  roleOwners{[]string{"acme", "globex"}, []string{"acme", "globex"}, []string{"acme", "globex"}},
 		},
 		{
 			name:   "an installed owner whose lease the role's own App is refused is left out",
@@ -88,7 +71,6 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 			},
 			built: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, repo: "acme/widgets",
 			tmux: roleOwners{[]string{"acme"}, []string{"acme", "globex"}, []string{"acme", "globex"}},
-			pod:  roleOwners{[]string{"acme"}, []string{"acme"}, []string{"acme", "globex"}},
 		},
 		{
 			name:   "the pod's other App is not installed on an owner",
@@ -98,7 +80,6 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 			}},
 			built: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, repo: "acme/widgets",
 			tmux: roleOwners{[]string{"acme", "globex"}, []string{"acme"}, []string{"acme"}},
-			pod:  roleOwners{[]string{"acme"}, []string{"acme"}, []string{"acme"}},
 		},
 		{
 			name:   "the pod's other App's mint leaves an owner out",
@@ -109,14 +90,12 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 			},
 			built: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, repo: "acme/widgets",
 			tmux: roleOwners{[]string{"acme", "globex"}, []string{"acme"}, []string{"acme"}},
-			pod:  roleOwners{[]string{"acme"}, []string{"acme"}, []string{"acme"}},
 		},
 		{
 			name:    "the alias directory of a resolving rename is no installed owner",
 			renames: moved, served: []string{"cybermonklabs/legion"}, source: bothApps("cybermonklabs"),
 			built: []claim.Role{claim.RoleImplementer, claim.RoleReviewer}, repo: "sjawhar/legion",
 			tmux: roleOwners{[]string{"cybermonklabs"}, []string{"cybermonklabs"}, []string{"cybermonklabs"}},
-			pod:  roleOwners{[]string{"cybermonklabs"}, []string{"cybermonklabs"}, []string{"cybermonklabs"}},
 		},
 		{
 			name:   "the pod's other App has not been read yet",
@@ -132,7 +111,6 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 			name:   "the boot's proof of each App's key read its installations",
 			served: []string{"acme/widgets"}, source: bothApps("acme", "globex"), proved: true,
 			tmux: roleOwners{[]string{"acme", "globex"}, []string{"acme", "globex"}, []string{"acme", "globex"}},
-			pod:  roleOwners{[]string{"acme", "globex"}, []string{"acme", "globex"}, []string{"acme", "globex"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -152,19 +130,15 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 					t.Fatalf("build the %s's bundle for %s: %v", role, tc.repo, err)
 				}
 			}
-			for runtimeName, want := range map[string]roleOwners{"tmux": tc.tmux, "kubernetes": tc.pod} {
-				owners := p.appOwners(runtimeName)
-				for role, want := range map[claim.Role][]string{
-					claim.RoleImplementer: want.implementer, claim.RoleReviewer: want.reviewer, claim.RoleController: want.controller,
-				} {
-					app, err := appauth.AppRoleFor(role, appauth.Planned{})
-					if err != nil {
-						t.Fatal(err)
-					}
-					if got := owners(app, role); !slices.Equal(got, want) {
-						t.Errorf("under %s, appOwners(%s) = %q, want %q: the installed owners the %s's container holds a directory for",
-							runtimeName, role, got, want, role)
-					}
+			for role, want := range map[claim.Role][]string{
+				claim.RoleImplementer: tc.tmux.implementer, claim.RoleReviewer: tc.tmux.reviewer, claim.RoleController: tc.tmux.controller,
+			} {
+				app, err := appauth.AppRoleFor(role, appauth.Planned{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := p.appOwners(app); !slices.Equal(got, want) {
+					t.Errorf("appOwners(%s) = %q, want %q", role, got, want)
 				}
 			}
 		})
@@ -180,7 +154,6 @@ func TestAppOwnersOfAPlanRoleAreItsAppsOwners(t *testing.T) {
 	for _, app := range appauth.Roles {
 		p.installed.RecordProof(app, source.installed[app])
 	}
-	owners := p.appOwners("tmux")
 	for role, tc := range map[claim.Role]struct {
 		planned appauth.Planned
 		want    []string
@@ -193,15 +166,12 @@ func TestAppOwnersOfAPlanRoleAreItsAppsOwners(t *testing.T) {
 		if (err != nil) != (role == "ghost") {
 			t.Fatalf("appauth.AppRoleFor(%s) = %q, %v; want an error for ghost alone", role, app, err)
 		}
-		if got := owners(app, role); !slices.Equal(got, tc.want) {
+		if got := p.appOwners(app); !slices.Equal(got, tc.want) {
 			t.Errorf("appOwners(%s) = %q, want %q", role, got, tc.want)
 		}
 	}
 }
 
-// A claim's issue and role choose the default directory and App, not a list of repositories.
-// An architect, implementer and reviewer each receive every installed owner's directory even
-// when no project records or pull requests have been read.
 func TestClaimBundlesIncludeAllInstalledOwnersWithoutReadingProjectRepositories(t *testing.T) {
 	t.Parallel()
 	installed := appauth.NewInstalled()
@@ -244,10 +214,6 @@ func (c countedOwners) InstalledOwners(_ context.Context, role appauth.AppRole) 
 	return c.owners, nil
 }
 
-// Under github_apps.one_app_for_both_roles the boot's key proof reads the one App's installations
-// once, as the implement App's, and records that read for both roles, so a launch of a role of
-// either App names the owners that App is installed on from the first launch. With two Apps it
-// reads each.
 func TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -268,13 +234,12 @@ func TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles(t *testing.T) {
 			if !maps.Equal(source.reads, tc.reads) {
 				t.Errorf("the key proof read the Apps' installations %v times, want %v", source.reads, tc.reads)
 			}
-			owners := p.appOwners("tmux")
 			for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleReviewer} {
 				app, err := appauth.AppRoleFor(role, appauth.Planned{})
 				if err != nil {
 					t.Fatal(err)
 				}
-				if got := owners(app, role); !slices.Equal(got, source.owners) {
+				if got := p.appOwners(app); !slices.Equal(got, source.owners) {
 					t.Errorf("appOwners(%s) = %q, want %q, the owners the boot's proof read", role, got, source.owners)
 				}
 			}

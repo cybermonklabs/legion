@@ -89,8 +89,10 @@ An exec form that names no secret matches every word before `--`; the command an
 An unmatched row fails. A usage read may have no row, but a `whoami` or `self` attempt without a matching row fails, including a call that bypasses the stand-in.
 For a paired identity read, only the row reports a failure if the pane comparison is missing, unreadable, or records a changed name outside the harness list.
 
-The list takes the 60 names in `controller-p0-head2-pod-calls.jsonl`, including `PWD` and `SHLVL`, and adds `OLDPWD` and `_`.
-It keeps 57 exact names and one prefix, `npm_config_`, which covers the five recorded `npm_config_` names.
+The list uses the captured shell names in `controller-p0-head2-pod-calls.jsonl`, plus `OLDPWD` and `_`.
+It excludes `DISPATCH_SESSION_ID` and `DISPATCH_STATE_DIR`: the client now uses them to find the title it signs on the request.
+The captures keep both names as recorded; an identity read that differs in either fails.
+The list keeps 55 exact names and the `npm_config_` prefix, which covers five recorded names.
 Only a recorded run that shows a false failure can add a name.
 `HOME`, `GCE_METADATA_HOST`, and names starting with `XDG_`, `AGENT_SECRETS_`, or `GOOGLE_` never join the list.
 Neither does any name in `agent-secrets-env-reads.txt`.

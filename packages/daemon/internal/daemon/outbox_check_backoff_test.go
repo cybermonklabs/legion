@@ -37,7 +37,7 @@ func failedImplementer(t *testing.T, sup *supervisor, issue record.Issue, cause 
 	}
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer, Generation: 1,
 		State: supervise.StateFailed, Failure: "the claim failed for the test", FailureCause: cause, FailedAt: time.Now().Add(-time.Hour), Budgets: budgets,
-		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"}, "")
+		Session: "ses_implementer", SessionFile: "/sessions/implementer.jsonl"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,15 +60,6 @@ func checkLookRetry(t *testing.T, cause supervise.FailureCause, budgets supervis
 	return machine.Claim(), len(rt.CallsOf("Resume"))
 }
 
-// A production check look's start against its checking role's claim failed at a budget's limit is
-// the half-open trial of a role that keeps failing: it retries the claim with one attempt left of
-// each budget the failure spent, not a fresh budget, so one more failure of the same kind fails the
-// claim again and the look ends at once, and every count the failure did not spend stands as the
-// failure left it. The launch budget for a failure whose launch failures reached the launch
-// failure limit, the death budget for one whose deaths did (measured against the same limit), and
-// both prompt counts for one whose prompt retirements ran out. The retry relaunches the recorded
-// session, as every retry that asks for no new one does. At main the retry zeroed every budget
-// (supervise's retry), so the role was launched a whole budget's worth of times at every look.
 func TestCheckLookStartRetriesAFailedClaimWithOneAttemptLeft(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -102,12 +93,6 @@ func TestCheckLookStartRetriesAFailedClaimWithOneAttemptLeft(t *testing.T) {
 	}
 }
 
-// A failure that spent no budget the claim records is retried by a look's start as every retry
-// is, with a fresh run: a provider error that cannot clear, whose counts are the run of refused
-// turns the claim keeps apart from its budgets, and a launch the runtime refused in a way no try
-// changes (a system prompt past the start frame), which fails the claim with no budget spent. The
-// one-attempt rule has nothing to keep of either, and the look after the next failure backs off
-// all the same (workflow's TestACheckRoleFailureDoublesTheNextLookInterval).
 func TestACheckRoleProviderErrorIsRetriedWithAFreshRunAtTheNextLook(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -148,15 +133,6 @@ func checkLookStart(t *testing.T, r *builderRig, issue string, look int) record.
 	return starts[0]
 }
 
-// The half-open trial of a checking role that keeps failing is that one attempt and no more. A
-// look's start retries the claim, failed at its launch budget, with one attempt left; the runtime
-// refuses that launch as it refused the ones before, so the claim fails again at once, and its
-// failure ends the look it was started for as the second failed look in a row, which names the
-// next look twice the look bound out. The same start row run again, as the outbox runs a row again
-// after an error, finds its look ended and launches nothing: the runtime is asked for no launch past
-// the one attempt, and the claim stays failed for the next look's start. A retry at a fresh budget
-// would have launched the role twice in the look, and at a start that is not fenced on its look,
-// again at the rerun.
 func TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNothing(t *testing.T) {
 	t.Parallel()
 	r := newBuilderRig(t)
@@ -167,7 +143,7 @@ func TestACheckRolesOneAttemptThatFailsEndsTheLookAndItsStartRunAgainLaunchesNot
 	putProductionCheck(t, r.pool, r.records, check)
 	r.openTree(root.Key)
 	failed := r.suspended(root.Key, root.Key, claim.RoleImplementer)
-	failed.State, failed.SuspendedBy = supervise.StateFailed, ""
+	failed.State = supervise.StateFailed
 	failed.Failure, failed.FailureCause, failed.FailedAt = "the claim failed for the test", supervise.CauseNeverRegistered, time.Now().Add(-time.Hour)
 	failed.Budgets = supervise.Budgets{LaunchFailures: 2}
 	r.admitClaims(failed)
@@ -228,7 +204,7 @@ func productionLookRetryReports(t *testing.T, retired bool) {
 	tester.CapabilityHash = []byte("tester capability")
 	reviewer.CapabilityHash = []byte("reviewer capability")
 	if retired {
-		tester.State, tester.Locator = supervise.StateRetired, nil
+		tester.State, tester.Locator = supervise.StateQueued, nil
 	}
 	r.admitClaims(tester, reviewer)
 	r.restoreClaims()
@@ -347,7 +323,7 @@ func productionLookHoldsAfterTreeCleanup(t *testing.T, retired bool) {
 	r.openTree(issue.Key)
 	if retired {
 		tester := r.live(issue.Key, issue.Key, claim.RoleTester)
-		tester.State, tester.Locator = supervise.StateRetired, nil
+		tester.State, tester.Locator = supervise.StateQueued, nil
 		r.admitClaims(tester)
 		r.restoreClaims()
 	}
@@ -426,7 +402,7 @@ func TestASavedProductionLookResumesOnlyOnItsReportingRole(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.restoreClaims()
-			r.handle(issue.Key, role, supervise.RequestRuleResume{Claim: worker.Token, Reason: "resume the saved session"})
+			r.handle(issue.Key, role, supervise.RequestSpawn{Claim: worker.Token})
 			r.boot(issue.Key, role)
 
 			received := false
@@ -524,7 +500,6 @@ func TestAPersistedReassessmentStartChecksTheEligibleClaimForPhaseWork(t *testin
 
 func TestProductionLookHoldsWhenNothingCanReplaceItsPod(t *testing.T) {
 	t.Parallel()
-	t.Run("idle release is off", func(t *testing.T) { productionLookHoldsOnItsPod(t, workflow.IdleHoldNone) })
 	t.Run("the pod has no workspace reader", func(t *testing.T) {
 		productionLookHoldsOnItsPod(t, workflow.IdleHoldUnownedWorkspaceNoReader)
 	})
@@ -547,13 +522,12 @@ func productionLookHoldsOnItsPod(t *testing.T, hold workflow.IdleHold) {
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	if hold != workflow.IdleHoldNone {
-		r.runner.idleReleases = true
 		var decline store.IdleReleaseDecline
 		switch hold {
 		case workflow.IdleHoldUnownedWorkspaceNoReader:
 			var err error
 			decline, err = noReaderDecline(issue.Key, claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-2*time.Hour),
-				noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{}, false)
+				noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -691,10 +665,9 @@ func heldProductionLookRechecks(t *testing.T, closedTree, clearDecline bool) {
 	}
 
 	now := time.Now().UTC().Truncate(time.Microsecond)
-	if clearDecline {
-		r.runner.idleReleases = true
+	if !closedTree {
 		decline, err := noReaderDecline(issue.Key, claim.RoleArchitect, store.PodReleaseUpdateRound, now.Add(-time.Hour),
-			noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{}, false)
+			noReaderRead(issue.Key, "old-pod"), store.DeclinedWork{})
 		if err != nil {
 			t.Fatal(err)
 		}

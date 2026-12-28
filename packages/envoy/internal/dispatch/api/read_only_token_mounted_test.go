@@ -8,7 +8,9 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func documentProcessOf(t *testing.T, documents docs.API) string {
@@ -50,6 +52,15 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 				if refusal := gateRefusalOf(response); response.Code != http.StatusForbidden || refusal.Code != readWalkScopeCode {
 					t.Errorf("%s: %s answered %d %s, want its scopes' 403 %s", token.name, name, response.Code, response.Body.String(), readWalkScopeCode)
 				}
+			case readWalkRuleRefusal:
+				if why := notTheCallerRulesRefusal(response, route); why != "" {
+					t.Errorf("%s: %s %s, want its caller rule's 403 %s with no challenge",
+						token.name, name, why, route.Caller.refusalCode())
+				}
+			case readWalkNoSession:
+				if refusal := gateRefusalOf(response); response.Code != http.StatusBadRequest || refusal.Code != apicode.ActorKind.Name() {
+					t.Errorf("%s: %s answered %d %s, want 400 %s", token.name, name, response.Code, response.Body.String(), apicode.ActorKind)
+				}
 			default:
 				if why := notTheGatesRefusal(response, want, token.cut); why != "" {
 					t.Errorf("%s: %s %s, want 403 %s", token.name, name, why, want)
@@ -80,11 +91,17 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 		}
 		room := "/ws/doc/00000000-0000-0000-0000-000000000001"
 		document := rig.serve(token.presenting(t, caller, http.MethodGet, room, nil))
+		var documentWant string
 		switch {
+		case token.personal && token.credential.Holds(model.ScopePerson):
+			documentWant = "404 for the missing room"
+			if document.Code != http.StatusNotFound {
+				t.Errorf("%s: GET %s answered %d %s, want %s once the token is admitted read-only", token.name, room, document.Code, strings.TrimSpace(document.Body.String()), documentWant)
+			}
 		case token.personal:
-			if refusal := gateRefusalOf(document); document.Code != http.StatusUnauthorized || refusal.Code != "DOC_SOCKET_CREDENTIAL_REFUSED" {
-				t.Errorf("%s: GET %s answered %d %s, want 401 DOC_SOCKET_CREDENTIAL_REFUSED: the document socket looks no personal token up",
-					token.name, room, document.Code, strings.TrimSpace(document.Body.String()))
+			documentWant = "401 UNAUTHORIZED"
+			if refusal := gateRefusalOf(document); document.Code != http.StatusUnauthorized || refusal.Code != "UNAUTHORIZED" {
+				t.Errorf("%s: GET %s answered %d %s, want %s for a token without person", token.name, room, document.Code, strings.TrimSpace(document.Body.String()), documentWant)
 			}
 		default:
 			if why := notTheGatesRefusal(document, liveWant, token.cut); why != "" {

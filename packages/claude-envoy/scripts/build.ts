@@ -7,6 +7,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rm,
   stat,
   writeFile,
 } from "node:fs/promises"
@@ -214,6 +215,7 @@ async function copyRowSkills(
     }
     const target = join(into, name)
     await cp(dir, target, { recursive: true, dereference: true })
+    await chmod(target, 0o755)
     for (const entry of await readdir(target, { recursive: true, withFileTypes: true })) {
       const path = join(entry.parentPath, entry.name)
       const executable = entry.isDirectory() || executables.has(relative(target, path))
@@ -355,24 +357,30 @@ export function assertPinnedBun(running: string, pinned: string): void {
   )
 }
 
-export async function buildBundles(outdir: string): Promise<string[]> {
+export async function buildBundles(
+  outdir: string,
+  entrypoints: readonly string[] = Object.values(BUNDLE_ENTRYPOINTS),
+): Promise<string[]> {
   assertPinnedBun(Bun.version, pinnedBunVersion)
   const target = resolve(outdir)
   const callerDirectory = process.cwd()
   process.chdir(packageRoot)
   try {
-    return await bundleFromPackageRoot(target)
+    return await bundleFromPackageRoot(target, entrypoints)
   } finally {
     process.chdir(callerDirectory)
   }
 }
 
-async function bundleFromPackageRoot(outdir: string): Promise<string[]> {
+async function bundleFromPackageRoot(
+  outdir: string,
+  entrypoints: readonly string[],
+): Promise<string[]> {
   const manifestPath = join(packageRoot, "package.json")
   const manifest = JSON.stringify(await pluginManifest())
   let manifestInlined = false
   const result = await Bun.build({
-    entrypoints: Object.values(BUNDLE_ENTRYPOINTS).map((entry) => join(packageRoot, entry)),
+    entrypoints: entrypoints.map((entry) => join(packageRoot, entry)),
     outdir,
     target: "bun",
     minify: false,
@@ -412,7 +420,6 @@ const PLUGIN_SOURCES = [
   ".omp-plugin",
   "bin",
   "hooks",
-  "package.json",
   "skills",
 ] as const
 
@@ -431,11 +438,21 @@ async function resolvedPath(path: string): Promise<string> {
   }
 }
 
-async function outRefusal(out: string): Promise<string | null> {
+function inside(path: string, root: string): boolean {
+  const fromRoot = relative(root, path)
+  return fromRoot !== ".." && !fromRoot.startsWith(`..${sep}`) && !isAbsolute(fromRoot)
+}
+
+async function outRefusal(mode: Mode): Promise<string | null> {
+  const out = mode.dir
   const [target, root] = await Promise.all([resolvedPath(out), realpath(repoRoot)])
-  const fromRoot = relative(root, target)
-  if (fromRoot !== ".." && !fromRoot.startsWith(`..${sep}`) && !isAbsolute(fromRoot)) {
+  if (inside(target, root)) {
     return `${out} is inside the repository (${root}); a pull request never commits a build`
+  }
+  if (mode.kind === "out" && mode.reads !== undefined) {
+    if (inside(await resolvedPath(mode.reads), target)) {
+      return `--reads ${mode.reads} is inside ${out}, and the record of the build's reads is no file of the plugin`
+    }
   }
   try {
     if ((await readdir(target)).length > 0) return `${out} exists and is not empty`
@@ -447,14 +464,30 @@ async function outRefusal(out: string): Promise<string | null> {
   return null
 }
 
-async function buildOut(out: string): Promise<void> {
+export interface BuildReads {
+  readonly bundles: readonly string[]
+  readonly legion: readonly string[]
+}
+
+async function buildOut(out: string, reads: string | undefined): Promise<void> {
+  if (reads !== undefined) await rm(reads, { force: true })
   await mkdir(out, { recursive: true })
   for (const source of PLUGIN_SOURCES) {
     await cp(join(packageRoot, source), join(out, source), { recursive: true, dereference: true })
   }
   await writeFile(join(out, "package.json"), `${JSON.stringify(await pluginManifest(), null, 2)}\n`)
-  await buildBundles(join(out, "dist"))
-  await buildLegionPlugin(join(out, "legion"))
+  const bundles = await buildBundles(join(out, "dist"))
+  const legion = await buildLegionPlugin(join(out, "legion"))
+  const codexRole = await buildBundles(join(out, "legion"), ["src/legion/codex-role-server.ts"])
+  if (reads === undefined) return
+  const record: BuildReads = {
+    bundles: [...new Set([...bundles, ...codexRole])]
+      .map((path) => relative(repoRoot, path))
+      .sort(),
+    legion: legion.map((path) => relative(repoRoot, path)).sort(),
+  }
+  await mkdir(dirname(reads), { recursive: true })
+  await writeFile(reads, `${JSON.stringify(record, null, 2)}\n`)
 }
 
 const CODEX_SOURCES = [".codex-plugin", "bin", "hooks", "package.json", "README.md"] as const
@@ -512,24 +545,35 @@ export async function buildCodexPlugin(out: string, dist?: string): Promise<void
   }
   const skills = join(packageRoot, "skills")
   for (const name of (await readdir(skills)).sort()) {
-    const target = join(out, "skills", name)
-    await cp(join(skills, name), target, { recursive: true, dereference: true })
+    const source = join(skills, name)
+    const { skill, openaiYaml } = codexSkill(name, await readFile(join(source, "SKILL.md"), "utf8"))
+    const target = resolve(out, "skills", name)
     const skillFile = join(target, "SKILL.md")
-    const { skill, openaiYaml } = codexSkill(name, await readFile(skillFile, "utf8"))
-    await writeFile(skillFile, skill)
-    if (openaiYaml !== null) {
-      await mkdir(join(target, "agents"), { recursive: true })
-      await writeFile(join(target, "agents", "openai.yaml"), openaiYaml)
-    }
+    const agents = join(target, "agents")
+    const openaiFile = join(agents, "openai.yaml")
+    await mkdir(openaiYaml === null ? target : agents, { recursive: true })
+    await cp(source, target, {
+      recursive: true,
+      dereference: true,
+      filter: (_source, dest) => dest !== skillFile && (openaiYaml === null || dest !== openaiFile),
+    })
+    await writeFile(skillFile, skill, { flag: "wx" })
+    if (openaiYaml !== null) await writeFile(openaiFile, openaiYaml, { flag: "wx" })
   }
   if (dist === undefined) await buildBundles(join(out, "dist"))
   else await cp(dist, join(out, "dist"), { recursive: true })
+  const staticOutputs = CODEX_SOURCES.map((source) => join(out, source))
+  const dispatchShim = join(out, "bin", "dispatch")
   for (const path of [
     out,
     ...(await readdir(out, { recursive: true })).map((entry) => join(out, entry)),
   ]) {
     const entry = await lstat(path)
     if (entry.isSymbolicLink()) continue
+    if (staticOutputs.some((root) => path === root || path.startsWith(`${root}${sep}`))) {
+      await chmod(path, entry.isDirectory() || path === dispatchShim ? 0o755 : 0o644)
+      continue
+    }
     const mode = entry.mode & 0o7777
     const runnable = entry.isDirectory() || (mode & 0o100) !== 0
     await chmod(path, (mode & ~0o022) | 0o444 | (runnable ? 0o111 : 0))
@@ -537,12 +581,13 @@ export async function buildCodexPlugin(out: string, dist?: string): Promise<void
 }
 
 const USAGE =
-  "usage: bun scripts/build.ts --out <dir> | --codex-out <dir> [--dist <built dist/>]. dist/ " +
-  "and legion/ are generated, never committed: release.yaml's claude_envoy_build builds them " +
-  "and packs them into the tarballs it publishes to npm."
+  "usage: bun scripts/build.ts --out <dir> [--reads <file>] | --codex-out <dir> [--dist <built " +
+  "dist/>]. dist/ and legion/ are generated, never committed: release.yaml's claude_envoy_build " +
+  "builds them and packs them into the tarballs it publishes to npm. --reads writes the record " +
+  "of every file the build read, which tests/build-inputs.test.ts checks."
 
 type Mode =
-  | { readonly kind: "out"; readonly dir: string }
+  | { readonly kind: "out"; readonly dir: string; readonly reads?: string }
   | { readonly kind: "codex-out"; readonly dir: string; readonly dist?: string }
 
 export function parseMode(args: readonly string[]): Mode | null {
@@ -551,6 +596,9 @@ export function parseMode(args: readonly string[]): Mode | null {
   const [first, second, third, fourth, ...rest] = args
   if (rest.length > 0 || !isValue(second)) return null
   if (first === "--out" && third === undefined) return { kind: "out", dir: second }
+  if (first === "--out" && third === "--reads" && isValue(fourth)) {
+    return { kind: "out", dir: second, reads: fourth }
+  }
   if (first !== "--codex-out") return null
   if (third === undefined) return { kind: "codex-out", dir: second }
   if (third === "--dist" && isValue(fourth)) return { kind: "codex-out", dir: second, dist: fourth }
@@ -564,13 +612,13 @@ if (import.meta.main) {
     process.stderr.write(`${USAGE}\n`)
     process.exit(2)
   }
-  const refusal = await outRefusal(mode.dir)
+  const refusal = await outRefusal(mode)
   if (refusal !== null) {
     process.stderr.write(`refusing --${mode.kind}: ${refusal}\n`)
     process.exit(1)
   }
   if (mode.kind === "out") {
-    await buildOut(mode.dir)
+    await buildOut(mode.dir, mode.reads)
     process.stdout.write(`built the Claude Envoy plugin into ${resolve(mode.dir)}\n`)
   } else {
     await buildCodexPlugin(mode.dir, mode.dist)

@@ -112,7 +112,6 @@ func startedAgainDaemonWithEvents(t *testing.T) (*store.Pool, config.Config, ove
 	cfg.ProductionCheckBound = 336 * time.Hour
 	o.githubAPI = startedAgainGitHub(t)
 	o.catchUpRetry = time.Millisecond
-	o.outboxSweep = time.Second
 	return pool, cfg, o, rt, events
 }
 
@@ -214,7 +213,7 @@ func startedAgain(t *testing.T, cfg config.Config, rt *fake.Runtime, kept superv
 	}
 	resumes := resumesOf(rt, token)
 	if len(resumes) != before+1 {
-		t.Fatalf("after %s %s was launched %d times of which %d were resumes, want its launch a resume: a retired claim is relaunched on the session it kept",
+		t.Fatalf("after %s %s was launched %d times of which %d were resumes, want its launch a resume: a stopped claim is relaunched on the session it kept",
 			start, token, before+1, len(resumes))
 	}
 	resume := resumes[before]
@@ -236,26 +235,6 @@ func startedAgain(t *testing.T, cfg config.Config, rt *fake.Runtime, kept superv
 	}
 }
 
-// A start of the workflow's own starts a worker the operator stopped. The repair of a slotted
-// worker passes over a retired claim, and the repair of a start that can no longer act ends the
-// row that would have started it (admit's resumeSlottedWorkers and finishFencedStarts), so what
-// holds the stop could hold the issue's role shut for good. It does not: every start the workflow
-// makes of its own reaches the stopped worker, in the session the claim kept, its workspace
-// provisioned again and its budgets fresh.
-//
-// There are four such starts, and each is a subtest with a daemon and a fixture of its own, since
-// the four need the issue in four different states. Each stops its worker over the operator's own
-// route, reads that the stop holds over the daemon's passes (stopTheWorker), makes its start, and
-// reads the way back (startedAgain): the relaunch is a resume of the recorded session, the
-// recorded session is unchanged, and the budgets the earlier run spent are zero again.
-//
-// In the third, admission's promotion of a re-admitted root writes the member's start as one
-// row, which carries the task and waits for the issue's slot (workflow.StartOrOwe), and the claim
-// it writes it for is still retired. The passes that subtest makes after the promotion therefore
-// meet the repair of a fenced start with that row owed and its claim retired, which is the state
-// the repair must leave alone: the workflow is starting this worker again, and the row is the
-// whole of that start. That subtest makes those passes and reads the row still there, and then
-// reads it delivered.
 func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("a backward move into the worker's phase", func(t *testing.T) {
@@ -404,7 +383,7 @@ func TestAWorkflowStartStartsAStoppedWorkerAgain(t *testing.T) {
 						t.Fatalf("after the stop %s still holds %+v, want a confirmed task backed by Ran retired at the stop", tester, stoppedPending)
 					}
 				} else if stoppedPending == nil || !stoppedPending.ConfirmedAt.IsZero() || stoppedPending.Phase != phase.Testing {
-					t.Fatalf("after the stop %s holds %+v, want the doubtful testing task kept unconfirmed on the retired claim", tester, stoppedPending)
+					t.Fatalf("after the stop %s holds %+v, want the doubtful testing task kept unconfirmed on the stopped claim", tester, stoppedPending)
 				}
 
 				mergingPhase(t, pool, root)

@@ -23,14 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The stop of a task holds its issue and leaves the role of the step it stopped stopped until the
-// task starts again (workflow.StoppedStepRole), whether its architect stopped it (stop_task) or a
-// boot did, for a role of the issue's plan whose model the deployment no longer lists
-// (stopLostRoles). A claim of that role the project release stopped is left to the task's restart
-// (workflow.LeftToTaskRestart): the release's line and the dry run's say that the next boot does
-// not start it (bootLeaves), and a role message for it waits for no boot's start, so it meets the
-// rule for a role nobody holds: published once, refused, and finished undelivered. The
-// implementer, whose step the stop did not stop, is still the next boot's to start.
 func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDeliveryWaitsForIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -117,7 +109,7 @@ func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDelivery
 					t.Fatalf("the claim lines are %+v, want one for each of the %d claims stopped", lines, len(stop))
 				}
 				for _, line := range lines {
-					if starts := line.Token == started.Token; line.Ended != api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) || line.BootStarts != starts {
+					if starts := line.Token == started.Token; line.Ended != api.ReleasedClaimStopped || line.BootStarts != starts {
 						t.Errorf("the line of the %s is %+v, want it ended project_release, which the next boot starts: %t", line.Role, line, starts)
 					}
 				}
@@ -144,13 +136,6 @@ func TestTheReleaseLeavesAClaimOnAStoppedTasksStepToTheTasksRestartAndNoDelivery
 	}
 }
 
-// A task stopped at the architect's acceptance stands at no role's step: the architect is the
-// owner itself and runs no process of Legion's for that step (workflow.StoppedStepRole), so the
-// stop leaves no claim to the task's restart. The architect's claim the project release stopped on
-// such an issue is the boot's to start as any other claim is: the release's line and the dry run's
-// say that the next boot starts it (bootLeaves), the boot writes its start (startReleaseStopped),
-// and a role message for it waits while that start brings the architect back, and reaches it once
-// the architect's session holds its role again.
 func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -196,7 +181,7 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 		Session: architect.Session, State: supervise.StateWorking}}
 	startsIt := func(t *testing.T, lines []api.ReleasedClaim) {
 		t.Helper()
-		if len(lines) != 1 || lines[0].Token != architect.Token || lines[0].Ended != api.ReleasedClaimEnd(supervise.SuspendedByProjectRelease) || !lines[0].BootStarts {
+		if len(lines) != 1 || lines[0].Token != architect.Token || lines[0].Ended != api.ReleasedClaimStopped || !lines[0].BootStarts {
 			t.Errorf("the claim lines are %+v, want the architect's alone, ended project_release, which the next boot starts", lines)
 		}
 	}
@@ -215,7 +200,7 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 		startsIt(t, runRelease(t, released, rig.sup, &releasePods{}, func(r *projectReleaser) { r.bootLeaves = rig.runner.bootLeaves }).Claims)
 	})
 
-	if err := rig.st.PutClaim(ctx, architect); err != nil {
+	if _, err := rig.st.PutClaim(ctx, architect); err != nil {
 		t.Fatalf("store the architect's claim as the release left it: %v", err)
 	}
 	if result, err := intake.ApplyFact(ctx, rig.pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine); err != nil || result.Refusal != nil {
@@ -237,7 +222,7 @@ func TestProjectReleaseBootStartsTheArchitectOfATaskStoppedAtItsAcceptance(t *te
 	rig.sup.deps.Conns.(*fake.Conns).Register(architect.Token, fake.NewConn())
 	rig.waits(t, "while the boot's start brings the architect back")
 	if got := machine.Claim(); got.State != supervise.StateLaunching {
-		t.Fatalf("after the boot's start the architect is %s by %q, want it launching", got.State, got.SuspendedBy)
+		t.Fatalf("after the boot's start the architect is %s, want it launching", got.State)
 	}
 	rig.register(t, machine, architect)
 	rig.ready(t, machine, architect)

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -11,15 +12,19 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
-// lockEnrollDir takes an exclusive flock on path, waiting for whoever holds it, and answers the
-// release. Its errors name the lock by the directory's flag (outDir), never its path: the
-// directory holds key.pem.
-func lockEnrollDir(path string) (func(), error) {
+func lockEnrollDir(path string, held func()) (func(), error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open the enrollment lock in %s: %w", outDir, redact.File(err))
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
+	err = unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	if errors.Is(err, unix.EWOULDBLOCK) {
+		if held != nil {
+			held()
+		}
+		err = unix.Flock(int(f.Fd()), unix.LOCK_EX)
+	}
+	if err != nil {
 		f.Close()
 		return nil, fmt.Errorf("lock the enrollment lock in %s: %w", outDir, err)
 	}

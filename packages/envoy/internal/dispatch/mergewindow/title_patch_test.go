@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -174,4 +175,26 @@ func TestALostTitlePatchPatchesTheSameRunAgain(t *testing.T) {
 		t.Fatalf("patched run %d at H, want its run %d", got[0].ID, x.run.ID)
 	}
 	requireCreatedLines(t, logged)
+}
+
+// TestAQueueStayIsNotHeldBehindARefusedTitlePatch: with the half bound spent, H's title patch of
+// a failure, which sorts before A's success, is refused, and A's queue-stay patch still posts on
+// the whole bound: a refused half-bound patch never stops a write the whole bound admits.
+func TestAQueueStayIsNotHeldBehindARefusedTitlePatch(t *testing.T) {
+	t.Parallel()
+	requireDatabaseInCI(t)
+	x := newHeldTwice(t)
+	group := x.h.Enqueue(7439)
+	x.h.GitHub.HideQueuePulls()
+	x.h.Reconcile()
+	x.h.Approve(7464, x.b)
+	backlog(t, x.h, 1)
+	x.h.Pass()
+	posted := x.w.require(t, "B approved while A's queue place is unread", create(group, "success", mergeGroupTitle),
+		create(x.b, "success", freeTitle(7464)), patch(x.a))
+	for _, p := range posted {
+		if p.Method == http.MethodPatch && !strings.Contains(p.Summary, "keeps the result it was given at this commit") {
+			t.Fatalf("the patch of A's head says %q, want a stay's summary", p.Summary)
+		}
+	}
 }

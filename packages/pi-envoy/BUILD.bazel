@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_output", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
@@ -55,6 +55,8 @@ _OMP_NATS = [
     "extensions/card-answer-lists-omp.test.ts",
     "extensions/card-delivery-omp.test.ts",
     "extensions/card-subagent-replies-omp.test.ts",
+    "extensions/card-subagent-replies-worker-thread-omp.test.ts",
+    "extensions/live-stop-long-session-omp.test.ts",
     "extensions/live-stop-omp.test.ts",
     "extensions/session-surface-context-omp.test.ts",
     "extensions/session-surface-omp.test.ts",
@@ -63,23 +65,15 @@ _OMP_NATS = [
 
 _OMP_PARTS = {
     "extensions/card-answer-lists-omp.test.ts": {
-        "steering": "a person.s Send that waits in the steering queue",
-        "resume": "a (Send and a message on an issue whose frames have not reached|session the release before left)",
-        "commands": "a (command Send is in no list|`/` command)",
-        "compatibility": "a (list served without the targeted field|Send a host without typed input|plugin carries a response with the targeted field)",
+        "steering": "a person.s Send waits behind an earlier steer",
+        "resume": "after resume a direct Send opens a typed turn",
+        "commands": "a (held `[!/]`|silent `/`) Send",
+        "compatibility": "a host without typed input takes a person.s Send",
     },
     "extensions/card-delivery-omp.test.ts": {
         "subagent": "a task subagent",
         "interrupts": "an RPC abort",
         "lifecycle": "a (card that (arrives while the session starts|lands during a run)|card sent while a prompt is set up)",
-    },
-    "extensions/session-answers-prefix-omp.test.ts": {
-        "cached_prefix": "[(]h[)] ",
-        "compaction_updates": "[(]p[)] ",
-        "compaction_recovery": "[(]q[)] ",
-    },
-    "extensions/session-answers-resume-omp.test.ts": {
-        "card": "[(]s[)] ",
     },
     "extensions/session-surface-context-omp.test.ts": {
         "turn": "a (turn publishes its frame as it starts|replay after the turn carries)",
@@ -95,12 +89,64 @@ _OMP_PARTS = {
     },
 }
 
+_LONG_SESSION_TEST = "extensions/live-stop-long-session-omp.test.ts"
+
+bun_output(
+    name = "omp_test_cache",
+    testonly = True,
+    srcs = _TEST_DATA + ["//packages/contracts:api_documents"],
+    command = [
+        "bash",
+        "-ec",
+        'bun packages/contracts/scripts/gen-api.ts; bun packages/pi-envoy/test/build-omp-cache.ts "$1"',
+        "omp-test-cache",
+    ],
+    tags = ["x86_64"],
+    tools = ["//bazel/tools:omp"],
+)
+
+_LIFECYCLE_TESTS = [
+    "extensions/envoy-relay-socket.test.ts",
+    "extensions/stopping-gates.test.ts",
+    "extensions/stopping-registration.test.ts",
+    "extensions/stopping-session.test.ts",
+    "src/skills-guard.test.ts",
+]
+
+_REGISTRATION_TESTS = [
+    "extensions/consumer-delivery-outage.test.ts",
+    "extensions/heartbeat-registration.test.ts",
+    "extensions/registration-retry.test.ts",
+]
+
+bun_test(
+    name = "bun_test_lifecycle",
+    size = "small",
+    srcs = _LIFECYCLE_TESTS,
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "bun_test_registration",
+    size = "small",
+    srcs = _REGISTRATION_TESTS,
+    bun_args = _TIMEOUT,
+    data = _TEST_DATA,
+    overlay = API_GENERATED,
+    script = None,
+)
+
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _OMP + [
+        exclude = _OMP + _LIFECYCLE_TESTS + _REGISTRATION_TESTS + [
             _ENVOY,
             "extensions/role-topics.test.ts",
             "scripts/prepack.test.ts",
@@ -110,7 +156,10 @@ bun_test(
     data = _TEST_DATA,
     overlay = API_GENERATED,
     script = None,
-    tags = ["x86_64"],
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],
     tools = ["omp"],
 )
 
@@ -163,14 +212,18 @@ bun_test(
     size = "small",
     srcs = [src],
     bun_args = _TIMEOUT + rows,
-    data = _TEST_DATA,
+    data = _TEST_DATA + [":omp_test_cache"],
+    env = {
+        "BUN_RUNNER_RUNFILE_ONLY_LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
+        "LEGION_TEST_OMP_CACHE": "$(rlocationpath :omp_test_cache)",
+    },
     overlay = API_GENERATED,
     script = None,
     services = ["nats"] if src in _OMP_NATS else [],
     tags = [
         "cpu:2",
         "x86_64",
-    ],
+    ] + (["resources:memory:1300"] if src == _LONG_SESSION_TEST else []),
     tools = ["omp"] + (["tmux"] if src == "extensions/tmux-place-omp.test.ts" else []),
 ) for src in _OMP for part, rows in ([
     (
@@ -202,9 +255,15 @@ bun_test(
 bun_script_test(
     name = "typecheck",
     size = "small",
-    data = _TEST_DATA + glob(["**/*.test.ts"]) + [
-        "//packages/contracts:api_documents",
+    command = [
+        "bun",
+        "x",
+        "--no-install",
+        "tsgo",
+        "--noEmit",
     ],
+    data = _TEST_DATA + glob(["**/*.test.ts"]),
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 
@@ -235,6 +294,7 @@ bun_test(
         "-t",
         "'NATS path freezes'",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/pi-envoy/bun_test_stall.tsv",
     data = _STACK_DATA,
     env = _STACK_ENV,
     overlay = API_GENERATED,
@@ -308,6 +368,15 @@ filegroup(
 )
 
 filegroup(
+    name = "dispatch_broker_proof",
+    srcs = [
+        "package.json",
+        "src/dispatch-session.ts",
+    ],
+    visibility = ["//scripts:__pkg__"],
+)
+
+filegroup(
     name = "reads_scripts_e2e_lib_shell",
     srcs = ["scripts/role-takeover/clients.sh"],
     visibility = ["//scripts/e2e/lib:__pkg__"],
@@ -356,14 +425,9 @@ filegroup(
         [".changes/unreleased/**"],
         allow_empty = True,
     ),
-    visibility = ["//.github/scripts:__pkg__"],
+    visibility = ["//:__pkg__"],
 )
 
 all_files()
 
 workspace_sources(name = "tree")
-
-exports_files(
-    ["ARCHITECTURE.md"],
-    visibility = ["//scripts:__pkg__"],
-)

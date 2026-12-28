@@ -19,20 +19,14 @@ const (
 	quotaSlots = 8
 	quotaGrace = 5 * time.Minute
 
-	// QuotaRefusalMsg identifies an actual upstream refusal, not a local hold.
-	QuotaRefusalMsg = "github_quota_refusal"
-	// QuotaInspectionGapMsg identifies an upstream body that could not be classified.
+	QuotaRefusalMsg       = "github_quota_refusal"
 	QuotaInspectionGapMsg = "github_quota_inspection_gap"
 )
 
-// QuotaSource names the installation and the GitHub resource it spends. A refusal can have
-// no installation or an unknown resource. Neither supplies a budget window.
 type QuotaSource struct {
 	Installation, Resource string
 }
 
-// QuotaResponse is the allowlisted observation of one upstream response. A zero Reset means
-// there was no usable budget tuple. A refusal can be recorded without a tuple or installation.
 type QuotaResponse struct {
 	QuotaSource
 	At                     time.Time
@@ -43,8 +37,6 @@ type QuotaResponse struct {
 	RequestID              string
 }
 
-// QuotaWindow pairs one reset's highest observed fraction with the response that supplied it.
-// LatestAt can advance without changing the peak tuple or its ObservedAt.
 type QuotaWindow struct {
 	QuotaSource
 	Slot                   int
@@ -54,23 +46,18 @@ type QuotaWindow struct {
 	LatestAt               time.Time
 }
 
-// QuotaRefusal is the latest actual GitHub refusal for a source and class.
 type QuotaRefusal struct {
 	QuotaSource
 	Class string
 	At    time.Time
 }
 
-// QuotaSnapshot is a copy for one scrape. Overflow names sources whose retained windows do not
-// cover every observed reset. Refusals are independent of window slots and do not expire with them.
 type QuotaSnapshot struct {
 	Windows  []QuotaWindow
 	Refusals []QuotaRefusal
 	Overflow []QuotaSource
 }
 
-// QuotaObserver holds a bounded set of reset windows per installation and resource. It does not
-// control traffic, retain credentials, or make requests.
 type QuotaObserver struct {
 	mu       sync.Mutex
 	now      func() time.Time
@@ -101,7 +88,6 @@ type quotaRefusalKey struct {
 	class string
 }
 
-// NewQuotaObserver makes an empty observer. Nil log and now use the default logger and real clock.
 func NewQuotaObserver(log *slog.Logger, now func() time.Time) *QuotaObserver {
 	if now == nil {
 		now = time.Now
@@ -109,8 +95,6 @@ func NewQuotaObserver(log *slog.Logger, now func() time.Time) *QuotaObserver {
 	return &QuotaObserver{now: now, log: log, windows: make(map[QuotaSource]*quotaWindows), refusals: make(map[quotaRefusalKey]time.Time)}
 }
 
-// EnableQuotaObservation makes the Counter's transports observe quota responses. Call it before
-// sending traffic. Observing does not depend on whether the native receipt stream is enabled.
 func (c *Counter) EnableQuotaObservation() *QuotaObserver {
 	if observer := c.quota.Load(); observer != nil {
 		return observer
@@ -122,8 +106,6 @@ func (c *Counter) EnableQuotaObservation() *QuotaObserver {
 	return c.quota.Load()
 }
 
-// ObserveResponse observes a trusted upstream response, before any cache or status translation.
-// The caller must read and close the body as usual. Never pass a cache replay or local refusal.
 func (q *QuotaObserver) ObserveResponse(installation, path string, response *http.Response) {
 	if response == nil || response.StatusCode == http.StatusNotModified {
 		return
@@ -137,8 +119,6 @@ func (q *QuotaObserver) ObserveResponse(installation, path string, response *htt
 	}
 }
 
-// ObserveHTTPQuotaResponse reports quota from a real upstream response without reading ahead.
-// It classifies only a complete refusal message. The caller must close the body.
 func ObserveHTTPQuotaResponse(installation, path string, response *http.Response, at time.Time, observe func(QuotaResponse, bool)) {
 	if response == nil || response.StatusCode == http.StatusNotModified {
 		return
@@ -340,7 +320,6 @@ func higherQuota(a, b Bucket) bool {
 	return leftHigh > rightHigh || leftHigh == rightHigh && left > right
 }
 
-// Snapshot returns one scrape's complete view without holding the lock during rendering.
 func (q *QuotaObserver) Snapshot() QuotaSnapshot {
 	q.mu.Lock()
 	defer q.mu.Unlock()

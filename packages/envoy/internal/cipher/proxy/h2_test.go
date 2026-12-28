@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/testgrpc"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -256,16 +257,10 @@ func grpcThrough(t *testing.T, r *rig) (*grpcStand, grpc_health_v1.HealthClient)
 	if err != nil {
 		t.Fatalf("the gRPC stand-in's certificate: %v", err)
 	}
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("bind the gRPC stand-in: %v", err)
-	}
 	server := grpc.NewServer(grpc.Creds(credentials.NewServerTLSFromCert(certificate)))
 	stand := &grpcStand{ended: make(chan error, 1)}
 	grpc_health_v1.RegisterHealthServer(server, stand)
-	go func() { _ = server.Serve(listener) }()
-	t.Cleanup(server.Stop)
-	r.dialTo[net.JoinHostPort(boundHost, "443")] = listener.Addr().String()
+	r.dialTo[net.JoinHostPort(boundHost, "443")] = testgrpc.Serve(t, server)
 
 	client, err := grpc.NewClient("passthrough:///"+net.JoinHostPort(boundHost, "443"),
 		grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{RootCAs: r.trust})),
@@ -1105,7 +1100,16 @@ func TestAGrantCutResetsAFlowControlledH2StreamAndLeavesItsSiblings(t *testing.T
 	withheld.Names = map[string]requests.AirlockGrantName{betaName: both.Names[betaName]}
 	r.grants.setConnection(workerPlaceholder, withheld)
 	fake := r.fake(t)
-	fake.AwaitArmed(t, "the watches of both streams", 2)
+	due := fake.Now().Add(watchInterval)
+	watches := 0
+	for _, at := range fake.AwaitArmedAt(t, "the watch of the grant both streams depend on", due) {
+		if at.Equal(due) {
+			watches++
+		}
+	}
+	if watches != 1 {
+		t.Fatalf("%d watches are armed at %s for the grant both streams depend on; want one", watches, due)
+	}
 	fake.Advance(watchInterval)
 	switch f := c.readFrame("RST_STREAM on the worker stream, whose grant no longer carries it").(type) {
 	case *http2.RSTStreamFrame:

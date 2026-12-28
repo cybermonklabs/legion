@@ -14,7 +14,7 @@ import {
   putAgentState,
   putDocumentRead,
 } from "./api";
-import { seedDeliveryFixture, seedPipelineRows, TIMELINE_FIXTURE_QUERY } from "./delivery-seed";
+import { seedDeliverySettings } from "./delivery-seed";
 import { blockId } from "./editor";
 import { awaitFact } from "./local-instance-support";
 import { sql } from "./psql";
@@ -562,7 +562,7 @@ async function markWhatTheShotPagesRead(
   return { agents, documents: { [specId]: version } };
 }
 
-async function awaitNothingOwed(boundMs: number): Promise<void> {
+async function awaitNothingOwed(boundMs: number, signal: AbortSignal | undefined): Promise<void> {
   await awaitFact({
     boundMs,
     fact: "seedReviewRoutes: the document service owes no document of the corpus a settlement",
@@ -574,6 +574,7 @@ async function awaitNothingOwed(boundMs: number): Promise<void> {
            FROM doc_settlements_pending`
       ),
     show: (owed) => `settlements owed to ${owed}`,
+    signal,
   });
   const held = await sql(
     `SELECT (SELECT count(*) FROM check_results) || ' ' || (SELECT count(*) FROM pull_request_heads)`
@@ -590,21 +591,19 @@ async function awaitNothingOwed(boundMs: number): Promise<void> {
 
 export async function seedReviewRoutes({
   boundMs,
+  signal,
 }: {
   readonly boundMs: number;
+  readonly signal?: AbortSignal;
 }): Promise<ReviewSeed> {
-  const workspace = await seedWorkspace({ boundMs });
+  const workspace = await seedWorkspace({ boundMs, signal });
   await setLiveSessions(reviewSessions);
   const issue = workspace.issues.workflow;
 
-  await seedDeliveryFixture();
-  await seedPipelineRows();
-
   await sql(
-    `UPDATE delivery_settings
-       SET last_error = 'the GitHub App is not installed on acme/widgets'
-     WHERE singleton`
+    `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`
   );
+  await seedDeliverySettings();
 
   const requirements = await createIssueArtifact(issue, {
     content: REQUIREMENTS,
@@ -690,13 +689,12 @@ Each page is read once it is drawn.
 
   const runbook = await getProjectArtifact("CORE", "runbook");
 
-  await awaitNothingOwed(boundMs);
+  await awaitNothingOwed(boundMs, signal);
 
   const readMarks = await markWhatTheShotPagesRead(workspace.broadcast.id, issue, specId);
 
   return {
     broadcast: workspace.broadcast.id,
-    deliveryQuery: TIMELINE_FIXTURE_QUERY,
     issue,
     issueArtifactSlug: requirements.artifact.slug,
     machine: firstMachine(),

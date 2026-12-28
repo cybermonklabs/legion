@@ -1,5 +1,6 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import * as fsPromises from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -26,7 +27,7 @@ import {
 } from "@legion/pi-shared/stall-watchdog";
 import { turn } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { until } from "@legion/test-fixtures/wait";
+import { settled, until } from "@legion/test-fixtures/wait";
 import type { LegionSessionKind } from "./classify";
 import {
   boundedText,
@@ -161,6 +162,30 @@ test("a machine whose /proc cannot be read records that, never an empty tree", a
     expect(record.tree).toEqual({ read: false, reason: scan.reason });
   } finally {
     rmSync(path.dirname(absent), { recursive: true, force: true });
+  }
+});
+
+test("a /proc listing that names each pid twice reads each process's stat once", async () => {
+  const realReaddir = fsPromises.readdir;
+  const listing = spyOn(fsPromises, "readdir").mockImplementation((async (
+    path: Parameters<typeof realReaddir>[0]
+  ) => {
+    const names = await realReaddir(path);
+    return [...names, ...names];
+  }) as typeof realReaddir);
+  const reads = spyOn(fsPromises, "readFile");
+  try {
+    const scan = await readStallProcesses();
+    if (!scan.read) throw new Error(`this pod's /proc could not be read: ${scan.reason}`);
+    const stats = reads.mock.calls
+      .map(([file]) => String(file))
+      .filter((file) => /^\/proc\/\d+\/stat$/.test(file));
+    expect(listing).toHaveBeenCalled();
+    expect(stats.length).toBeGreaterThan(0);
+    expect(stats.length).toBe(new Set(stats).size);
+  } finally {
+    listing.mockRestore();
+    reads.mockRestore();
   }
 });
 
@@ -413,7 +438,7 @@ test("a notice whose claim ended while the publisher was built is not sent under
     return built.promise;
   };
   const telling = rig.teller.tellOverdue(evidenceOf());
-  await building.promise;
+  await settled("the publisher's build to start", building.promise);
   rig.claim = undefined;
   built.resolve();
 
@@ -433,7 +458,7 @@ test("a notice whose claim changed while the publisher was built is not sent und
     return built.promise;
   };
   const telling = rig.teller.tellOverdue(evidenceOf());
-  await building.promise;
+  await settled("the publisher's build to start", building.promise);
   rig.claim = claimOf({ issue: "INFRA-1275" });
   built.resolve();
 
@@ -452,7 +477,7 @@ test("a phase worker falls back to the tree's architect, as the reminder does", 
     throw new Error("the state golden holds no LEGION-220 with an architect claim of its own");
   }
   expect(child.tree).toBe("LEGION-208");
-  expect(architect.state).toBe("failed");
+  expect(architect.state).toBe("failed to start");
   const toldWith = async (owner: string) => {
     const rig = tellerRig({
       session: {
@@ -880,8 +905,7 @@ function watchdogWith(teller: StallWatchdogTeller, clock: () => number): StallWa
     processes: { tree: () => ({ read: true, processes: [] }), endCall: () => 0 },
     teller,
     aborter: { abortTurn: () => {}, sendMessage: () => {} },
-    exits: { read: () => 0, write: () => true },
-    exitProcess: () => {},
+    exits: { counter: { read: () => 0, write: () => true }, exitProcess: () => {} },
     log: { debug: () => {}, warn: () => {} },
   });
 }

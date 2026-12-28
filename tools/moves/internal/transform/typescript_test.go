@@ -53,7 +53,6 @@ func newTSLab(t *testing.T) *tsLab {
 
 func newGitTSLab(t *testing.T, ctx context.Context) *tsLab {
 	t.Helper()
-	testrepo.Isolate(t)
 	r, _, _ := repo(t, nil)
 	empty, err := r.Line(context.Background(), "mktree")
 	if err != nil {
@@ -287,13 +286,17 @@ func tsImporter(name, p, before, after string) tsRow {
 }
 
 func TestRenameTypeScript(t *testing.T) {
+	t.Parallel()
 	lab := newTSLab(t)
 	for _, rows := range [][]tsRow{
 		tsForms(), tsQuotes(), tsSuffixes(), tsReads(), tsMoves(), tsForm(), tsNonGoTargets(),
 		tsAssets(), tsSecondApply(), tsHazards(), tsDecoys(),
 	} {
 		for _, row := range rows {
-			t.Run(row.name, func(t *testing.T) { lab.run(t, row) })
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				lab.run(t, row)
+			})
 		}
 	}
 }
@@ -985,6 +988,7 @@ func tsSrcMap(pairs ...string) manifest.Manifest {
 }
 
 func TestRenameTypeScriptResolution(t *testing.T) {
+	t.Parallel()
 	lab := newTSLab(t)
 	for _, rows := range [][]tsRow{
 		tsFile(), tsStem(), tsAppended(), tsIndex(), tsPackageDirectory(),
@@ -992,7 +996,10 @@ func TestRenameTypeScriptResolution(t *testing.T) {
 		tsReadStep(), tsOccupied(),
 	} {
 		for _, row := range rows {
-			t.Run(row.name, func(t *testing.T) { lab.run(t, row) })
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				lab.run(t, row)
+			})
 		}
 	}
 }

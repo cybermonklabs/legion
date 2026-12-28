@@ -15,6 +15,9 @@
       "format": "date-time",
       "type": "string"
     },
+    "first_handling": {
+      "type": "string"
+    },
     "plugin_receipt_to_accept_ms": {
       "description": "Elapsed milliseconds on the plugin's monotonic clock, from relay receipt to accept",
       "maximum": 60000,

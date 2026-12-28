@@ -803,7 +803,8 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 		},
 		Virtual: &config.VirtualConfig{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: "128Gi", Listing: config.VirtualListingLazy, GitCache: "https://git-cache.example/mirror"},
 	}
-	opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+	const label = "example.org/metadata"
+	opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(map[string]string{sandbox.MetadataDenialLabelVariable: label}), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
@@ -816,7 +817,7 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 				IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
 			},
 		},
-		Virtual: &sandbox.Virtual{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: resource.MustParse("128Gi"), LazyListing: true, GitCache: "https://git-cache.example/mirror"},
+		Virtual: &sandbox.Virtual{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: resource.MustParse("128Gi"), LazyListing: true, GitCache: "https://git-cache.example/mirror", MetadataDenialLabel: label},
 	}
 	if !reflect.DeepEqual(opts.Sandbox, want) {
 		t.Errorf("Options.Sandbox = %+v, want %+v", opts.Sandbox, want)
@@ -824,6 +825,25 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	if opts.Sandbox.Of("TEST-7") != sandbox.SandboxGVisor || opts.Sandbox.Of("TEST-8") != sandbox.SandboxMicroVM {
 		t.Errorf("Options.Sandbox runs TEST-7 in %s and TEST-8 in %s, want the canary in gVisor and every other issue in a microVM",
 			opts.Sandbox.Of("TEST-7"), opts.Sandbox.Of("TEST-8"))
+	}
+
+	k.Sandbox.MicroVM.KeepVolume = false
+	k.Sandbox.MicroVM.BlockWork = &config.BlockWorkConfig{
+		Image:       "registry.example.com/workdisk@sha256:" + strings.Repeat("b", 64),
+		WorkerImage: "registry.example.com/worker@sha256:" + strings.Repeat("c", 64),
+		Issues:      []string{"TEST-9"},
+	}
+	opts, err = sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(map[string]string{sandbox.MetadataDenialLabelVariable: label}), quietLogger())
+	if err != nil {
+		t.Fatalf("sandboxOptions with Block work: %v", err)
+	}
+	wantBlock := &sandbox.BlockWork{
+		Image:       "registry.example.com/workdisk@sha256:" + strings.Repeat("b", 64),
+		WorkerImage: "registry.example.com/worker@sha256:" + strings.Repeat("c", 64),
+		Issues:      []string{"TEST-9"},
+	}
+	if got := opts.Sandbox.MicroVM.BlockWork; !reflect.DeepEqual(got, wantBlock) {
+		t.Errorf("Options.Sandbox.MicroVM.BlockWork = %+v, want %+v", got, wantBlock)
 	}
 
 	k.Sandbox = config.SandboxConfig{}
@@ -1110,7 +1130,7 @@ func TestTheDaemonWarnsOfAnOperatorVolumeOfASlotsForm(t *testing.T) {
 			}
 		}
 		want := []string{
-			"runtime.kubernetes.pod.volumes[2].name state-implementer-2 has the form state-<slot> of a volume Legion gives each slot of a pod, and collides with the state volume of the slot of an agent named implementer-2 wherever an issue's plan names one, and Kubernetes refuses a pod with two volumes of one name: rename the volume",
+			"runtime.kubernetes.pod.volumes[2].name state-implementer-2 uses the state-<slot> form reserved for the controller and earlier issue pods; in the earlier issue-pod layout it collides with the slot of implementer-2: rename the volume",
 		}
 		if !slices.Equal(warned, want) {
 			t.Errorf("the boot warned %q, want %q", warned, want)
@@ -1206,7 +1226,7 @@ func TestEveryDurationKeyReachesTheRuntimeOptionThatTakesIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
-	panes := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger())
+	panes := tmuxOptions(cfg, "test", nil, "", "", tmuxReads{}, quietLogger(), "/test/legion")
 	for _, row := range []struct {
 		option    string
 		got, want time.Duration
@@ -1245,26 +1265,6 @@ func TestSandboxOptionsCarryTheAgentSecretsBlock(t *testing.T) {
 	opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
 	if opts.AgentSecrets != nil {
 		t.Fatalf("AgentSecrets = %+v without the block", opts.AgentSecrets)
-	}
-}
-
-func TestSandboxOptionsCarryTheProjectsSlackChannels(t *testing.T) {
-	t.Parallel()
-	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
-	project := cfg.Projects[cfg.Project]
-	project.SlackChannels = []string{"C00000000", "G00000001"}
-	cfg.Projects = map[string]config.Project{cfg.Project: project}
-	opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"C00000000", "G00000001"}; !slices.Equal(opts.ControllerSlackChannels, want) {
-		t.Fatalf("ControllerSlackChannels = %q, want %q", opts.ControllerSlackChannels, want)
-	}
-	project.SlackChannels = nil
-	cfg.Projects[cfg.Project] = project
-	if opts, _ = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger()); len(opts.ControllerSlackChannels) != 0 {
-		t.Fatalf("ControllerSlackChannels = %q with no channel, want none", opts.ControllerSlackChannels)
 	}
 }
 

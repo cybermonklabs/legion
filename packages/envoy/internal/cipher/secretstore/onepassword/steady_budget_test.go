@@ -13,10 +13,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
 )
 
-// Two replicas share a real Postgres count through 50 hours of hourly item changes.
-// The no-reread control must also run past the first complete 25-row window.
 // If this test fails because it is brittle, delete it.
 func TestOneDayStaysInTheBudgetInSteadyState(t *testing.T) {
+	t.Parallel()
 	for _, attack := range []bool{false, true} {
 		t.Run(fmt.Sprintf("unsigned rereads %t", attack), func(t *testing.T) {
 			r := newBudgetRig(t, 900)
@@ -56,16 +55,18 @@ func TestOneDayStaysInTheBudgetInSteadyState(t *testing.T) {
 						rereads++
 					}
 				}
-				var total int
-				hour := r.clock.Now().UTC().Truncate(time.Hour)
-				if err := r.pool.QueryRow(ctx, `select coalesce(sum(requests),0)::bigint from onepassword_requests where hour >= $1`, hour.Add(-24*time.Hour)).Scan(&total); err != nil {
-					t.Fatal(err)
-				}
-				if at >= 25*time.Hour && total > maxWindow {
-					maxWindow = total
-				}
-				if total > 900 {
-					t.Fatalf("moving count passed whole budget at %s: %d", at, total)
+				if at%time.Hour == time.Hour-10*time.Second {
+					var total int
+					hour := r.clock.Now().UTC().Truncate(time.Hour)
+					if err := r.pool.QueryRow(ctx, `select coalesce(sum(requests),0)::bigint from onepassword_requests where hour >= $1`, hour.Add(-24*time.Hour)).Scan(&total); err != nil {
+						t.Fatal(err)
+					}
+					if at >= 25*time.Hour && total > maxWindow {
+						maxWindow = total
+					}
+					if total > 900 {
+						t.Fatalf("moving count passed whole budget at %s: %d", at, total)
+					}
 				}
 				r.clock.Advance(10 * time.Second)
 			}

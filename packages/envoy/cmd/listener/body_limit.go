@@ -38,3 +38,16 @@ func decodeAPIBody(w http.ResponseWriter, r *http.Request, into any) bool {
 	}
 	return true
 }
+
+func decodeRegistrationBody(w http.ResponseWriter, r *http.Request, refusals *registrationRefusals, into any) bool {
+	status, message := readAPIBody(w, r, into)
+	switch status {
+	case 0:
+		return true
+	case http.StatusRequestEntityTooLarge:
+		refusals.writeError(w, r, refusedBodyTooLarge, status, message)
+	default:
+		refusals.writeError(w, r, refusedInvalidJSON, status, message)
+	}
+	return false
+}

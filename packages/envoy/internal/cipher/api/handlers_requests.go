@@ -202,20 +202,33 @@ type sessionRefusal struct {
 	Error string `json:"error"`
 	// RequestID is the pending request's id.
 	RequestID string `json:"request_id"`
-	// SessionID names the enrollment's session or, if unset, the session the request body named.
+	// SessionID names the enrollment's session or, if unset, the session the request body named,
+	// Go-quoted in ASCII where exchange.ValidStoredSession refuses it (requests.DisplaySessionID).
 	SessionID *string `json:"session_id"`
+	// The pending request's reported title, absent when it supplied no usable title for that ID.
+	SessionTitle string `json:"session_title,omitempty"`
 	// The reason the request's signed request object gave.
 	Reason string `json:"reason"`
 	// Whether the request belongs to the asking session, including an unnamed match.
 	ThisSession bool `json:"this_session"`
 }
 
-// writeSessionRefusal includes the pending request's diagnostics in a refusal.
+// writeSessionRefusal includes the pending request's diagnostics in a refusal, its session name as
+// requests.DisplaySessionID shows it.
 func writeSessionRefusal(w http.ResponseWriter, status int, code, msg string, refusal *requests.SessionRefusal) {
 	writeJSON(w, status, sessionRefusal{
-		Code: code, Error: msg, RequestID: refusal.RequestID, SessionID: strPtr(refusal.SessionID),
-		Reason: refusal.Reason, ThisSession: refusal.ThisSession,
+		Code: code, Error: msg, RequestID: refusal.RequestID, SessionID: strPtr(requests.DisplaySessionID(refusal.SessionID)),
+		SessionTitle: refusal.SessionTitle, Reason: refusal.Reason, ThisSession: refusal.ThisSession,
 	})
+}
+
+// reportedSession is the session_id a request body reported, for a refusal line: none when it
+// reported none, or reported one the broker would not store (requests.ValidSessionID).
+func reportedSession(sessionID *string) string {
+	if sessionID == nil || !requests.ValidSessionID(*sessionID) {
+		return ""
+	}
+	return *sessionID
 }
 
 // createRequestResponse is POST /v1/requests's exact wire shape: request_id, state, secrets,
@@ -269,7 +282,7 @@ type createRequestResponse struct {
 // createRequest requests secrets for the proof-verified caller, never for an enrollment named in
 // the body: a session may only ever request secrets for itself. The request object itself (not
 // this handler) names the secrets, the reason, and — implicitly, via the policy — the approver.
-func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmentID string) {
+func (s *server) createRequest(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
 	var body createRequestBody
 	if !readJSON(w, r, &body, "INVALID_REQUEST") {
 		return
@@ -289,11 +302,11 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		if writeGitHubAppRefusal(w, refused) {
 			return
 		}
-		req, err = s.deps.Machine.CreateNarrowed(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing, replaces)
+		req, err = s.deps.Machine.CreateNarrowed(r.Context(), principal, body.Request, derefOr(body.SessionID, ""), narrowing, replaces)
 	case body.Replaces != nil:
-		req, err = s.deps.Machine.CreateReplacing(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), replaces)
+		req, err = s.deps.Machine.CreateReplacing(r.Context(), principal, body.Request, derefOr(body.SessionID, ""), replaces)
 	default:
-		req, err = s.deps.Machine.Create(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""))
+		req, err = s.deps.Machine.Create(r.Context(), principal, body.Request, derefOr(body.SessionID, ""))
 	}
 	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) || writePolicyStale(w, "create request", err) {
 		return
@@ -326,6 +339,7 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 		writeSuccessorRefusal(w, http.StatusConflict, "SUCCESSOR_NOT_LATER", err.Error(), noProgress.ReplacedExpiresAt)
 		return
 	case errors.As(err, &pending):
+		answer.FromWriter(w).NoteRefusal(answer.RefusalNote{Session: reportedSession(body.SessionID)})
 		writeSessionRefusal(w, http.StatusConflict, "REQUEST_PENDING", pending.Error(), pending)
 		return
 	case errors.Is(err, requests.ErrPendingRequestLimit):
@@ -386,7 +400,7 @@ type requestDecision struct {
 
 // requestStatusResponse is GET /v1/requests/{id}'s answer: state, grant_id, record_id, approver,
 // lifetime_seconds, decided_at, decision, detail, while it is pending approve_url, and who made the
-// request, for what and when: session_id, reason, secrets and created_at — nothing else. The read
+// request, for what and when: session_id, session_id_escaped, reason, secrets and created_at. The read
 // answers only a caller of the request's own owner that the request's private project does not
 // hide it from (readRequest), so who made it goes to nobody else.
 type requestStatusResponse struct {
@@ -425,6 +439,8 @@ type requestStatusResponse struct {
 	JudgeDeciding bool `json:"judge_deciding,omitempty"`
 	// The enrollment's session id, or the request body's id if the enrollment names none.
 	SessionID *string `json:"session_id"`
+	// True when session_id is a Go-quoted ASCII representation, not the stored ID itself.
+	SessionIDEscaped bool `json:"session_id_escaped,omitempty"`
 	// The reason the request's signed request object gave.
 	Reason string `json:"reason"`
 	// Each name the request asked for, with how the policy decided it ("automatic", "approval"
@@ -527,7 +543,8 @@ const requestWaitStep = 500 * time.Millisecond
 // failed`, a failed 503 (sessionCaller). One that leaves during Replay's prune of expired jtis,
 // whose error the check ignores, reaches it, and its first read fails inside the window, so it is
 // REQUEST_ENDED and counted cancelled, by the rule above.
-func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentID string) {
+func (s *server) readRequest(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
+	enrollmentID := principal.Enrollment
 	ctx := r.Context()
 	id, ok := pathUUID(w, r, "id", "REQUEST_ID_INPUT", "request")
 	if !ok {
@@ -560,15 +577,26 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read request", err)
 		return
 	}
+	sessionID, sessionIDEscaped := displayedSession(req.SessionID)
 	resp := requestStatusResponse{
 		State: req.State, GrantID: req.GrantID, RecordID: req.RecordID, Approver: req.Approver, LifetimeSeconds: req.LifetimeSeconds,
 		DecidedAt: req.DecidedAt, Detail: req.Detail, ApproveURL: s.pendingApproveURL(req), JudgeDeciding: req.JudgeDeciding,
-		SessionID: req.SessionID, Reason: req.Reason, Secrets: req.Secrets, CreatedAt: req.CreatedAt,
+		SessionID: sessionID, SessionIDEscaped: sessionIDEscaped, Reason: req.Reason, Secrets: req.Secrets, CreatedAt: req.CreatedAt,
 	}
 	if req.DecidedBy != nil && req.DecidedAt != nil {
 		resp.Decision = &requestDecision{By: *req.DecidedBy, At: *req.DecidedAt}
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func displayedSession(sessionID *string) (*string, bool) {
+	if sessionID == nil {
+		return nil, false
+	}
+	if shown := requests.DisplaySessionID(*sessionID); shown != *sessionID {
+		return &shown, true
+	}
+	return sessionID, false
 }
 
 // requestWait reads GET /v1/requests/{id}'s ?wait: 0 for none, else the wait it names, refusing
@@ -671,7 +699,7 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return
-	case errors.Is(err, requests.ErrSessionIDInvalid):
+	case errors.Is(err, requests.ErrActionSessionIDInvalid):
 		writeError(w, http.StatusBadRequest, "SESSION_ID_INPUT", err.Error())
 		return
 	case errors.Is(err, requests.ErrTerminal):
@@ -701,7 +729,8 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 // cancelled, as a reread and a held read are: it says nothing of the broker, the store or the
 // upstream. One that passed the request bound (context.DeadlineExceeded) waited on a store or an
 // upstream too slow to answer, which is a failure: it keeps its line and is counted failed.
-func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentID string) {
+func (s *server) grantValues(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
+	enrollmentID := principal.Enrollment
 	id, ok := pathUUID(w, r, "id", "GRANT_ID_INPUT", "grant")
 	if !ok {
 		return
@@ -797,7 +826,7 @@ func (s *server) revokeGrant(w http.ResponseWriter, r *http.Request, enrollmentI
 	case errors.Is(err, requests.ErrNotYours):
 		writeError(w, http.StatusForbidden, "NOT_YOURS", err.Error())
 		return
-	case errors.Is(err, requests.ErrSessionIDInvalid):
+	case errors.Is(err, requests.ErrActionSessionIDInvalid):
 		writeError(w, http.StatusBadRequest, "SESSION_ID_INPUT", err.Error())
 		return
 	case errors.Is(err, pgx.ErrNoRows):

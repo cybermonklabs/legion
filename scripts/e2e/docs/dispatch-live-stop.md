@@ -221,8 +221,8 @@ Set these inputs beside the existing database, production-dashboard and Oh My Pi
 - `LIVE_STOP_CLAUDE_GATEWAY`: The real Anthropic-compatible gateway URL.
   Defaults to the caller's `ANTHROPIC_BASE_URL`.
 
-- `LIVE_STOP_CLAUDE_KEY_FILE`: Mounted model key file.
-  Defaults to `/var/run/model-gateway-key/key`.
+- `LIVE_STOP_CLAUDE_KEY_FILE`: Mounted model credential file.
+  Defaults to `/var/run/operator/token`.
   Never put key bytes in an argument.
 
 - `LIVE_STOP_CLAUDE_MODEL`: Defaults to `claude-haiku-4-5`.
@@ -233,7 +233,9 @@ Set these inputs beside the existing database, production-dashboard and Oh My Pi
 - `LIVE_STOP_CLAUDE_KIND`: `bridge` or `tmux` for `claude-delayed-browser-stop`.
   Defaults to `bridge`.
 
-The launcher selects the newest stable remote `claude-envoy-vX.Y.Z` tag during setup.
+For `claude-released-plugin`, the launcher selects the newest stable remote `claude-envoy-vX.Y.Z` tag with a public GitHub release before setup clears its environment.
+It skips absent releases, drafts and prereleases, and stops on any other failed read.
+That read uses the caller's `gh` credentials, which no build or service receives.
 It downloads that release's published `sjawhar-claude-envoy-X.Y.Z.tgz` asset, not a source archive.
 `claude-release.txt` records the exact tag, source commit and download URL.
 `claude-released-package.sha256` records the SHA-256 of the downloaded archive.
@@ -247,7 +249,7 @@ The base bridge and base plugin always come from `5b588242a2ecb93bbdec78643e035d
 LIVE_STOP_ONLY=claude-bridge-live \
 LIVE_STOP_OLD_WEB_COMMIT="$production_commit" \
 LIVE_STOP_CLAUDE_GATEWAY="$ANTHROPIC_BASE_URL" \
-LIVE_STOP_CLAUDE_KEY_FILE=/var/run/model-gateway-key/key \
+LIVE_STOP_CLAUDE_KEY_FILE=/var/run/operator/token \
   bash scripts/e2e/dispatch-live-stop.sh
 
 LIVE_STOP_ONLY=claude-tmux-live \

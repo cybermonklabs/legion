@@ -12,9 +12,9 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -151,7 +151,7 @@ func TestAKnownSessionWatcherOutlivesTheServeWaitThatBoundItsCreate(t *testing.T
 		t.Fatalf("the watch's first delivery is %s, want the end of an empty first read", first.Key())
 	}
 	r.clock.Advance(rowServeWait + time.Minute)
-	if err := r.known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.outlived"}}, nil); err != nil {
+	if err := register(t, r.known, KnownSession{SessionID: sessionID, Topics: []string{"notifications.team.outlived"}}); err != nil {
 		t.Fatalf("record the session: %v", err)
 	}
 	entry := testwait.Receive(t, "the watcher's delivery of the record written after the serve wait passed", watcher.Updates())

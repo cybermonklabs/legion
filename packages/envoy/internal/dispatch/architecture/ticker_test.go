@@ -70,6 +70,8 @@ var transactionStatement = regexp.MustCompile(`(?is)^\s*(begin|commit|rollback)\
 
 var touchStatement = regexp.MustCompile(`(?is)^\s*update\s+architecture_sources\s+set\s+last_sync_at\s*=\s*now\(\),\s*last_commit\s*=\s*\$5\b`)
 
+var mapReadStatement = regexp.MustCompile(`(?is)^\s*update\s+ci_check_map_heads\b`)
+
 func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -111,19 +113,21 @@ func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t 
 	if err := database.Pool.QueryRow(ctx, `select count(*) from architecture_sources where last_sync_at > $1`, lastSync).Scan(&fresh); err != nil || fresh != 3 {
 		t.Fatalf("%d of 3 sources carry a freshness stamp from the pass over unchanged heads (err %v); want every one", fresh, err)
 	}
-	touches, framing := 0, 0
+	touches, mapReads, framing := 0, 0, 0
 	for _, sql := range recorder.Statements() {
 		switch {
 		case touchStatement.MatchString(sql):
 			touches++
+		case mapReadStatement.MatchString(sql):
+			mapReads++
 		case transactionStatement.MatchString(sql):
 			framing++
 		case writeStatement.MatchString(sql):
-			t.Errorf("the pass over unchanged heads ran a write other than the freshness stamp: %s", strings.TrimSpace(sql))
+			t.Errorf("the pass over unchanged heads ran a write other than the freshness stamp and the map read: %s", strings.TrimSpace(sql))
 		}
 	}
-	if touches != 3 {
-		t.Fatalf("the pass over unchanged heads stamped freshness %d times over 3 sources; want one each", touches)
+	if touches != 3 || mapReads != 3 {
+		t.Fatalf("the pass over unchanged heads stamped freshness %d times and wrote %d map reads over 3 sources; want one of each for each", touches, mapReads)
 	}
 	if framing != 2*touches {
 		t.Fatalf("the pass over unchanged heads ran %d transaction statements around %d freshness stamps; want each stamp's own begin and commit and no other transaction", framing, touches)
@@ -342,7 +346,7 @@ func leasedImports(t *testing.T, importer *Importer, database *store.Store) (pas
 	importer.GitHubReads = reads.record
 	due := time.Now()
 	return func() {
-		syncAllLeased(context.Background(), importer, leases, due)
+		syncAllLeased(context.Background(), importer, leases, due, SyncInterval)
 		due = due.Add(SyncInterval)
 	}, reads
 }
