@@ -78,8 +78,9 @@ A server gets its room where the free space of `/dev/shm` still holds it after e
 The servers that run there share the directory `/dev/shm/legion-test-servers-<uid>`: each has a folder `<MiB>.<random>` in it, and the launcher of that server holds a lock on it.
 The launchers count and take room under the lock of the directory, so of two that start together only one can take the last of it.
 Without room, the launcher logs why in one line and uses the test's disk directory, where only the settings that turn syncs off protect the test from a busy disk.
-A container has 64 MiB of `/dev/shm` by default, room for one or two such servers and for none of `clickhouse_volume_timeline`; give a remote run of many of these targets more, for example `--shm 8Gi` with `$LEGION_REMOTE_TEST`.
-A remote run whose own `--sh` or `--script` command starts Bazel needs `--shm` as well: 1 GiB plus 512 MiB for each CPU, and at most 8 GiB.
+A container has 64 MiB of `/dev/shm` by default, room for one or two such servers and for none of `clickhouse_volume_timeline`.
+A `--bazel` run of `$LEGION_REMOTE_TEST` has 1 GiB plus 512 MiB for each CPU, and at most 8 GiB, without `--shm`.
+A run whose own `--sh` or `--script` command starts Bazel keeps the 64 MiB, so give it that size with `--shm`.
 Where `TEST_TMPDIR` is in memory already, as on GitHub Actions, the files stay there.
 Both routes use the same replicated fixture and table settings.
 Every service sets Keeper's `max_log_file_size` to 0, because Keeper otherwise reserves 100 MiB of empty space for its log, more than the 64 MiB of `/dev/shm` that a container has by default.

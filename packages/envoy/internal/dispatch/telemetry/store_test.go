@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -184,7 +183,7 @@ func oneRecord(t *testing.T, part int) {
 	store.GrantReaders(t)
 	for _, dir := range dirs {
 		name, ran := filepath.Base(dir), false
-		stored := strings.HasPrefix(dir, absolute(t, "testdata")+string(filepath.Separator))
+		stored := storedCase(t, dir)
 		var counts telemetrytest.CaseCounts
 		t.Run(name, func(t *testing.T) {
 			ran = true
@@ -237,10 +236,10 @@ func oneRecordDirs(t *testing.T, part int) []string {
 		}
 	}
 	var selected []string
-	found, stored := map[string]bool{}, absolute(t, "testdata")+string(filepath.Separator)
+	found := map[string]bool{}
 	for _, dir := range append(caseDirs(t), absolute(t, filepath.Join("testdata", "refused-message-end"))) {
 		name := filepath.Base(dir)
-		if strings.HasPrefix(dir, stored) {
+		if storedCase(t, dir) {
 			found[name] = true
 		}
 		index, named := partOf[name]
@@ -257,6 +256,11 @@ func oneRecordDirs(t *testing.T, part int) []string {
 		}
 	}
 	return selected
+}
+
+func storedCase(t *testing.T, dir string) bool {
+	t.Helper()
+	return filepath.Dir(dir) == absolute(t, filepath.Join("testdata", "one-record")) || dir == absolute(t, filepath.Join("testdata", "refused-message-end"))
 }
 
 func caseCount(t *testing.T, counts telemetrytest.CaseCounts, name, table string) telemetrytest.TableCounts {

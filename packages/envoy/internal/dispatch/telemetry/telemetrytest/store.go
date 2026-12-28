@@ -84,8 +84,7 @@ type Store struct {
 	reader          readerSetup
 	running         *runningReader
 	servers         []Server
-	down            map[string]bool
-	ids             map[string]string
+	down            map[string]string
 	managedReplicas bool
 
 	heldSubjects map[string]bool
@@ -159,7 +158,7 @@ func Start(t testing.TB, options Options) *Store {
 	}
 	store := &Store{URL: clickHouse, NATSURL: natsURL, JS: js, Carried: provisioned.Carried, reader: reader,
 		durables: map[string]string{testnatsstream.NotificationsStream: testnatsstream.NotificationsDurable},
-		servers:  servers, down: map[string]bool{}, ids: map[string]string{}, managedReplicas: replicated}
+		servers:  servers, down: map[string]string{}, managedReplicas: replicated}
 	if !options.WithoutCI {
 		store.ProvisionCI(t)
 	}
@@ -256,7 +255,7 @@ var streamSettings = testnatsstream.Settings{Environment: testnats.SeedOnly("")}
 
 func (s *Store) Client(login telemetry.Login) *telemetry.Client {
 	for _, server := range s.servers {
-		if !s.down[server.Name] {
+		if s.down[server.Name] == "" {
 			return telemetry.NewClient(server.URL, login)
 		}
 	}
@@ -292,25 +291,25 @@ func (s *Store) KillServer(t testing.TB, name string) { s.takeDown(t, name, "kil
 func (s *Store) takeDown(t testing.TB, name, action, signal string) {
 	t.Helper()
 	s.acted(t, name)
-	if s.down[name] {
+	if s.down[name] != "" {
 		t.Fatalf("%s the store's server %s: it is down already", action, name)
 	}
-	s.ids[name] = s.serverID(t, name)
+	id := s.serverID(t, name)
 	http.DefaultClient.CloseIdleConnections()
 	serviceReplicaRequest(t, name, "kill", signal)
-	s.down[name] = true
+	s.down[name] = id
 }
 
 func (s *Store) StartServer(t testing.TB, name string) {
 	t.Helper()
 	s.acted(t, name)
-	if !s.down[name] {
+	if s.down[name] == "" {
 		t.Fatalf("start the store's server %s again: it runs", name)
 	}
 	serviceReplicaRequest(t, name, "start", "")
 	awaitServiceReplica(t, s.server(t, name))
-	if id := s.serverID(t, name); id != s.ids[name] {
-		t.Fatalf("the store's server %s started without the files that it had: its id was %s and is %s", name, s.ids[name], id)
+	if id := s.serverID(t, name); id != s.down[name] {
+		t.Fatalf("the store's server %s started without the files that it had: its id was %s and is %s", name, s.down[name], id)
 	}
 	delete(s.down, name)
 }
