@@ -273,7 +273,7 @@ The three share one module, which pins their dependency versions, and one image;
   Each transaction that the store's pool opens for a daemon write other than the raise, and in which the write wrote, checks the fence again before it commits.
   The key's own row, which never keeps the fence's refusal; a stored file object that no row names; statements a handler sends outside a transaction to complete a write that committed (the display trees of a text the write stored); and work on a context the write does not derive from its request are not the write's change, and the guarantee does not cover them.
   The short-card replica slot is server-owned scheduling state in `duty_holds`: its acquisition carries the card's cancellation and deadline but no request values, and its renewal and release stay independent of a refused daemon write.
-  The records that a card's own run writes (its request, frame, sources and end) keep their request-derived fence context.
+  The records that a card's own run writes (its request, frame, sources and end) keep their request-derived Legion fence context.
   A raise to a higher epoch returns only after each transaction of that project that passed its check under an older epoch has committed or rolled back; when that wait is longer than 5 s, it answers `503 FENCE_BUSY` and changes nothing.
   The options of the store package that add or remove another commit step leave the check on a daemon write's transaction.
   The check rests on READ COMMITTED, so a change that moves a daemon write to another isolation level changes the fence's step first.

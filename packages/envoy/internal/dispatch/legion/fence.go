@@ -16,6 +16,7 @@ import (
 )
 
 // Fence is one project's fence: Epoch is 0, and RaisedAt and RaisedBy nil, where no raise set it.
+// It is not the generation of the intake's hold (duty.Fence), under which this package's intake writes.
 type Fence struct {
 	Project  string
 	Epoch    int64

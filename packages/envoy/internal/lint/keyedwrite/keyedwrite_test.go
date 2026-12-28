@@ -49,6 +49,8 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			fmt.Sprintf("%s: internal/dispatch/api/method_selections.go:73: keyedwrite: a keyed route's handler reaches, in api.server.selfNamed, a bare write: update self_named set written = true", root),
 			fmt.Sprintf("%s: internal/dispatch/api/method_selections.go:77: keyedwrite: a keyed route's handler reaches, in api.server.selfHeld, a bare write: update self_held set written = true", root),
 			fmt.Sprintf("%s: internal/dispatch/api/method_selections.go:93: keyedwrite: a keyed route's handler reaches, in api.genericStatement, a bare write: update generic_statement set written = true", root),
+			fmt.Sprintf("%s: internal/dispatch/api/raw_leases.go:14: keyedwrite: a keyed route's handler reaches, in api.server.postRawLease, a bare write: update raw_lease set written = true", root),
+			fmt.Sprintf("%s: internal/dispatch/api/raw_leases.go:15: keyedwrite: a keyed route's handler reaches, in api.server.postRawLease, a transaction on github.com/sjawhar/envoy/internal/dispatch/store.RawLeasePool, which the commit step never joins", root),
 		)
 	}
 	slices.Sort(want)
