@@ -192,15 +192,15 @@ const DeliverySettledChannel = "dispatch_delivery_settled"
 // failure: another sender holds its attempt, such as one that claimed it after a lapse, or a later
 // release took the attempt (LeftToLaterRelease).
 type IntentOutcome struct {
-	Settled bool
 	// LeftToLaterRelease is true where a later release took the attempt after the outbox read the
 	// intent: that release sends it, and no later read of this build's gives the intent again. The
 	// relay leaves both rows as they are.
 	LeftToLaterRelease bool
 
-	State string
-	Retry bool
-	Error string
+	Settled bool
+	State   string
+	Retry   bool
+	Error   string
 }
 
 // RelayFunc relays one delivery intent: it sends the intent's post to its addressee through the
