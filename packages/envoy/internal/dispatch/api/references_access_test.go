@@ -59,7 +59,8 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 // reader's answers 403 on both; and a read must not err alike on both. The first reader may read
 // every row, so her answers on the two databases differ: the comparison of hers must fail, or the
 // normalizer erases a difference. To stay within the 60 s of a small target, four reads go at a time
-// and each database plans a statement once (planCacheStore).
+// and each connection keeps the plan of a statement (planCacheStore), except that of a read of more
+// than 100 blocks.
 //
 //nolint:paralleltest // the document service of its seeded server settles every room its uploads opened at once on the shared pool when the server shuts down (docs.Service.Shutdown), which held 46 connections in the pod, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
 func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead(t *testing.T) {

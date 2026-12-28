@@ -826,19 +826,12 @@ func TestAPinnedCommentBlockReadsItsRevision(t *testing.T) {
 			t.Fatalf("%s: the unpinned read = %#v, want the text %q and no pin", step, read.Node, text)
 		}
 	}
-	requireNotFound := func(step, ref, message string) {
-		t.Helper()
-		response := graphRequest(t, handler, url.Values{"to": {ref}})
-		if body := response.Body.String(); response.Code != http.StatusNotFound || !strings.Contains(body, `"code":"NOT_FOUND"`) || !strings.Contains(body, message) {
-			t.Fatalf("%s: status=%d body=%s, want a 404 NOT_FOUND saying %q", step, response.Code, body, message)
-		}
-	}
 
 	if read := requirePin("before an edit", blockRef+"@v1", "Beta.", "unchanged", 0, "Beta."); len(read.Edges) != 1 {
 		t.Fatalf("before an edit: the pinned read lists %d edges, want the one mention (pinned and unpinned are one target)", len(read.Edges))
 	}
 	requireUnpinned("before an edit", "Beta.")
-	requireNotFound("a pin past the revision", blockRef+"@v2", "no revision 2 of comment "+x.ID+"; its current revision is 1")
+	requireReferenceNotFound(t, handler, url.Values{"to": {blockRef + "@v2"}}, "no revision 2 of comment "+x.ID+"; its current revision is 1")
 
 	requireEdit(t, "reword", editCommentAs(t, handler, x.ID, "Alpha.\n\nBeta, reworded.", nil, nil))
 	requirePin("after the reword", blockRef+"@v1", "Beta.", "changed", 0, "Beta, reworded.")
@@ -853,8 +846,8 @@ func TestAPinnedCommentBlockReadsItsRevision(t *testing.T) {
 	if read := readGraph(t, handler, url.Values{"to": {blockRef + "@v2"}}); read.Node.Pin == nil || read.Node.Pin.Text != "Beta, reworded." || read.Node.Pin.State != "removed" {
 		t.Fatalf("after the deletion: the pin at revision 2 reads %#v, want its reworded text, removed", read.Node.Pin)
 	}
-	requireNotFound("the unpinned read after the deletion", blockRef, `no block \"b2\" in comment `+x.ID)
-	requireNotFound("a pin to the revision that removed it", blockRef+"@v3", `no block \"b2\" in comment `+x.ID+" at revision 3")
+	requireReferenceNotFound(t, handler, url.Values{"to": {blockRef}}, `no block "b2" in comment `+x.ID)
+	requireReferenceNotFound(t, handler, url.Values{"to": {blockRef + "@v3"}}, `no block "b2" in comment `+x.ID+" at revision 3")
 }
 
 func describeItemBlocks(blocks []displaymodel.ItemBlock) string {
