@@ -171,7 +171,7 @@ module stall_notice_envoy {
   }
 
   /// mergestate.Record.Due: a read is due when one is owed or a first read waits a minute, and no
-  /// `unknown` answer's 30-second wait runs.
+  /// wait after an `unknown` answer runs (4, 8, 16, then 30 seconds; the model has one tick for each).
   pure def due(x: Record): bool =
     x.kept and x.interest != 0 and not(x.closed) and not(x.ladder) and (x.owed or (x.first.head >= 0 and x.first.age >= CONFIRM_TICKS))
 
@@ -563,9 +563,9 @@ module stall_notice_envoy {
   }
 
 
-  /// Dispatch's reader reads GitHub for a record whose read is due (mergestate.Reader.pass, in
-  /// batches of five pull requests per GraphQL query): GitHub answers for the head and the base as
-  /// they stand.
+  /// Dispatch's reader reads GitHub for a record whose read is due (mergestate.Reader.Pass, up to
+  /// mergestate.QueryChunk pull requests of one installation in a GraphQL query): GitHub answers for
+  /// the head and the base as they stand.
   action readStartNormal(i: str): bool = all {
     env.reads,
     due(rec.get(i)),

@@ -359,10 +359,9 @@ func agentEditVersion(t *testing.T, service *Service, artifactID string, actor m
 	return written.Version
 }
 
-// Settlement stamps a legacy document's missing block ids and records that as a content change,
-// because the stored Proof state really does move. The rendered markdown does not - a paragraph's
-// block id is not in it - so a version for the repair would repeat the version before it on a
-// document nobody edited.
+// Settlement stamps a legacy document's missing block ids into the stored Proof state. The rendered
+// markdown does not move - a paragraph's block id is not in it - so a version for the repair would
+// repeat the version before it on a document nobody edited.
 func TestSettlementStampingBlockIDsWritesNoVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

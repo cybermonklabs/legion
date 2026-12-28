@@ -9,8 +9,8 @@ import (
 
 const marginChildEnv = "TESTWAIT_MARGIN_CHILD"
 
-// TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline runs itself as a child, because Margin reads
-// the binary's own -test.timeout. The child's last wait is on a test whose deadline is Margin from
+// TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline runs itself as a child, because a wait that
+// gives up fails the test it is in. The child's last wait is on a test whose deadline is Margin from
 // now, so it gives up at its first ask and no row lasts as long as its timeout.
 func TestAWaitGivesUpAMarginOfTheTimeoutBeforeTheDeadline(t *testing.T) {
 	if os.Getenv(marginChildEnv) == "1" {
