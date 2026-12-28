@@ -1,45 +1,72 @@
 import { hashKey, type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useEffect, useEffectEvent, useRef } from "react";
 import { textMutedOnSurface } from "../../../dispatch/web/src/theme/shell-classes";
 import type { Selection } from "../../shared/contract";
 import { offeredWindows } from "./offered-windows";
 
 /**
- * Reads ahead the page's read of each offered window other than the selection's own, into the
- * cache under the key the page's query uses for that window, so a change to it shows its answer
- * with no request. `read` reads one window with the page's own query options. The reads start
- * once the page shows its first answer (`shown`), after the frame that draws it, so they never
- * delay the page's first content; an answer that is still fresh in the cache is not read again.
+ * Reads ahead each offered window of the selection's scope, so a change to it shows its answer
+ * from the cache with no request. `observe` starts an observer of the page's read of another
+ * selection, with the page's own query options, and returns the function that removes it. The
+ * observers stay while the page shows the scope, so an answer read ahead stays in the cache however
+ * long the reader stays on one window (TanStack Query removes only answers that no observer holds,
+ * 5 minutes after the last one goes). They start once the page shows its first answer (`shown`)
+ * and the frame that draws it, so the reads never delay the page's first content. They start
+ * outside React and the page draws nothing for them: the page does not draw again when they start
+ * or when their answers come.
+ *
+ * The scope is the page's query key without its windows (`queryKey`). A change of scope, or the
+ * page leaving, removes the observers, and TanStack Query cancels a read ahead still on its way
+ * (each read passes on its `signal`); the new scope reads ahead after its own first answer. The
+ * selection's own window is read ahead too when it is an offered one: its answer is the page's
+ * own, still fresh (`staleTime` in query-client.ts), so observing it sends no read, and it stays
+ * after the reader changes the window. A change between windows of one scope, such as a Timeline
+ * zoom, keeps every observer, so it starts no read ahead again.
  */
 export function useReadAhead(
   selection: Selection,
+  queryKey: QueryKey,
   shown: boolean,
-  read: (client: QueryClient, selection: Selection) => Promise<unknown>
+  observe: (client: QueryClient, other: Selection) => () => void
 ) {
   const client = useQueryClient();
-  const latest = useRef(read);
+  const scope = hashKey([withoutWindow(queryKey)]);
+  // Called from the timer below: it takes the page's latest options and scope.
+  const observeOffered = useEffectEvent((window: Selection["window"]) =>
+    observe(client, { scope: selection.scope, window })
+  );
+  // The scope whose read ahead started, and the function that removes its observers.
+  const reading = useRef<{ scope: string; stop: () => void }>(undefined);
   useEffect(() => {
-    latest.current = read;
-  });
-  useEffect(() => {
-    if (!shown) return;
+    if (!shown || reading.current?.scope === scope) return;
     let cancelled = false;
     // A timer set in an animation frame runs after that frame is painted.
     const frame = requestAnimationFrame(() =>
       setTimeout(() => {
         if (cancelled) return;
-        for (const { hours } of offeredWindows) {
-          if ("hours" in selection.window && selection.window.hours === hours) continue;
-          // A read ahead that fails costs nothing: the change reads the window again.
-          latest.current(client, { scope: selection.scope, window: { hours } }).catch(() => {});
-        }
+        const stops = offeredWindows.map(({ hours }) => observeOffered({ hours }));
+        reading.current = {
+          scope,
+          stop: () => {
+            for (const stop of stops) stop();
+          },
+        };
       })
     );
     return () => {
       cancelled = true;
       cancelAnimationFrame(frame);
     };
-  }, [shown, selection, client]);
+  }, [shown, scope]);
+  // When the scope changes or the page leaves, the scope's observers go.
+  useEffect(
+    () => () => {
+      if (reading.current?.scope !== scope) return;
+      reading.current.stop();
+      reading.current = undefined;
+    },
+    [scope]
+  );
 }
 
 /** A query key without its windows: the parts that must not change for old content to stay. */
@@ -68,13 +95,19 @@ export function previousWindow(queryKey: QueryKey) {
 /**
  * The pending status of a window change whose answer is not in the cache. The page shows it at
  * once above the old window's content, which stays until the answer comes (dimmed by
- * `main[aria-busy]` in styles.css), and sets `aria-busy` on its `main` while it shows.
+ * `main[aria-busy]` in styles.css), and sets `aria-busy` on its `main` while it shows. Its
+ * `data-window-pending` names the window it reads: its hours, the window control's value for an
+ * offered window, or its start and end.
  */
 export function WindowPending({ window }: { window: Selection["window"] }) {
   const offered =
     "hours" in window ? offeredWindows.find(({ hours }) => hours === window.hours) : undefined;
   return (
-    <p role="status" data-window-pending="" className={`mb-3 text-sm ${textMutedOnSurface}`}>
+    <p
+      role="status"
+      data-window-pending={"hours" in window ? window.hours : `${window.from}/${window.to}`}
+      className={`mb-3 text-sm ${textMutedOnSurface}`}
+    >
       Reading the {offered?.name ?? "chosen window"}…
     </p>
   );

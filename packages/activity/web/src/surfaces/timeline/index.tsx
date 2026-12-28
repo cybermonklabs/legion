@@ -1,7 +1,12 @@
 import { EmptyState, Row } from "@legion/design/compositions";
 import { Status } from "@legion/design/forms";
 import { Button, Dialog, DialogPopup } from "@legion/design/ui";
-import { skipToken, useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  InfiniteQueryObserver,
+  skipToken,
+  useInfiniteQuery,
+  useQuery,
+} from "@tanstack/react-query";
 import { type ColumnDef, flexRender, getCoreRowModel, useReactTable } from "@tanstack/react-table";
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -153,12 +158,18 @@ function TimelineRows({
   first,
   groups,
   selection,
+  inert,
   reload,
   ask,
 }: {
   first: Timeline;
   groups: Group[];
   selection: Selection;
+  /**
+   * While a window change is read, the rows are the old window's: they take no press, so none
+   * reads the new window's roles or sessions under an old row.
+   */
+  inert: boolean;
   reload: () => void;
   ask: SurfaceProps["ask"];
 }) {
@@ -510,7 +521,10 @@ function TimelineRows({
     />
   );
   return (
-    <div className={`timeline-workspace${inspector && !phone ? " has-inspector" : ""}`}>
+    <div
+      className={`timeline-workspace${inspector && !phone ? " has-inspector" : ""}`}
+      inert={inert}
+    >
       <div className="timeline-grid">
         <div className="lane-order">
           <p>
@@ -724,8 +738,10 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
   const chartShown = densityAvailable && groups.length > 0;
   useReadAhead(
     selection,
+    pages.queryKey,
     first !== undefined && !pending && (!chartShown || drawnDensity === first.density),
-    (client, other) => client.prefetchInfiniteQuery(timelinePages(other))
+    (client, other) =>
+      new InfiniteQueryObserver(client, timelinePages(other)).subscribe(() => undefined)
   );
   const legacyNotConfigured =
     experimentScope &&
@@ -868,6 +884,7 @@ function TimelineView({ selection, setSelection, onWindowRead, ask }: SurfacePro
                   first={first}
                   groups={groups}
                   selection={selection}
+                  inert={pending}
                   reload={reload}
                   ask={ask}
                 />

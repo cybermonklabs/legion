@@ -1,4 +1,4 @@
-import { queryOptions, useQuery } from "@tanstack/react-query";
+import { QueryObserver, queryOptions, useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 import {
   card,
@@ -499,8 +499,8 @@ function ExperimentChooser({
   const list = experimentListQuery(selection);
   const query = useQuery({ ...list, placeholderData: previousWindow(list.queryKey) });
   const pending = query.isPlaceholderData;
-  useReadAhead(selection, query.isSuccess && !pending, (client, other) =>
-    client.prefetchQuery(experimentListQuery(other))
+  useReadAhead(selection, list.queryKey, query.isSuccess && !pending, (client, other) =>
+    new QueryObserver(client, experimentListQuery(other)).subscribe(() => undefined)
   );
   if (!query.data)
     return (
@@ -566,8 +566,11 @@ function ExperimentSurface({ selection, setSelection, onWindowRead }: SurfacePro
   useEffect(() => {
     if (windowRead) onWindowRead({ selection, window: windowRead });
   }, [windowRead, onWindowRead, selection]);
-  useReadAhead(selection, chosen && query.isSuccess && !pending, (client, other) =>
-    client.prefetchQuery(experimentQuery(other))
+  useReadAhead(
+    selection,
+    options.queryKey,
+    chosen && query.isSuccess && !pending,
+    (client, other) => new QueryObserver(client, experimentQuery(other)).subscribe(() => undefined)
   );
   if (!chosen) return <ExperimentChooser selection={selection} setSelection={setSelection} />;
   if (!query.data)

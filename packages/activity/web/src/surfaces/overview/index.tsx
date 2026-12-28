@@ -1,5 +1,11 @@
-import { type QueryClient, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import {
+  hashKey,
+  QueryObserver,
+  queryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { checkinSchema } from "../../../../server/surfaces/overview/checkin/contract";
 import { overviewSchema } from "../../../../server/surfaces/overview/contract";
 import type { Receipt, Selection } from "../../../../shared/contract";
@@ -65,12 +71,6 @@ function checkinQuery(receipt: Receipt | undefined, queryParameters: URLSearchPa
   });
 }
 
-/** Reads another window ahead: its Overview, then its check-in, which the page shows with it. */
-async function readAhead(client: QueryClient, selection: Selection, parameters: URLSearchParams) {
-  const overview = await client.fetchQuery(overviewQuery(selection, parameters));
-  await client.prefetchQuery(checkinQuery(overview.receipt, parameters));
-}
-
 function Overview({ selection, queryParameters, setQueryParameters, onWindowRead }: SurfaceProps) {
   const since = queryParameters.get("since");
   const observedAt = queryParameters.get("observedAt");
@@ -85,10 +85,43 @@ function Overview({ selection, queryParameters, setQueryParameters, onWindowRead
   }, [windowRead, onWindowRead, selection]);
   const first = checkinQuery(receipt, queryParameters);
   const checkin = useQuery({ ...first, placeholderData: previousWindow(first.queryKey) });
-  // The window's data are the Overview and its check-in: the change ends when both are here.
-  const pending = query.isPlaceholderData || checkin.isPlaceholderData;
-  useReadAhead(selection, query.isSuccess && !pending && !checkin.isPending, (into, other) =>
-    readAhead(into, other, queryParameters)
+  // The selection whose Overview and check-in were last both on the page, neither of them old.
+  const [settled, setSettled] = useState<Selection>();
+  const complete =
+    query.isSuccess && !query.isPlaceholderData && !checkin.isPlaceholderData && !checkin.isPending;
+  // Set while drawing, so React draws again before it commits, not in a second draw.
+  if (complete && settled !== selection) setSettled(selection);
+  const windowChanged =
+    settled !== undefined &&
+    hashKey([settled.scope]) === hashKey([selection.scope]) &&
+    hashKey([settled.window]) !== hashKey([selection.window]);
+  // The window's data are the Overview and its check-in: the change ends when both are here. A
+  // new window's Overview of another generation than the old one's has a check-in with no
+  // placeholder, so the change waits for that check-in while it loads.
+  const pending =
+    query.isPlaceholderData || checkin.isPlaceholderData || (windowChanged && checkin.isPending);
+  // Each window read ahead is its Overview, then the check-in of that answer, which the page shows
+  // with it: the check-in's observer takes the answer's receipt when it comes. The Overview's
+  // observer goes first, so a check-in of a scope the page left never starts.
+  useReadAhead(
+    selection,
+    overview.queryKey,
+    query.isSuccess && !pending && !checkin.isPending,
+    (client, other) => {
+      const checkinAhead = new QueryObserver(client, checkinQuery(undefined, queryParameters));
+      const overviewAhead = new QueryObserver(client, overviewQuery(other, queryParameters));
+      function follow(answered: Receipt | undefined) {
+        if (answered) checkinAhead.setOptions(checkinQuery(answered, queryParameters));
+      }
+      const stopCheckin = checkinAhead.subscribe(() => undefined);
+      const stopOverview = overviewAhead.subscribe(({ data }) => follow(data?.receipt));
+      // An answer already in the cache calls no listener.
+      follow(overviewAhead.getCurrentResult().data?.receipt);
+      return () => {
+        stopOverview();
+        stopCheckin();
+      };
+    }
   );
   function setCheckpoint(value: string | null) {
     const next = new URLSearchParams(queryParameters);
