@@ -8,10 +8,6 @@ set -euo pipefail
 case $PORT in
   "" | *[!0-9]*) echo "pg_server.sh: PORT=$PORT is no port number" >&2; exit 2 ;;
 esac
-scram_iterations=${SCRAM_ITERATIONS:-1}
-case $scram_iterations in
-  "" | *[!0-9]*) echo "pg_server.sh: SCRAM_ITERATIONS=$scram_iterations is no count of iterations" >&2; exit 2 ;;
-esac
 runfiles=${RUNFILES_DIR:-${TEST_SRCDIR:-}}
 if [ -z "$runfiles" ]; then
   echo "pg_server.sh: neither RUNFILES_DIR nor TEST_SRCDIR is set, so the archive is not found" >&2
@@ -68,7 +64,7 @@ rm -rf -- "$data" "$data.started" "$data.timed"
 printf 'ci\n' >"$data.pwfile"
 began=$(now_us)
 if ! "$bin/initdb" -D "$data" -U postgres --pwfile="$data.pwfile" --auth-local=trust \
-  --auth-host=scram-sha-256 -c scram_iterations="$scram_iterations" -c dynamic_shared_memory_type=mmap \
+  --auth-host=scram-sha-256 -c dynamic_shared_memory_type=mmap \
   -E UTF8 --locale=en_US.utf8 --no-sync --no-instructions >>"$log" 2>&1; then
   echo "pg_server.sh: initdb failed; its output is above, or in ${log##*/}" >&2
   if [ "$log" != /dev/stderr ]; then
