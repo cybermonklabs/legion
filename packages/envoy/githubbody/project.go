@@ -50,15 +50,35 @@ var bodyProjections = func() map[string]projection {
 }()
 
 type projection struct {
-	fields map[string]projectionField
-	item   *projection
-	raw    bool
-	runes  int
+	fields     map[string]projectionField
+	item       *projection
+	raw        bool
+	runes      int
+	exactNames bool
 }
 
 type projectionField struct {
+	name  string
 	key   string
 	value projection
+}
+
+// matchingExactly is p matching a member only by the name its shape writes, in that letter case.
+func (p projection) matchingExactly() projection {
+	p.exactNames = true
+	if p.fields != nil {
+		fields := make(map[string]projectionField, len(p.fields))
+		for key, field := range p.fields {
+			field.value = field.value.matchingExactly()
+			fields[key] = field
+		}
+		p.fields = fields
+	}
+	if p.item != nil {
+		item := p.item.matchingExactly()
+		p.item = &item
+	}
+	return p
 }
 
 func projectionOf(t reflect.Type) projection {
@@ -93,7 +113,7 @@ func projectionOf(t reflect.Type) projection {
 				name = strings.ToLower(f.Name)
 			}
 			key, _ := json.Marshal(name)
-			fields[strings.ToLower(name)] = projectionField{string(key) + ":", projectionOf(f.Type)}
+			fields[strings.ToLower(name)] = projectionField{name, string(key) + ":", projectionOf(f.Type)}
 		}
 		return projection{fields: fields}
 	case reflect.Slice:
@@ -110,6 +130,10 @@ func projectionOf(t reflect.Type) projection {
 }
 
 func (p projection) field(name string) (projectionField, bool) {
+	if p.exactNames {
+		field, ok := p.fields[strings.ToLower(name)]
+		return field, ok && field.name == name
+	}
 	if field, ok := p.fields[name]; ok {
 		return field, true
 	}

@@ -160,16 +160,23 @@ type RoutedEvent struct {
 	Repository Member[NamedRepository] `json:"repository"`
 }
 
+// The repository shapes each keep the repository's owner login and name beside its full name: the
+// session relay names a copy's repository from them where the body names no full name.
+
 // CIRepository is the repository of a check run's or a check suite's delivery, and of GitHub's
 // read of a check suite.
 type CIRepository struct {
 	ID       Member[int64]  `json:"id"`
 	FullName Member[string] `json:"full_name"`
+	Name     Member[string] `json:"name"`
+	Owner    Member[Login]  `json:"owner"`
 }
 
 // NamedRepository is the repository of a delivery read only for its name.
 type NamedRepository struct {
 	FullName Member[string] `json:"full_name"`
+	Name     Member[string] `json:"name"`
+	Owner    Member[Login]  `json:"owner"`
 }
 
 // RunRepository is the repository of a workflow run's delivery, and of GitHub's read of the run:
@@ -177,10 +184,12 @@ type NamedRepository struct {
 type RunRepository struct {
 	FullName      Member[string] `json:"full_name"`
 	DefaultBranch Member[string] `json:"default_branch"`
+	Name          Member[string] `json:"name"`
+	Owner         Member[Login]  `json:"owner"`
 }
 
-// StatusRepository is the repository of a status delivery: its owner and name are read where its
-// full name names none.
+// StatusRepository is the repository of a status delivery: the intake, too, reads its owner and
+// name where its full name names none.
 type StatusRepository struct {
 	ID       Member[json.RawMessage] `json:"id"`
 	FullName Member[string]          `json:"full_name"`
@@ -204,7 +213,9 @@ var ErrNoCICopyShape = errors.New("no CI copy shape for the event")
 
 // ProjectCICopy is the copy the listener stores of a CI delivery of event: the fields of raw, a
 // validated webhook body, that event's shape holds, each value as GitHub sent it, but a check run
-// output's text cut as OutputText says.
+// output's text cut as OutputText says. A member counts only under the name its shape writes, in
+// that letter case, as the copy subject's router reads it: a body that names "state" twice in two
+// cases would otherwise store both under one name, and a reader of the last would read the other.
 func ProjectCICopy(event string, raw []byte) (string, error) {
 	shape, ok := ciCopyProjections[event]
 	if !ok {
@@ -214,11 +225,11 @@ func ProjectCICopy(event string, raw []byte) (string, error) {
 }
 
 var ciCopyProjections = map[string]projection{
-	"check_run":    projectionOf(reflect.TypeFor[CheckRunEvent]()),
-	"check_suite":  projectionOf(reflect.TypeFor[CheckSuiteEvent]()),
-	"workflow_job": projectionOf(reflect.TypeFor[WorkflowJobEvent]()),
-	"workflow_run": projectionOf(reflect.TypeFor[WorkflowRunEvent]()),
-	"status":       projectionOf(reflect.TypeFor[StatusEvent]()),
-	"merge_group":  projectionOf(reflect.TypeFor[RoutedEvent]()),
-	"pull_request": projectionOf(reflect.TypeFor[RoutedEvent]()),
+	"check_run":    projectionOf(reflect.TypeFor[CheckRunEvent]()).matchingExactly(),
+	"check_suite":  projectionOf(reflect.TypeFor[CheckSuiteEvent]()).matchingExactly(),
+	"workflow_job": projectionOf(reflect.TypeFor[WorkflowJobEvent]()).matchingExactly(),
+	"workflow_run": projectionOf(reflect.TypeFor[WorkflowRunEvent]()).matchingExactly(),
+	"status":       projectionOf(reflect.TypeFor[StatusEvent]()).matchingExactly(),
+	"merge_group":  projectionOf(reflect.TypeFor[RoutedEvent]()).matchingExactly(),
+	"pull_request": projectionOf(reflect.TypeFor[RoutedEvent]()).matchingExactly(),
 }

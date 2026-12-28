@@ -14,11 +14,11 @@ import (
 )
 
 // A CI copy holds the members its event's shape names, each as the body sent it, in the body's
-// order: a number as written, a string with its escapes, a member a body names twice twice, a
-// member named in another letter case under the shape's name, an object or an array where the
-// shape reads a scalar as an empty one, and an item of a listed pull request as an empty object.
-// It drops every other member, at any depth. Mutant: a duplicate member written once (the second
-// action), which the want string fails.
+// order: a number as written, a string with its escapes, a member a body names twice twice, an
+// object or an array where the shape reads a scalar as an empty one, and an item of a listed pull
+// request as an empty object. It drops every other member, at any depth, a member named in another
+// letter case among them. Mutant: a duplicate member written once (the second action), which the
+// want string fails.
 func TestACICopyHoldsTheMembersItsShapeNamesAsSent(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ event, body, want string }{
@@ -27,7 +27,7 @@ func TestACICopyHoldsTheMembersItsShapeNamesAsSent(t *testing.T) {
 				`"output":{"title":"t","text":"dropped","annotations_count":3},"app":{"id":1,"slug":"s","owner":{"login":"o"}},` +
 				`"check_suite":{"id":2,"created_at":"2026-01-02T03:04:05Z","head_sha":"x"},"pull_requests":[{"number":1}],"started_at":5,` +
 				`"conclusion":{"a":1},"html_url":["x"]},"repository":{"id":9,"full_name":"o/r","private":false},"sender":{"login":"s"}}`,
-			`{"action":"created","action":"completed","check_run":{"id":12345678901234567890,"id":7,"name":"a\u00e9","head_sha":"abc","status":null,` +
+			`{"action":"created","action":"completed","check_run":{"id":12345678901234567890,"name":"a\u00e9","head_sha":"abc","status":null,` +
 				`"output":{"title":"t"},"app":{"id":1,"slug":"s"},"check_suite":{"id":2,"created_at":"2026-01-02T03:04:05Z"},"started_at":5,` +
 				`"conclusion":{},"html_url":[]},"repository":{"id":9,"full_name":"o/r"}}`},
 		{"check_suite",
@@ -158,11 +158,12 @@ var ciShapes = map[string]func() any{
 }
 
 // The copy of each recorded CI body, and of each body made from one by deleting, nulling or
-// retyping a member its shape reads, by naming that member in capitals or twice, or by a check run
+// retyping a member its shape reads, by naming that member twice or in capitals, or by a check run
 // output longer than the intake keeps, decodes into its event's shape as the body does: the same
 // members absent, null, of another type (with the same error) or of the same value, but a check run
-// output cut as the intake cuts it. So the intake reads a copy as it reads the body it stands for.
-// Mutant: a mistyped object written as null in the copy, which the retyped rows fail.
+// output cut as the intake cuts it, and a member named in capitals absent, as the copy subject's
+// router reads it. So the intake reads a copy as it reads the body it stands for. Mutant: a
+// mistyped object written as null in the copy, which the retyped rows fail.
 func TestACICopyDecodesAsItsBodyDoes(t *testing.T) {
 	t.Parallel()
 	fixtures := map[string][]string{
@@ -179,14 +180,19 @@ func TestACICopyDecodesAsItsBodyDoes(t *testing.T) {
 		paths := shapePaths(reflect.TypeOf(ciShapes[event]()).Elem(), "")
 		for _, name := range names {
 			raw, _ := recordedBody(t, name+".json")
-			for variant, body := range ciVariants(t, raw, paths) {
+			variants := ciVariants(t, raw, paths)
+			for variant, body := range variants {
 				cases++
 				copied, err := githubbody.ProjectCICopy(event, body)
 				if err != nil {
 					t.Fatalf("%s %s: project: %v", name, variant, err)
 				}
+				read := body
+				if path, ok := strings.CutSuffix(variant, " in capitals"); ok {
+					read = variants[path+" deleted"]
+				}
 				whole, kept := ciShapes[event](), ciShapes[event]()
-				if err := json.Unmarshal(body, whole); err != nil {
+				if err := json.Unmarshal(read, whole); err != nil {
 					t.Fatalf("%s %s: decode the body: %v", name, variant, err)
 				}
 				if err := json.Unmarshal([]byte(copied), kept); err != nil {

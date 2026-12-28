@@ -16,33 +16,34 @@ import (
 
 // ciCopyReads names, for each event GitHub's lane copies, every member of the event's body that
 // Dispatch's copy intake (packages/envoy/internal/dispatch/cievents) reads, and the follower relay
-// routes a copy by (repository.full_name): a JSON path from the body's top, with [] for each item
-// of an array. The intake reads a check suite's pull requests only for whether there is one. It
-// applies no merge_group or pull_request copy (cievents.ciCopyKind), and a receipt names the copy
-// of each, so their copies keep the action and the repository alone. The action, or a status's
-// state, is the copy subject's last token, which the intake reads again when it replays a parked
-// copy (cievents.copyToken). The list is written out, not read from githubbody's shapes, so a
-// member left out of a shape fails TestTheStoredCICopyHoldsTheFieldsDispatchReads.
+// routes a copy by (repository.full_name, or repository.owner.login and repository.name where the
+// body names no full name: cmd/listener's ciFrameRepository): a JSON path from the body's top, with
+// [] for each item of an array. The intake reads a check suite's pull requests only for whether
+// there is one. It applies no merge_group or pull_request copy (cievents.ciCopyKind), and a receipt
+// names the copy of each, so their copies keep the action and the repository alone. The action, or
+// a status's state, is the copy subject's last token, which the intake reads again when it replays
+// a parked copy (cievents.copyToken). The list is written out, not read from githubbody's shapes,
+// so a member left out of a shape fails TestTheStoredCICopyHoldsTheFieldsDispatchReads.
 var ciCopyReads = map[string][]string{
-	"check_run": {"action", "repository.id", "repository.full_name", "check_run.id", "check_run.head_sha",
-		"check_run.name", "check_run.status", "check_run.conclusion", "check_run.started_at", "check_run.completed_at",
-		"check_run.html_url", "check_run.app.id", "check_run.app.slug", "check_run.check_suite.id",
-		"check_run.check_suite.created_at", "check_run.output.title", "check_run.output.summary"},
-	"check_suite": {"action", "repository.id", "repository.full_name", "check_suite.id", "check_suite.head_sha",
-		"check_suite.created_at", "check_suite.updated_at", "check_suite.status", "check_suite.conclusion",
-		"check_suite.head_branch", "check_suite.latest_check_runs_count", "check_suite.app.id", "check_suite.app.slug",
-		"check_suite.pull_requests[]"},
-	"workflow_job": {"action", "repository.full_name", "workflow_job.id", "workflow_job.run_id",
-		"workflow_job.run_attempt", "workflow_job.head_sha", "workflow_job.status", "workflow_job.conclusion",
-		"workflow_job.started_at", "workflow_job.completed_at"},
-	"workflow_run": {"action", "repository.full_name", "repository.default_branch", "workflow_run.id",
-		"workflow_run.run_attempt", "workflow_run.head_sha", "workflow_run.check_suite_id", "workflow_run.path",
-		"workflow_run.event", "workflow_run.status", "workflow_run.conclusion", "workflow_run.head_branch",
-		"workflow_run.run_started_at", "workflow_run.updated_at"},
+	"check_run": {"action", "repository.id", "repository.full_name", "repository.name", "repository.owner.login",
+		"check_run.id", "check_run.head_sha", "check_run.name", "check_run.status", "check_run.conclusion",
+		"check_run.started_at", "check_run.completed_at", "check_run.html_url", "check_run.app.id", "check_run.app.slug",
+		"check_run.check_suite.id", "check_run.check_suite.created_at", "check_run.output.title", "check_run.output.summary"},
+	"check_suite": {"action", "repository.id", "repository.full_name", "repository.name", "repository.owner.login",
+		"check_suite.id", "check_suite.head_sha", "check_suite.created_at", "check_suite.updated_at", "check_suite.status",
+		"check_suite.conclusion", "check_suite.head_branch", "check_suite.latest_check_runs_count", "check_suite.app.id",
+		"check_suite.app.slug", "check_suite.pull_requests[]"},
+	"workflow_job": {"action", "repository.full_name", "repository.name", "repository.owner.login", "workflow_job.id",
+		"workflow_job.run_id", "workflow_job.run_attempt", "workflow_job.head_sha", "workflow_job.status",
+		"workflow_job.conclusion", "workflow_job.started_at", "workflow_job.completed_at"},
+	"workflow_run": {"action", "repository.full_name", "repository.default_branch", "repository.name",
+		"repository.owner.login", "workflow_run.id", "workflow_run.run_attempt", "workflow_run.head_sha",
+		"workflow_run.check_suite_id", "workflow_run.path", "workflow_run.event", "workflow_run.status",
+		"workflow_run.conclusion", "workflow_run.head_branch", "workflow_run.run_started_at", "workflow_run.updated_at"},
 	"status": {"id", "sha", "context", "state", "created_at", "target_url", "description", "repository.id",
 		"repository.full_name", "repository.name", "repository.owner.login"},
-	"merge_group":  {"action", "repository.full_name"},
-	"pull_request": {"action", "repository.full_name"},
+	"merge_group":  {"action", "repository.full_name", "repository.name", "repository.owner.login"},
+	"pull_request": {"action", "repository.full_name", "repository.name", "repository.owner.login"},
 }
 
 // The output members whose text a copy cuts, and the items the intake counts but does not read.
