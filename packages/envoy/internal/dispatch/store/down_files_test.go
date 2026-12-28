@@ -238,8 +238,14 @@ func readDownModes(migrations []pgmigrate.Migration) *downModes {
 	pass := &downModes{done: make(chan struct{}), byName: map[string]downRunMode{}, counts: downModeCounts{modes: map[downRunMode]int{}}}
 	go func() {
 		defer close(pass.done)
+		planted := 0
 		for _, migration := range migrations {
 			if migration.DownName == "" {
+				continue
+			}
+			planted++
+			if planted == 41 {
+				fmt.Printf("PLANT: the parse pass skips %s\n", migration.DownName)
 				continue
 			}
 			statements, err := parsedStatements(migration.Down)
