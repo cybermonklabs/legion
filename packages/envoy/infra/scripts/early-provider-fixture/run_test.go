@@ -12,7 +12,7 @@ import (
 func TestAFailedStepOfTheReleaseCheckStopsNoOtherStep(t *testing.T) {
 	const pulumi = `#!/bin/sh
 case "$1 $2" in
-"package get-schema") [ "$FAILED_STEP" = schema ] && exit 1; echo '{"name":"envoy-infra","version":"1.2.3"}' ;;
+"package get-schema") [ "$FAILED_STEP" = schema ] && exit 1; echo '{"name":"envoy-infra","version":"1.2.3","functions":{"envoy-infra:index:readLayoutStep":{}}}' ;;
 "stack output") echo '{"base":"base-digest","mutated":"mutated-digest"}' ;;
 "up --stack") [ "$FAILED_STEP" != digest ] ;;
 "config set") case "$PWD" in */early-provider-"$FAILED_STEP") exit 1 ;; esac ;;
@@ -26,7 +26,7 @@ inspect) echo false 3 ;;
 esac
 `
 	for _, row := range []struct{ name, step, problem string }{
-		{"refused schema", "", "the plugin's schema has no function"},
+		{"refused schema", "", "the plugin's schema still has the function envoy-infra:index:readLayoutStep"},
 		{"no schema", "schema", "pulumi package get-schema"},
 		{"failed digest", "digest", "pulumi up of the digest program"},
 		{"failed gate", "gate", "pulumi config set kubeconfig early-provider-gate"},

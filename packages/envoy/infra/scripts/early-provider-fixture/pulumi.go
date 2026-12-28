@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +18,6 @@ import (
 const (
 	censusRunID   = "9007199254740993"
 	censusAttempt = "1"
-	layoutPath    = "/api/v1/namespaces/hub/configmaps/envoy-layout-step"
 )
 
 type processResult struct {
@@ -95,8 +95,8 @@ func runPluginAndCommand(ctx context.Context, p *releasedPlugin, cli, version, c
 	}
 	defer fixture.Close()
 	problems = errors.Join(problems, previewGate(ctx, p, fixture, obs))
-	fixture.SetKubernetesReadStatus("configmap", 403)
-	problems = errors.Join(problems, readRefusedStep(ctx, p, fixture, obs), readRefusedCensus(ctx, p, fixture, cli, commit, obs))
+	fixture.SetHoldResponse(http.StatusForbidden, json.RawMessage(`{"error":"forbidden","message":"the fixture refuses the hold read"}`))
+	problems = errors.Join(problems, readRefusedCensus(ctx, p, fixture, cli, commit, obs))
 	return fixture.Trace(), problems
 }
 
@@ -193,27 +193,6 @@ func previewGate(ctx context.Context, p *releasedPlugin, fixture *censusfixturet
 	return nil
 }
 
-func readRefusedStep(ctx context.Context, p *releasedPlugin, fixture *censusfixturetest.Fixture, obs *observations) error {
-	dir, env, err := p.kubeconfigStack(ctx, "early-provider-step", map[string]any{
-		"variables": map[string]any{"step": map[string]any{"fn::invoke": map[string]any{
-			"function":  "envoy-infra:index:readLayoutStep",
-			"arguments": map[string]any{"kubeconfig": "${kubeconfig}", "namespace": "hub", "statefulSetName": "hub"},
-			"return":    "step",
-		}}},
-		"outputs": map[string]any{"step": "${step}"},
-	}, fixture.Kubeconfig)
-	if err != nil {
-		return err
-	}
-	requests := len(fixture.Trace())
-	stdout, stderr, err := p.run(ctx, dir, env, "pulumi preview (refused step read)", "pulumi", "preview", "--stack", "test", "--non-interactive")
-	output := append(stdout, stderr...)
-	obs.StepRefused = err != nil
-	obs.StepLeakedSecret = bytes.Contains(output, []byte("explicit-kube-token"))
-	obs.StepReadRequests = refusedLayoutReads(fixture.Trace()[requests:])
-	return os.WriteFile(filepath.Join(p.out, "step-preview.log"), output, 0o600)
-}
-
 func readRefusedCensus(ctx context.Context, p *releasedPlugin, fixture *censusfixturetest.Fixture, cli, commit string, obs *observations) error {
 	before, requests := fixture.Effects(), len(fixture.Trace())
 	stdout, stderr, exit, _ := execSplit(ctx, "", commandEnv(fixture.Env()), cli, "census", "read",
@@ -230,8 +209,10 @@ func readRefusedCensus(ctx context.Context, p *releasedPlugin, fixture *censusfi
 		"--commit", commit)
 	p.processes = append(p.processes, processResult{Command: "envoy-infra census read", Exit: exit})
 	obs.CLIExit = exit
-	obs.CLIJobs = fixture.Effects().Jobs - before.Jobs
-	obs.CLIConfigMapRequests = refusedLayoutReads(fixture.Trace()[requests:])
+	after := fixture.Effects()
+	obs.CLIJobs = after.Jobs - before.Jobs
+	obs.CLIConfigMapRequests = after.LayoutReads - before.LayoutReads
+	obs.CLIHoldRefusals = holdRefusals(fixture.Trace()[requests:])
 	if err := checkRefusedEnvelope(stdout, censusRunID, censusAttempt, commit); err != nil {
 		obs.CLIEnvelopeProblem = err.Error()
 	}
@@ -240,10 +221,10 @@ func readRefusedCensus(ctx context.Context, p *releasedPlugin, fixture *censusfi
 		os.WriteFile(filepath.Join(p.out, "cli-stderr.log"), stderr, 0o600))
 }
 
-func refusedLayoutReads(trace []censusfixturetest.Request) int {
+func holdRefusals(trace []censusfixturetest.Request) int {
 	count := 0
 	for _, request := range trace {
-		if request.Method == "GET" && request.Path == layoutPath && request.Status == 403 {
+		if request.Method == http.MethodGet && request.Path == "/v1/nats-hold" && request.Status == http.StatusForbidden {
 			count++
 		}
 	}
