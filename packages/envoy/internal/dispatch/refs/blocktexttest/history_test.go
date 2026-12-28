@@ -35,16 +35,11 @@ func TestTheFixtureIsShapedLikeProductionsVersions(t *testing.T) {
 
 	var heldBytes, storedBytes, heldRows, textRows int64
 	if err := database.Pool.QueryRow(ctx, `
-		select coalesce(sum(octet_length(r.body)) filter (where r.held_in is not null), 0), coalesce(sum(octet_length(r.body)), 0),
-		       count(*) filter (where r.held_in is not null), count(*)
-		from (
-			select s.held_in, coalesce(s.text, (
-				select substr(h.text, s.start + 1, s.length) from document_block_spans h
-				where h.artifact_id = s.artifact_id and h.block_id = s.held_in and h.version = s.version
-			)) as body
-			from document_block_spans s
-			where s.text is not null or s.held_in is not null
-		) r
+		select coalesce(sum(octet_length(t.text)) filter (where s.held_in is not null), 0), coalesce(sum(octet_length(t.text)), 0),
+		       count(*) filter (where s.held_in is not null), count(*)
+		from document_block_spans s
+		join document_block_history t using (artifact_id, block_id, version)
+		where t.present
 	`).Scan(&heldBytes, &storedBytes, &heldRows, &textRows); err != nil {
 		t.Fatalf("read the fixture's held share: %v", err)
 	}
@@ -97,10 +92,11 @@ func TestTheFixtureIsShapedLikeProductionsVersions(t *testing.T) {
 			select count(*) from artifact_versions v
 			where not exists (select 1 from document_indexed_versions i where i.artifact_id = v.artifact_id and i.version = v.number)`},
 		{"a held span after multibyte text of its holder, itself multibyte", `
-			select count(*) from document_block_spans s
-			join document_block_spans h on h.artifact_id = s.artifact_id and h.block_id = s.held_in and h.version = s.version
-			where octet_length(substr(h.text, 1, s.start)) > s.start
-			  and octet_length(substr(h.text, s.start + 1, s.length)) > s.length`},
+			select exists (
+				select 1 from document_block_spans s
+				join document_block_spans h on h.artifact_id = s.artifact_id and h.block_id = s.held_in and h.version = s.version
+				where octet_length(substr(h.text, 1, s.start)) > s.start
+				  and octet_length(substr(h.text, s.start + 1, s.length)) > s.length)::int`},
 		{"two equal paragraphs of one version, one held in the other", `
 			select count(*) from document_block_spans s
 			join document_block_spans h on h.artifact_id = s.artifact_id and h.block_id = s.held_in and h.version = s.version
