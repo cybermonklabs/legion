@@ -188,7 +188,7 @@ func (r *restartRig) createsAfterFloor(t *testing.T, gone *jetstream.ConsumerInf
 	r.reads(t, byStart)
 	again := r.restart(t)
 	if again.pull == nil || !again.start.Created || again.start.StartSeq != next {
-		t.Fatalf("the retry of the restart that found the consumer gone = %+v, want the consumer created at once at %d, after the floor of the one that is gone", again, next)
+		t.Fatalf("the start after the consumer was gone = %+v, want the consumer created at once at %d, after the floor of the one that is gone", again, next)
 	}
 	if msg, err := again.pull.Next(testwait.Context(t)); err != nil || msg.StreamSeq != next || msg.Ack() != nil {
 		t.Fatalf("the created consumer first handed over message %d, %v; want %d, the first that the session had not acknowledged", msg.StreamSeq, err, next)
@@ -1108,19 +1108,32 @@ func restartUpdateRows() []restartRow {
 			r.createsAfterFloor(t, r.goneThenCut(t))
 			requireNow(t, r, lost)
 		}},
+		{name: "the consumer is gone at the first of the two updates of the relay's restart, which then loses its connection, and another process makes one before the retry", only: consumernames.ModeFresh, want: []countedRestart{{reason: lost}}, play: func(t *testing.T, r *restartRig) {
+			gone := r.goneThenCut(t)
+			if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, gone.Config.FilterSubjects, 0); err != nil || !start.Created {
+				t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
+			}
+			r.starts(t)
+			requireNow(t, r, lost)
+		}},
+		{name: "the consumer is gone at the first of the two updates of the relay's restart, the second gets no answer, and nobody makes it", only: consumernames.ModeFresh, want: []countedRestart{{reason: lost, raises: true}}, play: func(t *testing.T, r *restartRig) {
+			r.leavesMessage(t)
+			gone, consumers := r.info(t), r.deps.consumers.consumers
+			second := "$JS.API.CONSUMER.CREATE." + bus.Stream + "." + gone.Name
+			consumers.SetRequeueFault(func() bool { r.vanishes(t); return false })
+			defer consumers.SetRequeueFault(nil)
+			consumers.SetRequeueHold(func(context.Context) error { r.stall.stall(second); return nil })
+			defer consumers.SetRequeueHold(nil)
+			r.createsAfterFloor(t, gone)
+			r.stall.stall()
+			testwait.Next(t, "the second update of the consumer that is gone to get no answer", &r.stall.dropped, func(request droppedRequest) bool { return strings.HasPrefix(request.subject, second) })
+			requireNow(t, r, lost)
+		}},
 		{name: "another process replaces the consumer between the two updates of the relay's restart", only: consumernames.ModeFresh, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
 			r.startsWhile(t, true, func() { r.replaceElsewhere(t, r.mode) })
 			requireNow(t, r, other)
 		}},
 	}
-	rows = append(rows, restartRow{name: "the consumer is gone at the first of the two updates of the relay's restart, which then loses its connection, and another process makes one before the retry", only: consumernames.ModeFresh, window: windowMadeBetweenReads, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {
-		gone := r.goneThenCut(t)
-		if start, err := r.otherProcess(t, r.mode).Ensure(testwait.Context(t), landedCreateSession, gone.Config.FilterSubjects, 0); err != nil || !start.Created {
-			t.Fatalf("the plant did not take: the other process's create = %+v, %v", start, err)
-		}
-		r.starts(t)
-		requireNow(t, r, other)
-	}})
 	for later, from := range []string{"the old one's start", "a later start"} {
 		rows = append(rows,
 			restartRow{name: "another process makes the consumer again from " + from + " between the two updates of the relay's restart", only: consumernames.ModeFixed, want: []countedRestart{{reason: other}}, play: func(t *testing.T, r *restartRig) {

@@ -525,8 +525,8 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, read
 	restore, cancel := context.WithTimeout(context.WithoutCancel(ctx), requeueRestoreWait)
 	defer cancel()
 	restored, restoreErr := s.upsert(restore, name, config, "update")
-	if gone && !errors.Is(restoreErr, jetstream.ErrConsumerDoesNotExist) {
-		if s.fresh == nil && (restoreErr != nil || !restored.Created.Equal(read.Created)) {
+	if s.fresh == nil && gone && !errors.Is(restoreErr, jetstream.ErrConsumerDoesNotExist) {
+		if restoreErr != nil || !restored.Created.Equal(read.Created) {
 			s.stepMissing(ctx, name)
 			s.setPendingStart(name, ackFloor(read)+1)
 		}
