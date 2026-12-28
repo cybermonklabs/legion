@@ -266,7 +266,7 @@ Each item below names a case, then what it runs and what must hold.
   An old daemon of `PROOF` must then serve on the copy, and the old CLI must spawn a claim on `PROOF-1` as `architect`, suspend it and resume it; where it does, each `rollback` entry the guide prints with no way back must be `standing`.
   The old CLI reads the copy's DSN from a config file of mode 0600 in the case's work directory, never from its arguments or environment.
   Controls: on a second copy the ways back run oldest first, continuing past a failure, and on a third the way back of `…258` is skipped; on each, the version and schema check or the old daemon's check must fail.
-  Where the old daemon's check passes on the copy that still records `…258`, the receipt notes it UNKNOWN: that probe cannot see the version, and only the version and schema check can fail there
+  Where the old daemon's check passes on the copy that still records `…258`, the receipt records a control check `unknown` with `control: true` and the reason: that probe cannot see the version, and only the version and schema check can fail there
 
 - `unknown-before-refusal` — an earlier check that cannot be read before a later refusal, on `suspended-claims.dump` restored
 
@@ -308,6 +308,7 @@ the binaries, each step's command, exit status, stdout, stderr, parsed result, t
 `cases/<case>/` holds each step's files and each daemon's log.
 `summary.json` names each case's verdict and receipt, and the processes that carry the run's mark (`LEGION_E2E_RUN`, [`lib/process-tree.sh`](lib/process-tree.md)'s `marked_processes`) while the server still runs, which must name at least the postmaster, and after the run stopped it, which must name none.
 
-A receipt's verdict is FAIL when a check failed, UNKNOWN when a case could not make its fixture (a daemon that did not serve, a dump that did not restore, a readback that found nothing) or ran no check, and PASS otherwise.
+A receipt's verdict is FAIL when a check failed, UNKNOWN when a case could not make its fixture (a daemon that did not serve, a dump that did not restore, a readback that found nothing), recorded a check `unknown`, or ran no check, and PASS otherwise.
+A check `unknown` with `control: true` says what a control could not see; it stays in the receipt and leaves the verdict to the case's other checks.
 The run exits 0 only when every case passed and no process of the run is left.
 It removes its work directory and every process it started at every exit.

@@ -291,6 +291,9 @@ record_check() {
   jq -nc --arg status "$1" --arg what "$2" --arg detail "${3:-}" \
     '{status: $status, what: $what} + (if $detail == "" then {} else {detail: $detail} end)' >>"$case_work/checks.jsonl"
 }
+record_control_unknown() {
+  jq -nc --arg what "$1" --arg detail "$2" '{status: "unknown", control: true, what: $what, detail: $detail}' >>"$case_work/checks.jsonl"
+}
 check() {
   local what=$1
   shift
@@ -915,7 +918,7 @@ case_exit() {
   local status=$? label pid i status_of_daemon
   trap - EXIT
   set +e
-  if [ "$status" != 0 ] && [ -z "$(jq -s 'map(select(.status == "unknown")) | length | select(. > 0)' "$case_work/checks.jsonl")" ]; then
+  if [ "$status" != 0 ] && [ -z "$(jq -s 'map(select(.status == "unknown" and (.control | not))) | length | select(. > 0)' "$case_work/checks.jsonl")" ]; then
     record_check unknown "the case stopped at an unexpected command (exit $status): ${case_failed_at:-unknown}"
   fi
   if [ -n "$migration_lock_pid" ]; then
@@ -951,7 +954,7 @@ case_exit() {
     {
       case: $case,
       verdict: (if any($checks[]; .status == "fail") then "FAIL"
-        elif ($checks | length) == 0 or any($checks[]; .status == "unknown") then "UNKNOWN"
+        elif ([$checks[] | select(.control | not)] | length) == 0 or any($checks[]; .status == "unknown" and (.control | not)) then "UNKNOWN"
         else "PASS" end),
       started: $started,
       ended: $ended,
@@ -1708,7 +1711,8 @@ case_boot_refused_mid_run() {
   case_note "control without the way back of $pause: ways back $ways_run, (d) $d_skip, (e) $e_skip"
   check "control: on a copy whose way back of $pause was skipped, (d) or (e) fails" [ "$d_skip" = fail ] || [ "$e_skip" = fail ]
   if [ "$e_skip" = pass ]; then
-    case_note "UNKNOWN: (e) passed on the copy that still records $pause, so the old daemon's probe cannot see that version; only (d) can fail there"
+    record_control_unknown "control without $pause: (e) can tell the copy that still records $pause from a rolled-back one" \
+      "(e) passed on the copy that still records $pause, so the old daemon's probe cannot see that version; only (d) can fail there"
   fi
 }
 
