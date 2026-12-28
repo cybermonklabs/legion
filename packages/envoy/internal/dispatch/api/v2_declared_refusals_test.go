@@ -59,20 +59,22 @@ func formatRoutePolicyViolations(violations []apirefusal.Violation) string {
 	return out.String()
 }
 
-// Every /api/v2 row is held to its policy (apiRoute.refusalPolicy) by the requests that reach it,
-// on a route tour of its own: each step's own request, the refusals the tour draws of each step (a
-// query key the route does not declare, each path value naming no stored object, no credential,
-// and tourRefusals), the steps of the rows OfINFRA979 marks, which the tour does not walk
-// (infra979Steps), and the refusals of a handler the tour draws none of (heldRefusals). Each
-// request carries a receiver of the violations its writes make (sendHeld), so a handler that
-// writes a code its row does not declare, or a layer of a row the rules of /api/v2 bind that
-// writes one the document does not name for it, fails the request's subtest, naming the route,
-// the scope of the write and the code. A row no request reaches fails too.
+const heldGroups = 4
+
+// Every /api/v2 row is held to its policy (apiRoute.refusalPolicy) by the requests that reach it:
+// each step's own request, the refusals the tour draws of each step (a query key the route does not
+// declare, each path value naming no stored object, no credential, and tourRefusals), the steps of
+// the rows OfINFRA979 marks, which the tour does not walk (infra979Steps), and the refusals of a
+// handler the tour draws none of (heldRefusals). Each request carries a receiver of the violations
+// its writes make (sendHeld), so a handler that writes a code its row does not declare, or a layer
+// of a row the rules of /api/v2 bind that writes one the document does not name for it, fails the
+// request's subtest, naming the route, the scope of the write and the code. A row no request
+// reaches fails too. The requests run in heldGroups subtests beside each other, each on a route
+// tour of its own, which keeps the case within the 60-second cap of a Bazel test case.
 func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 	t.Parallel()
-	tour := newRouteTour(t)
 	rows := map[string]apiRoute{}
-	for _, route := range tour.served.routes() {
+	for _, route := range readOnlyTable() {
 		if route.refusalPolicy() != nil {
 			rows[route.Method+" "+route.Pattern] = route
 		}
@@ -94,60 +96,20 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 		}
 	}
 
+	steps := slices.Concat(tourSteps(), infra979Steps())
 	first := map[string]tourStep{}
-	for _, step := range slices.Concat(tourSteps(), infra979Steps()) {
-		_, seen := first[step.route()]
-		if !seen {
+	leads := make([]bool, len(steps))
+	for index, step := range steps {
+		if _, seen := first[step.route()]; !seen {
 			first[step.route()] = step
+			leads[index] = true
 		}
-		t.Run(step.name(), func(t *testing.T) {
-			route := rowOf(t, step)
-			tour, setup := step.setup(t, tour)
-			t.Run("its own request", func(t *testing.T) {
-				if response := sendHeld(t, tour, route, setup); response.Code != step.Status {
-					t.Errorf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
-				}
-			})
-			if route.v2Bound() {
-				t.Run("an undeclared query key", func(t *testing.T) {
-					request := setup
-					request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
-					sendHeld(t, tour, route, request)
-				})
-			}
-			for _, missing := range step.Missing {
-				t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
-					request := setup
-					request.Path = maps.Clone(request.Path)
-					request.Path[missing.Param] = missing.Value
-					sendHeld(t, tour, route, request)
-				})
-			}
-			if !route.Caller.Kind.facts().noCredential {
-				t.Run("no credential", func(t *testing.T) {
-					request := setup
-					request.As = tourCaller{}
-					sendHeld(t, tour, route, request)
-				})
-			}
-			if seen {
-				return
-			}
-			for _, refusal := range heldRefusals[step.route()] {
-				t.Run(refusal.Name, func(t *testing.T) {
-					refuse(t, tour, route, refusal.Change(t, tour, setup), refusal)
-				})
-			}
-		})
 	}
 	for _, name := range slices.Sorted(maps.Keys(heldRefusals)) {
 		if _, stepped := first[name]; !stepped {
 			t.Errorf("heldRefusals names %s, which no step calls", name)
 		}
 	}
-
-	tour.walkRefusals(t, "tourRefusals", tourRefusals, first, rowOf, refuse)
-
 	var unreached []string
 	for _, name := range slices.Sorted(maps.Keys(rows)) {
 		if _, stepped := first[name]; !stepped {
@@ -158,6 +120,61 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 		t.Errorf("no request of this test reaches %d /api/v2 rows a refusal policy holds:\n\t%s\n"+
 			"Give a row the rules of /api/v2 bind its step of the route tour, and a row OfINFRA979 marks its step in infra979Steps.",
 			len(unreached), strings.Join(unreached, "\n\t"))
+	}
+
+	walked := slices.Sorted(maps.Keys(tourRefusals))
+	for group := range heldGroups {
+		t.Run(fmt.Sprintf("group %d of %d", group+1, heldGroups), func(t *testing.T) {
+			t.Parallel()
+			tour := newRouteTour(t)
+			for index := group; index < len(steps); index += heldGroups {
+				step := steps[index]
+				t.Run(step.name(), func(t *testing.T) {
+					route := rowOf(t, step)
+					tour, setup := step.setup(t, tour)
+					t.Run("its own request", func(t *testing.T) {
+						if response := sendHeld(t, tour, route, setup); response.Code != step.Status {
+							t.Errorf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
+						}
+					})
+					if route.v2Bound() {
+						t.Run("an undeclared query key", func(t *testing.T) {
+							request := setup
+							request.Query = withQueryValue(request.Query, "zz_undeclared", "1")
+							sendHeld(t, tour, route, request)
+						})
+					}
+					for _, missing := range step.Missing {
+						t.Run("{"+missing.Param+"} naming no stored object", func(t *testing.T) {
+							request := setup
+							request.Path = maps.Clone(request.Path)
+							request.Path[missing.Param] = missing.Value
+							sendHeld(t, tour, route, request)
+						})
+					}
+					if !route.Caller.Kind.facts().noCredential {
+						t.Run("no credential", func(t *testing.T) {
+							request := setup
+							request.As = tourCaller{}
+							sendHeld(t, tour, route, request)
+						})
+					}
+					if !leads[index] {
+						return
+					}
+					for _, refusal := range heldRefusals[step.route()] {
+						t.Run(refusal.Name, func(t *testing.T) {
+							refuse(t, tour, route, refusal.Change(t, tour, setup), refusal)
+						})
+					}
+				})
+			}
+			walk := map[string][]tourRefusal{}
+			for index := group; index < len(walked); index += heldGroups {
+				walk[walked[index]] = tourRefusals[walked[index]]
+			}
+			tour.walkRefusals(t, "tourRefusals", walk, first, rowOf, refuse)
+		})
 	}
 }
 
