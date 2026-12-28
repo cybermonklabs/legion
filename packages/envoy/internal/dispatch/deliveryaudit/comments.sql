@@ -140,7 +140,7 @@ owed as (
     join comment_mentions m on m.comment_id = b.id
     where m.target ~ '^(session|role):.+$'
 ),
-destinations as (
+destinations as materialized (
     select b.id as comment_id, d.subject,
            case when starts_with(d.subject, 'notifications.agent.') then substr(d.subject, length('notifications.agent.') + 1)
                 when starts_with(d.subject, 'notifications.role.') then substr(d.subject, length('notifications.role.') + 1) end as name
