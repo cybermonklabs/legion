@@ -162,6 +162,15 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	holder.holdClock = holderClock
 	holderTried := firstTryEnded(holder)
 	keeper := newIntake(tuningFor(t), keeperClient, pool, deliveryTestLeases(t, pool), keeperGitHub, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	var mergeSeq atomic.Uint64
+	var keeperRedos atomic.Int32
+	handle := keeper.handle
+	keeper.handle = func(delivery *intakeDelivery, message intakeMessage) {
+		handle(delivery, message)
+		if meta, err := message.msg.Metadata(); err == nil && meta.Sequence.Stream == mergeSeq.Load() && meta.NumDelivered > 1 {
+			keeperRedos.Add(1)
+		}
+	}
 
 	runIntake(t, holder)
 	waitFor(t, func() bool {
@@ -178,10 +187,10 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	keeperTries.standBy(t, "the keeper, while the holder held the durable", 0)
 	t.Cleanup(releaseHolder)
 
-	publishPullRequestEnvelope(t, keeperClient, "acme", "widgets", handlerFinishedNumber, map[string]string{
+	mergeSeq.Store(publishPullRequestEnvelope(t, keeperClient, "acme", "widgets", handlerFinishedNumber, map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets",
 		"number": strconv.Itoa(handlerFinishedNumber), "author": "octocat",
-	})
+	}))
 	waitFor(t, func() bool { return holderFetches.Load() >= 1 }, func() string {
 		return "the holder's handler never reached its fetch of the pull request"
 	})
@@ -205,10 +214,10 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	proxy.Restore()
 
 	waitFor(t, func() bool {
-		return keeperFetches.Load() >= 1 && deliveryAckPending(keeperClient) == 0
+		return keeperRedos.Load() >= 1 && deliveryAckPending(keeperClient) == 0
 	}, func() string {
-		return fmt.Sprintf("the process that keeps the durable fetched the pull request %d time(s) and the durable has %d message(s) outstanding, want the keeper's redo and nothing left outstanding (the holder fetched it %d time(s))",
-			keeperFetches.Load(), deliveryAckPending(keeperClient), holderFetches.Load())
+		return fmt.Sprintf("the process that keeps the durable handled the redelivered merge %d time(s) and the durable has %d message(s) outstanding, want the keeper's own handling of it and nothing left outstanding (the holder fetched the pull request %d time(s), the keeper %d)",
+			keeperRedos.Load(), deliveryAckPending(keeperClient), holderFetches.Load(), keeperFetches.Load())
 	})
 	awaitAcknowledged(t, keeperClient)
 	requireHolderHandlesNothingMore(t, pool, holder, keeper, keeperClient)
@@ -216,9 +225,13 @@ func handlerFinishedDuringTheOutage(t *testing.T, replaceConnection bool) {
 	if holderHandled := holderFetches.Load(); holderHandled != 1 {
 		t.Errorf("the process cut off fetched the pull request %d time(s), want the one handling it finished during the outage", holderHandled)
 	}
-	if keeperHandled := keeperFetches.Load(); keeperHandled != 1 {
-		t.Errorf("the process that keeps the durable fetched the pull request %d time(s), want the one redo the take-over hands it: its acknowledgement was refused over the dead link, so the message is the next holder's",
-			keeperHandled)
+	if redos := keeperRedos.Load(); redos != 1 {
+		t.Errorf("the process that keeps the durable handled the redelivered merge %d time(s), want the one redo the take-over hands it: the holder's acknowledgement was refused over the dead link, so the message is the next holder's",
+			redos)
+	}
+	if keeperFetched := keeperFetches.Load(); keeperFetched != 0 {
+		t.Errorf("the process that keeps the durable fetched the pull request %d time(s) in its redo, want none: the handling that finished during the outage stored the merge's effects, so the redo reads nothing",
+			keeperFetched)
 	}
 	if rows := storedPullRequests(t, ctx, pool, handlerFinishedNumber); rows != 1 {
 		t.Errorf("acme/widgets#%d has %d rows after both processes handled it, want 1: every write of this handler is an upsert", handlerFinishedNumber, rows)
