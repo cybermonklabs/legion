@@ -1644,6 +1644,17 @@ func (h *endsTheConnectionOf) TraceQueryStart(ctx context.Context, conn *pgx.Con
 
 func (*endsTheConnectionOf) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func (h *endsTheConnectionOf) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		h.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: queued.SQL})
+	}
+	return ctx
+}
+
+func (*endsTheConnectionOf) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (*endsTheConnectionOf) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 // A search's record names, on its bm25_read step, the path its candidate read took
 // (searchBM25Path): wide for a search of every project, and narrow for one narrowed by an author or
 // by a query's condition (searchBM25PathFor). No other step names a path. The steps are read as

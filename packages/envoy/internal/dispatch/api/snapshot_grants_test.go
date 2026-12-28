@@ -30,7 +30,9 @@ type afterTheViewerRead struct {
 }
 
 func (h *afterTheViewerRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if isViewerResolve(data.SQL) {
+	// At a cut the statement holds the cut's own lists after its marker, so its text differs from
+	// access.VisibleProjectsSQL.
+	if strings.HasPrefix(data.SQL, access.Marker+"VisibleProjectsSQL */ ") {
 		h.reads.Add(1)
 		return context.WithValue(ctx, viewerReadKey{}, true)
 	}

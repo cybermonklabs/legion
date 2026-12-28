@@ -70,6 +70,7 @@ type asOfWorld struct {
 	openQuestion, handbookAsk, deletedComment, deletedMessage string
 	resolved                                                  string
 	hidden                                                    string
+	parentOwner                                               model.SearchOwner
 }
 
 func asOfWrite(t testing.TB, handler http.Handler, method, target string, body any, login string) *httptest.ResponseRecorder {
@@ -130,6 +131,7 @@ func seedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *a
 		"spec": "# Spec\n\nThe parent's spec, as first written.\n", "advances": []string{asOfKeptPriority},
 	})
 	w.parent, w.spec = parent.Key, parent.PrimaryArtifactID
+	w.parentOwner = model.SearchOwner{Kind: "issue", Key: parent.Key, Title: "Read the past as it was", Status: "triage"}
 	w.child = asOfIssue(t, handler, map[string]any{
 		"project": asOfProject, "title": "A child that waits on the blocker", "parent": w.parent,
 		"blocked_by": []string{w.other}, "labels": []string{"child"},
@@ -361,6 +363,15 @@ type asOfFixedSearchHit struct {
 	id      string
 	rank    float64
 	snippet string
+	owner   model.SearchOwner
+	href    string
+}
+
+func (w *asOfWorld) hitOfTheParent(kind, id, snippet string) asOfFixedSearchHit {
+	return asOfFixedSearchHit{
+		kind: kind, id: id, rank: 0.0014903130101375892, snippet: snippet,
+		owner: w.parentOwner, href: "/issues/" + w.parent + "/" + kind + "s/" + id,
+	}
 }
 
 type asOfKnownMatch struct {
@@ -386,20 +397,20 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 				target: path + "?" + url.Values{"q": {asOfSearchWord}, "keywords_only": {"true"}}.Encode(),
 				hidden: true,
 				fixedSearch: func(caller asOfReader) []asOfFixedSearchHit {
-					comments := []asOfFixedSearchHit{{
-						kind: "comment", id: w.threadRoot, rank: 0.0014903130101375892,
-						snippet: "The <mark>lighthouse</mark> keeps its first log, corrected before the cut.",
-					}}
+					comments := []asOfFixedSearchHit{w.hitOfTheParent("comment", w.threadRoot,
+						"The <mark>lighthouse</mark> keeps its first log, corrected before the cut.")}
 					if caller.login == brokerTestPerson {
-						comments = append(comments, asOfFixedSearchHit{
-							kind: "comment", id: w.hidden, rank: 0.0014903130101375892,
-							snippet: "The <mark>lighthouse</mark> notes its author keeps to herself.",
-						})
+						comments = append(comments, w.hitOfTheParent("comment", w.hidden,
+							"The <mark>lighthouse</mark> notes its author keeps to herself."))
 					}
 					slices.SortFunc(comments, func(a, b asOfFixedSearchHit) int { return strings.Compare(a.id, b.id) })
 					return append(comments, asOfFixedSearchHit{
 						kind: "document", id: w.handbook, rank: 0.0014903130101375892,
 						snippet: "# Handbook\n\nThe <mark>lighthouse</mark> handbook.\n",
+						owner: model.SearchOwner{
+							Kind: "document", Project: asOfProject, Slug: w.handbookSlug, ArtifactID: w.handbook, Name: "handbook.md",
+						},
+						href: "/projects/" + asOfProject + "/documents/" + w.handbookSlug + "?q=" + asOfSearchWord,
 					})
 				},
 				knownMatches: func(caller asOfReader) []asOfKnownMatch {
@@ -421,10 +432,8 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 			{
 				target: path + "?" + url.Values{"q": {asOfEditedMessageWord}, "keywords_only": {"true"}}.Encode(),
 				fixedSearch: func(asOfReader) []asOfFixedSearchHit {
-					return []asOfFixedSearchHit{{
-						kind: "message", id: w.editedMessage, rank: 0.0014903130101375892,
-						snippet: "The draft as edited before the cut: a <mark>plover</mark>.",
-					}}
+					return []asOfFixedSearchHit{w.hitOfTheParent("message", w.editedMessage,
+						"The draft as edited before the cut: a <mark>plover</mark>.")}
 				},
 				knownMatches: func(asOfReader) []asOfKnownMatch {
 					return []asOfKnownMatch{{field: "world.editedMessage", kind: "message", id: w.editedMessage}}
@@ -434,10 +443,8 @@ func asOfSearchReads(path string) func(w *asOfWorld) []asOfRead {
 				target:   path + "?" + url.Values{"q": {asOfResolvedQuestionWord}, "keywords_only": {"true"}}.Encode(),
 				resolved: true,
 				fixedSearch: func(asOfReader) []asOfFixedSearchHit {
-					return []asOfFixedSearchHit{{
-						kind: "ask", id: w.resolved, rank: 0.0014903130101375892,
-						snippet: "Does the <mark>osprey</mark> survey go first? Yes No  ",
-					}}
+					return []asOfFixedSearchHit{w.hitOfTheParent("ask", w.resolved,
+						"Does the <mark>osprey</mark> survey go first? Yes No  ")}
 				},
 				knownMatches: func(asOfReader) []asOfKnownMatch {
 					return []asOfKnownMatch{{field: "world.resolved", kind: "ask", id: w.resolved}}
@@ -991,6 +998,12 @@ func fixedSearchProblems(route string, cut asof.Cut, world *asOfWorld, read asOf
 		}
 		if got.Snippet != want.snippet {
 			problems = append(problems, fmt.Sprintf("/results/%d/snippet is %q as of the cut, want %q", index, got.Snippet, want.snippet))
+		}
+		if got.Owner != want.owner {
+			problems = append(problems, fmt.Sprintf("/results/%d/owner is %+v as of the cut, want %+v", index, got.Owner, want.owner))
+		}
+		if got.Href != want.href {
+			problems = append(problems, fmt.Sprintf("/results/%d/href is %q as of the cut, want %q", index, got.Href, want.href))
 		}
 	}
 	return problems
