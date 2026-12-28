@@ -71,11 +71,11 @@ func (s *DispatchSessionAccess) Request(ctx context.Context, request DispatchSes
 	reply := DispatchSessionAccessReplyPrefix + strings.TrimPrefix(nats.NewInbox(), nats.InboxPrefix)
 	sub, err := conn.SubscribeSync(reply)
 	if err != nil {
-		return answer, err
+		return answer, Reconnecting(err)
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 	if err := conn.PublishRequest(DispatchSessionAccessSubject, reply, data); err != nil {
-		return answer, err
+		return answer, Reconnecting(err)
 	}
 	msg, err := sub.NextMsgWithContext(ctx)
 	if err != nil {

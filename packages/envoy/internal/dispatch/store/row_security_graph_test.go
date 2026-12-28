@@ -129,7 +129,7 @@ func TestGraphForwardReaderGrantsMatchCanonicalHelper(t *testing.T) {
 func TestRelationshipMigrationPrefixesPreserveInstalledGoingSources(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := openMigratedTestStore(t, 20261225193641)
+	database := openMigratedTestStore(t, 20261225194000)
 	graphRelationshipExec(t, database.Pool, `
 		insert into people (email) values ('going-prefix@example.com') on conflict do nothing;
 		insert into projects (key, name, default_assignee, owner, visibility) values
@@ -139,13 +139,13 @@ func TestRelationshipMigrationPrefixesPreserveInstalledGoingSources(t *testing.T
 		insert into issues (key, project_key, number, title, created_by, rank)
 		values ('GOINGA-1', 'GOINGA', 1, 'Recorded source', '{"kind":"user","id":"going-prefix@example.com"}', 'a')
 	`)
-	previous := 20261225193641
+	previous := 20261225194000
 	type goingRows struct {
 		requestID, runID string
 	}
 	var retained []goingRows
 	for index, version := range []int{
-		20261225193641,
+		20261225194000,
 		20261225204641,
 		20261225210000,
 		20261225225141,

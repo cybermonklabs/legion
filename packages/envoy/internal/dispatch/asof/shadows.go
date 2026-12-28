@@ -1,14 +1,26 @@
 package asof
 
-import "strings"
+import (
+	"slices"
+	"strings"
+	"time"
+)
 
 // shadow is the definition of one table at a cut. Definition gives a statement that answers
 // every column of Table, by name and type, as the table stood at the cut whose timestamptz
 // literal it is given. Inside a definition every base table has its schema (public.events), so
-// no shadow reads another shadow of the same WITH list by its name.
+// no shadow reads another shadow of the same WITH list by its name. Definition writes that
+// literal as it is given, or not at all, since shadowList calls no Definition: it writes each
+// shadow from its template (shadowTemplates), made once from Definition's text.
+//
+// Listed, where a table has one, is the same table for a statement that names the items it reads (ListAsks,
+// ListComments): a definition that takes their states from the WITH member that List writes. It writes the
+// literal as Definition does, for a template of its own (listedTemplates).
 type shadow struct {
 	Table      string
 	Definition func(cut string) string
+	List       *itemList
+	Listed     func(cut string) string
 }
 
 // shadows are the shadowed tables, in the order Shadows writes them. Each one is the plan's
@@ -29,11 +41,11 @@ var shadows = [...]shadow{
 	{Table: "issue_components", Definition: issueComponentsShadow},
 	{Table: "priority_tuples", Definition: priorityTuplesShadow},
 	{Table: "projects", Definition: projectsShadow},
-	{Table: "asks", Definition: asksShadow},
+	{Table: "asks", Definition: asksShadow, List: &listedAsks, Listed: listedAsksShadow},
 	{Table: "ask_followers", Definition: askFollowersShadow},
-	{Table: "comments", Definition: commentsShadow},
+	{Table: "comments", Definition: commentsShadow, List: &listedComments, Listed: listedCommentsShadow},
 	{Table: "messages", Definition: messagesShadow},
-	{Table: "comment_deliveries", Definition: commentDeliveriesShadow},
+	{Table: "comment_deliveries", Definition: commentDeliveriesShadow, List: &listedComments, Listed: listedCommentDeliveriesShadow},
 	{Table: "message_deliveries", Definition: messageDeliveriesShadow},
 	{Table: "artifacts", Definition: artifactsShadow},
 	{Table: "artifact_retirements", Definition: artifactRetirementsShadow},
@@ -66,6 +78,43 @@ func ShadowedTables() []string {
 		tables[index] = shadows[index].Table
 	}
 	return tables
+}
+
+const cutSentinel = "\x00cut\x00"
+
+type shadowTemplate struct {
+	parts  []string
+	length int
+}
+
+var shadowTemplates, listedTemplates = func() (templates, listed [len(shadows)]shadowTemplate) {
+	for index, s := range shadows {
+		templates[index] = templateOf(s)
+		if s.Listed != nil {
+			listed[index] = templateOf(shadow{Table: s.Table, Definition: s.Listed})
+		}
+	}
+	return templates, listed
+}()
+
+func templateOf(s shadow) shadowTemplate {
+	parts := strings.Split(s.Definition(cutSentinel), cutSentinel)
+	for _, part := range parts {
+		if strings.IndexByte(part, 0) >= 0 {
+			panic("asof: the shadow of " + s.Table + " writes its cut in a form other than the literal it is given")
+		}
+	}
+	first := CutAt(time.Time{}).Literal()
+	if strings.Join(parts, first) != s.Definition(first) {
+		panic("asof: the shadow of " + s.Table + " at " + first + " is not its template at that cut")
+	}
+	parts[0] = s.Table + " as not materialized (" + parts[0]
+	parts[len(parts)-1] += ")"
+	template := shadowTemplate{parts: parts}
+	for _, part := range parts {
+		template.length += len(part)
+	}
+	return template
 }
 
 // createdByTheCut is the shadow of an append-only table: each row whose insert began at or before
@@ -192,7 +241,8 @@ func historyEventsCount(post string, own postStates, cut string) string {
 //
 // A shadow names one item for each row it answers, since its definition does not know which rows the
 // statement around it asks for, so it calls the function once for each such row. A statement that is
-// given its ids names them all in one call (AskEventsAtCut, stateAroundTheCut).
+// given its ids names them all in one call (AskEventsAtCut, AskFollowersAt, stateAroundTheCut), and so
+// does one that says which items it reads (ListAsks, ListComments).
 func ownEvents(keys, ids, types string) string {
 	return `select e.* from (
 				select e.id, e.type, e.created_at, e.payload, e.actor from public.events e
@@ -203,25 +253,101 @@ func ownEvents(keys, ids, types string) string {
 
 func itemID(id string) string { return "array[" + id + "::text]" }
 
-type postStates struct{ keys, states, rewrites string }
+type postStates struct{ keys, states, creates, rewrites string }
 
 func (own postStates) events(ids string) string { return ownEvents(own.keys, ids, own.states) }
 
-// rewriteAfterCut is the select of the id and the created_at of the first edit or delete event
-// after the cut (cut, a timestamptz literal or parameter) of the post whose row the alias post
-// names; it answers no row where the post has none. It tests the type and the time, orders and
-// limits outside the read of the post's events (ownEvents).
-func rewriteAfterCut(post string, own postStates, cut string) string {
-	return `select r.id, r.created_at from (` + own.events(itemID(post+".id")) + `) r
-		where r.type in ` + own.rewrites + ` and r.created_at > ` + cut + `
-		order by r.id limit 1`
+// postAtCut is the select of one row from one read of the events of the post whose row the alias post names: whether its
+// creating event began at or before the cut (cut, a timestamptz literal or parameter), the payload of its newest event
+// then, and the id and the created_at of its first edit or delete after the cut. A post without such an event has null
+// there.
+func postAtCut(post string, own postStates, cut string) string {
+	return `with own as materialized (` + own.events(itemID(post+".id")) + `)
+		select exists (select from own r where r.type in ` + own.creates + ` and r.created_at <= ` + cut + `) as created,
+			newest.payload, rewrite.id as rewrite_id, rewrite.created_at as rewritten_at
+		from (select) one
+		left join (select r.payload from own r where r.created_at <= ` + cut + ` order by r.id desc limit 1) newest on true
+		left join (
+			select r.id, r.created_at from own r
+			where r.type in ` + own.rewrites + ` and r.created_at > ` + cut + `
+			order by r.id limit 1
+		) rewrite on true`
+}
+
+func (own postStates) stateAtCut(cut string) string {
+	return `jsonb_build_array(
+			coalesce(bool_or(ev.type in ` + own.creates + ` and ev.created_at <= ` + cut + `), false),
+			max(ev.id) filter (where ev.created_at <= ` + cut + `),
+			min(ev.id) filter (where ev.type in ` + own.rewrites + ` and ev.created_at > ` + cut + `),
+			count(*) filter (where ev.type in ` + own.rewrites + ` and ev.created_at >= ` + postHistoryBegan + ` and ev.created_at <= ` + cut + `))`
+}
+
+func listedPostAtCut(state string) string {
+	return `select known.created, newest.payload, rewrite.id as rewrite_id, rewrite.created_at as rewritten_at, known.rows_before
+		from (
+			select (held.state->>0)::boolean as created, (held.state->>1)::bigint as newest,
+				(held.state->>2)::bigint as rewrite, (held.state->>3)::bigint as rows_before
+			from (select ` + state + ` as state offset 0) held offset 0
+		) known
+		left join lateral (select e.payload from public.events e where e.id = known.newest limit 1) newest on true
+		left join lateral (select e.id, e.created_at from public.events e where e.id = known.rewrite limit 1) rewrite on true`
+}
+
+type itemList struct {
+	start, name string
+	events      func(ids string) string
+	state       func(cut string) string
+}
+
+const listEnd = ` in one call */`
+
+var (
+	listedAsks = itemList{
+		start: `/* the asks of `, name: "ask_states_at_the_cut", events: askEvents, state: askStateAtCut,
+	}
+	listedComments = itemList{
+		start: `/* the comments of `, name: "comment_states_at_the_cut", events: commentStates.events, state: commentStates.stateAtCut,
+	}
+)
+
+func (l *itemList) idsIn(sql string) string {
+	_, rest, _ := strings.Cut(sql, l.start)
+	ids, _, _ := strings.Cut(rest, listEnd)
+	return ids
+}
+
+// member writes one jsonb object from the id of each listed item to its state, which stateOf reads by its key. A row
+// for each item would have to be joined, and PostgreSQL expects so few of them that it can read them all for each row.
+// What reads a state casts its parts behind an offset 0: under the policy on events, a comparison with an expression may
+// search no index.
+func (l *itemList) member(ids, cut string) string {
+	listed := `(select listed.ids from ` + l.name + `_ids listed)`
+	return l.name + `_ids as materialized (select ` + ids + ` as ids),
+	` + l.name + ` as materialized (
+		select coalesce(jsonb_object_agg(item.id, item.state), '{}') as states
+		from (
+			select ev.item as id, ` + l.state(cut) + ` as state
+			from (
+				select named.item, null::bigint as id, null::text as type, null::timestamptz as created_at
+				from unnest(` + listed + `) named(item) where named.item is not null
+				union all
+				select own.payload->>'id', own.id, own.type, own.created_at from (` + l.events(listed) + `) own
+			) ev
+			group by ev.item
+		) item
+	)`
+}
+
+func (l *itemList) stateOf(id, cut string) string {
+	states := `(select listed.states from ` + l.name + ` listed)`
+	return `(case when ` + states + ` ? ` + id + `::text then ` + states + `->` + id + `::text
+			else (select ` + l.state(cut) + ` from (` + l.events(itemID(id)) + `) ev) end)`
 }
 
 // postBodyAtCut is the body a comment or a message had at the cut, by decision 2's one clock,
 // the events'. post is the row's alias and column post_body_history's column that names it;
-// newest is the alias of its newest state event at the cut and later the alias of its first
-// edit or delete event after the cut (rewriteAfterCut; each with no row when there is none);
-// own is the kind of post whose events they are. A post deleted at any time reads with no body
+// past is the alias of what its events say of it (postAtCut); rowsBefore is the number of its
+// history rows at the cut (historyEventsCount). A post deleted at any time reads with no body
 // (decision 14), as the present read gives it.
 //
 //   - No edit or delete after the cut: the row's body.
@@ -232,17 +358,17 @@ func rewriteAfterCut(post string, own postStates, cut string) string {
 //   - An edit made before that history began (no row holds what it replaced): the body of the
 //     newest event at the cut, unless that event cut it at 32,000 UTF-16 units
 //     (body_truncated), which the answer names absent (reason T).
-func postBodyAtCut(post, column, newest, later string, own postStates, cut string) string {
+func postBodyAtCut(post, column, past, rowsBefore string) string {
 	return `case
 			when ` + post + `.deleted_at is not null then ''
-			when ` + later + `.id is null then ` + post + `.body
-			when ` + later + `.created_at >= ` + postHistoryBegan + ` then coalesce((
+			when ` + past + `.rewrite_id is null then ` + post + `.body
+			when ` + past + `.rewritten_at >= ` + postHistoryBegan + ` then coalesce((
 				select h.body from public.post_body_history h
 				where h.` + column + ` = ` + post + `.id
 				order by h.edited_at, h.id
-				offset ` + historyEventsCount(post, own, cut) + ` limit 1), '')
-			when coalesce((` + newest + `.payload->>'body_truncated')::boolean, false) then ''
-			else coalesce(` + newest + `.payload->>'body', '')
+				offset ` + rowsBefore + ` limit 1), '')
+			when coalesce((` + past + `.payload->>'body_truncated')::boolean, false) then ''
+			else coalesce(` + past + `.payload->>'body', '')
 		end`
 }
 
@@ -264,25 +390,52 @@ func Shadows(cut Cut, tables ...string) string {
 			named[index] = true
 		}
 	}
-	return shadowList(cut, &named)
+	return shadowList(cut, &named, "")
 }
 
 // shadowList is the body of a WITH list that holds the shadow of each table that named marks, by
-// its place in shadows.
-func shadowList(cut Cut, named *[len(shadows)]bool) string {
+// its place in shadows, in the form of Listed where sql names the items it reads.
+func shadowList(cut Cut, named *[len(shadows)]bool, sql string) string {
 	literal := cut.Literal()
-	var list strings.Builder
+	var written []*itemList
+	var members [len(shadows)]string
+	var templates [len(shadows)]*shadowTemplate
+	length := 0
 	for index := range shadows {
 		if !named[index] {
+			continue
+		}
+		if length > 0 {
+			length += len(",\n")
+		}
+		template := &shadowTemplates[index]
+		if items := shadows[index].List; items != nil {
+			if ids := items.idsIn(sql); ids != "" {
+				template = &listedTemplates[index]
+				if !slices.Contains(written, items) {
+					written = append(written, items)
+					members[index] = items.member(ids, literal) + ",\n"
+				}
+			}
+		}
+		templates[index] = template
+		length += len(members[index]) + template.length + (len(template.parts)-1)*len(literal)
+	}
+	var list strings.Builder
+	list.Grow(length)
+	for index, template := range templates {
+		if template == nil {
 			continue
 		}
 		if list.Len() > 0 {
 			list.WriteString(",\n")
 		}
-		list.WriteString(shadows[index].Table)
-		list.WriteString(" as not materialized (")
-		list.WriteString(shadows[index].Definition(literal))
-		list.WriteString(")")
+		list.WriteString(members[index])
+		list.WriteString(template.parts[0])
+		for _, part := range template.parts[1:] {
+			list.WriteString(literal)
+			list.WriteString(part)
+		}
 	}
 	return list.String()
 }
@@ -324,11 +477,6 @@ func equalFoldASCII(word, name string) bool {
 // machinery, which decides how a read runs. The relation inventory test of the shadows admits
 // these tables with no shadow.
 var MachineryTables = map[string]string{
-	"embeddings_project_key_backfill": "It records how far the fill of embeddings.project_key went. " +
-		"That progress selects the statement of a meaning search, at the present and at a cut " +
-		"(api/search.go, meaningStatementFor and meaningStatementAtACut), and whether the present's issue arm " +
-		"reads the issue vectors the fill has not labelled (api/search.go, searchLabelFillDone). " +
-		"It holds no Dispatch content.",
 	"issue_task_progress_rules": "It holds, for each issue, the version and the rule its present stored task count was read by. " +
 		"That stamp validates the reading rule of the present cached count, at the present and at a cut " +
 		"(docs.TaskProgressDrift, which api's tasksAtTheCutStatement reads), where the shadows of artifacts and artifact_versions " +
@@ -366,9 +514,9 @@ var CutReadTables = map[string]string{
 		"the transaction that stores a direct Send writes its key, and no write changes or deletes it after it.",
 	"document_blocks": "Only the nodes of a document whose newest version at the cut is its present newest version: " +
 		"a search at a cut leaves out the href of an ask hit whose typed block is in a document that changed after the cut.",
-	"document_block_texts": "Only the rows of the document's version at the cut, " +
-		"for a version that document_indexed_versions holds.",
-	"document_indexed_versions": "Only the rows of the document's version at the cut.",
+	"document_block_texts": "Only the newest text of each block at or before the document's version at the cut, " +
+		"where document_indexed_versions holds that version.",
+	"document_indexed_versions": "Only whether the document's version at the cut is indexed.",
 	"document_search":           "Only the documents whose newest version at the cut is their present newest version.",
 	"embeddings": "Only the windows of items that did not change after the cut, " +
 		"embedded at or before the cut.",
@@ -389,4 +537,9 @@ var CutReadTables = map[string]string{
 		"as the version of the highest event_seq of those that started at or before the cut, the same version " +
 		"(api's searchAsOfVersionThen).",
 	"search_text_versions_spec": "Only through store.TextVersions.SQL(), for the rows of search_text_versions it names.",
+	"text_trees": "Only the tree of a text the read shapes, keyed by that text's sum, in the display mode it reads it in, " +
+		"at the display-tree version this build reads (api's displayTreeReader.storedTrees, through texttrees.Table.ReadKeys): " +
+		"a tree is a function of its text alone and no write changes the tree of a sum, so a tree is as true to the cut as its text, " +
+		"and an answer that leaves out a text it read as it stands now leaves out its tree with it (the block a reply names, " +
+		"api's replyBlocksAtTheCut).",
 }

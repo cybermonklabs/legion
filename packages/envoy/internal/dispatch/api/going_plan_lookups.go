@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -46,7 +45,7 @@ func (s *server) goingPlanBackend(ctx context.Context, q queryer, person model.A
 	if err != nil {
 		return nil, err
 	}
-	b.inherits = !viewerSeesEveryRow(b.viewer)
+	b.inherits = !access.SeesEveryRow(b.viewer)
 	return b, nil
 }
 
@@ -78,6 +77,7 @@ func goingVisibilityActor(actor model.Actor) model.Actor {
 }
 
 func (b *planBackend) Authorize(ctx context.Context, change agentwire.PlanChange, earlier []goingplan.Row) error {
+	ctx = withHeldViewer(ctx, b.viewer)
 	var args struct {
 		Issue    string `json:"issue"`
 		Artifact string `json:"artifact"`
@@ -390,37 +390,12 @@ func holderActor(holder goingplan.Holder) model.Actor {
 	return actor
 }
 
-var planSessionsStatement = `select listed.id, listed.recorded or ` + access.EveryProjectClause("$2") + ` from (` + access.RosterSessionsSQL + `) listed`
-
 func (b *planBackend) hidesSession(ctx context.Context, actors []model.Actor) (func(model.Actor) bool, error) {
-	if viewerSeesEveryRow(b.viewer) {
-		return func(model.Actor) bool { return false }, nil
+	hides, err := hiddenAgents(ctx, b.q, b.viewer, workflowActors(actors))
+	if err != nil {
+		return nil, err
 	}
-	var ids []string
-	for _, actor := range actors {
-		if actor.Kind == "session" {
-			ids = append(ids, actor.ID)
-		}
-	}
-	seen := make(map[string]bool, len(ids))
-	if len(ids) > 0 {
-		rows, err := b.q.Query(ctx, planSessionsStatement, ids, b.visibility)
-		if err != nil {
-			return nil, fmt.Errorf("query the sessions a plan's person sees: %w", err)
-		}
-		var id string
-		var shown bool
-		if _, err := pgx.ForEachRow(rows, []any{&id, &shown}, func() error {
-			seen[id] = shown
-			return nil
-		}); err != nil {
-			return nil, fmt.Errorf("read the sessions a plan's person sees: %w", err)
-		}
-	}
-	seesProject := func(project string) bool { return slices.Contains(b.viewer.Sees, project) }
-	return func(actor model.Actor) bool {
-		return actor.Kind == "session" && (!seen[actor.ID] || hidesDispatchActor(actor, "", seesProject))
-	}, nil
+	return func(actor model.Actor) bool { return hides(workflowActor(actor)) }, nil
 }
 
 func (b *planBackend) admit(ctx context.Context, plan *goingplan.Plan) error {

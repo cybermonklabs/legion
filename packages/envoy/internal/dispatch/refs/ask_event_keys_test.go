@@ -91,7 +91,6 @@ func TestAskNodesKeepLatestReadableEditAcrossABatch(t *testing.T) {
 	t.Parallel()
 	fixture := seedAskEdits(t)
 	request := storetest.Request(t, fixture.database)
-	who := model.Actor{Kind: "user", ID: "alice"}
 	targets := make([]Target, 0, len(fixture.ids)+3)
 	for _, id := range fixture.ids {
 		targets = append(targets, Target{Kind: "ask", ID: id})
@@ -100,7 +99,8 @@ func TestAskNodesKeepLatestReadableEditAcrossABatch(t *testing.T) {
 		Target{Kind: "ask", ID: strings.ToUpper(fixture.ids[0])},
 		Target{Kind: "ask", ID: "00000000-0000-4000-8000-0000000000e9"})
 	for _, open := range []bool{false, true} {
-		ctx := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: open, Sees: []string{"AEDIT"}})
+		viewer := store.Viewer{Person: "alice", Open: open, Sees: []string{"AEDIT"}}
+		ctx, who := store.WithViewer(t.Context(), viewer), actorOf(viewer)
 		nodes, err := Nodes(ctx, request.Pool, who, targets)
 		if err != nil {
 			t.Fatal(err)
@@ -167,7 +167,7 @@ func TestAskNodesKeepLatestReadableEditAcrossABatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, owner := range []store.Queryer{fixture.database.Pool, ownerTx} {
-		nodes, err := Nodes(t.Context(), owner, who, targets)
+		nodes, err := Nodes(t.Context(), owner, model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}, targets)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -194,7 +194,8 @@ func TestAskNodeEditLookupReadsEventKeysOnceForTheBatch(t *testing.T) {
 	if _, err := tx.Exec(ctx, `analyze events`); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.SetViewer(ctx, tx, store.Viewer{Person: "alice", Open: true, Sees: []string{"AEDIT"}}); err != nil {
+	viewer := store.Viewer{Person: "alice", Open: true, Sees: []string{"AEDIT"}}
+	if err := store.SetViewer(ctx, tx, viewer); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `set local role dispatch_app`); err != nil {
@@ -202,7 +203,7 @@ func TestAskNodeEditLookupReadsEventKeysOnceForTheBatch(t *testing.T) {
 	}
 	recorder := &statementRecorder{Queryer: tx}
 	nodes := make(map[[2]string]resolvedNode)
-	if err := loadAskNodes(ctx, recorder, model.Actor{Kind: "user", ID: "alice"}, "ask", false, noScopes, fixture.ids, nodes); err != nil {
+	if err := loadAskNodes(ctx, recorder, actorOf(viewer), "ask", false, noScopes, fixture.ids, nodes); err != nil {
 		t.Fatal(err)
 	}
 	if len(recorder.statements) != 1 || len(nodes) != 4 {

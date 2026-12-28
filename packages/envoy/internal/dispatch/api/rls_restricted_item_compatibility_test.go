@@ -163,7 +163,7 @@ func (world *compatibilityWorld) requireHiddenCompatibilityState(t *testing.T, r
 
 func TestARestrictedMemberOpensOnlyItsOwnReadableSearchAtItsOriginalRank(t *testing.T) {
 	t.Parallel()
-	world := newCompatibilityWorld(t, true)
+	world := newRestrictedCompatibilityWorld(t, true)
 	world.makeUnrelatedPrivate(t)
 	projects := []string{compatibilityAdmitted}
 	world.restrictedCaller(t, projects, false)
@@ -207,7 +207,7 @@ func TestARestrictedMessagePartyAcceptsAndWritesBothMessageMarks(t *testing.T) {
 	t.Parallel()
 	for _, version := range []string{"/api/v1", "/api/v2"} {
 		t.Run(version, func(t *testing.T) {
-			world := newCompatibilityWorld(t, true)
+			world := newRestrictedCompatibilityWorld(t, true)
 			caller := world.restrictedCaller(t, []string{compatibilityAdmitted}, true)
 			root := createdID(t, dispatchRequest(t, world.tour.handler, http.MethodPost, "/api/v1/agents/"+tourRecipient+"/messages",
 				map[string]any{"body": "The restricted person's own direct message.", "delivery": "aside"}, compatibilityRestricted))
@@ -312,7 +312,7 @@ func requireHiddenCompatibilityOrder(t *testing.T, route apiRoute, worlds []*com
 
 func TestHiddenRestrictedSearchAndMessageMarksRefuseBeforeBodyAndKeyClaim(t *testing.T) {
 	t.Parallel()
-	worlds := []*compatibilityWorld{newCompatibilityWorld(t, false), newCompatibilityWorld(t, true)}
+	worlds := []*compatibilityWorld{newRestrictedCompatibilityWorld(t, false), newRestrictedCompatibilityWorld(t, true)}
 	projects := []string{compatibilityAdmitted}
 	var targets [2]map[string]string
 	var callers [2]tourCaller

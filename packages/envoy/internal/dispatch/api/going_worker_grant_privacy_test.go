@@ -39,6 +39,11 @@ func TestGoingWorkerWritesCheckARevokedGrantWhereARowCanBeHidden(t *testing.T) {
 			seedExec(t, database, "a restricted owner", `insert into people (email, member_kind) values ('alice', 'restricted')
 				on conflict (email) do update set member_kind = excluded.member_kind`)
 		}},
+		{name: "an owner of a kind that nobody knows", refused: true, hide: func(t *testing.T, database *store.Store) {
+			seedExec(t, database, "allow another kind", `alter table people drop constraint people_member_kind_check`)
+			seedExec(t, database, "an owner of another kind", `insert into people (email, member_kind) values ('alice', 'guest')
+				on conflict (email) do update set member_kind = excluded.member_kind`)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

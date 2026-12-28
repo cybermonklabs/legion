@@ -139,6 +139,7 @@ func TestSettersWaitWithoutHoldingProjectOrMemberMutationLocks(t *testing.T) {
 			r := newGuardRig(t)
 			_, err := r.db.Pool.Exec(t.Context(), `insert into people(email, member_kind) values ('reader@example.com', 'full')`)
 			require.NoError(t, err)
+			storetest.TurnRowSecurityOn(t, r.db)
 			tx := beginGuardTx(t, r.db)
 			done := runGuardCall(func() error {
 				if setter == "project" {

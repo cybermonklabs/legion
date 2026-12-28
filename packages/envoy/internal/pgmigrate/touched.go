@@ -32,9 +32,13 @@ var touchedTablePatterns = []struct {
 	{regexp.MustCompile(`(?is)\bupdate\s+(?:only\s+)?([\w."]+)(?:\s+(?:as\s+)?[\w"]+)?\s+set\b`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)`), writesRows, nil},
-	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, nil},
+	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?((?:only\s+)?[\w."]+(?:\s*,\s*(?:only\s+)?[\w."]+)*)`), 0, nil},
 	{regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`), 0, nil},
 }
+
+// touchedPolicyPattern finds the tables whose policies a statement changes. That locks a partitioned table without its
+// partitions.
+var touchedPolicyPattern = regexp.MustCompile(`(?is)\b(?:create|alter|drop)\s+policy\s+(?:if\s+exists\s+)?[\w."]+\s+on\s+([\w."]+)`)
 
 func alterTableTouch(sql string, tokens []sqlToken) touch {
 	r := headReader{sql: sql, tokens: tokens}
@@ -126,6 +130,9 @@ func matchedTouches(sql string, includeRowWrites bool) (string, []touch) {
 			out = append(out, touch{name: name, writes: form.writes})
 		}
 	}
+	for _, name := range matchedNames(code, touchedPolicyPattern, nil) {
+		out = append(out, touch{name: name, only: true})
+	}
 	return code, out
 }
 
@@ -137,6 +144,8 @@ func indexMatches(code string) []string {
 	return out
 }
 
+var onlyBeforeName = regexp.MustCompile(`(?i)^only\s+`)
+
 func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []string {
 	var names []string
 	for _, match := range pattern.FindAllStringSubmatch(code, -1) {
@@ -145,7 +154,7 @@ func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []str
 			continue
 		}
 		for _, raw := range raws {
-			name := normalizeMatchedName(strings.TrimSpace(raw))
+			name := normalizeMatchedName(onlyBeforeName.ReplaceAllString(strings.TrimSpace(raw), ""))
 			if name != "" {
 				names = append(names, name)
 			}

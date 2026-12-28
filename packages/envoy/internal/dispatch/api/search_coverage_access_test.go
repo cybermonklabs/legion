@@ -18,21 +18,14 @@ func TestTheSearchCoverageRouteRefusesAViewerWhoMayNotReadEveryProject(t *testin
 	f.project(t, "COVEROPEN")
 	f.project(t, "COVERHIDE")
 	f.makePrivate(t, "COVERHIDE")
-	for _, stage := range []string{"before the first fill", "after the first fill"} {
-		if stage == "after the first fill" {
-			fillCoverageCounts(t, f.database)
+	for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
+		response := f.send(t, http.MethodGet, path, nil, accessFull)
+		wantAccess(t, "an incomplete viewer's report", response, http.StatusNotFound, apicode.NotFound)
+		if !strings.Contains(response.Body.String(),
+			"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project") {
+			t.Errorf("the refusal changed main's message: %s", response.Body.String())
 		}
-		for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
-			response := f.send(t, http.MethodGet, path, nil, accessFull)
-			wantAccess(t, stage+", an incomplete viewer's report", response, http.StatusNotFound, apicode.NotFound)
-			if !strings.Contains(response.Body.String(),
-				"no search coverage report is this credential's to read: the report counts the items of every project, and this credential may not read every project") {
-				t.Errorf("%s: the refusal changed main's message: %s", stage, response.Body.String())
-			}
-			if stage == "after the first fill" {
-				wantAccess(t, "a complete viewer's report", f.send(t, http.MethodGet, path, nil, accessOwner), http.StatusOK, apicode.Code{})
-			}
-		}
+		wantAccess(t, "a complete viewer's report", f.send(t, http.MethodGet, path, nil, accessOwner), http.StatusOK, apicode.Code{})
 	}
 	requests, err := store.OpenRequestStore(t.Context(), f.database)
 	if err != nil {
@@ -52,7 +45,6 @@ func TestCoverageCountersPassOnlyTheProjectsTheViewerSees(t *testing.T) {
 	f.project(t, "COUNTHIDE")
 	createSearchIssue(t, f.handler, "COUNTHIDE", "Another hidden coverage item", "")
 	f.makePrivate(t, "COUNTHIDE")
-	fillCoverageCounts(t, f.database)
 	requests, err := store.OpenRequestStore(t.Context(), f.database)
 	if err != nil {
 		t.Fatal(err)

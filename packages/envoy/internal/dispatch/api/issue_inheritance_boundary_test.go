@@ -31,8 +31,15 @@ func TestIssueInheritanceKeepsValuesAndProjectBoundaries(t *testing.T) {
 		"priority": 2, "repo": "example/local-before", "components": map[string]any{"mode": "none", "reason": "Local component reason before"},
 	})
 	child := rig.issue(t, brokerTestProject, "Same-project inheritance", map[string]any{"parent": local})
+	top := rig.issue(t, brokerTestProject, "Ancestor past another project", map[string]any{
+		"priority": 1, "repo": "example/top", "components": map[string]any{"mode": "none", "reason": "Top component reason"},
+	})
+	between := rig.issue(t, privateTestProject, "Hidden link between", map[string]any{"parent": top})
+	below := rig.issue(t, brokerTestProject, "Inheritance past another project", map[string]any{"parent": between})
 	cut := databaseCut(t, rig.database)
 	awaitDatabasePast(t, rig.database, cut.Time())
+	requireTaken(t, "change the priority past another project", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+top,
+		map[string]any{"priority": 2}), http.StatusOK)
 	requireTaken(t, "change local inherited values", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+local, map[string]any{
 		"priority": 3, "repo": "example/local-after", "components": map[string]any{"mode": "none", "reason": "Local component reason after"},
 	}), http.StatusOK)
@@ -55,7 +62,7 @@ func TestIssueInheritanceKeepsValuesAndProjectBoundaries(t *testing.T) {
 				}
 				requireTaken(t, "read inherited boundary values", response, http.StatusOK)
 				if !authorized {
-					for _, value := range []string{hidden, "Hidden boundary ancestor", "example/hidden", "Hidden component reason"} {
+					for _, value := range []string{hidden, "Hidden boundary ancestor", "example/hidden", "Hidden component reason", between, "Hidden link between"} {
 						if strings.Contains(response.Body.String(), value) {
 							t.Errorf("hidden inheritance exposed %q: %s", value, response.Body)
 						}
@@ -66,6 +73,23 @@ func TestIssueInheritanceKeepsValuesAndProjectBoundaries(t *testing.T) {
 			check := func(issue model.Issue) {
 				t.Helper()
 				key := issue.Key
+				if key == below {
+					wantPriority := 2
+					if historical {
+						wantPriority = 1
+					}
+					if issue.ResolvedPriority == nil || *issue.ResolvedPriority != wantPriority || issue.PriorityFrom == nil || *issue.PriorityFrom != top {
+						t.Errorf("history=%t authorized=%t: %s below %s lacks P%d of %s: %+v", historical, authorized, below, between, wantPriority, top, issue)
+					}
+					if issue.ResolvedRepo == nil || *issue.ResolvedRepo != "example/default" || issue.Components.Mode != "inherit" ||
+						issue.Components.InheritedFrom != nil || issue.Components.Reason != nil || len(issue.Components.IDs) != 0 {
+						t.Errorf("history=%t authorized=%t: %s takes a repository or components from past %s: %+v", historical, authorized, below, between, issue)
+					}
+					if authorized && (issue.Parent == nil || *issue.Parent != between) || !authorized && issue.Parent != nil {
+						t.Errorf("history=%t authorized=%t: the parent of %s is %v", historical, authorized, below, issue.Parent)
+					}
+					return
+				}
 				wantPriority, wantRepo, wantReason := 3, "example/local-after", "Local component reason after"
 				if historical {
 					wantPriority, wantRepo, wantReason = 2, "example/local-before", "Local component reason before"
@@ -101,7 +125,7 @@ func TestIssueInheritanceKeepsValuesAndProjectBoundaries(t *testing.T) {
 				if historical && version == "v2" {
 					continue
 				}
-				for _, key := range []string{cross, child} {
+				for _, key := range []string{cross, child, below} {
 					check(decodeBody[model.Issue](t, read("/api/"+version+"/issues/"+key)))
 				}
 				response := read("/api/" + version + "/issues?project=" + brokerTestProject + "&limit=20")
@@ -116,13 +140,13 @@ func TestIssueInheritanceKeepsValuesAndProjectBoundaries(t *testing.T) {
 				}
 				var checked []string
 				for _, row := range rows {
-					if row.Key == cross || row.Key == child {
+					if row.Key == cross || row.Key == child || row.Key == below {
 						check(model.Issue{Key: row.Key, Parent: row.Parent, PriorityFrom: row.PriorityFrom, ResolvedPriority: row.ResolvedPriority,
 							ResolvedRepo: row.ResolvedRepo, Components: row.Components, Advances: row.Advances})
 						checked = append(checked, row.Key)
 					}
 				}
-				if total != 3 || len(rows) != 3 || !slices.Contains(checked, cross) || !slices.Contains(checked, child) {
+				if total != 5 || len(rows) != 5 || len(checked) != 3 {
 					t.Errorf("list omitted inherited rows or totals: %s", response.Body)
 				}
 			}

@@ -98,7 +98,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 		readEvents[s.read.route]++
 		subject := s.read.route + ": " + s.sql
 		keys := calledEventKeys(t, plan)
-		if !strings.Contains(s.sql, asof.FollowerActorSQL("f")) && (s.read.route == singleAskRoute || len(keys) > 0) {
+		if s.read.route == singleAskRoute || len(keys) > 0 {
 			requirePresentKeys(t, plan, subject)
 		}
 		if s.read.route == singleAskRoute {

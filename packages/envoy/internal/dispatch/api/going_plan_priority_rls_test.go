@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -514,5 +515,38 @@ func TestInheritedPriorityApprovalKeepsTheOriginalTokenLifetime(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAPlansPriorityRefusalNamesNoHiddenSource(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"every project is public", "another project is private", "hidden", "hidden from the run alone"} {
+		t.Run(source, func(t *testing.T) {
+			t.Parallel()
+			hidden := strings.HasPrefix(source, "hidden")
+			w := newCommandWitness(t)
+			f := newGoingPriorityFixture(t, w, source == "hidden")
+			if !hidden {
+				seedExec(t, w.db, "make every project public", `update projects set visibility = 'public'`)
+			}
+			if source == "another project is private" {
+				createTestProject(t, w.alice, "LOCKED")
+				seedExec(t, w.db, "make another project private", `update projects set owner = $1, visibility = 'private' where key = 'LOCKED'`, commandWitnessBob)
+			}
+			seedExec(t, w.db, "make the source P0", `update issues set priority = 0 where key = $1`, f.source)
+			token := mintPersonalToken(t, w.alice, "", "no-P0 priority planner", []string{model.ScopePerson})
+			created := agentRequest(t, w.handler, http.MethodPost, commandBarRuns, goingRunInput{Words: "Organize the ferry work"}, token.Token)
+			requireCommandStatus(t, "start the priority run", created, http.StatusCreated)
+			client, proposal := e4Lease(t, w.server, decodeBody[struct{ ID string }](t, created).ID)
+			proposal.Proposal = &agentwire.PlanProposal{Summary: "Organize the ferry work", Changes: []agentwire.PlanChange{f.change(t, "clear")}}
+			answer, err := client.Call(t.Context(), proposal)
+			refused := fmt.Sprintf("%s %v", answer.Body, err)
+			if !strings.Contains(refused, "p0") {
+				t.Fatalf("the proposal that would inherit P0 was not refused for the p0 scope: %s", refused)
+			}
+			if strings.Contains(refused, f.source) == hidden || strings.Contains(refused, hiddenAncestor) != hidden {
+				t.Errorf("the refusal reads %s, want it to name %s only to a run that sees it", refused, f.source)
+			}
+		})
 	}
 }

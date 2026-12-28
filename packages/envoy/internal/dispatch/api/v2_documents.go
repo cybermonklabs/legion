@@ -187,8 +187,7 @@ func artifactIncludeOf(include []string) artifactV2Include {
 	return artifactV2Include{text: slices.Contains(include, "text"), blocks: slices.Contains(include, "blocks")}
 }
 
-func newArtifactV2(ctx context.Context, artifact model.Artifact, head artifactHead) artifactV2 {
-	artifact = visibleArtifactAttribution(ctx, artifact)
+func newArtifactV2(artifact model.Artifact, head artifactHead) artifactV2 {
 	row := artifactV2{
 		ID: artifact.ID, IssueKey: artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
 		RefKey: artifact.RefKey, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind,
@@ -210,7 +209,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 	}
 	for index := range artifacts {
 		row := &rows[index]
-		*row = newArtifactV2(ctx, artifacts[index], heads[artifacts[index].ID])
+		*row = newArtifactV2(artifacts[index], heads[artifacts[index].ID])
 		if row.Kind != "doc" || row.DeletedAt != nil {
 			continue
 		}
@@ -426,9 +425,7 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	switch {
 	case query.Issue.None:
 		list.where("issue_key is null")
-		if query.Reference != nil {
-			list.where("session_id is null")
-		}
+		list.where("session_id is null")
 	case query.Issue.Set:
 		list.where("issue_key = " + list.argument(query.Issue.Value))
 	}
@@ -658,7 +655,7 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 	reader := s.readDisplayTrees(r.Context(), trees)
 	reads := shapedComments(listed.Items, reader)
 	reader.resolve()
-	encoded, err := encodeListAnswer(r.Context(), newPage(reads, listed.Total, query))
+	encoded, err := s.encodeListAnswer(r.Context(), newPage(reads, listed.Total, query))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -737,12 +734,17 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 		for index, edge := range outgoing {
 			items[index] = artifactReferenceV2{Kind: edge.Kind, ToID: edge.ToID}
 			if edge.Artifact != nil {
-				row := newArtifactV2(r.Context(), *edge.Artifact, heads[edge.Artifact.ID])
+				row := newArtifactV2(*edge.Artifact, heads[edge.Artifact.ID])
 				items[index].Artifact = &row
 			}
 		}
 	} else {
-		referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, s.requestReader(r), artifact.RefKey, s.deps.Origins)
+		reader, err := s.graphReader(r.Context(), s.requestReader(r))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		referencedBy, err := refs.ReferencedBy(r.Context(), s.deps.Store.Pool, reader, artifact.RefKey, s.deps.Origins)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -783,7 +785,7 @@ func (s *server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[artifactReviewsV2Query](r).pageQuery
 	listed := pageOf(reviews, query)
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	reads := artifactReviewReads(r.Context(), artifact.Project, listed.Items, reader)
+	reads := artifactReviewReads(listed.Items, reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, newPage(reads, listed.Total, query))
 }
@@ -884,9 +886,6 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 	if err := rows.Err(); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the artifact's versions: %w", err))
 		return
-	}
-	for i := range versions {
-		versions[i].Authors = visibleVersionAuthors(ctx, artifact.Project, versions[i].Authors)
 	}
 	model.StateFileTokens(artifact.Kind, versions)
 	WriteJSON(w, http.StatusOK, newPage(versions, total, query.pageQuery))
@@ -1033,7 +1032,6 @@ func (s *server) uploadRowV2(ctx context.Context, q queryer, r *http.Request, ar
 	if err != nil {
 		return nil, err
 	}
-	version.Authors = visibleVersionAuthors(ctx, artifact.Project, version.Authors)
 	return artifactUploadV2{Artifact: rows[0], Version: version}, nil
 }
 

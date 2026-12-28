@@ -114,7 +114,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, scopedEvents(events))
 		return
 	}
-	encoded, err := encodeListAnswer(r.Context(), scopedEvents(events))
+	encoded, err := s.encodeListAnswer(r.Context(), scopedEvents(events))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -370,8 +370,7 @@ func eventAnswerPayload(event model.Event) (any, error) {
 }
 
 func eventLogRecordVisibility(ctx context.Context, caller model.Actor, arguments []any) (prefix, condition string, args []any, err error) {
-	viewer, held := viewerFrom(ctx)
-	if caller.Credential == nil && (!held || viewer.All) {
+	if caller.Credential == nil && viewerFrom(ctx).All {
 		return "", "", arguments, nil
 	}
 	credential, err := access.CredentialArgument(caller)
@@ -402,7 +401,7 @@ func (s *server) ownMarksInSight(ctx context.Context, who model.Actor, arguments
 		return "", arguments, nil
 	}
 	viewer, err := s.requestViewer(ctx)
-	if err != nil || viewerSeesEveryRow(viewer) {
+	if err != nil || access.SeesEveryRow(viewer) {
 		return "", arguments, err
 	}
 	arguments = append(arguments, access.VisibilityArgument(viewer))
@@ -522,7 +521,7 @@ func (s *server) readEventPage(ctx context.Context, who model.Actor, scoped bool
 	if err := s.filterEventThreadLogins(ctx, events); err != nil {
 		return nil, err
 	}
-	if viewer, held := viewerFrom(ctx); held && !viewerSeesEveryRow(viewer) {
+	if viewer := viewerFrom(ctx); !access.SeesEveryRow(viewer) {
 		reader, err := s.newEventReader(ctx, viewer, len(events), func(index int) model.Event { return events[index] })
 		if err != nil {
 			return nil, err
@@ -729,7 +728,7 @@ func (s *server) attachAskEventFields(ctx context.Context, who model.Actor, even
 }
 
 func (s *server) attachApprovalFollowers(ctx context.Context, events []model.Event) error {
-	if viewer, held := viewerFrom(ctx); held && viewerSeesEveryRow(viewer) {
+	if viewer := viewerFrom(ctx); !viewer.All && access.SeesEveryRow(viewer) {
 		return nil
 	}
 	ids := []int64{}

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -77,7 +79,7 @@ func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if viewer := projectionViewer(r.Context()); !viewerSeesEveryRow(viewer) {
+	if viewer := projectionViewer(r.Context()); !access.SeesEveryRow(viewer) {
 		ask, err := s.loadAsk(r.Context(), s.deps.Store.Pool, askID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
@@ -97,31 +99,63 @@ type askFollowerList struct {
 }
 
 func (s *server) projectAskFollowers(ctx context.Context, viewer model.Viewer, lists []askFollowerList) error {
-	var sessions []string
+	var sessions, approvals []string
 	for _, list := range lists {
 		for _, follower := range *list.followers {
 			sessions = append(sessions, follower.SessionID)
+		}
+		if list.ask.Kind == "approval" && len(*list.followers) != 0 {
+			approvals = append(approvals, list.ask.ID)
 		}
 	}
 	seen, err := s.sessionsInList(ctx, sessions, viewer)
 	if err != nil {
 		return err
 	}
+	actors := map[string]map[string]model.Actor{}
+	if len(approvals) != 0 && !access.SeesEveryRow(viewer) {
+		if err := readFollowerActors(ctx, s.deps.Store.Pool, approvals, actors); err != nil {
+			return fmt.Errorf("load the actors of approval followers: %w", err)
+		}
+	}
+	var followedBy []model.Actor
+	for _, byFollower := range actors {
+		for _, by := range byFollower {
+			followedBy = append(followedBy, by)
+		}
+	}
+	var hidesActor func(model.Actor) bool
+	if len(followedBy) != 0 {
+		if hidesActor, err = hiddenActorsOf(withHeldViewer(ctx, viewer), s.deps.Store.Pool, followedBy...); err != nil {
+			return err
+		}
+	}
 	for _, list := range lists {
-		*list.followers = visibleFollowers(viewer, list.ask, *list.followers, seen)
+		*list.followers = visibleFollowers(viewer, list.ask, *list.followers, actors[list.ask.ID], hidesActor, seen)
 	}
 	return nil
 }
 
-func visibleFollowers(viewer model.Viewer, ask model.Ask, followers []model.AskFollower, seen map[string]bool) []model.AskFollower {
-	if viewerSeesEveryRow(viewer) {
+func readFollowerActors(ctx context.Context, q queryer, approvals []string, actors map[string]map[string]model.Actor) error {
+	batch := &pgx.Batch{}
+	queueLocalSetting(batch, "plan_cache_mode", "force_generic_plan")
+	asks.QueueFollowerActors(batch, approvals, actors)
+	return q.SendBatch(ctx, batch).Close()
+}
+
+func visibleFollowers(viewer model.Viewer, ask model.Ask, followers []model.AskFollower, actors map[string]model.Actor, hidesActor func(model.Actor) bool, seen map[string]bool) []model.AskFollower {
+	if access.SeesEveryRow(viewer) {
 		return followers
 	}
-	source := approvalAskSource(ask)
-	sees := func(project string) bool { return slices.Contains(viewer.Sees, project) }
 	hidden := func(follower model.AskFollower) bool {
-		return ask.Kind == "approval" && hiddenApprovalFollower(follower, source, sees) ||
-			!seen[follower.SessionID]
+		if !seen[follower.SessionID] {
+			return true
+		}
+		if ask.Kind != "approval" {
+			return false
+		}
+		by, following := actors[follower.SessionID]
+		return !following || hiddenApprovalFollower(follower.SessionID, by, hidesActor)
 	}
 	if !slices.ContainsFunc(followers, hidden) {
 		return followers
@@ -351,7 +385,7 @@ func (s *server) admitFollower(
 		s.writeHandlerError(w, r, err)
 		return model.Actor{}, false
 	}
-	everyRow := viewerSeesEveryRow(viewer)
+	everyRow := access.SeesEveryRow(viewer)
 	if !everyRow && !s.requireFollowerSession(w, r, caller, sessionID, follow, missing, nil) {
 		return model.Actor{}, false
 	}
@@ -391,7 +425,7 @@ func (s *server) seesFollower(ctx context.Context, caller followerCaller, sessio
 		return true, nil
 	case !itself && !caller.human && !caller.person:
 		return true, nil
-	case !follow && viewerSeesEveryRow(viewer):
+	case !follow && access.SeesEveryRow(viewer):
 		return true, nil
 	case !follow:
 		seen, err := s.sessionsInList(ctx, []string{sessionID}, viewer)

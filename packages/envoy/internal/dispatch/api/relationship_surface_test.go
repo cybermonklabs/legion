@@ -760,11 +760,11 @@ func relationshipGraphArmProofs(t *testing.T) {
 	consumers := relationshipConsumers(t, tour)
 	for index, arm := range arms {
 		t.Run(fmt.Sprintf("arm-%02d/%s/%s", index+1, arm.Table, arm.Kind), func(t *testing.T) {
-			sourceNode, sourceFound, err := refs.Node(t.Context(), tour.database.Pool, model.Actor{Kind: "user", ID: "alice"}, arm.FromKind, arm.FromID, false)
+			sourceNode, sourceFound, err := refs.Node(t.Context(), tour.database.Pool, model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}, arm.FromKind, arm.FromID, false)
 			if err != nil || !sourceFound {
 				t.Fatalf("shared source endpoint is not resolvable: %+v %v", arm, err)
 			}
-			targetNode, targetFound, err := refs.Node(t.Context(), tour.database.Pool, model.Actor{Kind: "user", ID: "alice"}, arm.ToKind, arm.ToID, true)
+			targetNode, targetFound, err := refs.Node(t.Context(), tour.database.Pool, model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}, arm.ToKind, arm.ToID, true)
 			if err != nil || !targetFound {
 				t.Fatalf("shared target endpoint is not resolvable: %+v %v", arm, err)
 			}
@@ -887,7 +887,7 @@ func relationshipMountedArmReaders(t *testing.T, tour *routeTour, consumers []re
 					parent = strings.TrimPrefix(target.Ref, "dispatch://")
 					missingParent = "MISSING-1999999999/spec"
 				}
-				if _, found, err := refs.Node(t.Context(), tour.database.Pool, model.Actor{Kind: "user", ID: "alice"}, arm.ToKind, missingParent, true); err != nil || found {
+				if _, found, err := refs.Node(t.Context(), tour.database.Pool, model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}, arm.ToKind, missingParent, true); err != nil || found {
 					t.Fatalf("structural missing-parent control %s/%s exists or cannot be read: found=%t error=%v", arm.ToKind, missingParent, found, err)
 				}
 				missingRef := strings.Replace(queried.Ref, parent, missingParent, 1)

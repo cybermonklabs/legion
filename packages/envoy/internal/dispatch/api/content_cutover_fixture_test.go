@@ -160,7 +160,6 @@ func contentCutoverSeed(t, lifetime *testing.T, databaseURL string, service *con
 	awaitSettledDocuments(t, database)
 	world.as(t, "alice", http.MethodPost, "/api/v1/artifacts/_test/quiesce", nil, http.StatusOK)
 	awaitSettledDocuments(t, database)
-	fillCoverageCounts(t, database)
 	drainSearchItems(t, t.Context(), database)
 	exported := contentCutoverExport{Env: environment, Values: maps.Clone(world.values)}
 	exported.Values["document"] = world.values["spec"]

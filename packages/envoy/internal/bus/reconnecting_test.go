@@ -91,6 +91,10 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 			_, err := pull.Next(ctx)
 			return err
 		}, want: named, refused: true},
+		{what: "a session access request", send: func() error {
+			_, err := NewDispatchSessionAccess(owner).Request(ctx, DispatchSessionAccessRequest{Session: session})
+			return err
+		}, want: named, refused: true},
 		{what: "a stream read through the client's context", send: func() error {
 			_, err := owner.JS().StreamInfo(Stream)
 			return err

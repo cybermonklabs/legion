@@ -12,6 +12,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -50,15 +51,13 @@ func (s *server) documentRoomReads(ctx context.Context, reader documentSocketRea
 		}
 		epoch := s.socketAccess.Epoch()
 		if !read {
-			if viewer, held := socketContextViewer(ctx); held {
-				allPublic = viewerSeesEveryRow(viewer)
-			}
+			allPublic = access.SeesEveryRow(socketContextViewer(ctx))
 		} else if previous != epoch {
 			viewer, err := s.resolveSocketViewer(check, reader.actor)
 			if err != nil {
 				return false, err
 			}
-			allPublic = viewerSeesEveryRow(viewer)
+			allPublic = access.SeesEveryRow(viewer)
 		}
 		allowed, err := reader.credential.canReadRoom(check, s.deps.System.Pool, room)
 		if err != nil {

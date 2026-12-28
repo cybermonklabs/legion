@@ -165,34 +165,38 @@ func TestLiveDeliveryFreshnessProjectsErrorsPerRecipient(t *testing.T) {
 
 func TestLiveDeliveryFreshnessKeepsAllPublicErrorText(t *testing.T) {
 	t.Parallel()
-	database, recorder := publicSocketStore(t)
-	rig := newLiveSocketRig(t, testServerOptions{
-		store: database, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
-	}, nil)
-	issue := createPlainIssue(t, rig.handler, "OPEN")
-	seedHubSettings(t, database)
-	raw := "GitHub 502  retry dispatch://" + issue + " later  "
-	if err := delivery.RecordReconcileError(t.Context(), database.Pool, raw); err != nil {
-		t.Fatalf("persist the public error: %v", err)
-	}
-	now := time.Now().UTC()
-	view := timelineRange(now.Add(-48*time.Hour), now, "")
-	alice := rig.dialBuild(t, "dev", asUser("alice@example.com"))
-	alice.send(t, deliverySubscribe("timeline", view))
-	requireLiveFreshnessBody(t, alice.snapshot(t, "timeline").Body, &raw, true, "all-public snapshot")
-	bob := rig.dialBuild(t, "dev", asUser("bob@example.com"))
-	bob.send(t, deliverySubscribe("timeline", view))
-	requireLiveFreshnessBody(t, bob.snapshot(t, "timeline").Body, &raw, true, "all-public cached snapshot")
-	requireLiveFreshnessError(t, bob, &raw, "all-public cached verdict")
-	before := len(recorder.Statements())
-	raw = "GitHub 503  retry dispatch://" + issue + " later  "
-	if err := delivery.RecordReconcileError(t.Context(), database.Pool, raw); err != nil {
-		t.Fatalf("persist the next public error: %v", err)
-	}
-	requireLiveFreshnessError(t, bob, &raw, "Bob's all-public notification")
-	requireLiveFreshnessError(t, alice, &raw, "Alice's all-public notification")
-	if n := countSocketStatements(recorder.Statements()[before:], "select k.key from unnest"); n != 0 {
-		t.Errorf("all-public error notification made %d issue-visibility reads, want none", n)
+	for _, state := range publicStates[:2] {
+		t.Run(state.name, func(t *testing.T) {
+			database, recorder := publicSocketStore(t, state)
+			rig := newLiveSocketRig(t, testServerOptions{
+				store: database, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+			}, nil)
+			issue := createPlainIssue(t, rig.handler, "OPEN")
+			seedHubSettings(t, database)
+			raw := "GitHub 502  retry dispatch://" + issue + " later  "
+			if err := delivery.RecordReconcileError(t.Context(), database.Pool, raw); err != nil {
+				t.Fatalf("persist the public error: %v", err)
+			}
+			now := time.Now().UTC()
+			view := timelineRange(now.Add(-48*time.Hour), now, "")
+			alice := rig.dialBuild(t, "dev", asUser("alice@example.com"))
+			alice.send(t, deliverySubscribe("timeline", view))
+			requireLiveFreshnessBody(t, alice.snapshot(t, "timeline").Body, &raw, true, "all-public snapshot")
+			bob := rig.dialBuild(t, "dev", asUser("bob@example.com"))
+			bob.send(t, deliverySubscribe("timeline", view))
+			requireLiveFreshnessBody(t, bob.snapshot(t, "timeline").Body, &raw, true, "all-public cached snapshot")
+			requireLiveFreshnessError(t, bob, &raw, "all-public cached verdict")
+			before := len(recorder.Statements())
+			raw = "GitHub 503  retry dispatch://" + issue + " later  "
+			if err := delivery.RecordReconcileError(t.Context(), database.Pool, raw); err != nil {
+				t.Fatalf("persist the next public error: %v", err)
+			}
+			requireLiveFreshnessError(t, bob, &raw, "Bob's all-public notification")
+			requireLiveFreshnessError(t, alice, &raw, "Alice's all-public notification")
+			if n := countSocketStatements(recorder.Statements()[before:], "select k.key from unnest"); n != 0 {
+				t.Errorf("all-public error notification made %d issue-visibility reads, want none", n)
+			}
+		})
 	}
 }
 

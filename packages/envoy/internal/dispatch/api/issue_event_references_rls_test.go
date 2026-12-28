@@ -152,3 +152,21 @@ func TestACountOfReferencesIsTheLengthOfItsReadersList(t *testing.T) {
 		}
 	}
 }
+
+func TestAShortReferenceKeepsATargetItsWriterMayNotSee(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssueWriteProjects(t, database)
+	seedIssueWriteRow(t, database, "PRIV-1", "", "triage", "A", nil)
+	seedIssueWriteRow(t, database, "PUB-1", "", "triage", "B", nil)
+	mounted := newRLSServer(t, database, true, testServerOptions{})
+	ask := createSessionAsk(t, mounted.handler, "PRIV-1", "Which way?")
+	takeProjectFromTheReader(t, database, mounted.served.deps.Events, "PRIV")
+	requireTaken(t, "cite the hidden ask by its short id", issueWriteRequest(t, mounted, "bob", http.MethodPost, "/api/v1/issues/PUB-1/comments",
+		map[string]any{"body": "Decided in dispatch://PRIV-1/ask/" + ask[:8] + "."}), http.StatusCreated)
+	read := issueWriteRequest(t, mounted, "alice", http.MethodGet, "/api/v1/references?"+url.Values{"to": {"dispatch://PRIV-1/ask/" + ask}}.Encode(), nil)
+	requireTaken(t, "read what cites the ask as one who sees it", read, http.StatusOK)
+	if edges := decodeBody[model.GraphReferences](t, read).Edges; len(edges) != 1 {
+		t.Errorf("the ask is cited by %d texts, want bob's comment: %s", len(edges), read.Body)
+	}
+}

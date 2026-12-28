@@ -23,6 +23,7 @@
 package access
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -95,7 +96,7 @@ var visibleProjectsForCredential = `
 				end as member_kind
 		), viewer as (
 			select person.person, person.member_kind,
-				coalesce(person.member_kind = 'restricted', false) as restricted,
+				coalesce(person.member_kind <> 'full', false) as restricted,
 				coalesce(cardinality(credential.listed), 0) > 0 as listed,
 				deployment.private
 			from deployment, person
@@ -238,6 +239,14 @@ func VisibilityArgument(viewer model.Viewer) []byte {
 	return encoded
 }
 
+// SeesEveryRow reports whether a read for viewer withholds no row, so it binds none of this
+// file's clauses: the server's own viewer (model.ServerViewer), and an open viewer while no project
+// is private, which reads every row as every caller did before projects could be private, whatever
+// its Sees lists.
+func SeesEveryRow(viewer model.Viewer) bool {
+	return viewer.All || viewer.Open && !viewer.AnyPrivate
+}
+
 // ListsClause passes a row of the project projectExpr names when the credential of the viewer
 // bound at viewerParam lists that project (Viewer.Lists); a credential that lists none passes no
 // row.
@@ -377,7 +386,7 @@ func roleProjectSQL(roleExpr string) string {
 func RoleProjectClause(keyExpr, viewerParam string) string {
 	return clause("RoleProjectClause", fmt.Sprintf(`(not (%[2]s and exists (
 		select 1 from projects hidden
-		where hidden.key = (%[1]s) and hidden.visibility = 'private'
+		where hidden.key = (%[1]s) and hidden.visibility is distinct from 'public'
 			and not %[3]s
 		offset 0)))`,
 		keyExpr, ViewerFlag(viewerParam, "private"), ProjectClause("hidden.key", viewerParam)))
@@ -521,6 +530,16 @@ func ResolvesAlike(a, b model.Actor) bool {
 	}
 	return a.Credential == nil ||
 		slices.Equal(a.Credential.Projects, b.Credential.Projects) && (a.Credential.Session == "") == (b.Credential.Session == "")
+}
+
+// CallerKey is a text that two callers share only where Resolve reads them as one caller (ResolvesAlike).
+func CallerKey(caller model.Actor) string {
+	credential := cmp.Or(caller.Credential, &model.Credential{})
+	key, _ := json.Marshal([]any{
+		caller.Kind, caller.ID, caller.Owner, caller.Service, caller.Act != nil,
+		caller.Credential != nil, credential.Projects, credential.Session != "",
+	})
+	return string(key)
 }
 
 // RecordedViewer answers what the person a stored row records as its author may see now, in one

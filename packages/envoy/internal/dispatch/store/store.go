@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/pgdsn"
 	"github.com/sjawhar/envoy/poolguard"
@@ -31,8 +32,7 @@ import (
 type Store struct {
 	Pool                           *Pool
 	TextVersionsReachMargin        time.Duration
-	IssueSessionsFillRows          int
-	CursorFillBatchSize            int
+	SearchItemsWorkerIdle          time.Duration
 	afterNonTransactionalStatement func(ctx context.Context, conn *pgx.Conn) error
 	beforeBaseline                 func(ctx context.Context) error
 	inBaseline                     func(ctx context.Context) error
@@ -49,8 +49,6 @@ func (s *Store) RequestStore(pool *Pool) *Store {
 	return &Store{
 		Pool:                    pool,
 		TextVersionsReachMargin: s.TextVersionsReachMargin,
-		IssueSessionsFillRows:   s.IssueSessionsFillRows,
-		CursorFillBatchSize:     s.CursorFillBatchSize,
 		locking:                 s.locking,
 		system:                  s,
 	}
@@ -88,10 +86,26 @@ const DSNSetting = "DATABASE_URL"
 type OpenOption func(*openOptions)
 
 type openOptions struct {
+	roles              roles.Set
+	sizes              PoolSizes
+	leaseCallers       *LeaseCallers
 	budget             int
 	hasBudget          bool
 	maxConnIdleTime    time.Duration
 	hasMaxConnIdleTime bool
+	decorators         []Decorator
+}
+
+func WithRoles(set roles.Set) OpenOption {
+	return func(o *openOptions) { o.roles = set }
+}
+
+func WithPoolSizes(sizes PoolSizes) OpenOption {
+	return func(o *openOptions) { o.sizes = sizes }
+}
+
+func WithLeaseCallers(callers *LeaseCallers) OpenOption {
+	return func(o *openOptions) { o.leaseCallers = callers }
 }
 
 func WithPoolBudget(budget int) OpenOption {
@@ -108,28 +122,39 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	}
 }
 
+// WithDecorator opens the pool under decorators, as NewPool does.
+func WithDecorator(decorators ...Decorator) OpenOption {
+	return func(o *openOptions) { o.decorators = decorators }
+}
+
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
-	var options openOptions
+	options := openOptions{roles: roles.All}
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&options)
 		}
 	}
-	sizes := productionPoolSizes
+	if err := options.sizes.Check(options.roles); err != nil {
+		return nil, err
+	}
+	if err := poolTable[sharedPool].checkRoles(options.roles); err != nil {
+		return nil, err
+	}
+	sizes := options.sizes.effective(options.roles)
 	if options.hasBudget {
-		var err error
-		sizes, err = ScaledPoolSizes(options.budget)
+		scaled, err := ScaledPoolSizes(options.budget)
 		if err != nil {
 			return nil, err
 		}
+		sizes = sizes.within(scaled)
 	}
 	if options.hasMaxConnIdleTime && options.maxConnIdleTime <= 0 {
 		return nil, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", options.maxConnIdleTime)
 	}
-	return open(ctx, databaseURL, sizes, options.maxConnIdleTime)
+	return open(ctx, databaseURL, options, sizes)
 }
 
-func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleTime time.Duration) (*Store, error) {
+func open(ctx context.Context, databaseURL string, options openOptions, sizes effectivePoolSizes) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -139,19 +164,21 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 	}
 	if declared {
 		return nil, fmt.Errorf(
-			"DATABASE_URL sets %s, which Dispatch does not honour: the selected pool ceilings are %d for requests and %d for the server's own work. Remove the parameter",
-			poolSizeParam, sizes.Request, sizes.System)
+			"%s sets %s, which Dispatch does not honour: the selected pool ceiling is %d. Remove the parameter and use %s (default %d)",
+			DSNSetting, poolSizeParam, sizes[sharedPool], poolTable[sharedPool].Setting, sharedPoolSize)
 	}
 	config, err := PoolConfig(databaseURL)
 	if err != nil {
 		return nil, err
 	}
-	config.MaxConns = sizes.System
-	if maxConnIdleTime > 0 {
-		config.MaxConnIdleTime = maxConnIdleTime
-		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
+	_, system := divideShared(options.roles, sizes[sharedPool])
+	config.MaxConns = int32(system)
+	if options.maxConnIdleTime > 0 {
+		config.MaxConnIdleTime = options.maxConnIdleTime
+		config.HealthCheckPeriod = max(options.maxConnIdleTime/5, time.Second)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -160,7 +187,19 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+	wrapped := (&Pool{
+		pool:        pool,
+		roles:       options.roles,
+		poolSizes:   sizes,
+		baseAppName: config.ConnConfig.RuntimeParams["application_name"],
+	}).under(options.decorators)
+	if options.leaseCallers != nil {
+		if err := wrapped.UseLeaseCallers(options.leaseCallers); err != nil {
+			wrapped.Close()
+			return nil, err
+		}
+	}
+	return &Store{Pool: wrapped}, nil
 }
 
 var sessionSettings = map[string]string{"jit": "off", "default_transaction_isolation": "read committed"}
@@ -260,7 +299,7 @@ func (s *Store) MigrateDeferredIndexes(ctx context.Context) error {
 		if !deferredIndexVersion(migration.Version) || recorded[migration.Version] {
 			continue
 		}
-		if _, err := s.applyMigrationWith(ctx, s.locking.ForRun(), migrations, migration); err != nil {
+		if _, err := s.applyMigrationWith(ctx, s.locking.ForRun(), migrations, migration, true); err != nil {
 			failures = append(failures, fmt.Errorf("apply migration %d: %w", migration.Version, err))
 			if ctx.Err() != nil {
 				break
@@ -282,6 +321,34 @@ func deferredIndexVersion(version int) bool {
 }
 
 const deferredIndexKey int64 = 0x494e424f58494458
+
+func (s *Store) MigrateOn(ctx context.Context, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
+	return s.onBounds(c, lockTimeout, statementTimeout).Migrate(ctx)
+}
+
+func (s *Store) MigrateSetOn(ctx context.Context, set fs.FS, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
+	return s.onBounds(c, lockTimeout, statementTimeout).MigrateSet(ctx, set)
+}
+
+func (s *Store) onBounds(c clock.Clock, lockTimeout, statementTimeout time.Duration) *Store {
+	on := &Store{
+		Pool:                           s.Pool,
+		TextVersionsReachMargin:        s.TextVersionsReachMargin,
+		SearchItemsWorkerIdle:          s.SearchItemsWorkerIdle,
+		afterNonTransactionalStatement: s.afterNonTransactionalStatement,
+		beforeBaseline:                 s.beforeBaseline,
+		inBaseline:                     s.inBaseline,
+		retirementHooks:                s.retirementHooks,
+		locking:                        s.locking,
+	}
+	on.ranking.Store(s.ranking.Load())
+	on.locking.Clock = c
+	on.locking.Timeout = lockTimeout
+	on.locking.IndexBuildTimeout = lockTimeout
+	on.locking.StatementTimeout = statementTimeout
+	on.locking.RetryBudget = lockTimeout
+	return on
+}
 
 func (s *Store) MigrateThrough(ctx context.Context, version int) error {
 	return s.migrateSet(ctx, embeddedMigrations, version)
@@ -481,6 +548,9 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	if err != nil {
 		return nil, err
 	}
+	// No server works as OpenRole before the run that makes the role has ended, so in that run the call at the end is
+	// enough. The role itself does not tell: it belongs to the whole PostgreSQL server, and an administrator can make it.
+	openRoleServes := recorded[openRoleMigration]
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return selected(m.Version) && createsTextsearch(m) }) {
 		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
 			return nil, err
@@ -510,7 +580,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		plan = pgmigrate.PlanRun(migrations, recorded, selected)
 	}
 	for _, migration := range plan.Steps {
-		ran, err := s.applyMigrationWith(ctx, run, migrations, migration)
+		ran, err := s.applyMigrationWith(ctx, run, migrations, migration, openRoleServes)
 		if ran {
 			applied = append(applied, migration.Version)
 		}
@@ -518,7 +588,10 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
-	return applied, s.grantVersionTable(ctx, run)
+	if err := s.grantVersionTable(ctx, run); err != nil {
+		return applied, err
+	}
+	return applied, s.finishRequestRoles(ctx, run)
 }
 
 func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, recorded []int, err error) {
@@ -709,7 +782,7 @@ func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key 
 	if conn.IsClosed() {
 		return fmt.Errorf("%s %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", name, key)
 	}
-	unlock, cancel := duty.LeaseCall()
+	unlock, cancel := duty.LeaseCallOn(s.clk())
 	defer cancel()
 	var freed bool
 	if err := conn.QueryRow(unlock, keyUnlock, pgx.QueryExecModeExec, key).Scan(&freed); err != nil {
@@ -775,18 +848,17 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 }
 
 func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
-	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration)
+	_, err := s.applyMigrationWith(ctx, s.locking, migrations, migration, true)
 	return err
 }
 
 const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
 
-const issueRowSecurityMigration = "20261225194950_issue_row_security.up.sql"
-
-func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
+// applyMigrationWith makes the two roles of a request equal in the migration's transaction if equalRoles is set.
+func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, equalRoles bool) (bool, error) {
 	var ran bool
 	attempt := func(ctx context.Context) error {
-		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration)
+		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, equalRoles)
 		ran = ran || recorded
 		return err
 	}
@@ -794,19 +866,18 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "document_blocks", attempt)
 		return ran, err
 	}
-	if migration.Name == issueRowSecurityMigration {
-		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "issues", attempt)
-		return ran, err
-	}
-	if table, isolated := contentRowSecurityLockTable(migration.Name); isolated {
-		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, table, attempt)
-		return ran, err
-	}
 	err := locking.RetryLockTimeouts(ctx, migration.Name, attempt)
 	return ran, err
 }
 
-func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
+func lockBeforeMigration(name string) string {
+	if name == documentBlockPositionMigration {
+		return "lock table document_blocks in access exclusive mode nowait"
+	}
+	return ""
+}
+
+func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, equalRoles bool) (bool, error) {
 	if migration.NonTransactional {
 		return s.applyNonTransactionalMigration(ctx, locking, migrations, migration)
 	}
@@ -838,23 +909,21 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
 		}
-		if migration.Name == documentBlockPositionMigration {
-			if _, err := tx.Exec(ctx, `lock table document_blocks in access exclusive mode nowait`); err != nil {
+		if lock := lockBeforeMigration(migration.Name); lock != "" {
+			if err := locking.FirstLock(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 				return executeError{err}
 			}
-		}
-		if migration.Name == issueRowSecurityMigration {
-			if _, err := tx.Exec(ctx, `lock table public.issues in access exclusive mode nowait`); err != nil {
-				return executeError{err}
-			}
-		}
-		if table, isolated := contentRowSecurityLockTable(migration.Name); isolated {
-			if _, err := tx.Exec(ctx, "lock table only "+pgx.Identifier{"public", table}.Sanitize()+" in access exclusive mode nowait"); err != nil {
+			if _, err := tx.Exec(ctx, lock); err != nil {
 				return executeError{err}
 			}
 		}
 		if err := locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return executeError{err}
+		}
+		if equalRoles && changesRights.MatchString(migration.SQL) {
+			if err := equalRequestRoles(ctx, tx); err != nil {
+				return err
+			}
 		}
 		return pgmigrate.Record(ctx, tx, versionTable, migration)
 	})

@@ -32,7 +32,7 @@ var textSearchTables = []textSearchTable{
 		insert: `insert into messages (id, issue_key, author, body, search)
 			select md5($1::text || n)::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'A message', to_tsvector('english', $2::text)
 			from generate_series(1, $3::int) n`},
-	{name: "search_text_versions", function: "dispatch_text_version_search_keys", key: "id", index: "search_text_versions_search",
+	{name: "search_text_versions", function: "dispatch_text_version_search_keys", key: "id", index: "search_text_versions_search", targets: true,
 		insert: `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 			select 'comment', md5($1::text || n)::uuid::text, 'SEEDA', 1, 1, now(), 'A version', 'row', to_tsvector('english', $2::text)
 			from generate_series(1, $3::int) n`},
@@ -51,11 +51,12 @@ var textSearchProtections = []textSearchProtection{
 	{"open", "project_key = 'SEEDA'", []string{}, false, func(textSearchTable) bool { return true }},
 	{"owned", "project_key = null, owner = 'person:carol', parties = '{person:carol}'", []string{}, true,
 		func(table textSearchTable) bool { return table.owners }},
-	{"unfilled", "project_key = null", nil, false, func(table textSearchTable) bool { return table.name != "search_text_versions" }},
+	{"unfilled", "project_key = null", nil, false, func(textSearchTable) bool { return true }},
 }
 
 func (table textSearchTable) write(t *testing.T, database *Store, label, text, home string, targets []string, rows int) {
 	t.Helper()
+	home = strings.ReplaceAll(home, "project_key", RowSecurityClasses[table.name].KeyColumn())
 	written := " where " + table.key + "::text in (select md5($1::text || n)::uuid::text from generate_series(1, $2::int) n)"
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), "alter table public."+table.name+" disable trigger user"); err != nil {
@@ -143,36 +144,43 @@ func openTextSearchStore(t *testing.T) *Store {
 func TestATextSearchFunctionGivesTheKeysItsPolicyAdmits(t *testing.T) {
 	t.Parallel()
 	database := openTextSearchStore(t)
-	for _, reader := range []struct {
-		name   string
-		viewer Viewer
-		want   []string
-	}{
-		{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, []string{"copied", "hidden", "open", "owned", "unfilled"}},
-		{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "owned", "unfilled"}},
-		{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}},
-		{"a person who is a party of a row with no project", Viewer{Person: "carol"}, []string{"owned"}},
-		{"a limited member who is a party of one", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"open", "owned"}},
-		{"a session of one project", Viewer{Sees: []string{"SEEDB"}, Session: "text-search-session"}, []string{"hidden"}},
-		{"no viewer", Viewer{}, nil},
-	} {
-		for _, table := range textSearchTables {
-			t.Run(reader.name+"/"+table.name, func(t *testing.T) {
-				want := slices.DeleteFunc(slices.Clone(reader.want), func(label string) bool {
-					return !slices.ContainsFunc(textSearchProtections, func(protection textSearchProtection) bool {
-						return protection.label == label && protection.held(table)
+	every := []string{"copied", "hidden", "open", "owned", "unfilled"}
+	for _, state := range []struct{ name, visibility string }{{"one project private", "private"}, {"everything public", "public"}} {
+		changeRow(t, database, `update projects set visibility = $1 where key = 'SEEDB'`, state.visibility)
+		for _, reader := range []struct {
+			name   string
+			viewer Viewer
+			want   []string
+		}{
+			{"a full member of the private project", Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, every},
+			{"a full member outside it", Viewer{Sees: []string{"SEEDA"}, Person: "dave", Open: true}, []string{"open", "owned", "unfilled"}},
+			{"a limited member", Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, []string{"open"}},
+			{"a person who is a party of a row with no project", Viewer{Person: "carol"}, []string{"owned"}},
+			{"a limited member who is a party of one", Viewer{Sees: []string{"SEEDA"}, Person: "carol"}, []string{"open", "owned"}},
+			{"a session of one project", Viewer{Sees: []string{"SEEDB"}, Session: "text-search-session"}, []string{"hidden"}},
+			{"no viewer", Viewer{}, nil},
+		} {
+			if reader.viewer.Open && state.visibility == "public" {
+				reader.want = every
+			}
+			for _, table := range textSearchTables {
+				t.Run(state.name+"/"+reader.name+"/"+table.name, func(t *testing.T) {
+					want := slices.DeleteFunc(slices.Clone(reader.want), func(label string) bool {
+						return !slices.ContainsFunc(textSearchProtections, func(protection textSearchProtection) bool {
+							return protection.label == label && protection.held(table)
+						})
+					})
+					readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {
+						if got := table.labels(t, tx, table.matching("null", "null")); !slices.Equal(got, want) {
+							t.Errorf("%s gives %v, want %v", table.function, got, want)
+						}
+						policed := "(select " + table.key + " from public." + table.name + " where search @@ plainto_tsquery('english', 'astrolabium'))"
+						if got := table.labels(t, tx, policed); !slices.Equal(got, want) {
+							t.Errorf("the same search of %s under its policy gives %v, want %v", table.name, got, want)
+						}
 					})
 				})
-				readAsTextSearcher(t, database, reader.viewer, func(tx pgx.Tx) {
-					if got := table.labels(t, tx, table.matching("null", "null")); !slices.Equal(got, want) {
-						t.Errorf("%s gives %v, want %v", table.function, got, want)
-					}
-					policed := "(select " + table.key + " from public." + table.name + " where search @@ plainto_tsquery('english', 'astrolabium'))"
-					if got := table.labels(t, tx, policed); !slices.Equal(got, want) {
-						t.Errorf("the same search of %s under its policy gives %v, want %v", table.name, got, want)
-					}
-				})
-			})
+			}
 		}
 	}
 }
@@ -210,12 +218,9 @@ func TestATextSearchFunctionHeldToAProjectKeepsTheRowsWithNoKeysYet(t *testing.T
 	database := openTextSearchStore(t)
 	for _, table := range textSearchTables {
 		readAsTextSearcher(t, database, Viewer{Sees: []string{"SEEDA", "SEEDB"}, Person: "dave", Open: true}, func(tx pgx.Tx) {
-			want := []string{"open"}
+			want := []string{"open", "unfilled"}
 			if table.targets {
 				want = append([]string{"copied"}, want...)
-			}
-			if table.name != "search_text_versions" {
-				want = append(want, "unfilled")
 			}
 			if got := table.labels(t, tx, table.matching("'SEEDA'", "null")); !slices.Equal(got, want) {
 				t.Errorf("%s held to SEEDA gives %v, want %v", table.function, got, want)
@@ -448,7 +453,7 @@ func TestOnlyARequestAndTheOwnerRunTheTextSearchFunctions(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	returns := map[string]string{
-		"dispatch_search_term_counts(text,text[])": "TABLE(word text, ndoc integer, items integer, refreshed_at timestamp with time zone)",
+		"dispatch_search_term_counts(text,text[])": "TABLE(word text, ndoc integer, items integer, refreshed_at timestamp with time zone, uncounted uuid[])",
 		"dispatch_every_search_item_readable()":    "boolean",
 	}
 	for _, table := range textSearchTables {
@@ -466,13 +471,13 @@ func TestOnlyARequestAndTheOwnerRunTheTextSearchFunctions(t *testing.T) {
 			coalesce(p.proconfig @> array['search_path=pg_catalog, public, pg_temp'], false),
 			has_function_privilege('public'::name, p.oid, 'EXECUTE'), has_function_privilege($2::name, p.oid, 'EXECUTE'),
 			has_function_privilege($3::name, p.oid, 'EXECUTE'), pg_get_function_result(p.oid),
-			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner)
+			array(select distinct granted.grantee::regrole::text from aclexplode(p.proacl) granted where granted.grantee <> p.proowner order by 1)
 			from pg_catalog.pg_proc p where p.oid = ('public.' || $1)::regprocedure`, function, LimitedReaderRole, RequestRole).
 			Scan(&definer, &stable, &safe, &pinned, &public, &limited, &request, &result, &grantees); err != nil {
 			t.Fatalf("%s: %v", function, err)
 		}
-		if !definer || !stable || !safe || !pinned || public || limited || !request || !slices.Equal(grantees, []string{RequestRole}) {
-			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, pinned %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, true, false, false, true and the request role alone",
+		if !definer || !stable || !safe || !pinned || public || limited || !request || !slices.Equal(grantees, []string{RequestRole, OpenRole}) {
+			t.Errorf("%s: owner-run %t, stable %t, parallel safe %t, pinned %t, PUBLIC %t, read login %t, request %t, granted to %v; want true, true, true, true, false, false, true and the two request roles alone",
 				function, definer, stable, safe, pinned, public, limited, request, grantees)
 		}
 		if result != want {

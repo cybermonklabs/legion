@@ -17,10 +17,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes))
+var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes).withAccess(storeSourceReadable(graphstore.KindInteraction)))
 
 type interactionStatements struct {
-	everyRow, bare, viewed string
+	everyRow, viewed string
 }
 
 var interactionNodesStatements = sync.OnceValue(func() interactionStatements {
@@ -28,17 +28,14 @@ var interactionNodesStatements = sync.OnceValue(func() interactionStatements {
 		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'` + graphstore.AttributeWords + `', '')
 		from graph_nodes held
 		where kind = $1 and id = any($2) and state <> $3 and ` + VisibleKindRow(graphstore.KindInteraction, "held", "$4")
-	held := everyRow + `
+	return interactionStatements{
+		everyRow: everyRow,
+		viewed: everyRow + ` and ` + access.StoreNodeClause("held.project_key", "held.parties", "$5") + `
 			and (held.attributes->>'` + graphstore.AttributeSource + `' is distinct from '` + graphstore.SourceGoingRequests + `'
 				or exists (select from (select ` + store.CanonicalUUID("held.id") + ` as id offset 0) run
 					join going_requests r on r.id = run.id
-					where ` + graphstore.AuthorCredentialIsSQL("r.author", "$4")
-	return interactionStatements{
-		everyRow: everyRow,
-		bare: held + `)
-				or not (select public.dispatch_request_role())
-				or ((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project())))`,
-		viewed: held + ` and ` + access.StoredRowReadable("going_requests", "r", "$5") + `))`,
+					where ` + graphstore.AuthorCredentialIsSQL("r.author", "$4") + `
+						and ` + access.StoredRowReadable("going_requests", "r", "$5") + `))`,
 	}
 })
 
@@ -63,15 +60,15 @@ var interactionNodesStatements = sync.OnceValue(func() interactionStatements {
 // readable for one hour; then the sweep states its node gone (api's sweepGoingRequests), and every
 // read here answers it as absent.
 func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-	statements := interactionNodesStatements()
-	statement := statements.bare
+	argument, err := readerAccess(who)
+	if err != nil {
+		return err
+	}
+	statement := interactionNodesStatements().everyRow
 	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(who)}
-	switch {
-	case who.Viewer != nil && who.Viewer.SeesEveryRow():
-		statement = statements.everyRow
-	case who.Viewer != nil:
-		statement = statements.viewed
-		args = append(args, access.VisibilityArgument(*who.Viewer))
+	if argument != nil {
+		statement = interactionNodesStatements().viewed
+		args = append(args, argument)
 	}
 	rows, err := q.Query(ctx, statement, args...)
 	if err != nil {
@@ -156,8 +153,9 @@ func interactionFramesSQL(withdrawn, ending string) string {
 // stored, which may quote a deleted post, is answered. Its node stays live until this build's
 // sweep reads it as rowless (api's goingRowlessRuns) and states it gone.
 func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id string) ([]model.GraphFrame, error) {
-	if who.Viewer == nil {
-		return nil, store.ErrNoViewer
+	argument, err := readerAccess(who)
+	if err != nil {
+		return nil, err
 	}
 	var frames *string
 	read := func(ctx context.Context, q store.Queryer, selected string, who model.Actor, args ...any) error {
@@ -171,8 +169,7 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 		}
 		return err
 	}
-	var err error
-	if who.Viewer.SeesEveryRow() {
+	if argument == nil {
 		err = read(ctx, q, interactionFramesSelected().everyRow, who)
 	} else {
 		err = inShortCardSnapshot(ctx, q, who, func(ctx context.Context, q store.Queryer, who model.Actor) error {

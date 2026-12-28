@@ -1,11 +1,14 @@
 package api
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +16,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type legionObservationsQuery struct {
@@ -45,9 +50,34 @@ const legionObservationsFrom = `
 
 const LegionObservationsCountQuery = `select count(*)` + legionObservationsFrom
 
-const LegionObservationsPageQuery = `select issue_key, field, value, observed_at` + legionObservationsFrom + `
+const (
+	legionObservationsPage  = `select issue_key, field, value, observed_at` + legionObservationsFrom
+	legionObservationsOrder = `
  order by observed_at, id
  limit $8 offset $9`
+)
+
+const LegionObservationsPageQuery = legionObservationsPage + legionObservationsOrder
+
+const legionObservationForm = `case
+	when field in ('` + legion.FieldPhase + `', '` + legion.FieldStepRole + `') or starts_with(field, '` + legion.ClaimFieldPrefix + `') then 'string'
+	when field in ('` + legion.FieldSlot + `', '` + legion.FieldGeneration + `') then 'number'
+	when starts_with(field, '` + legion.InTurnFieldPrefix + `') then 'boolean'
+	when field = '` + legion.FieldSettings + `' then 'object'
+end`
+
+const legionObservationsBefore = `
+select held.id, held.issue_key, held.field, held.value, earlier.value
+  from (select id, project, issue_key, field, value, observed_at` + legionObservationsFrom + `
+           and issue_key = any($8::text[])
+           and jsonb_typeof(value) is distinct from ` + legionObservationForm + `) held
+ cross join lateral (
+       select o.value
+         from legion_observations o
+        where o.project = held.project and o.issue_key = held.issue_key and o.field = held.field
+          and o.observed_at < held.observed_at
+        order by o.observed_at desc
+        limit 1) earlier`
 
 func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) {
 	pool, err := s.readyPool()
@@ -64,13 +94,35 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	arguments := []any{project, query.From, query.To, query.Issue, query.Field, query.CompareFrom, query.CompareTo, query.Limit, query.Offset}
-	var total int
-	if err := pool.QueryRow(r.Context(), LegionObservationsCountQuery, arguments[:7]...).Scan(&total); err != nil {
+	window := []any{project, query.From, query.To, query.Issue, query.Field, query.CompareFrom, query.CompareTo}
+	counted, paged := window, append(slices.Clone(window), query.Limit, query.Offset)
+	count, page := LegionObservationsCountQuery, LegionObservationsPageQuery
+	misses, err := callerMissesProject(r.Context(), pool)
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	rows, err := pool.Query(r.Context(), LegionObservationsPageQuery, arguments...)
+	if misses {
+		seen, err := seenObservedIssues(r.Context(), pool, window)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		repeated, err := repeatedObservations(r.Context(), pool, append(slices.Clone(window), seen))
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		counted, paged = append(slices.Clone(window), seen, repeated), append(paged, seen, repeated)
+		count += ` and issue_key = any($8::text[]) and id <> all($9::bigint[])`
+		page = legionObservationsPage + ` and issue_key = any($10::text[]) and id <> all($11::bigint[])` + legionObservationsOrder
+	}
+	var total int
+	if err := pool.QueryRow(r.Context(), count, counted...).Scan(&total); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	rows, err := pool.Query(r.Context(), page, paged...)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -85,7 +137,134 @@ func (s *server) listLegionObservations(w http.ResponseWriter, r *http.Request) 
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	if misses {
+		if err := holdObservationsToSight(r.Context(), pool, items); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	WriteJSON(w, http.StatusOK, newPage(items, total, pageQuery{Limit: query.Limit, Offset: query.Offset}))
+}
+
+func seenObservedIssues(ctx context.Context, q store.Queryer, window []any) ([]string, error) {
+	rows, err := q.Query(ctx, `select distinct issue_key`+legionObservationsFrom, window...)
+	if err != nil {
+		return nil, err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	seen, err := seenIssueKeys(ctx, q, slices.DeleteFunc(keys, func(key string) bool { return key == legion.AdmissionKey }))
+	return append(seen, legion.AdmissionKey), err
+}
+
+func repeatedObservations(ctx context.Context, q store.Queryer, window []any) ([]int64, error) {
+	rows, err := q.Query(ctx, legionObservationsBefore, window...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	var pairs []legionObservationItem
+	for rows.Next() {
+		var id int64
+		var held, earlier legionObservationItem
+		if err := rows.Scan(&id, &held.Issue, &held.Field, &held.Value, &earlier.Value); err != nil {
+			return nil, err
+		}
+		earlier.Issue, earlier.Field = held.Issue, held.Field
+		ids, pairs = append(ids, id), append(pairs, held, earlier)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := holdObservationsToSight(ctx, q, pairs); err != nil {
+		return nil, err
+	}
+	repeated := make([]int64, 0, len(ids))
+	for index, id := range ids {
+		if bytes.Equal(pairs[2*index].Value, pairs[2*index+1].Value) {
+			repeated = append(repeated, id)
+		}
+	}
+	return repeated, nil
+}
+
+func holdObservationsToSight(ctx context.Context, q store.Queryer, items []legionObservationItem) error {
+	admissions, waits := make([]*legion.Admission, len(items)), make([]*daemonWait, len(items))
+	var keys, asks []string
+	for index, item := range items {
+		if observedNothing(item.Value) {
+			continue
+		}
+		switch item.Field {
+		case legion.FieldAdmission:
+			admissions[index] = legion.AdmissionOf(item.Value)
+			keys = append(keys, legionAdmissionIssueKeys(admissions[index])...)
+		case legion.FieldTree:
+			keys = append(keys, legion.JSONString(item.Value))
+		case legion.FieldWaitingOn:
+			if waits[index] = daemonWaitOf(item.Issue, item.Value); waits[index] != nil {
+				asks = append(asks, waits[index].Ask)
+			}
+		}
+	}
+	keys, err := seenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return err
+	}
+	seenKeys := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		seenKeys[key] = true
+	}
+	seenAsks, err := asksSeen(ctx, q, asks)
+	if err != nil {
+		return err
+	}
+	for index := range items {
+		item := &items[index]
+		if observedNothing(item.Value) {
+			continue
+		}
+		shown := false
+		switch field := item.Field; {
+		case field == legion.FieldAdmission:
+			filterLegionAdmission(admissions[index], seenKeys)
+			if admissions[index] != nil {
+				admissions[index].P0Holders = nil
+			}
+			item.Value, shown = legion.AdmissionValue(admissions[index]), true
+		case field == legion.FieldWaitingOn:
+			if wait := waits[index]; wait != nil && (wait.Ask == "" || seenAsks[wait.Ask]) {
+				if item.Value, err = json.Marshal(wait); err != nil {
+					return err
+				}
+				shown = true
+			}
+		case field == legion.FieldTree:
+			shown = seenKeys[legion.JSONString(item.Value)]
+		case field == legion.FieldSettings:
+			shown = decodesAs[map[string]json.RawMessage](item.Value)
+		case field == legion.FieldPhase, field == legion.FieldStepRole, strings.HasPrefix(field, legion.ClaimFieldPrefix):
+			shown = decodesAs[string](item.Value)
+		case field == legion.FieldSlot, field == legion.FieldGeneration:
+			shown = decodesAs[int64](item.Value)
+		case strings.HasPrefix(field, legion.InTurnFieldPrefix):
+			shown = decodesAs[bool](item.Value)
+		}
+		if !shown {
+			item.Value = json.RawMessage("null")
+		}
+	}
+	return nil
+}
+
+func observedNothing(value json.RawMessage) bool { return string(value) == "null" }
+
+func decodesAs[T any](value json.RawMessage) bool {
+	var decoded T
+	return json.Unmarshal(value, &decoded) == nil
 }
 
 func readLegionObservationsQuery(r *http.Request) (legionObservationsQuery, error) {

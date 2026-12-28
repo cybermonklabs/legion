@@ -26,6 +26,7 @@ type legionIssueResponse struct {
 	Read                       *legionIssueRead  `json:"read"`
 	RunsRevision               int64             `json:"runs_revision"`
 	startWait, startHoldReason string
+	readFor                    model.Viewer
 }
 
 type legionIssueState struct {
@@ -76,13 +77,13 @@ func (s *server) readLegionIssue(ctx context.Context, key string, detail *model.
 		return legionIssueResponse{}, err
 	}
 	defer tx.Rollback(ctx)
-	if ctx, _, err = snapshotViewerOf(ctx, tx); err != nil {
+	answer := legionIssueResponse{Issue: key}
+	if ctx, answer.readFor, err = snapshotViewerOf(ctx, tx); err != nil {
 		return legionIssueResponse{}, err
 	}
-	answer := legionIssueResponse{Issue: key}
 	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return legionIssueResponse{}, errorf(apicode.NotFound, "not found")
+			return answer, errorf(apicode.NotFound, "not found")
 		}
 		return legionIssueResponse{}, err
 	}
@@ -220,24 +221,30 @@ func holdLegionIssueToSight(ctx context.Context, q store.Queryer, key string, wa
 	return nil
 }
 
+// daemonWait is a stored waitingOn in the members that Dispatch knows.
+type daemonWait struct {
+	Kind        string     `json:"kind"`
+	Ask         string     `json:"ask,omitempty"`
+	ArtifactID  string     `json:"artifactId,omitempty"`
+	GateVersion *int       `json:"gateVersion,omitempty"`
+	Since       *time.Time `json:"since,omitempty"`
+	AnsweredAt  *time.Time `json:"answeredAt,omitempty"`
+	AnsweredBy  string     `json:"answeredBy,omitempty"`
+}
+
 func legionIssueWaitOf(key string, stored json.RawMessage) *legionIssueWaitingOn {
+	return (*legionIssueWaitingOn)(daemonWaitOf(key, stored))
+}
+
+func daemonWaitOf(key string, stored json.RawMessage) *daemonWait {
 	if stored == nil {
 		return nil
 	}
-	var daemon struct {
-		Kind        string     `json:"kind"`
-		Ask         string     `json:"ask"`
-		ArtifactID  string     `json:"artifactId"`
-		GateVersion *int       `json:"gateVersion"`
-		Since       *time.Time `json:"since"`
-		AnsweredAt  *time.Time `json:"answeredAt"`
-		AnsweredBy  string     `json:"answeredBy"`
-	}
+	var daemon daemonWait
 	reason := "does not decode"
 	if err := json.Unmarshal(stored, &daemon); err == nil {
 		if daemon.Kind != "" {
-			wait := legionIssueWaitingOn(daemon)
-			return &wait
+			return &daemon
 		}
 		reason = "names no kind"
 	}

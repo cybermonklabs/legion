@@ -166,13 +166,15 @@ func (c *fakeHubClock) AwaitArmedAt(t *testing.T, what string, at time.Time) []t
 
 func hubOn(t *testing.T, handler http.Handler, database *store.Store, deps Deps, clock *fakeHubClock, configure func(*deliveryHub)) *hubRig {
 	t.Helper()
-	return hubOnStore(t, handler, database, deps, deps.Store, clock, configure)
+	rig := hubOnStore(t, handler, database, deps, storetest.Request(t, deps.Store), clock, configure)
+	rig.hubStore = deps.Store
+	return rig
 }
 
 func hubOnStore(t *testing.T, handler http.Handler, database *store.Store, deps Deps, hubStore *store.Store, clock *fakeHubClock, configure func(*deliveryHub)) *hubRig {
 	t.Helper()
 	rig := &hubRig{handler: handler, database: database, deps: deps, hubStore: hubStore, clock: clock}
-	lifetime, cancel := context.WithCancel(context.Background())
+	lifetime, cancel := context.WithCancel(store.WithSystemWork(context.Background()))
 	served := directServer(deps)
 	rig.relay = newEventStreamRelay(served, lifetime)
 	served.eventRelay = rig.relay

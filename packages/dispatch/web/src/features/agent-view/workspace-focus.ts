@@ -1,6 +1,6 @@
 import { type RefObject, useLayoutEffect, useRef } from "react";
 
-import { focusLost, pressMadeIn } from "../../components/focus-place";
+import { focusLost, pressMadeIn, resolveHeldControlLoss } from "../../components/focus-place";
 import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { AgentPane, AgentWorkspace } from "./agent-workspace";
 
@@ -104,9 +104,16 @@ export function useWorkspaceFocusFallback(
         clear();
         return;
       }
-      const next = target.current(lastPane, focused);
+      const source = focused;
+      const next = target.current(lastPane, source);
       if (next === FOCUS_PENDING) {
         retry.current = restore;
+        return;
+      }
+      const heldLoss = resolveHeldControlLoss(source.node);
+      if (focused !== source || heldLoss === "pending") return;
+      if (heldLoss !== "unhandled" || !lostFocus(source.node)) {
+        clear();
         return;
       }
       clear();

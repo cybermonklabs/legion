@@ -8,7 +8,7 @@ as $$
     from public.comments t
    where ((t.author->>'kind' = 'system' and t.author->>'id' = 'parent-status-rule') is true)
      and t.deleted_at is null
-     and (("t"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("t"."project_key" is null and ((select public.dispatch_viewer_open())))))
+     and ((("t"."project_key" is not null and (select public.dispatch_viewer_open() and not coalesce(public.dispatch_privacy_active(), true))) or "t"."project_key" in (select unnest(((select public.dispatch_viewer_projects()))::text[])) or ("t"."project_key" is null and ((select public.dispatch_viewer_open())))))
 $$;
 revoke all on function public.dispatch_status_comments() from public;
 grant execute on function public.dispatch_status_comments() to dispatch_app;

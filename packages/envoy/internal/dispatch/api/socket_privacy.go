@@ -85,16 +85,16 @@ func (s *server) socketViewer(ctx context.Context, caller model.Actor, epoch <-c
 	}
 }
 
-func socketContextViewer(ctx context.Context) (model.Viewer, bool) {
+func socketContextViewer(ctx context.Context) model.Viewer {
 	if reader, ok := model.SocketReader(ctx); ok && reader.Viewer != nil {
-		return *reader.Viewer, true
+		return *reader.Viewer
 	}
 	return viewerFrom(ctx)
 }
 
 func (s *server) socketReadsSession(ctx context.Context, session string) (bool, error) {
-	viewer, held := socketContextViewer(ctx)
-	if !held || viewerSeesEveryRow(viewer) {
+	viewer := socketContextViewer(ctx)
+	if access.SeesEveryRow(viewer) {
 		return true, nil
 	}
 	ctx, cancel := s.socketReadContext(ctx)

@@ -8,13 +8,14 @@ import (
 
 	gws "github.com/gorilla/websocket"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
 func socketViewerKey(viewer model.Viewer) string {
-	if viewerSeesEveryRow(viewer) {
+	if access.SeesEveryRow(viewer) {
 		return ""
 	}
 	encoded, _ := json.Marshal(viewer)
@@ -92,11 +93,11 @@ func (h *deliveryHub) renewReaderLocked(g *hubGeneration, sub *deliverySub, view
 			return
 		}
 	}
-	spec.forReader(reader, epoch)
+	spec.forReader(reader)
 	sub.caller, sub.readerEpoch = reader, epoch
 	if spec.key == view.spec.key {
-		view.spec.reader, view.spec.readerEpoch = &reader, epoch
-		if withheld && view.body != nil && (!view.dirty || viewerSeesEveryRow(viewer)) {
+		view.spec.reader = &reader
+		if withheld && view.body != nil && (!view.dirty || access.SeesEveryRow(viewer)) {
 			h.answerLocked(g, sub)
 		}
 		return
@@ -162,7 +163,8 @@ func (socket *liveSocket) writeDeliveryFrame(ctx context.Context, frame queuedDe
 		if freshness && reader.Viewer.Restricted {
 			return true
 		}
-		if !freshness && (epochEnded(epoch) || socketViewerKey(*reader.Viewer) != frame.viewer) {
+		// A new project ends no epoch, so a frame of the present epoch can have a newer viewer than the socket kept.
+		if !freshness && (epochEnded(epoch) || frame.epoch != epoch && socketViewerKey(*reader.Viewer) != frame.viewer) {
 			if socket.deliveryDiscard == nil {
 				socket.deliveryDiscard = map[string]bool{}
 			}

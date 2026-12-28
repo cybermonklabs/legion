@@ -311,7 +311,7 @@ func goingHitTitle(result displaymodel.SearchResult) string {
 func (s *server) goingBodies(requestID string, caller model.Actor) func(context.Context, []going.Hit) (map[string]going.Body, error) {
 	return func(ctx context.Context, hits []going.Hit) (map[string]going.Body, error) {
 		ctx = s.requestContext(withRequestViewer(ctx, caller))
-		texts, protection, err := s.goingItemBodies(ctx, hits, contracts.GoingHitRuneMax)
+		texts, counted, protection, err := s.goingItemBodies(ctx, hits, contracts.GoingHitRuneMax)
 		if err != nil {
 			return nil, err
 		}
@@ -321,7 +321,7 @@ func (s *server) goingBodies(requestID string, caller model.Actor) func(context.
 		if err := keepGoingCopyProtection(ctx, s.deps.Store.Pool, keepGoingRequestProtection, requestID, protection); err != nil {
 			return nil, err
 		}
-		if err := s.recordGoingSources(ctx, requestID, hits, texts); err != nil {
+		if err := s.recordGoingSources(ctx, requestID, hits, texts, counted); err != nil {
 			return nil, err
 		}
 		return texts, nil

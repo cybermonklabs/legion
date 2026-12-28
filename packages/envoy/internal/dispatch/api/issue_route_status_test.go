@@ -535,7 +535,7 @@ func TestClaimLivenessDatesWhenAnUnresponsiveHoldersClaimComesFree(t *testing.T)
 		}
 	}
 	outside := roster
-	outside.sees = func(project string) bool { return project == "PUB" }
+	outside.hides = func(holder model.Actor) bool { return holder.Project != nil && *holder.Project != "PUB" }
 	outside.shown = map[string]bool{"ses-live": true}
 	placed := func(id, project string) *model.IssueClaim {
 		held := claim("session", id)
@@ -644,7 +644,7 @@ func secondRouteStatusServer(t *testing.T, served *server) (http.Handler, *serve
 	t.Helper()
 	deps := served.deps
 	deps.System = storetest.SecondProcess(t, served.deps.System)
-	deps.Store = storetest.Request(t, deps.System)
+	deps.Store = storetest.RequestAsReleased(t, deps.System)
 	deps.Notices = nil
 	mux := http.NewServeMux()
 	other := register(mux, served.lifetime, deps)

@@ -314,7 +314,8 @@ func (t *Timing) AddRosterWait(waited time.Duration) {
 	}
 }
 
-// AddAccessCheck adds one authoritative grant read to the request's access-check time.
+// AddAccessCheck adds one authoritative grant read, or the setting of the rights it found on the
+// transaction, to the request's access-check time.
 func (t *Timing) AddAccessCheck(spent time.Duration) {
 	if t != nil {
 		t.accessCheck.Add(int64(spent))

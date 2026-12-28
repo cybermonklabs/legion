@@ -52,10 +52,10 @@ type keySetRead struct {
 // The reads are those whose key sets are the largest, on Production's corpus, on both routes:
 // priority=none, every level and none at once, which keeps every issue, the four levels without
 // none, which keep most issues but not all, and advances=none, each as keySetWalkReader, as
-// person-0 and as keySetCutReader. Each is made before the fills of priority_members and
-// issue_resolved end, when /api/v2 sends the walking terms, and once they end, when it sends the
-// stored texts; /api/v1's listing of the largest project and of every project,
-// which reads the walking terms always, is read before.
+// person-0 and as keySetCutReader. Each is made with pinned=true over issues every reader pinned,
+// when /api/v2 sends the walking terms, and without it, when it sends the stored texts;
+// /api/v1's listing of the largest project and of every project,
+// which reads the walking terms always, is read beside them.
 //
 // Each statement is run under the plan made for its arguments and under the generic plan, and again
 // under the plan made for its arguments at the work_mem the server runs it at, cut by the corpus's
@@ -67,12 +67,13 @@ type keySetRead struct {
 //
 // It is a scale test, which api_norace_test and the Job's scale-tests mode run with
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). TestPriorityAndAdvancesReadEachKeySetOnceOnAccessTree
-// holds the same reads, readers and phases to the same rule on AccessTree's corpus, at the same cut
+// holds the same reads and readers to the same rule on AccessTree's corpus, at the same cut
 // of work_mem and no lower than Postgres's 64 kB, but for the reads of priority=none alone: every
 // issue of AccessTree's resolves a priority, so those answer none, and the reads of every level
 // hold the none arm's key sets there.
+//
+//nolint:paralleltest // its reads run side by side already, and a case beside them would share their processors.
 func TestPriorityAndAdvancesReadEachKeySetOnceNotOncePerIssue(t *testing.T) {
-	t.Parallel()
 	requireIssueListScaleTests(t)
 	priorityAndAdvancesReadEachKeySetOnce(t, issuelistseed.Production, true)
 }
@@ -81,6 +82,8 @@ func TestPriorityAndAdvancesReadEachKeySetOnceOnAccessTree(t *testing.T) {
 	t.Parallel()
 	priorityAndAdvancesReadEachKeySetOnce(t, issuelistseed.AccessTree, false)
 }
+
+const keySetServers = 4
 
 func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.Profile, noneAlone bool) {
 	t.Helper()
@@ -98,6 +101,11 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 		from projects p
 		where p.key <> (select key from projects order by next_number, key limit 1)`,
 		keySetCutReader, issuelistseed.Login(0))
+	seedExec(t, database, "every issue pinned by each reader", `
+		insert into user_issue_state (login, issue_key, pinned)
+		select reader.login, i.key, true from issues i cross join unnest($1::text[]) as reader(login)
+		on conflict (login, issue_key) do update set pinned = true`,
+		[]string{keySetWalkReader, issuelistseed.Login(0), keySetCutReader})
 	vacuumV2PageCorpus(t, database)
 	for _, reader := range []struct {
 		login, clause string
@@ -120,39 +128,30 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 	fourLevels := "priority=0&priority=1&priority=2&priority=3"
 	var reads []keySetRead
 	for _, route := range []string{"/api/v2/issues", "/api/v2/projects/" + corpus.LargestProject + "/issues"} {
-		if noneAlone {
-			reads = append(reads, keySetRead{keySetWalkReader, route + "?priority=none&limit=250", priorityKeySets})
+		for _, page := range []string{"&limit=250", "&limit=250&pinned=true"} {
+			if noneAlone {
+				reads = append(reads, keySetRead{keySetWalkReader, route + "?priority=none" + page, priorityKeySets})
+			}
+			for _, reader := range []string{keySetWalkReader, issuelistseed.Login(0), keySetCutReader} {
+				reads = append(reads,
+					keySetRead{reader, route + "?" + everyLevel + page, priorityKeySets},
+					keySetRead{reader, route + "?" + fourLevels + page, priorityKeySets},
+					keySetRead{reader, route + "?advances=none" + page, advancesKeySets},
+				)
+			}
 		}
-		reads = append(reads,
-			keySetRead{keySetWalkReader, route + "?" + everyLevel + "&limit=250", priorityKeySets},
-			keySetRead{issuelistseed.Login(0), route + "?" + everyLevel + "&limit=250", priorityKeySets},
-			keySetRead{keySetCutReader, route + "?" + everyLevel + "&limit=250", priorityKeySets},
-			keySetRead{keySetWalkReader, route + "?" + fourLevels + "&limit=250", priorityKeySets},
-			keySetRead{issuelistseed.Login(0), route + "?" + fourLevels + "&limit=250", priorityKeySets},
-			keySetRead{keySetCutReader, route + "?" + fourLevels + "&limit=250", priorityKeySets},
-			keySetRead{keySetWalkReader, route + "?advances=none&limit=250", advancesKeySets},
-			keySetRead{issuelistseed.Login(0), route + "?advances=none&limit=250", advancesKeySets},
-			keySetRead{keySetCutReader, route + "?advances=none&limit=250", advancesKeySets},
-		)
 	}
-	unfilled := slices.Clone(reads)
 	if noneAlone {
-		unfilled = append(unfilled,
+		reads = append(reads,
 			keySetRead{issuelistseed.Login(0), "/api/v1/issues?project=" + corpus.LargestProject + "&priority=none&limit=250", priorityKeySets},
 			keySetRead{issuelistseed.Login(0), "/api/v1/issues?priority=none&limit=250", priorityKeySets},
 		)
 	}
 	names := v2TextNames()
-	for _, phase := range []struct {
-		name   string
-		filled bool
-		reads  []keySetRead
-	}{
-		{"before the fills end", false, unfilled},
-		{"once the fills end", true, reads},
-	} {
-		t.Run(phase.name, func(t *testing.T) {
-			recordV2ChainFills(t, database, phase.filled)
+	run, wait := sideBySide(t)
+	defer wait()
+	for server := range keySetServers {
+		run(fmt.Sprintf("server %d of %d", server+1, keySetServers), func(t *testing.T) {
 			trace := &speedTrace{}
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
 			var plainWorkMem int64
@@ -162,20 +161,23 @@ func priorityAndAdvancesReadEachKeySetOnce(t *testing.T, profile issuelistseed.P
 			}); err != nil {
 				t.Fatalf("read a plain read's work_mem: %v", err)
 			}
-			for _, read := range phase.reads {
+			for place := server; place < len(reads); place += keySetServers {
+				read := reads[place]
+				v2 := strings.HasPrefix(read.target, "/api/v2/")
+				storedText := v2 && !strings.Contains(read.target, "pinned=true")
 				workMem := databaseWorkMem
-				if strings.HasPrefix(read.target, "/api/v2/") {
+				if v2 {
 					workMem = plainWorkMem
 				}
 				stressed := fmt.Sprintf("set local work_mem = '%dkB'", max(64, workMem*int64(corpus.Issues)/keySetTenfoldIssues/1024))
 				for _, statement := range keySetStatements(t, handler, trace, names, read) {
 					name := cmp.Or(names[statement.sql], "the /api/v1 listing")
-					if stored := strings.Contains(name, "_stored"); stored != phase.filled {
-						t.Errorf("%s as %s sent %s, a stored text %t, want %t", read.target, read.reader, name, stored, phase.filled)
+					if stored := strings.Contains(name, "_stored"); stored != storedText {
+						t.Errorf("%s as %s sent %s, a stored text %t, want %t", read.target, read.reader, name, stored, storedText)
 					}
 					for _, plan := range keySetPlans(t, database, statement, stressed) {
 						what := fmt.Sprintf("%s as %s, %s under the %s plan", read.target, read.reader, name, plan.kind)
-						if phase.filled && strings.Contains(read.target, "advances=none") {
+						if storedText && strings.Contains(read.target, "advances=none") {
 							if faults := storedNoneProbeFaults(plan.nodes, read.reader != issuelistseed.Login(0)); len(faults) > 0 {
 								t.Errorf("%s does not probe the stored membership for each issue:\n%s\n%s", what, strings.Join(faults, "\n"), plan.outline)
 							}

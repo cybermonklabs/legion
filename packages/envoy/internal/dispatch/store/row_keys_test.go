@@ -488,7 +488,7 @@ func TestAFilingsChangeNeedsItsFilingProjectBesideItsIssue(t *testing.T) {
 		{"the issue's target alone", issueOnly, `["HOME"]`},
 	} {
 		classes["delivery_changes"] = targets.table
-		expression, err := classes.targetOfRow("delivery_changes", false, false, nil)
+		expression, err := classes.targetOfRow("delivery_changes", false, nil, nil)
 		if err != nil {
 			t.Fatalf("%s: %v", targets.name, err)
 		}
@@ -707,7 +707,7 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
 		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
-		"refs where from_kind = 'message'":      "BETA - - {GAMMA} false {}",
+		"refs where from_kind = 'message'":      "BETA - - {ALPHA,GAMMA} false {}",
 	})
 
 	changeRow(t, database, `update refs set to_id = $1 where from_kind = 'message'`, other)
@@ -717,7 +717,7 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	}
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
-		"refs where from_kind = 'message'":      "BETA - - {GAMMA} false {}",
+		"refs where from_kind = 'message'":      "BETA - - {ALPHA,GAMMA} false {}",
 	})
 
 	changeRow(t, database, `update messages set body = 'again', author = '{"kind":"session","id":"ses","project":"GAMMA"}' where id = $1`, quoting)
@@ -728,7 +728,7 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 		"messages where id = '" + quoting + "'": "GAMMA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
 		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
-		"refs where from_kind = 'message'":      "GAMMA - - {GAMMA} false {}",
+		"refs where from_kind = 'message'":      "GAMMA - - {ALPHA,GAMMA} false {}",
 	})
 }
 

@@ -42,6 +42,29 @@ type askReach struct {
 	Claimant *string `json:"claimant"`
 	Route    *string `json:"route"`
 	model.IssueRouteReach
+	claimed *model.Actor
+}
+
+func hideClaimants(ctx context.Context, q queryer, reaches []*askReach) error {
+	if !viewerHidesRows(ctx) {
+		return nil
+	}
+	var claimed []model.Actor
+	for _, reach := range reaches {
+		if reach.claimed != nil {
+			claimed = append(claimed, *reach.claimed)
+		}
+	}
+	hides, err := hiddenActorsOf(ctx, q, claimed...)
+	if err != nil {
+		return err
+	}
+	for _, reach := range reaches {
+		if reach.claimed != nil && hides(*reach.claimed) {
+			reach.Claimant = nil
+		}
+	}
+	return nil
 }
 
 type inboxAsk struct {
@@ -138,9 +161,8 @@ func (s *server) shapeInboxAsks(ctx context.Context, viewer model.Viewer, reads 
 	if err := s.projectAskThreads(ctx, viewer, threaded, threads); err != nil {
 		return nil, err
 	}
-	projection := withHeldViewer(ctx, viewer)
 	for index := range asks {
-		asks[index].shape(projection, reader)
+		asks[index].shape(reader)
 	}
 	return asks, nil
 }
@@ -157,6 +179,10 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 	args = append(args, refs.VisibilityArg(caller))
 	scopeColumn := askReaderScopeColumn(len(args))
 	listed := inboxsql.InboxListedAsks("$1", inboxViewer)
+	items := ``
+	if atCut {
+		items = asof.ListAsks(inboxsql.ProjectAsks("$1")) + asof.ListComments(inboxsql.AskThreadComments(inboxsql.OpenAsks))
+	}
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return inboxRead{}, err
@@ -178,7 +204,7 @@ func (s *server) readInboxAsks(ctx context.Context, caller model.Actor, project,
 		select `+inboxsql.AskReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
 		       ar.project_key, ar.slug, ar.name, `+snoozeColumn+`, `+scopeColumn+`
-		`+inboxsql.AskReadFrom+`
+		`+inboxsql.AskReadFrom+items+`
 		`+refs.IssuePriorityJoin+snoozeJoin+`
 		where `+listed+`
 		  and ($2 = ''

@@ -112,7 +112,7 @@ func relationshipSightGraphValues(t *testing.T, f *sightFixture, of projectFixtu
 	if err := f.rig.database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and is_primary`, of.issue).Scan(&spec); err != nil {
 		t.Fatalf("read %s's primary document for graph sight: %v", of.key, err)
 	}
-	document, found, err := refs.Node(t.Context(), f.rig.database.Pool, model.Actor{Kind: "user", ID: "alice"}, "artifact", of.document, false)
+	document, found, err := refs.Node(t.Context(), f.rig.database.Pool, model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}, "artifact", of.document, false)
 	if err != nil || !found || document.Ref == "" {
 		t.Fatalf("read %s's project document address for graph sight: found=%t %v", of.key, found, err)
 	}

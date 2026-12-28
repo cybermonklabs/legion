@@ -73,7 +73,7 @@ func sharedCataloguePolicies(classes RowSecurityList, name string) ([]RowSecurit
 func sharedCatalogueTargetPredicate(classes RowSecurityList, name string) (string, error) {
 	table := classes[name]
 	home := table
-	home.Class, home.Targets, home.EachTarget, home.EveryProjectWhen = RowSecurityOwned, nil, false, ""
+	home.Class, home.Targets, home.EachTarget, home.EveryProjectWhen, home.NobodyWhen = RowSecurityOwned, nil, false, "", ""
 	alone := maps.Clone(classes)
 	alone[name] = home
 	owned, err := RowSecurityPredicate(alone, name, "", sharedCatalogueViewer)
@@ -89,7 +89,7 @@ func sharedCatalogueTargetPredicate(classes RowSecurityList, name string) (strin
 		}
 		return pgx.Identifier{name}.Sanitize()
 	}
-	copies := rowSecurityTargetPredicate(column(table.TargetColumn()), table.EachTarget, column, sharedCatalogueViewer)
+	copies := rowSecurityTargetPredicate(table, column, sharedCatalogueViewer)
 	return sharedCatalogueReader + " and " + sharedCatalogueNames(`"to_kind"`, `"to_id"`) + " and " + owned + " and " + copies, nil
 }
 

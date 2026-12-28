@@ -59,7 +59,7 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 	}
 
 	request := storetest.Request(t, database)
-	alice := model.Actor{Kind: "user", ID: "alice"}
+	server := model.Actor{Kind: "user", ID: "alice", Viewer: model.ServerViewer}
 	every, core := []string{"CORE", "ARMHIDDEN"}, []string{"CORE"}
 	readers := []struct {
 		name   string
@@ -78,11 +78,11 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("source table %s raw RLS present=%t", arm.Table, sourceRLS)
-			source, found, err := Node(ctx, database.Pool, alice, arm.FromKind, arm.FromID, false)
+			source, found, err := Node(ctx, database.Pool, server, arm.FromKind, arm.FromID, false)
 			if err != nil || !found {
 				t.Fatalf("source endpoint of %+v is not resolvable: found=%t %v", arm, found, err)
 			}
-			target, found, err := Node(ctx, database.Pool, alice, arm.ToKind, arm.ToID, true)
+			target, found, err := Node(ctx, database.Pool, server, arm.ToKind, arm.ToID, true)
 			if err != nil || !found {
 				t.Fatalf("target endpoint of %+v is not resolvable: found=%t %v", arm, found, err)
 			}
@@ -127,7 +127,7 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 								if direction == "out" {
 									query.Kind, query.ID, other = arm.FromKind, arm.FromID, target
 								}
-								edges, err := Edges(read, tx, alice, query)
+								edges, err := Edges(read, tx, actorOf(reader.viewer), query)
 								if err != nil {
 									t.Fatal(err)
 								}
@@ -143,7 +143,7 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 								if slices.Contains(countsOfNoRoute, arm.ToKind) || arm.ToKind == "ask" && !slices.Equal(excluded, AskBacklinkExclusions) {
 									counted, _ = storetest.WithOwnRequestStatements(read)
 								}
-								counts, err := BacklinkCounts(counted, tx, alice, arm.ToKind, []string{arm.ToID}, excluded)
+								counts, err := BacklinkCounts(counted, tx, actorOf(reader.viewer), arm.ToKind, []string{arm.ToID}, excluded)
 								if err != nil {
 									t.Fatal(err)
 								}
@@ -204,6 +204,14 @@ func TestGraphReferenceVisibilityCoversEveryViewArm(t *testing.T) {
 			}
 		})
 	}
+}
+
+// actorOf is viewer as the actor of a read. AnyPrivate is set, or a full member's read binds no access clause
+// (access.SeesEveryRow) and the test proves the row policies alone.
+func actorOf(viewer store.Viewer) model.Actor {
+	return model.Actor{Kind: "user", ID: viewer.Person, Viewer: &model.Viewer{
+		Person: viewer.Person, Open: viewer.Open, Restricted: !viewer.Open, AnyPrivate: true, Sees: viewer.Sees,
+	}}
 }
 
 func hideArmEndpoint(t *testing.T, database *store.Store, kind, id string) {

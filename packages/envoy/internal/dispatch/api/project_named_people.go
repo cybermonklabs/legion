@@ -17,8 +17,8 @@ const limitedCommentMentionDescription = projectNamesDescription + limitedLinkMe
 const limitedPersonFilterDescription = "A limited member gets no such refusal: an email nobody has signed in with matches no ask, as the email of a person hidden from them does. "
 
 func restrictedPersonViewer(ctx context.Context) (model.Viewer, bool) {
-	viewer, carried := cachedViewerFrom(ctx, false)
-	return viewer, carried && !viewer.Open
+	viewer := viewerOrNobody(ctx, false)
+	return viewer, !viewer.Open
 }
 
 const projectNamedPeopleSQL = `

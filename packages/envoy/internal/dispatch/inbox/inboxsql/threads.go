@@ -63,7 +63,10 @@ var (
 // for the page from the issues of its rows (`subjects`), never once per row. The subjects keep the
 // issue of every row, an issue twice where two of its threads are on the page: the terms answer
 // one row per issue whatever they start from, and a distinct here is a sort the planner may put
-// over the page, which no Reply read may make (replies_plan_test.go). An ask's thread carries its
+// over the page, which no Reply read may make (replies_plan_test.go). Each row looks its issue's
+// priority up by key in one object (`page_priorities`) rather than joining the terms: PostgreSQL
+// expects ten threads whatever the page holds, so it would join them by a loop that reads the
+// priorities of all the page's issues again for each thread. An ask's thread carries its
 // ask's type (AskThreadTypeOf). The subject and newest write resolve against documents for
 // the reader whose credential param binds.
 func MyRepliesPageRestFor(param string) string {
@@ -71,6 +74,9 @@ func MyRepliesPageRestFor(param string) string {
 	subjects as (
 		select p.issue_key as key from page p where p.issue_key is not null
 	), ` + refs.IssuePriorityTerms + `,
+	page_priorities as materialized (
+		select jsonb_object_agg(r.key, jsonb_build_array(r.priority, r.source)) as of_issue from priority_resolved r
+	),
 	message_replies as (
 		select p.thread_id as root_id, m.id, m.created_at, m.author
 		from page p join messages m on m.in_reply_to = p.thread_id
@@ -97,7 +103,8 @@ func MyRepliesPageRestFor(param string) string {
 	       coalesce(rc.body, rm.body, question_write.question, ''),
 	       coalesce(rc.deleted_at, rm.deleted_at), coalesce(rc.deleted_by, rm.deleted_by),
 	       coalesce(rc.created_at, rm.created_at, p.replied_at, a.created_at, root.created_at, mroot.created_at),
-	       i.priority, ` + refs.IssuePriorityColumns + `, p.project_key, p.read_through, p.unread,
+	       i.priority, ((select of_issue from page_priorities)->i.key->>0)::smallint, (select of_issue from page_priorities)->i.key->>1,
+	       p.project_key, p.read_through, p.unread,
 	       coalesce(counted.unread_count, 0), coalesce(root.anchor, a.anchor), p.dismissed_at,
 	       p.version, coalesce(a.author, root.author, mroot.author), a.ask_type,
 	       ` + refs.ScopeColumnByKind(`p.kind`, `p.thread_id`, param) + `,
@@ -171,6 +178,5 @@ func MyRepliesPageRestFor(param string) string {
 		  and not (w.author->>'kind' = 'user' and user_threads_login(w.author->>'id') = $1)
 	) counted on true
 	left join issues i on i.key = p.issue_key
-	` + refs.IssuePriorityJoin + `
 	left join artifacts ar on ar.id = p.artifact_id`
 }

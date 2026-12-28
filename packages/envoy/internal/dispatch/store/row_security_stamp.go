@@ -54,6 +54,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	if sessions != "" {
 		body.WriteString("t := new;\n" + sessions)
 	}
+	body.WriteString(l.markerSteps(name))
 	owner := ""
 	if table.Writer && !table.TargetOnly && table.Owner != "" {
 		owner = cache.ownerValue(table.Owner)
@@ -82,7 +83,7 @@ func (l RowSecurityList) stampSQL(name string) (string, error) {
 	guardParent := l.stampGuardsParent(name)
 	readAt := body.Len()
 	capture := ""
-	if pending := l.everyProjectCopyPending(name, "new"); pending != "" {
+	if pending := l.markedCopyPending(name, "new"); pending != "" {
 		body.WriteString("copy_pending := " + pending + ";\n")
 		capture = " or copy_pending"
 	}
@@ -250,6 +251,31 @@ func namedSession(edge RowSecurityParent) (named, session string, err error) {
 		return "", "", fmt.Errorf("row security: the edge to %s on %q names a session through %v (%v)", edge.Table, edge.On, left, err)
 	}
 	return named, session, nil
+}
+
+var markerVariables = map[string]string{NobodyTarget: "marked_nobody", EveryProjectTarget: "marked_every_project"}
+
+// markerSteps decide which markers a row takes. They stand before the stamp reads the row's sources and after it has
+// locked the first use of a session. An item that is committed between the two reads then leaves the marker beside its
+// keys, which hides the row until the key fill or the next stamp. In the other order the row would have neither. A marker
+// whose item is there now counts as no keys, so that the stamp takes the item's copied keys as at an insert.
+func (l RowSecurityList) markerSteps(name string) string {
+	table := l[name]
+	markers := table.ownMarkers()
+	if len(markers) == 0 {
+		return ""
+	}
+	var sql strings.Builder
+	sql.WriteString("t := new;\n")
+	outdated := make([]string, len(markers))
+	for index, marker := range markers {
+		fmt.Fprintf(&sql, "%s := coalesce((%s), false);\n", markerVariables[marker], table.markerWhen(marker))
+		outdated[index] = "(" + table.holdsMarker("old."+table.TargetColumn(), []string{marker}) + ") and not " + markerVariables[marker]
+	}
+	if slices.ContainsFunc(table.edges(), func(parent RowSecurityParent) bool { return parent.Copy }) {
+		fmt.Fprintf(&sql, "if tg_op = 'UPDATE' and not was_unfilled then was_unfilled := %s; end if;\n", strings.Join(outdated, " or "))
+	}
+	return sql.String()
 }
 
 func (l RowSecurityList) stampSessionSteps(name string) (string, error) {

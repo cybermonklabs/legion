@@ -77,6 +77,7 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 	}
 
 	s := directServer(deps)
+	reader := deliveryViewContext(deliveryReaderContext(t, s))
 	allByRun := map[int64][]delivery.DeliveryRunJob{}
 	loadJobs := func(run delivery.DeliveryRun) []delivery.DeliveryRunJob {
 		if jobs, ok := allByRun[run.RunID]; ok {
@@ -91,7 +92,7 @@ func TestTheTimelineAnswersWhatEveryJobOfItsRunsAnswers(t *testing.T) {
 	}
 	for _, days := range []int{84, 28, 7} {
 		from, to := fixture.To.AddDate(0, 0, -days), fixture.To
-		pop, err := s.readDeliveryPopulation(ctx, fixture.Settings, from, to, url.Values{}, true)
+		pop, err := s.readDeliveryPopulation(reader, fixture.Settings, from, to, url.Values{}, true)
 		if err != nil {
 			t.Fatalf("%d days: read the timeline's population: %v", days, err)
 		}
