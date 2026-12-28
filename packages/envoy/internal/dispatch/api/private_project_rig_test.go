@@ -647,15 +647,16 @@ func TestARepeatedStatusWriteLeavesOutWhatItsCallerMayNotSee(t *testing.T) {
 		name, method string
 		path         func(string) string
 		body         map[string]any
-		lost         bool
+		lost, nested bool
 	}{
-		{"PUT state", http.MethodPut, issueStatePath, map[string]any{"state": "done", "include_children": true, "reason": "Both are finished."}, false},
-		{"PUT state, its answer lost", http.MethodPut, issueStatePath, map[string]any{"state": "done", "include_children": true, "reason": "Both are finished."}, true},
-		{"PUT state, dry run", http.MethodPut, issueStatePath, map[string]any{"state": "done", "unlink_children": true, "dry_run": true}, false},
-		{"PATCH", http.MethodPatch, patch, map[string]any{"status": "done", "include_children": true}, false},
-		{"PATCH, dry run", http.MethodPatch, patch, map[string]any{"status": "done", "include_children": true, "dry_run": true}, false},
-		{"status-change", http.MethodPost, change, map[string]any{"status": "done", "include_children": true}, false},
-		{"status-change, dry run", http.MethodPost, change, map[string]any{"status": "done", "include_children": true, "dry_run": true}, false},
+		{"PUT state", http.MethodPut, issueStatePath, map[string]any{"state": "done", "include_children": true, "reason": "Both are finished."}, false, false},
+		{"PUT state, its answer lost", http.MethodPut, issueStatePath, map[string]any{"state": "done", "include_children": true, "reason": "Both are finished."}, true, false},
+		{"PUT state, dry run", http.MethodPut, issueStatePath, map[string]any{"state": "done", "unlink_children": true, "dry_run": true}, false, false},
+		{"PUT state, dry run, below the private child", http.MethodPut, issueStatePath, map[string]any{"state": "done", "include_children": true, "dry_run": true}, false, true},
+		{"PATCH", http.MethodPatch, patch, map[string]any{"status": "done", "include_children": true}, false, false},
+		{"PATCH, dry run", http.MethodPatch, patch, map[string]any{"status": "done", "include_children": true, "dry_run": true}, false, false},
+		{"status-change", http.MethodPost, change, map[string]any{"status": "done", "include_children": true}, false, false},
+		{"status-change, dry run", http.MethodPost, change, map[string]any{"status": "done", "include_children": true, "dry_run": true}, false, false},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
@@ -663,7 +664,11 @@ func TestARepeatedStatusWriteLeavesOutWhatItsCallerMayNotSee(t *testing.T) {
 			parent := rig.issue(t, brokerTestProject, "Public parent", nil)
 			const title = "Private child of a public parent"
 			hidden := rig.issue(t, privateTestProject, title, map[string]any{"parent": parent})
-			rig.issue(t, brokerTestProject, "Public child", map[string]any{"parent": parent})
+			above := parent
+			if route.nested {
+				above = hidden
+			}
+			child := rig.issue(t, brokerTestProject, "Public child", map[string]any{"parent": above})
 			rig.makePrivate(t)
 			key := uuid.NewString()
 			whole := func() *httptest.ResponseRecorder {
@@ -675,6 +680,13 @@ func TestARepeatedStatusWriteLeavesOutWhatItsCallerMayNotSee(t *testing.T) {
 			visible := slices.DeleteFunc(slices.Clone(want.Changed), func(entry statusChangeEntry) bool { return entry.Key == hidden })
 			if len(want.Changed) != 3 || len(visible) != 2 {
 				t.Fatalf("the person's own answer names %v, want the parent and both children", changedKeys(want.Changed))
+			}
+			if route.nested {
+				below := slices.IndexFunc(visible, func(entry statusChangeEntry) bool { return entry.Key == child })
+				if parent := visible[below].Parent; parent == nil || *parent != hidden {
+					t.Fatalf("the person's own answer gives %s the parent %v, want %s", child, parent, hidden)
+				}
+				visible[below].Parent = nil
 			}
 			want.Changed = visible
 			if route.lost {
@@ -699,6 +711,93 @@ func TestARepeatedStatusWriteLeavesOutWhatItsCallerMayNotSee(t *testing.T) {
 				t.Errorf("the person's own repeat = %d %s, want the first answer whole", again.Code, again.Body)
 			}
 		})
+	}
+}
+
+func TestARepeatedRefusalNamesNoIssueThatItsCallerMayNotSee(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, method, path string
+		status             int
+		code               string
+	}{
+		{"checks of the child, PUT state", http.MethodPut, "/api/v2/issues/%s/state", http.StatusConflict, closeCheckNotPassing},
+		{"checks of the child, status-change", http.MethodPost, "/api/v1/issues/%s/status-change", http.StatusConflict, closeCheckNotPassing},
+		{"authority over the child, PUT state", http.MethodPut, "/api/v2/issues/%s/state", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED"},
+		{"authority over the child, PATCH", http.MethodPatch, "/api/v2/issues/%s", http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateProjectRig(t, testServerOptions{parentStatusRuleProjects: []string{privateTestProject}})
+			parent := rig.issue(t, brokerTestProject, "Public parent", nil)
+			child := rig.issue(t, privateTestProject, "Private child", map[string]any{"parent": parent, "labels": []string{"legion"}})
+			setIssueStatus(t, rig.handler, child, "in_progress")
+			token := namingToken
+			if row.code == closeCheckNotPassing {
+				token = ""
+				closeCheckDocument(t, rig.handler, child, ciCheckBlock("k1", ciCheckOrdinary))
+				closeCheckStoredMerge(t, rig.database, child)
+			}
+			rig.makePrivate(t)
+			body := map[string]any{"status": "done", "include_children": true}
+			if row.method == http.MethodPut {
+				body = map[string]any{"state": "done", "include_children": true}
+			}
+			path, key := fmt.Sprintf(row.path, parent), uuid.NewString()
+			send := func(token string) *httptest.ResponseRecorder {
+				if token == "" {
+					return keyedRequest(t, rig.handler, row.method, path, body, brokerTestPerson, key)
+				}
+				request := rig.caller.presenting(t, row.method, path, token, body)
+				request.Header.Set(contracts.IdempotencyKeyHeader, key)
+				return rig.serve(request)
+			}
+			first := send(token)
+			requireTaken(t, "the first refusal", first, row.status)
+			if refusal := decodeBody[refusalAnswer](t, first); refusal.Code != row.code || !strings.Contains(refusal.Error, child) {
+				t.Fatalf("the first refusal = %s, want %s naming %s", first.Body, row.code, child)
+			}
+
+			scoped := send(scopedToken)
+			requireTaken(t, "the repeat with a token for the public project", scoped, row.status)
+			if scoped.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+				t.Fatalf("the request did not replay its kept refusal: %s", scoped.Body)
+			}
+			if refusal := decodeBody[refusalAnswer](t, scoped); refusal.Code != row.code || refusal.Error != "this request was refused because of an issue that you may not see." {
+				t.Errorf("the repeat = %s, want %s and no word of the private child", scoped.Body, row.code)
+			}
+			if strings.Contains(scoped.Body.String(), child) {
+				t.Errorf("the repeat names the private child: %s", scoped.Body)
+			}
+			if again := send(token); again.Code != first.Code || again.Body.String() != first.Body.String() {
+				t.Errorf("the first caller's own repeat = %d %s, want the refusal whole", again.Code, again.Body)
+			}
+		})
+	}
+}
+
+func TestAReusedKeyDoesNotNameTheRequestOfAHiddenIssue(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	visible := rig.issue(t, brokerTestProject, "Public issue", nil)
+	hidden := rig.issue(t, privateTestProject, "Private issue", nil)
+	rig.makePrivate(t)
+	key := uuid.NewString()
+	body := map[string]any{"state": "todo"}
+	requireTaken(t, "the person's write of the private issue",
+		keyedRequest(t, rig.handler, http.MethodPut, issueStatePath(hidden), body, brokerTestPerson, key), http.StatusOK)
+	request := rig.caller.presenting(t, http.MethodPut, issueStatePath(visible), scopedToken, body)
+	request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	scoped := rig.serve(request)
+	own := keyedRequest(t, rig.handler, http.MethodPut, issueStatePath(visible), body, brokerTestPerson, key)
+	for _, response := range []*httptest.ResponseRecorder{scoped, own} {
+		requireRefused(t, response, http.StatusUnprocessableEntity, "KEY_REUSED")
+	}
+	if strings.Contains(scoped.Body.String(), hidden) {
+		t.Errorf("the refusal names the private issue: %s", scoped.Body)
+	}
+	if !strings.Contains(own.Body.String(), issueStatePath(hidden)) {
+		t.Errorf("the person's own refusal does not name the first request: %s", own.Body)
 	}
 }
 

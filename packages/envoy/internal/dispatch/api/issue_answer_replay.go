@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -20,8 +22,8 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	if !mounted || !viewerHidesRows(ctx) {
 		return body, false, nil
 	}
-	root, statusChange, conflict := keptIssueAnswerShapes(route.Shape, status)
-	if !root && !statusChange && !conflict {
+	root, statusChange, refusal := keptIssueAnswerShapes(route.Shape, status)
+	if !root && !statusChange && !refusal {
 		return body, false, nil
 	}
 
@@ -93,10 +95,10 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 			}
 		}
 	}
-	var details keptConflictDetails
-	if conflict {
+	var details keptRefusalDetails
+	if refusal {
 		var err error
-		details, err = readKeptConflictDetails(body)
+		details, err = readKeptRefusalDetails(body)
 		if err != nil {
 			return nil, false, err
 		}
@@ -161,7 +163,7 @@ func projectKeptIssueKeys(ctx context.Context, q store.Queryer, status int, body
 	return splice(0, len(body)), true, nil
 }
 
-func keptIssueAnswerShapes(shape routeShape, status int) (root, statusChange, conflict bool) {
+func keptIssueAnswerShapes(shape routeShape, status int) (root, statusChange, refusal bool) {
 	consider := func(body any) {
 		switch body.(type) {
 		case model.Issue, claimAnswer, issuePatchAnswer:
@@ -169,9 +171,15 @@ func keptIssueAnswerShapes(shape routeShape, status int) (root, statusChange, co
 		case statusChangeAnswer, statusChangeRefusal:
 			statusChange = true
 		case statusChangeConflict:
-			statusChange, conflict = true, true
+			statusChange, refusal = true, true
 		case parentStatusConflictBody, foreignChildOpenError:
-			conflict = true
+			refusal = true
+		}
+	}
+	if status >= http.StatusBadRequest {
+		switch shape.Response.(type) {
+		case model.Issue, issuePatchAnswer, statusChangeAnswer:
+			refusal = true
 		}
 	}
 	if status == shape.Status {
@@ -187,62 +195,74 @@ func keptIssueAnswerShapes(shape routeShape, status int) (root, statusChange, co
 			consider(answer.Body)
 		}
 	}
-	return root, statusChange, conflict
+	return root, statusChange, refusal
 }
 
-type keptConflictIssue struct {
+type keptRefusalIssue struct {
 	Key, Status string
 	record      json.RawMessage
 }
 
-type keptConflictDetails struct {
+type keptRefusalDetails struct {
 	code       string
-	issues     []keptConflictIssue
+	issues     []keptRefusalIssue
 	reasonKeys []string
 }
 
-func readKeptConflictDetails(body []byte) (keptConflictDetails, error) {
+func readKeptRefusalDetails(body []byte) (keptRefusalDetails, error) {
 	var wire struct {
 		Code   string
 		Error  string
 		Issues []json.RawMessage
 	}
 	if err := json.Unmarshal(body, &wire); err != nil {
-		return keptConflictDetails{}, fmt.Errorf("decode a kept issue conflict: %w", err)
+		return keptRefusalDetails{}, fmt.Errorf("decode a kept issue refusal: %w", err)
 	}
-	switch wire.Code {
-	case "PARENT_STATUS_CONFLICT", "FOREIGN_CHILD_OPEN":
-	default:
-		return keptConflictDetails{}, nil
-	}
-	details := keptConflictDetails{code: wire.Code, issues: make([]keptConflictIssue, 0, len(wire.Issues))}
-	for word := range strings.FieldsSeq(wire.Error) {
-		key := strings.Trim(word, ".,;:()")
-		if _, ok := contracts.IssueProject(key); ok {
-			details.reasonKeys = append(details.reasonKeys, key)
-		}
+	details := keptRefusalDetails{
+		code: wire.Code, issues: make([]keptRefusalIssue, 0, len(wire.Issues)), reasonKeys: issueKeysIn(wire.Error),
 	}
 	for _, record := range wire.Issues {
-		issue := keptConflictIssue{record: record}
+		issue := keptRefusalIssue{record: record}
 		if err := json.Unmarshal(record, &issue); err != nil {
-			return keptConflictDetails{}, fmt.Errorf("decode an issue in a kept conflict: %w", err)
+			return keptRefusalDetails{}, fmt.Errorf("decode an issue in a kept refusal: %w", err)
 		}
 		details.issues = append(details.issues, issue)
 	}
 	return details, nil
 }
 
-func (details keptConflictDetails) hidesIssue(hides func(string) bool) bool {
-	return slices.ContainsFunc(details.issues, func(issue keptConflictIssue) bool { return hides(issue.Key) })
+func issueKeysIn(text string) []string {
+	var keys []string
+	outsideKey := func(char rune) bool { return char != '-' && !unicode.IsLetter(char) && !unicode.IsDigit(char) }
+	for word := range strings.FieldsFuncSeq(text, outsideKey) {
+		if _, ok := contracts.IssueProject(word); ok {
+			keys = append(keys, word)
+		}
+	}
+	return keys
 }
 
-func (details keptConflictDetails) project(hides func(string) bool) (issues, reason []byte, err error) {
+func (s *server) namesHiddenIssue(ctx context.Context, text string) bool {
+	hidden, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, issueKeysIn(text))
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: read whether a refusal names a hidden issue", "route", routeName(ctx), "error", err)
+	}
+	return err != nil || len(hidden) > 0
+}
+
+func (details keptRefusalDetails) hidesIssue(hides func(string) bool) bool {
+	return slices.ContainsFunc(details.issues, func(issue keptRefusalIssue) bool { return hides(issue.Key) })
+}
+
+func (details keptRefusalDetails) project(hides func(string) bool) (issues, reason []byte, err error) {
 	var text strings.Builder
 	switch details.code {
 	case "PARENT_STATUS_CONFLICT":
 		text.WriteString("this change would leave a parent's status out of line with its children's.")
 	case "FOREIGN_CHILD_OPEN":
 		text.WriteString("this issue has an open child of another project.")
+	default:
+		text.WriteString("this request was refused because of an issue that you may not see.")
 	}
 	var visible []json.RawMessage
 	if details.hidesIssue(hides) {
@@ -257,9 +277,10 @@ func (details keptConflictDetails) project(hides func(string) bool) (issues, rea
 		}
 		fmt.Fprintf(&text, " %s (%s).", issue.Key, issue.Status)
 	}
-	if details.code == "PARENT_STATUS_CONFLICT" {
+	switch details.code {
+	case "PARENT_STATUS_CONFLICT":
 		text.WriteString(" A closed issue has no open issue below it.")
-	} else {
+	case "FOREIGN_CHILD_OPEN":
 		text.WriteString(" It is accepted or closed only once each child is done or in icebox.")
 	}
 	if visible != nil {

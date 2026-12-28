@@ -12,7 +12,9 @@ What a repeat answers on most routes, and when a kept answer is not replayed, is
 The privacy acknowledgement, `PUT /api/v2/projects/{key}/privacy-state/acks/{store}`, runs unkeyed: each retry must check again whether the revision it names is still the project's open privacy preparation, and a stored answer would skip that check.
 A replay of a stored success of a command run's plan review or reversal checks ownership and visibility again and answers `GOING_PLAN_NOT_FOUND` or `GOING_RUN_NOT_FOUND` where a part has become hidden, because the stored answer could show it.
 A replay of a status change leaves out of `changed` each issue that the present caller may not see, because a token for fewer projects can repeat the write of its person.
-Dispatch cuts the answer when it reads it and stores it whole, so the person's own repeat is still the first answer.
+A replayed refusal of such a write keeps its code, and its text names only issues that the present caller may see.
+Dispatch makes these cuts when it reads the stored answer, so the person's own repeat is still the first answer.
+`KEY_REUSED` names the first request, but not where its path names an issue that the present caller may not see.
 A `/api/v2` `PUT` that would change nothing is still held to the scopes and authorities of the write, so that it cannot tell a caller without them what the object holds.
 Results-token keys belong to the CI job rather than the person its result entry names, because that person did not send the write.
 
