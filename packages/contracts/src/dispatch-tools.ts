@@ -1298,6 +1298,33 @@ function reasoningVisibility<E extends SchemaNode<E>>(z: SchemaApi<E>, what: str
     .optional();
 }
 
+const CONVERSATION_SOURCES =
+  "an ask a person answered (dispatch://KEY/ask/<id>), a comment or message a person wrote, " +
+  "an agent's comment or message a person replied to (dispatch://KEY/comment/<id>, dispatch://KEY/message/<id>), " +
+  "or a constraint (dispatch://constraint/<uuid>)";
+
+const CONVERSATION_NODE_ANSWER =
+  "The answer gives the node's address, state and revision. " +
+  "A session's write starts proposed and waits for a person to accept it in the issue's Tree tab; a session's change of a settled node makes it proposed again. " +
+  "A stale --revision is refused with 409 NODE_CHANGED, and a done or canceled issue takes no write.";
+
+const CHECK_WHENS = ["before_merge", "after_merge", "default_branch"] as const;
+
+const CHECK_SURFACES = ["browser", "cli", "api"] as const;
+
+const CHECK_SUBJECTS = ["code", "production", "graph"] as const;
+
+const CHECK_PROCEDURES = ["program", "query", "agent"] as const;
+
+function conversationNodeRevision<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
+  return z
+    .string({ min: 1 })
+    .describe(
+      "With --node: the revision the last write of the node printed. Dispatch refuses the write when the node changed since."
+    )
+    .optional();
+}
+
 const POINTER_FROM_RULE =
   "from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.";
 
@@ -3740,6 +3767,125 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(() => [
         )
         .optional(),
       visibility: reasoningVisibility(z, "the risk is"),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_requirement",
+    order: 6750,
+    example: {
+      issue: "DSP-1",
+      under: "dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001",
+      text: "A reload keeps every saved row.",
+    },
+    description:
+      "Propose one requirement of an issue's spec, under the exchange with a person that decided it. " +
+      `--under names that source on this issue: ${CONVERSATION_SOURCES}. ` +
+      "Dispatch refuses any other parent with 400 NODE_NEEDS_SOURCE: ask the person first with dispatch ask, then write the requirement under the answer. " +
+      "With --node dispatch://requirement/<uuid>, change its --text, move it --under another source, or --delete it. " +
+      CONVERSATION_NODE_ANSWER,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE),
+      under: z
+        .string({ min: 1 })
+        .describe("The source address the requirement stands under. Required to create.")
+        .optional(),
+      text: z
+        .string({ min: 1 })
+        .describe("The requirement: one decision, in the person's terms. Required to create.")
+        .optional(),
+      node: z
+        .string({ min: 1 })
+        .describe("The dispatch://requirement/<uuid> to change or delete.")
+        .optional(),
+      revision: conversationNodeRevision(z),
+      delete: z
+        .boolean()
+        .describe("With --node: delete the requirement. A session deletes only its own proposal.")
+        .optional(),
+    }),
+    strict: true,
+  },
+  {
+    name: "dispatch_check",
+    order: 6775,
+    example: {
+      issue: "DSP-1",
+      serves: ["dispatch://requirement/01234567-0000-4000-8000-000000000001"],
+      text: "Reload the page and count the rows.",
+      negative_control: "Drop the last row on save: the count must fail.",
+    },
+    description:
+      "Propose one check that proves requirements of an issue's spec. " +
+      "--serves names each requirement it proves; the check stands under the first one, " +
+      `unless --under names another source on this issue: ${CONVERSATION_SOURCES}, or a requirement it serves. ` +
+      "A before_merge check, the default --when, needs --negative-control, the change that must make the check fail: " +
+      "without it Dispatch refuses with 400 NEGATIVE_CONTROL_REQUIRED. " +
+      "With --node dispatch://check/<uuid>, change its --text, its fields, its --serves list, move it --under another source, or --delete it. " +
+      CONVERSATION_NODE_ANSWER,
+    arguments: (z) => ({
+      issue: z.string().describe(ISSUE_REFERENCE),
+      serves: z
+        .array(z.string({ min: 1 }), { min: 1 })
+        .describe(
+          "A dispatch://requirement/<uuid> the check proves. Required to create; with --node it replaces the list."
+        )
+        .optional(),
+      under: z
+        .string({ min: 1 })
+        .describe("The source address the check stands under, when not the first requirement it serves.")
+        .optional(),
+      text: z
+        .string({ min: 1 })
+        .describe("What the check does and what it shows. Required to create.")
+        .optional(),
+      negative_control: z
+        .string({ min: 1 })
+        .describe("The change to the code or data that must make the check fail.")
+        .optional(),
+      when: z
+        .enum(CHECK_WHENS)
+        .describe("When the check must pass; before_merge when absent.")
+        .optional(),
+      surface: z.enum(CHECK_SURFACES).describe("Where the check looks.").optional(),
+      run: z.string({ min: 1 }).describe("The command or steps that run the check.").optional(),
+      ci_check: z
+        .string({ min: 1 })
+        .describe("The CI job whose result proves the check.")
+        .optional(),
+      ci_repo: z
+        .string({ min: 1 })
+        .describe("The owner/repo whose pull requests the check applies to.")
+        .optional(),
+      branches: z
+        .string({ min: 1 })
+        .describe("The branches whose pull requests the check applies to.")
+        .optional(),
+      subject: z.enum(CHECK_SUBJECTS).describe("What the check looks at.").optional(),
+      procedure: z.enum(CHECK_PROCEDURES).describe("What runs the check.").optional(),
+      program: z
+        .string({ min: 1 })
+        .describe("The program that records the check's result.")
+        .optional(),
+      runner: z.string({ min: 1 }).describe("The test runner, such as go or bun.").optional(),
+      selector: z.string({ min: 1 }).describe("The test the runner runs.").optional(),
+      job: z.string({ min: 1 }).describe("The CI job that runs the test.").optional(),
+      time_limit: z.string({ min: 1 }).describe("The time limit of one run.").optional(),
+      statement: z
+        .string({ min: 1 })
+        .describe("The check block's statement attribute.")
+        .optional(),
+      base: z.string({ min: 1 }).describe("The check block's base attribute.").optional(),
+      removes: z.boolean().describe("The check block's removes attribute.").optional(),
+      node: z
+        .string({ min: 1 })
+        .describe("The dispatch://check/<uuid> to change or delete.")
+        .optional(),
+      revision: conversationNodeRevision(z),
+      delete: z
+        .boolean()
+        .describe("With --node: delete the check. A session deletes only its own proposal.")
+        .optional(),
     }),
     strict: true,
   },

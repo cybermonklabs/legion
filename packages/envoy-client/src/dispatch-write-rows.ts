@@ -538,6 +538,13 @@ export const WRITE_ROWS = {
       prevented_by: z.array(z.string()).nullable(),
     })
   ),
+  conversationNodes: /* @__PURE__ */ lazySchema("WRITE_ROWS.conversationNodes", () =>
+    writeObject({
+      nodes: z.array(
+        z.looseObject({ address: z.string(), state: z.string(), revision: z.string() })
+      ),
+    })
+  ),
   writeConstraint: /* @__PURE__ */ lazySchema("WRITE_ROWS.writeConstraint", () =>
     z.looseObject({
       address: z.string(),

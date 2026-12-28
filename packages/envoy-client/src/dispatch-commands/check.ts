@@ -31,6 +31,7 @@ import {
   type ToolArguments,
   type WhoamiOriginsFn,
 } from "./context";
+import { conversationNodeProblems } from "./conversation-nodes";
 import { dispatchRefFromUrl } from "./links";
 import {
   answerAskIdProblem,
@@ -281,6 +282,12 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
       }
       break;
     }
+    case "dispatch_requirement":
+      problems.push(...conversationNodeProblems(args, "requirement"));
+      break;
+    case "dispatch_check":
+      problems.push(...conversationNodeProblems(args, "check"));
+      break;
   }
   return problems;
 }
