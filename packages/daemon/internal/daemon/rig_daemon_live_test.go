@@ -37,7 +37,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -105,10 +104,8 @@ type rigDaemonLive struct {
 	role                          claim.Role
 	moment                        claim.Token
 	paneURL                       string
-	replaced, session, sessionDir string
+	replaced, session, transcript string
 	generation                    uint64
-	readyAt                       time.Time
-	inTurnAt                      time.Time
 	merged                        bool
 	ghLogOffset                   int64
 	pushOffset                    int64
@@ -424,9 +421,6 @@ func (l *rigDaemonLive) awaitReady(stop <-chan os.Signal) {
 				continue
 			}
 			l.session, l.generation = body.SessionID, body.Generation
-			if l.readyAt, _ = time.Parse(time.RFC3339Nano, call.At); l.readyAt.IsZero() {
-				l.readyAt = time.Now()
-			}
 			break
 		}
 		if l.session == "" && len(l.local.LaunchesOf(l.moment)) > 0 && !l.paneAlive() {
@@ -437,10 +431,10 @@ func (l *rigDaemonLive) awaitReady(stop <-chan os.Signal) {
 		var body rigCallBody
 		if call.Method == http.MethodPost && call.Path == "/legion/v1/claims/register" && call.Status == http.StatusOK &&
 			json.Unmarshal(call.Body, &body) == nil && body.SessionID == l.session {
-			l.sessionDir = filepath.Dir(body.OmpSessionFile)
+			l.transcript = body.OmpSessionFile
 		}
 	}
-	if l.sessionDir == "" {
+	if l.transcript == "" {
 		t.Fatalf("the recorded calls hold no registration of %s's real session %s", l.moment, l.session)
 	}
 	if held := l.d.claim(l.moment).Session; held != l.session {
@@ -472,7 +466,7 @@ func (l *rigDaemonLive) writeReady(path string) {
 		replaced = &l.replaced
 	}
 	writeRigFile(t, path, rigDaemonReady{DaemonURL: l.paneURL, Claim: string(l.moment), Session: l.session, Replaced: replaced,
-		Generation: l.generation, Head: l.world.head, SystemPrompt: prompt, SessionDir: l.sessionDir})
+		Generation: l.generation, Head: l.world.head, SystemPrompt: prompt, SessionDir: filepath.Dir(l.transcript)})
 }
 
 func (l *rigDaemonLive) beforeReviewCompletion(next http.Handler) http.Handler {
@@ -496,14 +490,6 @@ func (l *rigDaemonLive) beforeReviewCompletion(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-type rigDaemonStatus struct {
-	At        string          `json:"at"`
-	PaneAlive bool            `json:"paneAlive"`
-	Turn      string          `json:"turn"`
-	Activity  json.RawMessage `json:"activity"`
-	Completed bool            `json:"completed"`
 }
 
 func (l *rigDaemonLive) captureWordTestEvidence(push rigDaemonPush) {
@@ -541,26 +527,20 @@ func (l *rigDaemonLive) serve(files rigDaemonFiles, stop <-chan os.Signal) {
 		if time.Since(written) >= 10*time.Second {
 			l.writeStatus(files.status)
 			written = time.Now()
-		} else if claimHeldIn(l.d.claim(l.moment), supervise.StateWorking, nil) {
-			l.inTurnAt = time.Now()
 		}
 	}
 }
 
 func (l *rigDaemonLive) writeStatus(path string) {
 	l.t.Helper()
-	status := rigDaemonStatus{At: time.Now().UTC().Format(time.RFC3339Nano), PaneAlive: l.paneAlive(), Turn: "idle", Activity: json.RawMessage("null")}
+	alive, held := l.paneAlive(), l.d.claim(l.moment)
 	calls := l.calls.all()
-	status.Completed = l.handoffCompleted(calls)
-	if claimHeldIn(l.d.claim(l.moment), supervise.StateWorking, nil) {
-		status.Turn, l.inTurnAt = "running", time.Now()
-	} else {
-		since := l.readyAt
-		if l.inTurnAt.After(since) {
-			since = l.inTurnAt
-		}
-		status.Activity = l.activitySince(calls, since)
+	transcript, err := os.ReadFile(l.transcript)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		l.t.Fatal(err)
 	}
+	status := rigStatus(held, l.session, calls, transcript, time.Now())
+	status.PaneAlive, status.Completed = alive, l.handoffCompleted(calls)
 	writeRigFile(l.t, path, status)
 }
 
@@ -589,23 +569,6 @@ func (l *rigDaemonLive) handoffCompleted(calls []rigDaemonCall) bool {
 		}
 	}
 	return false
-}
-
-func (l *rigDaemonLive) activitySince(calls []rigDaemonCall, since time.Time) json.RawMessage {
-	newest := json.RawMessage("null")
-	for _, call := range calls {
-		var body struct {
-			SessionID string          `json:"sessionId"`
-			Activity  json.RawMessage `json:"activity"`
-		}
-		at, err := time.Parse(time.RFC3339Nano, call.At)
-		if err != nil || call.Method != http.MethodPost || call.Path != "/legion/v1/claims/activity" || call.Status/100 != 2 ||
-			json.Unmarshal(call.Body, &body) != nil || body.SessionID != l.session || !at.After(since) {
-			continue
-		}
-		newest = body.Activity
-	}
-	return newest
 }
 
 func (l *rigDaemonLive) paneAlive() bool {
