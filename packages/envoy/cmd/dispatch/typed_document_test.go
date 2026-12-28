@@ -1,3 +1,5 @@
+//go:build twobuild
+
 package main
 
 import (
