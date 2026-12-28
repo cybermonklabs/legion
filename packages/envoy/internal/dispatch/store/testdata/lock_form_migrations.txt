@@ -97,6 +97,7 @@
 20261225233022_undelivered_notes_message.up.sql
 20261226234501_item_claim_columns_pull_request_heads.up.sql
 20261226234510_item_claim_columns_other.up.sql
+20261226234601_pull_request_item_claim_triggers.up.sql
 20261227090000_delivery_intents_writer_projects.up.sql
 20261227143600_repository_event_columns.up.sql
 20261227150500_legion_read_projects.up.sql
