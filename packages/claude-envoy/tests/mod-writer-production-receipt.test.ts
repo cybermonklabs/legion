@@ -354,6 +354,7 @@ test("writeOnce clears stale store entry when serverVerifiedAbsent is true", asy
     send: () => {},
     sleep: async () => {},
     sessionId: () => SESSION,
+    claudeVersion: () => undefined,
   })
 
   writer.turnStarted("turn-1")
@@ -395,6 +396,7 @@ test("writeOnce trusts store when serverVerifiedAbsent is not set (in-flight ded
     send: () => {},
     sleep: async () => {},
     sessionId: () => SESSION,
+    claudeVersion: () => undefined,
   })
 
   writer.turnStarted("turn-1")
@@ -432,6 +434,7 @@ test("writeOnce with serverVerifiedAbsent does not clear entry written by prior 
     send: () => {},
     sleep: async () => {},
     sessionId: () => SES,
+    claudeVersion: () => undefined,
   })
 
   writer.turnStarted("turn-1")
@@ -568,6 +571,7 @@ test("writeOnce sequential: second serverVerifiedAbsent after first completes tr
     send: () => {},
     sleep: async () => {},
     sessionId: () => SES,
+    claudeVersion: () => undefined,
   })
 
   writer.turnStarted("turn-1")
