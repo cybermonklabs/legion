@@ -1725,7 +1725,7 @@ FROM events.dispatch_events_history FINAL
 WHERE issue_key != '' AND type IN ('result.recorded', 'result.retracted') AND event_id NOT IN (SELECT event_id FROM events.dispatch_events);
 ```
 
-Migration `20261227063000_check_attempt_request_fields` gives `events.check_results` a result's `request_id`, `attempt_id` and `ran` from each insert into `events.issue_facts` after it; `events.issue_facts` computes its three new columns from the payload of every row, stored or new. A result event stored before the migration that carries any of the three reads them empty in `events.check_results` until an agent runs this once after it (an event inserted again keeps its key, so `FINAL` keeps it once):
+Migration `20261227063000_check_attempt_request_fields` gives `events.check_results` a result's `request_id`, `attempt_id` and `ran` from each insert into `events.issue_facts` after it; `events.issue_facts` computes its three new columns from the payload of each row inserted after it. Its `payload` is `EPHEMERAL`, so a row stored before the migration reads them empty. A result event stored before the migration that carries any of the three reads them empty in `events.issue_facts` and `events.check_results` until an agent runs this once after it (an event inserted again keeps its key, so `FINAL` keeps it once):
 
 ```sql
 -- The result events stored before 20261227063000_check_attempt_request_fields that carry a request or a ran.
