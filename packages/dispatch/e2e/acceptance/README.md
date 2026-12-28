@@ -275,7 +275,7 @@ Its inputs are `DATABASE_URL` (an empty database on this machine that the run cr
 From the repository root:
 
 ```bash
-go -C packages/envoy build -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
+go -C packages/envoy build -tags testhooks -o "$TMPDIR/bin/envoy-dispatch" ./cmd/dispatch
 createdb -h 127.0.0.1 -U postgres results_commit_pulls
 DATABASE_URL=postgres://postgres@127.0.0.1:5432/results_commit_pulls?sslmode=disable \
   RESULTS_COMMIT_PULLS_EVIDENCE_DIR="$TMPDIR/results-commit-pulls" \
@@ -860,7 +860,7 @@ with its own stamped process, never moves the row, and fails row `control`. Its 
 `OLD_SERVER_BIN` and optionally `ROLL_EVIDENCE_DIR`.
 
 ```bash
-(cd packages/envoy && go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
+(cd packages/envoy && go build -tags testhooks -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o "$TMPDIR/new" ./cmd/dispatch)
 # OLD: the same build of the release before, from its own checkout, stamped with its commit.
 createdb -h 127.0.0.1 -p 5433 -U legion_test parent_pull_requests_roll
 DATABASE_URL=postgres://legion_test@127.0.0.1:5433/parent_pull_requests_roll?sslmode=disable \
