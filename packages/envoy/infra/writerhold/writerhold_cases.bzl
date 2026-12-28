@@ -249,7 +249,7 @@ PARTS = [
     ],
     [
         "TestHoldBrokerCheckSendsTheBrokerNoRequestAndTheAPIServerNoWrite",
-        "TestHoldRestoreOfAnIdNoHoldLeftIsRefused",
+        "TestHoldRestoreOfAMistypedIdKeepsItOffTheRow",
         "TestHoldReportTheCallerAfterItsReconnect",
     ],
 ]

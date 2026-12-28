@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -46,6 +47,12 @@ func TestHoldAProveAfterTheProbeTokenIsRewrittenCompletes(t *testing.T) {
 		return FreshNamesRead{Names: map[string][]string{"session": {}}}, nil
 	}
 	h.awaitStreamLeaders()
+	operator := h.heldOperatorConn()
+	testwait.Eventually(t, "the hub lists every stream", func() bool {
+		_, _, err := streams.ListStreams(ctx, operator, nil)
+		return err == nil
+	})
+	operator.Close()
 	code, stdout, stderr := h.streamsRunReaders(CensusReaders{Recorded: recorded, FreshNames: names, Stores: noStores}, "census", "--hold", id)
 	require.Zero(t, code, "the census after the prove: %s%s", stdout, stderr)
 

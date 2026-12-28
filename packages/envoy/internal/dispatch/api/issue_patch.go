@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -73,7 +74,7 @@ func (s *server) patchIssue(w http.ResponseWriter, r *http.Request) {
 func (s *server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call issueWriteCall) {
 	writer, err := s.requestWriter(r, call.fields.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if call.fields.Labels != nil {
@@ -313,7 +314,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			if err != nil {
 				return issueWriteResult{}, err
 			}
-			read, err := s.readCloseChecks(ctx, key, edit)
+			read, err := s.readCloseChecks(ctx, key, edit, false)
 			if err != nil {
 				return issueWriteResult{}, err
 			}
@@ -1303,7 +1304,7 @@ func refuseTakenExternalLinks(ctx context.Context, tx pgx.Tx, key string, existi
 		return err
 	}
 	viewer, held := viewerFrom(ctx)
-	hides := held && !viewerSeesEveryRow(viewer)
+	hides := held && !access.SeesEveryRow(viewer)
 	const hiddenOwner = "an issue of another project"
 	exactOwners := make(map[string]string, len(links))
 	foldedOwners := make(map[string]string, len(foldedURLs))

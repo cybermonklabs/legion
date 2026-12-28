@@ -22,6 +22,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,7 +37,7 @@ type asOfThreadWorld struct {
 
 func newAsOfThreadWorld(t *testing.T, project string) (*asOfThreadWorld, func() asof.Cut) {
 	t.Helper()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t), relay: true})
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: newAsOfListener(t), clock: clock.Real(), relay: true})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "Threads at a cut"}, "alice")
 	asOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee", map[string]any{"assignee": "alice"}, "alice")
 	world := &asOfThreadWorld{handler: handler, served: served}
@@ -51,6 +52,7 @@ func newAsOfThreadWorld(t *testing.T, project string) (*asOfThreadWorld, func() 
 
 func (w *asOfThreadWorld) settle(t *testing.T) {
 	t.Helper()
+	awaitEveryIntentSettled(t, w.served.deps.Store)
 	awaitBackgroundWrites(t, w.served)
 	safeHorizon(t, w.served)
 }

@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -90,10 +91,12 @@ type Stack[B any, I any] struct {
 	operatorToken string
 	mintProbe     func(subject string, audience []string, expiry time.Time) string
 	probeToken    string
-	// services are the accounts every auth service of the stack lists (BROKER_NATS_SERVICES), and
-	// schema the test schema the broker's tables are in: each computed once, in StartWith.
-	services []config.NATSService
-	schema   string
+	// services are the accounts every auth service of the stack lists (BROKER_NATS_SERVICES),
+	// protected the protected-consumer inventory built from them, and schema the test schema the
+	// broker's tables are in: each computed once, in StartWith.
+	services  []config.NATSService
+	protected *natsgrant.ProtectedConsumers
+	schema    string
 }
 
 // tokenTable is the stack's platform tokens: each raw token the hub's clients present, the account
@@ -213,13 +216,17 @@ func StartWith[B any, I any](t testing.TB, deps StackDeps[B, I], opts Options) *
 	if err != nil {
 		t.Fatalf("holdtest: the stack's services: %v", err)
 	}
+	protected, err := calloutinventory.Of(services)
+	if err != nil {
+		t.Fatalf("holdtest: the stack's protected consumers: %v", err)
+	}
 
 	keys := testnats.NewCalloutKeys(t)
 	// SeedProtectedStreams makes the topology table's streams, whose byte limits each member reserves.
 	cluster := StartCluster(t, keys)
 	s := &Stack[B, I]{Cluster: cluster, Keys: keys, Broker: deps.Broker, ProbeIssuer: deps.ProbeIssuer, t: t, tokens: tokens,
 		pool: deps.Pool, verifyKey: deps.VerifyKey, operatorToken: deps.OperatorToken, mintProbe: deps.MintProbe, probeToken: probe,
-		services: services, schema: schema}
+		services: services, protected: protected, schema: schema}
 	// The auth service's hold view reads the broker's tables and shares the first broker process's
 	// floor of the row with its routes, as cmd/cipherd wires one process (deps.HoldView);
 	// with the hold read off it reads nothing. Its broker is one a hold runs beside, whose
@@ -281,6 +288,7 @@ func (s *Stack[B, I]) startAuth(t testing.TB, what string, deps natscallout.Deps
 		IssuerSeedFile: write("issuer.seed", s.Keys.IssuerSeed),
 		XKeySeedFile:   write("xkey.seed", s.Keys.XKeySeed),
 		Services:       s.services,
+		Protected:      s.protected,
 	}, deps)
 	if err != nil {
 		t.Fatalf("holdtest: start %s: %v", what, err)

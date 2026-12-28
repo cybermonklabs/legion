@@ -26,6 +26,7 @@ go_library(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/streamset",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testnats/calloutinventory",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/natsgrant",
         "@com_github_jackc_pgx_v5//pgxpool",

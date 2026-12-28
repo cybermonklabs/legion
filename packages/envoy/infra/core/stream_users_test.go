@@ -38,16 +38,24 @@ func sessions(u core.User) core.User {
 	return u
 }
 
-// realGrants is a hub's users as the hub renders them from natsgrant's sets (core's permission
-// functions): a listener of its own, Dispatch's user, a host's, the sessions' and a daemon's.
+// realGrants is a hub's users as the hub renders them from natsgrant's sets (core.KindGrant), each
+// with the denies of the protected consumers its owner does not keep: a listener of its own,
+// Dispatch's user, a host's, the sessions' and a daemon's.
 func realGrants(t *testing.T) []core.User {
 	t.Helper()
+	protected, err := natsgrant.NewProtectedConsumers([]string{"INFRA"}, []string{"example-hub", "example-dispatch"})
+	require.NoError(t, err)
+	user := func(name string, kind core.UserKind, machineID string, owner natsgrant.ConsumerOwner) core.User {
+		grant, built := core.KindGrant(kind, machineID, false)
+		require.True(t, built, "no builder makes the grant of %s", kind)
+		return grantedUser(t, name, core.WithProtectedConsumerDenies(grant, protected, owner))
+	}
 	return []core.User{
-		grantedUser(t, "example-listener", core.ListenerHostPermissions("example-hub")),
-		grantedUser(t, "example-dispatch-user", core.DispatchPermissions("example-dispatch")),
-		grantedUser(t, "example-host", core.HostPermissions("example-host-a")),
-		sessions(grantedUser(t, "example-session-user", core.SessionPermissions())),
-		grantedUser(t, "example-daemon-user", core.DaemonPermissions()),
+		user("example-listener", core.KindListenerHost, "example-hub", natsgrant.SessionListenerOwner("example-hub")),
+		user("example-dispatch-user", core.KindDispatch, "example-dispatch", natsgrant.DispatchOwner("example-dispatch")),
+		user("example-host", core.KindHost, "example-host-a", natsgrant.ListenerPairOwner("example-host-a")),
+		sessions(user("example-session-user", core.KindSession, "", natsgrant.ConsumerOwner{})),
+		user("example-daemon-user", core.KindDaemon, "", natsgrant.DaemonOwner()),
 	}
 }
 
@@ -116,7 +124,7 @@ func operatorMade() core.Authorization {
 // is true answers no client but the operator with one (natsgrant.ForCallout), and a static user
 // beside it is narrowed the same way, so the callout golden's placeholder users and a hub's users
 // built from natsgrant's sets each render no stream create, update, delete or restore, every other
-// entry kept. Control: renderedPublish narrowing no user; the first assertion fails naming
+// entry and every deny kept. Control: renderedPublish narrowing no user; the first assertion fails naming
 // example-dispatch's $JS.API.>.
 func TestNoRenderedStaticUserCreatesOrChangesAStream(t *testing.T) {
 	t.Parallel()
@@ -130,14 +138,20 @@ func TestNoRenderedStaticUserCreatesOrChangesAStream(t *testing.T) {
 	}, placeholders["example-dispatch"], "a wide entry beside a callout is kept beside a deny of each stream call")
 
 	real := operatorMade()
-	real.Users = append(realGrants(t), authService())
+	grants := realGrants(t)
+	real.Users = append(slices.Clone(grants), authService())
 	real.NoAuthUser = "example-session-user"
 	text, err = real.Render(hubHeader)
 	require.NoError(t, err)
-	require.Empty(t, streamWriters(renderedPublishRules(t, text)), "a static user rendered beside a callout may make, change or remove a stream")
+	rules := renderedPublishRules(t, text)
+	require.Empty(t, streamWriters(rules), "a static user rendered beside a callout may make, change or remove a stream")
+	for _, user := range grants {
+		require.ElementsMatch(t, user.Publish.Deny, rules[user.Name].Deny, "%s's denies changed as its stream calls were taken out", user.Name)
+	}
+	require.Contains(t, rules["example-listener"].Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events")
 	users := renderedPublish(t, text)
 	require.Equal(t, natsgrant.ForCallout(natsgrant.ListenerHost("example-hub")).Publish, users["example-listener"],
-		"the listener's rendered list beside a callout is not its answer from the auth service")
+		"the listener's rendered list beside a callout is not its grant less its stream calls")
 	require.Equal(t, []string{"$SYS._INBOX.>"}, users["example-auth"], "the auth service's own user was changed")
 }
 

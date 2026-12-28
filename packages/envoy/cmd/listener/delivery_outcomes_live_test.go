@@ -307,7 +307,7 @@ func (p *outcomesProof) replacement(t *testing.T) {
 	if replacement.RunID == start["run_id"] {
 		t.Fatalf("the run held before its restart is the first run %s, want its replacement", replacement.RunID)
 	}
-	records := listenerRecords(p.a, relayEventRunReplaced, map[string]any{"session_id": id})
+	records := awaitLogRecords(t, p.a, relayEventRunReplaced, map[string]any{"session_id": id}, 1)
 	if len(records) != 1 || records[0]["relay_id"] != start["relay_id"] || records[0]["run_id"] != replacement.RunID || records[0]["cause"] != "new_epoch" {
 		t.Errorf("the epoch change wrote run_replaced records %v, want one, new_epoch, in relay %v for the new run %s", records, start["relay_id"], replacement.RunID)
 	}
@@ -936,7 +936,7 @@ func (p *outcomesProof) handOver(t *testing.T) {
 	if replaced.Boundary == nil || !replaced.Boundary.Created {
 		t.Fatalf("UNKNOWN: A's new run of %s reported %+v, want the consumer recreated", second, replaced.Boundary)
 	}
-	if records := listenerRecords(p.a, relayEventRunReplaced, map[string]any{"session_id": second}); len(records) != 1 {
+	if records := awaitLogRecords(t, p.a, relayEventRunReplaced, map[string]any{"session_id": second}, 1); len(records) != 1 {
 		t.Fatalf("UNKNOWN: A's records of %s's new epoch: %v, want one run_replaced", second, records)
 	}
 	p.registerAt(t, p.b, second, "epoch-2")

@@ -269,7 +269,11 @@ func prodRenderClusteredInputs() map[string]property.Value {
 		"natsCpu":           prodRenderString("1"),
 		"natsMemory":        prodRenderString("5Gi"),
 		"users":             prodRenderUsers(prodRenderMoveDestination),
-		"sessionUser":       prodRenderSessionUser(),
+		"protectedConsumers": prodRenderObject(map[string]property.Value{
+			"projects":           prodRenderStrings("INFRA"),
+			"listenerMachineIds": prodRenderStrings("example-hub", "example-dispatch", "example-listener"),
+		}),
+		"sessionUser": prodRenderSessionUser(),
 	}
 }
 
@@ -300,6 +304,10 @@ func prodRenderClusteredTailnetInputs() map[string]property.Value {
 func prodRenderVMHubInputs() map[string]property.Value {
 	return map[string]property.Value{
 		"users": prodRenderUsers(prodRenderMoveSource),
+		"protectedConsumers": prodRenderObject(map[string]property.Value{
+			"projects":           prodRenderStrings("INFRA"),
+			"listenerMachineIds": prodRenderStrings("example-hub", "example-dispatch", "example-listener"),
+		}),
 		"tailnetAuthKey": property.New("example-tailnet-auth-key").WithSecret(true).
 			WithDependencies([]resource.URN{prodRenderFromConsumer("tailscale:index/tailnetKey:TailnetKey", "example-hub")}),
 		"hostname":       prodRenderString("example-hub"),

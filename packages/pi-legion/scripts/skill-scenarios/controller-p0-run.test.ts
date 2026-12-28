@@ -190,13 +190,27 @@ beforeAll(async () => {
   prebuiltTree = key;
 }, 4_913_000);
 
+const TARGET_TERM_AFTER_END_MS = 5_000;
+const FAILURE_PRINT_MS = 500;
+const LOOP_REPORT_MS = 1_000;
+
+function shellTime(): { readonly leftMs: number; readonly cleanupMs: number } {
+  const end = process.env.LEGION_DEADLINE_END;
+  if (!end) return { leftMs: timeLeft(), cleanupMs: 30_000 };
+  if (!/^[1-9][0-9]*$/.test(end))
+    throw new Error(`LEGION_DEADLINE_END is '${end}', not whole epoch seconds`);
+  const cleanupMs = 1_000;
+  const targetTerm = Number(end) * 1_000 + TARGET_TERM_AFTER_END_MS;
+  return { leftMs: targetTerm - cleanupMs - FAILURE_PRINT_MS - Date.now(), cleanupMs };
+}
+
 function runShell(
   work: string,
   args: string[],
   {
     input,
     env = {},
-    timeout = 900_000,
+    timeout = Number.POSITIVE_INFINITY,
   }: { input?: string; env?: Record<string, string>; timeout?: number } = {}
 ) {
   expect(missing).toEqual([]);
@@ -229,7 +243,13 @@ exit "$status"
 `,
     { mode: 0o755 }
   );
-  const result = Bun.spawnSync(["bash", ...args], {
+  const command = args.map((arg) => (path.isAbsolute(arg) ? path.basename(arg) : arg)).join(" ");
+  const { leftMs, cleanupMs } = shellTime();
+  const bound = Math.floor(Math.min(timeout, leftMs));
+  if (bound <= 0) throw new Error(`${command} was not started: no time is left for it`);
+  const started = performance.now();
+  const shell = ["timeout", `--kill-after=${cleanupMs / 1_000}`, `${bound / 1_000}`, "bash"];
+  const result = Bun.spawnSync([...shell, ...args], {
     cwd: root,
     stdin: input === undefined ? "ignore" : new TextEncoder().encode(input),
     env: {
@@ -250,9 +270,14 @@ exit "$status"
       RT_STORE: undefined,
       ...env,
     },
-    timeout,
   });
-  const output = `${result.stdout}${result.stderr}${
+  const stopped =
+    (result.exitCode === 124 || result.signalCode === "SIGKILL") &&
+    performance.now() - started >= bound
+      ? `${command} was stopped: it still ran after ${bound / 1_000} s\n`
+      : "";
+  if (stopped !== "") console.error(stopped.trimEnd());
+  const output = `${stopped}${result.stdout}${result.stderr}${
     result.exitCode === 0 ? "" : readFileSync(errors, "utf8")
   }`;
   expect({
@@ -331,6 +356,7 @@ interface RpcLine {
 test.skipIf(skip)(
   "controller-p0 TEXTS: the label's default world, launch and plan checks pass independently",
   () => {
+    useRowGuard(60_000);
     const work = path.join(workRoot, "default-texts");
     const script = path.join(workRoot, "default-texts.sh");
     writeFileSync(
@@ -824,7 +850,9 @@ test.skipIf(skip)(
         env: {
           CONTROLLER_P0_FOREIGN_REQUEST: request,
           CONTROLLER_P0_FOREIGN_REPORT: report,
-          LEGION_PROOF_DEADLINE_MS: String(Date.now() + Math.floor(timeLeft())),
+          LEGION_PROOF_DEADLINE_MS: String(
+            Date.now() + Math.floor(Math.min(timeLeft(), shellTime().leftMs - LOOP_REPORT_MS))
+          ),
         },
       });
       expect(

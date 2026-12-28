@@ -107,7 +107,10 @@ type ConsumerSet struct {
 // fallback form its intake creates while its grant refuses the shape's filters, one push consumer
 // over bus.DispatchDeliveryFallbackFilter; Dispatch's CI intake's durable (bus.DispatchCIDurable),
 // in the shape the intake creates it (bus.DispatchCIDurableConfig), a pull consumer with explicit
-// acknowledgement over the CI filters; the merge bot's runner durable
+// acknowledgement over the CI filters; the listener's CI repairs durable
+// (bus.ListenerCIRepairsDurable), in the shape a listener's start creates it
+// (bus.ListenerCIRepairsDurableConfig), a pull consumer with explicit acknowledgement over every
+// repository's repair subject; the merge bot's runner durable
 // (bus.DispatchMergeBotRunnerDurable), a pull consumer with explicit acknowledgement under the run
 // subject of its deployment's project token, which the census does not know; the OSS Verify
 // runner's durable (natsgrant.OSSVFindDurable), a pull consumer with explicit acknowledgement
@@ -124,9 +127,9 @@ type ConsumerSet struct {
 // the intake's two route durables on its
 // delivery stream and its body store's readers' ordered consumers (stores.Declared); set's
 // daemons'; and on each declared bucket, its watchers' ordered consumers, delivering under _INBOX
-// or any listener machine's edge prefix. A push consumer under any of the CI intake, merge bot
-// runner, OSS Verify, consumer drill, ClickHouse, retention or proof-frontier names takes no shape:
-// a deliver subject is its creator's choosing, so it is removed.
+// or any listener machine's edge prefix. A push consumer under any of the CI intake, CI repairs,
+// merge bot runner, OSS Verify, consumer drill, ClickHouse, retention or proof-frontier names takes no shape:
+// a deliver subject is its creator's choosing, so the census takes it for undeclared (Census).
 func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 	edges := make([]string, len(set.ListenerMachineIDs))
 	for index, machineID := range set.ListenerMachineIDs {
@@ -154,8 +157,10 @@ func DeclaredConsumers(set ConsumerSet) []ConsumerShape {
 		})
 	}
 	ci, clickHouse, retention := bus.DispatchCIDurableConfig(), bus.ClickHouseDurableConfig(), bus.RetentionDurableConfig()
+	repairs := bus.ListenerCIRepairsDurableConfig()
 	shapes = append(shapes,
 		ConsumerShape{Stream: bus.Stream, Name: ci.Durable, FilterSubjects: filterSubjects(ci), AckPolicy: ci.AckPolicy},
+		ConsumerShape{Stream: bus.Stream, Name: repairs.Durable, FilterSubjects: filterSubjects(repairs), AckPolicy: repairs.AckPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: bus.DispatchCINotificationsDurable, FilterSubjects: []string{contracts.GithubCIRepairFilter()}, AckPolicy: nats.AckExplicitPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: bus.DispatchMergeBotRunnerDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
 		ConsumerShape{Stream: bus.Stream, Name: natsgrant.OSSVFindDurable, AnyFilter: true, AckPolicy: nats.AckExplicitPolicy},
@@ -252,7 +257,10 @@ var ErrNotConverted = errors.New("the census runs only after convert")
 // Census lists every stream of the account on conn and every consumer of each stream it keeps, and
 // removes what the declared set does not name, except retainedTaskStream: a stream outside it,
 // removed with STREAM.DELETE; a consumer whose name matches no shape, or whose configuration
-// differs from its shape's, removed with CONSUMER.DELETE. Retention exempts only stream deletion:
+// differs from its shape's, removed with CONSUMER.DELETE. The auth service denies the held operator
+// that delete on a protected consumer (natsgrant.ProtectedConsumers.Deny) but for dispatch-ci and the
+// retention generations before the build's: there the census fails naming the consumer, stops and
+// leaves it. Retention exempts only stream deletion:
 // the same setting checks, repairs and consumer reconciliation still apply. A declared or retained
 // stream that the server writes with no client
 // (streamset.ServerWrites: a source, a mirror, a republish or a subject transform) it fails naming

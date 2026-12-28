@@ -16,7 +16,7 @@ by Bazel with the records and hub rule it compiles in, which reads the declared 
 files and cut records."""
 
 def _hooked_test_binaries_resources(_os, _inputs_size):
-    return {"cpu": 2, "memory": 3300}
+    return {"cpu": 1, "memory": 3300}
 
 def _hooked_test_binaries_impl(ctx):
     sources = {}

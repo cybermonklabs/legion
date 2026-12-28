@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -59,25 +60,26 @@ func UserKindOfInput(input string) (UserKind, bool) {
 
 // KindGrant is the grant a hub builds for a user of kind on machine machineID, githubWebhook taking
 // the webhook listener's set for a listener's own user: the one map from a builder kind to its
-// grant. It is false for KindPermissions, whose grant is the user's own rules, and for a kind no
-// builder holds.
+// grant, with the protected-family denies that a grant built on the listener grant takes where a
+// hub renders it (natsgrant.FamilyDeny). It is false for KindPermissions, whose grant is the user's
+// own rules, and for a kind no builder holds.
 func KindGrant(kind UserKind, machineID string, githubWebhook bool) (Permissions, bool) {
 	switch kind {
 	case KindHost:
-		return HostPermissions(machineID), true
+		return withFamilyDenies(HostPermissions(machineID), natsgrant.FamilyGrantHost), true
 	case KindListenerHost:
 		if githubWebhook {
-			return WebhookListenerHostPermissions(machineID), true
+			return withFamilyDenies(WebhookListenerHostPermissions(machineID), natsgrant.FamilyGrantListener), true
 		}
-		return ListenerHostPermissions(machineID), true
+		return withFamilyDenies(ListenerHostPermissions(machineID), natsgrant.FamilyGrantListener), true
 	case KindDispatch:
-		return DispatchPermissions(machineID), true
+		return withFamilyDenies(DispatchPermissions(machineID), natsgrant.FamilyGrantListener), true
 	case KindDaemon:
 		return DaemonPermissions(), true
 	case KindClickHouse:
 		return ClickHousePermissions(), true
 	case KindListener:
-		return ListenerPermissions(machineID), true
+		return withFamilyDenies(ListenerPermissions(machineID), natsgrant.FamilyGrantListener), true
 	case KindSession:
 		return SessionPermissions(), true
 	}
@@ -350,6 +352,10 @@ func (a Authorization) Render(header []string) (string, error) {
 // Render takes from natslayout.TopologyInputs, so any fault of inputs is one of topology's own
 // rows, which ErrTopologyRows wraps.
 func (a Authorization) renderFrom(header []string, inputs func(edgeMachines []string) (natslayout.Inputs, error)) (string, error) {
+	return a.renderUsing(header, inputs, Authorization.render, renderStep)
+}
+
+func (a Authorization) renderUsing(header []string, inputs func([]string) (natslayout.Inputs, error), flat func(Authorization, []string) string, layout func(Authorization, natslayout.Inputs) (string, error)) (string, error) {
 	granted, err := a.validated()
 	if err != nil {
 		return "", err
@@ -366,7 +372,11 @@ func (a Authorization) renderFrom(header []string, inputs func(edgeMachines []st
 		if len(granted.EdgeMachines) > 0 {
 			return "", InputErrorf("accountLayoutEdgeMachines", "accountLayoutEdgeMachines names edge machines with no accountLayout: only a layout step's exports name them")
 		}
-		return granted.render(header), nil
+		text := flat(granted, header)
+		if err := RenderedHubConfigRefusal(text, nil); err != nil {
+			return "", err
+		}
+		return text, nil
 	}
 	var refused *natslayout.EdgeMachineError
 	if errors.As(natslayout.CheckEdgeMachines(granted.EdgeMachines), &refused) {
@@ -377,11 +387,15 @@ func (a Authorization) renderFrom(header []string, inputs func(edgeMachines []st
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrTopologyRows, err)
 	}
-	text, err := renderStep(granted, in)
+	text, err := layout(granted, in)
 	if err != nil {
 		return "", err
 	}
-	return granted.headerText(header) + text, nil
+	text = granted.headerText(header) + text
+	if err := RenderedHubConfigRefusal(text, nil); err != nil {
+		return "", err
+	}
+	return text, nil
 }
 
 func (a Authorization) withStaticPublishDeny() Authorization {
@@ -429,8 +443,8 @@ func (a Authorization) render(header []string) string {
 	b.WriteString(a.headerText(header))
 	b.WriteString("authorization {\n  users: [\n")
 	a.writeUsers(&b, "    ")
-	block, tail := a.calloutParts()
-	b.WriteString("  ]\n" + block + "}\n")
+	block, tail, timeout := a.calloutParts()
+	b.WriteString("  ]\n" + block + timeout + "}\n")
 	a.writeFallback(&b)
 	b.WriteString(tail)
 	return b.String()
@@ -486,6 +500,10 @@ func (r *Rules) object() Object {
 }
 
 func (a Authorization) StartScript(configHeader, serverArgs []string, configPath string) (string, error) {
+	return a.startScriptUsing(configHeader, serverArgs, configPath, Authorization.render)
+}
+
+func (a Authorization) startScriptUsing(configHeader, serverArgs []string, configPath string, render func(Authorization, []string) string) (string, error) {
 	granted, err := a.validated()
 	if err != nil {
 		return "", InputErrorf("authorization", "authorization: %w", err)
@@ -508,9 +526,12 @@ func (a Authorization) StartScript(configHeader, serverArgs []string, configPath
 	if err := checkHeader(configHeader); err != nil {
 		return "", InputErrorf("configHeader", "configHeader: %w", err)
 	}
-	config := granted.render(configHeader)
+	config := render(granted, configHeader)
 	if a.PrivateProjects {
 		config += privateMonitorLines
+	}
+	if err := RenderedHubConfigRefusal(config, nil); err != nil {
+		return "", err
 	}
 	command := append([]string{"nats-server", "--config", configPath}, serverArgs...)
 	return "set -eu; printf '%s' " + ShellQuote(config) + " > " + ShellQuote(configPath) + "; exec " + ShellJoin(command), nil

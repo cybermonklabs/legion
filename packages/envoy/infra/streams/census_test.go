@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/streamset"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/testnatscallout"
 )
 
 // census is a hub set for a census: the declared streams made, a listener's durable and its
@@ -122,7 +124,8 @@ func oneMetaLeader(ctx context.Context, listing func(context.Context) error) err
 	return listing(ctx)
 }
 
-// The census, under exactly the held operator's grant, fails naming and removes a stream PLANT
+// The census, under the held operator's grant without the denies the auth service adds to it
+// (natsgrant.ProtectedConsumers.Deny), fails naming and removes a stream PLANT
 // that sources ENVOY_NOTIFICATIONS, a durable filtered to every private issue event that delivers to
 // _INBOX.plant, and a consumer named for listener x whose filter is a private project's. It fails
 // naming and puts back to the build's configuration, without its republish, ENVOY_MEASURE and the
@@ -692,11 +695,12 @@ func (c *census) pullWithAFloor(t *testing.T, name, filter, subject string) *nat
 }
 
 // The census keeps the durables of the notification stream that natsgrant's grants read and that
-// no listener or intake makes, each with its ack floor, delivery and pending count: the OSS Verify
+// no other row here holds, each with its ack floor, delivery and pending count: the OSS Verify
 // runner's ossv-find-builder, the consumer drill's clickhouse-drill and the merge bot's
 // merge-bot-runner-events, each a pull consumer with explicit acknowledgement under the filter its
-// maker chose, and proof-frontier-dispatch-EXAMPLE, a pull consumer with explicit acknowledgement
-// and its project's one filter. Under the proof-frontier prefix it removes, naming why, a durable
+// maker chose; the listener's listener-ci-repairs, under the filter its listener declares; and
+// proof-frontier-dispatch-EXAMPLE, a pull consumer with explicit acknowledgement and its project's
+// one filter. Under the proof-frontier prefix it removes, naming why, a durable
 // of any other shape: one filtered to another project's events, one with two filters, a push one,
 // and one whose suffix is no project key. A second census changes nothing.
 func TestStreamsCensusKeepsTheDurablesTheGrantsRead(t *testing.T) {
@@ -707,6 +711,7 @@ func TestStreamsCensusKeepsTheDurablesTheGrantsRead(t *testing.T) {
 		c.pullWithAFloor(t, natsgrant.OSSVFindDurable, "notifications.github.example.>", "notifications.github.example.push"),
 		c.pullWithAFloor(t, natsgrant.ConsumerDrillDurable, "notifications.github.drill.>", "notifications.github.drill.push"),
 		c.pullWithAFloor(t, bus.DispatchMergeBotRunnerDurable, "notifications.legion.EXAMPLE.mergebot.run.>", "notifications.legion.EXAMPLE.mergebot.run.started"),
+		c.pullWithAFloor(t, bus.ListenerCIRepairsDurable, bus.ListenerCIRepairsDurableConfig().FilterSubject, "notifications.github.example-org.example-repo.ci.repair"),
 		c.pullWithAFloor(t, frontier, natsgrant.ProofFrontierFilter("EXAMPLE"), "notifications.dispatch.issue.EXAMPLE.EXAMPLE-1.updated"),
 	}
 	removed := map[string]struct {
@@ -760,6 +765,45 @@ func TestStreamsCensusRemovesAPushOSSVFindDurable(t *testing.T) {
 	require.NoError(t, err)
 	requireFinding(t, report.Failures, bus.Stream, natsgrant.OSSVFindDurable, "its deliver subject is")
 	require.NotContains(t, c.consumers(t, bus.Stream), natsgrant.OSSVFindDurable)
+}
+
+// Behind the auth service the held operator may delete no protected consumer but dispatch-ci and the
+// retention generations before the build's (natsgrant.ProtectedConsumers.Deny). So a census that
+// finds Dispatch's delivery durable in another shape fails naming it, stops there and leaves it; the
+// other rows' operator holds its grant without those denies, and there such a durable is removed.
+// Control: the same connection removes a consumer whose name is not protected.
+func TestStreamsCensusLeavesAProtectedConsumerBehindTheAuthService(t *testing.T) {
+	t.Parallel()
+	url, admin := serviceHub(t, "operator/-/*", "operator-token", testnatscallout.Held())
+	js, err := admin.JetStream(natsgo.MaxWait(30 * time.Second))
+	require.NoError(t, err)
+	c := &census{hub: &hub{url: url, admin: admin, js: js}}
+	c.makeDeclared(t, streamset.Settings{})
+	// The server answers a refused request with an asynchronous error alone, which ends the census's
+	// wait for an answer here.
+	ctx, refuse := context.WithCancelCause(t.Context())
+	defer refuse(nil)
+	operator, err := natsgo.Connect(url, natsgo.UserInfo(natscred.ServiceUser, "operator-token"), natsgo.CustomInboxPrefix(operatorInbox), natsgo.Timeout(10*time.Second),
+		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { refuse(err) }))
+	require.NoError(t, err)
+	t.Cleanup(operator.Close)
+	censusOf := func(planted string) streams.Report {
+		t.Helper()
+		_, err := js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: planted, FilterSubject: "notifications.github.>", AckPolicy: natsgo.AckExplicitPolicy})
+		require.NoError(t, err)
+		report, err := streams.Census(ctx, operator, c.input())
+		require.NoError(t, err)
+		require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+		return report
+	}
+
+	requireFinding(t, censusOf("stray").Changes, bus.Stream, "stray", "removed")
+	require.NoError(t, context.Cause(ctx), "the hub refused the census a request")
+	report := censusOf(bus.DispatchDeliveryDurable)
+	requireFinding(t, report.Failures, bus.Stream, bus.DispatchDeliveryDurable, "its delete failed")
+	require.ErrorContains(t, context.Cause(ctx), `Publish to "$JS.API.CONSUMER.DELETE.`+bus.Stream+"."+bus.DispatchDeliveryDurable+`"`)
+	require.Empty(t, report.Changes)
+	require.Contains(t, c.consumers(t, bus.Stream), bus.DispatchDeliveryDurable)
 }
 
 // Every durable of the notification stream that natsgrant's grants name

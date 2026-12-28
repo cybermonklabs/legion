@@ -27,3 +27,4 @@ packages/envoy/loadtest/cluster/render-nats.sh
 **/testdata/**
 !packages/envoy/internal/testnats/testdata/host-permissions.json
 !packages/envoy/internal/testnats/testdata/listener-permissions.json
+!packages/envoy/loadtest/testdata/rosterfront/sessions.json

@@ -37,8 +37,10 @@ Every stream but `ENVOY_MEASURE` is protected: only the operator, under a hold, 
 Its copies are held to the deployment's count like every other stream's.
 The held operator holds the info, create and update of each stream of the topology table, so once `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true` and the topology service can make no stream, `streams update` makes and updates them by the topology service's own rules (`internal/topology`'s `Apply`).
 The census keeps each consumer the table declares, `dispatch-ci-revisions` with the revisions it has not acknowledged among them, as it keeps every other declared consumer shape.
-It keeps the OSS Verify runner's `ossv-find-builder` as a pull consumer with explicit acknowledgement, whatever filters its Job gave it, and each `proof-frontier-dispatch-<PROJECT>` as a pull consumer with explicit acknowledgement and the one filter `notifications.dispatch.issue.<PROJECT>.>`, the names and rule `natsgrant` builds their grants from; a consumer of either name in any other shape, a push one among them, it removes.
-It keeps ClickHouse's `clickhouse-notifications` (`bus.ClickHouseDurable`) on `ENVOY_NOTIFICATIONS` in the shape a listener's start creates it (`bus.ClickHouseDurableConfig`), a pull consumer with explicit acknowledgement over the build's ClickHouse filters, and removes a consumer of that name in any other shape, a push one among them.
+It keeps the OSS Verify runner's `ossv-find-builder` as a pull consumer with explicit acknowledgement, whatever filters its Job gave it, and each `proof-frontier-dispatch-<PROJECT>` as a pull consumer with explicit acknowledgement and the one filter `notifications.dispatch.issue.<PROJECT>.>`, the names and rule `natsgrant` builds their grants from; a consumer of either name in any other shape, a push one among them, matches no declared shape.
+It keeps ClickHouse's `clickhouse-notifications` (`bus.ClickHouseDurable`) on `ENVOY_NOTIFICATIONS` in the shape a listener's start creates it (`bus.ClickHouseDurableConfig`), a pull consumer with explicit acknowledgement over the build's ClickHouse filters; a consumer of that name in any other shape, a push one among them, matches no declared shape.
+The census deletes a consumer that matches no declared shape, but the auth service denies the held operator the delete of each [protected consumer](nats-permissions.md#permission-sets) other than `dispatch-ci` on `ENVOY_NOTIFICATIONS` and the retention generations below the current one.
+At a protected consumer it may not delete, the census prints `FAIL` with the consumer's name and stops, and the consumer stays.
 
 ```text
 envoy-infra streams check --nats-url <urls> (--token-file <file> | --nkey-seed-file <file>) [settings]
@@ -75,7 +77,8 @@ They parse their flags as `envoy-infra hold` and `envoy-infra buckets` do: a usa
 - `census` (the writer hold's, inside a hold whose workflow names it), once every family has a
   cutover row in state `done`: it lists every stream and consumer inside the hold's meta barrier,
   removes a stream outside the declared set and a consumer that matches no declared shape by its
-  whole configuration, and updates each declared stream that `hold set`'s preflight does not read
+  whole configuration (but stops at a protected consumer the operator may not delete, above), and
+  updates each declared stream that `hold set`'s preflight does not read
   back to the build's configuration when it has a source, mirror, republish or subject transform.
   It updates none the preflight reads: such a stream is a `FAIL` that changes nothing, and `hold
   set`'s preflight refuses it already, naming how to remove the setting before the hold. A sealed
@@ -108,6 +111,8 @@ In this build no census runs to its end.
 Its three readers (the recorded session consumers, the recorded fresh names and the daemon stores' stream-id writer) are `envoy-infra consumer-names`', which this build does not carry, and `cmd/envoy-infra` passes none.
 So every `streams census` ends `UNKNOWN` (exit 2), naming the reader it lacks, before it sets or takes a hold; a hub-restore `hold abort` with daemon stores to reconcile ends `UNKNOWN` too, and writes its stop.
 Both stay so until a build passes those readers.
+Before the first census that runs to its end, every listener must have restarted on the census's own build:
+the census compares a session's consumer with the filters its own build gives it, and deletes one made with the filters of an earlier build.
 
 `check`'s token file holds the measurement job's platform token, presented as user `service`.
 Its settings, as `update` and `census` take them too, are `--replicas`, `--stream-max-bytes`, `--session-max-age` and `--notifications-allow-msg-ttl`, which default to `ENVOY_NATS_REPLICAS`, `ENVOY_STREAM_MAX_BYTES`, `ENVOY_SESSION_MAX_AGE` and `ENVOY_NOTIFICATIONS_ALLOW_MSG_TTL`.
@@ -152,12 +157,16 @@ beside a new pod that never becomes ready. With `true`:
   metadata, so the apply does not wait for its rollout. A check of the running pods, not the
   apply, shows the replacement.
 
-The creators are the hub's listener, `<n>-listener`, and Dispatch's app, `<hostname>`, and
-listener, `<hostname>-listener`. The pod template does not change, so the rule by itself rolls no
-pod. Dispatch's front door keeps the strategy its replica count gives it. With `false`, each
+The creators are the hub's listener, `<n>-listener`, and Dispatch's app, `<hostname>` (with
+`roles`, each role entry's Deployment), and listener, `<hostname>-listener`. The pod template
+does not change, so the rule by itself rolls no pod, except with Dispatch's `connectionBudget`: a
+recreated Deployment starts no surge pod, so the rule changes `DISPATCH_CONNECTION_PROCESSES` where
+the Deployment rolled before, and its pods are replaced. Dispatch's front door keeps the strategy its
+replica count gives it. With `false`, each
 Deployment uses its default strategy, and the provider waits for it: the hub's listener rolls
 with `maxSurge: 1` and `maxUnavailable: 0`, and each Dispatch Deployment is recreated at one
-replica and rolls with those bounds above one. Each of those rolling strategies writes its bounds
+replica and rolls with those bounds above one, or with a `roles` entry's own `maxSurge` where it
+sets one. Each of those rolling strategies writes its bounds
 itself, so the component's field manager owns `rollingUpdate`, and server-side apply removes it
 when `true` stops rendering it. Set `replaceUnderHold` back to `false` once the hold is released:
 under Recreate every later release stops every pod before its replacement serves.

@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/testnats/calloutinventory"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -57,6 +58,10 @@ func run(args []string) error {
 	services, err := config.ParseNATSServices(*listed, boot.Settings{})
 	if err != nil {
 		return fmt.Errorf("-services: %w", err)
+	}
+	protected, err := calloutinventory.Of(services)
+	if err != nil {
+		return fmt.Errorf("-services protected consumers: %w", err)
 	}
 	clickHouseIssuer, err := config.ParseNATSClickHouseIssuer(*clickHouse)
 	if err != nil {
@@ -91,6 +96,7 @@ func run(args []string) error {
 		XKeySeedFile:   filepath.Join(*keys, "xkey.seed"),
 		Services:       services,
 		Account:        *account,
+		Protected:      protected,
 	}, natscallout.Deps{
 		Introspect:          sessions,
 		ServiceToken:        tokens.caller,

@@ -340,7 +340,11 @@ func mapLine(label string, m map[string]string) string {
 // ended (a hold with no journal, lost in prepare before its journal was written, has not), so
 // `hold abort` can end it (the table admits abort on a released row whose journal shows prepare,
 // or which has no journal), and with none for an ended hold or no --hold. After a prepare entry the
-// route stores released only with that entry's hold id (409 hold_mismatch for another or none). A
+// route stores released only with that entry's hold id (409 hold_mismatch for another or none). An
+// id with neither a journal nor a cohort record is a hold whose journal was never written or a
+// mistyped id, and only the route's log tells them apart: released goes with no hold id first, and
+// again with the id only when the route's hold_mismatch names it, so a mistyped id never lands on
+// the row, where it would send the operator to end a hold that is not there. A
 // released row refused after a held entry with no --hold names `hold restore --hold`, and nothing
 // is written, so no row reads released and every writer stays refused. The command bounds no gen of
 // its own: holdrecord.RestoreRow and Bootstrap restore at one above the highest row gen their
@@ -362,10 +366,10 @@ func restore(ctx context.Context, records *holdrecord.Client, o options, stdout 
 		fmt.Fprintln(stdout, "wrote the first row: gen 1, phase released")
 		return nil
 	}
-	holdID, cohortLeft := "", false
+	holdID, journaled, cohortLeft := "", false, false
 	if o.holdID != "" {
-		journaled, err := hasJournal(ctx, records, o.holdID)
-		if err != nil {
+		var err error
+		if journaled, err = hasJournal(ctx, records, o.holdID); err != nil {
 			return err
 		}
 		holdID = o.holdID
@@ -384,15 +388,17 @@ func restore(ctx context.Context, records *holdrecord.Client, o options, stdout 
 				return err
 			}
 			cohortLeft = len(cohort) > 0
-			// The broker takes any hold id after a released entry, so an id no hold left anything
-			// under, a typo, would land on the row and send the operator to end a hold that is not
-			// there.
 			if !journaled && !cohortLeft {
-				return refusef(StepPreflight, "hold %s has no journal and no cohort record, so no hold of that id is left to end: restore the row with no --hold", o.holdID)
+				holdID = ""
 			}
 		}
 	}
+	unrecorded := o.holdID != "" && !journaled && !cohortLeft
 	row, gen, err := restoreAt(ctx, records, natsgrant.OperatorPhaseReleased, holdID, o.reason)
+	if unrecorded && errors.As(err, &refused) && refused.Code == "hold_mismatch" && refused.HoldID == o.holdID {
+		holdID = o.holdID
+		row, err = records.RestoreRow(ctx, gen, natsgrant.OperatorPhaseReleased, holdID, o.reason)
+	}
 	if errors.As(err, &refused) && refused.Code == "bad_transition" {
 		if holdID == "" {
 			// The route's 400 names no hold id for this code, and no route lists the log, so the
@@ -420,8 +426,13 @@ func restore(ctx context.Context, records *holdrecord.Client, o options, stdout 
 		return restoreUnknown(err)
 	}
 	fmt.Fprintf(stdout, "restored the row: gen %d, phase %s, hold %q\n", row.Gen, row.Phase, row.HoldID)
+	if unrecorded && holdID == "" {
+		fmt.Fprintf(stdout, "hold %s has no journal and no cohort record, and the log's latest entry is no prepare row of it: the row came back with no hold id, and no hold of that id is left to end\n", o.holdID)
+	}
 	if row.Phase == natsgrant.OperatorPhaseReleased && holdID != "" {
-		if cohortLeft {
+		if unrecorded {
+			fmt.Fprintf(stdout, "hold %s has not ended: its row was lost in prepare, and it has no journal and no cohort record; end it with `hold abort --hold %s`\n", o.holdID, o.holdID)
+		} else if cohortLeft {
 			fmt.Fprintf(stdout, "hold %s has not ended: its cohort record is still in the broker's database; end it with `hold abort --hold %s`, or begin again with a new `hold prepare`\n", o.holdID, o.holdID)
 		} else {
 			fmt.Fprintf(stdout, "hold %s has not ended: it has no cohort record, and its journal is still open; end it with `hold abort --hold %s`\n", o.holdID, o.holdID)
