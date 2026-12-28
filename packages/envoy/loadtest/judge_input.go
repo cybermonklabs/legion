@@ -237,6 +237,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string) (judgeInputJSON, erro
 		j.IO, j.HotSet, j.MeaningGraphs = stmts.IO, stmts.HotSet, stmts.MeaningGraphs
 		j.DatabaseBytes, j.SharedBuffersBytes, j.Extensions = stmts.DatabaseBytes, stmts.SharedBuffersBytes, stmts.Extensions
 		j.Activity, j.SearchStatements, j.QueueCountStatements = stmts.Activity, stmts.SearchStatements, stmts.QueueCountStatements
+		j.Writes, j.StatementsWindowS = stmts.Writes, stmts.WindowS
 	}
 	j.QueueCount = queueCountOf(stmts, unread[partPGStatements])
 	if j.MeaningGraphs == nil {

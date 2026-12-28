@@ -863,7 +863,9 @@ pg-statements.json fields:
   window whose text is that count's, in the form of statements.
   writes is the window's rows_inserted, rows_updated and rows_deleted of the database
   (pg_stat_database), instance_wal_bytes, the WAL of every database of the instance, and
-  statements_wal_bytes, the WAL of this database's own statements (pg_stat_statements); null
+  statements_wal_bytes, the WAL of this database's own statements (pg_stat_statements), and
+  the instance's checkpoints_timed and checkpoints_requested (pg_stat_checkpointer), the
+  second the ones that its log's size or a command asked for sooner; null
   where a read failed, which the log names. `+searchRecordsFile+`, beside this file, is one row
   for each row of search_records in the window: `+strings.Join(searchRecordsColumns, ", ")+`,
   each step as its name, its microseconds and its outcome, with no words, filters or caller.

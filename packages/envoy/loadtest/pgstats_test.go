@@ -801,13 +801,13 @@ func TestPGStatementsCountsTheQueueBesideTheWindow(t *testing.T) {
 
 func TestPGStatementsKeepsTheWindowsWritesAndItsSearchRecords(t *testing.T) {
 	db := newFakePGStats()
-	db.writeReadings = []pgWritesReading{{inserted: 10, updated: 20, deleted: 1, walBytes: 1000, statementsWALBytes: 400}, {inserted: 15, updated: 50, deleted: 1, walBytes: 9000, statementsWALBytes: 2400}}
+	db.writeReadings = []pgWritesReading{{inserted: 10, updated: 20, deleted: 1, walBytes: 1000, statementsWALBytes: 400, checkpointsTimed: 3, checkpointsRequested: 40}, {inserted: 15, updated: 50, deleted: 1, walBytes: 9000, statementsWALBytes: 2400, checkpointsTimed: 4, checkpointsRequested: 640}}
 	db.records = [][]string{{"2026-12-20T07:00:01Z", "/api/v1/search", "words", "ok", "200", "", "81000", "42000", "embed 42000 ok;bm25_read 9000 ok"}}
 	out, f, _, err := runPGStatementsAgainst(t, db)
 	if err != nil {
 		t.Fatalf("pg-statements: %v", err)
 	}
-	if want := (pgWritesWindow{RowsInserted: 5, RowsUpdated: 30, InstanceWALBytes: 8000, StatementsWALBytes: 2000}); f.Writes == nil || *f.Writes != want {
+	if want := (pgWritesWindow{RowsInserted: 5, RowsUpdated: 30, InstanceWALBytes: 8000, StatementsWALBytes: 2000, CheckpointsTimed: 1, CheckpointsRequested: 600}); f.Writes == nil || *f.Writes != want {
 		t.Errorf("writes are %+v, want the window's own %+v", f.Writes, want)
 	}
 	b, err := os.ReadFile(filepath.Join(filepath.Dir(out), searchRecordsFile))

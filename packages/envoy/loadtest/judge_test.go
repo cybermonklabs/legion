@@ -2578,3 +2578,15 @@ func TestJudgeReportsTheRelatedChecksCrossProjectLeg(t *testing.T) {
 		t.Errorf("a step without %s gives %+v, want it unmeasured naming the file", relatedChecksFile, m)
 	}
 }
+
+// TestTheJudgePostsTheLogsBytesAndItsCheckpoints: beside the limits and never gated, since the disk can be
+// a shape's limit where the CPU is not; a step without them says so.
+func TestTheJudgePostsTheLogsBytesAndItsCheckpoints(t *testing.T) {
+	ms := judgeDiagnostics(judgeInput{StatementsWindowS: 3600, Writes: &pgWritesWindow{InstanceWALBytes: 450e9, CheckpointsTimed: 2, CheckpointsRequested: 640}})
+	ungatedValue(t, ms, "db.wal.bytes.mean", 125e6)
+	ungatedValue(t, ms, "db.checkpoints.requested", 640)
+	ungatedValue(t, ms, "db.checkpoints.timed", 2)
+	for _, id := range []string{"db.wal.bytes.mean", "db.checkpoints.requested", "db.checkpoints.timed"} {
+		ungatedUnmeasured(t, judgeDiagnostics(judgeInput{}), id, "holds no writes of the window")
+	}
+}

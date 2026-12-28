@@ -2047,7 +2047,7 @@ case $verb in
             exit 0
             ;;
         esac
-        tier=db-custom-32-212992 edition=ENTERPRISE zone=us-west1-b disk=PD_SSD prev="" cache=${FAKE_SCRATCH_DATA_CACHE:+true} tio=on
+        tier=db-custom-32-212992 edition=ENTERPRISE zone=us-west1-b disk=PD_SSD prev="" cache=${FAKE_SCRATCH_DATA_CACHE:+true} tio=on wal=""
         case ${FAKE_SCRATCH_TRACK_IO:-}:${sq[0]} in
           off:set | :*) ;;
           *) tio=off ;;
@@ -2058,6 +2058,7 @@ case $verb in
           [ "$prev" != --zone ] || zone=$a
           [ "$prev" != --storage-type ] || disk=$a
           [ "$a" != --data-cache ] || cache=true
+          [[ $a != max_wal_size=* ]] || wal=${a#*=}
           prev=$a
         done
         # prepare's 1x clone (PART ending in -m1) answers an address of its own.
@@ -2065,10 +2066,10 @@ case $verb in
         [[ ${sq[0]} != clone || ${sq[2]} != *-m1 ]] || addr=10.9.8.11
         printf 'scratch tool: %s %s: done\n' "${sq[0]}" "$inst"
         printf 'instance %s\n' "$(jq -cn --arg n "$inst" --arg a "$addr" --arg t "$tier" --arg e "$edition" --arg z "$zone" --arg d "$disk" \
-          --arg g "${FAKE_SCRATCH_DISK_GB:-7000}" --argjson c "${cache:-false}" --arg tio "$tio" '{name: $n,
+          --arg g "${FAKE_SCRATCH_DISK_GB:-7000}" --argjson c "${cache:-false}" --arg tio "$tio" --arg wal "$wal" '{name: $n,
           secret: ($n + "-login"), address: $a, databaseVersion: "POSTGRES_18", zone: $z, tier: $t, edition: $e,
           availabilityType: "ZONAL", dataDiskType: $d, dataDiskSizeGb: $g, dataDiskProvisionedIops: null,
-          dataDiskProvisionedThroughput: null, dataCacheEnabled: $c, databaseFlags: {track_io_timing: $tio}}')"
+          dataDiskProvisionedThroughput: null, dataCacheEnabled: $c, databaseFlags: ({track_io_timing: $tio} + if $wal == "" then {} else {max_wal_size: $wal} end)}')"
         ;;
       *" job/migrate-probe "*)
         image=$(job_image migrate-probe)
@@ -3015,6 +3016,7 @@ case $sql in
   "select name || '=' || current_setting(name) from pg_settings")
     printf '%s\n' work_mem=4MB "track_io_timing=${FAKE_TRACK_IO_TIMING:-on}" max_connections=1000 effective_cache_size=45GB shared_buffers=20480MB
     ;;
+  "select name || '=' || setting from pg_settings") printf '%s\n' track_io_timing=on "max_wal_size=${FAKE_MAX_WAL_SIZE:-16384}" work_mem=4096 ;;
   "select extname || '=' || extversion from pg_extension order by 1") printf '%s\n' pg_stat_statements=1.11 vector=0.8.1 ;;
   "select l.relation::regclass from pg_locks "*)
     running=$(cat -- "$FAKE_DIR/before-running" 2>/dev/null) || running=""
@@ -3254,7 +3256,7 @@ unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER
   FAKE_POD_WATCH_FAIL FAKE_POD_WATCH_ERROR FAKE_SAMPLE_FILTER_REFUSE FAKE_DELIVERY_SETTINGS_FAIL \
   FAKE_SCRATCH_SQL_FAIL FAKE_SCRATCH_ADDRESS FAKE_HNSW FAKE_HNSW_M1_MISSING FAKE_COPY_MULTIPLE FAKE_JUDGE_INPUT_FAIL FAKE_SQL_FILE_FAIL FAKE_SEARCH_P95 \
   FAKE_NEIGHBOUR_DBS FAKE_DROP_HELD FAKE_GRAPH_COLD FAKE_GRAPH_COLD_PREWARM FAKE_PREWARM_RATE_NONE FAKE_GRAPH_LATE FAKE_GRAPH_STALL_BAD FAKE_FILL_STATE FAKE_SEARCH_BUILD FAKE_SEARCH_INDEX FAKE_SEARCH_LEFT \
-  FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
+  FAKE_GRAPH_HOLD FAKE_YIELD_AT_CURRENT FAKE_SCRATCH_TRACK_IO FAKE_MAX_WAL_SIZE FAKE_HUB_STREAMS FAKE_GRAPH_TAKES FAKE_CALIBRATE_PROFILE \
   FAKE_CI_LANE FAKE_CI_LANE_VIEW FAKE_CI_LANE_OWNERS FAKE_CI_LANE_FAIL FAKE_CI_LANE_SERVE_READS FAKE_CI_LANE_BACKFILL_RUNS \
   FAKE_CI_BACKFILL_RC FAKE_CI_LANE_EMPTY_BY_WINDOW FAKE_CI_LANE_MODE_BY_WINDOW FAKE_CI_LANE_GUARD FAKE_FIXTUREBUCKETS_FAIL \
   FAKE_HEALTHZ_COMMIT FAKE_CI_REPAIRS LOADTEST_CLUSTER_COMMIT FAKE_DRIVE_PARTIAL FAKE_SETTINGS
@@ -8879,7 +8881,7 @@ jq -e '.disk == {restored_bytes: 10737418240, data_disk_size_gb: 7000, holds_mul
   and .largest_graph == {index: "meaning_vectors_p1_hnsw", bytes: 144000000, build_took_s: 3723.5} and .largest_graph_note == null
   and .databases_before_neighbours == ["cloudsqladmin", "dispatch", "postgres", "template0", "template1"]
   and .settings == {show_all_sha256: "'"$(printf '%s\n' effective_cache_size=45GB max_connections=1000 shared_buffers=20480MB track_io_timing=on work_mem=4MB | sha256sum | cut -d' ' -f1)"'",
-    show_all_settings: 5, track_io_timing: "on", extensions: [{name: "pg_stat_statements", version: "1.11"}, {name: "vector", version: "0.8.1"}]}' "$prep_json" >/dev/null ||
+    show_all_settings: 5, track_io_timing: "on", flags: [{name: "track_io_timing", flag: "on", setting: "on"}], extensions: [{name: "pg_stat_statements", version: "1.11"}, {name: "vector", version: "0.8.1"}]}' "$prep_json" >/dev/null ||
   fail "prepare.json does not record the disk, whether each file before the multiply blocks writes, the largest meaning graph's build, the databases or the settings: $(jq -c '{disk, before_multiply, largest_graph, largest_graph_note, databases_before_neighbours, settings}' "$prep_json")"
 in_order "databases=$(kline 'select datname from pg_database order by 1')" "search-index=$(kline "pg_get_indexdef(to_regclass('public.search_items_search'))")" \
   "vacuum=$(kline 'VACUUM (FREEZE, ANALYZE)')"
@@ -9059,7 +9061,13 @@ FAKE_SCRATCH_TRACK_IO=stuck run_cluster prepare "${up_args[@]}" --dispatch-commi
   fail "prepare went on with a track_io_timing flag the tool's set left off: exit $RC: $(cat "$tmp/out")"
 [ "$(scratch_verbs | cut -d' ' -f1 | paste -sd' ')" = "create set" ] && [ ! -f "$fake/lock.json" ] ||
   fail "prepare with the flag left off did not stop after the set, before up: $(scratch_verbs)"
-pass "a disk too small stops prepare naming it, leaving the instance with its delete command; a track_io_timing flag the tool's set leaves off stops it after the set, before up"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-prepare-flag-apart
+FAKE_MAX_WAL_SIZE=1504 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --flag max_wal_size=16384
+((RC == 1)) && grep -qF "the database of $inst does not run with the flags that the tool answers for it: max_wal_size (the flag 16384, the database 1504)" "$tmp/out" ||
+  fail "prepare went on with a database that does not run with the instance's flag: exit $RC: $(cat "$tmp/out")"
+pass "a disk too small stops prepare naming it, leaving the instance with its delete command; a track_io_timing flag the tool's set leaves off stops it after the set, before up; a flag that the database does not run with stops it before the fill"
 }
 
 part_prepare_track_stops() {
@@ -10866,7 +10874,7 @@ calibrate_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-calibrate
 for bad in "--db-host 10.1.1.1|calibrate takes no --db-host" "--edition ENTERPRISE_PLUS|calibrate takes no --edition" \
-  "--storage-gb 500|calibrate takes no --storage-gb" "--flag max_connections=1000|calibrate takes no --flag" \
+  "--storage-gb 500|calibrate takes no --storage-gb" "--flag track_io_timing=off|calibrate sets track_io_timing on by itself" "--profile-wait 30m --flag max_wal_size|is not NAME=VALUE" "--profile-wait 30m --flag shared_buffers=1|give no --flag shared_buffers" \
   "--mix $replay_mix_file|calibrate takes no --mix" "--dispatch-env DISPATCH_MEANING_VECTOR_ARMS=on|calibrate takes no --dispatch-env" \
   "--neighbour-start-minute 39|calibrate takes no --neighbour-start-minute" \
   "--profile-wait 2x|--profile-wait '2x' is not a whole number of s, m or h" "--profile-wait 30m --warmup 1x|--warmup '1x' is not a whole number of s, m or h" \
@@ -10902,7 +10910,7 @@ LOADTEST_CLUSTER_IN_CLUSTER=1 run_cluster calibrate --namespace "$ns" --pg-major
 no_create || fail "a refused calibrate created something"
 [ ! -s "$fake/scratch-sql-calls" ] || fail "a refused calibrate ran the tool: $(cat "$fake/scratch-sql-calls")"
 
-LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_CALIBRATE_PROFILE=$nprofile run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}"
+LOADTEST_JOB_DEADLINE_SECONDS=172800 FAKE_CALIBRATE_PROFILE=$nprofile run_cluster calibrate "${up_args[@]}" --dispatch-commit "$commit_ok" "${cal_args[@]}" --flag max_wal_size=16384
 ((RC == 0)) || fail "calibrate exited $RC: $(cat "$tmp/out")"
 [ "$(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")" = "migrate-probe.yaml 3600
 restore.yaml 172800
@@ -10910,7 +10918,7 @@ runner.yaml 172800
 scratch-sql.yaml 9900" ] ||
   fail "a calibrate in a run-job Job did not give its runner and SQL pods that Job's deadline and its tool and migrate Jobs their own: $(manifest_deadlines "$fake/created.yaml" "$fake/scratch-sql.yaml" "$fake/jobs.yaml")"
 run_dir=$(find "$LOADTEST_CLUSTER_ROOT" -mindepth 1 -maxdepth 1 -name 'lt-*' -type d)
-[ "$(scratch_verbs)" = "create $part $da --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 72 --flag track_io_timing=on
+[ "$(scratch_verbs)" = "create $part $da --tier db-custom-32-212992 --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb 72 --flag track_io_timing=on --flag max_wal_size=16384
 delete $inst" ] || fail "calibrate's tool calls are not the create at the tier, Enterprise, zonal, PD-SSD of 72 GB with track_io_timing on, and the instance's delete: $(scratch_verbs)"
 jq -e --arg h "$scratch_addr" --arg i "$inst" '.cloudsql.host == $h and .cloudsql.instance == $i and .cloudsql.login_secret == ($i + "-login")' "$run_dir/state.json" >/dev/null ||
   fail "up did not name the instance by the tool's answer: $(jq -c .cloudsql "$run_dir/state.json")"
@@ -10951,8 +10959,9 @@ jq -e --arg i "$inst" --arg ps "$nprofile_sha" '.instance == $i
   and [.steps[].step] == ["create", "up", "guard", "pg-stat-statements", "neighbour-seed", "drive-trial", "profile-wait", "drive-whole"]
   and all(.steps[]; (.started_at | test("^[0-9]{4}-")) and (.ended_at | test("^[0-9]{4}-")) and .started_at <= .ended_at)
   and .warmup_s == 1800 and .trial_start_minute == 17 and .trial_minutes == 20 and .trial_duration_s == 3180 and .duration_s == 5580 and .conns == 64 and .profile_wait_s == 1800
-  and .trial_profiles_sha256 == [$ps] and .whole_profile_sha256 == $ps and .stop == null and .track_io_flag.after == "on"' "$cal_json" >/dev/null ||
-  fail "calibrate.json lacks the instance, its tier, the disk sized from the profile, a step's times in order, the drives' settings, --profile-wait, each profile's sha256 or the track_io_timing flag: $(cat "$cal_json" 2>/dev/null)"
+  and .trial_profiles_sha256 == [$ps] and .whole_profile_sha256 == $ps and .stop == null and .track_io_flag.after == "on"
+  and .flags == [{name: "track_io_timing", flag: "on", setting: "on"}, {name: "max_wal_size", flag: "16384", setting: "16384"}]' "$cal_json" >/dev/null ||
+  fail "calibrate.json lacks the instance, its tier, the disk sized from the profile, a step's times in order, the drives' settings, --profile-wait, each profile's sha256 or the instance's flags beside the database's settings: $(cat "$cal_json" 2>/dev/null)"
 [ ! -f "$fake/lock.json" ] || fail "calibrate did not run down"
 ! grep -rqF -- "$cloudsql_pw" "$fake/kubectl.log" "$fake/kubectl-calls.log" "$fake/psql-runs" "$fake/neighbour-runs" "$run_dir" ||
   fail "the instance's password is on a command line or in a recorded file"

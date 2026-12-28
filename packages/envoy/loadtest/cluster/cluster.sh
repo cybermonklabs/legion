@@ -873,8 +873,11 @@
 #       each file's table and blocks_writes (true where that lock timed out, false where it was
 #       taken or the file held no lock on a table while the second session looked, null with
 #       lock_error where it failed otherwise); dispatch's settings and extensions (settings: the
-#       sha256 of SHOW ALL's name=setting lines in byte order, their count, track_io_timing and each
-#       extension's name and version), where a track_io_timing off stops prepare, naming it, as
+#       sha256 of SHOW ALL's name=setting lines in byte order, their count, track_io_timing, each
+#       flag that the tool answers for the instance beside the database's own setting (flags: name,
+#       flag, setting, null where pg_settings does not list it) and each
+#       extension's name and version), where a flag that the database does not run with stops prepare,
+#       and so does a track_io_timing off, naming it, as
 #       the statements' read times are zero without it (before up, the instance's track_io_timing
 #       flag as the tool's create answers it, and where that is not on the tool's set of --flag
 #       track_io_timing=on, which keeps its other flags, with its answer read again: a flag still not
@@ -1322,14 +1325,15 @@
 #   cluster.sh calibrate --namespace NS --instance-part PART --delete-after TIME --tier TIER
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP --neighbour-profile FILE --neighbour-schema FILE --profile-wait D
-#                  [--warmup D] [--neighbour-conns N] [--keep-instance]
+#                  [--warmup D] [--neighbour-conns N] [--flag NAME=VALUE]... [--keep-instance]
 #                  <up's flags but the database's and --mix>
 #       The neighbour load's calibration alone on a scratch instance of its own, as one Job (run-job),
 #       each step timed in calibrate.json: the tool's create from PART at --tier, one of production's
 #       series (db-custom-32-212992, db-custom-48-319488, db-custom-64-425984 or db-custom-96-638976:
 #       32, 48, 64 or 96 vCPUs at 6,656 MiB each), Enterprise, zonal, on PD_SSD that holds the
 #       profile's relation sizes with 30% free in whole GiB, with --flag track_io_timing=on (the flag
-#       read from its answer, and set on through the tool where it is not, as prepare does); up
+#       read from its answer, and set on through the tool where it is not, as prepare does) and each
+#       --flag, held to the database's own settings as prepare's are (calibrate.json's flags); up
 #       --database cloudsql on it with --db-empty, which opens nothing there; the target guard on the
 #       instance's postgres in the runner (loadgen copy -check-target -restore-create: the instance
 #       holds no dispatch); create extension pg_stat_statements on postgres in the SQL pod, from
@@ -2258,7 +2262,7 @@ REPLAY_LATE="" SHAPE_LATE='{"late": false}' SHAPE_DUMP_SNAPSHOT="" SHAPE_DUMP_DE
 SHAPE_LATE_NOTE="the shape's own prewarm wait would have started the run after the dump turned 24 hours old: the run is late, and the campaign's late-run rule decides whether its shape stops or the run moves to the next dump"
 SEED_MANIFEST="" SHAPE_COPY_BUILD_START="" SHAPE_COPY_READY_AT="" SHAPE_COPY_SOURCE_KIND="" SHAPE_START_BY="" SHAPE_START_BY_S=0 SHAPE_OWN_LATE="" SHAPE_OWN_LATE_EXIT=75
 GRAPH_BOUNDS=() SHAPE_PREWARM_LOG_PATTERN=""
-SHAPE_WARMUP_S=0 SHAPE_CACHE_PLANNED="" SHAPE_CACHE_ON="" REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE="" REPLAY_WARMUP_FROM="" SCRATCH_SETTINGS=null SCRATCH_TRACK_IO=null
+SHAPE_WARMUP_S=0 SHAPE_CACHE_PLANNED="" SHAPE_CACHE_ON="" REPLAY_WARMUP_MIN="" REPLAY_WARMUP_END_FILE="" REPLAY_WARMUP_FROM="" SCRATCH_SETTINGS=null SCRATCH_FLAGS=null SCRATCH_TRACK_IO=null
 REPLAY_BASE_BUILD=""
 SHAPE_BASE_BUILD_NOTE="the base's build has no meaning-vector reach, prewarm or degraded mark"
 REPLAY_START_S=0 REPLAY_WINDOW_START_S=0 REPLAY_WINDOW_END_S=0 REPLAY_STARTED_AT="" REPLAY_WINDOW_POLL_SECONDS=10

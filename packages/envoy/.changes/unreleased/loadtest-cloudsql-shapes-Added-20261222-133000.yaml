@@ -66,6 +66,9 @@ body: |-
   counting toward no stop and no hold). Its result posts the pair's times, completeness and hashes,
   the sizes and write shares the profile took from it, each idle database with its series, each
   held database with why, and each database's load in that hour.
+  `prepare`, `shape` and `calibrate` take the instance's database flags (`--flag`) and hold each to the
+  database's own setting before the fill or the load. The judge posts the log's bytes a second
+  (`db.wal.bytes.mean`) and the hour's checkpoints (`db.checkpoints.requested`, `db.checkpoints.timed`).
   The judge reports the database's reads, the hot set, disk rates against their
   limits, memory, the data cache, the resource that limits the shape, the related checks'
   cross-project leg, and counts every degraded search answer above every search limit. `loadgen

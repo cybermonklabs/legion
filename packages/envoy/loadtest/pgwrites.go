@@ -15,7 +15,9 @@ const searchRecordsFile = "search-records.csv"
 
 var searchRecordsColumns = []string{"searched_at", "source", "shape", "status", "http_status", "fallback_reason", "total_us", "embed_us", "steps"}
 
-type pgWritesReading struct{ inserted, updated, deleted, walBytes, statementsWALBytes int64 }
+type pgWritesReading struct {
+	inserted, updated, deleted, walBytes, statementsWALBytes, checkpointsTimed, checkpointsRequested int64
+}
 
 type pgWritesWindow struct {
 	RowsInserted       int64 `json:"rows_inserted"`
@@ -23,13 +25,18 @@ type pgWritesWindow struct {
 	RowsDeleted        int64 `json:"rows_deleted"`
 	InstanceWALBytes   int64 `json:"instance_wal_bytes"`
 	StatementsWALBytes int64 `json:"statements_wal_bytes"`
+	// CheckpointsRequested are the checkpoints that the log's size or a command asked for before
+	// checkpoint_timeout did.
+	CheckpointsTimed     int64 `json:"checkpoints_timed"`
+	CheckpointsRequested int64 `json:"checkpoints_requested"`
 }
 
 func (d *pgxStatsDB) writes(ctx context.Context) (pgWritesReading, error) {
 	var r pgWritesReading
 	err := d.conn.QueryRow(ctx, `select tup_inserted, tup_updated, tup_deleted, (pg_current_wal_insert_lsn() - '0/0')::bigint,
-	(select coalesce(sum(wal_bytes), 0)::bigint from pg_stat_statements where dbid = datid and toplevel)
-from pg_catalog.pg_stat_database where datname = current_database()`).Scan(&r.inserted, &r.updated, &r.deleted, &r.walBytes, &r.statementsWALBytes)
+	(select coalesce(sum(wal_bytes), 0)::bigint from pg_stat_statements where dbid = datid and toplevel), num_timed, num_requested
+from pg_catalog.pg_stat_database, pg_catalog.pg_stat_checkpointer where datname = current_database()`).
+		Scan(&r.inserted, &r.updated, &r.deleted, &r.walBytes, &r.statementsWALBytes, &r.checkpointsTimed, &r.checkpointsRequested)
 	return r, err
 }
 
@@ -71,7 +78,8 @@ func pgWritesBetween(start, end *pgWritesReading) *pgWritesWindow {
 		return nil
 	}
 	return &pgWritesWindow{RowsInserted: end.inserted - start.inserted, RowsUpdated: end.updated - start.updated, RowsDeleted: end.deleted - start.deleted,
-		InstanceWALBytes: end.walBytes - start.walBytes, StatementsWALBytes: end.statementsWALBytes - start.statementsWALBytes}
+		InstanceWALBytes: end.walBytes - start.walBytes, StatementsWALBytes: end.statementsWALBytes - start.statementsWALBytes,
+		CheckpointsTimed: end.checkpointsTimed - start.checkpointsTimed, CheckpointsRequested: end.checkpointsRequested - start.checkpointsRequested}
 }
 
 func writeSearchRecords(ctx context.Context, db pgStatsDB, step string, from, to time.Time) (int, error) {

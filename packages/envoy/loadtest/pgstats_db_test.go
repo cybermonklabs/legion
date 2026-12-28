@@ -134,6 +134,35 @@ func TestPGStatsCountsABackendThatWaitsToSend(t *testing.T) {
 	})
 }
 
+// TestPGStatsReadsTheLogAndItsCheckpoints: the server's log grows by what a table's rows write. The
+// statements' own table stands in for the extension, which only a superuser may create.
+func TestPGStatsReadsTheLogAndItsCheckpoints(t *testing.T) {
+	ctx := t.Context()
+	db, err := openPGStats(ctx, testdb.DatabaseOn(t, shapeTestAdmin(t), "", "pgwrites_test"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.close()
+	conn := db.(*pgxStatsDB).conn
+	var readings []pgWritesReading
+	for _, statement := range []string{
+		"create table pg_stat_statements (dbid oid, toplevel bool, wal_bytes numeric)",
+		"create table logged as select repeat('x', 1000) from generate_series(1, 1000)",
+	} {
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			t.Fatal(err)
+		}
+		r, err := db.writes(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		readings = append(readings, r)
+	}
+	if w := pgWritesBetween(&readings[0], &readings[1]); w.InstanceWALBytes < 1_000_000 || w.CheckpointsTimed < 0 || w.CheckpointsRequested < 0 {
+		t.Errorf("a table of 1 MB gives %+v, want its bytes and no checkpoint taken back", w)
+	}
+}
+
 func TestSearchRecordsOfAWindowHoldTimesAndOutcomesWithNoWordsOrCaller(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

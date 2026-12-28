@@ -1074,6 +1074,7 @@ prepare_before_multiply() {
 }
 
 SCRATCH_SETTINGS_SQL="select name || '=' || current_setting(name) from pg_settings"
+SCRATCH_RAW_SETTINGS_SQL="select name || '=' || setting from pg_settings"
 SCRATCH_EXTENSIONS_SQL="select extname || '=' || extversion from pg_extension order by 1"
 
 scratch_track_io() {
@@ -1093,22 +1094,37 @@ scratch_track_io() {
     die "$CMD: recording $name's track_io_timing flag failed"
 }
 
+# A flag's value and pg_settings.setting are both in the parameter's own unit, where SHOW writes 16384 as 16GB.
+scratch_flags() {
+  local raw=$1 file=$CLUSTER_ROOT/instances/instance-$SCRATCH_SQL_NAME.json apart
+  # shellcheck disable=SC2016
+  SCRATCH_FLAGS=$(jq -cn --slurpfile i "$file" --arg raw "$raw" '
+    ([$raw | split("\n")[] | select(contains("=")) | {key: sub("=.*$"; ""), value: sub("^[^=]*="; "")}] | from_entries) as $held
+    | ($i[0].databaseFlags // {}) | to_entries | map({name: .key, flag: (.value | tostring), setting: $held[.key]})') ||
+    die "$CMD: reading $SCRATCH_SQL_NAME's flags from the tool's answer $file beside the database's settings failed"
+  apart=$(jq -r 'def n: . as $v | try tonumber catch $v;
+    [.[] | select(.setting != null and (.setting | n) != (.flag | n)) | "\(.name) (the flag \(.flag), the database \(.setting))"] | join(", ")' <<<"$SCRATCH_FLAGS")
+  [ -z "$apart" ] || die "$CMD: the database of $SCRATCH_SQL_NAME does not run with the flags that the tool answers for it: $apart"
+}
+
 scratch_settings() {
-  local log=$RUN_DIR/logs/$CMD-settings.log lines exts track rc=0
+  local log=$RUN_DIR/logs/$CMD-settings.log lines raw exts track rc=0
   sql_pod_up "$CMD: the database's settings"
-  lines=$(sql_pod_psql 600 dispatch -c "$SCRATCH_SETTINGS_SQL" 2>>"$log") && exts=$(sql_pod_psql 600 dispatch -c "$SCRATCH_EXTENSIONS_SQL" 2>>"$log") || rc=$?
+  lines=$(sql_pod_psql 600 dispatch -c "$SCRATCH_SETTINGS_SQL" 2>>"$log") && raw=$(sql_pod_psql 600 dispatch -c "$SCRATCH_RAW_SETTINGS_SQL" 2>>"$log") &&
+    exts=$(sql_pod_psql 600 dispatch -c "$SCRATCH_EXTENSIONS_SQL" 2>>"$log") || rc=$?
   restore_delete
   ((rc == 0)) && [ -n "$lines" ] || die "$CMD: reading database dispatch's settings (SHOW ALL) and extensions ended with $rc; $log says why"
   lines=$(LC_ALL=C sort <<<"$lines")
   track=$(sed -n 's/^track_io_timing=//p' <<<"$lines")
   [ "$track" = on ] ||
     die "$CMD: database dispatch runs with track_io_timing ${track:-unset}, not on, though the tool answers the instance's flag on: the statements' and pg_stat_io's read times the judge reads are zero without it"
+  scratch_flags "$raw"
   # shellcheck disable=SC2016
-  SCRATCH_SETTINGS=$(jq -cn --arg s "$(printf '%s\n' "$lines" | sha256sum | cut -d' ' -f1)" --argjson n "$(wc -l <<<"$lines")" --arg t "$track" --arg e "$exts" \
-    '{show_all_sha256: $s, show_all_settings: $n, track_io_timing: $t,
+  SCRATCH_SETTINGS=$(jq -cn --argjson f "$SCRATCH_FLAGS" --arg s "$(printf '%s\n' "$lines" | sha256sum | cut -d' ' -f1)" --argjson n "$(wc -l <<<"$lines")" --arg t "$track" --arg e "$exts" \
+    '{show_all_sha256: $s, show_all_settings: $n, track_io_timing: $t, flags: $f,
       extensions: [$e | split("\n")[] | select(. != "") | {name: sub("=.*$"; ""), version: sub("^[^=]*="; "")}]}') ||
     die "$CMD: recording database dispatch's settings failed"
-  note "$CMD: database dispatch's SHOW ALL has sha256 $(jq -r .show_all_sha256 <<<"$SCRATCH_SETTINGS"), track_io_timing on, and the extensions $(jq -r '[.extensions[] | "\(.name) \(.version)"] | join(", ")' <<<"$SCRATCH_SETTINGS")"
+  note "$CMD: database dispatch's SHOW ALL has sha256 $(jq -r .show_all_sha256 <<<"$SCRATCH_SETTINGS"), track_io_timing on, the instance's flags $(jq -r 'map("\(.name)=\(.setting // "not read")") | join(" ")' <<<"$SCRATCH_FLAGS"), and the extensions $(jq -r '[.extensions[] | "\(.name) \(.version)"] | join(", ")' <<<"$SCRATCH_SETTINGS")"
 }
 
 prepare_seed_finish_steps() {
@@ -1445,7 +1461,22 @@ neighbour_conns_opt() {
 }
 
 cmd_calibrate() {
-  local up_flags=" $UP_VALUE_FLAGS " part delete_after tier warmup
+  local up_flags=" $UP_VALUE_FLAGS " part delete_after tier warmup args=() flags=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --flag)
+        [ $# -ge 2 ] || die "calibrate: --flag needs a value"
+        [[ $2 != track_io_timing=* ]] || die "calibrate: --flag $2: calibrate sets track_io_timing on by itself"
+        flags+=("$1" "$2")
+        shift 2
+        ;;
+      *)
+        args+=("$1")
+        shift
+        ;;
+    esac
+  done
+  set -- ${args[@]+"${args[@]}"}
   parse "${up_flags/ mix / } instance-part delete-after tier tool-configmap tool-key scratch-sql-image neighbour-profile neighbour-schema profile-wait warmup neighbour-conns" \
     "$UP_BOOLEAN_FLAGS keep-instance" "$@"
   positional 0 "no positional arguments"
@@ -1474,7 +1505,7 @@ cmd_calibrate() {
   CALIBRATE_TRIAL_PROFILES=() CALIBRATE_WHOLE_SHA256="" CALIBRATE_STOP=/dev/null
   neighbour_conns_opt
   calibrate_disk
-  CALIBRATE_SHAPE=(--tier "$tier" --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb "$CALIBRATE_STORAGE_GB" --flag track_io_timing=on)
+  CALIBRATE_SHAPE=(--tier "$tier" --edition ENTERPRISE --zonal --storage-type PD_SSD --storage-gb "$CALIBRATE_STORAGE_GB" --flag track_io_timing=on ${flags[@]+"${flags[@]}"})
   scratch_sql_check calibrate create "$part" "$delete_after" "${CALIBRATE_SHAPE[@]}"
   scratch_free calibrate
   OPT[db-empty]=1
@@ -1546,12 +1577,14 @@ calibrate_run() {
 }
 
 calibrate_statements() {
-  local log=$RUN_DIR/logs/calibrate-statements.log started rc=0
+  local log=$RUN_DIR/logs/calibrate-statements.log started raw="" rc=0
   started=$(utc_ms)
   sql_pod_up "calibrate: pg_stat_statements"
-  sql_pod_psql 600 postgres -c 'create extension if not exists pg_stat_statements' >>"$log" 2>&1 || rc=$?
+  sql_pod_psql 600 postgres -c 'create extension if not exists pg_stat_statements' >>"$log" 2>&1 && raw=$(sql_pod_psql 600 postgres -c "$SCRATCH_RAW_SETTINGS_SQL" 2>>"$log") || rc=$?
   restore_delete
-  ((rc == 0)) || die "calibrate: create extension pg_stat_statements on postgres ended with $rc; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+  ((rc == 0)) && [ -n "$raw" ] ||
+    die "calibrate: create extension pg_stat_statements on postgres, or the read of its settings, ended with $rc; $log says why: $(tail -n 3 -- "$log" | tr '\n' ' ')"
+  scratch_flags "$raw"
   scratch_step pg-stat-statements "$started"
 }
 
@@ -1648,11 +1681,11 @@ calibrate_ship() {
   local name=$1 tier=$2
   shift 2
   # shellcheck disable=SC2016
-  jq -n --arg i "$name" --arg t "$tier" --argjson b "$CALIBRATE_RELATIONS_BYTES" --argjson g "$CALIBRATE_STORAGE_GB" --argjson tio "$SCRATCH_TRACK_IO" \
+  jq -n --arg i "$name" --arg t "$tier" --argjson b "$CALIBRATE_RELATIONS_BYTES" --argjson g "$CALIBRATE_STORAGE_GB" --argjson tio "$SCRATCH_TRACK_IO" --argjson fl "$SCRATCH_FLAGS" \
     --argjson w "$CALIBRATE_WARMUP_S" --argjson ts "$CALIBRATE_TRIAL_START" --argjson tm "$CALIBRATE_TRIAL_MINUTES" --argjson td "$CALIBRATE_TRIAL_DURATION_S" --argjson d "$CALIBRATE_DURATION_S" \
     --argjson c "$REPLAY_NEIGHBOUR_CONNS" --argjson pw "$CALIBRATE_PROFILE_WAIT_S" --slurpfile stop "$CALIBRATE_STOP" \
     --arg ws "$CALIBRATE_WHOLE_SHA256" --argjson steps "$SCRATCH_STEPS" \
-    '{instance: $i, tier: $t, relations_bytes: $b, storage_gb: $g, track_io_flag: $tio, warmup_s: $w, trial_start_minute: $ts, trial_minutes: $tm, trial_duration_s: $td, duration_s: $d, conns: $c,
+    '{instance: $i, tier: $t, relations_bytes: $b, storage_gb: $g, track_io_flag: $tio, flags: $fl, warmup_s: $w, trial_start_minute: $ts, trial_minutes: $tm, trial_duration_s: $td, duration_s: $d, conns: $c,
       profile_wait_s: $pw, trial_profiles_sha256: $ARGS.positional, whole_profile_sha256: (if $ws == "" then null else $ws end),
       stop: (if $stop == [] then null else {reason: $stop[0].stop, setting: $stop[0].setting} end), steps: $steps}' \
     --args "${CALIBRATE_TRIAL_PROFILES[@]}" >"$RUN_DIR/calibrate.json" ||

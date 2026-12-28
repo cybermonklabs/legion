@@ -108,6 +108,8 @@ type judgeInput struct {
 	RelatedChecks           *relatedChecks
 	QueueCount              *pgQueueCount
 	QueueCountStatements    []rankedStatement
+	Writes                  *pgWritesWindow
+	StatementsWindowS       float64
 }
 
 type replayEntryCounts struct {
@@ -348,6 +350,7 @@ func judgeDiagnostics(in judgeInput) []measure {
 	out = append(out, readingsMeasures(in)...)
 	out = append(out, diskAtTenfoldMeasures(in.DatabaseBytes, in.ProjectionBytes, in.DiskType)...)
 	out = append(out, limitingMeasures(limitingMinutesOf(in), in.Activity)...)
+	out = append(out, walMeasures(in.Writes, in.StatementsWindowS)...)
 	out = append(out, queueCountMeasures(in.QueueCount)...)
 	for _, s := range in.Statements {
 		m := diagnostic(fmt.Sprintf("db.statement.%d.total_exec_time_increase", s.QueryID), s.TotalExecTimeIncrease, "ms")
@@ -400,6 +403,9 @@ const (
 	measureDiskWriteIOPS             = "db.disk.write_iops"
 	measureDiskWriteBytes            = "db.disk.write_bytes_per_s"
 	measureSentBytes                 = "db.network.sent_bytes"
+	measureWALBytes                  = "db.wal.bytes.mean"
+	measureCheckpointsRequested      = "db.checkpoints.requested"
+	measureCheckpointsTimed          = "db.checkpoints.timed"
 	measureMemoryTotalUsageMax       = "db.memory.total_usage_max"
 	measureMemoryQuota               = "db.memory.quota"
 	measureMemoryComponents          = "db.memory.components"
@@ -939,6 +945,19 @@ func queueCountStatementMeasures(statements []rankedStatement, partial bool) []m
 		out[i].Reason = reason
 	}
 	return out
+}
+
+func walMeasures(w *pgWritesWindow, windowS float64) []measure {
+	if w == nil || windowS <= 0 {
+		reason := pgStatementsFileName + " holds no writes of the window"
+		return []measure{unmeasuredDiagnostic(measureWALBytes, unitBytesPerSecond, reason), unmeasuredDiagnostic(measureCheckpointsRequested, unitCount, reason),
+			unmeasuredDiagnostic(measureCheckpointsTimed, unitCount, reason)}
+	}
+	wal := diagnostic(measureWALBytes, float64(w.InstanceWALBytes)/windowS, unitBytesPerSecond)
+	wal.Reason = fmt.Sprintf("the %d bytes of every database of the instance over %g s", w.InstanceWALBytes, windowS)
+	requested := diagnostic(measureCheckpointsRequested, float64(w.CheckpointsRequested), unitCount)
+	requested.Reason = "the ones that the log's size, max_wal_size, or a command asked for before checkpoint_timeout"
+	return []measure{wal, requested, diagnostic(measureCheckpointsTimed, float64(w.CheckpointsTimed), unitCount)}
 }
 
 func queueCountMeasures(q *pgQueueCount) []measure {
@@ -1965,6 +1984,8 @@ type judgeInputJSON struct {
 	SearchFound             *searchFoundReading      `json:"search_found,omitempty"`
 	QueueCount              *pgQueueCount            `json:"queue_count,omitempty"`
 	QueueCountStatements    []rankedStatement        `json:"queue_count_statements"`
+	Writes                  *pgWritesWindow          `json:"writes"`
+	StatementsWindowS       float64                  `json:"statements_window_s"`
 }
 
 func readJudgeInput(step string) (judgeInput, reportRun, error) {
@@ -2034,6 +2055,8 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		SearchFound:             j.SearchFound,
 		QueueCount:              j.QueueCount,
 		QueueCountStatements:    j.QueueCountStatements,
+		Writes:                  j.Writes,
+		StatementsWindowS:       j.StatementsWindowS,
 	}
 	for _, c := range []struct{ file, source string }{{podCPUFileName, podCPUSource}, {cloudsqlCPUFileName, cloudsqlCPUSource}} {
 		cpu, found, err := readStepFile[cloudsqlCPUFile](filepath.Join(step, c.file), "database CPU", "a CPU file", true)
