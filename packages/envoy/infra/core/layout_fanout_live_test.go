@@ -35,6 +35,12 @@ func startStepRig(t *testing.T, step natslayout.Step, in *natslayout.Inputs, pha
 	return &stepRig{hub: h, l: l, s: s, callout: h.startCallout(t, []string{s.url}, phase)}
 }
 
+func (r *stepRig) hold(t *testing.T) {
+	t.Helper()
+	r.callout.stop(t)
+	r.callout = r.hub.startCallout(t, []string{r.s.url}, "held")
+}
+
 func fixture(identity, account string) *rigStatic {
 	grant := reviewed.WriterGrants()[identity]
 	return &rigStatic{name: "fixture-" + identity + "-" + strings.ToLower(account), account: account, grant: grant}

@@ -29,8 +29,15 @@ type ListenerConfig struct {
 	AgentSecretsURL         string
 	AgentSecretsAudience    string
 	PublicURL               string
-	HostListener            bool
-	ConsumerNames           string
+	// StreamsOperatorMade is bus.StreamsOperatorMadeEnvVar: true renders
+	// ENVOY_STREAMS_OPERATOR_MADE=1, for a listener beside the NATS auth service, which, once its
+	// broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true, answers no client but the operator with a
+	// stream create or update, so the listener's start reads its streams and makes none (the
+	// operator's envoy-infra streams update makes them). False leaves the variable unset, and the
+	// listener makes and reconciles its streams as before.
+	StreamsOperatorMade bool
+	HostListener        bool
+	ConsumerNames       string
 }
 
 func TailnetHostName(hostname, tailnetDNSName string) string {
@@ -262,6 +269,9 @@ func (c ListenerConfig) Env(natsURLs []string) ([]string, error) {
 		if value != "" {
 			env = append(env, brokerVars[i].variable+"="+value)
 		}
+	}
+	if c.StreamsOperatorMade {
+		env = append(env, bus.StreamsOperatorMadeEnvVar+"=1")
 	}
 	if c.HostListener {
 		env = append(env, bus.ListenerRoleEnvVar+"="+bus.ListenerRoleHost)

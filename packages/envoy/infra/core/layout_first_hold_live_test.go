@@ -359,7 +359,7 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	}
 	intake := &rigStatic{name: "fixture-intake-receiver", account: natslayout.IntakeAccount, grant: natsgrant.IntakeReceiver()}
 	added = append(added, intake)
-	r := startStepRig(t, step, &in, "held", added...)
+	r := startStepRig(t, step, &in, "released", added...)
 
 	conns := map[string]*rigClient{}
 	for account, admin := range admins {
@@ -413,6 +413,7 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	writers[reviewed.IdentityIntakeReceiver] = familyWriter{map[string]*rigClient{natslayout.IntakeAccount: connectStatic(t, r.s.url, intake)}, func(f reviewed.Family) []string {
 		return crossingSubjects(string(step), f, []string{natsgrant.KindIntakeReceiver})
 	}}
+	r.hold(t)
 	held := familyWriter{map[string]*rigClient{}, func(f reviewed.Family) []string { return []string{instance(f.Pattern)} }}
 	for _, f := range reviewed.Families() {
 		if !slices.Contains(f.Writers, reviewed.IdentityHeldOperator) {
@@ -628,26 +629,34 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	})
 }
 
-// No user is left in $G at the first hold: every static user, every callout kind, ClickHouse's
-// reader and a session is placed in a declared account, and the server holds no connection in $G.
+// No user is left in $G at the first hold: every static user, every callout kind, the operator in a
+// hold and the others before it, ClickHouse's reader and a session is placed in a declared account,
+// and the server holds no connection in $G.
 func TestNoUserIsLeftInG(t *testing.T) {
 	t.Parallel()
-	r := startStepRig(t, natslayout.StepFirstHold, nil, "held")
+	r := startStepRig(t, natslayout.StepFirstHold, nil, "released")
 	var conns []*rigClient
 	for _, name := range []string{rigListener, rigListenerHost, rigWebhook, rigDispatch, rigHost, rigDaemon} {
 		conns = append(conns, static(t, r.s.url, name, r.hub.seeds[name]))
 	}
 	conns = append(conns, mustConnect(t, r.s.url, rigSessions))
-	for _, entry := range rigServices {
-		c, err := service(t, r.s.url, entry.kind, "", "")
-		require.NoError(t, err, entry.kind)
+	admit := func(kind string) {
+		c, err := service(t, r.s.url, kind, "", "")
+		require.NoError(t, err, kind)
 		conns = append(conns, c)
+	}
+	for _, entry := range rigServices {
+		if entry.kind != natsgrant.KindOperator {
+			admit(entry.kind)
+		}
 	}
 	ch, err := r.callout.clickHouseClient(t, r.s.url)
 	require.NoError(t, err)
 	session, err := r.callout.sessionClient(t, r.s.url, "s1")
 	require.NoError(t, err)
 	conns = append(conns, ch, session)
+	r.hold(t)
+	admit(natsgrant.KindOperator)
 	for _, c := range conns {
 		require.NotEqual(t, natslayout.SourceGlobal, r.s.account(t, c.Conn), "a connection left in $G")
 	}

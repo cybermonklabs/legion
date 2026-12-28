@@ -244,7 +244,7 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 		pc.addPair(consumernames.ProjectWakeDurable(project), consumerDaemon, project)
 	}
 	for _, project := range projects {
-		pc.add(proofFrontierDurablePrefix+project, consumerProofFrontier, project, 0)
+		pc.add(ProofFrontierDurablePrefix+project, consumerProofFrontier, project, 0)
 	}
 	return pc, nil
 }

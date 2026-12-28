@@ -408,6 +408,8 @@ func TestProtectedConsumerCalloutIssuesEachKindAtProductionsSize(t *testing.T) {
 	t.Logf("slowest protected-consumer client connect: %s (hub timeout 2s)", slowest)
 	t.Run("inventory without INFRA admits the listener delete", func(t *testing.T) {
 		service.Close()
+		// The operator rows above leave the hold held, which admits no listener.
+		stub.set(rowOf(signer.reading(t, 4, natsgrant.OperatorPhaseReleased, "example-hold")))
 		settings.Protected = protectedInventory(t, projects[1:], machines)
 		startServiceWith(t, settings, deps, Decide)
 		client := connect(t, "listener")

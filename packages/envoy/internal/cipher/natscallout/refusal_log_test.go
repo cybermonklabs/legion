@@ -3,6 +3,7 @@
 package natscallout
 
 import (
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -13,8 +14,10 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const noCredentialReason = "no credential this hub admits"
@@ -158,4 +161,43 @@ func requireLiveAdmittedAtOnce(t *testing.T, url string, live *session, behind s
 	nc, err := connectSession(t, url, live, nil)
 	require.NoError(t, err, "the live session was not admitted: the slot it needed was held by %s", behind)
 	nc.Close()
+}
+
+func TestTheOperatorsUnknownHoldIsLoggedWithItsCause(t *testing.T) {
+	t.Parallel()
+	signer := newHoldSigner(t)
+	for _, row := range []struct {
+		name   string
+		answer holdAnswer
+		line   string
+		cause  string
+	}{
+		{"a failed read refuses it", holdAnswer{err: errors.New("natshold: read the hold row: connection refused")}, "refused NATS connections", "connection refused"},
+		{"a missing row admits it", holdAnswer{}, "admitted the operator on released's grant", "the writer hold has no row"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			keys := testnats.NewCalloutKeys(t)
+			url := testnats.StartWithCallout(t, keys)
+			stub := &holdStub{}
+			stub.set(row.answer)
+			log := &logtest.Buffer{}
+			settings := serviceSettings(t, url, keys)
+			settings.Services = holdServices
+			service := startServiceWith(t, settings, Deps{ServiceToken: readUnsignedToken, Hold: NewHoldView(stub.read, signer.HoldKeys, nil, nil),
+				Log: slog.New(slog.NewTextHandler(log, nil))}, Decide)
+			nc, err := nats.Connect(url, nats.UserInfo(natscred.ServiceUser, unsignedServiceToken(operatorAccount, time.Hour)),
+				nats.NoReconnect(), nats.Timeout(5*time.Second))
+			if row.answer.err != nil {
+				require.ErrorIs(t, err, nats.ErrAuthorization)
+			} else {
+				require.NoError(t, err)
+				nc.Close()
+			}
+			service.Close()
+			line := log.Lines(row.line)
+			require.Contains(t, line, "level=WARN", "the broker's log:\n%s", log.String())
+			require.Contains(t, line, "hold_unknown=1")
+			require.Contains(t, line, row.cause)
+		})
+	}
 }

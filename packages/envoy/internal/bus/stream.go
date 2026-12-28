@@ -119,6 +119,10 @@ const (
 	// Dispatch and the listeners. Before a listener first sees a synced listing, a missing or
 	// unsynced bucket is absent; thereafter either is a failed read.
 	PrivateProjectsBucket = topology.PrivateProjectsBucket
+	// SessionConsumersBucket records each listener session's consumer name on the notification
+	// stream (envoy-infra consumer-names). The NATS writer hold protects it: only the operator
+	// writes it, and only inside a hold (envoy-infra hold).
+	SessionConsumersBucket = "envoy_session_consumers"
 	// RoleLeasesBucket holds the role service's leases, each role's holder and epoch, and
 	// RoleSuccessionBucket its succession records. No program of this module opens either; the
 	// account layout places each in an account of its own (natslayout).
@@ -362,6 +366,13 @@ func IsLegionWakeSubject(topic string) bool {
 	return legion && wake && token != "" && !strings.Contains(token, ".")
 }
 
+// WebhookRedeliveryRetention is the webhook redelivery bucket's TTL, GitHub's own horizon: past
+// three days GitHub neither lists nor redelivers an attempt, so nothing older is worth
+// remembering, and a delivery still failing that long after its first failed attempt is expired
+// (internal/dispatch/redeliver). The operator makes the bucket with it too (internal/streamset),
+// which is why it lives here, beside the bucket's name, and not in Dispatch's code.
+const WebhookRedeliveryRetention = 72 * time.Hour
+
 // PrivateLegionWakeSubjects are the private wake lane's subjects: private.*. followed by every
 // project's wake subject (contracts.LegionWakeSubject). No program of this module publishes on the
 // lane; the account layout crosses it from fan-out's account (natslayout).
@@ -405,10 +416,75 @@ const DispatchDeliveryDurable = consumernames.DispatchDeliveryDurable
 // (consumernames.DispatchJobDurable), the other key of Dispatch's selection store.
 const DispatchJobDurable = consumernames.DispatchJobDurable
 
+// DispatchDeliveryFilters are the subjects Dispatch's delivery intake consumes: every kind of
+// GitHub's lane but the copies of CI deliveries, cipher's Event Streams and readiness
+// (contracts.GithubFiltersWithoutNamedOnly), then of Event Streams merge_conflict alone, and
+// readiness by its own subject, a fresh slice on each call.
+func DispatchDeliveryFilters() []string {
+	return append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubTopicPrefix+"*.*"),
+		contracts.GithubTopicPrefix+"*.*.stream.*.merge_conflict",
+		contracts.GithubTopicPrefix+"*.*."+contracts.GithubReadinessKind)
+}
+
+// DispatchDeliveryFallbackFilter is the one filter of the delivery durable's fallback form, all of
+// GitHub's lane, which the intake creates the durable with while its connection's grant refuses
+// DispatchDeliveryFilters (internal/dispatch/delivery, deliveryFallbackConfig); the operator's
+// census keeps the durable in either form.
+const DispatchDeliveryFallbackFilter = contracts.GithubTopicPrefix + ">"
+
+// DispatchJobFilter is the subject Dispatch's job intake consumes: a deploy run's job events.
+const DispatchJobFilter = NotificationTopicPrefix + "github.*.*.job.>"
+
+// DispatchDeliveryConsumer is the shape of Dispatch's delivery intake's durable: its name, one
+// push consumer over DispatchDeliveryFilters, starting at new messages and acknowledged one
+// message at a time. It names no deliver subject: the intake adds a reply inbox of its own, with
+// its ack wait, pending bound and generation (internal/dispatch/delivery), and the operator's
+// census keeps a consumer of that name only while it has this shape, delivered to a reply inbox
+// (packages/envoy/infra/streams), so the two cannot drift apart.
+func DispatchDeliveryConsumer() nats.ConsumerConfig {
+	return nats.ConsumerConfig{
+		Durable:        DispatchDeliveryDurable,
+		FilterSubjects: DispatchDeliveryFilters(),
+		DeliverPolicy:  nats.DeliverNewPolicy,
+		AckPolicy:      nats.AckExplicitPolicy,
+	}
+}
+
+// DispatchJobConsumer is the shape of Dispatch's job intake's durable, as DispatchDeliveryConsumer
+// is the delivery intake's: one push consumer over a deploy run's job events, starting at new
+// messages.
+func DispatchJobConsumer() nats.ConsumerConfig {
+	return nats.ConsumerConfig{
+		Durable:       DispatchJobDurable,
+		FilterSubject: DispatchJobFilter,
+		DeliverPolicy: nats.DeliverNewPolicy,
+		AckPolicy:     nats.AckExplicitPolicy,
+	}
+}
+
 // DispatchLegionStateDurable is the stream's durable consumer Dispatch's Legion state intake binds,
 // over every Legion daemon's state lane, notifications.legion.*.state
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
+
+// DispatchLegionStateFilter is the subject Dispatch's Legion state intake consumes: every Legion
+// daemon's state lane, from the generated contract the daemon's publish names too
+// (contracts.LegionStateSubject).
+const DispatchLegionStateFilter = contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix
+
+// DispatchLegionStateConsumer is the shape of Dispatch's Legion state intake's durable, as
+// DispatchDeliveryConsumer is the delivery intake's: one push consumer over every daemon's state
+// lane, starting at new messages, acknowledged one message at a time. The intake adds its reply
+// inbox, ack wait and pending bound (internal/dispatch/legion), and the operator's census keeps a
+// consumer of that name only while it has this shape (packages/envoy/infra/streams).
+func DispatchLegionStateConsumer() nats.ConsumerConfig {
+	return nats.ConsumerConfig{
+		Durable:       DispatchLegionStateDurable,
+		FilterSubject: DispatchLegionStateFilter,
+		DeliverPolicy: nats.DeliverNewPolicy,
+		AckPolicy:     nats.AckExplicitPolicy,
+	}
+}
 
 // DispatchMergeBotRunnerDurable is the merge bot's pull consumer of the runner's run events.
 const DispatchMergeBotRunnerDurable = "merge-bot-runner-events"
@@ -1021,7 +1097,7 @@ func (c *Client) connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Con
 }
 
 func (c *Client) versionRead() func(context.Context, *nats.Conn) (string, error) {
-	if c.connectedVersion == nil {
+	if c == nil || c.connectedVersion == nil {
 		return natsversion.ConnectedVersion
 	}
 	return c.connectedVersion
@@ -1154,11 +1230,12 @@ func migrateRoleLanesOffStream(ctx context.Context, js nats.JetStreamContext, pa
 }
 
 func subjectsOverlap(a, b string) bool {
-	return tokensOverlap(strings.Split(a, "."), strings.Split(b, "."))
+	return TokensOverlap(strings.Split(a, "."), strings.Split(b, "."))
 }
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
-// a caller outside this package.
+// a caller outside this package. A caller that weighs each subject against many others splits it
+// once and calls TokensOverlap.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
 }
@@ -1169,7 +1246,7 @@ func SubjectsOverlap(a, b string) bool {
 // literal over *, and at a terminal > of one, the rest of the other.
 func SubjectsMeet(a, b string) (string, bool) {
 	aTokens, bTokens := strings.Split(a, "."), strings.Split(b, ".")
-	if !tokensOverlap(aTokens, bTokens) {
+	if !TokensOverlap(aTokens, bTokens) {
 		return "", false
 	}
 	meet := make([]string, 0, max(len(aTokens), len(bTokens)))
@@ -1189,7 +1266,7 @@ func SubjectsMeet(a, b string) (string, bool) {
 	return strings.Join(meet, "."), true
 }
 
-func tokensOverlap(aTokens, bTokens []string) bool {
+func TokensOverlap(aTokens, bTokens []string) bool {
 	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
 		aToken, bToken := aTokens[index], bTokens[index]
 		if aToken == ">" || bToken == ">" {
@@ -1267,16 +1344,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 	streamInfo := func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) }
 	readStream := func() (*nats.StreamInfo, error) { return readAgain(ctx, logger, read, limits, streamInfo) }
 	checkMessageTTL := func(current *nats.StreamInfo, mustBeEnabled bool) error {
-		if !cfg.AllowMsgTTL {
-			return nil
-		}
-		if current.Config.Retention != nats.LimitsPolicy {
-			return fmt.Errorf("%s=true requires Limits retention on %s, found %s", NotificationsAllowMsgTTLEnvVar, Stream, current.Config.Retention)
-		}
-		if mustBeEnabled && !current.Config.AllowMsgTTL {
-			return fmt.Errorf("%s=true: %s does not report allow_msg_ttl=true", NotificationsAllowMsgTTLEnvVar, Stream)
-		}
-		return nil
+		return messageTTLRefusal(cfg, current, mustBeEnabled)
 	}
 	info, err := readStream()
 	if errors.Is(err, nats.ErrStreamNotFound) {
@@ -1297,7 +1365,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 			}
 			return created.Subjects, nil
 		}
-		if unanswered(err) || ctx.Err() != nil {
+		if Unanswered(err) || ctx.Err() != nil {
 			return nil, namedRequest(create, err)
 		}
 		if !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
@@ -1306,7 +1374,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		info, err = awaitApplied(ctx, logger, "the stream",
 			"envoy nats stream another start created has not reached the member yet, waiting", slog.String("stream", Stream), streamNotFound, readStream)
 	}
-	if unanswered(err) || ctx.Err() != nil {
+	if Unanswered(err) || ctx.Err() != nil {
 		return nil, namedRequest(read, err)
 	}
 	if err != nil {
@@ -1401,6 +1469,50 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		}
 	}
 	return update.sent.Subjects, nil
+}
+
+var ErrStreamNotMade = errors.New("the operator makes every stream: run envoy-infra streams update")
+
+func streamNotMade(stream string, answer error) error {
+	return fmt.Errorf("%s is missing, and a start beside the auth service (%s=1) makes no stream: %w (%w)", stream, StreamsOperatorMadeEnvVar, ErrStreamNotMade, answer)
+}
+
+func messageTTLRefusal(cfg *nats.StreamConfig, current *nats.StreamInfo, mustBeEnabled bool) error {
+	if !cfg.AllowMsgTTL {
+		return nil
+	}
+	if current.Config.Retention != nats.LimitsPolicy {
+		return fmt.Errorf("%s=true requires Limits retention on %s, found %s", NotificationsAllowMsgTTLEnvVar, Stream, current.Config.Retention)
+	}
+	if mustBeEnabled && !current.Config.AllowMsgTTL {
+		return fmt.Errorf("%s=true: %s does not report allow_msg_ttl=true", NotificationsAllowMsgTTLEnvVar, Stream)
+	}
+	return nil
+}
+
+func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, _ bool, at streamEnsure) ([]string, error) {
+	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
+	defer cancel()
+	ctx = withReadLimit(ctx)
+	read := Stream + " STREAM.INFO"
+	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	switch {
+	case errors.Is(err, nats.ErrStreamNotFound):
+		return nil, streamNotMade(Stream, err)
+	case Unanswered(err) || ctx.Err() != nil:
+		return nil, namedRequest(read, err)
+	case err != nil:
+		return nil, err
+	}
+	if err := messageTTLRefusal(cfg, info, true); err != nil {
+		return nil, fmt.Errorf("%w, and a start beside the auth service (%s=1) enables nothing: envoy-infra streams update enables it under the same setting", err, StreamsOperatorMadeEnvVar)
+	}
+	if leaderless(info) && at == atStart {
+		if err := awaitStreamLeader(ctx, logger, js, afterOpen, Stream); err != nil {
+			return nil, err
+		}
+	}
+	return info.Config.Subjects, nil
 }
 
 type startGuardKey struct{}
@@ -1527,7 +1639,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamCon
 			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))
 		case overlapRefused(err):
 			overlaps++
-		case !unanswered(err):
+		case !Unanswered(err):
 			return result, err
 		}
 		limit := readLimitOf(ctx)
@@ -1563,12 +1675,12 @@ func maxConsumersRefused(err error) bool {
 	return err != nil && strings.Contains(err.Error(), maxConsumersRefusal)
 }
 
-func unanswered(err error) bool {
+func Unanswered(err error) bool {
 	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestLostWithConnection)
 }
 
 func refusedSettings(err error, deployed, request *nats.StreamConfig) error {
-	if err == nil || unanswered(err) || errors.Is(err, context.Canceled) {
+	if err == nil || Unanswered(err) || errors.Is(err, context.Canceled) {
 		return err
 	}
 	var settings []string

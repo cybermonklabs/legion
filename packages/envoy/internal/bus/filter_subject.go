@@ -109,7 +109,7 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 			a, b := subjects[i], subjects[j]
 			weighed++
 			switch {
-			case !tokensOverlap(a.tokens, b.tokens):
+			case !TokensOverlap(a.tokens, b.tokens):
 				j++
 			case TokensContain(a.tokens, b.tokens):
 				subjects = slices.Delete(subjects, j, j+1)
@@ -148,7 +148,7 @@ var namedOnlyTokens = func() [][]string {
 }()
 
 func takesNamedOnly(tokens []string) bool {
-	return slices.ContainsFunc(namedOnlyTokens, func(named []string) bool { return tokensOverlap(tokens, named) })
+	return slices.ContainsFunc(namedOnlyTokens, func(named []string) bool { return TokensOverlap(tokens, named) })
 }
 
 func mergeTokens(a, b filterSubject) [][]string {

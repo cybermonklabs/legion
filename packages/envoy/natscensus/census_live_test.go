@@ -1163,16 +1163,35 @@ func serviceTokens(t *testing.T) func(context.Context, string) (identity.Caller,
 	}
 }
 
-func heldView(t *testing.T) *natscallout.HoldView {
+type holdRow struct {
+	key     ed25519.PrivateKey
+	view    *natscallout.HoldView
+	mu      sync.Mutex
+	reading natshold.Reading
+}
+
+func newHoldRow(t *testing.T, phase natsgrant.OperatorPhase) *holdRow {
 	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	signedAt := time.Now().UTC().Truncate(time.Microsecond)
-	held := string(natsgrant.OperatorPhaseHeld)
-	sig, err := signedrecord.Sign(private, signedrecord.HoldRow(1, held, "hold-1", signedAt))
+	r := &holdRow{key: private}
+	r.view = natscallout.NewHoldView(func(context.Context) (natshold.Reading, bool, error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.reading, true, nil
+	}, []ed25519.PublicKey{public}, nil, nil)
+	r.move(t, phase)
+	return r
+}
+
+func (r *holdRow) move(t *testing.T, phase natsgrant.OperatorPhase) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	gen, signedAt := r.reading.Gen+1, time.Now().UTC().Truncate(time.Microsecond)
+	sig, err := signedrecord.Sign(r.key, signedrecord.HoldRow(gen, string(phase), "hold-1", signedAt))
 	require.NoError(t, err)
-	row := natshold.Reading{Gen: 1, Phase: held, HoldID: "hold-1", SignedAt: signedAt, Sig: sig}
-	return natscallout.NewHoldView(func(context.Context) (natshold.Reading, bool, error) { return row, true, nil }, []ed25519.PublicKey{public}, nil, nil)
+	r.reading = natshold.Reading{Gen: gen, Phase: string(phase), HoldID: "hold-1", SignedAt: signedAt, Sig: sig}
 }
 
 type session struct {
@@ -1296,11 +1315,13 @@ type defaultHub struct {
 
 func startDefaultHub(t *testing.T) *defaultHub {
 	t.Helper()
+	row := newHoldRow(t, natsgrant.OperatorPhaseReleased)
 	h := &defaultHub{calloutCluster: startCalloutCluster(t, defaultRender, "$G",
-		natscallout.Deps{ServiceToken: serviceTokens(t), Hold: heldView(t)})}
-	h.census = h.connectCensus(t)
+		natscallout.Deps{ServiceToken: serviceTokens(t), Hold: row.view})}
 	connect(t, h.member("n-2"), testnats.SeedOption(t, h.staticSeed), nats.Name(staticName))
 	connect(t, h.member("n-10"), nats.UserInfo(natscred.ServiceUser, listenerToken), nats.Name("listener-client"))
+	row.move(t, natsgrant.OperatorPhaseHeld)
+	h.census = h.connectCensus(t)
 	return h
 }
 
@@ -1333,7 +1354,9 @@ func TestTheCensusReturnsAStaticUsersNKeyUnmapped(t *testing.T) {
 // and the proof over its nonce and no user. While both are held, the census returns both
 // connections in $G, each with the authorized user the server's own CONNZ, asked by the observer,
 // reports for its connection id. Once the stubs answer, a second census returns the same connection
-// ids with their signed names, in $G, where the default render places them.
+// ids with their signed names, in $G, where the default render places them. The census user connects
+// while the hold row reads held, and the row is released before the two decisions begin, since a
+// held row admits neither client.
 func TestTheCensusKeepsAConnectionStillAuthenticating(t *testing.T) {
 	// Not parallel: natscallout answers a decision within its fixed 1.5 s decideBudget and refuses
 	held := newSession(t, "ses_held")
@@ -1349,6 +1372,7 @@ func TestTheCensusKeepsAConnectionStillAuthenticating(t *testing.T) {
 		}
 	}
 	tokens := serviceTokens(t)
+	row := newHoldRow(t, natsgrant.OperatorPhaseHeld)
 	c := startCalloutCluster(t, defaultRender, "$G", natscallout.Deps{
 		ServiceToken: func(ctx context.Context, raw string) (identity.Caller, error) {
 			if raw == listenerToken {
@@ -1362,9 +1386,10 @@ func TestTheCensusKeepsAConnectionStillAuthenticating(t *testing.T) {
 			}
 			return held.introspect(token), nil
 		},
-		Hold: heldView(t),
+		Hold: row.view,
 	})
 	census := c.connectCensus(t)
+	row.move(t, natsgrant.OperatorPhaseReleased)
 	type connected struct {
 		nc  *nats.Conn
 		err error
@@ -1452,7 +1477,9 @@ func containmentStores(t *testing.T) (stores []string, calloutAccount string) {
 func TestTheCensusKeepsAccountsApart(t *testing.T) {
 	t.Parallel()
 	stores, calloutAccount := containmentStores(t)
-	c := startCalloutCluster(t, containmentRender(stores), calloutAccount, natscallout.Deps{ServiceToken: serviceTokens(t), Hold: heldView(t)})
+	c := startCalloutCluster(t, containmentRender(stores), calloutAccount, natscallout.Deps{
+		ServiceToken: serviceTokens(t), Hold: newHoldRow(t, natsgrant.OperatorPhaseHeld).view,
+	})
 	census := c.connectCensus(t)
 	for i, store := range stores {
 		connect(t, c.member("n-2"), nats.UserInfo(natslayout.OperatorUser(store), operatorToken), nats.Name(fmt.Sprintf("operator-%d", i)))
@@ -1479,17 +1506,19 @@ func TestTheCensusReturnsTheAuthenticatedAccountAndSignedUser(t *testing.T) {
 	t.Parallel()
 	stores, calloutAccount := containmentStores(t)
 	signedSession := newSession(t, "ses_signed")
+	row := newHoldRow(t, natsgrant.OperatorPhaseReleased)
 	c := startCalloutCluster(t, containmentRender(stores), calloutAccount, natscallout.Deps{
 		ServiceToken: serviceTokens(t),
 		Introspect: func(_ context.Context, token string) (oauthwire.Introspection, error) {
 			return signedSession.introspect(token), nil
 		},
-		Hold: heldView(t),
+		Hold: row.view,
 	})
-	census := c.connectCensus(t)
 	static := connect(t, c.member("n-2"), testnats.SeedOption(t, c.staticSeed), nats.Name("session/ses_forged"))
 	listener := connect(t, c.member("n-10"), nats.UserInfo(natscred.ServiceUser, listenerToken), nats.Name("operator/forged"))
 	sessionConn := connect(t, c.member("n-1"), signedSession.option(), nats.Name(listenerName))
+	row.move(t, natsgrant.OperatorPhaseHeld)
+	census := c.connectCensus(t)
 	got, err := natscensus.Read(testwait.Context(t), census, natscensus.Options{Servers: slices.Clone(names), Accounts: append([]string{calloutAccount}, stores...), Wait: wait})
 	require.NoError(t, err)
 	for _, want := range []natscensus.Connection{

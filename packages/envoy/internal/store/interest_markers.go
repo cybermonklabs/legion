@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
@@ -72,6 +73,9 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 	pass.read1 = &read1
 	var stops kvwatch.ScanStops
 	scan, err := kvwatch.ScanExistingKeysOn(stops.Context(context.Background()), kv, jetstream.AllKeys, "interest markers", kvwatch.ScanIdleTimeout, c.registry.timerClock(), c.log, func(entry kvwatch.Entry) error {
+		if entry.Key == kvrecords.HoldBarrierKey {
+			return nil
+		}
 		if pass.floor == 0 || entry.Revision < pass.floor {
 			pass.floor, pass.floorWritten = entry.Revision, entry.Created
 		}
@@ -96,7 +100,7 @@ func (c *interestMarkerCollector) pass(js nats.JetStreamContext, afterScan func(
 	}
 	pass.read2 = &read2
 	switch {
-	case pass.scan.Puts == 0:
+	case pass.scan.Puts == 0 || pass.floor == 0:
 		c.refuse(slog.LevelDebug, "the bucket holds no live key", &pass)
 		return 0, nil
 	case !pass.read2.Created.Equal(pass.read1.Created):

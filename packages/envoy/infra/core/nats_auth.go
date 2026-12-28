@@ -104,6 +104,13 @@ type Authorization struct {
 	StaticUsersTCPOnly bool         `json:"-"`
 	Callout            *AuthCallout `json:"callout"`
 	PrivateProjects    bool         `json:"privateProjects"`
+	// StreamsOperatorMade is the hub component's streamsOperatorMade input (gcp:ClusteredNatsHub's):
+	// every program beside the hub reads its streams and makes none (bus.StreamsOperatorMadeEnvVar),
+	// so beside a callout every static user but the auth service's renders without a stream create,
+	// update, delete or restore (renderedPublish). False renders every user exactly as given, callout
+	// or not. It is never read from JSON: no input of `envoy-infra render nats-start-script`, or of
+	// aws:NatsService's authorization it mirrors, carries it.
+	StreamsOperatorMade bool `json:"-"`
 	// Layout is the account layout step the render declares (natslayout.Step), StepNone for the
 	// single-account text. No aws:Authorization input and no start script sets it.
 	Layout natslayout.Step `json:"-"`
@@ -463,7 +470,7 @@ func (a Authorization) writeUsers(b *strings.Builder, indent string) {
 		}
 		user := Object{
 			{"nkey", u.NKey},
-			{"permissions", Object{{"publish", u.Publish.object()}, {"subscribe", u.Subscribe.object()}}},
+			{"permissions", Object{{"publish", a.renderedPublish(u).object()}, {"subscribe", u.Subscribe.object()}}},
 		}
 		if a.StaticUsersTCPOnly {
 			user = append(user, Field{"allowed_connection_types", []string{"STANDARD"}})

@@ -13,7 +13,7 @@
 //
 // Modified: measureWriteFile is nats-server v2.10.29's writeFileWithOptionalSync and
 // writeFileWithSync (server/filestore.go), with calls to the forced-order hooks added between
-// their steps.
+// their steps. SubjectMatchesFilter is v2.15.4's (server/sublist.go).
 
 // The forced-order state writer of nats-server v2.10.29, which server.patch calls in place of the
 // server's own. packages/envoy/scripts/forced-order.sh adds it to the server package beside the
@@ -49,4 +49,10 @@ func (o *consumerFileStore) measureWriteFile(name string, data []byte, perm fs.F
 	}
 	measure(o.mev("write.written", data, 0, err))
 	return err
+}
+
+// SubjectMatchesFilter is the name v2.15.4 exports subjectIsSubsetMatch under, which v2.10.29
+// exports under none and infra/core and natslayout/verify call.
+func SubjectMatchesFilter(subject, filter string) bool {
+	return subjectIsSubsetMatch(subject, filter)
 }

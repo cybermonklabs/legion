@@ -22,8 +22,8 @@ func TestHoldJournalHistoryBinding(t *testing.T) {
 	}
 	liveHold := func(t *testing.T, c *holdrecord.Client) holdrecord.Row {
 		t.Helper()
-		held := hold(t, c, "h-live", holdrecord.WorkflowBucketsCreate, nil)
-		if _, err := c.Admit(ctx, "h-live", cmd("buckets create"), nil); err != nil {
+		held := hold(t, c, "h-live", holdrecord.WorkflowBucketsRestore, nil)
+		if _, err := c.Admit(ctx, "h-live", cmd("buckets restore"), nil); err != nil {
 			t.Fatal(err)
 		}
 		return held
@@ -38,7 +38,7 @@ func TestHoldJournalHistoryBinding(t *testing.T) {
 		}
 		r.UseReplica(true)
 		first := r.client(t)
-		if err := first.AppendDone(ctx, "h-live", "buckets create", nil); err != nil {
+		if err := first.AppendDone(ctx, "h-live", "buckets restore", nil); err != nil {
 			t.Fatal(err)
 		}
 		release(t, first, "h-live")
@@ -67,7 +67,7 @@ func TestHoldJournalHistoryBinding(t *testing.T) {
 		liveHold(t, c)
 		d, gen := journal(t, c, "h-live")
 		d.Ops = append(d.Ops,
-			holdrecord.Operation{Command: "buckets create", State: holdrecord.StateDone},
+			holdrecord.Operation{Command: "buckets restore", State: holdrecord.StateDone},
 			holdrecord.Operation{Command: holdrecord.CommandRelease, State: holdrecord.StateIntent},
 			holdrecord.Operation{Command: holdrecord.CommandRelease, State: holdrecord.StateDone})
 		d.Complete = true
@@ -83,7 +83,7 @@ func TestHoldJournalHistoryBinding(t *testing.T) {
 		loseRow(t, r)
 		fresh := r.client(t)
 		got := restoreRefusal(t, fresh, lostRowGen(t, fresh), natsgrant.OperatorPhaseReleased, "")
-		if !refusedWith(got, http.StatusConflict, "below_floor", `hold "h-live"'s journal entry`, "buckets create done", "names no hold row it was written under", handRepair) {
+		if !refusedWith(got, http.StatusConflict, "below_floor", `hold "h-live"'s journal entry`, "buckets restore done", "names no hold row it was written under", handRepair) {
 			t.Errorf("the released restore answered %s; want 409 below_floor naming h-live's entry that names no row and the hand repair", refusalText(got))
 		}
 		if g, phase := rowStored(t, r); g != 0 {
@@ -94,8 +94,8 @@ func TestHoldJournalHistoryBinding(t *testing.T) {
 	t.Run("a log cut back below an ended hold's entries, its journal kept: refused, naming the row the log lost; the README's repair stores on every replica", func(t *testing.T) {
 		r := newRig(t)
 		c := r.client(t)
-		hold(t, c, "h-a", holdrecord.WorkflowBucketsCreate, nil)
-		run(t, c, "h-a", cmd("buckets create"), nil, nil)
+		hold(t, c, "h-a", holdrecord.WorkflowBucketsRestore, nil)
+		run(t, c, "h-a", cmd("buckets restore"), nil, nil)
 		release(t, c, "h-a")
 		r.UseReplica(true)
 		row(t, r.client(t))
