@@ -77,7 +77,6 @@ func TestNativeControllerStatusParksAndResumesAVerifyingChild(t *testing.T) {
 			t.Cleanup(server.Close)
 			client := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
 			engine := workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
-			engine.UseTaskSynchronize()
 			admission := admit.New(records, engine, 1, project, quietLogger())
 			work := &workflowRuntime{pool: pool, records: records, dispatch: client, dispatchProject: project, engine: engine,
 				log: quietLogger(), now: time.Now}
@@ -180,7 +179,6 @@ func TestABootListingTakesTheControllersParkOfAVerifyingChild(t *testing.T) {
 				t.Fatal(err)
 			}
 			w, client, _ := writeBoard(t, "backlog", 2, []json.RawMessage{park}, nil)
-			w.engine.UseTaskSynchronize()
 			verifying := closedWriteChild()
 			verifying.Phase, verifying.Status, verifying.DispatchStatus = phase.Verifying, "testing", "testing"
 			putOutboxIssue(t, w.pool, w.records, verifying)
