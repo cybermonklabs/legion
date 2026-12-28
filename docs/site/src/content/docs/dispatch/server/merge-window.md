@@ -141,6 +141,7 @@ So a posted `Not judged` means that no pass saw one of the facts it names read f
 The time counts for each fact, not for each head: a head whose facts go missing one after another can keep its check run for longer than 15 minutes.
 It stands in the repository's pass row (`merge_window_passes.missing_facts`), because replicas take the passes in turn, and a pass that cannot read the merge bot's facts, or the repository, leaves the times of the other facts as they are.
 Times whose last judgement is more than 30 minutes old are dropped, as after a time with the window off.
+A pass that cannot read those times counts each fact from then, a pass that cannot write them counts each new fact from then, and both have the repository judged again within a minute.
 A hold is posted at once, also while another fact of the verdict is missing, where Dispatch can tell that no missing fact of the pull request, its stack or its head would lift it.
 That is so where the hold is the same for each value that the missing facts could have, which a pass tries for up to four facts, or where the pull request is alone at its head and every fact of it, of its lower layers and of the layers above it is read.
 A missing fact of the holder can still end such a hold, as it can end one whose verdict names no missing fact.

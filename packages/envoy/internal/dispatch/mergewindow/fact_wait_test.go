@@ -230,8 +230,8 @@ func TestTheBoundCountsAcrossReplicas(t *testing.T) {
 	})
 }
 
-// A pass that cannot read the merge bot's facts judges no pull request on anything else, so it says
-// nothing of the facts missing before it: their times go on.
+// A pass that cannot read the merge bot's facts need not name the facts missing before it, so their
+// times go on.
 //
 // Fails where that pass drops them: the checks of #1 count from the pass after it, and nothing is
 // posted at the bound.
