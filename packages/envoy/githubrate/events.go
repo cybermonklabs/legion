@@ -238,21 +238,23 @@ func (a *Accumulator) Retain(keep func(scope string) bool) map[string]Dropped {
 	return dropped
 }
 
+// Windows is the installation's live rate windows, one for each resource and exact reset GitHub
+// named, each with the largest used count GitHub named for that reset alone, by resource and then
+// reset.
 func (c *Counter) Windows(installation string) []Window {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
 	windows := []Window{}
 	for _, resource := range []string{Core, GraphQL} {
-		start := len(windows)
-		for _, w := range c.live(counterKey{installation: installation, counter: resource}, now) {
-			if w.limit <= 0 || w.reset.IsZero() {
+		held := slices.Clone(c.resets[counterKey{installation: installation, counter: resource}])
+		slices.SortFunc(held, func(a, b *resetUsed) int { return a.reset.Compare(b.reset) })
+		for _, r := range held {
+			if r.limit <= 0 || !now.Before(r.reset) {
 				continue
 			}
-			used := max(w.used, 0)
-			windows = append(windows, Window{Resource: resource, Limit: w.limit, Remaining: max(w.limit-used, 0), Used: used, Reset: w.reset.UTC()})
+			windows = append(windows, Window{Resource: resource, Limit: r.limit, Remaining: max(r.limit-r.used, 0), Used: r.used, Reset: r.reset.UTC()})
 		}
-		slices.SortStableFunc(windows[start:], func(a, b Window) int { return a.Reset.Compare(b.Reset) })
 	}
 	return windows
 }

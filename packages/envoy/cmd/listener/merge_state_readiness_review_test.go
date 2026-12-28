@@ -13,14 +13,9 @@ import (
 
 type rereviewReadyGitHub struct{ calls int }
 
-func (g *rereviewReadyGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
+func (g *rereviewReadyGitHub) MergeStates(_ context.Context, pulls []mergestate.PullRequest) (mergestate.Read, error) {
 	g.calls++
-	out := map[string]mergestate.Answer{}
-	for _, n := range numbers {
-		p := mergestate.PullRequest{Owner: owner, Repo: repo, Number: n}
-		out[n] = mergestate.Answer{PullRequest: p, State: "OPEN", Head: "new-head", Base: "main", Mergeable: mergestate.Conflicting}
-	}
-	return out, nil
+	return conflictingRead(pulls, "new-head"), nil
 }
 
 type rereviewReadyLog struct{ cancel context.CancelFunc }

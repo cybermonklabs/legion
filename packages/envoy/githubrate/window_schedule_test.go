@@ -71,8 +71,8 @@ func TestAWindowsResetDriftIsBoundedByItsFirstReset(t *testing.T) {
 				t.Fatalf("windows = %+v, want the first to +5m (used 6) and one opened at +6m to +10m (used 11)", windows)
 			}
 			accepted, err := counter.Observe("101", resource, Bucket{Used: 2, Limit: 15000, Reset: first})
-			if err != nil || !accepted.Reset.Equal(first) || accepted.Used != 6 {
-				t.Fatalf("the accepted real reset must schedule its own last minute: %+v, %v", accepted, err)
+			if err != nil || !accepted.Reset.Equal(first) || accepted.Used != 2 {
+				t.Fatalf("the accepted real reset must schedule its own last minute with its own used count: %+v, %v", accepted, err)
 			}
 			now = first.Add(5*time.Minute + time.Second)
 			next := first.Add(time.Hour)

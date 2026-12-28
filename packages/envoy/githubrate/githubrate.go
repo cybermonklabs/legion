@@ -87,6 +87,7 @@ type Counter struct {
 	now              func() time.Time
 	tokens           map[[sha256.Size]byte]registration
 	counts           map[counterKey][]*counted
+	resets           map[counterKey][]*resetUsed
 	secondary        map[string]time.Time
 	routes           map[routeKey]routeWindow
 	appJWT           map[string]int
@@ -117,7 +118,7 @@ func NewCounter() *Counter {
 func NewCounterWithClock(now func() time.Time) *Counter {
 	return &Counter{
 		now: now, tokens: map[[sha256.Size]byte]registration{}, counts: map[counterKey][]*counted{},
-		secondary: map[string]time.Time{}, routes: map[routeKey]routeWindow{}, appJWT: map[string]int{},
+		resets: map[counterKey][]*resetUsed{}, secondary: map[string]time.Time{}, routes: map[routeKey]routeWindow{}, appJWT: map[string]int{},
 	}
 }
 

@@ -170,15 +170,16 @@ func (s replaySubscribers) Subscriptions() ([]Subscription, error) {
 	return out, nil
 }
 
-func (w *world) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
-	if err := CheckNumbers(numbers); err != nil {
-		return nil, err
+func (w *world) MergeStates(ctx context.Context, asked []PullRequest) (Read, error) {
+	if err := CheckPulls(asked); err != nil {
+		return Read{}, err
 	}
-	document := Query(numbers)
+	document, _ := Query(asked)
 	pulls := map[string]any{}
-	for _, n := range numbers {
+	for _, p := range asked {
+		n := p.Number
 		if !strings.Contains(document, "p"+n+": pullRequest(number: "+n+")") {
-			return nil, fmt.Errorf("the query %q reads no alias of %s", document, n)
+			return Read{}, fmt.Errorf("the query %q reads no alias of %s", document, n)
 		}
 		name := ""
 		for k, v := range replayNumbers {
@@ -196,19 +197,20 @@ func (w *world) MergeStates(ctx context.Context, owner, repo string, numbers []s
 		number, _ := strconv.Atoi(n)
 		pulls["p"+n] = map[string]any{"number": number, "state": strings.ToUpper(g.state), "headRefOid": sha(g.head), "baseRefName": replayBase, "mergeable": mergeable}
 	}
-	body, err := json.Marshal(map[string]any{"data": map[string]any{"repository": pulls}})
+	body, err := json.Marshal(map[string]any{"data": map[string]any{"r0": pulls}})
 	if err != nil {
-		return nil, err
+		return Read{}, err
 	}
 	if w.readRelease != nil {
 		close(w.readStarted)
 		select {
 		case <-w.readRelease:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return Read{}, ctx.Err()
 		}
 	}
-	return ParseAnswer(owner, repo, numbers, body)
+	answers, err := ParseAnswer(asked, body)
+	return Read{Answers: answers, Sent: true}, err
 }
 
 func (w *world) step(state modelreplay.State) error {

@@ -427,7 +427,7 @@ func TestACrashAfterTheEffectOwesTheReplayNoReadAndNotifiesNobodyTwice(t *testin
 	if err := l.PublishPending(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	reads, sent := len(github.sizes), published.sent
+	reads, sent := len(github.asked), published.sent
 	if reads != 2 || sent != 1 {
 		t.Fatalf("UNKNOWN: the conflict took %d reads and %d publishes, want 2 and 1", reads, sent)
 	}
@@ -450,8 +450,8 @@ func TestACrashAfterTheEffectOwesTheReplayNoReadAndNotifiesNobodyTwice(t *testin
 	if err := l.PublishPending(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(github.sizes) != reads || published.sent != sent {
-		t.Fatalf("after the redelivery the reader read GitHub %d more times and the listener published %d more, want none", len(github.sizes)-reads, published.sent-sent)
+	if len(github.asked) != reads || published.sent != sent {
+		t.Fatalf("after the redelivery the reader read GitHub %d more times and the listener published %d more, want none", len(github.asked)-reads, published.sent-sent)
 	}
 }
 

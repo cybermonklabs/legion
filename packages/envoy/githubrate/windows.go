@@ -31,8 +31,51 @@ type counted struct {
 	bound        map[string]int
 }
 
+type resetUsed struct {
+	reset       time.Time
+	used, limit int
+}
+
+func (c *Counter) record(key counterKey, answer Bucket, now time.Time) {
+	for k, held := range c.resets {
+		if held = slices.DeleteFunc(held, func(r *resetUsed) bool { return !now.Before(r.reset) }); len(held) == 0 {
+			delete(c.resets, k)
+		} else {
+			c.resets[k] = held
+		}
+	}
+	if answer.Used <= 0 || !now.Before(answer.Reset) {
+		return
+	}
+	r := ownReset(c.resets[key], answer.Reset)
+	if r == nil {
+		r = &resetUsed{reset: answer.Reset}
+		c.resets[key] = append(c.resets[key], r)
+	}
+	r.used = max(r.used, answer.Used)
+	if answer.Limit > 0 {
+		r.limit = answer.Limit
+	}
+}
+
+func ownReset(held []*resetUsed, reset time.Time) *resetUsed {
+	if i := slices.IndexFunc(held, func(r *resetUsed) bool { return r.reset.Equal(reset) }); i >= 0 {
+		return held[i]
+	}
+	return nil
+}
+
+func (c *Counter) resetBucket(key counterKey, reset time.Time) Bucket {
+	bucket := Bucket{Reset: reset}
+	if r := ownReset(c.resets[key], reset); r != nil {
+		bucket.Used, bucket.Limit = r.used, r.limit
+	}
+	return bucket
+}
+
 func (c *Counter) observe(installation, resource string, answer Bucket, now time.Time) (w *counted, accepted bool) {
 	key := counterKey{installation: installation, counter: resource}
+	c.record(key, answer, now)
 	live := c.live(key, now)
 	switch {
 	case answer.Used == 0:
@@ -108,28 +151,28 @@ func anchor(live []*counted, reset time.Time) (w *counted, unique bool) {
 	return w, true
 }
 
-// Observe takes a reading's answer of installation's resource counter into the window it names
-// (observe), as Transport takes any answer, and answers that window as the reading reports it: its
-// largest used count, its limit, and the answer's own reset where the answer is non-idle and names
-// one, so the reading's last-minute pass is scheduled there, else the window's reset. An idle
-// answer that matches no window answers itself. Its only error is an answer that counts in no
-// window: a reset that has passed, or no reset while other than one window is live.
+// Observe records a reading in its scheduling window and returns the largest used count for
+// the exact reset the answer names. An idle answer or one without a reset uses the scheduling
+// window's reset when one applies. An idle answer with no applicable window is returned as is.
+// A non-idle answer fails if its reset has passed or if it supplies no reset and the counter
+// does not have exactly one live scheduling window.
 func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	key := counterKey{installation: installation, counter: resource}
 	w, accepted := c.observe(installation, resource, bucket, c.now())
 	if !accepted {
 		return bucket, fmt.Errorf("%s rate reading names reset %s, which has passed, or no reset while %d windows are live",
-			resource, bucket.Reset.UTC().Format(time.RFC3339), len(c.counts[counterKey{installation: installation, counter: resource}]))
+			resource, bucket.Reset.UTC().Format(time.RFC3339), len(c.counts[key]))
 	}
 	if w == nil {
 		return bucket, nil
 	}
-	held := Bucket{Used: w.used, Limit: w.limit, Reset: w.reset}
+	reset := w.reset
 	if bucket.Used > 0 && !bucket.Reset.IsZero() {
-		held.Reset = bucket.Reset
+		reset = bucket.Reset
 	}
-	return held, nil
+	return c.resetBucket(key, reset), nil
 }
 
 // Own is installation's own counts on each counter by caller kind, summed over every live window of
