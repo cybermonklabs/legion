@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -114,6 +115,7 @@ func (h *harness) waitForState(why string, done func(cistore.State) bool) cistor
 func TestARefusedCreationWebhookIsFoundByTheVerifyReadAndTheHeadStaysOpen(t *testing.T) {
 	t.Parallel()
 	h := newVerifyHarness(t, verdictAppID)
+	h.reconciler.Pool = storetest.JudgedStore(t, &store.Store{Pool: h.pool}).Pool
 	h.listHead()
 	settlements := h.subscribe()
 

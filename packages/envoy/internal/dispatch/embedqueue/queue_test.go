@@ -1965,7 +1965,7 @@ func TestRunReturnsWithinItsBoundOnceItsContextEnds(t *testing.T) {
 	loop := newScanLoop(fake)
 	parked := make(chan struct{})
 	stop := loop.start(t, context.Background(), Deps{
-		Store:          database,
+		Store:          storetest.JudgedStore(t, database),
 		Embedder:       newSyncEmbedder(configuredIdentity),
 		coverageParked: closeOnceSettled(parked),
 	})
