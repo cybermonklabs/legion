@@ -1,0 +1,16 @@
+diff --git a/packages/dispatch/e2e/board-pages.e2e.ts b/packages/dispatch/e2e/board-pages.e2e.ts
+index 22f1397c9487183630781422bb56b346322bcd3c..a7403c66e39561f000c4fdd71a712f1cc0fad0d0 100644
+--- a/packages/dispatch/e2e/board-pages.e2e.ts
++++ b/packages/dispatch/e2e/board-pages.e2e.ts
+@@ -171,8 +171,9 @@ const MOST_CELL_CARDS =
+ 
+ // Hold the automatic read so the boundary key arrives before the next card exists.
+ for (const returnByChoice of [false, true]) {
+-  const step =
+-    returnByChoice ? "leaving and returning cancels the step" : "one key crosses the page";
++  const step = returnByChoice
++    ? "leaving and returning cancels the step"
++    : "one key crosses the page";
+   test(`Board while page two is loading: ${step}`, async ({ page }) => {
+     await createProject({ key: "WAIT", name: "Board boundary" });
+     await sql(`

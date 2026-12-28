@@ -1,0 +1,120 @@
+diff --git a/packages/dispatch/e2e/board-pages.e2e.ts b/packages/dispatch/e2e/board-pages.e2e.ts
+index 0805914cb6d676faacd3b569c4ac16b7e3daa73e..45b040ff0a3adcbc2689664a3e14b772a55a25ae 100644
+--- a/packages/dispatch/e2e/board-pages.e2e.ts
++++ b/packages/dispatch/e2e/board-pages.e2e.ts
+@@ -169,6 +169,61 @@ const BOARD_PAGE_ROWS = 50;
+ const MOST_CELL_CARDS =
+   Math.ceil(WINDOW_VIEWPORT.height / BOARD_CARD_FLOOR_PX) + 2 * BOARD_OVERSCAN;
+ 
++// Hold the automatic read so the boundary key arrives before the next card exists.
++for (const returnByChoice of [false, true]) {
++  const step =
++    returnByChoice ? "leaving and returning cancels the step" : "one key crosses the page";
++  test(`Board while page two is loading: ${step}`, async ({ page }) => {
++    await createProject({ key: "WAIT", name: "Board boundary" });
++    await sql(`
++      insert into issues (key, project_key, number, title, status, created_by, rank)
++      select 'WAIT-' || n, 'WAIT', n, 'Card ' || n, 'triage',
++             '{"kind":"user","id":"alice"}', lpad(n::text, 7, '0')
++        from generate_series(1, 55) n
++    `);
++    await page.addInitScript(() =>
++      localStorage.setItem("dispatch.project.issue-view:alice", "board")
++    );
++    await page.setViewportSize(WINDOW_VIEWPORT);
++    const resume = Promise.withResolvers<void>();
++    let further = 0;
++    await page.route("**/api/v2/projects/WAIT/issues?*", async (route) => {
++      const params = new URL(route.request().url()).searchParams;
++      if (params.get("status") === "triage" && Number(params.get("offset")) > 0) {
++        further += 1;
++        await resume.promise;
++      }
++      await route.continue();
++    });
++    await page.goto("/projects/WAIT/issues");
++    const triage = page.getByRole("region", { name: "Triage", exact: true });
++    const last = triage.locator(`[data-board-card="WAIT-${BOARD_PAGE_ROWS}"]`);
++    const next = triage.locator(`[data-board-card="WAIT-${BOARD_PAGE_ROWS + 1}"]`);
++    try {
++      await triage.getByRole("button", { name: "Load more Triage cards" }).scrollIntoViewIfNeeded();
++      await expect.poll(() => further).toBe(1);
++      await expect(triage.getByRole("button", { name: /Loading more Triage/ })).toBeDisabled();
++      await expect(next).toHaveCount(0);
++      await last.focus();
++      await page.keyboard.press("j");
++      if (returnByChoice) {
++        const other = triage.locator(`[data-board-card="WAIT-${BOARD_PAGE_ROWS - 1}"]`);
++        await other.focus();
++        await expect(other).toBeFocused();
++        await last.focus();
++      }
++      await expect(last).toBeFocused();
++    } finally {
++      resume.resolve();
++    }
++    await expect(next).toBeVisible();
++    const chosen = returnByChoice ? last : next;
++    await expect(chosen, "the held page lost the reader's keyboard choice").toBeFocused();
++    await expect(chosen).toBeInViewport();
++    expect(further).toBe(1);
++  });
++}
++
+ // SLOW(>=2s): 900 issues seeded in SQL and three pages of a column scrolled through.
+ test("each Board column mounts one window of its cards, and a column far off screen sideways mounts none", async ({
+   page,
+diff --git a/packages/dispatch/e2e/create-document-refusals.e2e.ts b/packages/dispatch/e2e/create-document-refusals.e2e.ts
+index 0d70e42dd5c57085a2d0e1b29c3027003e0c07cc..6cce0857e85370e65a0561a044cb30f98f781704 100644
+--- a/packages/dispatch/e2e/create-document-refusals.e2e.ts
++++ b/packages/dispatch/e2e/create-document-refusals.e2e.ts
+@@ -259,6 +259,49 @@ test("project Documents mount one window of a thousand documents, and a title he
+   );
+ });
+ 
++async function openLaterDocument(page: Page) {
++  await createProject({ key: "CORE", name: "Core" });
++  await sql(`
++    insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
++    select null, 'CORE', 'entry-' || n, 'Entry ' || n,
++           case when n = 55 then 'file' else 'doc' end, '{"kind":"user","id":"alice"}',
++           timestamptz '2026-01-01 00:00:00Z' + make_interval(secs => n)
++      from generate_series(1, 55) n
++  `);
++  await page.setViewportSize(WINDOW_VIEWPORT);
++  const sockets = watchLiveSockets(page);
++  await page.goto("/projects/CORE/documents");
++  await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
++  const later = page.getByRole("link", { exact: true, name: "Entry 55" });
++  await expect(page.getByRole("list", { name: "55 project documents" })).toBeVisible();
++  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
++  await expect(later, "the last project artifact must be reachable on page two").toBeVisible();
++  return later;
++}
++
++test("Documents keeps a focus stop when a write trims the focused page", async ({ page }) => {
++  const later = await openLaterDocument(page);
++  await later.focus();
++  await expect(later).toBeFocused();
++  await createProjectDocument("CORE", { content: "# New\n", name: "New" });
++  const list = page.getByRole("list", { name: "56 project documents" });
++  await expect(list).toBeVisible();
++  await expect(list, "a refresh removed the focused document without a handoff").toBeFocused();
++});
++
++test("Documents reaches a second page and checks a file title with the preceding server", async ({
++  page,
++}) => {
++  await openLaterDocument(page);
++  await page.getByRole("button", { name: "New document" }).click();
++  const form = newDocumentForm(page);
++  await form.getByRole("textbox", { name: "Title" }).fill("Entry 55");
++  await form.getByRole("button", { name: "Create" }).click();
++  await expect(form.getByRole("alert")).toHaveText(
++    "An artifact on this project already holds that title: Entry 55."
++  );
++});
++
+ test("the project document cursor grants no access and cannot change the project or owner", async ({
+   page,
+   playwright,

@@ -1,0 +1,43 @@
+diff --git a/packages/dispatch/web/src/components/row-paging.ts b/packages/dispatch/web/src/components/row-paging.ts
+index 3eefa06af9ef2bd470bf6a96ced5c89264082fdd..0b269144d8d61c79cb8655f8e7dbb79e5564aa43 100644
+--- a/packages/dispatch/web/src/components/row-paging.ts
++++ b/packages/dispatch/web/src/components/row-paging.ts
+@@ -262,7 +262,11 @@ export function queryContinuation<Page, Param>(
+       if (live.query !== "idle" || live.cursor !== cursor || live.of !== of) return "skipped";
+       const result = await rendered.fetchNextPage();
+       if (result.isFetchNextPageError) return "failed";
+-      return "landed";
++      const held = queryClient.getQueryData<InfinitePages<Page, Param>>(options.queryKey);
++      const param = held?.pageParams[live.loaded];
++      return param != null && cursorOf(param) === cursor && identity(held?.pages[0]) === of
++        ? "landed"
++        : "skipped";
+     },
+     query: rendered.fetchStatus,
+   };
+diff --git a/packages/dispatch/web/src/features/project/IssueBoard.tsx b/packages/dispatch/web/src/features/project/IssueBoard.tsx
+index 4f32d4e535d6190a72993101629f8ced5f1a40ea..062398b13d0c773a940ec8723c82bca74a500977 100644
+--- a/packages/dispatch/web/src/features/project/IssueBoard.tsx
++++ b/packages/dispatch/web/src/features/project/IssueBoard.tsx
+@@ -273,7 +273,7 @@ const BoardColumnView = memo(function BoardColumnView({
+       if (pending.current !== wanted) return;
+       const card = mountedCard(wanted.key);
+       if (card === null) {
+-        pending.current = null;
++        cards.scrollToKey(wanted.key);
+         return;
+       }
+       pending.current = null;
+diff --git a/packages/envoy/internal/dispatch/api/v2_documents.go b/packages/envoy/internal/dispatch/api/v2_documents.go
+index f7f521f65003c2e3fae41e0a7ab5ba1c83b80be0..461d1cf60c2dddc56210398e6af394da72d4d85c 100644
+--- a/packages/envoy/internal/dispatch/api/v2_documents.go
++++ b/packages/envoy/internal/dispatch/api/v2_documents.go
+@@ -350,7 +350,7 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
+ 		s.writeHandlerError(w, r, fmt.Errorf("count the artifacts: %w", err))
+ 		return
+ 	}
+-	if false && list.beyond != nil {
++	if list.beyond != nil {
+ 		list.where("(created_at, id) > (" + list.argument(list.beyond.written) + ", " +
+ 			list.argument(list.beyond.id) + "::uuid)")
+ 		clause = strings.Join(list.conditions, " and ")

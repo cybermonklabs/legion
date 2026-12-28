@@ -1,0 +1,189 @@
+diff --git a/packages/dispatch/web/src/api/project-documents.ts b/packages/dispatch/web/src/api/project-documents.ts
+index c50184e87d034c62984cd49480670b154b73b916..871dbe0b3628f9a606c4c8ce8f980f7ae685963a 100644
+--- a/packages/dispatch/web/src/api/project-documents.ts
++++ b/packages/dispatch/web/src/api/project-documents.ts
+@@ -1,18 +1,22 @@
++import { retryNoRoute } from "@legion/contracts/dispatch-api-constants";
+ import type { ArtifactPage } from "@legion/contracts/dispatch-api-v2";
+ import { infiniteQueryOptions, type Query, type QueryClient } from "@tanstack/react-query";
+ 
+-import { ApiError, api } from "./client";
++import { ApiError, api, notOfferedYetError } from "./client";
+ import { type RefreshTarget, refreshQueries } from "./query-refresh";
+ 
+ export const PROJECT_DOCUMENT_PAGE_ROWS = 50;
+ 
+-interface DocumentPlace {
+-  readonly after?: string;
++interface LegacyPlace {
++  readonly after: string;
++  readonly id: string;
+   readonly offset: number;
+ }
+ 
++type DocumentPlace = string | LegacyPlace;
++
+ interface DocumentPage extends ArtifactPage {
+-  readonly moreByOffset?: boolean;
++  readonly legacyNext?: LegacyPlace;
+ }
+ 
+ function refusedKey(error: unknown, key: string): boolean {
+@@ -24,41 +28,59 @@ function refusedKey(error: unknown, key: string): boolean {
+   );
+ }
+ 
++export function documentPlaceKey(place: DocumentPlace): string {
++  return typeof place === "string" ? place : place.after;
++}
++
+ async function readProjectDocuments(
+   project: string,
+   place: DocumentPlace,
+   signal?: AbortSignal
+ ): Promise<DocumentPage> {
+   const path = "/api/v2/projects/{key}/artifacts";
+-  if (place.after !== undefined) {
+-    try {
+-      // Send the empty cursor on page one too. An older server explicitly refuses this
+-      // key, whereas a current server omits the next cursor when this page ends the list.
+-      return await api.get(
+-        path,
+-        { key: project },
+-        { after: place.after, issue: "none", limit: PROJECT_DOCUMENT_PAGE_ROWS },
+-        { signal }
+-      );
+-    } catch (error) {
+-      if (!refusedKey(error, "after")) throw error;
+-    }
++  const after = documentPlaceKey(place);
++  const read = () =>
++    api.get(
++      path,
++      { key: project },
++      { after, issue: "none", limit: PROJECT_DOCUMENT_PAGE_ROWS },
++      { signal }
++    );
++  const refused = (error: unknown) => refusedKey(error, "after");
++  // A server-issued cursor must survive a rolling release, even if the next read
++  // reaches a server that only understands offsets. Retry the same cursor there.
++  if (typeof place === "string" && place !== "") {
++    return retryNoRoute(read, refused, { exhausted: notOfferedYetError, signal });
+   }
+-  // During rollout only. Read one extra row to decide whether to offer another page,
+-  // including when a subsequent request reaches a different server.
++  try {
++    // An empty cursor distinguishes an old server from a current last page. On later
++    // legacy pages try the last row's creation time and ID in case rollout finished.
++    return await read();
++  } catch (error) {
++    if (!refused(error)) throw error;
++  }
++
++  // Old servers only. Read the preceding page and the next rows in a single response.
++  // A deletion can move the boundary. Never append until we find the actual last row.
++  const size = PROJECT_DOCUMENT_PAGE_ROWS;
++  const previous = typeof place === "string" ? undefined : place;
++  const offset = previous === undefined ? 0 : Math.max(0, previous.offset - size);
+   const page = await api.get(
+     path,
+     { key: project },
+-    { issue: "none", limit: PROJECT_DOCUMENT_PAGE_ROWS + 1, offset: place.offset },
++    { issue: "none", limit: previous === undefined ? size + 1 : 2 * size + 1, offset },
+     { signal }
+   );
+-  const items = page.items ?? [];
+-  return {
+-    ...page,
+-    after: undefined,
+-    items: items.slice(0, PROJECT_DOCUMENT_PAGE_ROWS),
+-    moreByOffset: items.length > PROJECT_DOCUMENT_PAGE_ROWS,
+-  };
++  const rows = page.items ?? [];
++  const start = previous === undefined ? 0 : rows.findIndex((row) => row.id === previous.id) + 1;
++  if (previous !== undefined && (start === 0 || start > size)) throw notOfferedYetError();
++  const items = rows.slice(start, start + size);
++  const last = items.at(-1);
++  const legacyNext =
++    last !== undefined && rows.length > start + size
++      ? { after: `${last.created_at},${last.id}`, id: last.id, offset: offset + start + size }
++      : undefined;
++  return { ...page, after: undefined, items, legacyNext };
+ }
+ 
+ // The paged list sits outside ["project", key, "artifacts"], which many writes invalidate whole:
+@@ -77,13 +99,9 @@ export function documentCursorOf(page: { readonly after?: string }): string | un
+ export function projectDocumentsQuery(project: string) {
+   return infiniteQueryOptions({
+     queryKey: projectDocumentsKey(project),
+-    initialPageParam: { after: "", offset: 0 } as DocumentPlace,
++    initialPageParam: "" as DocumentPlace,
+     queryFn: ({ pageParam, signal }) => readProjectDocuments(project, pageParam, signal),
+-    getNextPageParam: (last: DocumentPage, _pages, place): DocumentPlace | undefined => {
+-      const after = documentCursorOf(last);
+-      if (after === undefined && !last.moreByOffset) return undefined;
+-      return { after, offset: place.offset + (last.items?.length ?? 0) };
+-    },
++    getNextPageParam: (last: DocumentPage) => documentCursorOf(last) ?? last.legacyNext,
+   });
+ }
+ 
+diff --git a/packages/dispatch/web/src/features/project/DocumentList.tsx b/packages/dispatch/web/src/features/project/DocumentList.tsx
+index cb4986abe47a9c50cfc5b858e2644dbcf1b9c840..0399bd767d5fb3a0f998dac738c55e56870534a7 100644
+--- a/packages/dispatch/web/src/features/project/DocumentList.tsx
++++ b/packages/dispatch/web/src/features/project/DocumentList.tsx
+@@ -3,7 +3,11 @@ import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+ import type { ReactNode } from "react";
+ import { Link } from "react-router-dom";
+ 
+-import { projectArtifactHolding, projectDocumentsQuery } from "../../api/project-documents";
++import {
++  documentPlaceKey,
++  projectArtifactHolding,
++  projectDocumentsQuery,
++} from "../../api/project-documents";
+ import { EmptyState } from "../../components/EmptyState";
+ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+ import { Timestamp } from "../../components/list/age";
+@@ -177,7 +181,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
+           after={queryContinuation(
+             queryClient,
+             query,
+-            (place) => place.after ?? String(place.offset),
++            documentPlaceKey,
+             documents,
+             ONE_POPULATION
+           )}
+diff --git a/packages/dispatch/web/src/features/project/IssueBoard.tsx b/packages/dispatch/web/src/features/project/IssueBoard.tsx
+index b3db92181a1edb67a25d27c821c4e2338707da92..cc83ca738005a9aa6861ea3afbb57a49761dfe8a 100644
+--- a/packages/dispatch/web/src/features/project/IssueBoard.tsx
++++ b/packages/dispatch/web/src/features/project/IssueBoard.tsx
+@@ -346,6 +346,8 @@ const BoardColumnView = memo(function BoardColumnView({
+               if (issue === undefined) return null;
+               return (
+                 <li
++                  aria-posinset={index + 1}
++                  aria-setsize={column.total ?? -1}
+                   data-index={index}
+                   data-window-row={key}
+                   inert={!inWindow}
+@@ -945,11 +947,17 @@ export function IssueBoard({
+       return handedOffTo(own.held, own.cell, own.from);
+     };
+     const claimFocus = (held: Element, scrolled: boolean) => {
++      const destination = boardCellKey(target.status, lane === undefined ? null : laneKey(lane));
++      // When a moved card unmounts, its old list can take focus before the new cell
++      // draws it. During rollback the old list is the one the move had reached.
++      const origin = cellOfCard(key);
++      const source = origin === null ? destination : boardCellKey(origin.status, origin.laneId);
++      const from = claim()?.cell ?? source;
+       moveFocus.current = {
+         asked: false,
+         at: where(),
+-        cell: boardCellKey(target.status, lane === undefined ? null : laneKey(lane)),
+-        from: boardCellKey(target.status, lane === undefined ? null : laneKey(lane)),
++        cell: destination,
++        from,
+         column: laneColumnSelector(target.status, lane === undefined ? null : laneKey(lane)),
+         ended: false,
+         held,

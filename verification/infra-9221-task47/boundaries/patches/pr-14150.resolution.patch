@@ -1,0 +1,155 @@
+commit 94ae889b2a929577aa345f41a60f8b8dd4650190
+Merge: 4308ebe6d99 2fdf4ba0686
+Author:     Sami Jawhar <sami@thecybermonk.com>
+AuthorDate: Mon Dec 28 07:35:39 2026 +0000
+Commit:     Sami Jawhar <sami@thecybermonk.com>
+CommitDate: Mon Dec 28 07:35:39 2026 +0000
+
+    Merge the Activity window and preserve interrupted cursors (INFRA-9221)
+    
+    Compare the requested cursor and list to the page that landed. Record a page even if a refresh trims it inside its success notification. Keep the cursor available when a cancelled request did not deliver its page.
+    
+    Omp-Session: 01a280fc-a1a4-733f-b0ea-4c6dc87b626d
+
+diff --git a/packages/dispatch/web/src/components/RowWindow.tsx b/packages/dispatch/web/src/components/RowWindow.tsx
+index cab4ca39b63..f7ecc67f7c7 100644
+--- a/packages/dispatch/web/src/components/RowWindow.tsx
++++ b/packages/dispatch/web/src/components/RowWindow.tsx
+@@ -209,7 +209,13 @@ export function useRowWindow({
+   const liveKey = after?.live.key;
+   useEffect(() => {
+     if (liveKey === undefined) return;
+-    return latest.current?.live.subscribe(() => queueMicrotask(observe));
++    return latest.current?.live.subscribe((landedPages) => {
++      // A refresh can trim a page inside the very notification that appends it.
++      if (landedPages !== undefined && landedPages > loadedPages.current) {
++        loadedPages.current = landedPages;
++      }
++      queueMicrotask(observe);
++    });
+   }, [liveKey, observe]);
+   useEffect(() => {
+     if (after === undefined) return;
+diff --git a/packages/dispatch/web/src/components/row-paging.test.ts b/packages/dispatch/web/src/components/row-paging.test.ts
+index 9b093f63df6..4ac0b4c18f3 100644
+--- a/packages/dispatch/web/src/components/row-paging.test.ts
++++ b/packages/dispatch/web/src/components/row-paging.test.ts
+@@ -548,3 +548,77 @@ test("the review's case: a superseded request settles nothing for the visit that
+     "loading"
+   );
+ });
++
++// The reviewer's case, at the reducer that owns cursor progress: a page the reader pressed for
++// is cancelled by a refresh and never arrives, and the page count does not change. The cursor
++// must become askable again, or Load more is inert for good.
++test("a cancelled page that never arrived leaves its cursor askable", () => {
++  let state = pagingStart("page-2", "CORE");
++  const press = pagingStep(state, { type: "show-more" });
++  state = press.state;
++  expect(press.request, "the press did not ask for the page").toBe("page-2");
++  expect(state.asked, "the asked cursor was not recorded").toContain("page-2");
++  // The refresh cancels it: no page landed, so load() reports it skipped.
++  const released = pagingStep(state, {
++    cursor: "page-2",
++    id: press.id as number,
++    of: "CORE",
++    outcome: "skipped",
++    type: "settled",
++  });
++  expect(
++    released.state.asked,
++    "the cancelled cursor stayed marked as asked, so Load more can never ask again"
++  ).not.toContain("page-2");
++  expect(
++    released.state.pressed,
++    "the reader's own press was forgotten when their page was cancelled"
++  ).toBe("page-2");
++  expect(released.state.inFlight, "the cancelled request is still held in flight").toBeUndefined();
++});
++
++// A completion that arrives late must not release the request that replaced it: the reader
++// pressed again, and that newer request owns the cursor now.
++test("a late settlement releases no newer request for the same cursor", () => {
++  let state = pagingStart("page-2", "CORE");
++  const first = pagingStep(state, { type: "show-more" });
++  state = first.state;
++  const firstId = first.id as number;
++  // The first request is cancelled and the reader presses again, so a second request is issued.
++  state = pagingStep(state, {
++    cursor: "page-2",
++    id: firstId,
++    of: "CORE",
++    outcome: "skipped",
++    type: "settled",
++  }).state;
++  // The reader's press survived the cancellation, so the window re-issues as soon as it looks
++  // again: that is the second request, and it now owns the cursor.
++  const second = pagingStep(state, {
++    cursor: "page-2",
++    drawn: true,
++    of: "CORE",
++    query: "idle",
++    replaced: false,
++    type: "observed",
++  });
++  state = second.state;
++  expect(second.request, "the cancelled page was never asked for again").toBe("page-2");
++  expect(second.id, "the re-issue reused the cancelled request's identity").not.toBe(firstId);
++  expect(state.inFlightId, "the second request is not the one in flight").toBe(second.id);
++  // Now the FIRST request's completion finally arrives. It belongs to nobody.
++  const stale = pagingStep(state, {
++    cursor: "page-2",
++    id: firstId,
++    of: "CORE",
++    outcome: "landed",
++    type: "settled",
++  });
++  expect(
++    stale.state.inFlightId,
++    "a delayed completion released the newer request for the same cursor"
++  ).toBe(second.id);
++  expect(stale.state.inFlight, "the newer request was cleared by a stale completion").toBe(
++    "page-2"
++  );
++});
+diff --git a/packages/dispatch/web/src/components/row-paging.ts b/packages/dispatch/web/src/components/row-paging.ts
+index 1ff2b9a4d24..0b269144d8d 100644
+--- a/packages/dispatch/web/src/components/row-paging.ts
++++ b/packages/dispatch/web/src/components/row-paging.ts
+@@ -193,7 +193,7 @@ export interface LiveContinuation {
+     readonly of: string;
+     readonly query: PagingQuery;
+   };
+-  readonly subscribe: (listener: () => void) => () => void;
++  readonly subscribe: (listener: (landedPages?: number) => void) => () => void;
+ }
+ 
+ export const ONE_POPULATION = Symbol("one population");
+@@ -248,14 +248,25 @@ export function queryContinuation<Page, Param>(
+       read,
+       subscribe: (listener) =>
+         cache.subscribe((event) => {
+-          if (event.query === cache.find({ exact: true, queryKey: options.queryKey })) listener();
++          if (event.query !== cache.find({ exact: true, queryKey: options.queryKey })) return;
++          if (event.type === "updated" && event.action.type === "success") {
++            const landed = event.action.data as InfinitePages<Page, unknown>;
++            listener(landed.pages.length);
++          } else {
++            listener();
++          }
+         }),
+     },
+     load: async (cursor, of) => {
+       const live = read();
+       if (live.query !== "idle" || live.cursor !== cursor || live.of !== of) return "skipped";
+       const result = await rendered.fetchNextPage();
+-      return result.isFetchNextPageError ? "failed" : "landed";
++      if (result.isFetchNextPageError) return "failed";
++      const held = queryClient.getQueryData<InfinitePages<Page, Param>>(options.queryKey);
++      const param = held?.pageParams[live.loaded];
++      return param != null && cursorOf(param) === cursor && identity(held?.pages[0]) === of
++        ? "landed"
++        : "skipped";
+     },
+     query: rendered.fetchStatus,
+   };

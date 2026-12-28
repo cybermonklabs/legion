@@ -1,0 +1,507 @@
+{
+  "boundaries/commands/activityReader.sh": {
+    "--artifacts": "/work/results",
+    "--browser": true,
+    "--deadline": "3000",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "activity.patch",
+        "filename": "activity.patch",
+        "local_patch": "boundaries/patches/activity.patch",
+        "sha256": "aeb421b611d6c99b295e54c77e3abc602e630e7cbe7a4f56137daa3ac314d197"
+      }
+    ]
+  },
+  "boundaries/commands/activityTypes.sh": {
+    "--deadline": "3000",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "activity.patch",
+        "filename": "activity.patch",
+        "local_patch": "boundaries/patches/activity.patch",
+        "sha256": "aeb421b611d6c99b295e54c77e3abc602e630e7cbe7a4f56137daa3ac314d197"
+      }
+    ]
+  },
+  "boundaries/commands/boardClaim.sh": {
+    "--artifacts": "/work/results",
+    "--browser": true,
+    "--deadline": "3000",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "board-stale.patch",
+        "filename": "board-stale.patch",
+        "local_patch": "boundaries/patches/board-stale.patch",
+        "sha256": "016df18d0db26cc4b1c41722e854332258089d5bca2ec9bb4e78751a8934be62"
+      },
+      {
+        "alias": "board-cancel.patch",
+        "filename": "board-cancel.patch",
+        "local_patch": "boundaries/patches/board-cancel.patch",
+        "sha256": "c451363c85a3f806935e7c9167689445578ee73b2766d815bf385066da209f54"
+      }
+    ]
+  },
+  "boundaries/commands/boundaryBrowser.sh": {
+    "--artifacts": "/work/results",
+    "--browser": true,
+    "--deadline": "3000",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "old-behavior.patch",
+        "filename": "old-behavior.patch",
+        "local_patch": "boundaries/patches/old-behavior.patch",
+        "sha256": "55dc1922cb66c2b685e84bb1ed7c55f2fe668120d33b7eb76c27e89ce3cf1f29"
+      },
+      {
+        "alias": "corrected.patch",
+        "filename": "corrected.patch",
+        "local_patch": "boundaries/patches/corrected.patch",
+        "sha256": "b52931238d7ec5c602a0e2167ca035529bfab4707574cefca2717e91984f7353"
+      },
+      {
+        "alias": "boundary-control.patch",
+        "filename": "boundary-control.patch",
+        "local_patch": "boundaries/patches/boundary-control.patch",
+        "sha256": "ba9cba57548256d8981309e05e59c2d49c0af77133836298735577a5596d6c81"
+      },
+      {
+        "alias": "boundary-fix.patch",
+        "filename": "boundary-fix.patch",
+        "local_patch": "boundaries/patches/boundary-fix.patch",
+        "sha256": "f9a83ac33feed0bb5f4b96a77680a36f2c0484bd7e6adeb5e6fe52f3784c94d3"
+      }
+    ]
+  },
+  "boundaries/commands/boundaryTypes.sh": {
+    "--deadline": "3000",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "old-behavior.patch",
+        "filename": "old-behavior.patch",
+        "local_patch": "boundaries/patches/old-behavior.patch",
+        "sha256": "55dc1922cb66c2b685e84bb1ed7c55f2fe668120d33b7eb76c27e89ce3cf1f29"
+      },
+      {
+        "alias": "corrected.patch",
+        "filename": "corrected.patch",
+        "local_patch": "boundaries/patches/corrected.patch",
+        "sha256": "b52931238d7ec5c602a0e2167ca035529bfab4707574cefca2717e91984f7353"
+      },
+      {
+        "alias": "boundary-control.patch",
+        "filename": "boundary-control.patch",
+        "local_patch": "boundaries/patches/boundary-control.patch",
+        "sha256": "ba9cba57548256d8981309e05e59c2d49c0af77133836298735577a5596d6c81"
+      },
+      {
+        "alias": "boundary-fix.patch",
+        "filename": "boundary-fix.patch",
+        "local_patch": "boundaries/patches/boundary-fix.patch",
+        "sha256": "f9a83ac33feed0bb5f4b96a77680a36f2c0484bd7e6adeb5e6fe52f3784c94d3"
+      }
+    ]
+  },
+  "boundaries/commands/combinedApi.sh": {
+    "--deadline": "3000",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "old-behavior.patch",
+        "filename": "old-behavior.patch",
+        "local_patch": "boundaries/patches/old-behavior.patch",
+        "sha256": "55dc1922cb66c2b685e84bb1ed7c55f2fe668120d33b7eb76c27e89ce3cf1f29"
+      },
+      {
+        "alias": "corrected.patch",
+        "filename": "corrected.patch",
+        "local_patch": "boundaries/patches/corrected.patch",
+        "sha256": "b52931238d7ec5c602a0e2167ca035529bfab4707574cefca2717e91984f7353"
+      }
+    ]
+  },
+  "boundaries/commands/combinedBrowser.sh": {
+    "--artifacts": "/work/results",
+    "--browser": true,
+    "--deadline": "3000",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "old-behavior.patch",
+        "filename": "old-behavior.patch",
+        "local_patch": "boundaries/patches/old-behavior.patch",
+        "sha256": "55dc1922cb66c2b685e84bb1ed7c55f2fe668120d33b7eb76c27e89ce3cf1f29"
+      },
+      {
+        "alias": "corrected.patch",
+        "filename": "corrected.patch",
+        "local_patch": "boundaries/patches/corrected.patch",
+        "sha256": "b52931238d7ec5c602a0e2167ca035529bfab4707574cefca2717e91984f7353"
+      }
+    ]
+  },
+  "boundaries/commands/combinedTypes.sh": {
+    "--deadline": "3000",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "old-behavior.patch",
+        "filename": "old-behavior.patch",
+        "local_patch": "boundaries/patches/old-behavior.patch",
+        "sha256": "55dc1922cb66c2b685e84bb1ed7c55f2fe668120d33b7eb76c27e89ce3cf1f29"
+      },
+      {
+        "alias": "corrected.patch",
+        "filename": "corrected.patch",
+        "local_patch": "boundaries/patches/corrected.patch",
+        "sha256": "b52931238d7ec5c602a0e2167ca035529bfab4707574cefca2717e91984f7353"
+      }
+    ]
+  },
+  "boundaries/commands/metadata.sh": {
+    "--deadline": "2400",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "old-behavior.patch",
+        "filename": "old-behavior.patch",
+        "local_patch": "boundaries/patches/old-behavior.patch",
+        "sha256": "55dc1922cb66c2b685e84bb1ed7c55f2fe668120d33b7eb76c27e89ce3cf1f29"
+      },
+      {
+        "alias": "corrected.patch",
+        "filename": "corrected.patch",
+        "local_patch": "boundaries/patches/corrected.patch",
+        "sha256": "b52931238d7ec5c602a0e2167ca035529bfab4707574cefca2717e91984f7353"
+      }
+    ]
+  },
+  "boundaries/commands/priorServer.sh": {
+    "--artifacts": "/work/results",
+    "--browser": true,
+    "--deadline": "3000",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "old-behavior.patch",
+        "filename": "old-behavior.patch",
+        "local_patch": "boundaries/patches/old-behavior.patch",
+        "sha256": "55dc1922cb66c2b685e84bb1ed7c55f2fe668120d33b7eb76c27e89ce3cf1f29"
+      },
+      {
+        "alias": "corrected.patch",
+        "filename": "corrected.patch",
+        "local_patch": "boundaries/patches/corrected.patch",
+        "sha256": "b52931238d7ec5c602a0e2167ca035529bfab4707574cefca2717e91984f7353"
+      },
+      {
+        "alias": "boundary-control.patch",
+        "filename": "boundary-control.patch",
+        "local_patch": "boundaries/patches/boundary-control.patch",
+        "sha256": "ba9cba57548256d8981309e05e59c2d49c0af77133836298735577a5596d6c81"
+      },
+      {
+        "alias": "boundary-fix.patch",
+        "filename": "boundary-fix.patch",
+        "local_patch": "boundaries/patches/boundary-fix.patch",
+        "sha256": "f9a83ac33feed0bb5f4b96a77680a36f2c0484bd7e6adeb5e6fe52f3784c94d3"
+      },
+      {
+        "alias": "old-server.patch",
+        "filename": "old-server.patch",
+        "local_patch": "boundaries/patches/old-server.patch",
+        "sha256": "160eca2dabe5998506d822aa1e4df6fd8c7443877a359ca83131957f91214300"
+      }
+    ]
+  },
+  "current/commands/run-board-head.sh": {
+    "--artifacts": "/work/results",
+    "--browser": true,
+    "--deadline": "2400",
+    "--expect-secs": "600",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "argument": 2
+      }
+    ]
+  },
+  "current/commands/run-candidate.sh": {
+    "--artifacts": "/work/results",
+    "--browser": true,
+    "--deadline": "3000",
+    "--expect-secs": "900",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "review-red.patch",
+        "filename": "review-red.patch",
+        "local_patch": "rollout/patches/review-red.patch",
+        "sha256": "cc7a1ec1adcdb1e8afffefdad27ff33a57a83f4f653206bed230c0dc410de3c4"
+      },
+      {
+        "alias": "review-fix.patch",
+        "filename": "review-fix.patch",
+        "local_patch": "rollout/patches/review-fix.patch",
+        "sha256": "fdd08df95a0b3f85fe681555ffbc13349cc7c86a065f42a08dceae6879739a24"
+      },
+      {
+        "alias": "style.patch",
+        "filename": "style.patch",
+        "local_patch": "rollout/patches/style.patch",
+        "sha256": "421ef5cc7700278697a2de2e6baf9968c620765a41a71c8e5b1025d86c59edab"
+      },
+      {
+        "argument": 2
+      }
+    ]
+  },
+  "current/commands/run-focus-diagnostic.sh": {
+    "--artifacts": "/work/results",
+    "--browser": true,
+    "--deadline": "1800",
+    "--expect-secs": "400",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "review-red.patch",
+        "filename": "review-red.patch",
+        "local_patch": "rollout/patches/review-red.patch",
+        "sha256": "cc7a1ec1adcdb1e8afffefdad27ff33a57a83f4f653206bed230c0dc410de3c4"
+      },
+      {
+        "alias": "review-fix.patch",
+        "filename": "review-fix.patch",
+        "local_patch": "rollout/patches/review-fix.patch",
+        "sha256": "fdd08df95a0b3f85fe681555ffbc13349cc7c86a065f42a08dceae6879739a24"
+      },
+      {
+        "alias": "focus-diagnostic.patch",
+        "filename": "focus-diagnostic.patch",
+        "local_patch": "current/patches/focus-diagnostic.patch",
+        "sha256": "2cf41cd71e83ff2f2b75d63e71dd905a68992a94f4fdcd34a7754f1da328c2bb"
+      }
+    ]
+  },
+  "current/commands/run-held-focus-control.sh": {
+    "--artifacts": "/work/results",
+    "--browser": true,
+    "--deadline": "1800",
+    "--expect-secs": "420",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "review-red.patch",
+        "filename": "review-red.patch",
+        "local_patch": "rollout/patches/review-red.patch",
+        "sha256": "cc7a1ec1adcdb1e8afffefdad27ff33a57a83f4f653206bed230c0dc410de3c4"
+      },
+      {
+        "alias": "review-fix.patch",
+        "filename": "review-fix.patch",
+        "local_patch": "rollout/patches/review-fix.patch",
+        "sha256": "fdd08df95a0b3f85fe681555ffbc13349cc7c86a065f42a08dceae6879739a24"
+      },
+      {
+        "alias": "style.patch",
+        "filename": "style.patch",
+        "local_patch": "rollout/patches/style.patch",
+        "sha256": "421ef5cc7700278697a2de2e6baf9968c620765a41a71c8e5b1025d86c59edab"
+      },
+      {
+        "alias": "candidate.patch",
+        "filename": "candidate-0f5180d6.patch",
+        "local_patch": "current/patches/candidate.patch",
+        "sha256": "33fcf4beb179db3fb09322fa9feaff6760f4e272427b321216225ca80451a73a"
+      },
+      {
+        "alias": "held-focus-control.patch",
+        "filename": "held-focus-control.patch",
+        "local_patch": "current/patches/held-focus-control.patch",
+        "sha256": "11ac11cb0f88a651d1e90dfb4fd934517672079ed73b14ee1c37e2e7069c4d41"
+      }
+    ]
+  },
+  "current/commands/run-sideways-focus-control.sh": {
+    "--artifacts": "/work/results",
+    "--browser": true,
+    "--deadline": "1800",
+    "--expect-secs": "420",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "review-red.patch",
+        "filename": "review-red.patch",
+        "local_patch": "rollout/patches/review-red.patch",
+        "sha256": "cc7a1ec1adcdb1e8afffefdad27ff33a57a83f4f653206bed230c0dc410de3c4"
+      },
+      {
+        "alias": "review-fix.patch",
+        "filename": "review-fix.patch",
+        "local_patch": "rollout/patches/review-fix.patch",
+        "sha256": "fdd08df95a0b3f85fe681555ffbc13349cc7c86a065f42a08dceae6879739a24"
+      },
+      {
+        "alias": "style.patch",
+        "filename": "style.patch",
+        "local_patch": "rollout/patches/style.patch",
+        "sha256": "421ef5cc7700278697a2de2e6baf9968c620765a41a71c8e5b1025d86c59edab"
+      },
+      {
+        "alias": "candidate.patch",
+        "filename": "candidate-4f6735ec.patch",
+        "local_patch": "current/patches/candidate-4f6735ec.patch",
+        "sha256": "aa7b717d83f64471497104df6324bf99350d163cbe089d5f69e2b13c23f710a8"
+      },
+      {
+        "alias": "sideways-focus-control.patch",
+        "filename": "sideways-focus-control.patch",
+        "local_patch": "current/patches/sideways-focus-control.patch",
+        "sha256": "c18b2e81eb47a20525af249b7bd0d3b7d46d28649b4fbc70e68e1b414634a69a"
+      }
+    ]
+  },
+  "rollout/commands/onlyBoard.sh": {
+    "--artifacts": "/work/results",
+    "--browser": true,
+    "--deadline": "3000",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "isolated-board.patch",
+        "filename": "isolated-board.patch",
+        "local_patch": "rollout/patches/isolated-board.patch",
+        "sha256": "7da47758cdb515bfa221ff4acda2d46dcb199246768a2330f4f03e7e81cf10fd"
+      }
+    ]
+  },
+  "rollout/commands/onlyDocs.sh": {
+    "--artifacts": "/work/results",
+    "--browser": true,
+    "--deadline": "3000",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "isolated-docs.patch",
+        "filename": "isolated-docs.patch",
+        "local_patch": "rollout/patches/isolated-docs.patch",
+        "sha256": "08ccb68db91d4b0fb648f6c1f5e9e740bbe5c76ba445aa1210ec95a9854df4a0"
+      }
+    ]
+  },
+  "rollout/commands/rolloutBrowser.sh": {
+    "--artifacts": "/work/results",
+    "--browser": true,
+    "--deadline": "3000",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "review-red.patch",
+        "filename": "review-red.patch",
+        "local_patch": "rollout/patches/review-red.patch",
+        "sha256": "cc7a1ec1adcdb1e8afffefdad27ff33a57a83f4f653206bed230c0dc410de3c4"
+      },
+      {
+        "alias": "review-fix.patch",
+        "filename": "review-fix.patch",
+        "local_patch": "rollout/patches/review-fix.patch",
+        "sha256": "fdd08df95a0b3f85fe681555ffbc13349cc7c86a065f42a08dceae6879739a24"
+      }
+    ]
+  },
+  "rollout/commands/rolloutPrior.sh": {
+    "--artifacts": "/work/results",
+    "--browser": true,
+    "--deadline": "3000",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "review-red.patch",
+        "filename": "review-red.patch",
+        "local_patch": "rollout/patches/review-red.patch",
+        "sha256": "cc7a1ec1adcdb1e8afffefdad27ff33a57a83f4f653206bed230c0dc410de3c4"
+      },
+      {
+        "alias": "old-server.patch",
+        "filename": "old-server.patch",
+        "local_patch": "boundaries/patches/old-server.patch",
+        "sha256": "160eca2dabe5998506d822aa1e4df6fd8c7443877a359ca83131957f91214300"
+      },
+      {
+        "alias": "review-fix.patch",
+        "filename": "review-fix.patch",
+        "local_patch": "rollout/patches/review-fix.patch",
+        "sha256": "fdd08df95a0b3f85fe681555ffbc13349cc7c86a065f42a08dceae6879739a24"
+      }
+    ]
+  },
+  "rollout/commands/rolloutTypes.sh": {
+    "--deadline": "3000",
+    "--mem": "12Gi",
+    "--ref": "442ad5d6019c02793e527c4b37e4e3efaafeb2f0",
+    "--work-disk": "32Gi",
+    "inputs": [
+      {
+        "alias": "review-red.patch",
+        "filename": "review-red.patch",
+        "local_patch": "rollout/patches/review-red.patch",
+        "sha256": "cc7a1ec1adcdb1e8afffefdad27ff33a57a83f4f653206bed230c0dc410de3c4"
+      },
+      {
+        "alias": "review-fix.patch",
+        "filename": "review-fix.patch",
+        "local_patch": "rollout/patches/review-fix.patch",
+        "sha256": "fdd08df95a0b3f85fe681555ffbc13349cc7c86a065f42a08dceae6879739a24"
+      },
+      {
+        "alias": "style.patch",
+        "filename": "style.patch",
+        "local_patch": "rollout/patches/style.patch",
+        "sha256": "421ef5cc7700278697a2de2e6baf9968c620765a41a71c8e5b1025d86c59edab"
+      }
+    ]
+  }
+}

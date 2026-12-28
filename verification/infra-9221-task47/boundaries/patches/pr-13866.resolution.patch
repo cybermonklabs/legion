@@ -1,0 +1,92 @@
+commit 2fdf4ba06865ebb79abc39b180828ab940dc793e
+Merge: 875c7a202f0 442ad5d6019
+Author:     Sami Jawhar <sami@thecybermonk.com>
+AuthorDate: Mon Dec 28 07:31:30 2026 +0000
+Commit:     Sami Jawhar <sami@thecybermonk.com>
+CommitDate: Mon Dec 28 07:31:30 2026 +0000
+
+    Merge main into the Activity window (INFRA-9221)
+    
+    Use main’s Timestamp in Activity and read WINDOW_OVERSCAN from ListFrame. RowWindow owns the continuation and the scroll anchor. Load the Activity renderer on activation to preserve the issue entry budget.
+    
+    Omp-Session: 01a280fc-a1a4-733f-b0ea-4c6dc87b626d
+
+diff --git a/packages/dispatch/web/src/components/RowWindow.tsx b/packages/dispatch/web/src/components/RowWindow.tsx
+index 5899e5d12ec..bb9e1ccc856 100644
+--- a/packages/dispatch/web/src/components/RowWindow.tsx
++++ b/packages/dispatch/web/src/components/RowWindow.tsx
+@@ -15,8 +15,8 @@ import {
+ } from "react";
+ 
+ import { dangerText } from "../theme/shell-classes";
+-import { WINDOW_OVERSCAN } from "./DataTable";
+ import { focusLost, focusOwnStop } from "./focus-place";
++import { WINDOW_OVERSCAN } from "./list/ListFrame";
+ import {
+   type PagingEvent,
+   type PagingShown,
+diff --git a/packages/dispatch/web/src/features/activity/ActivityTab.tsx b/packages/dispatch/web/src/features/activity/ActivityTab.tsx
+remerge CONFLICT (content): Merge conflict in packages/dispatch/web/src/features/activity/ActivityTab.tsx
+index 3b90c47aa1f..022f777d43f 100644
+--- a/packages/dispatch/web/src/features/activity/ActivityTab.tsx
++++ b/packages/dispatch/web/src/features/activity/ActivityTab.tsx
+@@ -9,11 +9,7 @@ import { type ReactNode, useMemo } from "react";
+ import { api } from "../../api/client";
+ import { type EventPages, mergeEventPages } from "../../api/event-feed";
+ import type { UserState } from "../../api/types";
+-<<<<<<< 875c7a202f0 (fix(dispatch): a window's press reads the query cache at the click (INFRA-9221))
+-=======
+-import { heldPress } from "../../components/held-press";
+ import { Timestamp } from "../../components/list/age";
+->>>>>>> 442ad5d6019 (fix(test): three small tests pass on main again (INFRA-6469) (#15085))
+ import { PinButton } from "../../components/PinButton";
+ import { RowWindow, useWindowRow } from "../../components/RowWindow";
+ import { queryContinuation } from "../../components/row-paging";
+@@ -22,11 +18,7 @@ import { dangerText, linkText } from "../../theme/shell-classes";
+ import { writePin } from "../issue/pin-write";
+ import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
+ import { AgentName, useAgentText } from "../refs/AgentName";
+-<<<<<<< 875c7a202f0 (fix(dispatch): a window's press reads the query cache at the click (INFRA-9221))
+-import { Timestamp } from "../refs/Timestamp";
+-=======
+-import { ViewportAnchor } from "../shell/ViewportAnchor";
+->>>>>>> 442ad5d6019 (fix(test): three small tests pass on main again (INFRA-6469) (#15085))
++
+ import { ActivityLine } from "./ActivityLine";
+ import { type ActivityItem, buildActivityItems, dateKey } from "./activity-model";
+ 
+diff --git a/packages/dispatch/web/src/features/issue/IssuePage.tsx b/packages/dispatch/web/src/features/issue/IssuePage.tsx
+index 31a14198759..c6a9b3c387c 100644
+--- a/packages/dispatch/web/src/features/issue/IssuePage.tsx
++++ b/packages/dispatch/web/src/features/issue/IssuePage.tsx
+@@ -28,7 +28,6 @@ import { type FirstLoadTrigger, firstLoadTrigger, startFirstLoad } from "../../l
+ import { usePageAddress } from "../../lib/page-address";
+ import { textMutedOnCanvas } from "../../theme/classes";
+ import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
+-import { ActivityTab } from "../activity/ActivityTab";
+ import { ArtifactDocument } from "../artifacts/ArtifactDocument";
+ import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
+ import type { IssueDocumentAddress } from "../conversation/ConversationCards";
+@@ -67,6 +66,9 @@ import { useIssueDetail } from "./useIssueDetail";
+ import { useIssuePriority } from "./useIssuePriority";
+ import { type ItemLanding, type ItemRoute, isItemRoute, useItemLanding } from "./useItemLanding";
+ 
++const ActivityTab = React.lazy(() =>
++  import("../activity/ActivityTab").then((module) => ({ default: module.ActivityTab }))
++);
+ const DashboardTab = React.lazy(() => import("../dashboard/DashboardTab"));
+ 
+ export function IssuePage(): ReactNode {
+@@ -682,7 +684,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
+         id="issue-activity-panel"
+         role="tabpanel"
+       >
+-        {activatedTabs.activity ? <ActivityTab issueKey={issueKey} state={state.data} /> : null}
++        {activatedTabs.activity ? (
++          <React.Suspense fallback={<p className={textMutedOnCanvas}>Loading activity…</p>}>
++            <ActivityTab issueKey={issueKey} state={state.data} />
++          </React.Suspense>
++        ) : null}
+       </div>
+       <div
+         aria-hidden={activeTab !== "decisions"}

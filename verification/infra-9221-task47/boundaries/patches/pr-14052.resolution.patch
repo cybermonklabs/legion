@@ -1,0 +1,850 @@
+commit ac1fac4c6514bfa6a4976dbe4b4c21603aa8dafa
+Merge: 2612378b9fc 94ae889b2a9
+Author:     Sami Jawhar <sami@thecybermonk.com>
+AuthorDate: Mon Dec 28 07:38:04 2026 +0000
+Commit:     Sami Jawhar <sami@thecybermonk.com>
+CommitDate: Mon Dec 28 07:38:04 2026 +0000
+
+    Merge current paging and preserve Board focus across window changes (INFRA-9221)
+    
+    Keep the current Board cell read and shared issue card. Reveal an offscreen card before focusing it, hand focus to the list when it leaves the window and respect later reader choices after a refused move.
+    
+    Omp-Session: 01a280fc-a1a4-733f-b0ea-4c6dc87b626d
+
+diff --git a/packages/dispatch/e2e/board-pages.e2e.ts b/packages/dispatch/e2e/board-pages.e2e.ts
+index 12668f6b153..0805914cb6d 100644
+--- a/packages/dispatch/e2e/board-pages.e2e.ts
++++ b/packages/dispatch/e2e/board-pages.e2e.ts
+@@ -12,6 +12,15 @@ import { expectMountedRows, readsOf, WINDOW_VIEWPORT } from "./row-window";
+ import { expect, test } from "./test";
+ import { asUser } from "./users";
+ 
++interface BoardFocusSample {
++  readonly card: string | null;
++  readonly column: string | null;
++}
++
++interface BoardFocusWindow extends Window {
++  boardFocusSeen: BoardFocusSample[];
++}
++
+ test("the Board's first load reads pages and counts, not the entire project @phone", async ({
+   browser,
+ }, info) => {
+@@ -280,25 +289,28 @@ test("each Board column mounts one window of its cards, and a column far off scr
+   const moved = triage.getByRole("article", { name: "WIN-3 Card 3" });
+   await moved.focus();
+   await page.evaluate(() => {
+-    const seen: string[] = [];
+-    (window as unknown as { boardFocusSeen: string[] }).boardFocusSeen = seen;
++    const focusWindow = window as unknown as BoardFocusWindow;
++    const seen: BoardFocusSample[] = [];
++    focusWindow.boardFocusSeen = seen;
+     document.addEventListener(
+       "focusin",
+       (event) => {
+-        const node = event.target as Element | null;
+-        seen.push(
+-          node?.closest("[data-board-card]")?.getAttribute("data-board-card") ??
+-            node?.closest("section[data-board-column]")?.getAttribute("data-board-column") ??
+-            "elsewhere"
+-        );
++        const node = event.target as Element;
++        seen.push({
++          card: node.closest("[data-board-card]")?.getAttribute("data-board-card") ?? null,
++          column:
++            node.closest("section[data-board-column]")?.getAttribute("data-board-column") ?? null,
++        });
+       },
+       true
+     );
+   });
+   await page.keyboard.press("Shift+L");
+   await expect.poll(() => refusal !== undefined).toBe(true);
++  await expect(board.locator('[data-board-column="icebox"]')).toBeFocused();
+   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+   await expect(page.locator('[data-board-card="WIN-3"]')).toHaveCount(0);
++  await expect(triage.locator('[data-board-card="WIN-1"]')).toHaveCount(0);
+   await refusal?.fulfill({
+     body: JSON.stringify({ code: "RANK_INPUT", error: "the board changed" }),
+     contentType: "application/json",
+@@ -316,24 +328,20 @@ test("each Board column mounts one window of its cards, and a column far off scr
+   await expect(restored, "the card the focus returned to is off screen").toBeInViewport();
+   await page.waitForTimeout(1_000);
+   await expect(restored, "the focus moved on after the refusal settled").toBeFocused();
+-  const visited = await page.evaluate(
+-    () => (window as unknown as { boardFocusSeen: string[] }).boardFocusSeen
+-  );
+-  expect(visited, "the focus never moved after the move, so this record proves nothing").toContain(
+-    "WIN-3"
+-  );
+-  expect(
+-    visited,
+-    "the move did not land in icebox, so this check watches the wrong column"
+-  ).toContain("icebox");
+-  expect(
+-    visited.at(-1),
+-    `the focus ended somewhere other than the card: ${visited.join(", ")}`
+-  ).toBe("WIN-3");
++  const visited = await page.evaluate(() => {
++    const focusWindow = window as unknown as BoardFocusWindow;
++    return focusWindow.boardFocusSeen;
++  });
++  const departure = visited.findIndex(({ column }) => column === "icebox");
++  expect(departure, "the move never landed in Icebox").toBeGreaterThanOrEqual(0);
++  expect(visited.at(-1), "focus did not end on the returned card").toEqual({
++    card: "WIN-3",
++    column: "triage",
++  });
+   expect(
+-    visited.slice(visited.lastIndexOf("WIN-3")).filter((place) => place === "icebox"),
+-    `the focus went back to the column the move was refused into: ${visited.join(", ")}`
+-  ).toStrictEqual([]);
++    visited.slice(departure + 1).filter(({ column }) => column === "icebox"),
++    `focus returned to Icebox after its initial landing: ${JSON.stringify(visited)}`
++  ).toEqual([]);
+   await page.unroute("**/api/v1/issues/WIN-3");
+ 
+   await page.reload();
+@@ -396,12 +404,16 @@ test("a reader's own choice outlives a move the server refuses", async ({ page }
+ 
+     await page.evaluate(() => window.scrollTo(0, 0));
+     const todo = board.getByRole("region", { name: "Todo", exact: true });
+-    await expect(todo.locator("[data-board-card]").first()).toBeVisible();
++    // The old window can still be mounted for a frame after scrollTo. Wait for
++    // the top card by key rather than choosing whichever row happens to be first.
++    const firstTodo = todo.locator('[data-board-card="CHO-301"]');
++    await expect(firstTodo).toBeVisible();
+     const chosen =
+       chooses === "a card of another column"
+-        ? todo.locator("[data-board-card]").first()
++        ? firstTodo
+         : page.locator('section[data-board-column="in_progress"]');
+     await chosen.scrollIntoViewIfNeeded();
++    await expect(chosen).toBeInViewport();
+     await chosen.focus();
+     await expect(chosen, `the reader's choice of ${chooses} did not take the focus`).toBeFocused();
+ 
+@@ -418,3 +430,121 @@ test("a reader's own choice outlives a move the server refuses", async ({ page }
+     await page.unroute("**/api/v1/issues/CHO-3");
+   }
+ });
++
++test("a choice made while a refused Board move reveals its card keeps focus", async ({ page }) => {
++  await createProject({ key: "LATE", name: "Late Board choice" });
++  await sql(`
++    insert into issues (key, project_key, number, title, status, created_by, rank)
++    select 'LATE-' || n, 'LATE', n, 'Card ' || n, 'triage',
++           '{"kind":"user","id":"alice"}', lpad(n::text, 7, '0')
++      from generate_series(1, 45) n
++  `);
++  await page.addInitScript(() =>
++    localStorage.setItem("dispatch.project.issue-view:alice", "board")
++  );
++  await page.setViewportSize(WINDOW_VIEWPORT);
++  let refusal: Route | undefined;
++  await page.route("**/api/v1/issues/LATE-3", async (route) => {
++    if (route.request().method() === "PATCH") refusal = route;
++    else await route.fallback();
++  });
++
++  await page.goto("/projects/LATE/issues");
++  const moved = page.locator('[data-board-card="LATE-3"]');
++  await moved.focus();
++  await page.keyboard.press("Shift+L");
++  await expect.poll(() => refusal !== undefined).toBe(true);
++  await expect(page.locator('[data-board-column="icebox"]')).toBeFocused();
++  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
++  await expect(moved).toHaveCount(0);
++  await expect(page.locator('[data-board-card="LATE-1"]')).toHaveCount(0);
++  await expect(page.locator('[data-board-card="LATE-45"]')).toBeInViewport();
++  const chosen = page.getByRole("searchbox", { name: "Search issues" });
++  await chosen.evaluate((search: HTMLElement) => {
++    const scroll = window.scrollTo.bind(window);
++    window.scrollTo = (left?: number | ScrollToOptions, top?: number) => {
++      if (
++        typeof left === "object" &&
++        (left.top ?? Infinity) < 1_000 &&
++        window.scrollY > window.innerHeight &&
++        document.querySelector('[data-board-card="LATE-3"]') === null
++      ) {
++        window.scrollTo = scroll;
++        search.focus({ preventScroll: true });
++        search.dataset.focusDuringReveal = String(document.activeElement === search);
++      }
++      if (typeof left === "number") scroll(left, top ?? 0);
++      else scroll(left);
++    };
++  });
++  await refusal?.fulfill({
++    body: JSON.stringify({ code: "RANK_INPUT", error: "the board changed" }),
++    contentType: "application/json",
++    status: 409,
++  });
++  await expect(chosen, "the reader did not choose while the card was unmounted").toHaveAttribute(
++    "data-focus-during-reveal",
++    "true"
++  );
++  await expect(moved).toBeInViewport();
++  await expect(chosen, "the pending restoration stole the reader's focus").toBeFocused();
++});
++
++test("one sideways key focuses a loaded Board card outside the mounted window", async ({
++  page,
++}) => {
++  await createProject({ key: "SIDE", name: "Sideways Board focus" });
++  await sql(`
++    insert into issues (key, project_key, number, title, status, created_by, rank)
++    select 'SIDE-' || n, 'SIDE', n,
++           case when n <= 30 then 'Card ' || n else repeat('A tall card ', 30) end,
++           case when n <= 30 then 'todo' else 'in_progress' end,
++           '{"kind":"user","id":"alice"}', lpad(n::text, 7, '0')
++      from generate_series(1, 60) n
++  `);
++  await page.addInitScript(() =>
++    localStorage.setItem("dispatch.project.issue-view:alice", "board")
++  );
++  await page.setViewportSize({ width: 1800, height: 800 });
++  await page.goto("/projects/SIDE/issues");
++  await expect(page.locator('[data-board-card="SIDE-31"]')).toBeVisible();
++  await page.locator('[data-board-card="SIDE-1"]').focus();
++  for (let press = 1; press < 20; press += 1) await page.keyboard.press("j");
++  await expect(page.locator('[data-board-card="SIDE-20"]')).toBeFocused();
++  const target = page.locator('[data-board-card="SIDE-50"]');
++  await expect(target, "the fixture must leave the sideways target undrawn").toHaveCount(0);
++  await page.keyboard.press("ArrowRight");
++  await expect(target, "one sideways key must draw and focus its target").toBeFocused();
++  await expect(target).toBeInViewport();
++  await expect(target).toBeFocused();
++});
++
++test("a Board card hands focus to its list while it is outside the mounted window", async ({
++  page,
++}) => {
++  await createProject({ key: "OFF", name: "Board focus handoff" });
++  await sql(`
++    insert into issues (key, project_key, number, title, status, created_by, rank)
++    select 'OFF-' || n, 'OFF', n, 'Card ' || n, 'triage',
++           '{"kind":"user","id":"alice"}', lpad(n::text, 7, '0')
++      from generate_series(1, 45) n
++  `);
++  await page.addInitScript(() =>
++    localStorage.setItem("dispatch.project.issue-view:alice", "board")
++  );
++  await page.setViewportSize(WINDOW_VIEWPORT);
++  await page.goto("/projects/OFF/issues");
++  const triage = page.getByRole("region", { name: "Triage", exact: true });
++  const card = triage.locator('[data-board-card="OFF-1"]');
++  await card.focus();
++  await expect(card).toBeFocused();
++  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
++  await expect(card).toHaveCount(0);
++  await expect(
++    triage.locator(":is(div, ul):has(> [data-index])"),
++    "the column's card list must take focus without scrolling the reader back"
++  ).toBeFocused();
++  await expect(triage.locator('[data-board-card="OFF-45"]')).toBeInViewport();
++  await page.evaluate(() => window.scrollTo(0, 0));
++  await expect(card, "the card must take focus back when it returns").toBeFocused();
++});
+diff --git a/packages/dispatch/web/src/components/RowWindow.tsx b/packages/dispatch/web/src/components/RowWindow.tsx
+index 96b2c39a94c..7664c573be2 100644
+--- a/packages/dispatch/web/src/components/RowWindow.tsx
++++ b/packages/dispatch/web/src/components/RowWindow.tsx
+@@ -50,6 +50,7 @@ export interface RowWindowOptions {
+   readonly kept?: readonly string[];
+   readonly enabled?: boolean;
+   readonly reads?: boolean;
++  readonly sharedScroll?: boolean;
+ }
+ 
+ export const MOST_KEPT_ROWS = 3;
+@@ -99,6 +100,7 @@ export function useRowWindow({
+   overscan = WINDOW_OVERSCAN,
+   reads = true,
+   scroller,
++  sharedScroll = false,
+ }: RowWindowOptions): RowWindowModel {
+   const [margin, setMargin] = useState(0);
+   const placed = useRef<{ keys: readonly string[]; virtualizer: AnyVirtualizer | null }>({
+@@ -136,6 +138,10 @@ export function useRowWindow({
+   const virtualizer = scroller === undefined ? page : box;
+   const list = useRef<HTMLElement | null>(null);
+ 
++  // Several columns share one window. A newly measured row above the fold in a
++  // neighbouring column must not undo a scroll to the focused card.
++  if (sharedScroll) virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
++
+   useLayoutEffect(() => {
+     const node = list.current;
+     if (node === null) return;
+@@ -153,6 +159,7 @@ export function useRowWindow({
+     const before = placed.current.keys;
+     placed.current = { keys, virtualizer };
+     if (before === keys || readersRow === null) return;
++    if (sharedScroll && !list.current?.contains(document.activeElement)) return;
+     const from = before.indexOf(readersRow.key);
+     const survivor = before.slice(Math.max(from, 0)).find((key) => keys.includes(key));
+     if (survivor === undefined) return;
+@@ -293,7 +300,12 @@ export function useRowWindow({
+     paddingTop: first === undefined ? virtualizer.getTotalSize() : first.start - margin,
+     scrollToKey: (key) => {
+       const index = keys.indexOf(key);
+-      if (index !== -1) virtualizer.scrollToIndex(index, { align: "auto" });
++      if (index === -1) return;
++      const offset = virtualizer.getOffsetForIndex(index, "center");
++      if (!offset) return;
++      const scrollBox = scroller?.current;
++      if (scrollBox) scrollBox.scrollTo({ top: offset[0] });
++      else window.scrollTo({ top: offset[0] });
+     },
+   };
+ }
+@@ -304,7 +316,8 @@ type HeldFocus =
+ 
+ export function useWindowFocus(
+   listRef: RefObject<HTMLElement | null>,
+-  keys: readonly string[]
++  keys: readonly string[],
++  focusSelector?: string
+ ): {
+   readonly onBlur: (event: FocusEvent<HTMLElement>) => void;
+   readonly onFocus: (event: FocusEvent<HTMLElement>) => void;
+@@ -338,7 +351,9 @@ export function useWindowFocus(
+       const row = mountedRow(noted.key);
+       if (row === null) return;
+       held.current = null;
+-      row.focus({ preventScroll: true });
++      const target =
++        focusSelector === undefined ? row : row.querySelector<HTMLElement>(focusSelector);
++      target?.focus({ preventScroll: true });
+       return;
+     }
+     const list = listRef.current;
+diff --git a/packages/dispatch/web/src/features/project/IssueBoard.test.tsx b/packages/dispatch/web/src/features/project/IssueBoard.test.tsx
+index 294b48f4b42..e9d67e611d5 100644
+--- a/packages/dispatch/web/src/features/project/IssueBoard.test.tsx
++++ b/packages/dispatch/web/src/features/project/IssueBoard.test.tsx
+@@ -1117,8 +1117,16 @@ async function inMainWithPagedColumn(
+ function loadMoreThenLastPageLands(start: "read before the Tab" | "read after the Tab" | "Enter") {
+   return inMainWithPagedColumn(async (column, user) => {
+     const { more, todo } = await loadMoreAfterLastCard(user);
++    const revealEnd = () => {
++      const last = within(todo).getAllByRole("article").at(-1)?.parentElement;
++      if (!last) throw new Error("the column drew no last card");
++      last.getBoundingClientRect = () => new DOMRect(0, 0, 288, 96);
++      act(() => {
++        window.dispatchEvent(new Event("scroll"));
++      });
++    };
+     if (start === "read before the Tab") {
+-      act(() => viewport.show(more));
++      revealEnd();
+       await waitFor(() => expect(column.nextReads()).toBe(1));
+       expect(more).toHaveAccessibleName("Loading more Todo cards…");
+       await user.tab();
+@@ -1126,7 +1134,7 @@ function loadMoreThenLastPageLands(start: "read before the Tab" | "read after th
+       await user.tab();
+       expect(more).toHaveFocus();
+       if (start === "Enter") await user.keyboard("{Enter}");
+-      else act(() => viewport.show(more));
++      else revealEnd();
+       await waitFor(() => expect(column.nextReads()).toBe(1));
+     }
+     expect(more).toHaveFocus();
+diff --git a/packages/dispatch/web/src/features/project/IssueBoard.tsx b/packages/dispatch/web/src/features/project/IssueBoard.tsx
+remerge CONFLICT (content): Merge conflict in packages/dispatch/web/src/features/project/IssueBoard.tsx
+index 1ccc09d7394..062398b13d0 100644
+--- a/packages/dispatch/web/src/features/project/IssueBoard.tsx
++++ b/packages/dispatch/web/src/features/project/IssueBoard.tsx
+@@ -13,8 +13,7 @@ import {
+ } from "@dnd-kit/core";
+ import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
+ import { useQuery, useQueryClient } from "@tanstack/react-query";
+-<<<<<<< 2612378b9fc (fix(dispatch): the card a refused move names is brought into view when it takes the focus (INFRA-9221))
+-import type { CSSProperties, ReactNode, RefObject } from "react";
++import type { ReactNode, RefObject } from "react";
+ import {
+   createContext,
+   memo,
+@@ -23,15 +22,11 @@ import {
+   useEffect,
+   useLayoutEffect,
+   useMemo,
++  useReducer,
+   useRef,
+   useState,
+ } from "react";
+-import { Link, NavigationType, useNavigationType } from "react-router-dom";
+-=======
+-import type { ReactNode, RefObject } from "react";
+-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+ import { NavigationType, useNavigationType } from "react-router-dom";
+->>>>>>> 94ae889b2a9 (Merge the Activity window and preserve interrupted cursors (INFRA-9221))
+ 
+ import { type BoardReadScope, boardPageQuery, boardProjectKey } from "../../api/board-reads";
+ import { projectLabelsQuery, userStateQuery } from "../../api/queries";
+@@ -48,12 +43,8 @@ import { OpenedLabelsContext } from "../../components/list/labels";
+ import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
+ import { StatusPill } from "../../components/list/status";
+ import { MultiSelect } from "../../components/MultiSelect";
+-<<<<<<< 2612378b9fc (fix(dispatch): the card a refused move names is brought into view when it takes the focus (INFRA-9221))
+-import { Pill, StatusPill } from "../../components/Pill";
+-import { useRowWindow } from "../../components/RowWindow";
+-=======
+ import { Pill } from "../../components/Pill";
+->>>>>>> 94ae889b2a9 (Merge the Activity window and preserve interrupted cursors (INFRA-9221))
++import { useRowWindow, useWindowFocus } from "../../components/RowWindow";
+ import { useNestedPanels } from "../../components/useNestedPanels";
+ import { copyText } from "../../lib/clipboard";
+ import { firstLoadTrigger, startFirstLoad } from "../../lib/first-load";
+@@ -125,98 +116,6 @@ function columnAround(node: Element | null): HTMLElement | null {
+   return closestMatching(node, COLUMN_SELECTOR);
+ }
+ 
+-<<<<<<< 2612378b9fc (fix(dispatch): the card a refused move names is brought into view when it takes the focus (INFRA-9221))
+-function IssueCard({
+-  firstScreen,
+-  issue,
+-  unread,
+-}: {
+-  firstScreen: boolean;
+-  issue: IssueSummary;
+-  unread: boolean;
+-}): ReactNode {
+-  const {
+-    attributes,
+-    isDragging,
+-    listeners,
+-    setActivatorNodeRef,
+-    setNodeRef,
+-    transform,
+-    transition,
+-  } = useSortable({
+-    attributes: { role: "article", roleDescription: "card", tabIndex: -1 },
+-    id: issue.key,
+-  });
+-  const setCardRef = useCallback(
+-    (node: HTMLElement | null) => {
+-      setNodeRef(node);
+-      setActivatorNodeRef(node);
+-    },
+-    [setActivatorNodeRef, setNodeRef]
+-  );
+-  const style: CSSProperties = {
+-    transform:
+-      transform === null ? undefined : `translate3d(${transform.x}px, ${transform.y}px, 0)`,
+-    transition,
+-  };
+-
+-  return (
+-    <article
+-      aria-label={`${issue.key} ${issue.title}`}
+-      className={`relative cursor-grab rounded-xl border p-3 ${card} ${cardHoverBorder} ${boardFocusRing} ${
+-        isDragging ? "opacity-50" : ""
+-      }`}
+-      data-board-card={issue.key}
+-      ref={setCardRef}
+-      style={style}
+-      {...attributes}
+-      {...listeners}
+-    >
+-      {}
+-      <Link
+-        className={`flex max-w-full flex-col text-sm ${linkText} ${linkHoverText}`}
+-        data-issue-link
+-        to={buildIssuePath({ key: issue.key, kind: "issue" })}
+-        {...referenceTriggerProps({ key: issue.key, kind: "issue" })}
+-      >
+-        <span
+-          className="max-w-full self-start font-semibold [overflow-wrap:anywhere]"
+-          {...{ elementtiming: firstScreen ? "board-card" : undefined }}
+-        >
+-          {issue.key}
+-        </span>
+-        <span
+-          className={`mt-1 max-w-full self-start [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}
+-        >
+-          {issue.title}
+-        </span>
+-      </Link>
+-      <div className="mt-3 flex flex-wrap items-center gap-2">
+-        {unread ? <UnreadDot /> : null}
+-        <PriorityControl
+-          disabled={issue.status === "done"}
+-          issueKey={issue.key}
+-          priority={issuePriority(issue)}
+-        />
+-        <ClaimChip claim={issue.claim} liveness={issue.claim_liveness ?? undefined} />
+-        <span className="flex flex-wrap items-center gap-2 empty:hidden">
+-          <ProgressChips progress={issue.progress} />
+-        </span>
+-        <UnreachableRouteMarker issue={issue} />
+-        <LabelsGroup
+-          className="flex min-w-0 max-w-full flex-wrap items-center gap-2"
+-          issue={issue}
+-        />
+-        {issue.open_asks === 0 ? null : (
+-          <span title={`${issue.open_asks} open asks`}>
+-            <AttentionBadge count={issue.open_asks} />
+-          </span>
+-        )}
+-      </div>
+-    </article>
+-  );
+-}
+-
+ const BOARD_CARD_PX = 120;
+ 
+ const BOARD_CARD_GAP_PX = 12;
+@@ -297,8 +196,6 @@ function useColumnPlace(element: RefObject<HTMLElement | null>): ColumnPlace {
+   return place;
+ }
+ 
+-=======
+->>>>>>> 94ae889b2a9 (Merge the Activity window and preserve interrupted cursors (INFRA-9221))
+ const BoardColumnView = memo(function BoardColumnView({
+   column,
+   lane,
+@@ -313,7 +210,8 @@ const BoardColumnView = memo(function BoardColumnView({
+   const { isOver, setNodeRef } = useDroppable({
+     id: lane === undefined ? `status:${column.status}` : laneColumnId(column.status, lane),
+   });
+-  const read = useBoardCellRead(scope.project, scope.filters, {
++  const end = useRef<HTMLButtonElement>(null);
++  const read = useBoardCellRead(end, scope.project, scope.filters, {
+     status: column.status,
+     ...(lane === undefined ? {} : { lane }),
+   });
+@@ -331,14 +229,17 @@ const BoardColumnView = memo(function BoardColumnView({
+     keys,
+     overscan: BOARD_OVERSCAN,
+     reads: onScreen,
++    sharedScroll: true,
+   });
+-  const pending = useRef<{ key: string; scrolled: boolean } | null>(null);
++  const pending = useRef<{ key: string } | null>(null);
++  const [, reveal] = useReducer((n: number) => n + 1, 0);
+   const mountedCard = (key: string) =>
+     section.current?.querySelector<HTMLElement>(`[data-board-card="${CSS.escape(key)}"]`) ?? null;
+   const cells = useContext(BoardCellsContext);
+   const listNode = useRef<HTMLElement | null>(null);
++  const focus = useWindowFocus(listNode, keys, CARD_SELECTOR);
+   const cell = boardCellKey(column.status, lane === undefined ? null : laneKey(lane));
+-  useEffect(() => {
++  useLayoutEffect(() => {
+     if (cells === null) return;
+     cells.set(cell, {
+       ask: (key) => {
+@@ -352,37 +253,36 @@ const BoardColumnView = memo(function BoardColumnView({
+           card.focus();
+           return;
+         }
+-        pending.current = { key, scrolled: false };
+-        if (!near) section.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
++        pending.current = { key };
++        const node = section.current;
++        if (node && !columnPlace(node).near) {
++          node.scrollIntoView({ block: "nearest", inline: "nearest" });
++        }
++        reveal();
+       },
+       list: () => listNode.current,
+     });
+     return () => {
+       cells.delete(cell);
+     };
+-  });
++  }, [cell, cells]);
+   useLayoutEffect(() => {
+     const wanted = pending.current;
+-    if (wanted === null) return;
+-    if (!keys.includes(wanted.key)) {
+-      // A card the Board asks for can be named before this column's own read carries it, as a
+-      // refused move names the card while the column is still reading the rows it returns to.
+-      if (read.query === "idle") pending.current = null;
+-      return;
+-    }
+-    const card = mountedCard(wanted.key);
+-    if (card !== null) {
++    if (wanted === null || !keys.includes(wanted.key)) return;
++    const frame = requestAnimationFrame(() => {
++      if (pending.current !== wanted) return;
++      const card = mountedCard(wanted.key);
++      if (card === null) {
++        cards.scrollToKey(wanted.key);
++        return;
++      }
+       pending.current = null;
+-      card.focus();
+-      return;
+-    }
+-    // A move reveals the card it names, wherever the reader has scrolled: the card's own column
+-    // scrolls its window to the card's place, which the Board scroller follows, so the card mounts
+-    // and the next pass focuses it.
+-    if (!wanted.scrolled) {
+-      wanted.scrolled = true;
+-      cards.scrollToKey(wanted.key);
+-    }
++      card.focus({ preventScroll: true });
++      if (document.activeElement === card) {
++        card.scrollIntoView({ block: "center", inline: "nearest" });
++      }
++    });
++    return () => cancelAnimationFrame(frame);
+   });
+ 
+   return (
+@@ -424,8 +324,12 @@ const BoardColumnView = memo(function BoardColumnView({
+         </div>
+       ) : (
+         <SortableContext items={keys} strategy={verticalListSortingStrategy}>
+-          <div
++          <ul
++            aria-label={`${statusLabel(column.status)} cards`}
+             className="mt-3 flex flex-col"
++            data-board-list
++            onBlur={focus.onBlur}
++            onFocus={focus.onFocus}
+             ref={(node) => {
+               listNode.current = node;
+               cards.listRef(node);
+@@ -435,13 +339,15 @@ const BoardColumnView = memo(function BoardColumnView({
+               paddingTop: cards.paddingTop,
+               rowGap: BOARD_CARD_GAP_PX,
+             }}
++            tabIndex={-1}
+           >
+             {cards.mounted.map(({ index, inWindow, key, spaceBefore }) => {
+               const issue = column.issues[index];
+               if (issue === undefined) return null;
+               return (
+-                <div
++                <li
+                   data-index={index}
++                  data-window-row={key}
+                   inert={!inWindow}
+                   key={key}
+                   ref={cards.measure}
+@@ -452,31 +358,20 @@ const BoardColumnView = memo(function BoardColumnView({
+                     issue={issue}
+                     unread={issueIsUnread(issue, userState?.[issue.key]?.last_read_seq ?? 0)}
+                   />
+-                </div>
++                </li>
+               );
+             })}
+-          </div>
++          </ul>
+         </SortableContext>
+       )}
+-<<<<<<< 2612378b9fc (fix(dispatch): the card a refused move names is brought into view when it takes the focus (INFRA-9221))
+       {cards.paging.shown === "end" ? null : (
+-=======
+-      {read.hasMore ? (
+         // biome-ignore lint/plugin: a native button; the shared design's migration replaces it
+->>>>>>> 94ae889b2a9 (Merge the Activity window and preserve interrupted cursors (INFRA-9221))
+         <button
+           // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+           className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${listFocusRing}`}
+           data-board-next
+-<<<<<<< 2612378b9fc (fix(dispatch): the card a refused move names is brought into view when it takes the focus (INFRA-9221))
+-          disabled={cards.paging.shown === "loading"}
+-          onClick={cards.paging.press}
+-=======
+-          {...heldPress(read.reading !== undefined, () => {
+-            void read.loadMore({ cancelRefetch: false });
+-          })}
++          {...heldPress(read.reading !== undefined, cards.paging.press)}
+           ref={end}
+->>>>>>> 94ae889b2a9 (Merge the Activity window and preserve interrupted cursors (INFRA-9221))
+           type="button"
+         >
+           {read.reading === "next-page"
+@@ -708,7 +603,6 @@ export function IssueBoard({
+     cell: string;
+     from: string;
+     asked: boolean;
+-    sawFocus: boolean;
+     held: Element;
+     scrolled: boolean;
+     at: readonly number[];
+@@ -731,12 +625,12 @@ export function IssueBoard({
+   } | null>(null);
+   const cellFocus = useRef(new Map<string, BoardCell>());
+   const focusAsked = useRef<string | null>(null);
+-  const cancelCardRequest = () => {
++  const cancelCardRequest = useCallback(() => {
+     const asked = focusAsked.current;
+     if (asked === null) return;
+     focusAsked.current = null;
+     cellFocus.current.get(asked)?.ask(null);
+-  };
++  }, []);
+   // The window a card leaves hands the focus to its own list. That element, and the document
+   // itself, are the only places the focus can sit and still be the move's: a reader who chooses
+   // another card or another column has taken it, and their choice stands.
+@@ -769,12 +663,19 @@ export function IssueBoard({
+     askCell(cell, key);
+   };
+   useEffect(() => {
+-    const settle = () => {
++    const settle = (event: FocusEvent) => {
++      const target = event.target;
++      if (!(target instanceof HTMLElement) || focusOnDocument()) return;
++      const claim = moveFocus.current;
++      if (target === claim?.held) return;
++      if (target.hasAttribute("data-board-list") && boardRef.current?.contains(target)) return;
++      if (claim !== null && target.dataset.boardCard !== claim.key) moveFocus.current = null;
++      cancelCardRequest();
+       focusOwed.current = null;
+     };
+     document.addEventListener("focusin", settle, true);
+     return () => document.removeEventListener("focusin", settle, true);
+-  }, []);
++  }, [cancelCardRequest]);
+   const neighbourPress = useRef<object | null>(null);
+   const laneColumnSelector = (status: IssueStatus, laneId: string | null): string =>
+     laneId === null
+@@ -823,37 +724,29 @@ export function IssueBoard({
+     const card = boardNode(`[data-board-card="${claim.key}"]`);
+     if (card !== null && active === card) {
+       claim.held = card;
+-      claim.sawFocus = true;
+-    }
+-    // A reader who put the focus somewhere of their own ends the move's claim for good: it is not
+-    // the card, not what the claim last landed on, and not the document.
+-    if (active !== null && active !== claim.held && !focusOnDocument() && card !== active) {
+-      moveFocus.current = null;
+-      return readPriorityLoss();
+     }
+     const reading = queryClient.isFetching(projectReads) > 0;
+-    // The refused move's trace: the Board lands the focus on a column section, that section loses it
+-    // to the document while the card this claim names is still undrawn, and the column that will
+-    // draw it is still reading. The claim stands only in that state and lands the card when it comes.
+-    const ownRedraw = card === null && focusOnDocument() && reading;
++    const ownRedraw = card == null && focusOnDocument() && reading;
+     const stands =
+       active === claim.held || handedOffTo(claim.held, claim.cell, claim.from) || ownRedraw;
+     if (!stands) {
++      cancelCardRequest();
+       moveFocus.current = null;
+       return readPriorityLoss();
+     }
+     const rail = boardNode(claim.column);
+-    if (card == null && !claim.asked) {
++    if (card == null && at !== null && !claim.asked) {
+       claim.asked = true;
+       askCell(claim.cell, claim.key);
+     }
++    if (card != null) claim.asked = false;
+     const landing = card ?? rail ?? null;
+     if (landing !== null && landing !== document.activeElement) {
+       claim.held = landing;
+       // Landing on a rail must not fight a reader who scrolled, so it keeps its place. Landing on
+       // the card the move names is the end of that move: the reader is taken to the card, which a
+       // kept place would leave off screen.
+-      if (card !== null) {
++      if (card != null) {
+         landing.focus();
+         landing.scrollIntoView({ block: "nearest", inline: "nearest" });
+       } else if (claim.scrolled) {
+@@ -1046,7 +939,6 @@ export function IssueBoard({
+     const claimFocus = (held: Element, scrolled: boolean) => {
+       moveFocus.current = {
+         asked: false,
+-        sawFocus: false,
+         at: where(),
+         cell: boardCellKey(target.status, lane === undefined ? null : laneKey(lane)),
+         from: boardCellKey(target.status, lane === undefined ? null : laneKey(lane)),
+diff --git a/packages/dispatch/web/src/features/project/board-cell-read.ts b/packages/dispatch/web/src/features/project/board-cell-read.ts
+remerge CONFLICT (content): Merge conflict in packages/dispatch/web/src/features/project/board-cell-read.ts
+index f8a7cb0f2fb..52a7331bbb3 100644
+--- a/packages/dispatch/web/src/features/project/board-cell-read.ts
++++ b/packages/dispatch/web/src/features/project/board-cell-read.ts
+@@ -1,56 +1,28 @@
+ import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
++import { type RefObject, useEffect } from "react";
+ 
+-<<<<<<< 2612378b9fc (fix(dispatch): the card a refused move names is brought into view when it takes the focus (INFRA-9221))
+ import {
+   type BoardCellAddress,
+   type BoardFilters,
+   type BoardPageParam,
+   boardPageQuery,
+ } from "../../api/board-reads";
++import { armHeldControl, pressOfWrite, pressWriteOut } from "../../components/focus-place";
+ import { queryContinuation } from "../../components/row-paging";
+ 
+ const cursorOf = (param: BoardPageParam): string =>
+   String(typeof param === "number" ? param : param.offset);
+ 
+-export function useBoardCellRead(project: string, filters: BoardFilters, cell: BoardCellAddress) {
+-  const queryClient = useQueryClient();
+-  const query = boardPageQuery(project, filters, cell);
+-  const read = useInfiniteQuery(query);
+-  return queryContinuation(
+-    queryClient,
+-    query,
+-    cursorOf,
+-    {
+-      data: read.data,
+-      fetchNextPage: () => read.fetchNextPage({ cancelRefetch: false }),
+-      fetchStatus: read.fetchStatus,
+-    },
+-    (page) => (page?.claimWarning === undefined ? "claimed" : "unclaimed")
+-  );
+-=======
+-import { type BoardCellAddress, type BoardFilters, boardPageQuery } from "../../api/board-reads";
+-import { armHeldControl, pressOfWrite, pressWriteOut } from "../../components/focus-place";
+ export function useBoardCellRead(
+   end: RefObject<HTMLElement | null>,
+   project: string,
+   filters: BoardFilters,
+   cell: BoardCellAddress
+ ) {
+-  const { fetchNextPage, hasNextPage, isFetching, isFetchingNextPage } = useInfiniteQuery(
+-    boardPageQuery(project, filters, cell)
+-  );
+-
+-  useEffect(() => {
+-    const node = end.current;
+-    if (node === null || !hasNextPage || isFetching || typeof IntersectionObserver === "undefined")
+-      return;
+-    const observer = new IntersectionObserver(([entry]) => {
+-      if (entry?.isIntersecting === true) void fetchNextPage({ cancelRefetch: false });
+-    });
+-    observer.observe(node);
+-    return () => observer.disconnect();
+-  }, [end, fetchNextPage, hasNextPage, isFetching]);
+-
++  const queryClient = useQueryClient();
++  const query = boardPageQuery(project, filters, cell);
++  const read = useInfiniteQuery(query);
++  const { isFetching, isFetchingNextPage } = read;
+   useEffect(() => {
+     const node = end.current;
+     if (node === null || !isFetchingNextPage) return;
+@@ -72,10 +44,16 @@ export function useBoardCellRead(
+     : isFetching
+       ? "refresh"
+       : undefined;
+-  return {
+-    hasMore: hasNextPage,
+-    reading,
+-    loadMore: fetchNextPage,
+-  };
+->>>>>>> 94ae889b2a9 (Merge the Activity window and preserve interrupted cursors (INFRA-9221))
++  const continuation = queryContinuation(
++    queryClient,
++    query,
++    cursorOf,
++    {
++      data: read.data,
++      fetchNextPage: () => read.fetchNextPage({ cancelRefetch: false }),
++      fetchStatus: read.fetchStatus,
++    },
++    (page) => (page?.claimWarning === undefined ? "claimed" : "unclaimed")
++  );
++  return { ...continuation, reading };
+ }

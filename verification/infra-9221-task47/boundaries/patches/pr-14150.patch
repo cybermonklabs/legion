@@ -1,0 +1,976 @@
+diff --git a/packages/dispatch/web/src/components/RowWindow.test.tsx b/packages/dispatch/web/src/components/RowWindow.test.tsx
+index 51ff3d29d0b11bfb6a5c09e25585782117845a65..04402cc8bca75d38cffcc628699095c27811b0db 100644
+--- a/packages/dispatch/web/src/components/RowWindow.test.tsx
++++ b/packages/dispatch/web/src/components/RowWindow.test.tsx
+@@ -1,10 +1,18 @@
+ import { afterEach, expect, spyOn, test } from "bun:test";
+-import { render } from "@testing-library/react";
++import {
++  infiniteQueryOptions,
++  notifyManager,
++  QueryClient,
++  QueryClientProvider,
++  useInfiniteQuery,
++} from "@tanstack/react-query";
++import { act, render, renderHook } from "@testing-library/react";
+ import type { ReactNode } from "react";
+ 
+ import { afterFrameAndTasks } from "../__tests__/frames";
+-import { type Continuation, RowWindow, useWindowRow } from "./RowWindow";
++import { type Continuation, RowWindow, useRowWindow, useWindowRow } from "./RowWindow";
+ import type { PagingQuery } from "./row-paging";
++import { ONE_POPULATION, queryContinuation } from "./row-paging";
+ 
+ function fixed(
+   cursor: string | undefined,
+@@ -13,11 +21,16 @@ function fixed(
+ ): Continuation {
+   return {
+     cursor,
+-    live: { key: "fixed", read: () => ({ cursor, query }), subscribe: () => () => undefined },
+-    load: async (asked) => {
++    live: {
++      key: "fixed",
++      read: () => ({ cursor, loaded: 1, of: "fixed", query }),
++      subscribe: () => () => undefined,
++    },
++    load: async (asked: string) => {
+       load(asked);
+       return "landed";
+     },
++    population: "fixed",
+     query,
+   };
+ }
+@@ -177,3 +190,242 @@ test("RowWindow loads the new cursor once from a commit that draws the end while
+     view.unmount();
+   }
+ });
++
++test("the review's case: a trim that keeps the first page leaves Load more working", async () => {
++  const asked: string[] = [];
++  const pageAt = (offset: number, rows: number) => ({
++    items: Array.from({ length: rows }, (_, index) => ({ id: `row-${offset + index + 1}` })),
++    total: 60,
++  });
++  const client = new QueryClient({
++    defaultOptions: {
++      queries: {
++        gcTime: Number.POSITIVE_INFINITY,
++        retry: false,
++        staleTime: Number.POSITIVE_INFINITY,
++      },
++    },
++  });
++  const query = infiniteQueryOptions({
++    getNextPageParam: (last: { items: { id: string }[]; total: number }, pages) =>
++      pages.flatMap((page) => page.items).length < last.total
++        ? String(pages.flatMap((page) => page.items).length)
++        : undefined,
++    initialPageParam: "0",
++    queryFn: ({ pageParam }) => {
++      asked.push(pageParam);
++      return Promise.resolve(pageAt(Number(pageParam), pageParam === "0" ? 50 : 10));
++    },
++    queryKey: ["rows", "trim"] as const,
++  });
++  const wrapper = ({ children }: { children: ReactNode }) => (
++    <QueryClientProvider client={client}>{children}</QueryClientProvider>
++  );
++  await client.fetchInfiniteQuery(query);
++  const hook = renderHook(
++    () => {
++      const data = useInfiniteQuery(query);
++      const after = queryContinuation(client, query, String, data, ONE_POPULATION);
++      return useRowWindow({ after, estimate: () => ROW_PX, keys: ["row-1"] });
++    },
++    { wrapper }
++  );
++
++  try {
++    await act(async () => {
++      hook.result.current.paging.press();
++      await afterFrameAndTasks();
++    });
++    expect(asked).toEqual(["0", "50"]);
++    await act(async () => {
++      client.setQueryData(query.queryKey, (held) =>
++        held === undefined
++          ? held
++          : { pageParams: held.pageParams.slice(0, 1), pages: held.pages.slice(0, 1) }
++      );
++      await afterFrameAndTasks();
++    });
++    await act(async () => {
++      hook.result.current.paging.press();
++      await afterFrameAndTasks();
++    });
++    expect(asked, "the trimmed list asked for no page again").toEqual(["0", "50", "50"]);
++  } finally {
++    hook.unmount();
++    client.clear();
++  }
++});
++
++test("the review's case: a live event prepended to the drawn page sends no older page again", async () => {
++  layOutRows(ROW_PX);
++  const asked: (number | null)[] = [];
++  const key = "CORE-1";
++  const first = Array.from({ length: 200 }, (_, index) => ({ issue_key: key, seq: 200 - index }));
++  const query = infiniteQueryOptions({
++    getNextPageParam: (page: { issue_key: string; seq: number }[]) =>
++      page.length >= 200 ? page.at(-1)?.seq : undefined,
++    initialPageParam: null as number | null,
++    queryFn: ({ pageParam }) => {
++      asked.push(pageParam);
++      if (pageParam !== null) throw new Error("the older page is unavailable");
++      return Promise.resolve(first);
++    },
++    queryKey: ["events", key] as const,
++  });
++  const client = new QueryClient({
++    defaultOptions: {
++      queries: {
++        gcTime: Number.POSITIVE_INFINITY,
++        retry: false,
++        staleTime: Number.POSITIVE_INFINITY,
++      },
++    },
++  });
++  function Fixture(): ReactNode {
++    const read = useInfiniteQuery(query);
++    const after = queryContinuation(client, query, String, read, ONE_POPULATION);
++    const rows = read.data?.pages[0]?.slice(-5) ?? [];
++    return (
++      <RowWindow
++        after={after}
++        estimate={() => ROW_PX}
++        label="Issue activity"
++        rowKey={(row) => String(row.seq)}
++        rows={rows}
++        words={{
++          loading: "Loading older",
++          more: "Load older",
++          refused: "Could not load older activity.",
++          retry: "Retry",
++        }}
++      >
++        {(row) => <Row name={String(row.seq)} />}
++      </RowWindow>
++    );
++  }
++  await client.fetchInfiniteQuery(query);
++  const view = render(
++    <QueryClientProvider client={client}>
++      <Fixture />
++    </QueryClientProvider>
++  );
++
++  try {
++    await afterFrameAndTasks();
++    expect(asked).toEqual([null, 1]);
++    await act(async () => {
++      client.setQueryData(query.queryKey, (held) =>
++        held === undefined
++          ? held
++          : {
++              pageParams: held.pageParams,
++              pages: [
++                [{ issue_key: key, seq: 201 }, ...(held.pages[0] ?? [])],
++                ...held.pages.slice(1),
++              ],
++            }
++      );
++      await afterFrameAndTasks();
++    });
++    expect(asked, "a live event sent the refused older page again").toEqual([null, 1]);
++  } finally {
++    view.unmount();
++    client.clear();
++  }
++});
++
++test("a list that holds another population under one query key reads as another list", async () => {
++  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  const query = infiniteQueryOptions({
++    getNextPageParam: () => "50",
++    initialPageParam: "0",
++    queryFn: ({ pageParam }) => Promise.resolve({ fallback: pageParam !== "0", items: [] }),
++    queryKey: ["cell", "todo"] as const,
++  });
++  await client.fetchInfiniteQuery(query);
++  const continuationOf = (population: string) =>
++    queryContinuation(
++      client,
++      query,
++      String,
++      {
++        data: client.getQueryData(query.queryKey),
++        fetchNextPage: async () => ({ isFetchNextPageError: false }),
++        fetchStatus: "idle",
++      },
++      () => population
++    );
++
++  expect(continuationOf("claimed").live.read().of).not.toBe(
++    continuationOf("unclaimed").live.read().of
++  );
++  expect(continuationOf("claimed").population).toBe(continuationOf("claimed").live.read().of);
++  client.clear();
++});
++
++test("the review's case: a press from the committed list cannot page a population it has not seen", async () => {
++  const asked: string[] = [];
++  const query = infiniteQueryOptions({
++    getNextPageParam: () => "50",
++    initialPageParam: "0",
++    queryFn: ({ pageParam }) => {
++      asked.push(`takeable:${pageParam}`);
++      return Promise.resolve({ population: "takeable" });
++    },
++    queryKey: ["cell", "retro"] as const,
++  });
++  const client = new QueryClient({
++    defaultOptions: {
++      queries: {
++        gcTime: Number.POSITIVE_INFINITY,
++        retry: false,
++        staleTime: Number.POSITIVE_INFINITY,
++      },
++    },
++  });
++  const wrapper = ({ children }: { children: ReactNode }) => (
++    <QueryClientProvider client={client}>{children}</QueryClientProvider>
++  );
++  await client.fetchInfiniteQuery(query);
++  const hook = renderHook(
++    () => {
++      const data = useInfiniteQuery(query);
++      const after = queryContinuation(
++        client,
++        query,
++        String,
++        data,
++        (page) => page?.population ?? ""
++      );
++      return { ...useRowWindow({ after, estimate: () => ROW_PX, keys: ["row-1"] }), after };
++    },
++    { wrapper }
++  );
++  const scheduled: (() => void)[] = [];
++  notifyManager.setScheduler((work) => scheduled.push(work));
++
++  try {
++    expect(hook.result.current.after.population.endsWith("|takeable")).toBe(true);
++    await act(async () => {
++      client.setQueryData(query.queryKey, (held) =>
++        held === undefined ? held : { ...held, pages: [{ population: "unclaimed" }] }
++      );
++      await afterFrameAndTasks();
++    });
++    const before = [...asked];
++    await act(async () => {
++      hook.result.current.paging.press();
++      await afterFrameAndTasks();
++    });
++    expect(asked, "a press from the drawn list paged a population it never saw").toEqual(before);
++    await act(async () => {
++      for (const work of scheduled.splice(0)) work();
++      await afterFrameAndTasks();
++    });
++    expect(hook.result.current.after.population.endsWith("|unclaimed")).toBe(true);
++  } finally {
++    notifyManager.setScheduler((work) => work());
++    hook.unmount();
++    client.clear();
++  }
++});
+diff --git a/packages/dispatch/web/src/components/RowWindow.tsx b/packages/dispatch/web/src/components/RowWindow.tsx
+index bb9e1ccc8567dd48bbf1ab8b6ed6f6affbb2e4d5..f7ecc67f7c71df2cd8839d2d25fb3cc843c88456 100644
+--- a/packages/dispatch/web/src/components/RowWindow.tsx
++++ b/packages/dispatch/web/src/components/RowWindow.tsx
+@@ -145,27 +145,30 @@ export function useRowWindow({
+ 
+   const visibleEnd = virtualizer.range?.endIndex;
+   const readAhead = visibleEnd !== undefined && visibleEnd + overscan >= keys.length - 1;
+-  const paging = useRef(pagingStart(after?.cursor));
++  const paging = useRef(pagingStart(after?.cursor, after?.live.read().of));
++  const loadedPages = useRef(0);
+   const [, rerender] = useReducer((count: number) => count + 1, 0);
+   const latest = useRef(after);
+   latest.current = after;
+-  const committed = useRef<{ drawn: boolean; cursor: string | undefined }>({
++  const committed = useRef<{ drawn: boolean; cursor: string | undefined; of: string | undefined }>({
+     cursor: undefined,
+     drawn: false,
++    of: undefined,
+   });
+   const send = useCallback(function send(event: PagingEvent): void {
+     const before = paging.current;
+     const stepped = pagingStep(before, event);
+     paging.current = stepped.state;
+-    const { request } = stepped;
+-    if (request !== undefined) {
++    const { id, request } = stepped;
++    if (request !== undefined && id !== undefined) {
+       const read = latest.current?.load;
++      const of = stepped.state.of;
+       if (read === undefined) {
+-        send({ cursor: request, outcome: "failed", type: "settled" });
++        send({ cursor: request, id, of, outcome: "failed", type: "settled" });
+       } else {
+-        read(request).then(
+-          (outcome) => send({ cursor: request, outcome, type: "settled" }),
+-          () => send({ cursor: request, outcome: "failed", type: "settled" })
++        read(request, of).then(
++          (outcome) => send({ cursor: request, id, of, outcome, type: "settled" }),
++          () => send({ cursor: request, id, of, outcome: "failed", type: "settled" })
+         );
+       }
+     }
+@@ -175,30 +178,50 @@ export function useRowWindow({
+     function observe(): void {
+       const live = latest.current?.live.read();
+       if (live === undefined) return;
+-      const drawn = committed.current.drawn && committed.current.cursor === live.cursor;
++      const drawn =
++        committed.current.drawn &&
++        committed.current.of === live.of &&
++        committed.current.cursor === live.cursor;
+       const seen = paging.current;
++      const replaced = live.loaded < loadedPages.current;
++      loadedPages.current = live.loaded;
+       if (
++        !replaced &&
+         !seen.waiting &&
++        live.of === seen.of &&
+         drawn === seen.drawn &&
+         live.query === seen.query &&
+         live.cursor === seen.cursor
+       ) {
+         return;
+       }
+-      send({ cursor: live.cursor, drawn, query: live.query, type: "observed" });
++      send({
++        cursor: live.cursor,
++        drawn,
++        of: live.of,
++        query: live.query,
++        replaced,
++        type: "observed",
++      });
+     },
+     [send]
+   );
+   const liveKey = after?.live.key;
+   useEffect(() => {
+     if (liveKey === undefined) return;
+-    return latest.current?.live.subscribe(() => queueMicrotask(observe));
++    return latest.current?.live.subscribe((landedPages) => {
++      // A refresh can trim a page inside the very notification that appends it.
++      if (landedPages !== undefined && landedPages > loadedPages.current) {
++        loadedPages.current = landedPages;
++      }
++      queueMicrotask(observe);
++    });
+   }, [liveKey, observe]);
+   useEffect(() => {
+     if (after === undefined) return;
+     const lastRow = list.current?.querySelector(`:scope > [data-index="${keys.length - 1}"]`);
+     const drawn = readAhead && lastRow != null && lastRow.getBoundingClientRect().height > 0;
+-    committed.current = { cursor: after.cursor, drawn };
++    committed.current = { cursor: after.cursor, drawn, of: after.population };
+     observe();
+   });
+ 
+@@ -214,7 +237,13 @@ export function useRowWindow({
+     paging: {
+       press: () => {
+         const live = latest.current?.live.read();
+-        if (live === undefined || committed.current.cursor !== live.cursor) return;
++        if (
++          live === undefined ||
++          committed.current.of !== live.of ||
++          committed.current.cursor !== live.cursor
++        ) {
++          return;
++        }
+         observe();
+         send({ type: paging.current.refused ? "retry" : "show-more" });
+       },
+diff --git a/packages/dispatch/web/src/components/row-paging.test.ts b/packages/dispatch/web/src/components/row-paging.test.ts
+index 8fedae6eb64aaf071588e780e34f46c8be95310d..4ac0b4c18f345593b806ec618e6666498852a593 100644
+--- a/packages/dispatch/web/src/components/row-paging.test.ts
++++ b/packages/dispatch/web/src/components/row-paging.test.ts
+@@ -4,13 +4,14 @@ import {
+   type PagingEvent,
+   type PagingQuery,
+   type PagingState,
++  pagingShown,
+   pagingStart,
+   pagingStep,
+ } from "./row-paging";
+ 
+ interface Rules<State> {
+   readonly name: string;
+-  readonly start: (cursor: string | undefined) => State;
++  readonly start: (cursor: string | undefined, of?: string) => State;
+   readonly step: (
+     state: State,
+     event: PagingEvent
+@@ -83,6 +84,10 @@ const keptAtCc842b86: Rules<Kept> = {
+ type Shown = "more" | "loading" | "failed" | "end";
+ 
+ class Spec {
++  of: string | undefined;
++  inFlightId: number | undefined;
++  sent = 0;
++  readonly flown: { cursor: string; id: number; of: string | undefined }[] = [];
+   cursor: string | undefined;
+   drawn = false;
+   query: PagingQuery = "idle";
+@@ -108,15 +113,33 @@ class Spec {
+         return this.shown() === "more";
+       case "retry":
+         return this.shown() === "failed";
+-      case "settled":
+-        return this.inFlight !== undefined && event.cursor === this.inFlight;
++      default:
++        if (event.of === this.of && event.id === this.inFlightId) {
++          return this.inFlight !== undefined && event.cursor === this.inFlight;
++        }
++        return this.flown.some(
++          (gone) => gone.of === event.of && gone.id === event.id && gone.cursor === event.cursor
++        );
+     }
+   }
+ 
+   apply(event: PagingEvent): void {
+     switch (event.type) {
+       case "observed":
+-        if (event.cursor !== this.cursor) this.pressed = undefined;
++        if (event.of !== this.of || event.replaced) {
++          if (this.inFlight !== undefined && this.inFlightId !== undefined) {
++            this.flown.push({ cursor: this.inFlight, id: this.inFlightId, of: this.of });
++          }
++          this.of = event.of;
++          this.asked.clear();
++          this.pressed = undefined;
++          this.refused = false;
++          this.inFlight = undefined;
++          this.inFlightId = undefined;
++          this.inFlightByPress = false;
++        } else if (event.cursor !== this.cursor) {
++          this.pressed = undefined;
++        }
+         this.cursor = event.cursor;
+         this.drawn = event.drawn;
+         this.query = event.query;
+@@ -131,7 +154,9 @@ class Spec {
+         this.pressed = this.cursor;
+         break;
+       case "settled":
++        if (event.of !== this.of || event.id !== this.inFlightId) break;
+         this.inFlight = undefined;
++        this.inFlightId = undefined;
+         if (event.outcome === "skipped") {
+           this.asked.delete(`${this.attempt}:${event.cursor}`);
+           this.pressed = this.inFlightByPress ? event.cursor : undefined;
+@@ -205,7 +230,9 @@ function judge<State>(rules: Rules<State>, events: readonly PagingEvent[]): Verd
+         };
+       }
+       spec.asked.add(`${spec.attempt}:${request}`);
++      spec.sent += 1;
+       spec.inFlight = request;
++      spec.inFlightId = spec.sent;
+       spec.inFlightByPress = spec.pressed === request;
+       spec.pressed = undefined;
+     } else if (spec.wants()) {
+@@ -238,6 +265,7 @@ function seeded(seed: number): () => number {
+ }
+ 
+ const CURSORS = [undefined, "1", "2", "3", "4", "5"] as const;
++const LISTS = [undefined, "A", "B"] as const;
+ const QUERIES: readonly PagingQuery[] = ["idle", "idle", "fetching", "paused"];
+ 
+ function sequence<State>(rules: Rules<State>, seed: number, length: number): PagingEvent[] {
+@@ -252,7 +280,9 @@ function sequence<State>(rules: Rules<State>, seed: number, length: number): Pag
+       {
+         cursor: random() < 0.6 ? spec.cursor : pick(CURSORS),
+         drawn: random() < 0.6,
++        of: random() < 0.85 ? spec.of : pick(LISTS),
+         query: pick(QUERIES),
++        replaced: random() < 0.1,
+         type: "observed",
+       },
+     ];
+@@ -261,9 +291,21 @@ function sequence<State>(rules: Rules<State>, seed: number, length: number): Pag
+     if (spec.inFlight !== undefined) {
+       offered.push({
+         cursor: spec.inFlight,
++        id: spec.inFlightId ?? 0,
++        of: spec.of,
+         outcome: pick(["landed", "failed", "skipped"] as const),
+         type: "settled",
+       });
++      if (spec.flown.length > 0 && random() < 0.25) {
++        const stale = pick(spec.flown);
++        offered.push({
++          cursor: stale.cursor,
++          id: stale.id,
++          of: stale.of,
++          outcome: pick(["landed", "failed", "skipped"] as const),
++          type: "settled",
++        });
++      }
+     }
+     const event = pick(offered);
+     events.push(event);
+@@ -272,7 +314,9 @@ function sequence<State>(rules: Rules<State>, seed: number, length: number): Pag
+     state = stepped.state;
+     if (stepped.request !== undefined) {
+       spec.asked.add(`${spec.attempt}:${stepped.request}`);
++      spec.sent += 1;
+       spec.inFlight = stepped.request;
++      spec.inFlightId = spec.sent;
+       spec.inFlightByPress = spec.pressed === stepped.request;
+       spec.pressed = undefined;
+     }
+@@ -353,7 +397,7 @@ test("the model offers only the controls the list draws: no press while loading
+   expect(judge(reducer, [{ type: "retry" }])).toBe("invalid");
+   expect(
+     judge(reducer, [
+-      { cursor: "1", drawn: false, query: "idle", type: "observed" },
++      { cursor: "1", drawn: false, of: "A", query: "idle", replaced: false, type: "observed" },
+       { type: "retry" },
+     ])
+   ).toBe("invalid");
+@@ -375,12 +419,12 @@ test("the model finds cc842b86's paging asking again after a refused page (I2),
+ 
+ test("the review's case: after a failed Retry the reducer asks for nothing until the next Retry", () => {
+   const events: PagingEvent[] = [
+-    { cursor: "1", drawn: true, query: "idle", type: "observed" },
+-    { cursor: "1", outcome: "failed", type: "settled" },
+-    { cursor: "3", drawn: true, query: "idle", type: "observed" },
++    { cursor: "1", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
++    { cursor: "1", id: 1, of: "A", outcome: "failed", type: "settled" },
++    { cursor: "3", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
+     { type: "retry" },
+-    { cursor: "3", outcome: "failed", type: "settled" },
+-    { cursor: "3", drawn: true, query: "idle", type: "observed" },
++    { cursor: "3", id: 2, of: "A", outcome: "failed", type: "settled" },
++    { cursor: "3", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
+   ];
+   let state = pagingStart(undefined);
+   const requests: string[] = [];
+@@ -397,10 +441,10 @@ test("the review's case: after a failed Retry the reducer asks for nothing until
+ 
+ test("a load the live check skipped leaves its cursor askable at the next observation, where cc842b86 counted it as landed", () => {
+   const events: PagingEvent[] = [
+-    { cursor: "1", drawn: true, query: "idle", type: "observed" },
+-    { cursor: "1", outcome: "skipped", type: "settled" },
+-    { cursor: "3", drawn: false, query: "idle", type: "observed" },
+-    { cursor: "1", drawn: true, query: "idle", type: "observed" },
++    { cursor: "1", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
++    { cursor: "1", id: 1, of: "A", outcome: "skipped", type: "settled" },
++    { cursor: "3", drawn: false, of: "A", query: "idle", replaced: false, type: "observed" },
++    { cursor: "1", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
+   ];
+   let state = pagingStart(undefined);
+   const requests: string[] = [];
+@@ -414,3 +458,167 @@ test("a load the live check skipped leaves its cursor askable at the next observ
+   const legacy = judge(keptAtCc842b86, events);
+   expect(typeof legacy === "object" ? legacy.invariant : legacy).toBe("I5");
+ });
++
++function requestsOf(events: readonly PagingEvent[]): string[] {
++  let state = pagingStart(undefined, "A");
++  const requests: string[] = [];
++  for (const event of events) {
++    const stepped = pagingStep(state, event);
++    state = stepped.state;
++    if (stepped.request !== undefined) requests.push(stepped.request);
++  }
++  return requests;
++}
++
++test("the review's case: a changed filter leaves the same window, and its next page is read for the new list", () => {
++  const events: PagingEvent[] = [
++    { cursor: "50", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
++    { cursor: "50", id: 1, of: "A", outcome: "landed", type: "settled" },
++    { cursor: "100", drawn: false, of: "A", query: "idle", replaced: false, type: "observed" },
++    { cursor: "50", drawn: true, of: "B", query: "idle", replaced: false, type: "observed" },
++  ];
++  expect(requestsOf(events)).toEqual(["50", "50"]);
++  expect(judge(reducer, events)).toBeUndefined();
++});
++
++test("the review's case: Load more on a changed filter is not taken for the old list's request", () => {
++  const events: PagingEvent[] = [
++    { cursor: "50", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
++    { cursor: "50", id: 1, of: "A", outcome: "landed", type: "settled" },
++    { cursor: "50", drawn: false, of: "B", query: "idle", replaced: false, type: "observed" },
++    { type: "show-more" },
++  ];
++  expect(requestsOf(events)).toEqual(["50", "50"]);
++});
++
++test("a page that lands for the list the window has left is not taken for the new list", () => {
++  const events: PagingEvent[] = [
++    { cursor: "50", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
++    { cursor: "50", drawn: true, of: "B", query: "idle", replaced: false, type: "observed" },
++    { cursor: "50", id: 1, of: "A", outcome: "landed", type: "settled" },
++    { cursor: "50", drawn: true, of: "B", query: "idle", replaced: false, type: "observed" },
++  ];
++  expect(requestsOf(events)).toEqual(["50", "50"]);
++});
++
++test("the review's case: a write that leaves one page makes that page's cursor askable again", () => {
++  const events: PagingEvent[] = [
++    { cursor: "50", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
++    { cursor: "50", id: 1, of: "A", outcome: "landed", type: "settled" },
++    { cursor: "100", drawn: false, of: "A", query: "idle", replaced: false, type: "observed" },
++    { cursor: "50", drawn: true, of: "A", query: "idle", replaced: true, type: "observed" },
++  ];
++  expect(requestsOf(events)).toEqual(["50", "50"]);
++  expect(judge(reducer, events)).toBeUndefined();
++});
++
++test("the review's case: a page that failed for one list leaves another list's same cursor alone", () => {
++  let state = pagingStart(undefined, "A", 1);
++  const requests: string[] = [];
++  for (const event of [
++    { cursor: "50", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
++    { cursor: "50", drawn: true, of: "B", query: "idle", replaced: false, type: "observed" },
++    { cursor: "50", id: 1, of: "A", outcome: "failed", type: "settled" },
++  ] as PagingEvent[]) {
++    const stepped = pagingStep(state, event);
++    state = stepped.state;
++    if (stepped.request !== undefined) requests.push(stepped.request);
++  }
++  expect(requests).toEqual(["50", "50"]);
++  expect(pagingShown(state), "list A's failure put list B into Retry").toBe("loading");
++});
++
++test("the review's case: a superseded request settles nothing for the visit that followed it", () => {
++  let state = pagingStart(undefined, "A");
++  const requests: { cursor: string; id: number }[] = [];
++  for (const event of [
++    { cursor: "50", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
++    { cursor: "50", drawn: true, of: "B", query: "idle", replaced: false, type: "observed" },
++    { cursor: "50", drawn: true, of: "A", query: "idle", replaced: false, type: "observed" },
++    { cursor: "50", id: 1, of: "A", outcome: "failed", type: "settled" },
++  ] as PagingEvent[]) {
++    const stepped = pagingStep(state, event);
++    state = stepped.state;
++    if (stepped.request !== undefined && stepped.id !== undefined) {
++      requests.push({ cursor: stepped.request, id: stepped.id });
++    }
++  }
++  expect(requests.map(({ id }) => id)).toEqual([1, 2, 3]);
++  expect(pagingShown(state), "the first visit's failure put the later visit into Retry").toBe(
++    "loading"
++  );
++});
++
++// The reviewer's case, at the reducer that owns cursor progress: a page the reader pressed for
++// is cancelled by a refresh and never arrives, and the page count does not change. The cursor
++// must become askable again, or Load more is inert for good.
++test("a cancelled page that never arrived leaves its cursor askable", () => {
++  let state = pagingStart("page-2", "CORE");
++  const press = pagingStep(state, { type: "show-more" });
++  state = press.state;
++  expect(press.request, "the press did not ask for the page").toBe("page-2");
++  expect(state.asked, "the asked cursor was not recorded").toContain("page-2");
++  // The refresh cancels it: no page landed, so load() reports it skipped.
++  const released = pagingStep(state, {
++    cursor: "page-2",
++    id: press.id as number,
++    of: "CORE",
++    outcome: "skipped",
++    type: "settled",
++  });
++  expect(
++    released.state.asked,
++    "the cancelled cursor stayed marked as asked, so Load more can never ask again"
++  ).not.toContain("page-2");
++  expect(
++    released.state.pressed,
++    "the reader's own press was forgotten when their page was cancelled"
++  ).toBe("page-2");
++  expect(released.state.inFlight, "the cancelled request is still held in flight").toBeUndefined();
++});
++
++// A completion that arrives late must not release the request that replaced it: the reader
++// pressed again, and that newer request owns the cursor now.
++test("a late settlement releases no newer request for the same cursor", () => {
++  let state = pagingStart("page-2", "CORE");
++  const first = pagingStep(state, { type: "show-more" });
++  state = first.state;
++  const firstId = first.id as number;
++  // The first request is cancelled and the reader presses again, so a second request is issued.
++  state = pagingStep(state, {
++    cursor: "page-2",
++    id: firstId,
++    of: "CORE",
++    outcome: "skipped",
++    type: "settled",
++  }).state;
++  // The reader's press survived the cancellation, so the window re-issues as soon as it looks
++  // again: that is the second request, and it now owns the cursor.
++  const second = pagingStep(state, {
++    cursor: "page-2",
++    drawn: true,
++    of: "CORE",
++    query: "idle",
++    replaced: false,
++    type: "observed",
++  });
++  state = second.state;
++  expect(second.request, "the cancelled page was never asked for again").toBe("page-2");
++  expect(second.id, "the re-issue reused the cancelled request's identity").not.toBe(firstId);
++  expect(state.inFlightId, "the second request is not the one in flight").toBe(second.id);
++  // Now the FIRST request's completion finally arrives. It belongs to nobody.
++  const stale = pagingStep(state, {
++    cursor: "page-2",
++    id: firstId,
++    of: "CORE",
++    outcome: "landed",
++    type: "settled",
++  });
++  expect(
++    stale.state.inFlightId,
++    "a delayed completion released the newer request for the same cursor"
++  ).toBe(second.id);
++  expect(stale.state.inFlight, "the newer request was cleared by a stale completion").toBe(
++    "page-2"
++  );
++});
+diff --git a/packages/dispatch/web/src/components/row-paging.ts b/packages/dispatch/web/src/components/row-paging.ts
+index ea624868f811f2cef4fe07ac8cabda28b4945f09..0b269144d8d61c79cb8655f8e7dbb79e5564aa43 100644
+--- a/packages/dispatch/web/src/components/row-paging.ts
++++ b/packages/dispatch/web/src/components/row-paging.ts
+@@ -5,12 +5,15 @@ export type PagingQuery = "idle" | "fetching" | "paused";
+ export type PagingOutcome = "landed" | "failed" | "skipped";
+ 
+ export interface PagingState {
++  readonly of: string | undefined;
+   readonly cursor: string | undefined;
++  readonly sent: number;
+   readonly drawn: boolean;
+   readonly query: PagingQuery;
+   readonly attempt: number;
+   readonly asked: readonly string[];
+   readonly inFlight: string | undefined;
++  readonly inFlightId: number | undefined;
+   readonly inFlightByPress: boolean;
+   readonly refused: boolean;
+   readonly pressed: string | undefined;
+@@ -20,20 +23,29 @@ export interface PagingState {
+ export type PagingEvent =
+   | {
+       readonly type: "observed";
++      readonly of: string | undefined;
++      readonly replaced: boolean;
+       readonly drawn: boolean;
+       readonly query: PagingQuery;
+       readonly cursor: string | undefined;
+     }
+   | { readonly type: "show-more" }
+   | { readonly type: "retry" }
+-  | { readonly type: "settled"; readonly cursor: string; readonly outcome: PagingOutcome };
++  | {
++      readonly type: "settled";
++      readonly of: string | undefined;
++      readonly id: number;
++      readonly cursor: string;
++      readonly outcome: PagingOutcome;
++    };
+ 
+ export interface PagingStep {
+   readonly state: PagingState;
+   readonly request: string | undefined;
++  readonly id: number | undefined;
+ }
+ 
+-export function pagingStart(cursor: string | undefined): PagingState {
++export function pagingStart(cursor: string | undefined, of?: string, sent = 0): PagingState {
+   return {
+     asked: [],
+     attempt: 0,
+@@ -41,9 +53,12 @@ export function pagingStart(cursor: string | undefined): PagingState {
+     drawn: false,
+     inFlight: undefined,
+     inFlightByPress: false,
++    inFlightId: undefined,
++    of,
+     pressed: undefined,
+     query: "idle",
+     refused: false,
++    sent,
+     waiting: false,
+   };
+ }
+@@ -51,6 +66,13 @@ export function pagingStart(cursor: string | undefined): PagingState {
+ function absorb(state: PagingState, event: PagingEvent): PagingState {
+   switch (event.type) {
+     case "observed": {
++      if (event.of !== state.of || event.replaced) {
++        return {
++          ...pagingStart(event.cursor, event.of, state.sent),
++          drawn: event.drawn,
++          query: event.query,
++        };
++      }
+       const moved = event.cursor !== state.cursor;
+       if (!moved && !state.waiting && event.drawn === state.drawn && event.query === state.query) {
+         return state;
+@@ -79,8 +101,9 @@ function absorb(state: PagingState, event: PagingEvent): PagingState {
+         refused: false,
+       };
+     case "settled": {
++      if (event.of !== state.of || event.id !== state.inFlightId) return state;
+       if (state.inFlight === undefined || state.inFlight !== event.cursor) return state;
+-      const done = { ...state, inFlight: undefined, inFlightByPress: false };
++      const done = { ...state, inFlight: undefined, inFlightByPress: false, inFlightId: undefined };
+       switch (event.outcome) {
+         case "landed":
+           return { ...done, pressed: undefined, refused: false };
+@@ -113,15 +136,21 @@ export function pagingWants(state: PagingState): boolean {
+ 
+ export function pagingStep(state: PagingState, event: PagingEvent): PagingStep {
+   const next = absorb(state, event);
+-  if (!pagingWants(next) || next.cursor === undefined) return { request: undefined, state: next };
++  if (!pagingWants(next) || next.cursor === undefined) {
++    return { id: undefined, request: undefined, state: next };
++  }
++  const id = next.sent + 1;
+   return {
++    id,
+     request: next.cursor,
+     state: {
+       ...next,
+       asked: [...next.asked, next.cursor],
+       inFlight: next.cursor,
+       inFlightByPress: next.pressed === next.cursor,
++      inFlightId: id,
+       pressed: undefined,
++      sent: id,
+     },
+   };
+ }
+@@ -158,15 +187,25 @@ export function nextCursorOf<Page, Param>(
+ 
+ export interface LiveContinuation {
+   readonly key: string;
+-  readonly read: () => { readonly cursor: string | undefined; readonly query: PagingQuery };
+-  readonly subscribe: (listener: () => void) => () => void;
++  readonly read: () => {
++    readonly cursor: string | undefined;
++    readonly loaded: number;
++    readonly of: string;
++    readonly query: PagingQuery;
++  };
++  readonly subscribe: (listener: (landedPages?: number) => void) => () => void;
+ }
+ 
++export const ONE_POPULATION = Symbol("one population");
++
++export type OnePopulation = typeof ONE_POPULATION;
++
+ export interface QueryContinuation {
+   readonly cursor: string | undefined;
++  readonly population: string;
+   readonly query: PagingQuery;
+   readonly live: LiveContinuation;
+-  readonly load: (cursor: string) => Promise<PagingOutcome>;
++  readonly load: (cursor: string, of: string | undefined) => Promise<PagingOutcome>;
+ }
+ 
+ export function queryContinuation<Page, Param>(
+@@ -185,32 +224,49 @@ export function queryContinuation<Page, Param>(
+     readonly data: InfinitePages<Page, unknown> | undefined;
+     readonly fetchStatus: PagingQuery;
+     readonly fetchNextPage: () => Promise<{ readonly isFetchNextPageError: boolean }>;
+-  }
++  },
++  population: OnePopulation | ((page: Page | undefined) => string)
+ ): QueryContinuation {
+   const cache = queryClient.getQueryCache();
+-  const read = () => ({
+-    cursor: nextCursorOf(
+-      queryClient.getQueryData<InfinitePages<Page, unknown>>(options.queryKey),
+-      options.getNextPageParam,
+-      cursorOf
+-    ),
+-    query: queryClient.getQueryState(options.queryKey)?.fetchStatus ?? "idle",
+-  });
++  const key = JSON.stringify(options.queryKey);
++  const identity = (first: Page | undefined) =>
++    population === ONE_POPULATION ? key : `${key}|${population(first)}`;
++  const read = () => {
++    const held = queryClient.getQueryData<InfinitePages<Page, unknown>>(options.queryKey);
++    return {
++      cursor: nextCursorOf(held, options.getNextPageParam, cursorOf),
++      loaded: held?.pages.length ?? 0,
++      of: identity(held?.pages[0] as Page | undefined),
++      query: queryClient.getQueryState(options.queryKey)?.fetchStatus ?? "idle",
++    };
++  };
+   return {
+     cursor: nextCursorOf(rendered.data, options.getNextPageParam, cursorOf),
++    population: identity(rendered.data?.pages[0] as Page | undefined),
+     live: {
+-      key: JSON.stringify(options.queryKey),
++      key,
+       read,
+       subscribe: (listener) =>
+         cache.subscribe((event) => {
+-          if (event.query === cache.find({ exact: true, queryKey: options.queryKey })) listener();
++          if (event.query !== cache.find({ exact: true, queryKey: options.queryKey })) return;
++          if (event.type === "updated" && event.action.type === "success") {
++            const landed = event.action.data as InfinitePages<Page, unknown>;
++            listener(landed.pages.length);
++          } else {
++            listener();
++          }
+         }),
+     },
+-    load: async (cursor) => {
++    load: async (cursor, of) => {
+       const live = read();
+-      if (live.query !== "idle" || live.cursor !== cursor) return "skipped";
++      if (live.query !== "idle" || live.cursor !== cursor || live.of !== of) return "skipped";
+       const result = await rendered.fetchNextPage();
+-      return result.isFetchNextPageError ? "failed" : "landed";
++      if (result.isFetchNextPageError) return "failed";
++      const held = queryClient.getQueryData<InfinitePages<Page, Param>>(options.queryKey);
++      const param = held?.pageParams[live.loaded];
++      return param != null && cursorOf(param) === cursor && identity(held?.pages[0]) === of
++        ? "landed"
++        : "skipped";
+     },
+     query: rendered.fetchStatus,
+   };
+diff --git a/packages/dispatch/web/src/features/activity/ActivityTab.tsx b/packages/dispatch/web/src/features/activity/ActivityTab.tsx
+index 022f777d43fc54b678d9a5b607e6cf1b09ba673b..9091ee9a894e187ce6fa05298fce76301198ff99 100644
+--- a/packages/dispatch/web/src/features/activity/ActivityTab.tsx
++++ b/packages/dispatch/web/src/features/activity/ActivityTab.tsx
+@@ -12,7 +12,7 @@ import type { UserState } from "../../api/types";
+ import { Timestamp } from "../../components/list/age";
+ import { PinButton } from "../../components/PinButton";
+ import { RowWindow, useWindowRow } from "../../components/RowWindow";
+-import { queryContinuation } from "../../components/row-paging";
++import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
+ import { newDividerLine, textMutedOnCanvas } from "../../theme/classes";
+ import { dangerText, linkText } from "../../theme/shell-classes";
+ import { writePin } from "../issue/pin-write";
+@@ -134,7 +134,7 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
+       }),
+     [events, issueState.last_read_seq, today]
+   );
+-  const after = queryContinuation(queryClient, query, String, log);
++  const after = queryContinuation(queryClient, query, String, log, ONE_POPULATION);
+ 
+   const togglePin = (eventId: number) =>
+     writePin(queryClient, issueKey, (dismissed) => ({

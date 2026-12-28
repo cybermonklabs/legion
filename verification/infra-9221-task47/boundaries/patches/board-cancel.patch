@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/project/IssueBoard.tsx b/packages/dispatch/web/src/features/project/IssueBoard.tsx
+index 73453237308e499bee6017e61b23209e68f2b07a..b3db92181a1edb67a25d27c821c4e2338707da92 100644
+--- a/packages/dispatch/web/src/features/project/IssueBoard.tsx
++++ b/packages/dispatch/web/src/features/project/IssueBoard.tsx
+@@ -666,6 +666,7 @@ export function IssueBoard({
+   useEffect(() => {
+     const settle = (event: FocusEvent) => {
+       const target = event.target;
++      if (target !== nextFocus.current?.held) nextFocus.current = null;
+       neighbourPress.current = null;
+       if (!(target instanceof HTMLElement) || focusOnDocument()) return;
+       const claim = moveFocus.current;

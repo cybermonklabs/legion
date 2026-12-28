@@ -1,0 +1,2707 @@
+diff --git a/packages/contracts/.changes/unreleased/INFRA-9221-Changed-20261227-083433.yaml b/packages/contracts/.changes/unreleased/INFRA-9221-Changed-20261227-083433.yaml
+new file mode 100644
+index 0000000000000000000000000000000000000000..6f02e6f04c8d1e8d81ea8f38936e680d5842c0d6
+--- /dev/null
++++ b/packages/contracts/.changes/unreleased/INFRA-9221-Changed-20261227-083433.yaml
+@@ -0,0 +1,6 @@
++kind: Changed
++body: |-
++  The project artifacts endpoint accepts an exact name and a continuation cursor. Its response includes `after` only when another row follows. Issue and agent lists still return their existing page shape.
++time: 2026-12-27T08:34:33Z
++custom:
++  Issue: INFRA-9221
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/ArtifactPage.json b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/ArtifactPage.json
+new file mode 100644
+index 0000000000000000000000000000000000000000..4e9d0bf054946fb365983c8057315bdf3f5cc9d7
+--- /dev/null
++++ b/packages/contracts/schemas/dispatch-openapi-v2/components/schemas/ArtifactPage.json
+@@ -0,0 +1,33 @@
++{
++  "additionalProperties": false,
++  "properties": {
++    "after": {
++      "type": "string"
++    },
++    "items": {
++      "items": {
++        "$ref": "#/components/schemas/ArtifactV2"
++      },
++      "type": [
++        "array",
++        "null"
++      ]
++    },
++    "limit": {
++      "type": "integer"
++    },
++    "offset": {
++      "type": "integer"
++    },
++    "total": {
++      "type": "integer"
++    }
++  },
++  "required": [
++    "items",
++    "total",
++    "limit",
++    "offset"
++  ],
++  "type": "object"
++}
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fartifacts.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fartifacts.json
+index 88331c0ba132c9edc49f258cf1b4657a401d8d38..84847aa1b9b13158746277c6aa0aad4f82b73f26 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fartifacts.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Fartifacts.json
+@@ -1,6 +1,6 @@
+ {
+   "get": {
+-    "description": "List a project's documents, files and images, oldest first: its own and its issues' but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=\u003ckey\u003e one issue's. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, of the owners the list holds: one row for an owner that holds one, or more where one document's file name is another's slug or documents share a file name. reference=\u003ctext\u003e keeps standing artifacts of any kind whose id, slug or file name equals the text, in the same order. With issue=none, these are exactly the matching rows of the v1 unlinked=true list, with the same include_deleted value. A retired artifact is always left out of a reference= result. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. A deleted document is left out; include_deleted=true lists it too, with its deleted_at and deleted_by and neither text nor blocks, whatever include= asks, beside issue= or without it, and a value other than true or false is 400 INVALID_QUERY. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; 404 PROJECT_NOT_FOUND for a project that does not exist.",
++    "description": "List a project's documents, files and images, oldest first: its own and its issues' but the issues' specs. issue=none keeps the project's own, which no issue holds, and issue=\u003ckey\u003e one issue's. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, of the owners the list holds: one row for an owner that holds one, or more where one document's file name is another's slug or documents share a file name. reference=\u003ctext\u003e keeps standing artifacts of any kind whose id, slug or file name equals the text, in the same order. With issue=none, these are exactly the matching rows of the v1 unlinked=true list, with the same include_deleted value. A retired artifact is always left out of a reference= result. name=\u003cname\u003e keeps the artifacts of that exact name, of every kind. after=\u003ccreated_at\u003e,\u003cid\u003e keeps the artifacts of this order beyond that place: it is a place in the order, not a row, so a page read this way leaves out no row when a row before it is deleted between two reads, which offset cannot answer, and a cursor whose own row was deleted still names where to carry on. A value that is not a timestamp and a uuid is 400 INVALID_QUERY. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. A deleted document is left out; include_deleted=true lists it too, with its deleted_at and deleted_by and neither text nor blocks, whatever include= asks, beside issue= or without it, and a value other than true or false is 400 INVALID_QUERY. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; 404 PROJECT_NOT_FOUND for a project that does not exist.",
+     "operationId": "getApiV2ProjectsByKeyArtifacts",
+     "parameters": [
+       {
+@@ -59,6 +59,20 @@
+           "type": "string"
+         }
+       },
++      {
++        "name": "name",
++        "in": "query",
++        "schema": {
++          "type": "string"
++        }
++      },
++      {
++        "name": "after",
++        "in": "query",
++        "schema": {
++          "type": "string"
++        }
++      },
+       {
+         "name": "include_deleted",
+         "in": "query",
+@@ -106,7 +120,7 @@
+         "content": {
+           "application/json": {
+             "schema": {
+-              "$ref": "#/components/schemas/PageOfArtifactV2"
++              "$ref": "#/components/schemas/ArtifactPage"
+             }
+           }
+         }
+diff --git a/packages/dispatch/AGENTS.md b/packages/dispatch/AGENTS.md
+index abd2da92165657d394be3f9b8189df6eb6846f75..e690023ae39894e6755290906260e2b1a4fade6c 100644
+--- a/packages/dispatch/AGENTS.md
++++ b/packages/dispatch/AGENTS.md
+@@ -15,6 +15,7 @@ The repository's `docs/testing/` directory holds the unit test rules; `docs/test
+ 
+ - Read a collection of the server's records that can grow to thousands a page at a time, as the reader reaches the end of what is loaded, and mount one window of it with `components/RowWindow.tsx` (or `useRowWindow` under your own markup), or one page with `components/RowPage.tsx` inside a card, popover or dialog.
+   Reading every page before the reader asks defeats the paged read; keeping earlier rows mounted (a "Show more" that keeps the rows above it), a scroll box and a placeholder per row defeat the window.
++  Say which population your pages hold: `ONE_POPULATION` where the query key holds one set of rows, or a reader of the first page where one key can answer more, as the Board's cell read does when it falls back from the rows a person may take to every unclaimed row. A record of what a list asked for belongs to that population, not to the key.
+ 
+ - Use the shared controls and page address module named in `ARCHITECTURE.md`.
+ 
+diff --git a/packages/dispatch/e2e/create-document-refusals.e2e.ts b/packages/dispatch/e2e/create-document-refusals.e2e.ts
+index b03ef7007a16833ea33843cc82b2e75b0e74ac99..0d70e42dd5c57085a2d0e1b29c3027003e0c07cc 100644
+--- a/packages/dispatch/e2e/create-document-refusals.e2e.ts
++++ b/packages/dispatch/e2e/create-document-refusals.e2e.ts
+@@ -15,9 +15,14 @@ import {
+   getProjectArtifact,
+   listIssueArtifacts,
+   patchIssue,
++  renameArtifact,
+ } from "./api";
+ import { barAction } from "./filters";
++import { watchLiveSockets } from "./live-socket-watch";
++import { sql } from "./psql";
+ import { resetDatabase } from "./reset";
++import { expectMountedRows, readsOf, WINDOW_VIEWPORT } from "./row-window";
++import { expectQueriesSettled, watchApiRequests } from "./traffic";
+ import { signIn } from "./users";
+ 
+ test.beforeEach(async ({ context }) => {
+@@ -176,3 +181,149 @@ test("a project refuses a title it already holds and takes one whose slug is a r
+   await expect(page).toHaveURL("/projects/CORE/documents/plan-md");
+   expect((await getProjectArtifact("CORE", "plan-md")).name).toBe("Plan.md");
+ });
++
++const DOCUMENT_ROW_FLOOR_PX = 40;
++
++const OVERSCAN = 12;
++
++const DOCUMENT_PAGE_ROWS = 50;
++
++const MOST_DOCUMENT_ROWS = Math.ceil(WINDOW_VIEWPORT.height / DOCUMENT_ROW_FLOOR_PX) + 2 * OVERSCAN;
++
++// SLOW(>=2s): 1,000 project documents seeded in SQL and three pages scrolled through.
++test("project Documents mount one window of a thousand documents, and a title held beyond the first page is refused", async ({
++  page,
++}) => {
++  await createProject({ key: "CORE", name: "Core" });
++  await sql(`
++    insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by, created_at)
++    select ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, null, 'CORE',
++           'note-' || n || '-md', 'Note ' || n, 'doc', '{"kind":"user","id":"alice"}',
++           timestamptz '2026-01-01 00:00:00Z' + make_interval(secs => n)
++      from generate_series(1, 1000) n
++  `);
++  await page.setViewportSize(WINDOW_VIEWPORT);
++  const cursors: string[] = [];
++  const order: string[] = [];
++  const listRead = (url: URL) =>
++    url.pathname === "/api/v2/projects/CORE/artifacts" &&
++    url.searchParams.get("issue") === "none" &&
++    !url.searchParams.has("slug") &&
++    !url.searchParams.has("name");
++  const pageRead = (url: URL) =>
++    listRead(url) && url.searchParams.get("limit") === String(DOCUMENT_PAGE_ROWS);
++  page.on("response", async (response) => {
++    if (response.request().method() !== "GET" || !pageRead(new URL(response.url()))) return;
++    const body = (await response.json()) as { after: string; items: { id: string }[] };
++    cursors.push(body.after);
++    order.push(...body.items.map((item) => item.id));
++  });
++  const reads = readsOf(
++    page,
++    (request) => request.method() === "GET" && listRead(new URL(request.url()))
++  );
++
++  await page.goto("/projects/CORE/documents");
++  const mounted = page.locator('section[aria-label="Project documents"] li[aria-label^="Note "]');
++  await expect(mounted.first()).toBeVisible();
++  expect(await mounted.count(), "Documents mount more than one window of rows").toBeLessThanOrEqual(
++    MOST_DOCUMENT_ROWS
++  );
++  const list = page.getByRole("list", { name: "1000 project documents" });
++  await expect.poll(() => order.length).toBe(50);
++  const rows = { key: "data-window-row", rows: '[aria-label="1000 project documents"] > li' };
++  await expectMountedRows(page, { ...rows, max: MOST_DOCUMENT_ROWS, order });
++  expect(reads, "a page was read before the reader reached the end").toHaveLength(1);
++
++  for (const pages of [2, 3]) {
++    const after = cursors.at(-1);
++    expect(after, "the preceding response omitted its continuation").toBeTruthy();
++    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
++    await expect.poll(() => reads.length).toBe(pages);
++    await expect.poll(() => order.length).toBe(pages * 50);
++    const request = reads.at(-1);
++    if (!request) throw new Error("no document page was read");
++    expect(new URL(request.url()).searchParams.get("after")).toBe(after);
++    expect(new Set(order).size, "a document appeared on two pages").toBe(order.length);
++    await expectMountedRows(page, { ...rows, max: MOST_DOCUMENT_ROWS, order });
++  }
++  await expect(list.locator(`[data-window-row="${order[0]}"]`)).toHaveCount(0);
++
++  await page.evaluate(() => window.scrollTo(0, 0));
++  await page.getByRole("button", { name: "New document" }).click();
++  const form = newDocumentForm(page);
++  await form.getByRole("textbox", { name: "Title" }).fill("Note 999");
++  await form.getByRole("button", { name: "Create" }).click();
++  await expect(form.getByRole("alert")).toHaveText(
++    "A document on this project already holds that title: Note 999."
++  );
++});
++
++test("the project document cursor grants no access and cannot change the project or owner", async ({
++  page,
++  playwright,
++}) => {
++  await createProject({ key: "CORE", name: "Core" });
++  await createProject({ key: "OTHER", name: "Other" });
++  const issue = await createIssue({ project: "CORE", title: "Issue owner" });
++  await sql(`
++    insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
++    select owner, project, 'note-' || n, 'Note ' || n, 'doc', '{"kind":"user","id":"alice"}',
++           timestamptz '2026-01-01 00:00:00Z' + make_interval(secs => n)
++      from (values (1, 'CORE', null), (2, 'OTHER', null),
++                   (3, 'CORE', '${issue.key}'), (4, 'CORE', null)) as notes(n, project, owner)
++  `);
++  const list = "/api/v2/projects/CORE/artifacts?issue=none&limit=1";
++  const first = await page.request.get(list);
++  expect(first.status()).toBe(200);
++  const { after, items } = await first.json();
++  expect(items.map((row: { name: string }) => row.name)).toEqual(["Note 1"]);
++  expect(after).toBeTruthy();
++  const next = `${list}&after=${encodeURIComponent(after)}`;
++  const guest = await playwright.request.newContext({ baseURL: dashboardOrigin });
++  try {
++    expect((await guest.get(next)).status()).toBe(401);
++  } finally {
++    await guest.dispose();
++  }
++  expect((await page.request.get(`${list}&after=invalid`)).status()).toBe(400);
++  const second = await page.request.get(next);
++  expect(second.status()).toBe(200);
++  expect(await second.json()).toMatchObject({ items: [{ name: "Note 4" }], total: 2 });
++});
++
++test("open Documents reflects the server's create and rename without a second version", async ({
++  page,
++}) => {
++  await createProject({ key: "CORE", name: "Core" });
++  const traffic = watchApiRequests(page);
++  const sockets = watchLiveSockets(page);
++  const reads = readsOf(page, (request) => {
++    const url = new URL(request.url());
++    return (
++      request.method() === "GET" &&
++      url.pathname === "/api/v2/projects/CORE/artifacts" &&
++      url.searchParams.get("issue") === "none"
++    );
++  });
++  await page.goto("/projects/CORE/documents");
++  await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
++  await expectQueriesSettled(page, traffic, () =>
++    expect(page.getByText("No documents yet.")).toBeVisible()
++  );
++  expect(reads).toHaveLength(1);
++  const { artifact } = await createProjectDocument("CORE", {
++    content: "# Notes\n\nBefore review.\n",
++    name: "Draft",
++  });
++  const draft = page.getByRole("link", { exact: true, name: "Draft" });
++  await expectQueriesSettled(page, traffic, () => expect(draft).toBeVisible());
++  expect(reads).toHaveLength(2);
++  await renameArtifact(artifact.id, { name: "Approved" });
++  await expectQueriesSettled(page, traffic, () =>
++    expect(page.getByRole("link", { exact: true, name: "Approved" })).toBeVisible()
++  );
++  await expect(draft).toHaveCount(0);
++  expect(reads).toHaveLength(3);
++  expect((await getProjectArtifact("CORE", artifact.slug)).versions).toHaveLength(1);
++});
+diff --git a/packages/dispatch/web/src/api/event-refresh.ts b/packages/dispatch/web/src/api/event-refresh.ts
+index 8c3bd843304eb6e58cc8f0f38dc7819ac111c806..62ec10e701273d4e265911caebc9b34a0e4d56ae 100644
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -9,6 +9,7 @@ import { buildDispatchReference, parseNodeReference } from "../features/refs/rou
+ import { issueProject } from "../lib/issue-key";
+ import { isArtifactDeleted } from "./client";
+ import { pageReadRefreshTargets } from "./page-read-refresh";
++import { type DocumentWrite, projectDocumentsTarget } from "./project-documents";
+ import {
+   agentMessagesQuery,
+   architectureSourcesQuery,
+@@ -1119,6 +1120,43 @@ function changesSteps(event: DispatchEvent): boolean {
+   }
+ }
+ 
++// The version a document event announces, by the shape its own producer uses: a new document
++// arrives as artifact.created carrying the whole artifact with its first version
++// (ArtifactCreatedEventPayload), a later write as artifact.version carrying the version alone
++// (ArtifactVersionEventPayload). Every other document event -- rename, removal, restore, retire,
++// a move between owners -- names no version, and a write with no version is never deduplicated.
++function announcedVersion(payload: unknown): number | undefined {
++  if (payload === null || typeof payload !== "object") return undefined;
++  if ("version" in payload) {
++    const named = (payload as { version: unknown }).version;
++    if (named !== null && typeof named === "object" && "number" in named) {
++      const value = (named as { number: unknown }).number;
++      if (typeof value === "number") return value;
++    }
++  }
++  if ("artifact" in payload) {
++    const artifact = (payload as { artifact: unknown }).artifact;
++    if (artifact !== null && typeof artifact === "object" && "versions" in artifact) {
++      const versions = (artifact as { versions: unknown }).versions;
++      const first = Array.isArray(versions) ? versions[0] : undefined;
++      if (first !== null && typeof first === "object" && "number" in first) {
++        const value = (first as { number: unknown }).number;
++        if (typeof value === "number") return value;
++      }
++    }
++  }
++  return undefined;
++}
++
++export function documentWriteOf(event: DispatchEvent, artifact: string): DocumentWrite {
++  // Only an event that WRITES a version names one. A rename carries the whole artifact, versions
++  // and all (artifact_rename.go sends {artifact, previous_name}), so reading a version from it
++  // would let a rename be mistaken for a version the reader already holds and be skipped, which
++  // leaves the old title on the row for good.
++  const writesAVersion = event.type === "artifact.created" || event.type === "artifact.version";
++  return { artifact, version: writesAVersion ? announcedVersion(event.payload) : undefined };
++}
++
+ function documentTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
+   if (event.artifact_id === null || event.artifact_id === undefined) {
+     throw new Error("document event is missing its artifact id");
+@@ -1130,6 +1168,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
+   const targets: RefreshTarget[] = [
+     { queryKey: ["artifact", id] },
+     { queryKey: ["project", event.project, "artifacts"] },
++    projectDocumentsTarget(event.project, documentWriteOf(event, id)),
+     {
+       queryKey: ["artifact-ref"],
+       when: (data) => data === undefined || (data as Artifact).id === id,
+diff --git a/packages/dispatch/web/src/api/project-documents.test.ts b/packages/dispatch/web/src/api/project-documents.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..910916d5a3cfef9e8155e45a08ade0e2ba846c77
+--- /dev/null
++++ b/packages/dispatch/web/src/api/project-documents.test.ts
+@@ -0,0 +1,158 @@
++import { afterEach, expect, spyOn, test } from "bun:test";
++import { InfiniteQueryObserver, type Query, QueryClient } from "@tanstack/react-query";
++
++import { api } from "./client";
++import {
++  type DocumentWrite,
++  projectDocumentsKey,
++  projectDocumentsQuery,
++  projectDocumentsTarget,
++} from "./project-documents";
++
++const WRITE: DocumentWrite = { artifact: "uploaded", version: 1 };
++
++function page(after?: string) {
++  return { after, items: [], limit: 50, offset: 0, total: 0 };
++}
++
++let spies: { mockRestore: () => void }[] = [];
++afterEach(() => {
++  for (const spy of spies) spy.mockRestore();
++  spies = [];
++});
++
++// The list's reads: the first page names a next one, so a next page can be read too.
++function answerReads(answer: (after: string | undefined) => Promise<unknown> | unknown) {
++  const spy = spyOn(api, "get").mockImplementation((async (
++    _path: string,
++    _params: unknown,
++    query?: { readonly after?: string }
++  ) => answer(query?.after)) as never);
++  spies.push(spy);
++}
++
++function listQuery(queryClient: QueryClient): Query {
++  const query = queryClient
++    .getQueryCache()
++    .find({ exact: true, queryKey: projectDocumentsKey("CORE") });
++  if (query === undefined) throw new Error("the list is in the cache");
++  return query;
++}
++
++// The scheduler's check: false means this write was carried and the list is not read again.
++function judged(queryClient: QueryClient, write: DocumentWrite | undefined = WRITE): boolean {
++  const query = listQuery(queryClient);
++  const when = projectDocumentsTarget("CORE", write).when;
++  if (when === undefined) throw new Error("the document target is judged");
++  return when(query.state.data, query, queryClient);
++}
++
++async function fullRead(queryClient: QueryClient): Promise<void> {
++  await queryClient.fetchInfiniteQuery(projectDocumentsQuery("CORE"));
++}
++
++async function seeded(): Promise<QueryClient> {
++  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  answerReads((after) => page(after === undefined ? "next" : undefined));
++  await fullRead(queryClient);
++  return queryClient;
++}
++
++test("a full read that lands after the write's trim carries it", async () => {
++  const queryClient = await seeded();
++  expect(judged(queryClient), "a write no read has carried was skipped").toBe(true);
++  await fullRead(queryClient);
++  expect(judged(queryClient), "the read that landed did not carry the write").toBe(false);
++});
++
++test("a cache write after the trim carries nothing", async () => {
++  const queryClient = await seeded();
++  expect(judged(queryClient)).toBe(true);
++  queryClient.setQueryData(projectDocumentsKey("CORE"), (kept: unknown) => kept);
++  queryClient.setQueryData(projectDocumentsKey("CORE"), {
++    pageParams: [""],
++    pages: [page("next")],
++  });
++  expect(judged(queryClient), "a cache write was taken for a read").toBe(true);
++});
++
++test("a read cancelled with its state reverted carries nothing", async () => {
++  const queryClient = await seeded();
++  expect(judged(queryClient)).toBe(true);
++  const held = Promise.withResolvers<ReturnType<typeof page>>();
++  answerReads(() => held.promise);
++  const read = fullRead(queryClient).catch(() => undefined);
++  await queryClient.cancelQueries({ queryKey: projectDocumentsKey("CORE") });
++  held.resolve(page("next"));
++  await read;
++  expect(listQuery(queryClient).state.fetchStatus).toBe("idle");
++  expect(judged(queryClient), "a cancelled read was taken for one that landed").toBe(true);
++  // A later cache write raises the data count past where the cancelled read started; the
++  // cancelled read must still count for nothing.
++  queryClient.setQueryData(projectDocumentsKey("CORE"), { pageParams: [""], pages: [page()] });
++  expect(judged(queryClient), "a cache write after a cancel made the cancelled read count").toBe(
++    true
++  );
++});
++
++test("a read that failed carries nothing", async () => {
++  const queryClient = await seeded();
++  expect(judged(queryClient)).toBe(true);
++  answerReads(() => {
++    throw new Error("refused");
++  });
++  await fullRead(queryClient).catch(() => undefined);
++  expect(judged(queryClient), "a failed read was taken for one that landed").toBe(true);
++});
++
++test("a next page's read carries nothing", async () => {
++  const queryClient = await seeded();
++  expect(judged(queryClient)).toBe(true);
++  const observer = new InfiniteQueryObserver(queryClient, projectDocumentsQuery("CORE"));
++  await observer.fetchNextPage();
++  expect(
++    (queryClient.getQueryData(projectDocumentsKey("CORE")) as { pages: unknown[] }).pages
++  ).toHaveLength(2);
++  expect(judged(queryClient), "a next page's read was taken for a read of the list").toBe(true);
++});
++
++test("a write that names no version is never skipped", async () => {
++  const queryClient = await seeded();
++  expect(judged(queryClient, { artifact: "renamed" })).toBe(true);
++  await fullRead(queryClient);
++  expect(judged(queryClient, { artifact: "renamed" }), "a rename was skipped").toBe(true);
++});
++
++test("the trim leaves one page, and a carried write leaves the pages alone", async () => {
++  const queryClient = await seeded();
++  const observer = new InfiniteQueryObserver(queryClient, projectDocumentsQuery("CORE"));
++  await observer.fetchNextPage();
++  expect(judged(queryClient)).toBe(true);
++  const held = () =>
++    (queryClient.getQueryData(projectDocumentsKey("CORE")) as { pages: unknown[] }).pages.length;
++  expect(held(), "the trim kept the later pages, which a read of the list reads again").toBe(1);
++  await fullRead(queryClient);
++  await observer.fetchNextPage();
++  expect(judged(queryClient)).toBe(false);
++  expect(held(), "a skipped write still trimmed the reader's pages").toBe(2);
++});
++
++// The scheduler judges a deferred check inside the notification of the success that settles the
++// read out, which can come before this module has seen that success.
++test("a check judged inside the success of the read that carries the write passes", async () => {
++  const queryClient = await seeded();
++  const verdicts: boolean[] = [];
++  // Subscribed before the module's own count, as the scheduler's subscription is.
++  const unsubscribe = queryClient.getQueryCache().subscribe((event) => {
++    if (event.type !== "updated" || event.action.type !== "success" || event.action.manual) return;
++    if (event.query.queryHash !== listQuery(queryClient).queryHash) return;
++    verdicts.push(judged(queryClient));
++  });
++  try {
++    expect(judged(queryClient)).toBe(true);
++    await fullRead(queryClient);
++    expect(verdicts, "the read that settled was not seen to carry the write").toEqual([false]);
++  } finally {
++    unsubscribe();
++  }
++});
+diff --git a/packages/dispatch/web/src/api/project-documents.ts b/packages/dispatch/web/src/api/project-documents.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..401c61866cc3f9c4ca5b3e6f66bb2c51712f5ef7
+--- /dev/null
++++ b/packages/dispatch/web/src/api/project-documents.ts
+@@ -0,0 +1,196 @@
++import type { ArtifactPage } from "@legion/contracts/dispatch-api-v2";
++import { infiniteQueryOptions, type Query, type QueryClient } from "@tanstack/react-query";
++
++import { api } from "./client";
++import { type RefreshTarget, refreshQueries } from "./query-refresh";
++
++export const PROJECT_DOCUMENT_PAGE_ROWS = 50;
++
++function readProjectDocuments(
++  project: string,
++  after: string,
++  signal?: AbortSignal
++): Promise<ArtifactPage> {
++  return api.get(
++    "/api/v2/projects/{key}/artifacts",
++    { key: project },
++    { issue: "none", limit: PROJECT_DOCUMENT_PAGE_ROWS, ...(after === "" ? {} : { after }) },
++    { signal }
++  );
++}
++
++// The paged list sits outside ["project", key, "artifacts"], which many writes invalidate whole:
++// a blanket invalidation of an infinite query rereads every page the reader has loaded.
++export function projectDocumentsKey(project: string) {
++  return ["project-documents", project] as const;
++}
++
++// The server names the next page's cursor only when a row follows this one, from a row it read
++// beyond the page. A count of the rows held cannot answer it: the count and the list's total come
++// from two different reads, so a deletion between them can hide the last row.
++export function documentCursorOf(page: { readonly after?: string }): string | undefined {
++  return page.after === undefined || page.after === "" ? undefined : page.after;
++}
++
++export function projectDocumentsQuery(project: string) {
++  return infiniteQueryOptions({
++    queryKey: projectDocumentsKey(project),
++    initialPageParam: "",
++    queryFn: ({ pageParam, signal }) => readProjectDocuments(project, pageParam, signal),
++    getNextPageParam: (last: ArtifactPage) => documentCursorOf(last),
++  });
++}
++
++// A write is told twice: by the event stream, which can arrive before the upload's own answer,
++// and by that answer. Neither a clock nor the page the reader holds can tell one write told
++// twice from two real writes: this list is OLDEST FIRST, so a new document is on the last page,
++// never page one. The skip is decided by the write's own identity, which both tellers carry --
++// the artifact and the version number -- and only a read of the list that LANDED after the
++// write's trim carries it.
++export interface DocumentWrite {
++  readonly artifact: string;
++  readonly version?: number;
++}
++
++// A write with no version is a rename, a removal, a restore or a membership change. Those never
++// arrive as a duplicate pair, and no page can show that one happened, so they are never skipped.
++function writeMark(write: DocumentWrite | undefined): string | undefined {
++  return write === undefined || write.version === undefined
++    ? undefined
++    : `${write.artifact}#v${write.version}`;
++}
++
++const REMEMBERED_WRITES = 32;
++
++interface ListReads {
++  /** Full reads of the list begun so far; each read's number is its place in this count. */
++  begun: number;
++  /** The number of the last full read that landed. */
++  landed: number;
++  /** The full read out now, and the data count it started from. */
++  out: { readonly read: number; readonly from: number } | undefined;
++  /** For each write the reader was told of, how many full reads had begun at its trim. */
++  readonly trims: Map<string, number>;
++}
++
++// Counted from the cache's own actions, per cache, so another account or a rebuilt cache knows
++// none of this one's reads. A next page's read is not a read of the list the reader holds, and a
++// cache write (a manual success, such as the trim below) is no read at all.
++const listReads = new WeakMap<QueryClient, Map<string, ListReads>>();
++
++function readsOf(queryClient: QueryClient, hash: string): ListReads {
++  let lists = listReads.get(queryClient);
++  if (lists === undefined) {
++    const kept = new Map<string, ListReads>();
++    lists = kept;
++    listReads.set(queryClient, kept);
++    queryClient.getQueryCache().subscribe((event) => {
++      if (event.type === "removed") kept.delete(event.query.queryHash);
++      if (event.type !== "updated") return;
++      const reads = kept.get(event.query.queryHash);
++      if (reads === undefined) return;
++      const { action } = event;
++      if (action.type === "fetch") {
++        reads.out =
++          action.meta?.fetchMore === undefined
++            ? { from: event.query.state.dataUpdateCount, read: ++reads.begun }
++            : undefined;
++      } else if (action.type === "success" && action.manual !== true) {
++        if (reads.out !== undefined) reads.landed = reads.out.read;
++        reads.out = undefined;
++      } else if (action.type === "error" || action.type === "setState") {
++        // A read that failed, or one cancelled with its state put back, landed nothing.
++        reads.out = undefined;
++      }
++    });
++  }
++  let reads = lists.get(hash);
++  if (reads === undefined) {
++    reads = { begun: 0, landed: 0, out: undefined, trims: new Map() };
++    lists.set(hash, reads);
++  }
++  return reads;
++}
++
++// The last full read that landed. The scheduler can judge a check inside the notification of the
++// success that settles a read, before the count above has seen it: that read landed when the
++// query now holds a success from a later data count than the read started from. A read cancelled
++// with its state reverted holds the count it started from, so it never passes.
++function lastLanded(reads: ListReads, query: Query): number {
++  const { out } = reads;
++  const { dataUpdateCount, fetchStatus, status } = query.state;
++  return out !== undefined &&
++    fetchStatus === "idle" &&
++    status === "success" &&
++    dataUpdateCount > out.from
++    ? out.read
++    : reads.landed;
++}
++
++function trimToFirstPage(queryClient: QueryClient, project: string): void {
++  queryClient.setQueryData(
++    projectDocumentsKey(project),
++    (kept: { pages: readonly unknown[]; pageParams: readonly unknown[] } | undefined) =>
++      kept === undefined || kept.pages.length <= 1
++        ? kept
++        : { pageParams: kept.pageParams.slice(0, 1), pages: kept.pages.slice(0, 1) }
++  );
++}
++
++// The document list's refresh, for both tellers. The scheduler judges it at once when no read of
++// the list is out, else when the read out settles, so the trim never races a page that is still
++// arriving. Its read then comes under the scheduler's rules: none while the page is hidden, none
++// sooner than a second after the last, none that cancels a read, and none for a list that nothing
++// renders, which reads on its own when it is shown again.
++export function projectDocumentsTarget(project: string, write?: DocumentWrite): RefreshTarget {
++  const mark = writeMark(write);
++  return {
++    exact: true,
++    queryKey: projectDocumentsKey(project),
++    when: (_data, query, client) => {
++      if (client === undefined) return false;
++      const reads = readsOf(client, query.queryHash);
++      if (mark !== undefined) {
++        const trimmed = reads.trims.get(mark);
++        if (trimmed !== undefined && lastLanded(reads, query) > trimmed) return false;
++      }
++      trimToFirstPage(client, project);
++      if (mark !== undefined) {
++        reads.trims.delete(mark);
++        reads.trims.set(mark, reads.begun);
++        if (reads.trims.size > REMEMBERED_WRITES) {
++          const oldest = reads.trims.keys().next().value;
++          if (oldest !== undefined) reads.trims.delete(oldest);
++        }
++      }
++      return true;
++    },
++  };
++}
++
++export function refreshProjectDocuments(
++  queryClient: QueryClient,
++  project: string,
++  write?: DocumentWrite
++): void {
++  refreshQueries(queryClient, [projectDocumentsTarget(project, write)]);
++}
++
++export async function projectArtifactHolding(
++  project: string,
++  title: string
++): Promise<
++  | { readonly id: string; readonly kind: string; readonly name: string; readonly slug: string }
++  | undefined
++> {
++  for (const filter of [{ slug: title }, { name: title }]) {
++    const page = await api.get(
++      "/api/v2/projects/{key}/artifacts",
++      { key: project },
++      { issue: "none", limit: 1, ...filter }
++    );
++    const held = page.items?.[0];
++    if (held !== undefined) return held;
++  }
++  return undefined;
++}
+diff --git a/packages/dispatch/web/src/api/query-refresh.ts b/packages/dispatch/web/src/api/query-refresh.ts
+index d73d6bd433985de3f629dd215b0da92dd503029b..3d70c2317940d9ee3e42ea25b47198dc4a81e92e 100644
+--- a/packages/dispatch/web/src/api/query-refresh.ts
++++ b/packages/dispatch/web/src/api/query-refresh.ts
+@@ -176,7 +176,10 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
+     ) {
+       state.settled.set(hash, Date.now());
+     }
+-    if (action.type === "error") {
++    if (
++      action.type === "error" ||
++      (action.type === "setState" && action.state.fetchStatus === "idle")
++    ) {
+       // A first load that failed has no body to judge: the query shows its error and retries on
+       // its own terms. A refetch that failed leaves the data it would have replaced on screen,
+       // which is judged instead.
+diff --git a/packages/dispatch/web/src/features/artifacts/ArtifactUpload.tsx b/packages/dispatch/web/src/features/artifacts/ArtifactUpload.tsx
+index f2b5f3540ddedf3caa80e4b18a82886e1756e00e..e3efdf23697087ac28b23a59ace25eee6d3e199c 100644
+--- a/packages/dispatch/web/src/features/artifacts/ArtifactUpload.tsx
++++ b/packages/dispatch/web/src/features/artifacts/ArtifactUpload.tsx
+@@ -21,6 +21,7 @@ import {
+   type WriteBounds,
+   type WriteMethod,
+ } from "../../api/client";
++import { type DocumentWrite, refreshProjectDocuments } from "../../api/project-documents";
+ import type { Artifact, Version } from "../../api/types";
+ import {
+   ARM_ON_PRESS,
+@@ -67,17 +68,10 @@ function uploadName(file: File, name: string | undefined): string {
+   return name ?? (file.name || "artifact");
+ }
+ 
+-/**
+- *
+- */
+ export type UploadBase =
+   | { readonly token: string | undefined; readonly deleteCount: number | undefined }
+   | { readonly unreadable: unknown };
+ 
+-/**
+- *
+- *
+- */
+ export async function captureUploadBase(
+   owner: ArtifactOwner,
+   file: File,
+@@ -172,7 +166,8 @@ export function ReplacingUploadNote(): ReactNode {
+ 
+ export function refreshOwnerArtifacts(
+   queryClient: QueryClient,
+-  owner: ArtifactOwner
++  owner: ArtifactOwner,
++  write?: DocumentWrite
+ ): Promise<void> {
+   if ("issue" in owner) {
+     return Promise.all([
+@@ -181,7 +176,14 @@ export function refreshOwnerArtifacts(
+     ]).then(() => undefined);
+   }
+   if ("project" in owner) {
+-    return queryClient.invalidateQueries({ queryKey: ["project", owner.project, "artifacts"] });
++    refreshProjectDocuments(queryClient, owner.project, write);
++    return queryClient.invalidateQueries({
++      predicate: ({ queryKey }) =>
++        queryKey[0] === "project" &&
++        queryKey[1] === owner.project &&
++        queryKey[2] === "artifacts" &&
++        queryKey[3] !== "own",
++    });
+   }
+   return queryClient.invalidateQueries({ queryKey: ["agent-artifacts", owner.session] });
+ }
+@@ -263,8 +265,14 @@ export function useDraftUploadWithCounter<Draft = void>({
+     file: ({ file }) => file,
+     inline: true,
+     label: ({ file }) => `Upload of ${file.name || "a file"}`,
+-    onSuccess: (_landed, { owner }) => {
+-      void refreshOwnerArtifacts(queryClient, owner);
++    onSuccess: (landed, { owner }) => {
++      void refreshOwnerArtifacts(
++        queryClient,
++        owner,
++        landed === null
++          ? undefined
++          : { artifact: landed.artifact.id, version: landed.version.number }
++      );
+     },
+     onSettled: (landed, _error, { draft, file, owner }) => {
+       settle(landed ? uploadedFileText(owner, file, landed) : undefined, draft);
+@@ -445,7 +453,13 @@ export function useArtifactUpload(
+     onSettled: () => pressGuard.release(),
+     onMutate: pressOfWrite,
+     onSuccess: async (result, _input, press) => {
+-      void refreshOwnerArtifacts(queryClient, owner);
++      void refreshOwnerArtifacts(
++        queryClient,
++        owner,
++        result === null
++          ? undefined
++          : { artifact: result.artifact.id, version: result.version.number }
++      );
+       if (onReplaced !== undefined) {
+         await onReplaced(press);
+       } else if (result !== null) {
+diff --git a/packages/dispatch/web/src/features/artifacts/CreateDocument.tsx b/packages/dispatch/web/src/features/artifacts/CreateDocument.tsx
+index babc48a2b02e7c810d2757aeb46c1eb67c917455..f7b40e3438efe35aacf1c061f052b5fc796c403e 100644
+--- a/packages/dispatch/web/src/features/artifacts/CreateDocument.tsx
++++ b/packages/dispatch/web/src/features/artifacts/CreateDocument.tsx
+@@ -1,5 +1,5 @@
+ import { useQueryClient } from "@tanstack/react-query";
+-import { type ReactNode, useState } from "react";
++import { type ReactNode, useRef, useState } from "react";
+ import { useNavigate } from "react-router-dom";
+ 
+ import { api, apiErrorMessage } from "../../api/client";
+@@ -33,6 +33,13 @@ function documentPath(owner: DocumentOwner, slug: string): string {
+     : buildProjectPath({ kind: "document", project: owner.project, slug });
+ }
+ 
++export interface TitleHolder {
++  readonly kind: string;
++  readonly name: string;
++}
++
++export type TitleCheck = (title: string) => Promise<TitleHolder | undefined>;
++
+ function documentHolding(documents: readonly Artifact[], title: string): Artifact | undefined {
+   return (
+     documents.find((document) => document.slug === title) ??
+@@ -40,6 +47,11 @@ function documentHolding(documents: readonly Artifact[], title: string): Artifac
+   );
+ }
+ 
++const loadedTitleCheck =
++  (documents: readonly Artifact[]): TitleCheck =>
++  async (title) =>
++    documentHolding(documents, title);
++
+ interface DocumentCreate {
+   readonly close: () => void;
+   readonly form: (idle: ReactNode, opener?: () => HTMLElement | null) => ReactNode;
+@@ -48,18 +60,19 @@ interface DocumentCreate {
+ }
+ 
+ function useDocumentCreate({
+-  documents,
++  check,
+   owner,
+   refusal,
+   refusalShownBy,
+ }: {
+-  readonly documents: readonly Artifact[];
++  readonly check: TitleCheck;
+   readonly owner: DocumentOwner;
+   readonly refusal: string | null;
+   readonly refusalShownBy: string | undefined;
+ }): DocumentCreate {
+   const [creating, setCreating] = useState(false);
+-  const [takenBy, setTakenBy] = useState<Artifact | undefined>();
++  const [takenBy, setTakenBy] = useState<TitleHolder | undefined>();
++  const [checkFailed, setCheckFailed] = useState(false);
+   const queryClient = useQueryClient();
+   const submitGuard = useSubmitGuard();
+   const navigate = useNavigate();
+@@ -71,36 +84,70 @@ function useDocumentCreate({
+     onSettled: () => submitGuard.release(),
+     onSuccess: (made) => {
+       setCreating(false);
+-      void refreshOwnerArtifacts(queryClient, owner);
++      void refreshOwnerArtifacts(
++        queryClient,
++        owner,
++        made === null ? undefined : { artifact: made.artifact.id, version: made.version.number }
++      );
+       if (made === null) return;
+       navigate(documentPath(owner, made.artifact.slug));
+     },
+   });
++  const asked = useRef<object | null>(null);
++  // The guard belongs to one press. A lookup from a press the reader has left behind must not
++  // release the guard a later press holds, or the press after that one takes its place.
++  const letGo = (press: object) => {
++    if (asked.current !== press) return;
++    asked.current = null;
++    submitGuard.release();
++  };
+   const submit = (name: string) => {
+     if (name === "" || refusal !== null) {
+       return;
+     }
+-    const held = documentHolding(documents, name);
+-    if (held !== undefined) {
+-      setTakenBy(held);
+-      return;
+-    }
+-    setTakenBy(undefined);
+-    submitGuard.guard(() => create.mutate(name));
++    submitGuard.guard(() => {
++      setCheckFailed(false);
++      const press = {};
++      asked.current = press;
++      check(name).then(
++        (held) => {
++          if (asked.current !== press) return;
++          setTakenBy(held);
++          if (held === undefined) {
++            asked.current = null;
++            create.mutate(name);
++          } else {
++            letGo(press);
++          }
++        },
++        () => {
++          if (asked.current !== press) return;
++          setCheckFailed(true);
++          letGo(press);
++        }
++      );
++    });
+   };
+   const problem =
+     takenBy !== undefined
+       ? `${takenBy.kind === "doc" ? "A document" : "An artifact"} on ${"issue" in owner ? "this issue" : "this project"} already holds that title: ${takenBy.name}.`
+-      : create.isError
+-        ? create.error instanceof SendStoppedError
+-          ? stoppedCreate(create.variables ?? "")
+-          : apiErrorMessage(create.error, "Could not create the document.")
+-        : undefined;
++      : checkFailed
++        ? "Could not check whether that title is free. Try again."
++        : create.isError
++          ? create.error instanceof SendStoppedError
++            ? stoppedCreate(create.variables ?? "")
++            : apiErrorMessage(create.error, "Could not create the document.")
++          : undefined;
+ 
+   const close = () => {
+     if (create.isPending) return;
++    // The press this form holds ends with the form, so the next Create is not swallowed by a guard
++    // the reader cannot see; a lookup still in flight for it releases nothing when it lands.
++    const held = asked.current;
++    if (held !== null) letGo(held);
+     setCreating(false);
+     setTakenBy(undefined);
++    setCheckFailed(false);
+   };
+ 
+   return {
+@@ -111,7 +158,14 @@ function useDocumentCreate({
+         formLabel={NEW_DOCUMENT_LABEL}
+         idle={idle}
+         onCancel={close}
+-        onTitleChange={takenBy === undefined ? undefined : () => setTakenBy(undefined)}
++        onTitleChange={
++          takenBy === undefined && !checkFailed
++            ? undefined
++            : () => {
++                setTakenBy(undefined);
++                setCheckFailed(false);
++              }
++        }
+         onTitleSubmit={submit}
+         open={creating}
+         opener={opener}
+@@ -130,8 +184,10 @@ function useDocumentCreate({
+     ),
+     open: creating,
+     start: () => {
++      asked.current = null;
+       setCreating(true);
+       setTakenBy(undefined);
++      setCheckFailed(false);
+       create.forgetUnanswered();
+     },
+   };
+@@ -149,7 +205,7 @@ export function useNewDocument({
+   readonly refusal: BarActionRefusal | undefined;
+ }): { action: BarActionProps; form: ReactNode } {
+   const create = useDocumentCreate({
+-    documents,
++    check: loadedTitleCheck(documents),
+     owner,
+     refusal: refusal?.words ?? null,
+     refusalShownBy: refusal?.id,
+@@ -166,13 +222,13 @@ export function useNewDocument({
+ }
+ 
+ export function CreateDocument({
+-  documents,
++  check,
+   owner,
+ }: {
+-  readonly documents: readonly Artifact[];
++  readonly check: TitleCheck;
+   readonly owner: DocumentOwner;
+ }): ReactNode {
+-  const create = useDocumentCreate({ documents, owner, refusal: null, refusalShownBy: undefined });
++  const create = useDocumentCreate({ check, owner, refusal: null, refusalShownBy: undefined });
+   return create.form(
+     <RefusableButton look="secondary-compact" onPress={create.start} refusal={null}>
+       {NEW_DOCUMENT_LABEL}
+diff --git a/packages/dispatch/web/src/features/doc/ApprovalChip.tsx b/packages/dispatch/web/src/features/doc/ApprovalChip.tsx
+index f6c5bb7b945938fad52c90487ff88418be02d2c1..c2b565b8402803144afe771512564997e288422a 100644
+--- a/packages/dispatch/web/src/features/doc/ApprovalChip.tsx
++++ b/packages/dispatch/web/src/features/doc/ApprovalChip.tsx
+@@ -376,10 +376,15 @@ function ActionsGroup({
+   );
+ }
+ 
++export type ApprovalChipArtifact = Pick<
++  Artifact,
++  "approval" | "id" | "issue_key" | "name" | "project" | "slug"
++>;
++
+ export interface ApprovalChipProps {
+   actionsDocument?: string;
+   approve?: boolean;
+-  artifact: Artifact;
++  artifact: ApprovalChipArtifact;
+   variant?: "header" | "list";
+   showActions?: boolean;
+   layout?: "contents" | "inline";
+@@ -391,7 +396,7 @@ export interface ApprovalChipProps {
+ }
+ 
+ interface DocumentReview {
+-  readonly artifact: Artifact;
++  readonly artifact: ApprovalChipArtifact;
+   readonly input: CreateArtifactReviewInput;
+   readonly refusalKey: string;
+   readonly at?: FormRefusalPress;
+diff --git a/packages/dispatch/web/src/features/doc/form-refusals.ts b/packages/dispatch/web/src/features/doc/form-refusals.ts
+index 498c064773ee70857e69b4e33dd5238bccd7ecbb..429144fe203fb98f8ad40ee3b76dc932bcdd7dc9 100644
+--- a/packages/dispatch/web/src/features/doc/form-refusals.ts
++++ b/packages/dispatch/web/src/features/doc/form-refusals.ts
+@@ -49,7 +49,7 @@ export function requestVersions(
+   return single.version === undefined ? undefined : `${single.artifact_id}@${single.version}`;
+ }
+ 
+-export function approvalRefusalRead(artifact: Artifact): {
++export function approvalRefusalRead(artifact: Pick<Artifact, "approval" | "id">): {
+   readonly key: string;
+   readonly versions: string | undefined;
+ } {
+diff --git a/packages/dispatch/web/src/features/project/DocumentList.test.tsx b/packages/dispatch/web/src/features/project/DocumentList.test.tsx
+index b56f088041872b9b4475ae73a21350fcb27cad19..f374238ec75b9b0f85b9b2c57aa5dafd2a40dee7 100644
+--- a/packages/dispatch/web/src/features/project/DocumentList.test.tsx
++++ b/packages/dispatch/web/src/features/project/DocumentList.test.tsx
+@@ -5,11 +5,22 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+ import userEvent from "@testing-library/user-event";
+ import { MemoryRouter, useLocation } from "react-router-dom";
+ import { realClock, tick } from "../../__tests__/fake-clock";
++import { afterFrameAndTasks } from "../../__tests__/frames";
+ import { keyedAttempt } from "../../__tests__/keyed-attempt";
+ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+ import { userOnFakeClock } from "../../__tests__/user";
+ import { ApiError, api, NetworkError } from "../../api/client";
++import { eventRefreshTargets } from "../../api/event-refresh";
++import {
++  type DocumentWrite,
++  documentCursorOf,
++  PROJECT_DOCUMENT_PAGE_ROWS,
++  projectDocumentsKey,
++} from "../../api/project-documents";
++import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
+ import type { Artifact, ArtifactUploadResponse } from "../../api/types";
++import { refreshOwnerArtifacts } from "../artifacts/ArtifactUpload";
++import { CreateDocument } from "../artifacts/CreateDocument";
+ import { warmMarkdownRenderer } from "../refs/markdown-engine";
+ import { DocumentList } from "./DocumentList";
+ 
+@@ -56,8 +67,62 @@ function uploadResponse() {
+   return { artifact, version };
+ }
+ 
++function asRow(artifact: Artifact) {
++  const latest = artifact.versions?.at(-1);
++  return {
++    ...artifact,
++    latest_version: latest?.number ?? null,
++    latest_version_at: latest?.created_at ?? null,
++    latest_version_size: latest?.size ?? null,
++    version_count: artifact.versions?.length ?? 0,
++  };
++}
++
++interface PageQuery {
++  readonly after?: string;
++  readonly issue?: string;
++  readonly limit?: number;
++  readonly name?: string;
++  readonly slug?: string;
++}
++
++function pageOf(artifacts: readonly Artifact[], query: PageQuery) {
++  const matching = artifacts.filter(
++    (artifact) =>
++      (query.slug === undefined ||
++        artifact.slug === query.slug ||
++        (artifact.kind === "doc" && artifact.name === query.slug)) &&
++      (query.name === undefined || artifact.name === query.name)
++  );
++  const limit = query.limit ?? 50;
++  const after =
++    query.after === undefined
++      ? -1
++      : matching.findIndex((artifact) => `${artifact.created_at},${artifact.id}` === query.after);
++  if (query.after !== undefined && after < 0) throw new Error(`unknown cursor: ${query.after}`);
++  const from = after + 1;
++  const last = matching[from + limit - 1];
++  return {
++    after:
++      last !== undefined && from + limit < matching.length
++        ? `${last.created_at},${last.id}`
++        : undefined,
++    items: matching.slice(from, from + limit).map(asRow),
++    limit,
++    offset: from,
++    total: matching.length,
++  };
++}
++
+ function renderList(artifacts: Artifact[]) {
+-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue(artifacts);
++  const listProjectArtifacts = spyOn(api, "get").mockImplementation((async (
++    path: string,
++    _params: unknown,
++    query?: PageQuery
++  ) => {
++    if (path === "/api/v2/projects/{key}/artifacts") return pageOf(artifacts, query ?? {});
++    throw new Error(`the test answers no read of ${path}`);
++  }) as never);
+   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+   const view = render(
+     <MemoryRouter>
+@@ -70,7 +135,7 @@ function renderList(artifacts: Artifact[]) {
+   return { listProjectArtifacts, queryClient, view };
+ }
+ 
+-test("Documents requests unlinked project artifacts and links a document to its project page", async () => {
++test("Documents reads the project's own documents a page at a time and links a document to its project page", async () => {
+   const { listProjectArtifacts, view } = renderList([document()]);
+ 
+   try {
+@@ -81,7 +146,12 @@ test("Documents requests unlinked project artifacts and links a document to its
+       "href",
+       "/projects/CORE/documents/design-notes"
+     );
+-    expect(listProjectArtifacts).toHaveBeenCalledWith("CORE", { unlinked: true });
++    expect(listProjectArtifacts).toHaveBeenCalledWith(
++      "/api/v2/projects/{key}/artifacts",
++      { key: "CORE" },
++      { issue: "none", limit: 50 },
++      expect.anything()
++    );
+   } finally {
+     view.unmount();
+     listProjectArtifacts.mockRestore();
+@@ -304,3 +374,840 @@ test("Create pressed again with the title a stopped create carried goes under a
+     realClock();
+   }
+ });
++
++test("the review's case: Cancel during a held title lookup sends no create", async () => {
++  const user = userEvent.setup();
++  const held = Promise.withResolvers<undefined>();
++  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
++  const view = render(
++    <MemoryRouter>
++      <QueryClientProvider client={queryClient}>
++        <CreateDocument check={() => held.promise} owner={{ project: "CORE" }} />
++        <Location />
++      </QueryClientProvider>
++    </MemoryRouter>
++  );
++
++  try {
++    await user.click(screen.getByRole("button", { name: "New document" }));
++    await user.click(screen.getByRole("textbox", { name: "Title" }));
++    await user.paste("Design notes");
++    await user.click(screen.getByRole("button", { name: "Create" }));
++    await user.click(screen.getByRole("button", { name: "Cancel" }));
++    await act(async () => {
++      held.resolve(undefined);
++      await afterFrameAndTasks();
++    });
++    expect(uploadArtifact, "the cancelled form still sent its create").not.toHaveBeenCalled();
++  } finally {
++    view.unmount();
++    uploadArtifact.mockRestore();
++  }
++});
++
++test("the review's case: a write leaves one page for the list to reread, not every page it holds", async () => {
++  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  const key = projectDocumentsKey("CORE");
++  queryClient.setQueryData(key, {
++    pageParams: ["", "2026-01-01T00:00:49Z,artifact-50", "2026-01-01T00:01:39Z,artifact-100"],
++    pages: [{ items: [] }, { items: [] }, { items: [] }],
++  });
++
++  await refreshOwnerArtifacts(queryClient, { project: "CORE" });
++
++  const held = queryClient.getQueryData<{ readonly pages: readonly unknown[] }>(key);
++  expect(held?.pages, "the write left every loaded page to reread").toHaveLength(1);
++  expect(
++    queryClient.getQueryState(key)?.isInvalidated,
++    "the first page was not marked for a reread"
++  ).toBe(true);
++});
++
++test("the review's case: an artifact event before the upload answers leaves one page to reread", async () => {
++  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  const key = projectDocumentsKey("CORE");
++  queryClient.setQueryData(key, {
++    pageParams: ["", "2026-01-01T00:00:49Z,artifact-50", "2026-01-01T00:01:39Z,artifact-100"],
++    pages: [{ items: [] }, { items: [] }, { items: [] }],
++  });
++
++  await act(async () => {
++    refreshQueries(
++      queryClient,
++      eventRefreshTargets(versionEventOf("artifact-1", 2) as never, "alice")
++    );
++    await afterFrameAndTasks();
++  });
++
++  const held = queryClient.getQueryData<{ readonly pages: readonly unknown[] }>(key);
++  expect(held?.pages, "a version event left every loaded page to reread").toHaveLength(1);
++});
++
++test("the review's case: the cursor follows the server's after, not a row count", () => {
++  const items = Array.from({ length: PROJECT_DOCUMENT_PAGE_ROWS }, (_, index) => ({
++    created_at: "2026-01-01T00:00:00Z",
++    id: `artifact-${index + 1}`,
++  }));
++  const ended = { items, limit: PROJECT_DOCUMENT_PAGE_ROWS, offset: 0, total: 999 } as never;
++  expect(documentCursorOf(ended), "a full page the server ended still offered a next page").toBe(
++    undefined
++  );
++  const more = { ...(ended as object), after: "2026-01-01T00:00:00Z,artifact-50" } as never;
++  expect(documentCursorOf(more), "a page the server continued offered no next page").toBe(
++    "2026-01-01T00:00:00Z,artifact-50"
++  );
++});
++
++test("the review's case: Cancel then a second title sends the second title's lookup", async () => {
++  const user = userEvent.setup();
++  const asked: string[] = [];
++  const held = Promise.withResolvers<undefined>();
++  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
++  const view = render(
++    <MemoryRouter>
++      <QueryClientProvider client={queryClient}>
++        <CreateDocument
++          check={(title) => {
++            asked.push(title);
++            return asked.length === 1 ? held.promise : Promise.resolve(undefined);
++          }}
++          owner={{ project: "CORE" }}
++        />
++        <Location />
++      </QueryClientProvider>
++    </MemoryRouter>
++  );
++
++  try {
++    await user.click(screen.getByRole("button", { name: "New document" }));
++    await user.click(screen.getByRole("textbox", { name: "Title" }));
++    await user.paste("First title");
++    await user.click(screen.getByRole("button", { name: "Create" }));
++    await user.click(screen.getByRole("button", { name: "Cancel" }));
++    await user.click(screen.getByRole("button", { name: "New document" }));
++    await user.click(screen.getByRole("textbox", { name: "Title" }));
++    await user.paste("Second title");
++    await user.click(screen.getByRole("button", { name: "Create" }));
++    await act(async () => {
++      held.resolve(undefined);
++      await afterFrameAndTasks();
++    });
++    expect(asked, "the second press never reached the server").toStrictEqual([
++      "First title",
++      "Second title",
++    ]);
++  } finally {
++    view.unmount();
++    uploadArtifact.mockRestore();
++  }
++});
++
++test("the review's case: a lookup from a cancelled press never releases a later press's guard", async () => {
++  const user = userEvent.setup();
++  const asked: string[] = [];
++  const first = Promise.withResolvers<undefined>();
++  const second = Promise.withResolvers<undefined>();
++  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  const uploadArtifact = spyOn(api, "uploadArtifact").mockResolvedValue(uploadResponse());
++  const view = render(
++    <MemoryRouter>
++      <QueryClientProvider client={queryClient}>
++        <CreateDocument
++          check={(title) => {
++            asked.push(title);
++            if (asked.length === 1) return first.promise;
++            if (asked.length === 2) return second.promise;
++            return Promise.resolve(undefined);
++          }}
++          owner={{ project: "CORE" }}
++        />
++        <Location />
++      </QueryClientProvider>
++    </MemoryRouter>
++  );
++
++  const create = async (title: string) => {
++    await user.click(screen.getByRole("button", { name: "New document" }));
++    await user.click(screen.getByRole("textbox", { name: "Title" }));
++    await user.paste(title);
++    await user.click(screen.getByRole("button", { name: "Create" }));
++  };
++
++  try {
++    await create("First");
++    await user.click(screen.getByRole("button", { name: "Cancel" }));
++    await create("Second");
++    await act(async () => {
++      first.resolve(undefined);
++      await afterFrameAndTasks();
++    });
++    // First's late lookup must not free the guard the held Second press holds, so a Create pressed
++    // now starts no third lookup.
++    await user.click(screen.getByRole("button", { name: "Create" }));
++    await act(async () => {
++      second.resolve(undefined);
++      await afterFrameAndTasks();
++    });
++    expect(asked, "a press displaced the held Second after First's lookup landed").toStrictEqual([
++      "First",
++      "Second",
++    ]);
++    expect(
++      uploadArtifact.mock.calls.map((call) => call[1]),
++      "the created titles"
++    ).toStrictEqual([{ name: "Second" }]);
++  } finally {
++    view.unmount();
++    uploadArtifact.mockRestore();
++  }
++});
++
++// A write is told twice: by the event stream and by the upload's own answer. These cases drive
++// the REAL event path (eventRefreshTargets with the producer's wire payload) and keep more than
++// one page of older documents, so the uploaded row is NOT on page one: this list is oldest first.
++const OLDER_THAN_A_PAGE = PROJECT_DOCUMENT_PAGE_ROWS + 5;
++
++function olderDocuments(): Artifact[] {
++  return Array.from({ length: OLDER_THAN_A_PAGE }, (_, index) =>
++    document({
++      created_at: `2026-01-01T00:${String(index).padStart(2, "0")}:00Z`,
++      id: `older-${index}`,
++      name: `Older ${index}`,
++      slug: `older-${index}`,
++    })
++  );
++}
++
++// The wire payload the server really sends: ArtifactVersionEventPayload puts the new version at
++// payload.version.number, never at payload.artifact.version.
++function versionEventOf(artifactId: string, versionNumber: number) {
++  return {
++    actor: { id: "alice", kind: "user" },
++    artifact_id: artifactId,
++    created_at: "2026-02-01T00:00:00Z",
++    id: 2,
++    issue_key: null,
++    notify: false,
++    payload: {
++      artifact_id: artifactId,
++      name: "Uploaded",
++      version: { created_at: "2026-02-01T00:00:00Z", number: versionNumber },
++    },
++    project: "CORE",
++    seq: 2,
++    type: "artifact.version",
++  };
++}
++
++// The shape the server really sends for a NEW upload: artifact.created carries the whole
++// artifact, whose first version holds the number (ArtifactCreatedEventPayload).
++function createdEventOf(artifactId: string, versionNumber: number) {
++  return {
++    actor: { id: "alice", kind: "user" },
++    artifact_id: artifactId,
++    created_at: "2026-02-01T00:00:00Z",
++    id: 4,
++    issue_key: null,
++    notify: false,
++    payload: {
++      artifact: {
++        id: artifactId,
++        name: "Uploaded",
++        slug: "uploaded",
++        versions: [{ created_at: "2026-02-01T00:00:00Z", number: versionNumber }],
++      },
++    },
++    project: "CORE",
++    seq: 4,
++    type: "artifact.created",
++  };
++}
++
++// The real rename producer (artifact_rename.go) sends the WHOLE artifact plus its previous
++// name, so the payload carries versions even though no version was written. A reader that took
++// a version from this event would skip the rename once it had seen that version, and the old
++// title would stay on the row.
++function renameEventOf(artifactId: string) {
++  return {
++    actor: { id: "alice", kind: "user" },
++    artifact_id: artifactId,
++    created_at: "2026-02-01T00:01:00Z",
++    id: 3,
++    issue_key: null,
++    notify: false,
++    payload: {
++      artifact: {
++        id: artifactId,
++        name: "Renamed",
++        slug: "renamed",
++        versions: [{ created_at: "2026-01-01T00:05:00Z", number: 1 }],
++      },
++      previous_name: "Older 0",
++    },
++    project: "CORE",
++    seq: 3,
++    type: "artifact.renamed",
++  };
++}
++
++// What the reader's cache really holds for page one, and what the window really mounts. A row
++// past page one of an oldest-first list is NOT mounted; it is reachable, and the page's own
++// total is the server's word that it exists.
++function heldFirstPage(queryClient: QueryClient) {
++  const held = queryClient.getQueryData<{ readonly pages: readonly ArtifactPageShape[] }>(
++    projectDocumentsKey("CORE")
++  );
++  return held?.pages[0];
++}
++
++function heldPages(queryClient: QueryClient): number {
++  return (
++    queryClient.getQueryData<{ readonly pages: readonly unknown[] }>(projectDocumentsKey("CORE"))
++      ?.pages.length ?? 0
++  );
++}
++
++interface ArtifactPageShape {
++  readonly items?: readonly { readonly id: string; readonly name?: string }[];
++  readonly total?: number;
++}
++
++function mountedDocumentRows() {
++  return screen.queryAllByRole("link", { name: /Older |Uploaded|write|Design/ }).length;
++}
++
++interface ListRead {
++  readonly query: PageQuery;
++  readonly signal: AbortSignal | undefined;
++}
++
++// The list, mounted, reading `live` through a spy. `answer` runs before each answer, so a case can
++// hold a read or refuse it.
++function mountList(
++  live: Artifact[],
++  answer?: (read: ListRead) => Promise<void> | void,
++  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
++) {
++  const listProjectArtifacts = spyOn(api, "get").mockImplementation((async (
++    path: string,
++    _params: unknown,
++    query?: PageQuery,
++    options?: { readonly signal?: AbortSignal }
++  ) => {
++    if (path !== "/api/v2/projects/{key}/artifacts") {
++      throw new Error(`the test answers no read of ${path}`);
++    }
++    await answer?.({ query: query ?? {}, signal: options?.signal });
++    if (query?.limit !== 1 && query?.issue !== "none") throw new Error("read beyond the project");
++    return pageOf(live, query ?? {});
++  }) as never);
++  const view = render(
++    <MemoryRouter>
++      <QueryClientProvider client={queryClient}>
++        <DocumentList project="CORE" />
++        <Location />
++      </QueryClientProvider>
++    </MemoryRouter>
++  );
++  const listReads = (page: "first" | "later") =>
++    listProjectArtifacts.mock.calls.filter((call) => {
++      const query = call[2] as PageQuery | undefined;
++      // A title lookup reads one row; it is no read of the list.
++      if (call[0] !== "/api/v2/projects/{key}/artifacts" || query?.limit === 1) return false;
++      return page === "first" ? query?.after === undefined : query?.after !== undefined;
++    }).length;
++  const stop = () => {
++    view.unmount();
++    listProjectArtifacts.mockRestore();
++  };
++  return {
++    laterPageReads: () => listReads("later"),
++    pageOneReads: () => listReads("first"),
++    queryClient,
++    stop,
++    view,
++  };
++}
++
++async function firstPageLanded(client: QueryClient, total: number): Promise<void> {
++  await waitFor(() => {
++    const state = client.getQueryState(projectDocumentsKey("CORE"));
++    expect(state?.fetchStatus).toBe("idle");
++    expect(state?.status).toBe("success");
++    expect(heldFirstPage(client)?.total).toBe(total);
++  });
++}
++
++// The scheduler starts a read of a query no sooner than a second after its last, so a case that
++// says no further read came waits past that second first.
++async function pastTheInterval(): Promise<void> {
++  await act(async () => {
++    const passed = Promise.withResolvers<void>();
++    setTimeout(passed.resolve, MIN_REFETCH_INTERVAL_MS + 300);
++    await passed.promise;
++    await afterFrameAndTasks();
++  });
++}
++
++async function readsReach(reads: () => number, want: number): Promise<void> {
++  await waitFor(() => expect(reads()).toBe(want), { timeout: 3 * MIN_REFETCH_INTERVAL_MS });
++}
++
++async function tellByEvent(queryClient: QueryClient, event: unknown): Promise<void> {
++  await act(async () => {
++    refreshQueries(queryClient, eventRefreshTargets(event as never, "alice"));
++    await afterFrameAndTasks();
++  });
++}
++
++async function tellByUpload(queryClient: QueryClient, write: DocumentWrite): Promise<void> {
++  await act(async () => {
++    void refreshOwnerArtifacts(queryClient, { project: "CORE" }, write);
++    await afterFrameAndTasks();
++  });
++}
++
++// The page's visibility, which the scheduler reads through TanStack's focus manager. This file's
++// own `document` builds a fixture, so the page's document is reached through `window`.
++function setTabHidden(hidden: boolean): void {
++  if (hidden) {
++    Object.defineProperty(window.document, "visibilityState", {
++      configurable: true,
++      value: "hidden",
++    });
++  } else {
++    Reflect.deleteProperty(window.document, "visibilityState");
++  }
++  window.document.dispatchEvent(new Event("visibilitychange", { bubbles: true }));
++}
++
++function uploaded(id = "uploaded", name = "Uploaded"): Artifact {
++  return document({ created_at: "2026-02-01T00:00:00Z", id, name, slug: id });
++}
++
++// Each kind of write a reader is told of twice, with the wire payload its own producer sends:
++// a NEW document (artifact.created) and a later version of one the list holds (artifact.version).
++for (const kind of ["a new document", "a later version"] as const) {
++  for (const [order, eventFirst] of [
++    ["the event before the answer", true],
++    ["the answer before the event", false],
++  ] as const) {
++    test(`the review's case: ${kind}, ${order}, the first read done before the second, reads page one once`, async () => {
++      const live = olderDocuments();
++      const list = mountList(live);
++      try {
++        await firstPageLanded(list.queryClient, live.length);
++        const mounted = await screen.findAllByRole("listitem", { name: /^Older / });
++        const drawn = mounted[0]?.getAttribute("data-window-row");
++        const id = kind === "a new document" ? "uploaded" : drawn;
++        if (!id) throw new Error("no mounted document to update");
++        const version = kind === "a new document" ? 1 : 2;
++        if (kind === "a new document") {
++          live.push(uploaded());
++        } else {
++          const index = live.findIndex((item) => item.id === id);
++          const before = live[index];
++          const first = before?.versions?.[0];
++          if (!before || !first) throw new Error("missing version fixture");
++          live[index] = { ...before, versions: [first, { ...first, number: version, size: 2048 }] };
++        }
++        const event =
++          kind === "a new document" ? createdEventOf(id, version) : versionEventOf(id, version);
++        const write = { artifact: id, version };
++        if (eventFirst) await tellByEvent(list.queryClient, event);
++        else await tellByUpload(list.queryClient, write);
++        await readsReach(list.pageOneReads, 2);
++        await firstPageLanded(list.queryClient, live.length);
++        if (kind === "a later version") {
++          await waitFor(() => expect(mounted[0]).toHaveTextContent("2.0 KB"), { timeout: 3000 });
++        }
++        if (eventFirst) await tellByUpload(list.queryClient, write);
++        else await tellByEvent(list.queryClient, event);
++        await pastTheInterval();
++        expect(list.pageOneReads(), `${kind}, ${order}: duplicate refresh`).toBe(2);
++        if (kind === "a new document") {
++          const page = heldFirstPage(list.queryClient);
++          expect(page?.total, "the read did not carry the new document").toBe(
++            OLDER_THAN_A_PAGE + 1
++          );
++          expect(
++            page?.items?.some((item) => item.id === id),
++            "the new document is on the last page of an oldest-first list, so page one holds it not"
++          ).toBe(false);
++        }
++        expect(mountedDocumentRows()).toBeGreaterThan(0);
++        expect(mountedDocumentRows()).toBeLessThanOrEqual(PROJECT_DOCUMENT_PAGE_ROWS);
++      } finally {
++        list.stop();
++      }
++    });
++  }
++}
++
++// The real New document: the reader creates it through the form, and its own answer and the
++// server's artifact.created event tell the list of the same write, in either order.
++for (const [order, eventFirst] of [
++  ["the event before Create's answer", true],
++  ["Create's answer before the event", false],
++] as const) {
++  test(`the review's case: New document, ${order}, reads page one once`, async () => {
++    const user = userEvent.setup();
++    const live = olderDocuments();
++    const list = mountList(live);
++    const made = uploaded("design-notes", "Design notes");
++    const madeVersion = made.versions?.at(0);
++    if (madeVersion === undefined) throw new Error("the fixture's document has a version");
++    const created = Promise.withResolvers<ArtifactUploadResponse>();
++    const answer = () => created.resolve({ artifact: made, version: madeVersion });
++    const uploadArtifact = spyOn(api, "uploadArtifact").mockImplementation(
++      (() => created.promise) as never
++    );
++    try {
++      await readsReach(list.pageOneReads, 1);
++      await user.click(screen.getByRole("button", { name: "New document" }));
++      await user.click(screen.getByRole("textbox", { name: "Title" }));
++      await user.paste("Design notes");
++      await user.click(screen.getByRole("button", { name: "Create" }));
++      await waitFor(() => expect(uploadArtifact).toHaveBeenCalledTimes(1));
++      live.push(made);
++      const event = createdEventOf("design-notes", madeVersion.number);
++      if (eventFirst) {
++        await tellByEvent(list.queryClient, event);
++        await readsReach(list.pageOneReads, 2);
++        await firstPageLanded(list.queryClient, live.length);
++        await act(async () => {
++          answer();
++          await afterFrameAndTasks();
++        });
++      } else {
++        await act(async () => {
++          answer();
++          await afterFrameAndTasks();
++        });
++        await readsReach(list.pageOneReads, 2);
++        await firstPageLanded(list.queryClient, live.length);
++        await tellByEvent(list.queryClient, event);
++      }
++      await pastTheInterval();
++      expect(list.pageOneReads(), `${order}: one created document read page one twice`).toBe(2);
++      expect(heldFirstPage(list.queryClient)?.total).toBe(OLDER_THAN_A_PAGE + 1);
++    } finally {
++      list.stop();
++      uploadArtifact.mockRestore();
++    }
++  });
++}
++
++test("the review's case: a rename after that version was read is still read", async () => {
++  const live = olderDocuments();
++  const list = mountList(live);
++  try {
++    await readsReach(list.pageOneReads, 1);
++    await tellByEvent(list.queryClient, versionEventOf("older-0", 1));
++    await readsReach(list.pageOneReads, 2);
++    // The real rename payload carries the artifact with its version 1, which the reader has read.
++    // A rename writes no version, so it is never taken for that version and always reads.
++    live[0] = { ...live[0], name: "Renamed" } as Artifact;
++    await tellByEvent(list.queryClient, renameEventOf("older-0"));
++    await readsReach(list.pageOneReads, 3);
++    await tellByEvent(list.queryClient, renameEventOf("older-0"));
++    await readsReach(list.pageOneReads, 4);
++    expect(
++      heldFirstPage(list.queryClient)?.items?.find((item) => item.id === "older-0")?.name,
++      "the row kept its old title after the rename"
++    ).toBe("Renamed");
++  } finally {
++    list.stop();
++  }
++});
++
++test("the review's case: a removal, then a late answer for an earlier write, both reach the reader", async () => {
++  const live = olderDocuments();
++  const list = mountList(live);
++  try {
++    await readsReach(list.pageOneReads, 1);
++    live.splice(0, 1);
++    await tellByEvent(list.queryClient, {
++      actor: { id: "alice", kind: "user" },
++      artifact_id: "older-0",
++      created_at: "2026-02-02T00:00:00Z",
++      id: 9,
++      issue_key: null,
++      notify: false,
++      payload: { artifact: { id: "older-0", slug: "older-0" } },
++      project: "CORE",
++      seq: 9,
++      type: "artifact.removed",
++    });
++    await readsReach(list.pageOneReads, 2);
++    await tellByUpload(list.queryClient, { artifact: "older-3", version: 4 });
++    await readsReach(list.pageOneReads, 3);
++    expect(heldFirstPage(list.queryClient)?.total, "the reader still counts the removed row").toBe(
++      OLDER_THAN_A_PAGE - 1
++    );
++  } finally {
++    list.stop();
++  }
++});
++
++test("the review's case: a hidden page reads nothing, and one read when it is shown again", async () => {
++  const live = olderDocuments();
++  const list = mountList(live);
++  try {
++    await readsReach(list.pageOneReads, 1);
++    await pastTheInterval();
++    act(() => setTabHidden(true));
++    live.push(uploaded());
++    await tellByEvent(list.queryClient, createdEventOf("uploaded", 1));
++    await tellByUpload(list.queryClient, { artifact: "uploaded", version: 1 });
++    await pastTheInterval();
++    expect(list.pageOneReads(), "the hidden page read the list").toBe(1);
++    await act(async () => {
++      setTabHidden(false);
++      await afterFrameAndTasks();
++    });
++    await readsReach(list.pageOneReads, 2);
++    await pastTheInterval();
++    expect(list.pageOneReads(), "showing the page read the list more than once").toBe(2);
++    expect(heldFirstPage(list.queryClient)?.total).toBe(OLDER_THAN_A_PAGE + 1);
++  } finally {
++    act(() => setTabHidden(false));
++    list.stop();
++  }
++});
++
++test("the review's case: a read that failed carries nothing, so the other telling reads again", async () => {
++  const live = olderDocuments();
++  let refuse = false;
++  const list = mountList(live, ({ query }) => {
++    if (refuse && query.after === undefined) {
++      refuse = false;
++      throw new NetworkError("/api/v2/projects/{key}/artifacts", new Error("refused"));
++    }
++  });
++  try {
++    await readsReach(list.pageOneReads, 1);
++    live.push(uploaded());
++    refuse = true;
++    await tellByEvent(list.queryClient, createdEventOf("uploaded", 1));
++    await readsReach(list.pageOneReads, 2);
++    await tellByUpload(list.queryClient, { artifact: "uploaded", version: 1 });
++    await readsReach(list.pageOneReads, 3);
++    expect(heldFirstPage(list.queryClient)?.total, "the write never reached the reader").toBe(
++      OLDER_THAN_A_PAGE + 1
++    );
++  } finally {
++    list.stop();
++  }
++});
++
++test("the review's case: two writes that overlap each get a read, the first absent from the cache", async () => {
++  const live = olderDocuments();
++  let hold: ReturnType<typeof Promise.withResolvers<void>> | undefined;
++  const list = mountList(live, async ({ query }) => {
++    if (query.after === undefined && hold !== undefined) await hold.promise;
++  });
++  try {
++    await readsReach(list.pageOneReads, 1);
++    const held = Promise.withResolvers<void>();
++    hold = held;
++    live.push(uploaded("first-write", "First write"));
++    await tellByUpload(list.queryClient, { artifact: "first-write", version: 1 });
++    await readsReach(list.pageOneReads, 2);
++    // The second write lands while the first write's read is still out.
++    live.push(uploaded("second-write", "Second write"));
++    await tellByUpload(list.queryClient, { artifact: "second-write", version: 1 });
++    hold = undefined;
++    await act(async () => {
++      held.resolve();
++      await afterFrameAndTasks();
++    });
++    await readsReach(list.pageOneReads, 3);
++    await pastTheInterval();
++    expect(list.pageOneReads(), "the two writes asked for more than one read each").toBe(3);
++    expect(heldFirstPage(list.queryClient)?.total, "a distinct write was lost").toBe(
++      OLDER_THAN_A_PAGE + 2
++    );
++  } finally {
++    list.stop();
++  }
++});
++
++test("the review's case: a list not on screen reads nothing, and reads the write when it is shown again", async () => {
++  const live = olderDocuments();
++  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  const first = mountList(live, undefined, queryClient);
++  await readsReach(first.pageOneReads, 1);
++  await firstPageLanded(queryClient, live.length);
++  first.stop();
++  await pastTheInterval();
++  const hidden = { reads: 0 };
++  const spy = spyOn(api, "get").mockImplementation((async (
++    path: string,
++    _params: unknown,
++    query?: PageQuery
++  ) => {
++    hidden.reads += 1;
++    if (path !== "/api/v2/projects/{key}/artifacts") throw new Error(`no read of ${path}`);
++    return pageOf(live, query ?? {});
++  }) as never);
++  try {
++    live.push(uploaded());
++    await tellByEvent(queryClient, createdEventOf("uploaded", 1));
++    await pastTheInterval();
++    expect(hidden.reads, "a list nothing renders was read").toBe(0);
++  } finally {
++    spy.mockRestore();
++  }
++  // Shown again: it reads, and what it reads holds the write.
++  const shown = mountList(live, undefined, queryClient);
++  try {
++    await readsReach(shown.pageOneReads, 1);
++    await waitFor(() =>
++      expect(heldFirstPage(queryClient)?.total, "the list shown again missed the write").toBe(
++        OLDER_THAN_A_PAGE + 1
++      )
++    );
++    // The upload's own answer arrives after that read: the read carried its write.
++    await tellByUpload(queryClient, { artifact: "uploaded", version: 1 });
++    await pastTheInterval();
++    expect(shown.pageOneReads(), "the list read the same write twice after re-entry").toBe(1);
++  } finally {
++    shown.stop();
++  }
++});
++
++// Three pages of documents, for the cases that read a later page.
++function threePages(): Artifact[] {
++  return Array.from({ length: PROJECT_DOCUMENT_PAGE_ROWS * 2 + 5 }, (_, index) =>
++    document({
++      created_at: `2026-01-01T${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}:00Z`,
++      id: `doc-${index}`,
++      name: `Older ${index}`,
++      slug: `doc-${index}`,
++    })
++  );
++}
++
++test("the review's case: an upload while page two is out waits for it, cancels nothing, and Load more still reads", async () => {
++  const live = threePages();
++  const later = Promise.withResolvers<void>();
++  let heldSignal: AbortSignal | undefined;
++  let holdLater = true;
++  const list = mountList(live, async ({ query, signal }) => {
++    if (query.after === undefined || !holdLater) return;
++    holdLater = false;
++    heldSignal = signal;
++    await later.promise;
++  });
++  try {
++    await readsReach(list.pageOneReads, 1);
++    await pastTheInterval();
++    await act(async () => {
++      screen.getByRole("button", { name: "Load more documents" }).click();
++      await afterFrameAndTasks();
++    });
++    await readsReach(list.laterPageReads, 1);
++    live.push(uploaded());
++    await tellByUpload(list.queryClient, { artifact: "uploaded", version: 1 });
++    await pastTheInterval();
++    expect(list.pageOneReads(), "the upload read page one while page two was still out").toBe(1);
++    await act(async () => {
++      later.resolve();
++      await afterFrameAndTasks();
++    });
++    expect(heldSignal?.aborted, "the upload cancelled the continuation").toBe(false);
++    // Page two landed, then the refresh trimmed the list to page one and read it once.
++    await readsReach(list.pageOneReads, 2);
++    await firstPageLanded(list.queryClient, live.length);
++    expect(heldPages(list.queryClient)).toBe(1);
++    expect(list.laterPageReads(), "the refresh replayed a continuation").toBe(1);
++    // Load more still reads: the trimmed list's cursor is askable again.
++    const more = await screen.findByRole("button", { name: "Load more documents" });
++    await act(async () => {
++      more.click();
++      await afterFrameAndTasks();
++    });
++    await readsReach(list.laterPageReads, 2);
++    await waitFor(() => expect(heldPages(list.queryClient)).toBe(2));
++  } finally {
++    list.stop();
++  }
++});
++
++test("the review's case: Load more cancelled with the page count unchanged reads that page again", async () => {
++  const live = threePages();
++  const later = Promise.withResolvers<void>();
++  const retry = Promise.withResolvers<void>();
++  const cursors: string[] = [];
++  let holdLater = true;
++  const list = mountList(live, async ({ query }) => {
++    if (query.after === undefined) return;
++    cursors.push(query.after);
++    if (!holdLater) return retry.promise;
++    holdLater = false;
++    await later.promise;
++  });
++  try {
++    await firstPageLanded(list.queryClient, live.length);
++    const more = await screen.findByRole("button", { name: "Load more documents" });
++    await act(async () => {
++      more.click();
++      await afterFrameAndTasks();
++    });
++    await readsReach(list.laterPageReads, 1);
++    // Something cancels the reader's page: its state reverts and the page count stays at one.
++    await act(async () => {
++      await list.queryClient.cancelQueries({ queryKey: projectDocumentsKey("CORE") });
++      later.resolve();
++      await afterFrameAndTasks();
++    });
++    expect(heldPages(list.queryClient)).toBe(1);
++    // The reader pressed for that page, so it is asked for again: once.
++    await readsReach(list.laterPageReads, 2);
++    expect(cursors).toEqual(["2026-01-01T00:49:00Z,doc-49", "2026-01-01T00:49:00Z,doc-49"]);
++    await act(async () => {
++      retry.resolve();
++      await afterFrameAndTasks();
++    });
++    await waitFor(() => expect(heldPages(list.queryClient)).toBe(2));
++    await pastTheInterval();
++    expect(list.laterPageReads(), "the cancelled page was asked for more than once again").toBe(2);
++  } finally {
++    retry.resolve();
++    list.stop();
++  }
++});
++
++test("a write queued behind a cancelled continuation refreshes its own project on re-entry", async () => {
++  const live = threePages();
++  const page = Promise.withResolvers<void>();
++  const client = new QueryClient({
++    defaultOptions: { queries: { retry: false, staleTime: Infinity } },
++  });
++  const list = mountList(live, ({ query }) => (query.after ? page.promise : undefined), client);
++  try {
++    await firstPageLanded(client, live.length);
++    const more = await screen.findByRole("button", { name: "Load more documents" });
++    await userEvent.setup().click(more);
++    await readsReach(list.laterPageReads, 1);
++    live.push(uploaded());
++    await tellByEvent(client, createdEventOf("uploaded", 1));
++    expect(list.pageOneReads()).toBe(1);
++  } finally {
++    list.stop();
++    page.resolve();
++  }
++  await pastTheInterval();
++  expect(client.getQueryState(projectDocumentsKey("CORE"))?.isInvalidated).toBe(true);
++  const shown = mountList(live, undefined, client);
++  try {
++    await firstPageLanded(client, live.length);
++    expect(shown.pageOneReads()).toBe(1);
++    expect(shown.laterPageReads()).toBe(0);
++  } finally {
++    shown.stop();
++  }
++});
+diff --git a/packages/dispatch/web/src/features/project/DocumentList.tsx b/packages/dispatch/web/src/features/project/DocumentList.tsx
+index e81714e0a74e243f2c77b16e7d984efc184b07c1..3e7938dc9dc2551a1ca08e9aef45325b388605f4 100644
+--- a/packages/dispatch/web/src/features/project/DocumentList.tsx
++++ b/packages/dispatch/web/src/features/project/DocumentList.tsx
+@@ -1,12 +1,14 @@
+-import { useQuery } from "@tanstack/react-query";
++import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
++import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+ import type { ReactNode } from "react";
+ import { Link } from "react-router-dom";
+ 
+-import { api } from "../../api/client";
+-import type { Artifact } from "../../api/types";
++import { projectArtifactHolding, projectDocumentsQuery } from "../../api/project-documents";
+ import { EmptyState } from "../../components/EmptyState";
+ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+ import { Timestamp } from "../../components/list/age";
++import { RowWindow, useWindowRow } from "../../components/RowWindow";
++import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
+ import { TruncatedText } from "../../components/TruncatedText";
+ import { textMutedOnCanvas } from "../../theme/classes";
+ import {
+@@ -21,7 +23,6 @@ import {
+   textSecondaryOnCanvas,
+   textSecondaryOnSurface,
+ } from "../../theme/shell-classes";
+-import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
+ import {
+   ArtifactDropZone,
+   ArtifactUploadStatus,
+@@ -34,14 +35,20 @@ import { CopyRefButton } from "../refs/CopyRefButton";
+ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+ import { documentRoute } from "../refs/routes";
+ 
+-function documentUpdatedAt(document: Artifact): string {
+-  return document.versions?.at(-1)?.created_at ?? document.created_at;
+-}
++const DOCUMENT_ROW_PX = 64;
++
++const MORE_DOCUMENTS = {
++  loading: "Loading…",
++  more: "Load more documents",
++  refused: "Could not load more documents.",
++  retry: "Retry",
++};
+ 
+-function DocumentRow({ document }: { document: Artifact }): ReactNode {
+-  const size = versionsNewestFirst(document.versions)[0]?.size;
++function DocumentRow({ document }: { document: ArtifactV2 }): ReactNode {
++  const size = document.latest_version_size ?? undefined;
+   return (
+     <li
++      {...useWindowRow()}
+       aria-label={document.name}
+       className={`flex flex-wrap items-center gap-x-4 gap-y-2 border-t py-3 sm:grid sm:grid-cols-[minmax(0,1fr)_auto_auto_auto] ${borderDefault}`}
+     >
+@@ -88,28 +95,50 @@ function DocumentRow({ document }: { document: Artifact }): ReactNode {
+           </Link>
+         )}
+       </span>
+-      <Timestamp at={documentUpdatedAt(document)} className={`text-xs ${textMutedOnCanvas}`} />
++      <Timestamp
++        at={document.latest_version_at ?? document.created_at}
++        className={`text-xs ${textMutedOnCanvas}`}
++      />
+     </li>
+   );
+ }
+ 
+ export function DocumentList({ project }: { project: string }): ReactNode {
+   const upload = useArtifactUpload({ project }, { immediate: true });
+-  const documents = useQuery({
+-    queryKey: ["project", project, "artifacts"],
+-    queryFn: () => api.listProjectArtifacts(project, { unlinked: true }),
+-  });
++  const queryClient = useQueryClient();
++  const query = projectDocumentsQuery(project);
++  const documents = useInfiniteQuery(query);
+ 
+   if (documents.isPending) {
+     return <LoadingSkeleton label="Loading project documents" />;
+   }
+-  if (documents.isError) {
+-    return <p className={dangerText}>Could not load documents.</p>;
++  const retry = (
++    <button className="underline" onClick={() => void documents.refetch()} type="button">
++      Retry
++    </button>
++  );
++  if (documents.isError && documents.data === undefined) {
++    return (
++      <p className={dangerText} role="alert">
++        Could not load documents. {retry}
++      </p>
++    );
+   }
++  const pages = documents.data?.pages ?? [];
++  const rows = pages.flatMap((page) => page.items ?? []);
++  const total = pages[0]?.total ?? rows.length;
+ 
+   return (
+     <section aria-label="Project documents" className="space-y-4">
+-      <CreateDocument documents={documents.data ?? []} owner={{ project }} />
++      {documents.isError ? (
++        <p className={dangerText} role="alert">
++          Could not refresh the documents. What is below may be out of date. {retry}
++        </p>
++      ) : null}
++      <CreateDocument
++        check={(title) => projectArtifactHolding(project, title)}
++        owner={{ project }}
++      />
+       <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
+         <label
+           className={`block text-sm font-medium ${textSecondaryOnSurface}`}
+@@ -141,14 +170,20 @@ export function DocumentList({ project }: { project: string }): ReactNode {
+         </ArtifactDropZone>
+         <ArtifactUploadStatus upload={upload} />
+       </section>
+-      {(documents.data ?? []).length === 0 ? (
++      {rows.length === 0 ? (
+         <EmptyState label="Project documents empty state" message="No documents yet." />
+       ) : (
+-        <ul>
+-          {(documents.data ?? []).map((document) => (
+-            <DocumentRow document={document} key={document.id} />
+-          ))}
+-        </ul>
++        <RowWindow
++          after={queryContinuation(queryClient, query, String, documents, ONE_POPULATION)}
++          estimate={() => DOCUMENT_ROW_PX}
++          label={`${total} project documents`}
++          rowKey={(document) => document.id}
++          rows={rows}
++          total={total}
++          words={MORE_DOCUMENTS}
++        >
++          {(document) => <DocumentRow document={document} />}
++        </RowWindow>
+       )}
+     </section>
+   );
+diff --git a/packages/dispatch/web/src/features/project/ProjectPage.test.tsx b/packages/dispatch/web/src/features/project/ProjectPage.test.tsx
+index 30e5890201245b7aaed23d69900cc9b544280b9e..f434b7897c3eed0f4c2029dcda05e4911ee7c6bf 100644
+--- a/packages/dispatch/web/src/features/project/ProjectPage.test.tsx
++++ b/packages/dispatch/web/src/features/project/ProjectPage.test.tsx
+@@ -97,7 +97,14 @@ function renderPage(
+   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
+   const listIssues = spyOn(api, "listIssues").mockImplementation(boardIssues);
+   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
+-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue([]);
++  const passThrough = api.get.bind(api) as (...args: unknown[]) => unknown;
++  const listProjectArtifacts = spyOn(api, "get").mockImplementation(((
++    path: string,
++    ...rest: unknown[]
++  ) =>
++    path === "/api/v2/projects/{key}/artifacts"
++      ? Promise.resolve({ items: [], limit: 50, offset: 0, total: 0 })
++      : passThrough(path, ...rest)) as never);
+   const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
+   if (sources === "pending") {
+     listProjectArchitectureSources.mockImplementation(() => Promise.withResolvers<never>().promise);
+diff --git a/packages/envoy/.changes/unreleased/INFRA-9221-Changed-20261227-083433.yaml b/packages/envoy/.changes/unreleased/INFRA-9221-Changed-20261227-083433.yaml
+new file mode 100644
+index 0000000000000000000000000000000000000000..505af043fcc11b6141abba8b61aa93dd5647557d
+--- /dev/null
++++ b/packages/envoy/.changes/unreleased/INFRA-9221-Changed-20261227-083433.yaml
+@@ -0,0 +1,6 @@
++kind: Changed
++body: |-
++  The project Documents list reads one page at a time. A document deleted at or before the cursor no longer causes the next page to skip a row. Title checks include files beyond the first page.
++time: 2026-12-27T08:34:33Z
++custom:
++  Issue: INFRA-9221
+diff --git a/packages/envoy/internal/dispatch/api/BUILD.bazel b/packages/envoy/internal/dispatch/api/BUILD.bazel
+index 207ce657fd65931b67e4f9aaa63b7f60591f8204..392bdf791966502986c49028c751fa492bc6010b 100644
+--- a/packages/envoy/internal/dispatch/api/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/BUILD.bazel
+@@ -978,6 +978,29 @@ go_test_part(
+     tags = _API_PART_TAGS,
+ )
+ 
++# keep
++go_test_part(
++    name = "api_artifact_cursor_test",
++    size = "small",
++    timeout = "short",
++    of = "api_test",
++    args = [
++        "-test.run",
++        anchored([
++            "TestAV2ArtifactListsThatTakeNoCursorAnswerNone",
++            "TestAV2ProjectArtifactListAfterACursorSkipsNoRowADeletionMoves",
++            "TestAV2ProjectArtifactListCarriesOnWhenTheCursorsOwnRowIsDeleted",
++            "TestAV2ProjectArtifactListKeepsTheArtifactsOfAnExactName",
++            "TestAV2ProjectArtifactListOfExactlyOnePageNamesNoFurtherPlace",
++        ]),
++    ],
++    deadline = 60,
++    env = _API_ENV,
++    services = ["postgres"],
++    shared = True,
++    tags = _API_PART_TAGS,
++)
++
+ # keep
+ go_test_part(
+     name = "api_norace_counted_test",
+diff --git a/packages/envoy/internal/dispatch/api/private_project_document_credentials_test.go b/packages/envoy/internal/dispatch/api/private_project_document_credentials_test.go
+index 66c6d307b4bb655987c83cf99f40c0bfe1fc0fcc..71ab3e8fef170a2503ca76eec2ea0cb1b4fddcf4 100644
+--- a/packages/envoy/internal/dispatch/api/private_project_document_credentials_test.go
++++ b/packages/envoy/internal/dispatch/api/private_project_document_credentials_test.go
+@@ -5,6 +5,7 @@ import (
+ 	"context"
+ 	"net/http"
+ 	"net/http/httptest"
++	"net/url"
+ 	"strings"
+ 	"sync/atomic"
+ 	"testing"
+@@ -147,8 +148,17 @@ func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *t
+ 			return agentRequest(t, rig.handler, http.MethodGet, path, nil, listedToken)
+ 		}, false},
+ 	}
++	const list = "/api/v2/projects/{key}/artifacts?issue=none&limit=1"
++	second := createProjectDocument(t, rig.handler, rig.private.project, "next.md", "# Next\n")
++	first := rig.send(t, namingToken, http.MethodGet, rig.private.path(list), nil)
++	requireTaken(t, "read the private project's first page", first, http.StatusOK)
++	cursor := decodeBody[artifactPage](t, first).After
++	if cursor == "" {
++		t.Fatal("the private project's first document has no continuation")
++	}
++	next := list + "&after=" + url.QueryEscape(cursor)
+ 	for _, pattern := range []string{"/api/v1/artifacts/{id}", "/api/v1/artifacts/{id}/text", "/api/v2/artifacts/{id}?include=text",
+-		"/api/v1/projects/{key}/artifacts/{slug}/text", "/api/v2/projects/{key}/artifacts"} {
++		"/api/v1/projects/{key}/artifacts/{slug}/text", "/api/v2/projects/{key}/artifacts", next} {
+ 		for _, credential := range credentials {
+ 			if public := credential.send(rig.public.path(pattern)); public.Code != http.StatusOK {
+ 				t.Errorf("%s: %s reads the public project's document %d %s, want 200", pattern, credential.name, public.Code, public.Body.String())
+@@ -157,6 +167,11 @@ func TestAnAgentCredentialReadsAPrivateProjectsDocumentWhereItsListCoversIt(t *t
+ 			switch {
+ 			case credential.readsPrivate && private.Code != http.StatusOK:
+ 				t.Errorf("%s: %s reads the private project's document %d %s, want 200", pattern, credential.name, private.Code, private.Body.String())
++			case credential.readsPrivate && pattern == next:
++				page := decodeBody[artifactPage](t, private)
++				if len(page.Items) != 1 || page.Items[0].ID != second.ID || page.After != "" {
++					t.Errorf("%s: private continuation gave %s, want only %s", credential.name, private.Body.String(), second.ID)
++				}
+ 			case !credential.readsPrivate:
+ 				missing := credential.send(missingPlace.path(pattern))
+ 				want := strings.NewReplacer(missingDocument, rig.private.document, missingProject, rig.private.project).Replace(missing.Body.String())
+diff --git a/packages/envoy/internal/dispatch/api/route_api_v2_projects_{key}_artifacts+get.go b/packages/envoy/internal/dispatch/api/route_api_v2_projects_{key}_artifacts+get.go
+index e587b638d08b1b77e30c11287aabe8345edb06c9..8188c8de8909e217277d764c790e5ae01f47d6f4 100644
+--- a/packages/envoy/internal/dispatch/api/route_api_v2_projects_{key}_artifacts+get.go
++++ b/packages/envoy/internal/dispatch/api/route_api_v2_projects_{key}_artifacts+get.go
+@@ -18,7 +18,12 @@ var _ = declareRow(func(s *server) routeRow {
+ 			"or documents share a file name. reference=<text> keeps standing artifacts of any kind whose id, slug or " +
+ 			"file name equals the text, in the same order. With issue=none, these are exactly the matching rows of the " +
+ 			"v1 unlinked=true list, with the same include_deleted value. A retired artifact is always left out of a " +
+-			"reference= result. " + artifactIncludeText + " A deleted document is left out; " +
++			"reference= result. name=<name> keeps the artifacts of that exact name, of every kind. " +
++			"after=<created_at>,<id> keeps the artifacts of this order beyond that place: it is a place in the " +
++			"order, not a row, so a page read this way leaves out no row when a row before it is deleted between " +
++			"two reads, which offset cannot answer, and a cursor whose own row was deleted still names where to " +
++			"carry on. A value that is not a timestamp and a uuid is 400 INVALID_QUERY. " +
++			artifactIncludeText + " A deleted document is left out; " +
+ 			"include_deleted=true lists it too, with its deleted_at and deleted_by and neither text nor blocks, whatever " +
+ 			"include= asks, beside issue= or without it, and a value other than true or false is 400 INVALID_QUERY. " +
+ 			includedPageLimitText(v2ArtifactList, projectArtifactsV2Query{}) + " 404 " +
+@@ -27,7 +32,7 @@ var _ = declareRow(func(s *server) routeRow {
+ 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
+ 		Query:         projectArtifactsV2Query{},
+ 		List:          v2ArtifactList,
+-		Shape:         routeShape{Status: http.StatusOK, Response: page[artifactV2]{}},
++		Shape:         routeShape{Status: http.StatusOK, Response: artifactPage{}},
+ 		DocumentOwner: documentOwnerProject,
+ 		Refusals:      documentRefusals(listRefusals(projectMissingRefusal)...),
+ 	}
+diff --git a/packages/envoy/internal/dispatch/api/routes_v2_tour_documents_test.go b/packages/envoy/internal/dispatch/api/routes_v2_tour_documents_test.go
+index df8251878f1d2066f8204d04514aeaa67dc3b1a2..c77e44584c4415ade5db21494b4c150ee0cb91c6 100644
+--- a/packages/envoy/internal/dispatch/api/routes_v2_tour_documents_test.go
++++ b/packages/envoy/internal/dispatch/api/routes_v2_tour_documents_test.go
+@@ -1000,3 +1000,228 @@ func TestAV2UploadWhoseAnswerCannotBeReadStoresNothing(t *testing.T) {
+ 		t.Fatalf("the retry left the log %d versions and %d version events, want 2 and 1", versions, events)
+ 	}
+ }
++
++func TestAV2ProjectArtifactListKeepsTheArtifactsOfAnExactName(t *testing.T) {
++	t.Parallel()
++	handler, database := newTestHandlerWithStore(t)
++	createReferenceAPIProject(t, handler, "CORE")
++	issue := createReferenceAPIIssue(t, handler, "CORE")
++	stored := func(issueKey any, slug, name, kind string) string {
++		t.Helper()
++		var id string
++		if err := database.Pool.QueryRow(t.Context(), `
++			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
++			values ($1, 'CORE', $2, $3, $4, '{"kind":"human","id":"alice"}') returning id::text`,
++			issueKey, slug, name, kind).Scan(&id); err != nil {
++			t.Fatalf("store the %s %s: %v", kind, slug, err)
++		}
++		return id
++	}
++	document := stored(nil, "plan-md", "Plan", "doc")
++	file := stored(nil, "plan-bin", "Plan", "file")
++	stored(nil, "other-md", "Other", "doc")
++	stored(issue.Key, "issue-plan-md", "Plan", "doc")
++
++	ids := func(target string) map[string]bool {
++		t.Helper()
++		listed := decodeBody[page[map[string]json.RawMessage]](t, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"))
++		found := map[string]bool{}
++		for _, row := range listed.Items {
++			var id string
++			if err := json.Unmarshal(row["id"], &id); err != nil {
++				t.Fatalf("read a row's id: %v", err)
++			}
++			found[id] = true
++		}
++		return found
++	}
++	want := map[string]bool{document: true, file: true}
++	if got := ids("/api/v2/projects/CORE/artifacts?issue=none&name=Plan"); !reflect.DeepEqual(got, want) {
++		t.Errorf("name=Plan keeps %v, want the project's document and file named Plan %v", got, want)
++	}
++	if got := ids("/api/v2/projects/CORE/artifacts?issue=none&name=plan"); len(got) != 0 {
++		t.Errorf("name=plan keeps %v, want none: a name matches exactly", got)
++	}
++}
++
++func TestAV2ProjectArtifactListAfterACursorSkipsNoRowADeletionMoves(t *testing.T) {
++	t.Parallel()
++	handler, database := newTestHandlerWithStore(t)
++	createReferenceAPIProject(t, handler, "CORE")
++	if _, err := database.Pool.Exec(t.Context(), `
++		insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
++		select ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, 'CORE',
++		       'note-' || n || '-md', 'Note ' || n, 'doc', '{"kind":"human","id":"alice"}',
++		       timestamptz '2026-01-01 00:00:00Z'
++		  from generate_series(1, 101) n
++	`); err != nil {
++		t.Fatalf("store 101 documents written at one time: %v", err)
++	}
++	names := func(target string) []string {
++		t.Helper()
++		listed := decodeBody[page[map[string]json.RawMessage]](t, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"))
++		var found []string
++		for _, row := range listed.Items {
++			var name string
++			if err := json.Unmarshal(row["name"], &name); err != nil {
++				t.Fatalf("read a row's name: %v", err)
++			}
++			found = append(found, name)
++		}
++		return found
++	}
++	const list = "/api/v2/projects/CORE/artifacts?issue=none&limit=50"
++	first := names(list)
++	if len(first) != 50 {
++		t.Fatalf("the first page holds %d rows, want 50", len(first))
++	}
++	cursor := "2026-01-01T00:00:00Z,00000000-0000-4000-8000-000000000050"
++	if _, err := database.Pool.Exec(t.Context(), `
++		delete from artifacts where id = '00000000-0000-4000-8000-000000000001'::uuid
++	`); err != nil {
++		t.Fatalf("delete the first document: %v", err)
++	}
++	second := names(list + "&after=" + url.QueryEscape(cursor))
++	if len(second) == 0 || second[0] != "Note 51" {
++		t.Errorf("the page after the cursor starts at %v, want Note 51: a deletion before it moves no row", second[:min(1, len(second))])
++	}
++	byOffset := names(list + "&offset=50")
++	if len(byOffset) == 0 || byOffset[0] == "Note 51" {
++		t.Errorf("the control by offset starts at %v: it was meant to skip Note 51", byOffset[:min(1, len(byOffset))])
++	}
++	if got := names(list + "&after=" + url.QueryEscape("not-a-place")); got != nil {
++		t.Errorf("a cursor that names no row listed %v, want a refusal", got)
++	}
++}
++
++// continuedPage is the project artifact list's answer as a reader decodes it: the rows and the
++// place the server says to carry on from.
++type continuedPage struct {
++	Items []map[string]json.RawMessage `json:"items"`
++	After *string                      `json:"after"`
++}
++
++func TestAV2ProjectArtifactListCarriesOnWhenTheCursorsOwnRowIsDeleted(t *testing.T) {
++	t.Parallel()
++	handler, database := newTestHandlerWithStore(t)
++	createReferenceAPIProject(t, handler, "CORE")
++	if _, err := database.Pool.Exec(t.Context(), `
++		insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
++		select ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, 'CORE',
++		       'note-' || n || '-md', 'Note ' || n, 'doc', '{"kind":"human","id":"alice"}',
++		       timestamptz '2026-01-01 00:00:00Z'
++		  from generate_series(1, 101) n
++	`); err != nil {
++		t.Fatalf("store 101 documents written at one time: %v", err)
++	}
++	const list = "/api/v2/projects/CORE/artifacts?issue=none&limit=50"
++	read := func(target string) continuedPage {
++		t.Helper()
++		answer := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
++		if answer.Code != http.StatusOK {
++			t.Fatalf("read %s: status=%d body=%s, want 200", target, answer.Code, answer.Body.String())
++		}
++		return decodeBody[continuedPage](t, answer)
++	}
++	nameOf := func(row map[string]json.RawMessage) string {
++		t.Helper()
++		var name string
++		if err := json.Unmarshal(row["name"], &name); err != nil {
++			t.Fatalf("read a row's name: %v", err)
++		}
++		return name
++	}
++	first := read(list)
++	if first.After == nil || *first.After == "" {
++		t.Fatalf("the first page of 101 names no next place")
++	}
++	if _, err := database.Pool.Exec(t.Context(), `
++		delete from artifacts where id = '00000000-0000-4000-8000-000000000050'::uuid
++	`); err != nil {
++		t.Fatalf("delete the row the first page's cursor names: %v", err)
++	}
++	// Page two is read with the cursor page one returned, whose own row is now gone.
++	second := read(list + "&after=" + url.QueryEscape(*first.After))
++	if len(second.Items) != 50 || nameOf(second.Items[0]) != "Note 51" {
++		t.Errorf("after the cursor's own row was deleted page two holds %d rows starting at %v, want 50 from Note 51",
++			len(second.Items), second.Items[:min(1, len(second.Items))])
++	}
++	if second.After == nil || *second.After == "" {
++		t.Fatalf("page two of the 100 rows left names no next place, want the one row past it")
++	}
++	// Page three is read with the cursor page two returned, never one built by the test.
++	third := read(list + "&after=" + url.QueryEscape(*second.After))
++	if len(third.Items) != 1 || nameOf(third.Items[0]) != "Note 101" {
++		t.Errorf("page three, read with page two's cursor, holds %d rows, want Note 101 alone", len(third.Items))
++	}
++	if third.After != nil {
++		t.Errorf("the page holding the list's last row names another place: %q", *third.After)
++	}
++}
++
++// TestAV2ArtifactListsThatTakeNoCursorAnswerNone: only the project list accepts after=, so only it
++// may answer one. An issue's or an agent's artifact list longer than its page answers no after, so
++// no reader is handed a cursor that its own route would refuse.
++// TestAV2ProjectArtifactListOfExactlyOnePageNamesNoFurtherPlace: a list holding exactly one full
++// page is the boundary where an over-fetch of one row finds nothing. The page must carry its 50
++// rows and name no place to carry on from, so a reader asks for no page that does not exist.
++func TestAV2ProjectArtifactListOfExactlyOnePageNamesNoFurtherPlace(t *testing.T) {
++	t.Parallel()
++	handler, database := newTestHandlerWithStore(t)
++	createReferenceAPIProject(t, handler, "CORE")
++	if _, err := database.Pool.Exec(t.Context(), `
++		insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
++		select ('00000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, 'CORE',
++		       'note-' || n || '-md', 'Note ' || n, 'doc', '{"kind":"human","id":"alice"}',
++		       timestamptz '2026-01-01 00:00:00Z'
++		  from generate_series(1, 50) n
++	`); err != nil {
++		t.Fatalf("store exactly one page of documents: %v", err)
++	}
++	answer := dispatchRequest(t, handler, http.MethodGet,
++		"/api/v2/projects/CORE/artifacts?issue=none&limit=50", nil, "alice")
++	if answer.Code != http.StatusOK {
++		t.Fatalf("read one full page: status=%d body=%s, want 200", answer.Code, answer.Body.String())
++	}
++	page := decodeBody[continuedPage](t, answer)
++	if len(page.Items) != 50 {
++		t.Errorf("the full page holds %d rows, want 50", len(page.Items))
++	}
++	if page.After != nil {
++		t.Errorf("a list of exactly one full page names a further place: %q", *page.After)
++	}
++}
++
++func TestAV2ArtifactListsThatTakeNoCursorAnswerNone(t *testing.T) {
++	t.Parallel()
++	handler, database := newTestHandlerWithStore(t)
++	createReferenceAPIProject(t, handler, "CORE")
++	issue := createReferenceAPIIssue(t, handler, "CORE").Key
++	if _, err := database.Pool.Exec(t.Context(), `
++		insert into artifacts (id, project_key, issue_key, slug, name, kind, created_by, created_at)
++		select ('00000000-0000-4000-9000-' || lpad(n::text, 12, '0'))::uuid, 'CORE', $1,
++		       'note-' || n || '-md', 'Note ' || n, 'doc', '{"kind":"human","id":"alice"}',
++		       timestamptz '2026-01-01 00:00:00Z'
++		  from generate_series(1, 3) n
++	`, issue); err != nil {
++		t.Fatalf("store three documents on the issue: %v", err)
++	}
++	for _, target := range []string{
++		"/api/v2/issues/" + issue + "/artifacts?limit=1",
++		"/api/v2/projects/CORE/artifacts?limit=1",
++	} {
++		answer := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
++		if answer.Code != http.StatusOK {
++			t.Fatalf("read %s: status=%d body=%s, want 200", target, answer.Code, answer.Body.String())
++		}
++		var fields map[string]json.RawMessage
++		if err := json.Unmarshal(answer.Body.Bytes(), &fields); err != nil {
++			t.Fatalf("decode %s: %v", target, err)
++		}
++		_, named := fields["after"]
++		wantNamed := strings.HasPrefix(target, "/api/v2/projects/")
++		if named != wantNamed {
++			t.Errorf("%s answers after=%v, want %v: only a route that accepts after may name one", target, named, wantNamed)
++		}
++	}
++}
+diff --git a/packages/envoy/internal/dispatch/api/v2_documents.go b/packages/envoy/internal/dispatch/api/v2_documents.go
+index 4c92327d12d49c5a7eb3a92160de824207b0d257..461d1cf60c2dddc56210398e6af394da72d4d85c 100644
+--- a/packages/envoy/internal/dispatch/api/v2_documents.go
++++ b/packages/envoy/internal/dispatch/api/v2_documents.go
+@@ -12,6 +12,7 @@ import (
+ 	"strings"
+ 	"time"
+ 
++	"github.com/google/uuid"
+ 	"github.com/jackc/pgx/v5"
+ 
+ 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+@@ -267,6 +268,8 @@ type projectArtifactsV2Query struct {
+ 	Issue          queryFilter[string] `query:"issue"`
+ 	Slug           string              `query:"slug"`
+ 	Reference      *string             `query:"reference"`
++	Name           string              `query:"name"`
++	After          string              `query:"after"`
+ 	IncludeDeleted bool                `query:"include_deleted"`
+ 	Include        []string            `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
+ }
+@@ -279,6 +282,12 @@ type agentArtifactsV2Query struct {
+ type artifactList struct {
+ 	conditions []string
+ 	arguments  []any
++	beyond     *artifactPlace
++}
++
++type artifactPlace struct {
++	written time.Time
++	id      string
+ }
+ 
+ func (list *artifactList) argument(value any) string {
+@@ -303,11 +312,37 @@ func (list *artifactList) bySlugOrStanding(slug string) {
+ 	list.where("(slug = " + placeholder + " or (kind = 'doc' and name = " + placeholder + "))")
+ }
+ 
++func (list *artifactList) after(cursor string) error {
++	at, id, found := strings.Cut(cursor, ",")
++	if !found {
++		return fmt.Errorf("after names a row as <created_at>,<id>, not %q", cursor)
++	}
++	written, err := time.Parse(time.RFC3339Nano, at)
++	if err != nil {
++		return fmt.Errorf("after's created_at: %w", err)
++	}
++	if _, err := uuid.Parse(id); err != nil {
++		return fmt.Errorf("after's id: %w", err)
++	}
++	list.beyond = &artifactPlace{id: id, written: written}
++	return nil
++}
++
+ func (list *artifactList) live() {
+ 	list.where("not exists (select 1 from artifact_deletions d where d.artifact_id = artifacts.id and d.deleted_at is not null)")
+ }
+ 
+-func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list artifactList, query pageQuery, include []string) {
++// artifactPage is the project artifact list's own answer: the shared page plus the place a
++// reader carries on from. Only a route that accepts after= answers one, so no other list hands
++// a reader a cursor its own route would refuse.
++type artifactPage struct {
++	page[artifactV2]
++	After string `json:"after,omitempty"`
++}
++
++// answerArtifactList answers the shared page. continues names whether this route accepts after=:
++// only such a route is given the next place.
++func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list artifactList, query pageQuery, include []string, continues bool) {
+ 	ctx, pool := r.Context(), s.deps.Store.Pool
+ 	clause := strings.Join(list.conditions, " and ")
+ 	var total int
+@@ -315,7 +350,14 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
+ 		s.writeHandlerError(w, r, fmt.Errorf("count the artifacts: %w", err))
+ 		return
+ 	}
+-	limit, offset := list.argument(query.Limit), list.argument(query.Offset)
++	if list.beyond != nil {
++		list.where("(created_at, id) > (" + list.argument(list.beyond.written) + ", " +
++			list.argument(list.beyond.id) + "::uuid)")
++		clause = strings.Join(list.conditions, " and ")
++	}
++	// One row beyond the page answers whether the list carries on, which a count cannot: a count of
++	// the live rows and a count of the rows a reader holds come from two different moments.
++	limit, offset := list.argument(query.Limit+1), list.argument(query.Offset)
+ 	rows, err := pool.Query(ctx, `
+ 		select `+docs.ArtifactColumns+`
+ 		from artifacts`+docs.ArtifactDeletionJoin+` where `+clause+`
+@@ -329,6 +371,12 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
++	after := ""
++	if len(artifacts) > query.Limit {
++		last := artifacts[query.Limit-1]
++		after = last.CreatedAt.UTC().Format(time.RFC3339Nano) + "," + last.ID
++		artifacts = artifacts[:query.Limit]
++	}
+ 	heads, err := loadArtifactHeads(ctx, pool, artifactPointers(artifacts))
+ 	if err != nil {
+ 		s.writeHandlerError(w, r, err)
+@@ -339,7 +387,12 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
+-	WriteJSON(w, http.StatusOK, newPage(items, total, query))
++	answer := newPage(items, total, query)
++	if !continues {
++		WriteJSON(w, http.StatusOK, answer)
++		return
++	}
++	WriteJSON(w, http.StatusOK, artifactPage{page: answer, After: after})
+ }
+ 
+ func (s *server) requireArtifactV2(w http.ResponseWriter, r *http.Request, id string) bool {
+@@ -375,7 +428,7 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
+ 	if query.Slug != "" {
+ 		list.where("slug = " + list.argument(query.Slug))
+ 	}
+-	s.answerArtifactList(w, r, list, query.pageQuery, nil)
++	s.answerArtifactList(w, r, list, query.pageQuery, nil, false)
+ }
+ 
+ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
+@@ -396,7 +449,7 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
+ 	if !query.IncludeDeleted {
+ 		list.live()
+ 	}
+-	s.answerArtifactList(w, r, list, query.pageQuery, query.Include)
++	s.answerArtifactList(w, r, list, query.pageQuery, query.Include, false)
+ }
+ 
+ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
+@@ -407,6 +460,8 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request)
+ 	shape.given("issue", query.Issue.Set)
+ 	shape.given("reference", query.Reference != nil)
+ 	shape.given("slug", query.Slug != "")
++	shape.given("name", query.Name != "")
++	shape.given("after", query.After != "")
+ 	shape.page(query.pageQuery)
+ 	noteReadShape(r.Context(), shape)
+ 	key := r.PathValue("key")
+@@ -434,10 +489,19 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request)
+ 			list.bySlugOrStanding(query.Slug)
+ 		}
+ 	}
++	if query.Name != "" {
++		list.where("name = " + list.argument(query.Name))
++	}
++	if query.After != "" {
++		if err := list.after(query.After); err != nil {
++			s.writeHandlerError(w, r, errorf(apicode.InvalidQuery, "%s", err.Error()))
++			return
++		}
++	}
+ 	if !query.IncludeDeleted {
+ 		list.live()
+ 	}
+-	s.answerArtifactList(w, r, list, query.pageQuery, query.Include)
++	s.answerArtifactList(w, r, list, query.pageQuery, query.Include, true)
+ }
+ 
+ func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
+diff --git a/packages/envoy/internal/dispatch/api/v2_project_reference_test.go b/packages/envoy/internal/dispatch/api/v2_project_reference_test.go
+index 9dcd4a9f6356610650d2d5b8b41d2016c8d3458a..de500cb50d987cf37152e3ac969677ea61022d9c 100644
+--- a/packages/envoy/internal/dispatch/api/v2_project_reference_test.go
++++ b/packages/envoy/internal/dispatch/api/v2_project_reference_test.go
+@@ -233,6 +233,24 @@ func TestTheProjectReferenceFilterPagesEveryMatchingNameInListOrder(t *testing.T
+ 		if ids := projectReferenceIDs(got); !slices.Equal(ids, expected) {
+ 			t.Fatalf("the two v2 pages contain %v, want %v", ids, expected)
+ 		}
++		query := url.Values{"issue": {"none"}, "reference": {"paged.md"}, "name": {"paged.md"}, "limit": {"20"}, "include_deleted": {strconv.FormatBool(inclusive)}}
++		for start := 0; start < len(expected); start += 20 {
++			answer := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/REF/artifacts?"+query.Encode(), nil, "alice")
++			if answer.Code != http.StatusOK {
++				t.Fatalf("combined reference page: %d %s", answer.Code, answer.Body.String())
++			}
++			page := decodeBody[artifactPage](t, answer)
++			end := min(start+20, len(expected))
++			if page.Total != len(expected) || len(page.Items) != end-start || (page.After != "") != (end < len(expected)) {
++				t.Fatalf("offset %d: unexpected reference page of %d/%d with cursor %q", start, len(page.Items), page.Total, page.After)
++			}
++			for i, row := range page.Items {
++				if row.ID != expected[start+i] {
++					t.Fatalf("row %d: got %s, want %s", start+i, row.ID, expected[start+i])
++				}
++			}
++			query.Set("after", page.After)
++		}
+ 		t.Logf("reference=paged.md include_deleted=%t v1=%v v2=%v", inclusive, expected, projectReferenceIDs(got))
+ 	}
+ 	refused := dispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/REF/artifacts?issue=none&reference=paged.md&limit=201", nil, "alice")

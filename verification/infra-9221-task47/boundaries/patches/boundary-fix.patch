@@ -1,0 +1,457 @@
+diff --git a/packages/dispatch/web/src/api/project-documents.test.ts b/packages/dispatch/web/src/api/project-documents.test.ts
+index 910916d5a3cfef9e8155e45a08ade0e2ba846c77..24b1d3a6a68ef5bfa1048e8e02e09344894bd61d 100644
+--- a/packages/dispatch/web/src/api/project-documents.test.ts
++++ b/packages/dispatch/web/src/api/project-documents.test.ts
+@@ -1,9 +1,12 @@
+ import { afterEach, expect, spyOn, test } from "bun:test";
+ import { InfiniteQueryObserver, type Query, QueryClient } from "@tanstack/react-query";
++import { http } from "msw";
+ 
++import { answerRequests } from "../__tests__/network";
+ import { api } from "./client";
+ import {
+   type DocumentWrite,
++  projectArtifactHolding,
+   projectDocumentsKey,
+   projectDocumentsQuery,
+   projectDocumentsTarget,
+@@ -53,11 +56,45 @@ async function fullRead(queryClient: QueryClient): Promise<void> {
+ 
+ async function seeded(): Promise<QueryClient> {
+   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+-  answerReads((after) => page(after === undefined ? "next" : undefined));
++  answerReads((after) => page(after ? undefined : "next"));
+   await fullRead(queryClient);
+   return queryClient;
+ }
+ 
++test("Documents never drops a rejected population or authorization to read by offset", async () => {
++  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
++  const sent: string[] = [];
++  answerRequests(
++    http.get("/api/v2/projects/CORE/artifacts", ({ request }) => {
++      sent.push(new URL(request.url).search);
++      return sent.length === 1
++        ? Response.json({ code: "QUERY_KEY_UNKNOWN", key: "issue" }, { status: 400 })
++        : Response.json({ code: "ACCESS_DENIED" }, { status: 403 });
++    })
++  );
++  await expect(fullRead(client)).rejects.toMatchObject({ code: "QUERY_KEY_UNKNOWN" });
++  await expect(fullRead(client)).rejects.toMatchObject({ status: 403 });
++  expect(sent).toHaveLength(2);
++  expect(sent.every((search) => new URLSearchParams(search).get("issue") === "none")).toBe(true);
++});
++
++test("a legacy title lookup ignores a reference that matches only by ID", async () => {
++  const seen: string[] = [];
++  answerRequests(
++    http.get("/api/v2/projects/CORE/artifacts", ({ request }) => {
++      const query = new URL(request.url).searchParams;
++      seen.push(query.get("issue") ?? "");
++      if (query.has("name")) {
++        return Response.json({ code: "QUERY_KEY_UNKNOWN", key: "name" }, { status: 400 });
++      }
++      const item = { id: "held-id", slug: "entry", name: "Entry", kind: "file" };
++      return Response.json({ items: query.has("reference") ? [item] : [] });
++    })
++  );
++  await expect(projectArtifactHolding("CORE", "held-id")).resolves.toBeUndefined();
++  expect(seen).toEqual(["none", "none", "none"]);
++});
++
+ test("a full read that lands after the write's trim carries it", async () => {
+   const queryClient = await seeded();
+   expect(judged(queryClient), "a write no read has carried was skipped").toBe(true);
+diff --git a/packages/dispatch/web/src/api/project-documents.ts b/packages/dispatch/web/src/api/project-documents.ts
+index 401c61866cc3f9c4ca5b3e6f66bb2c51712f5ef7..c50184e87d034c62984cd49480670b154b73b916 100644
+--- a/packages/dispatch/web/src/api/project-documents.ts
++++ b/packages/dispatch/web/src/api/project-documents.ts
+@@ -1,22 +1,64 @@
+ import type { ArtifactPage } from "@legion/contracts/dispatch-api-v2";
+ import { infiniteQueryOptions, type Query, type QueryClient } from "@tanstack/react-query";
+ 
+-import { api } from "./client";
++import { ApiError, api } from "./client";
+ import { type RefreshTarget, refreshQueries } from "./query-refresh";
+ 
+ export const PROJECT_DOCUMENT_PAGE_ROWS = 50;
+ 
+-function readProjectDocuments(
++interface DocumentPlace {
++  readonly after?: string;
++  readonly offset: number;
++}
++
++interface DocumentPage extends ArtifactPage {
++  readonly moreByOffset?: boolean;
++}
++
++function refusedKey(error: unknown, key: string): boolean {
++  return (
++    error instanceof ApiError &&
++    error.status === 400 &&
++    error.code === "QUERY_KEY_UNKNOWN" &&
++    error.body.key === key
++  );
++}
++
++async function readProjectDocuments(
+   project: string,
+-  after: string,
++  place: DocumentPlace,
+   signal?: AbortSignal
+-): Promise<ArtifactPage> {
+-  return api.get(
+-    "/api/v2/projects/{key}/artifacts",
++): Promise<DocumentPage> {
++  const path = "/api/v2/projects/{key}/artifacts";
++  if (place.after !== undefined) {
++    try {
++      // Send the empty cursor on page one too. An older server explicitly refuses this
++      // key, whereas a current server omits the next cursor when this page ends the list.
++      return await api.get(
++        path,
++        { key: project },
++        { after: place.after, issue: "none", limit: PROJECT_DOCUMENT_PAGE_ROWS },
++        { signal }
++      );
++    } catch (error) {
++      if (!refusedKey(error, "after")) throw error;
++    }
++  }
++  // During rollout only. Read one extra row to decide whether to offer another page,
++  // including when a subsequent request reaches a different server.
++  const page = await api.get(
++    path,
+     { key: project },
+-    { issue: "none", limit: PROJECT_DOCUMENT_PAGE_ROWS, ...(after === "" ? {} : { after }) },
++    { issue: "none", limit: PROJECT_DOCUMENT_PAGE_ROWS + 1, offset: place.offset },
+     { signal }
+   );
++  const items = page.items ?? [];
++  return {
++    ...page,
++    after: undefined,
++    items: items.slice(0, PROJECT_DOCUMENT_PAGE_ROWS),
++    moreByOffset: items.length > PROJECT_DOCUMENT_PAGE_ROWS,
++  };
+ }
+ 
+ // The paged list sits outside ["project", key, "artifacts"], which many writes invalidate whole:
+@@ -35,9 +77,13 @@ export function documentCursorOf(page: { readonly after?: string }): string | un
+ export function projectDocumentsQuery(project: string) {
+   return infiniteQueryOptions({
+     queryKey: projectDocumentsKey(project),
+-    initialPageParam: "",
++    initialPageParam: { after: "", offset: 0 } as DocumentPlace,
+     queryFn: ({ pageParam, signal }) => readProjectDocuments(project, pageParam, signal),
+-    getNextPageParam: (last: ArtifactPage) => documentCursorOf(last),
++    getNextPageParam: (last: DocumentPage, _pages, place): DocumentPlace | undefined => {
++      const after = documentCursorOf(last);
++      if (after === undefined && !last.moreByOffset) return undefined;
++      return { after, offset: place.offset + (last.items?.length ?? 0) };
++    },
+   });
+ }
+ 
+@@ -184,13 +230,22 @@ export async function projectArtifactHolding(
+   | undefined
+ > {
+   for (const filter of [{ slug: title }, { name: title }]) {
+-    const page = await api.get(
+-      "/api/v2/projects/{key}/artifacts",
+-      { key: project },
+-      { issue: "none", limit: 1, ...filter }
+-    );
+-    const held = page.items?.[0];
+-    if (held !== undefined) return held;
++    const path = "/api/v2/projects/{key}/artifacts";
++    try {
++      const page = await api.get(path, { key: project }, { issue: "none", limit: 1, ...filter });
++      const held = page.items?.[0];
++      if (held !== undefined) return held;
++    } catch (error) {
++      if (filter.name === undefined || !refusedKey(error, "name")) throw error;
++      // The old reference filter includes the ID as well as the name and slug. At most
++      // one matching ID can precede a real holder, and an ID alone never takes a title.
++      const page = await api.get(
++        path,
++        { key: project },
++        { issue: "none", limit: 2, reference: title }
++      );
++      return page.items?.find((row) => row.name === title || row.slug === title);
++    }
+   }
+   return undefined;
+ }
+diff --git a/packages/dispatch/web/src/components/RowWindow.tsx b/packages/dispatch/web/src/components/RowWindow.tsx
+index 7664c573be218769205f92a0bd0a02f9f8e52ea1..2e80b6ab93d51e75c8cacdc8d716ed150331b1e3 100644
+--- a/packages/dispatch/web/src/components/RowWindow.tsx
++++ b/packages/dispatch/web/src/components/RowWindow.tsx
+@@ -339,12 +339,8 @@ export function useWindowFocus(
+   useLayoutEffect(() => {
+     const noted = held.current;
+     if (noted === null) return;
+-    if (!keys.includes(noted.key)) {
+-      held.current = null;
+-      return;
+-    }
+     if ("list" in noted) {
+-      if (document.activeElement !== noted.list) {
++      if (!keys.includes(noted.key) || document.activeElement !== noted.list) {
+         held.current = null;
+         return;
+       }
+@@ -361,7 +357,11 @@ export function useWindowFocus(
+     held.current = null;
+     if (!focusLost() || mountedRow(noted.key) !== null) return;
+     focusOwnStop(list);
+-    if (document.activeElement === list) held.current = { key: noted.key, list };
++    // A refresh may trim the focused page. Leave a stop on the list even when there
++    // is no longer a row to restore, without reclaiming focus if that page returns.
++    if (document.activeElement === list && keys.includes(noted.key)) {
++      held.current = { key: noted.key, list };
++    }
+   });
+ 
+   return {
+diff --git a/packages/dispatch/web/src/features/project/DocumentList.test.tsx b/packages/dispatch/web/src/features/project/DocumentList.test.tsx
+index f374238ec75b9b0f85b9b2c57aa5dafd2a40dee7..b3dc494eaceae0c1ea2192e4bd44b548d267ec45 100644
+--- a/packages/dispatch/web/src/features/project/DocumentList.test.tsx
++++ b/packages/dispatch/web/src/features/project/DocumentList.test.tsx
+@@ -95,11 +95,10 @@ function pageOf(artifacts: readonly Artifact[], query: PageQuery) {
+       (query.name === undefined || artifact.name === query.name)
+   );
+   const limit = query.limit ?? 50;
+-  const after =
+-    query.after === undefined
+-      ? -1
+-      : matching.findIndex((artifact) => `${artifact.created_at},${artifact.id}` === query.after);
+-  if (query.after !== undefined && after < 0) throw new Error(`unknown cursor: ${query.after}`);
++  const after = !query.after
++    ? -1
++    : matching.findIndex((artifact) => `${artifact.created_at},${artifact.id}` === query.after);
++  if (query.after && after < 0) throw new Error(`unknown cursor: ${query.after}`);
+   const from = after + 1;
+   const last = matching[from + limit - 1];
+   return {
+@@ -149,7 +148,7 @@ test("Documents reads the project's own documents a page at a time and links a d
+     expect(listProjectArtifacts).toHaveBeenCalledWith(
+       "/api/v2/projects/{key}/artifacts",
+       { key: "CORE" },
+-      { issue: "none", limit: 50 },
++      { after: "", issue: "none", limit: 50 },
+       expect.anything()
+     );
+   } finally {
+@@ -716,7 +715,7 @@ function mountList(
+       const query = call[2] as PageQuery | undefined;
+       // A title lookup reads one row; it is no read of the list.
+       if (call[0] !== "/api/v2/projects/{key}/artifacts" || query?.limit === 1) return false;
+-      return page === "first" ? query?.after === undefined : query?.after !== undefined;
++      return page === "first" ? !query?.after : Boolean(query?.after);
+     }).length;
+   const stop = () => {
+     view.unmount();
+@@ -982,7 +981,7 @@ test("the review's case: a read that failed carries nothing, so the other tellin
+   const live = olderDocuments();
+   let refuse = false;
+   const list = mountList(live, ({ query }) => {
+-    if (refuse && query.after === undefined) {
++    if (refuse && !query.after) {
+       refuse = false;
+       throw new NetworkError("/api/v2/projects/{key}/artifacts", new Error("refused"));
+     }
+@@ -1007,7 +1006,7 @@ test("the review's case: two writes that overlap each get a read, the first abse
+   const live = olderDocuments();
+   let hold: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+   const list = mountList(live, async ({ query }) => {
+-    if (query.after === undefined && hold !== undefined) await hold.promise;
++    if (!query.after && hold !== undefined) await hold.promise;
+   });
+   try {
+     await readsReach(list.pageOneReads, 1);
+@@ -1097,7 +1096,7 @@ test("the review's case: an upload while page two is out waits for it, cancels n
+   let heldSignal: AbortSignal | undefined;
+   let holdLater = true;
+   const list = mountList(live, async ({ query, signal }) => {
+-    if (query.after === undefined || !holdLater) return;
++    if (!query.after || !holdLater) return;
+     holdLater = false;
+     heldSignal = signal;
+     await later.promise;
+@@ -1144,7 +1143,7 @@ test("the review's case: Load more cancelled with the page count unchanged reads
+   const cursors: string[] = [];
+   let holdLater = true;
+   const list = mountList(live, async ({ query }) => {
+-    if (query.after === undefined) return;
++    if (!query.after) return;
+     cursors.push(query.after);
+     if (!holdLater) return retry.promise;
+     holdLater = false;
+diff --git a/packages/dispatch/web/src/features/project/DocumentList.tsx b/packages/dispatch/web/src/features/project/DocumentList.tsx
+index 3e7938dc9dc2551a1ca08e9aef45325b388605f4..cb4986abe47a9c50cfc5b858e2644dbcf1b9c840 100644
+--- a/packages/dispatch/web/src/features/project/DocumentList.tsx
++++ b/packages/dispatch/web/src/features/project/DocumentList.tsx
+@@ -174,7 +174,13 @@ export function DocumentList({ project }: { project: string }): ReactNode {
+         <EmptyState label="Project documents empty state" message="No documents yet." />
+       ) : (
+         <RowWindow
+-          after={queryContinuation(queryClient, query, String, documents, ONE_POPULATION)}
++          after={queryContinuation(
++            queryClient,
++            query,
++            (place) => place.after ?? String(place.offset),
++            documents,
++            ONE_POPULATION
++          )}
+           estimate={() => DOCUMENT_ROW_PX}
+           label={`${total} project documents`}
+           rowKey={(document) => document.id}
+diff --git a/packages/dispatch/web/src/features/project/IssueBoard.tsx b/packages/dispatch/web/src/features/project/IssueBoard.tsx
+index 062398b13d0c773a940ec8723c82bca74a500977..b3db92181a1edb67a25d27c821c4e2338707da92 100644
+--- a/packages/dispatch/web/src/features/project/IssueBoard.tsx
++++ b/packages/dispatch/web/src/features/project/IssueBoard.tsx
+@@ -369,7 +369,7 @@ const BoardColumnView = memo(function BoardColumnView({
+         <button
+           // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
+           className={`mt-3 w-full rounded-xl border px-3 py-2 text-sm refused:cursor-not-allowed refused:opacity-50 ${borderDefault} ${listFocusRing}`}
+-          data-board-next
++          data-board-next={read.reading ?? "ready"}
+           {...heldPress(read.reading !== undefined, cards.paging.press)}
+           ref={end}
+           type="button"
+@@ -616,6 +616,7 @@ export function IssueBoard({
+   const questionTookFocusFrom = useRef<Element | null>(null);
+   const boardNode = (selector: string) => boardRef.current?.querySelector<HTMLElement>(selector);
+   const projectReads = { queryKey: boardProjectKey(project) };
++  const neighbourPress = useRef<object | null>(null);
+   const nextFocus = useRef<{
+     held: HTMLElement;
+     status: IssueStatus;
+@@ -665,6 +666,8 @@ export function IssueBoard({
+   useEffect(() => {
+     const settle = (event: FocusEvent) => {
+       const target = event.target;
++      if (target !== nextFocus.current?.held) nextFocus.current = null;
++      neighbourPress.current = null;
+       if (!(target instanceof HTMLElement) || focusOnDocument()) return;
+       const claim = moveFocus.current;
+       if (target === claim?.held) return;
+@@ -676,7 +679,6 @@ export function IssueBoard({
+     document.addEventListener("focusin", settle, true);
+     return () => document.removeEventListener("focusin", settle, true);
+   }, [cancelCardRequest]);
+-  const neighbourPress = useRef<object | null>(null);
+   const laneColumnSelector = (status: IssueStatus, laneId: string | null): string =>
+     laneId === null
+       ? `[data-board-column="${status}"]`
+@@ -778,6 +780,7 @@ export function IssueBoard({
+     const key = focusedLaneColumns(next.laneId).find((cell) => cell.status === next.status)?.issues[
+       next.shown
+     ]?.key;
++    if (key === undefined && !projection.reading) nextFocus.current = null;
+     if (key !== undefined) {
+       nextFocus.current = null;
+       if (next.move === undefined) {
+@@ -787,7 +790,7 @@ export function IssueBoard({
+         moveWithFocus(moved, { status, insertionIndex: next.shown }, lane, "keys");
+       }
+     }
+-  }, [projection.snapshot]);
++  }, [projection.reading, projection.snapshot]);
+   const focusedLaneColumns = (laneId: string | null): BoardColumn[] =>
+     lanes && laneId !== null
+       ? (boardLanes.find((entry) => laneKey(entry.lane) === laneId)?.columns ?? [])
+@@ -824,7 +827,26 @@ export function IssueBoard({
+             ?.issues.findIndex((issue) => issue.key === key) ?? -1);
+     return { status, index: index === -1 ? null : index };
+   };
++  // At the boundary the window often has the next read out already. The held button
++  // guards against a second request, but the key still has a destination on that page.
++  const crossPage = (
++    column: BoardColumn,
++    laneId: string | null,
++    move?: NonNullable<typeof nextFocus.current>["move"]
++  ): boolean => {
++    const selector = laneColumnSelector(column.status, laneId);
++    const more = boardNode(`${selector} [data-board-next]`);
++    const held = document.activeElement;
++    if (more == null || more.dataset.boardNext === "refresh" || !(held instanceof HTMLElement)) {
++      return false;
++    }
++    nextFocus.current = { held, laneId, move, shown: column.issues.length, status: column.status };
++    if (more.dataset.boardNext === "ready") more.click();
++    return true;
++  };
+   const rove = (key: RoveKey) => {
++    nextFocus.current = null;
++    neighbourPress.current = null;
+     cancelCardRequest();
+     const laneId = currentLaneId();
+     const laneColumns = focusedLaneColumns(laneId);
+@@ -836,16 +858,10 @@ export function IssueBoard({
+       active !== null &&
+       cell !== undefined &&
+       active.index !== null &&
+-      active.index === cell.issues.length - 1
++      active.index === cell.issues.length - 1 &&
++      crossPage(cell, laneId)
+     ) {
+-      const column = laneColumnSelector(active.status, laneId);
+-      const more = boardNode(`${column} [data-board-next]:not([aria-disabled="true"])`);
+-      const held = document.activeElement;
+-      if (more != null && held instanceof HTMLElement) {
+-        nextFocus.current = { held, laneId, shown: cell.issues.length, status: active.status };
+-        more.click();
+-        return;
+-      }
++      return;
+     }
+     const target = focusTarget(laneColumns, isCollapsed, active, key);
+     const issue =
+@@ -856,6 +872,8 @@ export function IssueBoard({
+     else focusCard(target.status, laneId, issue.key);
+   };
+   const move = (direction: MoveDirection) => {
++    nextFocus.current = null;
++    neighbourPress.current = null;
+     const pressed = cardAround(document.activeElement);
+     const key = pressed?.dataset.boardCard;
+     if (pressed === null || key === undefined) {
+@@ -865,21 +883,12 @@ export function IssueBoard({
+     const laneColumns = focusedLaneColumns(laneId);
+     const lane = laneId === null ? undefined : laneFromKey(laneId);
+     const from = laneColumns.find((column) => column.issues.some((card) => card.key === key));
+-    if (direction === "down" && from?.issues.at(-1)?.key === key) {
+-      const column = laneColumnSelector(from.status, laneId);
+-      const more = boardNode(`${column} [data-board-next]:not([aria-disabled="true"])`);
+-      const held = document.activeElement;
+-      if (more != null && held instanceof HTMLElement) {
+-        nextFocus.current = {
+-          held,
+-          laneId,
+-          move: { key, status: from.status, lane },
+-          shown: from.issues.length,
+-          status: from.status,
+-        };
+-        more.click();
+-        return;
+-      }
++    if (
++      direction === "down" &&
++      from?.issues.at(-1)?.key === key &&
++      crossPage(from, laneId, { key, status: from.status, lane })
++    ) {
++      return;
+     }
+     const target = keyboardMove(laneColumns, key, direction);
+     if (target === undefined) {
+@@ -907,7 +916,6 @@ export function IssueBoard({
+       );
+       return;
+     }
+-    neighbourPress.current = null;
+     moveWithFocus(key, target, lane, "keys");
+   };
+   function moveWithFocus(

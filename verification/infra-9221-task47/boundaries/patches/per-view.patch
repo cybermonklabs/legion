@@ -1,0 +1,4103 @@
+diff --git a/packages/contracts/.changes/unreleased/INFRA-9221-Changed-20261227-083433.yaml b/packages/contracts/.changes/unreleased/INFRA-9221-Changed-20261227-083433.yaml
+index 6f02e6f04c8d1e8d81ea8f38936e680d5842c0d6..616ee0c977cad10b09c1c85253069e9a361b2ecb 100644
+--- a/packages/contracts/.changes/unreleased/INFRA-9221-Changed-20261227-083433.yaml
++++ b/packages/contracts/.changes/unreleased/INFRA-9221-Changed-20261227-083433.yaml
+@@ -1,6 +1,7 @@
+ kind: Changed
+ body: |-
+   The project artifacts endpoint accepts an exact name and a continuation cursor. Its response includes `after` only when another row follows. Issue and agent lists still return their existing page shape.
++  Issue artifacts accept `q`, `kind`, `title` and `order=updated`. Project labels accept `limit`, `offset` and `q`. Both filter before paging.
+ time: 2026-12-27T08:34:33Z
+ custom:
+   Issue: INFRA-9221
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fartifacts.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fartifacts.json
+index 9e60d1182eaaa74f246e56fd73a71cd8ea62527e..5979f47d2c961794a5d654bce85a6300a7245249 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fartifacts.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fissues%2F%7Bkey%7D%2Fartifacts.json
+@@ -1,6 +1,6 @@
+ {
+   "get": {
+-    "description": "List an issue's documents, files and images, its spec among them, oldest first. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, as dispatch://\u003cowner\u003e/artifact/\u003cslug\u003e names one: one row, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. A deleted document is left out; include_deleted=true lists it too, with its deleted_at and deleted_by and neither text nor blocks, whatever include= asks, and a value other than true or false is 400 INVALID_QUERY. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
++    "description": "List an issue's documents, files and images, its spec among them, oldest first. order=updated puts the primary artifact first, then the most recently updated, with ID breaking ties. q matches a literal substring of the name or kind without regard to case. kind filters by artifact kind. title matches a name or slug exactly. Filters apply before paging. Each artifact is one row: its own fields (kind doc, image or file), latest_version, the number of its newest version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each null for an artifact with no version, and the size null for a version that records none), version_count, how many versions it holds, and a document's approval; its versions are GET /api/v2/artifacts/{id}/versions. slug=\u003cslug or file name\u003e keeps the artifacts at that slug and the documents of that exact file name, as dispatch://\u003cowner\u003e/artifact/\u003cslug\u003e names one: one row, or more where one document's file name is another's slug or documents share a file name. include=text adds to each document its canonical markdown, its whole-document token, its version, the newest version whose stored markdown is that markdown, and unsettled, false there; unsettled is true when the markdown answered equals no stored version's markdown: the document holds edits no version holds yet, or its newest version was rendered by an older build; version is then the newest version, not the version of this text (unsettled is null on a row read without include=text); and asks, one entry per ask block in document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without that header is served the form kept for one release, with selected, answer and invalid taken off every ask block and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms answer the same token. include=blocks adds its blocks; include=text,blocks reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown they index. A file or an image carries neither. A deleted document is left out; include_deleted=true lists it too, with its deleted_at and deleted_by and neither text nor blocks, whatever include= asks, and a value other than true or false is 400 INVALID_QUERY. limit 1 to 200 (default 50), and 1 to 20 (default 20) with include=text or include=blocks, and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
+     "operationId": "getApiV2IssuesByKeyArtifacts",
+     "parameters": [
+       {
+@@ -38,6 +38,42 @@
+           "type": "string"
+         }
+       },
++      {
++        "name": "title",
++        "in": "query",
++        "schema": {
++          "type": "string"
++        }
++      },
++      {
++        "name": "q",
++        "in": "query",
++        "schema": {
++          "type": "string"
++        }
++      },
++      {
++        "name": "kind",
++        "in": "query",
++        "schema": {
++          "enum": [
++            "doc",
++            "file",
++            "image"
++          ],
++          "type": "string"
++        }
++      },
++      {
++        "name": "order",
++        "in": "query",
++        "schema": {
++          "enum": [
++            "updated"
++          ],
++          "type": "string"
++        }
++      },
+       {
+         "name": "include_deleted",
+         "in": "query",
+diff --git a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flabels.json b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flabels.json
+index db4b5ae578e120a695a5b965a1bd956530e21cc3..2a3d29295488e4577db2273c8cabe5f53305c70d 100644
+--- a/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flabels.json
++++ b/packages/contracts/schemas/dispatch-openapi-v2/paths/%2Fapi%2Fv2%2Fprojects%2F%7Bkey%7D%2Flabels.json
+@@ -1,6 +1,6 @@
+ {
+   "get": {
+-    "description": "List the distinct label names used by open or closed issues in one project, in first occurrence order of that project's issue list. Return no issue rows. 404 PROJECT_NOT_FOUND for a project that does not exist.",
++    "description": "List the distinct label names used by open or closed issues in one project, in first occurrence order of that project's issue list. q matches a literal substring without regard to case before paging. With no limit, offset or q the complete label report is returned. Return no issue rows. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+     "operationId": "getApiV2ProjectsByKeyLabels",
+     "parameters": [
+       {
+@@ -11,6 +11,32 @@
+           "type": "string"
+         }
+       },
++      {
++        "name": "limit",
++        "in": "query",
++        "schema": {
++          "default": 50,
++          "maximum": 200,
++          "minimum": 1,
++          "type": "integer"
++        }
++      },
++      {
++        "name": "offset",
++        "in": "query",
++        "schema": {
++          "default": 0,
++          "minimum": 0,
++          "type": "integer"
++        }
++      },
++      {
++        "name": "q",
++        "in": "query",
++        "schema": {
++          "type": "string"
++        }
++      },
+       {
+         "name": "session",
+         "in": "query",
+@@ -63,6 +89,11 @@
+       }
+     },
+     "x-auth": "any",
++    "x-list": {
++      "default_limit": 50,
++      "max_limit": 200,
++      "min_limit": 1
++    },
+     "x-refusal-codes": {
+       "APPROVE_ONLY_TOKEN": 403,
+       "AS_OF_TOKEN_NOT_SERVED": 403,
+@@ -75,6 +106,8 @@
+       "DEPLOYS_ONLY_TOKEN": 403,
+       "IDENTITY_ERROR": 500,
+       "INTERNAL": 500,
++      "INVALID_LIMIT": 400,
++      "INVALID_OFFSET": 400,
+       "INVALID_QUERY": 400,
+       "INVALID_UTF8": 400,
+       "NO_IDENTITY": 401,
+diff --git a/packages/dispatch/ARCHITECTURE.md b/packages/dispatch/ARCHITECTURE.md
+index 9253155dc365814b761fdd6ed79623bb30e0b79f..c0a704877283aca0832c9af07c70b7bb31d2a819 100644
+--- a/packages/dispatch/ARCHITECTURE.md
++++ b/packages/dispatch/ARCHITECTURE.md
+@@ -40,6 +40,8 @@ Each concern goes through one module (paths under `web/src/`):
+ 
+ - A long list of the server's records: `useRowWindow` (`components/RowWindow.tsx`) and `components/RowPage.tsx`, so a list reads the server's pages as the reader reaches them and mounts one window or one page of them, keeps the reader's row in place when rows arrive above it, and hands a focused row's focus to its list when the row leaves the window.
+ 
++- A long picker: `PickerRows` keeps the active option mounted while the reader moves through the list. In a table or disclosure, `PageSteps` replaces the page instead of appending to it. Use `usePageSlice` only when the record or a shared query already supplies the collection. Keep the key of a server page separate from a whole-record cache entry.
++
+ - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
+ 
+ - The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it.
+diff --git a/packages/dispatch/e2e/agents.ts b/packages/dispatch/e2e/agents.ts
+index e5819e7db25cd36df4e5b2d779b9d9c8679dcc20..b9dfd02ae77ab3bde8107551bd6988b5b72c595d 100644
+--- a/packages/dispatch/e2e/agents.ts
++++ b/packages/dispatch/e2e/agents.ts
+@@ -1,4 +1,5 @@
+ import { DELIVERY_CAPABILITIES, type LegionRole, roleToken } from "@legion/contracts";
++import type { IssueCollaboratorsV2 } from "@legion/contracts/dispatch-api-v2";
+ import {
+   type BrowserContext,
+   expect,
+@@ -10,7 +11,6 @@ import {
+ import type {
+   BroadcastCreated,
+   CreateBroadcastInput,
+-  IssueCollaborators,
+   Message,
+   TmuxPlace,
+ } from "../web/src/api/types";
+@@ -345,13 +345,14 @@ export async function expectCollaboratorsWhileListenerDown(
+ ): Promise<void> {
+   const answer = await response;
+   expect(answer.status()).toBe(200);
+-  const body = (await answer.json()) as IssueCollaborators;
++  const body = (await answer.json()) as IssueCollaboratorsV2;
++  const agents = body.items?.filter((row) => row.kind === "session") ?? [];
+   const legionEntry = (role: LegionRole, replacedBy: string | null) => ({
+     replaced_by: replacedBy,
+     role,
+     role_token: issueRoleToken(issueKey, role),
+   });
+-  expect(body).toMatchObject({
++  expect({ agents, legion_registry: body.legion_registry }).toMatchObject({
+     agents: [
+       { legion: legionEntry("implementer", null), session_id: oldImplementer },
+       { legion: legionEntry("tester", null), session_id: liveTester },
+@@ -360,7 +361,7 @@ export async function expectCollaboratorsWhileListenerDown(
+     ],
+     legion_registry: "ok",
+   });
+-  const [, , newest, replaced] = body.agents ?? [];
++  const [, , newest, replaced] = agents;
+   expect(replaced?.legion?.replaced_at).toBe(newest?.legion?.started_at);
+ 
+   const legion = region.getByRole("region", { name: "Legion agents" });
+diff --git a/packages/dispatch/e2e/artifacts-refs-load.e2e.ts b/packages/dispatch/e2e/artifacts-refs-load.e2e.ts
+index 1edf5c7b1073ca49b1de102b962854ea20f00062..07aa70bf9dea30cdb3213323f7f0e18155f368d8 100644
+--- a/packages/dispatch/e2e/artifacts-refs-load.e2e.ts
++++ b/packages/dispatch/e2e/artifacts-refs-load.e2e.ts
+@@ -99,11 +99,27 @@ test("Artifacts reads reference counts before opening either disclosure", async
+     .getByRole("region", { name: "References", exact: true })
+     .getByRole("listitem");
+   await outgoing.click();
+-  await expect(referenceRows).toHaveCount(50);
+-  await panel.getByRole("button", { name: "Show more references", exact: true }).click();
+-  await expect(referenceRows).toHaveCount(OUTGOING);
++  await expect(referenceRows).toHaveCount(20);
++  const firstLink = referenceRows.first().getByRole("link").first();
++  const first = await firstLink.getAttribute("href");
++  if (!first) throw new Error("the first referenced node has no destination");
++  const next = panel.getByRole("button", { name: "Next ›", exact: true });
++  await next.click();
++  await expect(panel.getByText("References 21–40 of 60")).toBeVisible();
++  await expect(next).toBeFocused();
++  await expect(referenceRows).toHaveCount(20);
++  await expect(firstLink).not.toHaveAttribute("href", first);
++  await next.click();
++  await expect(panel.getByText("References 41–60 of 60")).toBeVisible();
++  await expect(next).toHaveAttribute("aria-disabled", "true");
++  await expect(referenceRows).toHaveCount(20);
++  const previous = panel.getByRole("button", { name: "‹ Previous", exact: true });
++  await previous.click();
++  await expect(panel.getByText("References 21–40 of 60")).toBeVisible();
++  await previous.click();
++  await expect(firstLink).toHaveAttribute("href", first);
+   await incoming.click();
+   await expect(
+     panel.getByRole("region", { name: "Referenced by", exact: true }).getByRole("listitem")
+-  ).toHaveCount(50);
++  ).toHaveCount(20);
+ });
+diff --git a/packages/dispatch/e2e/artifacts.e2e.ts b/packages/dispatch/e2e/artifacts.e2e.ts
+index 2c446f02a2e50125198189786f0888f8d6defaa3..ce14a512e46e2d4b727a6371a869f37e33d225cb 100644
+--- a/packages/dispatch/e2e/artifacts.e2e.ts
++++ b/packages/dispatch/e2e/artifacts.e2e.ts
+@@ -641,6 +641,40 @@ test("an approval diff stops loading when a completed version contains no text",
+   await expect(card.getByTestId("change-view")).toHaveCount(0);
+ });
+ 
++test("artifact search and title checks include rows beyond the visible page", async ({ page }) => {
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ project: "CORE", title: "Artifact pages" });
++  await sql(`
++    insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
++    select ${sqlLiteral(issue.key)}, 'CORE', 'file-' || n, 'Memo ' || n, 'file',
++           '{"kind":"user","id":"alice"}', timestamptz '2026-01-01' + n * interval '1 hour'
++      from generate_series(1, 130) n
++  `);
++  const pages: URL[] = [];
++  page.on("request", (request) => {
++    const url = new URL(request.url());
++    if (request.method() === "GET" && url.pathname === `/api/v2/issues/${issue.key}/artifacts`) {
++      pages.push(url);
++    }
++  });
++  await page.goto(`/issues/${issue.key}/artifacts`);
++  await expect(page.getByTestId("artifact-file-130")).toBeVisible();
++  const list = page.getByRole("list", { name: "Issue artifacts" });
++  await expect(list.getByRole("listitem").first()).toBeVisible();
++  expect(await list.getByRole("listitem").count()).toBeLessThan(40);
++  expect(pages[0]?.searchParams.get("limit")).toBe("50");
++  await (await barAction(page, "New document")).click();
++  await page.getByRole("textbox", { name: "Title" }).fill("Memo 2");
++  await page.getByRole("button", { name: "Create", exact: true }).click();
++  await expect(page.getByRole("alert")).toContainText("already holds that title: Memo 2.");
++  expect(pages.some((url) => url.searchParams.get("title") === "Memo 2")).toBe(true);
++  await page.getByRole("button", { name: "Cancel", exact: true }).click();
++  await page.getByLabel("Filter artifacts").fill("memo 4");
++  await expect(page.getByTestId("artifact-file-49")).toBeVisible();
++  await expect(page.getByTestId("artifact-file-130")).toHaveCount(0);
++  expect(pages.some((url) => url.searchParams.get("q") === "memo 4")).toBe(true);
++});
++
+ test("the artifacts tab filter narrows rows by name and kind", async ({ page }, testInfo) => {
+   await createProject({ key: "CORE", name: "Core" });
+   const issue = await createIssue({ project: "CORE", title: "Artifact filtering" });
+diff --git a/packages/dispatch/e2e/collaborators.e2e.ts b/packages/dispatch/e2e/collaborators.e2e.ts
+index 8189fd2933eb001f800f0a1f45bec699c000e7df..713fc5b371ee366a133fd90984f8eac93173f458 100644
+--- a/packages/dispatch/e2e/collaborators.e2e.ts
++++ b/packages/dispatch/e2e/collaborators.e2e.ts
+@@ -122,7 +122,7 @@ test("the Collaborators tab lists the issue's Legion agents while the Envoy list
+ 
+   try {
+     const page = await alice.newPage();
+-    const collaborators = answerTo(page, "GET", `/api/v1/issues/${issueKey}/collaborators`);
++    const collaborators = answerTo(page, "GET", `/api/v2/issues/${issueKey}/collaborators`);
+     await page.goto(`/issues/${issueKey}/collaborators`);
+     const tab = page.getByRole("tabpanel", { name: "Collaborators" });
+     await expectCollaboratorsWhileListenerDown(collaborators, issueKey, tab);
+diff --git a/packages/dispatch/e2e/graph-store.e2e.ts b/packages/dispatch/e2e/graph-store.e2e.ts
+index e57df73df931cea16530053ca3ed52f303faf9fd..6a8b5824eac7b53f5010b0f8b039942fa4d75d93 100644
+--- a/packages/dispatch/e2e/graph-store.e2e.ts
++++ b/packages/dispatch/e2e/graph-store.e2e.ts
+@@ -33,6 +33,8 @@ import {
+ import { connectedDot, documentEditor, typeAtEnd } from "./editor";
+ import { sql } from "./psql";
+ import { resetDatabase } from "./reset";
++import { expectMountedRows, readsOf, WINDOW_VIEWPORT } from "./row-window";
++import { tenAtATime } from "./scale-seed";
+ import { asUser } from "./users";
+ 
+ const SESSION = "019a1c09-7f0e-7000-8000-0000000000e1";
+@@ -404,3 +406,51 @@ test("a person page lists what they authored and what reached them", async ({
+     await alice.close();
+   }
+ });
++
++test("a person's work mounts one window as three server pages arrive", async ({ browser }) => {
++  test.setTimeout(120_000);
++  await createProject({ key: "CORE", name: "Core" });
++  const issue = await createIssue({ project: "CORE", title: "Person page" });
++  await tenAtATime(150, (index) =>
++    createComment(issue.key, { body: `Work item ${index}.` }, { login: "alice" })
++  );
++  const alice = await asUser(browser, "alice");
++  try {
++    const page = await alice.newPage();
++    await page.setViewportSize(WINDOW_VIEWPORT);
++    const reads = readsOf(page, (request) => {
++      const url = new URL(request.url());
++      return request.method() === "GET" && url.pathname === "/api/v1/people/alice/nodes";
++    });
++    await page.goto("/people/alice");
++    const list = page.getByRole("list", { name: "Person nodes" });
++    const order: string[] = [];
++    for (const offset of [0, 50, 100]) {
++      if (offset > 0) {
++        await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
++      }
++      await expect.poll(() => reads.length).toBe(offset / 50 + 1);
++      const response = await reads.at(-1)?.response();
++      if (!response?.ok()) throw new Error("person page did not return its rows");
++      const data = await response.json();
++      expect(data.offset).toBe(offset);
++      expect(data.total).toBe(150);
++      expect(data.rows).toHaveLength(50);
++      for (const row of data.rows) order.push(`${row.kind}:${row.id}`);
++      await expect(list.getByRole("listitem").first()).toBeVisible();
++      await expectMountedRows(page, {
++        key: "data-window-row",
++        max: 36,
++        order,
++        rows: '[aria-label="Person nodes"] > li',
++      });
++    }
++    expect(new Set(order).size).toBe(150);
++    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
++    await expect(list.locator('[aria-posinset="150"]')).toBeInViewport();
++    await expect(list.locator('[aria-posinset="1"]')).toHaveCount(0);
++    expect(reads).toHaveLength(3);
++  } finally {
++    await alice.close();
++  }
++});
+diff --git a/packages/dispatch/e2e/issue-page-m.e2e.ts b/packages/dispatch/e2e/issue-page-m.e2e.ts
+index 5841b2e106f29c3a73c94c53e502fda93bb9f6c6..cb58dc31a8457624dbc800f40b15c300905901a8 100644
+--- a/packages/dispatch/e2e/issue-page-m.e2e.ts
++++ b/packages/dispatch/e2e/issue-page-m.e2e.ts
+@@ -2624,7 +2624,7 @@ test("the panel lists the issue's Legion agents while the Envoy listener is unre
+ 
+   try {
+     const page = await alice.newPage();
+-    const collaborators = answerTo(page, "GET", `/api/v1/issues/${issueKey}/collaborators`);
++    const collaborators = answerTo(page, "GET", `/api/v2/issues/${issueKey}/collaborators`);
+     await gotoIssue(page, `/issues/${issueKey}/collaborators`);
+     const panel = marginShell(page).getByRole("region", {
+       exact: true,
+@@ -3207,6 +3207,7 @@ test("the focused node's facts follow the focus, and Details reads nothing more
+       for (const path of [
+         `/api/v1/issues/${seeded.key}/events`,
+         `/api/v1/issues/${seeded.key}/collaborators`,
++        `/api/v2/issues/${seeded.key}/collaborators`,
+         "/api/v1/references",
+       ]) {
+         expect(read, `the page read ${path} with Details shut`).not.toContain(path);
+@@ -3237,7 +3238,7 @@ test("the focused node's facts follow the focus, and Details reads nothing more
+       await expect(facts, "the facts drew the row's first line").not.toContainText(
+         "The first row's words."
+       );
+-      const collaboratorsRead = `/api/v1/issues/${seeded.key}/collaborators`;
++      const collaboratorsRead = `/api/v2/issues/${seeded.key}/collaborators`;
+       await expect(
+         marginShell(page).getByRole("button", { exact: true, name: PROPERTY_LABELS.collaborators })
+       ).toHaveAttribute("aria-expanded", "false");
+diff --git a/packages/dispatch/e2e/labels.e2e.ts b/packages/dispatch/e2e/labels.e2e.ts
+index 0c635c977dbb509d1438cffbb3fe918400d5aba5..4db8a07d4693909aa72131da676411fdf0c84f10 100644
+--- a/packages/dispatch/e2e/labels.e2e.ts
++++ b/packages/dispatch/e2e/labels.e2e.ts
+@@ -1,6 +1,7 @@
+ /** @stack real label writes and a server-filtered list; writes labels, then reloads and measures */
+ import { createIssue, createProject, getIssue, patchIssue } from "./api";
+ import { filterPicker, pickFilterOption } from "./filters";
++import { tenAtATime } from "./scale-seed";
+ import { expect, type Locator, test } from "./test";
+ import { asUser } from "./users";
+ 
+@@ -9,6 +10,58 @@ async function expectTouchTarget(locator: Locator): Promise<void> {
+   expect(box?.height ?? 0).toBeGreaterThanOrEqual(44);
+ }
+ 
++test("a thousand labels keep one window, follow arrows and find an off-page choice", async ({
++  page,
++}) => {
++  await createProject({ key: "CORE", name: "Core" });
++  await tenAtATime(50, (index) =>
++    createIssue({
++      force: true,
++      labels: Array.from(
++        { length: 20 },
++        (_, n) => `tag-${String(20 * index + n).padStart(4, "0")}`
++      ),
++      project: "CORE",
++      title: `Label group ${index}`,
++    })
++  );
++  const edited = await createIssue({ project: "CORE", title: "Other" });
++  const reads: URL[] = [];
++  page.on("response", (answer) => {
++    const url = new URL(answer.url());
++    if (url.pathname === "/api/v2/projects/CORE/labels" && answer.ok()) reads.push(url);
++  });
++  await page.goto(`/issues/${edited.key}`);
++  const response = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/labels"));
++  await page.getByRole("button", { name: "Edit labels" }).click();
++  const first = await response;
++  expect(first.ok()).toBe(true);
++  const labels: string[] = (await first.json()).labels;
++  expect(labels).toHaveLength(50);
++  labels.sort();
++  const missing = labels.includes("tag-0000") ? "tag-0999" : "tag-0000";
++  expect(labels).not.toContain(missing);
++  const search = page.getByRole("combobox", { name: "Search or create label" });
++  const firstLabel = labels[0];
++  const lastLabel = labels[49];
++  if (!firstLabel || !lastLabel) throw new Error("the label page has no first or last option");
++  const active = page.getByRole("option", { name: lastLabel, exact: true });
++  await expect(page.getByRole("option", { name: firstLabel, exact: true })).toBeInViewport();
++  await search.press("ArrowUp");
++  await expect(active).toBeInViewport();
++  const optionId = await active.evaluate((el) => el.id);
++  await expect(search).toHaveAttribute("aria-activedescendant", optionId);
++  const mounted = await page.getByRole("option").count();
++  expect(mounted).toBeGreaterThan(0);
++  expect(mounted).toBeLessThan(40);
++  await search.fill(missing);
++  const found = page.getByRole("option", { name: missing, exact: true });
++  await expect(found).toBeVisible();
++  expect(reads.some((url) => url.searchParams.get("q") === missing)).toBe(true);
++  await search.press("Enter");
++  await expect(found).toHaveAttribute("aria-selected", "true");
++});
++
+ test("opens the issue label picker without downloading any issue rows @pr", async ({ browser }) => {
+   await createProject({ key: "CORE", name: "Core" });
+   await createProject({ key: "OTHER", name: "Other" });
+diff --git a/packages/dispatch/web/src/__tests__/client.test.ts b/packages/dispatch/web/src/__tests__/client.test.ts
+index 2f27d07d1fae31d898759a9e6a39553eeee61523..af4980bf8a647412c93ba0e1aca3627e0ab4e28b 100644
+--- a/packages/dispatch/web/src/__tests__/client.test.ts
++++ b/packages/dispatch/web/src/__tests__/client.test.ts
+@@ -1847,7 +1847,7 @@ test("API client reaches every remaining documented endpoint", async () => {
+   await api.getArtifactText("artifact-1");
+   await api.getArtifactVersion("artifact-1", 3);
+   await api.createArtifactVersion("artifact-1", { summary: "Save" }, keyed("write-9"));
+-  await api.listArtifactReviews("artifact-1");
++  await api.listArtifactReviews("artifact-1", { limit: 20, offset: 40 });
+   await api.createArtifactReview("artifact-1", { state: "approved" }, keyed("write-10"));
+   await api.getMyState();
+   await api.putIssueState("CORE-1", { pinned: true }, keyed("put-2"));
+@@ -1912,7 +1912,7 @@ test("API client reaches every remaining documented endpoint", async () => {
+     ["GET", "/api/v1/artifacts/artifact-1/text"],
+     ["GET", "/api/v1/artifacts/artifact-1/versions/3"],
+     ["POST", "/api/v1/artifacts/artifact-1/versions"],
+-    ["GET", "/api/v1/artifacts/artifact-1/reviews"],
++    ["GET", "/api/v2/artifacts/artifact-1/reviews?limit=20&offset=40"],
+     ["POST", "/api/v1/artifacts/artifact-1/reviews"],
+     ["GET", "/api/v1/me/state"],
+     ["PUT", "/api/v1/me/issues/CORE-1/state"],
+diff --git a/packages/dispatch/web/src/api/client.ts b/packages/dispatch/web/src/api/client.ts
+index 11f4b320ee1a1873763c578640104e82594fd8ea..f674b1b3a6a26126a3129a523dae2a3531475582 100644
+--- a/packages/dispatch/web/src/api/client.ts
++++ b/packages/dispatch/web/src/api/client.ts
+@@ -79,6 +79,7 @@ import type {
+   Agent,
+   AgentPodRow,
+   AgentStateRow,
++  ApproverGrantsResponse,
+   ArtifactVersionContent,
+   ArtifactVersionText,
+   AskRewriteAnswer,
+@@ -91,11 +92,14 @@ import type {
+   IDCandidate,
+   IssueAskRow,
+   IssueAskThreadRow,
++  IssueCollaborators,
+   IssueReferencesAnswer,
+   IssueSummaryPage,
++  LauncherCredentialsResponse,
+   MessageRead,
+   NewIssueSettings,
+   ParentStatusConflictIssue,
++  PersonSignInsResponse,
+   StatusChangeEntry,
+   TargetCandidate,
+   UserIssueState,
+@@ -1583,8 +1587,8 @@ export class DispatchApiClient {
+     return this.read("/api/v1/projects/{key}/asks/waiting-count", { key });
+   }
+ 
+-  getProjectLabels(key: string) {
+-    return this.read("/api/v2/projects/{key}/labels", { key });
++  getProjectLabels(key: string, page?: { limit: number; offset: number; q?: string }) {
++    return this.read("/api/v2/projects/{key}/labels", { key }, page);
+   }
+ 
+   getSessionAskCounts() {
+@@ -1972,6 +1976,14 @@ export class DispatchApiClient {
+     return this.read("/api/v1/issues/{key}/artifacts", { key }, query);
+   }
+ 
++  issueArtifactPage(
++    key: string,
++    query: Query<"/api/v2/issues/{key}/artifacts", "get">,
++    signal?: AbortSignal
++  ) {
++    return this.get("/api/v2/issues/{key}/artifacts", { key }, query, { signal });
++  }
++
+   getIssueArtifact(key: string, slug: string) {
+     return this.read("/api/v1/issues/{key}/artifacts/{slug}", { key, slug });
+   }
+@@ -2126,8 +2138,8 @@ export class DispatchApiClient {
+     return this.post("/api/v1/artifacts/{id}/versions", { id }, input, bounds);
+   }
+ 
+-  listArtifactReviews(id: string) {
+-    return this.read("/api/v1/artifacts/{id}/reviews", { id });
++  listArtifactReviews(id: string, page: { limit: number; offset: number }) {
++    return this.read("/api/v2/artifacts/{id}/reviews", { id }, page);
+   }
+ 
+   createArtifactReview(id: string, input: CreateArtifactReviewInput, bounds: WriteBounds) {
+@@ -2181,8 +2193,39 @@ export class DispatchApiClient {
+     return this.read("/api/v1/issues/{key}/references", { key }, { ...shape, versions: "latest" });
+   }
+ 
+-  getIssueCollaborators(key: string) {
+-    return this.read("/api/v1/issues/{key}/collaborators", { key });
++  async getIssueCollaborators(
++    key: string,
++    page?: { limit: number; offset: number }
++  ): Promise<IssueCollaborators & { total?: number; offset?: number }> {
++    if (!page) return this.read("/api/v1/issues/{key}/collaborators", { key });
++    const result = await this.read("/api/v2/issues/{key}/collaborators", { key }, page);
++    const agents: NonNullable<IssueCollaborators["agents"]> = [];
++    const people: NonNullable<IssueCollaborators["people"]> = [];
++    for (const row of result.items ?? []) {
++      const { last_at, reasons } = row;
++      if (row.kind === "user" && row.login) {
++        people.push({ kind: "user", last_at, login: row.login, reasons });
++      } else if (row.kind === "session" && row.session_id) {
++        agents.push({
++          kind: "session",
++          last_at,
++          legion: row.legion ?? null,
++          reasons,
++          session_id: row.session_id,
++          title: row.title ?? null,
++        });
++      } else {
++        throw new Error("A collaborator has no identity.");
++      }
++    }
++    return {
++      agents,
++      issue_key: result.issue_key,
++      legion_registry: result.legion_registry,
++      offset: result.offset,
++      people,
++      total: result.total,
++    };
+   }
+ 
+   getReferenceTargets(refs: readonly string[]) {
+@@ -2412,8 +2455,12 @@ export class DispatchApiClient {
+     return this.post("/api/v1/credential-requests/machine-lookup", {}, { code }, bounds);
+   }
+ 
+-  getCredentialGrants() {
+-    return this.read("/api/v1/credential-grants", {}, { approver: "me" });
++  async getCredentialGrants(
++    offset = 0,
++    limit = 20
++  ): Promise<ApproverGrantsResponse & { total?: number }> {
++    const page = await this.read("/api/v2/credential-grants", {}, { limit, offset });
++    return { grants: page.items ?? [], total: page.total };
+   }
+ 
+   async revokeCredentialGrant(grantId: string, bounds: WriteBounds): Promise<void> {
+@@ -2429,16 +2476,21 @@ export class DispatchApiClient {
+     );
+   }
+ 
+-  getMachineLogins() {
+-    return this.read("/api/v1/machine-logins", {});
++  async getMachineLogins(
++    offset = 0,
++    limit = 20
++  ): Promise<LauncherCredentialsResponse & { total?: number }> {
++    const page = await this.read("/api/v2/machine-logins", {}, { limit, offset });
++    return { credentials: page.items ?? [], total: page.total };
+   }
+ 
+   async revokeMachineLogin(credentialId: string, bounds: WriteBounds): Promise<void> {
+     await this.post("/api/v1/machine-logins/{id}/revoke", { id: credentialId }, undefined, bounds);
+   }
+ 
+-  getSignIns() {
+-    return this.read("/api/v1/signins", {});
++  async getSignIns(offset = 0, limit = 20): Promise<PersonSignInsResponse & { total?: number }> {
++    const page = await this.read("/api/v2/me/signins", {}, { limit, offset });
++    return { signins: page.items ?? [], total: page.total };
+   }
+ 
+   async revokeSignIn(signInId: string, bounds: WriteBounds): Promise<void> {
+diff --git a/packages/dispatch/web/src/api/event-refresh.ts b/packages/dispatch/web/src/api/event-refresh.ts
+index 62ec10e701273d4e265911caebc9b34a0e4d56ae..ba19fc4256ce675cd9caef4cc9a0084004fcdb9e 100644
+--- a/packages/dispatch/web/src/api/event-refresh.ts
++++ b/packages/dispatch/web/src/api/event-refresh.ts
+@@ -1,7 +1,7 @@
+ import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
+ import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+ import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+-import type { QueryClient } from "@tanstack/react-query";
++import type { InfiniteData, QueryClient } from "@tanstack/react-query";
+ 
+ import { askProject } from "../features/inbox/list-row";
+ import { routeItem } from "../features/refs/block-reference";
+@@ -174,10 +174,14 @@ function contentTargets(
+ }
+ 
+ function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined): string[] {
++  const pages = client?.getQueriesData<InfiniteData<{ items?: { id: string }[] | null }>>({
++    queryKey: ["artifacts", issue, "page"],
++  });
+   return [
+     ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
+     ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
+     ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
++    ...(pages?.flatMap(([, data]) => data?.pages.flatMap((page) => page.items ?? []) ?? []) ?? []),
+   ].map((document) => document.id);
+ }
+ 
+@@ -843,15 +847,18 @@ function issueWriteTargets(
+   }
+   if (project !== undefined) {
+     if (moved("labels")) {
+-      targets.push({ exact: true, queryKey: projectLabelsQuery(project).queryKey });
++      targets.push({ queryKey: projectLabelsQuery(project).queryKey });
+     } else if (moved("status") || moved("rank")) {
+       const names = payloadStrings(event, "labels");
+       targets.push({
+-        exact: true,
+         queryKey: projectLabelsQuery(project).queryKey,
+         when: (data) => {
++          if (names?.length === 0) return false;
++          if (data && typeof data === "object" && "pages" in data && Array.isArray(data.pages)) {
++            data = data.pages.flat();
++          }
+           if (!Array.isArray(data)) return true;
+-          if (data.length < 2 || names?.length === 0) return false;
++          if (data.length < 2) return false;
+           // A status or rank change matters only when two options tie in the picker.
+           return data.some((label: unknown, index) => {
+             if (typeof label !== "string" || names?.includes(label) === false) return false;
+@@ -1411,7 +1418,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
+     targets.push({ queryKey: ["issue", key, "references"] });
+   }
+   if (changesCollaborators(event)) {
+-    targets.push({ exact: true, queryKey: ["issue", key, "collaborators"] });
++    targets.push({ queryKey: ["issue", key, "collaborators"] });
+   }
+   if (changesSteps(event)) {
+     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
+diff --git a/packages/dispatch/web/src/api/reference-reads.ts b/packages/dispatch/web/src/api/reference-reads.ts
+index 082d41315780e89ee61eb82321b1d63b132a9cb8..1a4c63d4dcd7574082a4e36d4df0cc37872602b5 100644
+--- a/packages/dispatch/web/src/api/reference-reads.ts
++++ b/packages/dispatch/web/src/api/reference-reads.ts
+@@ -1,12 +1,10 @@
+ import { issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
+-import { infiniteQueryOptions, queryOptions, skipToken } from "@tanstack/react-query";
++import { queryOptions, skipToken } from "@tanstack/react-query";
+ 
+ import { ApiError, api, type IssueReferencePresentation, type IssueReferenceShape } from "./client";
+ 
+ export type ReferenceDirection = "out" | "in";
+ 
+-const PAGE_SIZE = 50;
+-
+ async function readReferenceShape(issueKey: string, shape: IssueReferenceShape) {
+   try {
+     return await api.getIssueReferences(issueKey, shape);
+@@ -39,18 +37,23 @@ export const issueReferenceCountsQuery = (issueKey: string | undefined) =>
+   });
+ 
+ export type ReferenceCountsRead = Extract<IssueReferencePresentation, { references_count: number }>;
+-export type ReferenceDisclosureItem = NonNullable<ReferenceDisclosurePage["items"]>[number];
+ export type ReferenceDisclosurePage = Extract<IssueReferencePresentation, { items: unknown }>;
+ 
+-export const issueReferencesPageQuery = (issueKey: string, direction: ReferenceDirection) =>
+-  infiniteQueryOptions({
+-    queryKey: ["issue", issueKey, "references", direction],
+-    initialPageParam: 0,
+-    queryFn: async ({ pageParam }): Promise<ReferenceDisclosurePage> => {
++export const issueReferencesPageQuery = (
++  issueKey: string,
++  direction: ReferenceDirection,
++  offset: number,
++  limit: number
++) =>
++  queryOptions({
++    queryKey: ["issue", issueKey, "references", direction, offset, limit],
++    placeholderData: (held, previous) =>
++      previous?.queryKey[1] === issueKey && previous.queryKey[3] === direction ? held : undefined,
++    queryFn: async (): Promise<ReferenceDisclosurePage> => {
+       const answer = await readReferenceShape(issueKey, {
+         direction,
+-        limit: PAGE_SIZE,
+-        offset: pageParam,
++        limit,
++        offset,
+       });
+       if ("items" in answer) return answer;
+       if ("references_count" in answer) throw new Error("Expected reference rows, not counts.");
+@@ -63,15 +66,10 @@ export const issueReferencesPageQuery = (issueKey: string, direction: ReferenceD
+             }))
+           : sections.referencedBy.map((row) => ({ row, also_references: false }));
+       return {
+-        items: rows.slice(pageParam),
++        items: rows.slice(offset, offset + limit),
+         total: rows.length,
+-        offset: pageParam,
+-        limit: PAGE_SIZE,
++        offset,
++        limit,
+       };
+     },
+-    getNextPageParam: (last) => {
+-      const length = last.items?.length ?? 0;
+-      const next = last.offset + length;
+-      return length > 0 && next < last.total ? next : undefined;
+-    },
+   });
+diff --git a/packages/dispatch/web/src/components/MultiSelect.test.tsx b/packages/dispatch/web/src/components/MultiSelect.test.tsx
+index b429e7ffa65719a874c97331ba6b0ef1536b251f..873949ba10756f2417d1f1d7241730dc234f9a30 100644
+--- a/packages/dispatch/web/src/components/MultiSelect.test.tsx
++++ b/packages/dispatch/web/src/components/MultiSelect.test.tsx
+@@ -510,6 +510,30 @@ test("a word typed in a single pick's text box and the word cleared each scroll
+   }
+ });
+ 
++test("a thousand options stay bounded while the search moves to either end", async () => {
++  const user = userEvent.setup();
++  const options = Array.from({ length: 1000 }, (_, i) => `entry-${i}`);
++  const view = render(<Host options={options} />);
++  try {
++    await user.click(screen.getByRole("button", { name: "Labels" }));
++    const search = screen.getByRole("combobox", { name: "Search labels" });
++    expect(screen.getAllByRole("option").length).toBeLessThan(40);
++    await user.keyboard("{ArrowUp}");
++    const last = await screen.findByRole("option", { name: "entry-999" });
++    expect(search).toHaveAttribute("aria-activedescendant", last.id);
++    expect(last).toHaveAttribute("aria-posinset", "1000");
++    expect(last).toHaveAttribute("aria-setsize", "1000");
++    await user.keyboard("{Enter}");
++    expect(screen.getByTestId("selected")).toHaveTextContent("entry-999");
++    expect(search).toHaveFocus();
++    await user.keyboard("{ArrowDown}");
++    expect(activeName(search)).toBe("entry-0");
++    expect(screen.getAllByRole("option").length).toBeLessThan(40);
++  } finally {
++    view.unmount();
++  }
++});
++
+ const LABELS = Array.from({ length: 20 }, (_, at) => `lab-${String(at + 1).padStart(2, "0")}`);
+ 
+ test("Enter in a multi-select whose host lists the picked values first scrolls the list to show the option it ticks whole at the top, and the option it unticks whole back in its place", async () => {
+diff --git a/packages/dispatch/web/src/components/MultiSelect.tsx b/packages/dispatch/web/src/components/MultiSelect.tsx
+index 450ef6f525c04dd397619d62a5fd56d3480646d2..00a6e2dca6f83cbc57b18cd193399a9a25b57be0 100644
+--- a/packages/dispatch/web/src/components/MultiSelect.tsx
++++ b/packages/dispatch/web/src/components/MultiSelect.tsx
+@@ -1,6 +1,7 @@
+ import {
+   type KeyboardEvent,
+   type ReactNode,
++  useCallback,
+   useEffect,
+   useId,
+   useLayoutEffect,
+@@ -41,6 +42,7 @@ import { type ControlName, type ControlSize, controlPadding } from "./control-na
+ import { ChevronIcon } from "./DisclosureToggle";
+ import { armPickFrom, focusLost } from "./focus-place";
+ import { heldPress } from "./held-press";
++import { PickerRows } from "./PickerRows";
+ import { TruncatedText } from "./TruncatedText";
+ import { useTooltips } from "./tooltips";
+ 
+@@ -190,6 +192,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+   const [activeValue, setActiveValue] = useState<string | null | undefined>(undefined);
+   const triggerRef = useRef<HTMLButtonElement>(null);
+   const inputRef = useRef<HTMLInputElement>(null);
++  const scroller = useRef<HTMLElement | null>(null);
+   const wasOpen = useRef(false);
+   const opensOn = useRef<string | undefined>(undefined);
+   const opensWith = useRef("");
+@@ -313,6 +316,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+   const drawsFoot = open && !single && (selected.length > 0 || footKept);
+   if (drawsFoot !== footKept) setFootKept(drawsFoot);
+   const headRef = useRef<HTMLDivElement>(null);
++  const setHead = useCallback((node: HTMLDivElement | null) => {
++    headRef.current = node;
++    scroller.current = node?.parentElement ?? null;
++  }, []);
+   const footRef = useRef<HTMLDivElement>(null);
+   const rowsShown = () => {
+     const head = headRef.current;
+@@ -371,7 +378,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+     opened.among = drawn;
+     if (rows.includes(opened.value)) showOption(opened.value);
+   });
+-  // biome-ignore lint/correctness/useExhaustiveDependencies: `showOption` reads refs and the list's own id alone, so the open's copy shows the option as any later render's would; with it the effect would watch and listen anew at every render.
+   useEffect(() => {
+     const head = headRef.current;
+     const box = head?.parentElement ?? null;
+@@ -539,7 +545,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+         >
+           <div
+             className={`sticky top-0 border-b p-2 ${tooltips ? card : ON_PAGE.panel}`}
+-            ref={headRef}
++            ref={setHead}
+           >
+             <input
+               aria-activedescendant={activeRow === undefined ? undefined : optionId(activeRow)}
+@@ -554,6 +560,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+               disabled={disabled}
+               onChange={(event) => {
+                 letGo(opening);
++                if (scroller.current) scroller.current.scrollTop = 0;
+                 awaiting.current = { query: event.target.value };
+                 setQuery(event.target.value);
+                 setActiveValue(undefined);
+@@ -585,36 +592,43 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
+                 {rowWords(isPicked(visibleDisabledOption.value), visibleDisabledOption.label)}
+               </button>
+             )}
+-            {visibleOptions.map((option) => {
+-              const isSelected = isPicked(option);
+-              const label = labelOf(option);
+-              const detail = optionDetail?.(option);
+-              const spokenDetail = optionDetailLabel?.(option) ?? detail;
+-              return (
+-                <button
+-                  aria-label={spokenDetail === undefined ? undefined : `${label}, ${spokenDetail}`}
+-                  aria-selected={isSelected}
+-                  className={rowClassName(activeRow === option)}
+-                  disabled={disabled}
+-                  id={optionId(option)}
+-                  key={option}
+-                  onClick={(event) => choose(option, event.detail > 0)}
+-                  onClickCapture={(event) => noteFocusedRow(event, option)}
+-                  onMouseDown={(event) => event.preventDefault()}
+-                  role="option"
+-                  type="button"
+-                >
+-                  {rowWords(isSelected, label)}
+-                  {detail === undefined ? null : (
+-                    <span
+-                      className={`shrink-0 text-xs tabular-nums ${tooltips ? textMutedOnSurface : ON_PAGE.detail}`}
+-                    >
+-                      {detail}
+-                    </span>
+-                  )}
+-                </button>
+-              );
+-            })}
++            <PickerRows active={activeRow} estimate={44} keys={visibleOptions} scroller={scroller}>
++              {(index, slot) => {
++                const option = visibleOptions[index];
++                if (option === undefined) return null;
++                const isSelected = isPicked(option);
++                const label = labelOf(option);
++                const detail = optionDetail?.(option);
++                const spokenDetail = optionDetailLabel?.(option) ?? detail;
++                return (
++                  <button
++                    {...slot}
++                    aria-label={
++                      spokenDetail === undefined ? undefined : `${label}, ${spokenDetail}`
++                    }
++                    aria-selected={isSelected}
++                    className={rowClassName(activeRow === option)}
++                    disabled={disabled}
++                    id={optionId(option)}
++                    key={option}
++                    onClick={(event) => choose(option, event.detail > 0)}
++                    onClickCapture={(event) => noteFocusedRow(event, option)}
++                    onMouseDown={(event) => event.preventDefault()}
++                    role="option"
++                    type="button"
++                  >
++                    {rowWords(isSelected, label)}
++                    {detail === undefined ? null : (
++                      <span
++                        className={`shrink-0 text-xs tabular-nums ${tooltips ? textMutedOnSurface : ON_PAGE.detail}`}
++                      >
++                        {detail}
++                      </span>
++                    )}
++                  </button>
++                );
++              }}
++            </PickerRows>
+             {showsEmpty ? (
+               <p className={`px-3 py-2 text-sm ${tooltips ? textMutedOnSurface : ON_PAGE.empty}`}>
+                 {emptyMessage}
+diff --git a/packages/dispatch/web/src/components/PeoplePicker.tsx b/packages/dispatch/web/src/components/PeoplePicker.tsx
+index 6574ac0080af53e336b103b65211aa94c061b006..f449f87fd97856d99c6058d9254313b5c5c925cf 100644
+--- a/packages/dispatch/web/src/components/PeoplePicker.tsx
++++ b/packages/dispatch/web/src/components/PeoplePicker.tsx
+@@ -25,6 +25,7 @@ import {
+ import { AnchoredPanel } from "./AnchoredPanel";
+ import { CONTROL } from "./control-names";
+ import { armHeldControl, pressIsArmedOwn } from "./focus-place";
++import { PickerRows } from "./PickerRows";
+ import { useTooltips } from "./tooltips";
+ 
+ const ON_PAGE = {
+@@ -55,6 +56,8 @@ export function PeoplePicker({
+   const tooltips = useTooltips();
+   const people = useQuery(usersQuery());
+   const [filter, setFilter] = useState("");
++  const [active, setActive] = useState<string>();
++  const scroller = useRef<HTMLUListElement>(null);
+   const logins = (people.data ?? []).map((user) => user.login);
+   const ordered = [
+     ...(assignee === null ? [] : [assignee]),
+@@ -62,6 +65,7 @@ export function PeoplePicker({
+   ];
+   const needle = filter.trim().toLowerCase();
+   const shown = needle === "" ? ordered : ordered.filter((login) => login.includes(needle));
++  const current = active && shown.includes(active) ? active : shown[0];
+   const opener = useRef(
+     document.activeElement instanceof HTMLElement ? document.activeElement : null
+   );
+@@ -89,12 +93,21 @@ export function PeoplePicker({
+         aria-label={label}
+         data-control={CONTROL.peoplePicker}
+         className={`mb-1 block min-h-9 w-full rounded-md border px-2.5 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.field}`}
+-        onChange={(event) => setFilter(event.target.value)}
++        onChange={(event) => {
++          setFilter(event.target.value);
++          setActive(undefined);
++          if (scroller.current) scroller.current.scrollTop = 0;
++        }}
+         onKeyDown={(event) => {
+-          const first = shown[0];
+-          if (event.key !== "Enter" || first === undefined) return;
+-          event.preventDefault();
+-          pick(first, event.currentTarget);
++          if (current === undefined || event.nativeEvent.isComposing) return;
++          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
++            event.preventDefault();
++            const step = event.key === "ArrowDown" ? 1 : -1;
++            setActive(shown[(shown.indexOf(current) + step + shown.length) % shown.length]);
++          } else if (event.key === "Enter") {
++            event.preventDefault();
++            pick(current, event.currentTarget);
++          }
+         }}
+         placeholder={`${label}…`}
+         value={filter}
+@@ -111,38 +124,45 @@ export function PeoplePicker({
+           Could not load the people list.
+         </p>
+       ) : (
+-        <ul className="max-h-64 overflow-auto">
+-          {shown.map((login) => (
+-            <li key={login}>
+-              <button
+-                className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg}` : ON_PAGE.person}`}
+-                data-ask-hand-on-person={login}
+-                onClick={(event) => pick(login, event.currentTarget)}
+-                type="button"
+-              >
+-                <span
+-                  className={tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"}
+-                >
+-                  {login}
+-                  {login === assignee ? (
+-                    <span className={tooltips ? textMutedOnSurface : ON_PAGE.qualifier}>
+-                      {" "}
+-                      · assignee
+-                    </span>
+-                  ) : null}
+-                </span>
+-                {login === waitingOn ? (
+-                  <span
+-                    aria-label="Asked of now"
+-                    className={`font-semibold ${tooltips ? linkText : ON_PAGE.tick}`}
+-                    role="img"
++        <ul className="max-h-64 overflow-auto" ref={scroller}>
++          <PickerRows active={current} estimate={44} keys={shown} scroller={scroller}>
++            {(index, slot) => {
++              const login = shown[index];
++              if (login === undefined) return null;
++              return (
++                <li {...slot} key={login}>
++                  <button
++                    aria-current={login === active ? "true" : undefined}
++                    className={`${login === active ? "underline" : ""} flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg}` : ON_PAGE.person}`}
++                    data-ask-hand-on-person={login}
++                    onClick={(event) => pick(login, event.currentTarget)}
++                    type="button"
+                   >
+-                    ✓
+-                  </span>
+-                ) : null}
+-              </button>
+-            </li>
+-          ))}
++                    <span
++                      className={tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"}
++                    >
++                      {login}
++                      {login === assignee ? (
++                        <span className={tooltips ? textMutedOnSurface : ON_PAGE.qualifier}>
++                          {" "}
++                          · assignee
++                        </span>
++                      ) : null}
++                    </span>
++                    {login === waitingOn ? (
++                      <span
++                        aria-label="Asked of now"
++                        className={`font-semibold ${tooltips ? linkText : ON_PAGE.tick}`}
++                        role="img"
++                      >
++                        ✓
++                      </span>
++                    ) : null}
++                  </button>
++                </li>
++              );
++            }}
++          </PickerRows>
+         </ul>
+       )}
+     </AnchoredPanel>
+diff --git a/packages/dispatch/web/src/components/PickerRows.tsx b/packages/dispatch/web/src/components/PickerRows.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..af826a9852f5c3fee0275eb9eccbec276761b95c
+--- /dev/null
++++ b/packages/dispatch/web/src/components/PickerRows.tsx
+@@ -0,0 +1,31 @@
++import { lazy, type ReactNode, type RefObject, Suspense } from "react";
++
++const PickerWindow = lazy(() => import("./PickerWindow"));
++
++export interface PickerSlot {
++  "aria-posinset"?: number;
++  "aria-setsize"?: number;
++  "data-index"?: number;
++  ref?: (node: Element | null) => void;
++  style?: { marginTop: number; marginBottom: number };
++}
++
++export interface PickerRowsProps {
++  active: string | undefined;
++  children: (index: number, slot: PickerSlot) => ReactNode;
++  estimate: number;
++  keys: readonly string[];
++  scroller: RefObject<HTMLElement | null>;
++}
++
++export function PickerRows(props: PickerRowsProps): ReactNode {
++  const { active, children, keys } = props;
++  if (keys.length <= 24) return keys.map((_, index) => children(index, {}));
++  // Keep the active descendant in the DOM even during the first window's chunk load.
++  const at = active === undefined ? 0 : Math.max(0, keys.indexOf(active));
++  return (
++    <Suspense fallback={children(at, { "aria-posinset": at + 1, "aria-setsize": keys.length })}>
++      <PickerWindow {...props} />
++    </Suspense>
++  );
++}
+diff --git a/packages/dispatch/web/src/components/PickerWindow.tsx b/packages/dispatch/web/src/components/PickerWindow.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..50266cc81319a1aa23214f6e7a844bec9e5460c6
+--- /dev/null
++++ b/packages/dispatch/web/src/components/PickerWindow.tsx
+@@ -0,0 +1,59 @@
++import { type ReactNode, useLayoutEffect, useRef } from "react";
++
++import type { PickerRowsProps } from "./PickerRows";
++import { useRowWindow } from "./RowWindow";
++
++export default function PickerWindow({
++  active,
++  children,
++  estimate,
++  keys,
++  scroller,
++}: PickerRowsProps): ReactNode {
++  const prior = useRef(keys);
++  if (prior.current.length !== keys.length || keys.some((key, i) => key !== prior.current[i])) {
++    prior.current = keys;
++  }
++  const rows = useRowWindow({
++    estimate: () => estimate,
++    kept: active === undefined ? [] : [active],
++    keys: prior.current,
++    scroller,
++  });
++  const last = useRef<string | undefined>(undefined);
++  useLayoutEffect(() => {
++    const box = scroller.current;
++    if (!box || !rows.mounted.length || last.current === active) return;
++    if (active === undefined) {
++      last.current = undefined;
++      return;
++    }
++    const index = keys.indexOf(active);
++    const option = box.querySelector<HTMLElement>(`[data-index="${index}"]`);
++    if (!option) return;
++    last.current = active;
++    const parent = box.getBoundingClientRect();
++    const bounds = option.getBoundingClientRect();
++    // Measure the actual panel: the list may begin below a sticky search field.
++    if (bounds.top < parent.top || bounds.bottom > parent.bottom) {
++      box.scrollTop += (bounds.top + bounds.bottom - parent.top - parent.bottom) / 2;
++    }
++  });
++  // Before the panel has dimensions, keep the combobox's named option present.
++  if (rows.mounted.length === 0) {
++    const index = active === undefined ? 0 : Math.max(0, keys.indexOf(active));
++    return children(index, { "aria-posinset": index + 1, "aria-setsize": keys.length });
++  }
++  return rows.mounted.map(({ index, spaceBefore }, at) =>
++    children(index, {
++      "aria-posinset": index + 1,
++      "aria-setsize": keys.length,
++      "data-index": index,
++      ref: rows.measure,
++      style: {
++        marginBottom: at === rows.mounted.length - 1 ? rows.paddingBottom : 0,
++        marginTop: at === 0 ? rows.paddingTop : spaceBefore,
++      },
++    })
++  );
++}
+diff --git a/packages/dispatch/web/src/components/RowPage.tsx b/packages/dispatch/web/src/components/RowPage.tsx
+index 0285ba94938bb64c26713f9686d1f4d1f39f542d..2c95a794abeacac830e29f961820c2f3ca5b8cdc 100644
+--- a/packages/dispatch/web/src/components/RowPage.tsx
++++ b/packages/dispatch/web/src/components/RowPage.tsx
+@@ -1,10 +1,59 @@
+-import { Fragment, type ReactNode } from "react";
++import { Fragment, type ReactNode, useState } from "react";
+ 
+ import { textSecondaryOnCanvas } from "../theme/shell-classes";
+ import { StepButton } from "./StepButton";
+ 
+ export const ROW_PAGE_SIZE = 20;
+ 
++export interface PageSlice {
++  readonly offset: number;
++  readonly end: number;
++  readonly total: number;
++  readonly onPage: (offset: number) => void;
++}
++
++export function usePageSlice(total: number): PageSlice {
++  const [asked, setOffset] = useState(0);
++  const last = Math.floor(Math.max(total - 1, 0) / ROW_PAGE_SIZE) * ROW_PAGE_SIZE;
++  const offset = Math.min(asked, last);
++  return { end: offset + ROW_PAGE_SIZE, offset, onPage: setOffset, total };
++}
++
++export function PageSteps({
++  busy = false,
++  noun,
++  offset,
++  onPage,
++  pageSize = ROW_PAGE_SIZE,
++  total,
++}: {
++  readonly busy?: boolean;
++  readonly noun: string;
++  readonly offset: number;
++  readonly onPage: (offset: number) => void;
++  readonly pageSize?: number;
++  readonly total: number;
++}): ReactNode {
++  if (total <= pageSize) return null;
++  const last = Math.min(offset + pageSize, total);
++  return (
++    <div className={`flex flex-wrap items-center gap-3 text-sm ${textSecondaryOnCanvas}`}>
++      <StepButton
++        ariaDisabled={busy || offset === 0}
++        onClick={() => onPage(Math.max(0, offset - pageSize))}
++      >
++        ‹ Previous
++      </StepButton>
++      <span aria-live="polite">
++        {`${noun.charAt(0).toLocaleUpperCase()}${noun.slice(1)} ${offset + 1}–${last} of ${total}`}
++      </span>
++      <StepButton ariaDisabled={busy || last >= total} onClick={() => onPage(last)}>
++        Next ›
++      </StepButton>
++    </div>
++  );
++}
++
+ export interface RowPageProps<Row> {
+   readonly rows: readonly Row[];
+   readonly rowKey: (row: Row) => string;
+@@ -32,8 +81,6 @@ export function RowPage<Row>({
+ }: RowPageProps<Row>): ReactNode {
+   const pageSize = Math.min(Math.max(1, asked), ROW_PAGE_SIZE);
+   const shown = rows.slice(0, pageSize);
+-  const first = shown.length === 0 ? 0 : offset + 1;
+-  const last = offset + shown.length;
+   return (
+     <div className="flex flex-col gap-2">
+       <List aria-label={label}>
+@@ -41,25 +88,7 @@ export function RowPage<Row>({
+           <Fragment key={rowKey(row)}>{children(row)}</Fragment>
+         ))}
+       </List>
+-      {total > pageSize ? (
+-        <div className={`flex flex-wrap items-center gap-3 text-sm ${textSecondaryOnCanvas}`}>
+-          <StepButton
+-            ariaDisabled={offset === 0}
+-            onClick={() => onPage(Math.max(0, offset - pageSize))}
+-          >
+-            ‹ Previous
+-          </StepButton>
+-          <span aria-live="polite">
+-            {`${noun.charAt(0).toLocaleUpperCase()}${noun.slice(1)} ${first}–${last} of ${total}`}
+-          </span>
+-          <StepButton
+-            ariaDisabled={offset + pageSize >= total}
+-            onClick={() => onPage(offset + pageSize)}
+-          >
+-            Next ›
+-          </StepButton>
+-        </div>
+-      ) : null}
++      <PageSteps noun={noun} offset={offset} onPage={onPage} pageSize={pageSize} total={total} />
+     </div>
+   );
+ }
+diff --git a/packages/dispatch/web/src/features/artifacts/ArtifactRoutePanel.tsx b/packages/dispatch/web/src/features/artifacts/ArtifactRoutePanel.tsx
+index e4423f2ab025a06744331727da12a576ca6f0604..bbb6e6cac34642b00682fc68f249654c339ebefe 100644
+--- a/packages/dispatch/web/src/features/artifacts/ArtifactRoutePanel.tsx
++++ b/packages/dispatch/web/src/features/artifacts/ArtifactRoutePanel.tsx
+@@ -1,4 +1,4 @@
+-import type { ReactNode } from "react";
++import { lazy, type ReactNode, Suspense } from "react";
+ import { Link } from "react-router-dom";
+ 
+ import type { Artifact } from "../../api/types";
+@@ -10,9 +10,12 @@ import { KeptEditsNotFound } from "../kept-edits/KeptEdits";
+ import { buildIssuePath, type DispatchRoute } from "../refs/page-routes";
+ import { ArtifactDetails } from "./ArtifactDetails";
+ import { ArtifactBlobView, ArtifactHeader } from "./ArtifactHeader";
+-import { ArtifactsTab } from "./ArtifactsTab";
+ import { DeletedDocumentRoute } from "./DeletedDocument";
+ 
++const ArtifactsTab = lazy(() =>
++  import("./ArtifactsTab").then((module) => ({ default: module.ArtifactsTab }))
++);
++
+ export function ArtifactRoutePanel({
+   active,
+   artifact,
+@@ -54,7 +57,9 @@ export function ArtifactRoutePanel({
+     >
+       {mounted ? (
+         route.kind === "artifacts" ? (
+-          <ArtifactsTab isClosed={isClosed} />
++          <Suspense fallback={<p className={textMutedOnCanvas}>Loading artifacts…</p>}>
++            <ArtifactsTab isClosed={isClosed} />
++          </Suspense>
+         ) : artifactRoute !== undefined && !isPrimaryArtifactRoute ? (
+           artifactPending ? (
+             <p className={textMutedOnCanvas} role="status">
+diff --git a/packages/dispatch/web/src/features/artifacts/ArtifactsTab.test.tsx b/packages/dispatch/web/src/features/artifacts/ArtifactsTab.test.tsx
+index 377b40cbc522824de68f859ce00bd3ae4a6dcda8..b053f531d2e8680b65a39f5b3c582a79e48b2c6f 100644
+--- a/packages/dispatch/web/src/features/artifacts/ArtifactsTab.test.tsx
++++ b/packages/dispatch/web/src/features/artifacts/ArtifactsTab.test.tsx
+@@ -108,7 +108,26 @@ function renderTab(
+     readonly search?: string;
+   } = {}
+ ) {
+-  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(artifacts);
++  const listArtifacts = spyOn(api, "issueArtifactPage").mockImplementation(async (_key, query) => {
++    const { limit = 50, offset = 0, q = "", title } = query;
++    const rows = artifacts.filter(({ kind, name, slug }) =>
++      title === undefined
++        ? `${name} ${kind}`.toLowerCase().includes(q.toLowerCase())
++        : slug === title || name === title
++    );
++    const items = rows.slice(offset, offset + limit).map((artifact) => {
++      const last = artifact.versions?.at(-1);
++      return {
++        ...artifact,
++        latest_version: last?.number ?? null,
++        latest_version_at: last?.created_at ?? null,
++        latest_version_size: last?.size ?? null,
++        unsettled: null,
++        version_count: artifact.versions?.length ?? 0,
++      };
++    });
++    return { items, limit, offset, total: rows.length };
++  });
+   const getIssueReferences = spyOn(api, "getIssueReferences");
+   if (references instanceof Error) {
+     getIssueReferences.mockRejectedValue(references);
+@@ -150,7 +169,7 @@ test("opening References reads its first page and leaves Referenced by closed",
+     }
+     const offset = shape.offset ?? 0;
+     return {
+-      items: Array.from({ length: offset === 0 ? 50 : 1 }, (_, i) => ({
++      items: Array.from({ length: Math.min(20, 51 - offset) }, (_, i) => ({
+         also_references: false,
+         row: {
+           node: graphNode({ id: `link-${offset + i}`, kind: "issue" }),
+@@ -159,7 +178,7 @@ test("opening References reads its first page and leaves Referenced by closed",
+           via: { id: "CORE-1", kind: "issue" },
+         },
+       })),
+-      limit: 50,
++      limit: 20,
+       offset,
+       total: 51,
+     };
+@@ -173,18 +192,27 @@ test("opening References reads its first page and leaves Referenced by closed",
+     await screen.findByText("Linked issue 0");
+     expect(getIssueReferences).toHaveBeenLastCalledWith("CORE-1", {
+       direction: "out",
+-      limit: 50,
++      limit: 20,
+       offset: 0,
+     });
+-    await user.click(screen.getByRole("button", { name: "Show more references" }));
+-    await screen.findByText("Linked issue 50");
+-    expect(screen.getByText("Linked issue 0")).toBeInTheDocument();
++    const next = screen.getByRole("button", { name: "Next ›" });
++    await user.click(next);
++    await screen.findByText("Linked issue 20");
++    expect(screen.queryByText("Linked issue 0")).toBeNull();
++    expect(next).toHaveFocus();
+     expect(getIssueReferences).toHaveBeenLastCalledWith("CORE-1", {
+       direction: "out",
+-      limit: 50,
+-      offset: 50,
++      limit: 20,
++      offset: 20,
+     });
+     expect(getIssueReferences).toHaveBeenCalledTimes(3);
++    await user.click(next);
++    await screen.findByText("Linked issue 50");
++    expect(screen.queryByText("Linked issue 20")).toBeNull();
++    expect(next).toHaveAttribute("aria-disabled", "true");
++    await user.click(screen.getByRole("button", { name: "‹ Previous" }));
++    await screen.findByText("Linked issue 20");
++    expect(screen.queryByText("Linked issue 50")).toBeNull();
+   } finally {
+     view.unmount();
+     listArtifacts.mockRestore();
+@@ -532,7 +560,7 @@ test("a row names its latest version's stored size", async () => {
+   }
+ });
+ 
+-test("a primary artifact sorts first regardless of upload order", async () => {
++test("the issue asks for primary-first update order and preserves the server's ranking", async () => {
+   const older: Artifact = {
+     ...artifact,
+     id: "artifact-older",
+@@ -546,10 +574,11 @@ test("a primary artifact sorts first regardless of upload order", async () => {
+     primary: true,
+     slug: "primary-png",
+   };
+-  const { getIssueReferences, listArtifacts, view } = renderTab([older, primary]);
++  const { getIssueReferences, listArtifacts, view } = renderTab([primary, older]);
+ 
+   try {
+     await screen.findByTestId("artifact-older-png");
++    expect(listArtifacts.mock.calls[0]?.[1]).toMatchObject({ order: "updated" });
+     const rows = screen.getAllByRole("listitem");
+     expect(rows[0]?.getAttribute("data-testid")).toBe("artifact-primary-png");
+     expect(rows[1]?.getAttribute("data-testid")).toBe("artifact-older-png");
+@@ -560,7 +589,7 @@ test("a primary artifact sorts first regardless of upload order", async () => {
+   }
+ });
+ 
+-test("artifacts saved in the same second list newest first by time, not by the timestamp strings", async () => {
++test("artifact rows retain the server's sub-second order and display the latest version", async () => {
+   const savedAt = (id: string, createdAt: string): Artifact => ({
+     ...artifact,
+     id: `artifact-${id}`,
+@@ -571,8 +600,8 @@ test("artifacts saved in the same second list newest first by time, not by the t
+       .map((version) => ({ ...version, created_at: createdAt })),
+   });
+   const { getIssueReferences, listArtifacts, view } = renderTab([
+-    savedAt("earlier", "2026-09-09T01:00:00.12Z"),
+     savedAt("later", "2026-09-09T01:00:00.123456Z"),
++    savedAt("earlier", "2026-09-09T01:00:00.12Z"),
+   ]);
+ 
+   try {
+@@ -1251,7 +1280,7 @@ test("Delete on a document's row asks first, says the removal is permanent, and
+     queryClient,
+   });
+   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
+-    listArtifacts.mockResolvedValue([]);
++    listArtifacts.mockResolvedValue({ items: [], limit: 50, offset: 0, total: 0 });
+     return Promise.resolve();
+   });
+ 
+@@ -1324,7 +1353,7 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
+   });
+   const removal = Promise.withResolvers<void>();
+   const deleteArtifact = spyOn(api, "deleteArtifact").mockImplementation(() => {
+-    listArtifacts.mockResolvedValue([]);
++    listArtifacts.mockResolvedValue({ items: [], limit: 50, offset: 0, total: 0 });
+     return removal.promise;
+   });
+   const row = await screen.findByTestId("artifact-design-notes");
+@@ -1341,7 +1370,9 @@ test("offline, a row's delete that landed lets its dialog go at the request dead
+     expect(deleteArtifact).toHaveBeenCalledTimes(1);
+     removal.resolve();
+     await tick(1_000);
+-    expect(queryClient.getQueryState(["artifacts", "CORE-1"])?.fetchStatus).toBe("paused");
++    expect(queryClient.getQueryState(["artifacts", "CORE-1", "page", ""])?.fetchStatus).toBe(
++      "paused"
++    );
+     expect(confirm.textContent).toBe("Deleting…");
+     expect(remove.textContent).toBe("Deleting…");
+     expect(confirm).toHaveAttribute("aria-disabled", "true");
+diff --git a/packages/dispatch/web/src/features/artifacts/ArtifactsTab.tsx b/packages/dispatch/web/src/features/artifacts/ArtifactsTab.tsx
+index f06cf233b316d206b18f011db045cdf97e337e3e..647fc1169fe1da56c058f3fb550ac78f4118fb62 100644
+--- a/packages/dispatch/web/src/features/artifacts/ArtifactsTab.tsx
++++ b/packages/dispatch/web/src/features/artifacts/ArtifactsTab.tsx
+@@ -1,36 +1,35 @@
+ import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
+-import { Button } from "@legion/design/ui";
+-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+-import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
++import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
++import {
++  infiniteQueryOptions,
++  useInfiniteQuery,
++  useQuery,
++  useQueryClient,
++} from "@tanstack/react-query";
++import { memo, type ReactNode, useCallback, useId, useRef, useState } from "react";
+ import { Link } from "react-router-dom";
+ import { api, apiErrorMessage } from "../../api/client";
+-import { issueArtifactsQuery } from "../../api/queries";
+ import {
+   issueReferenceCountsQuery,
+   issueReferencesPageQuery,
+   type ReferenceCountsRead,
+   type ReferenceDirection,
+-  type ReferenceDisclosureItem,
+ } from "../../api/reference-reads";
+-import type {
+-  Artifact,
+-  ArtifactWithTrees,
+-  IssueReferencesAnswer,
+-  ReferenceLink,
+-} from "../../api/types";
++import type { Artifact, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
+ import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
+ import { textGlyph } from "../../components/bar-look";
+ import { barActionOrMoreIn } from "../../components/control-names";
+ import { Timestamp } from "../../components/list/age";
+ import { ControlRow } from "../../components/list/ControlRow";
+ import { QueryError } from "../../components/QueryError";
++import { PageSteps, ROW_PAGE_SIZE, usePageSlice } from "../../components/RowPage";
++import { RowWindow, useWindowRow } from "../../components/RowWindow";
++import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
+ import { TruncatedText } from "../../components/TruncatedText";
+ import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
+-import { compareTimestamps } from "../../lib/timestamps";
+ import { badgePrimary } from "../../theme/classes";
+ import {
+   borderDefault,
+-  dangerText,
+   linkHoverText,
+   linkText,
+   textMutedOnSurface,
+@@ -269,6 +268,7 @@ function MemberReferences({
+   references: Pick<IssueReferencesAnswer, "members" | "truncated">;
+ }): ReactNode {
+   const members = references.members ?? [];
++  const page = usePageSlice(members.length);
+   if (members.length === 0) {
+     return null;
+   }
+@@ -276,7 +276,7 @@ function MemberReferences({
+     <ReferencesDisclosure count={members.length} label="References">
+       <section aria-label="References" className="mt-3 space-y-2">
+         <ul className="space-y-2">
+-          {members.map(({ artifact, depth, via }) => (
++          {members.slice(page.offset, page.end).map(({ artifact, depth, via }) => (
+             <li className={`rounded-lg border p-3 text-sm ${borderDefault}`} key={artifact.id}>
+               <Link
+                 className={`font-medium underline ${linkText} ${linkHoverText}`}
+@@ -290,6 +290,7 @@ function MemberReferences({
+             </li>
+           ))}
+         </ul>
++        <PageSteps {...page} noun="references" />
+         {references.truncated ? (
+           <p className={`text-sm ${textMutedOnSurface}`}>more references beyond 8 hops</p>
+         ) : null}
+@@ -305,6 +306,12 @@ const References = memo(function References({
+   issueKey: string;
+   references: IssueReferencesAnswer | ReferenceCountsRead;
+ }): ReactNode {
++  const sections =
++    "references_count" in references || references.links === undefined
++      ? undefined
++      : issueReferenceSections(references);
++  const outbound = usePageSlice(sections?.references.length ?? 0);
++  const inbound = usePageSlice(sections?.referencedBy.length ?? 0);
+   if ("references_count" in references) {
+     if (references.references_count === 0 && references.referenced_by_count === 0) return null;
+     return (
+@@ -326,10 +333,9 @@ const References = memo(function References({
+       </div>
+     );
+   }
+-  if (references.links === undefined) {
++  if (sections === undefined) {
+     return <MemberReferences references={references} />;
+   }
+-  const sections = issueReferenceSections(references);
+   if (sections.references.length === 0 && sections.referencedBy.length === 0) {
+     return null;
+   }
+@@ -340,15 +346,18 @@ const References = memo(function References({
+         <ReferencesDisclosure count={sections.references.length} label="References">
+           <section aria-label="References" className="mt-3">
+             <ul className="space-y-2">
+-              {sections.references.map(({ alsoReferences, row }) => (
+-                <ReferenceLinkRow
+-                  alsoReferences={alsoReferences}
+-                  key={graphNodeKey(row.node)}
+-                  near="via"
+-                  row={row}
+-                />
+-              ))}
++              {sections.references
++                .slice(outbound.offset, outbound.end)
++                .map(({ alsoReferences, row }) => (
++                  <ReferenceLinkRow
++                    alsoReferences={alsoReferences}
++                    key={graphNodeKey(row.node)}
++                    near="via"
++                    row={row}
++                  />
++                ))}
+             </ul>
++            <PageSteps {...outbound} noun="references" />
+           </section>
+         </ReferencesDisclosure>
+       )}
+@@ -356,7 +365,7 @@ const References = memo(function References({
+         <ReferencesDisclosure count={sections.referencedBy.length} label="Referenced by">
+           <section aria-label="Referenced by" className="mt-3">
+             <ul className="space-y-2">
+-              {sections.referencedBy.map((row) => (
++              {sections.referencedBy.slice(inbound.offset, inbound.end).map((row) => (
+                 <ReferenceLinkRow
+                   alsoReferences={false}
+                   key={graphNodeKey(row.node)}
+@@ -365,6 +374,7 @@ const References = memo(function References({
+                 />
+               ))}
+             </ul>
++            <PageSteps {...inbound} noun="references" />
+           </section>
+         </ReferencesDisclosure>
+       )}
+@@ -382,18 +392,13 @@ function PagedReferenceDisclosure({
+   readonly issueKey: string;
+ }): ReactNode {
+   const [open, setOpen] = useState(false);
+-  const page = useInfiniteQuery({
+-    ...issueReferencesPageQuery(issueKey, direction),
++  const range = usePageSlice(count);
++  const page = useQuery({
++    ...issueReferencesPageQuery(issueKey, direction, range.offset, ROW_PAGE_SIZE),
+     enabled: open,
+   });
+   const label = direction === "out" ? "References" : "Referenced by";
+-  const rows = useMemo(() => {
+-    const byKey = new Map<string, ReferenceDisclosureItem>();
+-    for (const answer of page.data?.pages ?? []) {
+-      for (const row of answer.items ?? []) byKey.set(graphNodeKey(row.row.node), row);
+-    }
+-    return [...byKey.values()];
+-  }, [page.data]);
++  const rows = page.data?.items ?? [];
+   return (
+     <ReferencesDisclosure count={count} label={label} onOpenChange={setOpen}>
+       {open ? (
+@@ -418,21 +423,17 @@ function PagedReferenceDisclosure({
+             <QueryError
+               error={page.error}
+               message={`References unavailable: ${apiErrorMessage(page.error, "the read failed")}`}
+-              onRetry={() =>
+-                void (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())
+-              }
++              onRetry={() => void page.refetch()}
+               retrying={page.isFetching}
+             />
+-          ) : page.hasNextPage ? (
+-            <Button
+-              onClick={() => void page.fetchNextPage()}
+-              pending={page.isFetching}
+-              type="button"
+-              variant="ghost"
+-            >
+-              Show more references
+-            </Button>
+           ) : null}
++          <PageSteps
++            busy={page.isFetching}
++            noun="references"
++            offset={page.data?.offset ?? range.offset}
++            onPage={range.onPage}
++            total={page.data?.total ?? count}
++          />
+         </section>
+       ) : null}
+     </ReferencesDisclosure>
+@@ -445,27 +446,31 @@ function ArtifactRow({
+   isClosed,
+   issueKey,
+ }: {
+-  artifact: ArtifactWithTrees;
++  artifact: ArtifactV2;
+   firstScreen: boolean;
+   isClosed: boolean;
+   issueKey: string;
+ }): ReactNode {
+-  const latestVersion = (artifact.versions ?? []).at(-1);
+-  const versionCount = artifact.version_count ?? artifact.versions?.length ?? 0;
++  const {
++    latest_version: latest,
++    latest_version_size: size,
++    version_count: versionCount,
++  } = artifact;
+ 
+   return (
+     <li
++      {...useWindowRow()}
+       className={`flex flex-wrap items-center gap-x-3 gap-y-2 border-b py-3 last:border-b-0 ${borderDefault}`}
+       data-testid={`artifact-${artifact.slug}`}
+     >
+       <div className="flex min-w-32 flex-1 items-center gap-3">
+         <span className={`shrink-0 ${textSecondaryOnSurface}`}>{kindIcon(artifact.kind)}</span>
+-        {artifact.kind === "image" && latestVersion !== undefined ? (
++        {artifact.kind === "image" && latest !== null ? (
+           <img
+-            alt={`${artifact.name} version ${latestVersion.number}`}
++            alt={`${artifact.name} version ${latest}`}
+             className={`h-10 w-10 shrink-0 rounded border object-cover ${borderDefault}`}
+             loading="lazy"
+-            src={artifactVersionUrl(artifact.id, latestVersion.number)}
++            src={artifactVersionUrl(artifact.id, latest)}
+           />
+         ) : null}
+         <div className="min-w-0 flex-1">
+@@ -490,14 +495,14 @@ function ArtifactRow({
+               {versionCount} {versionCount === 1 ? "version" : "versions"}
+             </span>
+             {" · "}
+-            {latestVersion?.size === undefined ? null : (
++            {size === null ? null : (
+               <>
+-                <span className="whitespace-nowrap">{formatArtifactBytes(latestVersion.size)}</span>
++                <span className="whitespace-nowrap">{formatArtifactBytes(size)}</span>
+                 {" · "}
+               </>
+             )}
+             <span className="whitespace-nowrap">
+-              Updated <Timestamp at={latestVersion?.created_at ?? artifact.created_at} />
++              Updated <Timestamp at={artifact.latest_version_at ?? artifact.created_at} />
+             </span>
+           </p>
+         </div>
+@@ -514,13 +519,13 @@ function ArtifactRow({
+       </div>
+       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+         <CopyRefButton route={documentRoute(artifact)} />
+-        {latestVersion === undefined ? null : (
++        {latest === null ? null : (
+           <a
+             className={`shrink-0 text-sm font-medium underline ${linkText} ${linkHoverText}`}
+             download=""
+-            href={artifactVersionUrl(artifact.id, latestVersion.number, { download: true })}
++            href={artifactVersionUrl(artifact.id, latest, { download: true })}
+           >
+-            Download version {latestVersion.number}
++            Download version {latest}
+           </a>
+         )}
+         {}
+@@ -550,52 +555,42 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
+     : undefined;
+   const upload = useArtifactUpload({ issue: issueKey ?? "" }, { refusal: refusal?.words ?? null });
+   const tab = useRef<HTMLDivElement>(null);
+-  const artifacts = useQuery({
+-    ...issueArtifactsQuery(issueKey),
++  const client = useQueryClient();
++  const search = filter.trim();
++  const query = infiniteQueryOptions({
++    queryKey: ["artifacts", issueKey, "page", search],
++    initialPageParam: 0,
++    queryFn: ({ pageParam, signal }) => {
++      if (!issueKey) throw new Error("An artifact list needs the issue's key.");
++      return api.issueArtifactPage(
++        issueKey,
++        { limit: 50, offset: pageParam, order: "updated", ...(search ? { q: search } : {}) },
++        signal
++      );
++    },
++    getNextPageParam: (last) => {
++      const size = last.items?.length ?? 0;
++      const next = last.offset + size;
++      return size > 0 && next < last.total ? next : undefined;
++    },
+     enabled: issueKey !== undefined,
+   });
++  const artifacts = useInfiniteQuery(query);
+   const references = useQuery(issueReferenceCountsQuery(issueKey));
+-  const orderedArtifacts = useMemo(
+-    () =>
+-      [...(artifacts.data ?? [])].sort((left, right) => {
+-        if (left.primary !== right.primary) {
+-          return left.primary ? -1 : 1;
+-        }
+-        const leftUpdated = (left.versions ?? []).at(-1)?.created_at ?? left.created_at;
+-        const rightUpdated = (right.versions ?? []).at(-1)?.created_at ?? right.created_at;
+-        return compareTimestamps(rightUpdated, leftUpdated) || left.id.localeCompare(right.id);
+-      }),
+-    [artifacts.data]
+-  );
++  const visibleArtifacts = artifacts.data?.pages.flatMap((page) => page.items ?? []) ?? [];
+   const opener = useCallback(() => barActionOrMoreIn(tab.current, NEW_DOCUMENT_LABEL), []);
+   const newDocument = useNewDocument({
+-    documents: orderedArtifacts,
+     opener,
+     owner: { issue: issueKey ?? "" },
+     refusal,
+   });
+   const uploadAction = useCallback(() => barActionOrMoreIn(tab.current, UPLOAD_LABEL), []);
+-  const filterQuery = filter.trim().toLocaleLowerCase();
+-  const visibleArtifacts =
+-    filterQuery === ""
+-      ? orderedArtifacts
+-      : orderedArtifacts.filter(
+-          (artifact) =>
+-            artifact.name.toLocaleLowerCase().includes(filterQuery) ||
+-            artifact.kind.toLocaleLowerCase().includes(filterQuery)
+-        );
+ 
+   if (issueKey === undefined) {
+     return (
+       <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Open an issue to view its artifacts.</p>
+     );
+   }
+-  if (artifacts.isPending) {
+-    return <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>;
+-  }
+-  if (artifacts.isError) {
+-    return <p className={`pt-3 text-sm ${dangerText}`}>{ARTIFACTS_NOT_LOADED}</p>;
+-  }
+ 
+   const actions: BarActionProps[] = [
+     newDocument.action,
+@@ -635,27 +630,48 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
+         <References issueKey={issueKey} references={references.data} />
+       )}
+       <ArtifactDropZone upload={upload}>
+-        {visibleArtifacts.length === 0 ? (
++        {artifacts.isPending ? (
++          <p className={`pt-3 text-sm ${textMutedOnSurface}`}>Loading artifacts…</p>
++        ) : artifacts.data === undefined ? (
++          <QueryError
++            message={ARTIFACTS_NOT_LOADED}
++            onRetry={() => void artifacts.refetch()}
++            retrying={artifacts.isFetching}
++          />
++        ) : visibleArtifacts.length === 0 ? (
+           <p
+             className={`text-sm ${textMutedOnSurface}`}
+             {...{ elementtiming: "issue-panel-empty" }}
+           >
+-            {orderedArtifacts.length === 0
+-              ? "No artifacts yet."
+-              : "No artifacts match this filter."}
++            {search === "" ? "No artifacts yet." : "No artifacts match this filter."}
+           </p>
+         ) : (
+-          <ul className={`rounded-lg border px-3 ${borderDefault}`}>
+-            {visibleArtifacts.map((artifact, index) => (
+-              <ArtifactRow
+-                artifact={artifact}
+-                firstScreen={index === 0}
+-                isClosed={isClosed}
+-                issueKey={issueKey}
+-                key={artifact.id}
+-              />
+-            ))}
+-          </ul>
++          <div className={`rounded-lg border px-3 ${borderDefault}`}>
++            <RowWindow
++              after={queryContinuation(client, query, String, artifacts, ONE_POPULATION)}
++              estimate={() => 84}
++              key={search}
++              label="Issue artifacts"
++              rowKey={(artifact) => artifact.id}
++              rows={visibleArtifacts}
++              total={artifacts.data.pages[0]?.total ?? visibleArtifacts.length}
++              words={{
++                loading: "Loading artifacts…",
++                more: "Load more artifacts",
++                refused: "Could not load the next artifacts.",
++                retry: "Retry",
++              }}
++            >
++              {(artifact) => (
++                <ArtifactRow
++                  artifact={artifact}
++                  firstScreen={artifact === visibleArtifacts[0]}
++                  isClosed={isClosed}
++                  issueKey={issueKey}
++                />
++              )}
++            </RowWindow>
++          </div>
+         )}
+       </ArtifactDropZone>
+     </div>
+diff --git a/packages/dispatch/web/src/features/artifacts/CreateDocument.tsx b/packages/dispatch/web/src/features/artifacts/CreateDocument.tsx
+index f7b40e3438efe35aacf1c061f052b5fc796c403e..2a26d2af369d75b77e4afc29b3c38b0deb4af2f7 100644
+--- a/packages/dispatch/web/src/features/artifacts/CreateDocument.tsx
++++ b/packages/dispatch/web/src/features/artifacts/CreateDocument.tsx
+@@ -3,7 +3,6 @@ import { type ReactNode, useRef, useState } from "react";
+ import { useNavigate } from "react-router-dom";
+ 
+ import { api, apiErrorMessage } from "../../api/client";
+-import type { Artifact } from "../../api/types";
+ import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
+ import { PLUS_GLYPH } from "../../components/bar-look";
+ import { RefusableButton } from "../../components/RefusableButton";
+@@ -40,18 +39,6 @@ export interface TitleHolder {
+ 
+ export type TitleCheck = (title: string) => Promise<TitleHolder | undefined>;
+ 
+-function documentHolding(documents: readonly Artifact[], title: string): Artifact | undefined {
+-  return (
+-    documents.find((document) => document.slug === title) ??
+-    documents.find((document) => document.name === title)
+-  );
+-}
+-
+-const loadedTitleCheck =
+-  (documents: readonly Artifact[]): TitleCheck =>
+-  async (title) =>
+-    documentHolding(documents, title);
+-
+ interface DocumentCreate {
+   readonly close: () => void;
+   readonly form: (idle: ReactNode, opener?: () => HTMLElement | null) => ReactNode;
+@@ -194,18 +181,19 @@ function useDocumentCreate({
+ }
+ 
+ export function useNewDocument({
+-  documents,
+   opener,
+   owner,
+   refusal,
+ }: {
+-  readonly documents: readonly Artifact[];
+   readonly opener: () => HTMLElement | null;
+-  readonly owner: DocumentOwner;
++  readonly owner: { issue: string };
+   readonly refusal: BarActionRefusal | undefined;
+ }): { action: BarActionProps; form: ReactNode } {
+   const create = useDocumentCreate({
+-    check: loadedTitleCheck(documents),
++    check: async (title) => {
++      const answer = await api.issueArtifactPage(owner.issue, { limit: 1, title });
++      return answer.items?.[0];
++    },
+     owner,
+     refusal: refusal?.words ?? null,
+     refusalShownBy: refusal?.id,
+diff --git a/packages/dispatch/web/src/features/artifacts/DocumentWayBack.tsx b/packages/dispatch/web/src/features/artifacts/DocumentWayBack.tsx
+index 1825898fb3b8eafd70890d7720ac9577f41b4563..f208ba5afde294c993e2711f5ffca78b4c2278e7 100644
+--- a/packages/dispatch/web/src/features/artifacts/DocumentWayBack.tsx
++++ b/packages/dispatch/web/src/features/artifacts/DocumentWayBack.tsx
+@@ -31,7 +31,12 @@ const REMOVAL_IS_PERMANENT =
+ 
+ export const ARTIFACTS_NOT_LOADED = "Could not load artifacts.";
+ 
+-function artifactOwner(artifact: Artifact): ArtifactOwner {
++type ListedArtifact = Pick<
++  Artifact,
++  "id" | "issue_key" | "kind" | "name" | "primary" | "project" | "role" | "session_id" | "slug"
++>;
++
++function artifactOwner(artifact: ListedArtifact): ArtifactOwner {
+   if (artifact.session_id !== null) {
+     return { session: artifact.session_id };
+   }
+@@ -40,7 +45,7 @@ function artifactOwner(artifact: Artifact): ArtifactOwner {
+     : { issue: artifact.issue_key };
+ }
+ 
+-function refreshArtifact(queryClient: QueryClient, artifact: Artifact): Promise<void> {
++function refreshArtifact(queryClient: QueryClient, artifact: ListedArtifact): Promise<void> {
+   const list = refreshOwnerArtifacts(queryClient, artifactOwner(artifact));
+   void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
+   void queryClient.invalidateQueries({
+@@ -129,7 +134,7 @@ export function CorrectTitle({
+   );
+ }
+ 
+-export function removalIsOffered(artifact: Artifact): boolean {
++export function removalIsOffered(artifact: ListedArtifact): boolean {
+   return (
+     artifact.kind === "doc" &&
+     artifact.issue_key !== null &&
+@@ -142,13 +147,13 @@ export function correctionIsOffered(artifact: Artifact): boolean {
+   return artifact.kind === "doc" && !(artifact.primary && artifact.issue_key !== null);
+ }
+ 
+-export function RemoveDocument({
++export function RemoveDocument<Row extends ListedArtifact>({
+   artifact,
+   onRemoved,
+   refusal = null,
+ }: {
+-  readonly artifact: Artifact;
+-  readonly onRemoved?: (removed: Artifact) => void;
++  readonly artifact: Row;
++  readonly onRemoved?: (removed: Row) => void;
+   readonly refusal?: string | null;
+ }): ReactNode {
+   const queryClient = useQueryClient();
+@@ -157,7 +162,7 @@ export function RemoveDocument({
+   const [unsettledOf, holdThrough] = useListReadBound(["artifacts", artifact.issue_key]);
+   const remove = useKeyedWrite({
+     inline: true,
+-    label: ({ name }: Artifact) => `Delete ${name}`,
++    label: ({ name }: Row) => `Delete ${name}`,
+     method: "DELETE",
+     write: ({ id }, bounds) =>
+       removedEvenIfGone(api.deleteArtifact(id, bounds), isArtifactNotFound),
+diff --git a/packages/dispatch/web/src/features/credentials/CredentialRequestsSection.tsx b/packages/dispatch/web/src/features/credentials/CredentialRequestsSection.tsx
+index dd7ec704999a9d8a93a28c1eaa85d564fb6819b6..d2c77d9e0132091ff4f3e718bb512a3316edaa9a 100644
+--- a/packages/dispatch/web/src/features/credentials/CredentialRequestsSection.tsx
++++ b/packages/dispatch/web/src/features/credentials/CredentialRequestsSection.tsx
+@@ -11,6 +11,7 @@ import { pressOfWrite, type WritePress } from "../../components/focus-place";
+ import { heldPress } from "../../components/held-press";
+ import { Timestamp } from "../../components/list/age";
+ import { LabelPill } from "../../components/Pill";
++import { PageSteps, usePageSlice } from "../../components/RowPage";
+ import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+ import { textMutedOnCanvas } from "../../theme/classes";
+ import {
+@@ -166,8 +167,10 @@ export function CredentialRequestsSection({
+   credentials: CredentialRequests;
+   elementTiming?: string | undefined;
+ }): ReactNode {
++  const page = usePageSlice(requests.length);
++  const shown = requests.slice(page.offset, page.end);
+   const { agents, isError, isPending, refilling } = useAgentStates({
+-    sessions: requests.flatMap((row) => [row.session?.enrollment, row.session?.request]),
++    sessions: shown.flatMap((row) => [row.session?.enrollment, row.session?.request]),
+   });
+   if (status === "failed") {
+     return <p className={dangerText}>{CREDENTIAL_REQUESTS_NOT_LOADED}</p>;
+@@ -187,7 +190,7 @@ export function CredentialRequestsSection({
+         Credential requests
+       </h2>
+       <ul className="mt-2 space-y-2">
+-        {requests.map((row) => {
++        {shown.map((row) => {
+           const isSignIn = signInScopes(row) !== null;
+           return (
+             <li key={row.record_id}>
+@@ -210,6 +213,7 @@ export function CredentialRequestsSection({
+           );
+         })}
+       </ul>
++      <PageSteps {...page} noun="requests" />
+     </section>
+   );
+ }
+diff --git a/packages/dispatch/web/src/features/credentials/GrantsSection.test.tsx b/packages/dispatch/web/src/features/credentials/GrantsSection.test.tsx
+index 0afaaba85355cd15292f424fb87ff512065edc19..3021c11ab00bdd24bc08630e6fbb804a2a83c136 100644
+--- a/packages/dispatch/web/src/features/credentials/GrantsSection.test.tsx
++++ b/packages/dispatch/web/src/features/credentials/GrantsSection.test.tsx
+@@ -1,6 +1,7 @@
+ import { expect, spyOn, test } from "bun:test";
+ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+ import { cleanup, render, screen, within } from "@testing-library/react";
++import userEvent from "@testing-library/user-event";
+ 
+ import { api } from "../../api/client";
+ import type { ApproverGrantResp } from "../../api/types";
+@@ -53,6 +54,40 @@ const byAda: ApproverGrantResp = {
+   record_id: "record-by-ada",
+ };
+ 
++test("a later grant page replaces the preceding rows and keeps the selected operator", async () => {
++  const user = userEvent.setup();
++  const grants = Array.from({ length: 21 }, (_, n) => ({
++    ...operated,
++    grant_id: `grant-${n}`,
++    names: [`KEY_${n}`],
++  }));
++  const list = spyOn(api, "getCredentialGrants").mockImplementation(async (offset = 0) => ({
++    grants: grants.slice(offset, offset + 20),
++    total: grants.length,
++  }));
++  const revoke = spyOn(api, "revokeCredentialGrant").mockResolvedValue(undefined);
++  try {
++    render(
++      <QueryClientProvider client={new QueryClient()}>
++        <GrantsSection />
++      </QueryClientProvider>
++    );
++    const next = await screen.findByRole("button", { name: "Next ›" });
++    expect(screen.getAllByRole("button", { name: "Revoke" })).toHaveLength(20);
++    await user.click(next);
++    await screen.findByText("KEY_20");
++    expect(next).toHaveFocus();
++    expect(screen.queryByText("KEY_0")).toBeNull();
++    await user.click(screen.getByRole("button", { name: "Revoke" }));
++    expect(revoke.mock.calls[0]?.[0]).toBe("grant-20");
++    expect(list.mock.calls.map(([offset]) => offset)).toContain(20);
++  } finally {
++    cleanup();
++    list.mockRestore();
++    revoke.mockRestore();
++  }
++});
++
+ test("a judged grant is granted by the judge, a person's own by that person, and both are revocable", async () => {
+   const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({
+     grants: [judged, byAda],
+diff --git a/packages/dispatch/web/src/features/credentials/GrantsSection.tsx b/packages/dispatch/web/src/features/credentials/GrantsSection.tsx
+index c2b809e1e601a8b2e5984fdd42bcb36ed19bf146..ac272ed157756b3b9be9b2d74dea14dcf7d93f12 100644
+--- a/packages/dispatch/web/src/features/credentials/GrantsSection.tsx
++++ b/packages/dispatch/web/src/features/credentials/GrantsSection.tsx
+@@ -1,4 +1,4 @@
+-import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { useQueryClient } from "@tanstack/react-query";
+ import type { ReactNode } from "react";
+ 
+ import { api } from "../../api/client";
+@@ -6,7 +6,7 @@ import type { ApproverGrantResp } from "../../api/types";
+ import { Timestamp } from "../../components/list/age";
+ import { textSecondaryOnSurface } from "../../theme/shell-classes";
+ import { credentialGrantsQuery } from "./logic/grants";
+-import { type RevocableColumn, RevocableList } from "./RevocableList";
++import { type RevocableColumn, RevocableList, useCredentialPage } from "./RevocableList";
+ 
+ function grantedBy(grant: ApproverGrantResp): string {
+   if (grant.granted === "automatic") {
+@@ -47,7 +47,11 @@ const columns: readonly RevocableColumn<ApproverGrantResp>[] = [
+ 
+ export function GrantsSection(): ReactNode {
+   const queryClient = useQueryClient();
+-  const grants = useQuery({ ...credentialGrantsQuery(), select: (data) => data.grants ?? [] });
++  const grants = useCredentialPage(
++    credentialGrantsQuery().queryKey,
++    (offset, limit) => api.getCredentialGrants(offset, limit),
++    (data) => data.grants ?? []
++  );
+ 
+   return (
+     <RevocableList
+@@ -61,7 +65,7 @@ export function GrantsSection(): ReactNode {
+       onRevoked={() =>
+         queryClient.invalidateQueries({ queryKey: credentialGrantsQuery().queryKey })
+       }
+-      query={grants}
++      {...grants}
+       revoke={(grant, bounds) => api.revokeCredentialGrant(grant.grant_id, bounds)}
+       rowKey={(grant) => grant.grant_id}
+       rowName={({ enrollment, names }) => {
+diff --git a/packages/dispatch/web/src/features/credentials/MachineLoginsSection.tsx b/packages/dispatch/web/src/features/credentials/MachineLoginsSection.tsx
+index c4ff77091b8dc2b5b763f4d8d3e1fa84067867b5..0ad030cdbbd9911f5eb4daa30bcb5fefacb9ca7c 100644
+--- a/packages/dispatch/web/src/features/credentials/MachineLoginsSection.tsx
++++ b/packages/dispatch/web/src/features/credentials/MachineLoginsSection.tsx
+@@ -1,5 +1,5 @@
+ import { signInScopes } from "@legion/contracts/dispatch-api-constants";
+-import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { useQueryClient } from "@tanstack/react-query";
+ import type { ReactNode } from "react";
+ 
+ import { api } from "../../api/client";
+@@ -9,7 +9,7 @@ import { textSecondaryOnSurface } from "../../theme/shell-classes";
+ import { signInScopesText } from "../settings/dispatch-scope-choices";
+ import { credentialGrantsQuery } from "./logic/grants";
+ import { machineLoginsQuery, machineName } from "./logic/machineLogins";
+-import { type RevocableColumn, RevocableList } from "./RevocableList";
++import { type RevocableColumn, RevocableList, useCredentialPage } from "./RevocableList";
+ 
+ function approvedBy(login: LauncherCredentialResp): string {
+   if (login.subject == null) return login.approved_by;
+@@ -76,7 +76,11 @@ const columns: readonly RevocableColumn<LauncherCredentialResp>[] = [
+ 
+ export function MachineLoginsSection(): ReactNode {
+   const queryClient = useQueryClient();
+-  const logins = useQuery({ ...machineLoginsQuery(), select: (data) => data.credentials ?? [] });
++  const logins = useCredentialPage(
++    machineLoginsQuery().queryKey,
++    (offset, limit) => api.getMachineLogins(offset, limit),
++    (data) => data.credentials ?? []
++  );
+ 
+   return (
+     <RevocableList
+@@ -94,7 +98,7 @@ export function MachineLoginsSection(): ReactNode {
+         void queryClient.invalidateQueries({ queryKey: credentialGrantsQuery().queryKey });
+         return queryClient.invalidateQueries({ queryKey: machineLoginsQuery().queryKey });
+       }}
+-      query={logins}
++      {...logins}
+       revoke={(login, bounds) => api.revokeMachineLogin(login.credential_id, bounds)}
+       rowKey={(login) => login.credential_id}
+       rowName={(login) => `the ${loginKind(login)} for ${machineName(login)}`}
+diff --git a/packages/dispatch/web/src/features/credentials/RevocableList.tsx b/packages/dispatch/web/src/features/credentials/RevocableList.tsx
+index b3ec2ad69dcc3e25b9552580c8a47a7e8042f043..4d584a1664be5304765ecfb0b461e813fa5f9871 100644
+--- a/packages/dispatch/web/src/features/credentials/RevocableList.tsx
++++ b/packages/dispatch/web/src/features/credentials/RevocableList.tsx
+@@ -1,5 +1,10 @@
+-import { type UseQueryResult, useQueryClient } from "@tanstack/react-query";
+-import type { ReactNode } from "react";
++import {
++  keepPreviousData,
++  type UseQueryResult,
++  useQuery,
++  useQueryClient,
++} from "@tanstack/react-query";
++import { type ReactNode, useState } from "react";
+ 
+ import type { WriteBounds } from "../../api/client";
+ import { waitingForPausedReads } from "../../api/query-client";
+@@ -7,6 +12,7 @@ import { readWithinBound } from "../../api/read-bound";
+ import { holdHandOff, pressOfWrite } from "../../components/focus-place";
+ import { heldPress } from "../../components/held-press";
+ import { QueryError } from "../../components/QueryError";
++import { PageSteps, ROW_PAGE_SIZE } from "../../components/RowPage";
+ import {
+   TableBody,
+   TableCell,
+@@ -45,11 +51,13 @@ export function RevocableList<Row>({
+   heading,
+   headingId,
+   noun,
++  onPage,
+   onRevoked,
+   query,
+   revoke,
+   rowKey,
+   rowName,
++  total,
+   unrevocable,
+ }: {
+   className: string;
+@@ -60,11 +68,13 @@ export function RevocableList<Row>({
+   heading: string;
+   headingId: string;
+   noun: string;
++  onPage: (offset: number) => void;
+   onRevoked: () => Promise<void>;
+-  query: UseQueryResult<readonly Row[]>;
++  query: UseQueryResult<{ rows: readonly Row[]; offset: number }>;
+   revoke: (row: Row, bounds: WriteBounds) => Promise<void>;
+   rowKey: (row: Row) => string;
+   rowName: (row: Row) => string;
++  total: number;
+   unrevocable?: (row: Row) => string | null;
+ }): ReactNode {
+   const queryClient = useQueryClient();
+@@ -87,7 +97,7 @@ export function RevocableList<Row>({
+   });
+   const refused = useRefusalOfSubject(
+     mutation,
+-    (row) => query.data?.some((listed) => rowKey(listed) === rowKey(row)) === true
++    (row) => query.data?.rows.some((listed) => rowKey(listed) === rowKey(row)) === true
+   )
+     ? mutation.variables
+     : undefined;
+@@ -117,7 +127,7 @@ export function RevocableList<Row>({
+       {query.isSuccess ? (
+         <TableShell
+           className="mt-6"
+-          holdsControls={query.data.some((row) => !unrevocable?.(row))}
++          holdsControls={query.data.rows.some((row) => !unrevocable?.(row))}
+           label={heading}
+         >
+           <TableHead>
+@@ -129,10 +139,10 @@ export function RevocableList<Row>({
+             </TableHeadCell>
+           </TableHead>
+           <TableBody>
+-            {query.data.length === 0 ? (
++            {query.data.rows.length === 0 ? (
+               <TableEmpty colSpan={columns.length + 1}>{empty}</TableEmpty>
+             ) : (
+-              query.data.map((row) => (
++              query.data.rows.map((row) => (
+                 <TableRow key={rowKey(row)}>
+                   {columns.map((column, index) => (
+                     <TableCell
+@@ -164,7 +174,15 @@ export function RevocableList<Row>({
+           </TableBody>
+         </TableShell>
+       ) : null}
+-      {}
++      {query.data && total > ROW_PAGE_SIZE ? (
++        <PageSteps
++          busy={query.isFetching || mutation.isPending}
++          noun={noun}
++          offset={query.data.offset}
++          onPage={onPage}
++          total={total}
++        />
++      ) : null}
+       {refused === undefined ? null : (
+         <p className={`mt-2 ${dangerText}`}>
+           {mutation.error instanceof SendStoppedError
+@@ -177,3 +195,25 @@ export function RevocableList<Row>({
+     </section>
+   );
+ }
++
++export function useCredentialPage<Answer extends { total?: number }, Row>(
++  root: readonly string[],
++  read: (offset: number, limit: number) => Promise<Answer>,
++  listed: (answer: Answer) => readonly Row[]
++) {
++  const [offset, onPage] = useState(0);
++  const query = useQuery({
++    placeholderData: keepPreviousData,
++    queryKey: [...root, offset],
++    queryFn: () => read(offset, ROW_PAGE_SIZE),
++    select: (answer) => {
++      const rows = listed(answer);
++      return { offset, rows, total: answer.total ?? rows.length };
++    },
++  });
++  const total = query.data?.total ?? 0;
++  if (offset > 0 && query.data && !query.isPlaceholderData && offset >= total) {
++    onPage(Math.max(0, Math.ceil(total / ROW_PAGE_SIZE) - 1) * ROW_PAGE_SIZE);
++  }
++  return { onPage, query, total };
++}
+diff --git a/packages/dispatch/web/src/features/credentials/SignInsSection.tsx b/packages/dispatch/web/src/features/credentials/SignInsSection.tsx
+index bb26b8ced2694eb588e16000d0c59ab0d37a1d8a..7310bda7ba7739721f3a9c335ed566fa9a4bfd87 100644
+--- a/packages/dispatch/web/src/features/credentials/SignInsSection.tsx
++++ b/packages/dispatch/web/src/features/credentials/SignInsSection.tsx
+@@ -1,4 +1,4 @@
+-import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { useQueryClient } from "@tanstack/react-query";
+ import type { ReactNode } from "react";
+ 
+ import { api } from "../../api/client";
+@@ -6,7 +6,7 @@ import type { PersonSignInResp } from "../../api/types";
+ import { Timestamp } from "../../components/list/age";
+ import { textSecondaryOnSurface } from "../../theme/shell-classes";
+ import { shortThumbprint, signInsQuery } from "./logic/signins";
+-import { type RevocableColumn, RevocableList } from "./RevocableList";
++import { type RevocableColumn, RevocableList, useCredentialPage } from "./RevocableList";
+ 
+ const columns: readonly RevocableColumn<PersonSignInResp>[] = [
+   {
+@@ -30,7 +30,11 @@ const columns: readonly RevocableColumn<PersonSignInResp>[] = [
+ 
+ export function SignInsSection(): ReactNode {
+   const queryClient = useQueryClient();
+-  const signIns = useQuery({ ...signInsQuery(), select: (data) => data.signins ?? [] });
++  const signIns = useCredentialPage(
++    signInsQuery().queryKey,
++    (offset, limit) => api.getSignIns(offset, limit),
++    (data) => data.signins ?? []
++  );
+ 
+   return (
+     <RevocableList
+@@ -52,7 +56,7 @@ export function SignInsSection(): ReactNode {
+       headingId="signins-heading"
+       noun="sign-ins"
+       onRevoked={() => queryClient.invalidateQueries({ queryKey: signInsQuery().queryKey })}
+-      query={signIns}
++      {...signIns}
+       revoke={(signIn, bounds) => api.revokeSignIn(signIn.signin_id, bounds)}
+       rowKey={(signIn) => signIn.signin_id}
+       rowName={(signIn) => `your sign-in on ${signIn.machine}`}
+diff --git a/packages/dispatch/web/src/features/doc/ApprovalChip.test.tsx b/packages/dispatch/web/src/features/doc/ApprovalChip.test.tsx
+index 9ec06693a88475fc4667941bd1890923d50fb215..984cd2c837a8fe6c428fc7864f2f9ea006bf1a78 100644
+--- a/packages/dispatch/web/src/features/doc/ApprovalChip.test.tsx
++++ b/packages/dispatch/web/src/features/doc/ApprovalChip.test.tsx
+@@ -1398,7 +1398,7 @@ test("a form refusal of Approve is the header's alone, and any other refusal sta
+   }
+ });
+ 
+-test("clicking the chip opens a popover listing every review", async () => {
++test("the review dialog reads and replaces one page without losing keyboard focus", async () => {
+   const reviews: ArtifactReview[] = [
+     {
+       actor: { id: "alice", kind: "user" },
+@@ -1430,7 +1430,20 @@ test("clicking the chip opens a popover listing every review", async () => {
+     },
+   ];
+   const user = userEvent.setup();
+-  const listArtifactReviews = spyOn(api, "listArtifactReviews").mockResolvedValue(reviews);
++  const example = reviews[0];
++  if (!example) throw new Error("missing review");
++  const all = [
++    ...reviews,
++    ...Array.from({ length: 19 }, (_, i) => ({ ...example, id: `more-${i}`, version: i + 10 })),
++  ];
++  const listArtifactReviews = spyOn(api, "listArtifactReviews").mockImplementation(
++    async (_id, { limit, offset }) => ({
++      items: all.slice(offset, offset + limit),
++      limit,
++      offset,
++      total: all.length,
++    })
++  );
+   const view = renderChip(
+     artifact({ latest_version: 3, state: "changes_requested", version: 3 }),
+     "list"
+@@ -1438,11 +1451,19 @@ test("clicking the chip opens a popover listing every review", async () => {
+   try {
+     await user.click(screen.getByRole("button", { name: "Changes requested" }));
+     const dialog = await screen.findByRole("dialog", { name: "Reviews" });
+-    expect(await within(dialog).findByText(/alice approved v2/)).not.toBeNull();
++    expect(await within(dialog).findByText(/alice approved v2\b/)).not.toBeNull();
+     expect(within(dialog).getByText(/bob requested changes on v3/)).not.toBeNull();
+     expect(
+       await within(dialog).findByText((text) => text.includes("Please tighten the intro."))
+     ).not.toBeNull();
++    expect(within(dialog).getAllByRole("listitem")).toHaveLength(20);
++    const next = within(dialog).getByRole("button", { name: "Next ›" });
++    await user.click(next);
++    await within(dialog).findByText(/alice approved v28/);
++    expect(next).toHaveFocus();
++    expect(within(dialog).getAllByRole("listitem")).toHaveLength(1);
++    await user.click(within(dialog).getByRole("button", { name: "‹ Previous" }));
++    await within(dialog).findByText(/bob requested changes on v3/);
+   } finally {
+     listArtifactReviews.mockRestore();
+     view.unmount();
+diff --git a/packages/dispatch/web/src/features/doc/ApprovalChip.tsx b/packages/dispatch/web/src/features/doc/ApprovalChip.tsx
+index c2b565b8402803144afe771512564997e288422a..d104d3d7376bcddd9bc282986e24452ca7a8496f 100644
+--- a/packages/dispatch/web/src/features/doc/ApprovalChip.tsx
++++ b/packages/dispatch/web/src/features/doc/ApprovalChip.tsx
+@@ -1,5 +1,5 @@
+ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+-import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
+ import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
+ import {
+   api,
+@@ -17,6 +17,7 @@ import { Timestamp } from "../../components/list/age";
+ import { approvalPillClassName } from "../../components/Pill";
+ import { QueryError } from "../../components/QueryError";
+ import { RefusableButton } from "../../components/RefusableButton";
++import { PageSteps, ROW_PAGE_SIZE } from "../../components/RowPage";
+ import { usePageWords, useTooltips } from "../../components/tooltips";
+ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+ import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+@@ -155,9 +156,11 @@ function ReviewsDialog({
+ }): ReactNode {
+   const dialog = useDialog<HTMLDivElement>({ onClose, open: true });
+   const page = usePageWords();
++  const [offset, setOffset] = useState(0);
+   const reviews = useQuery({
+-    queryFn: () => api.listArtifactReviews(artifactId),
+-    queryKey: ["artifact-reviews", artifactId],
++    placeholderData: keepPreviousData,
++    queryFn: () => api.listArtifactReviews(artifactId, { limit: ROW_PAGE_SIZE, offset }),
++    queryKey: ["artifact-reviews", artifactId, offset],
+   });
+ 
+   return (
+@@ -197,13 +200,13 @@ function ReviewsDialog({
+             <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`}>
+               Could not load reviews.
+             </p>
+-          ) : reviews.data.length === 0 ? (
++          ) : reviews.data.total === 0 ? (
+             <p className={`text-sm ${page === null ? textMutedOnSurface : ON_PAGE.pending}`}>
+               No reviews yet.
+             </p>
+           ) : (
+-            <ul className="space-y-3">
+-              {reviews.data.map((review) => (
++            <ul className="max-h-[50dvh] space-y-3 overflow-y-auto" key={reviews.data.offset}>
++              {(reviews.data.items ?? []).map((review) => (
+                 <li key={review.id}>
+                   <p
+                     className={`text-sm font-medium ${page === null ? textPrimaryOnSurface : ON_PAGE.review}`}
+@@ -230,6 +233,15 @@ function ReviewsDialog({
+               ))}
+             </ul>
+           )}
++          {reviews.data || offset > 0 ? (
++            <PageSteps
++              busy={reviews.isFetching}
++              noun="reviews"
++              offset={reviews.data?.offset ?? offset}
++              onPage={setOffset}
++              total={reviews.data?.total ?? offset + 1}
++            />
++          ) : null}
+         </div>
+       </div>
+     </>
+@@ -731,6 +743,7 @@ export function ApprovalChip({
+         <ReviewsDialog
+           artifactId={artifact.id}
+           issueKey={artifact.issue_key}
++          key={artifact.id}
+           onClose={() => setReviewsOpen(false)}
+         />
+       ) : null}
+diff --git a/packages/dispatch/web/src/features/issue-page/HistoryHandoff.test.tsx b/packages/dispatch/web/src/features/issue-page/HistoryHandoff.test.tsx
+index fa4b0952a6187227549f0e7cbbc10faf4a810f8c..75f6300641925c215c2a7a2d37fd4248c41c92dc 100644
+--- a/packages/dispatch/web/src/features/issue-page/HistoryHandoff.test.tsx
++++ b/packages/dispatch/web/src/features/issue-page/HistoryHandoff.test.tsx
+@@ -302,6 +302,28 @@ describe("a handoff's values are drawn as lists and keys", () => {
+     }
+   });
+ 
++  test("a nested handoff list replaces its page and preserves its sibling", async () => {
++    const user = userEvent.setup();
++    const drawn = await drawBody({
++      payload: { files: Array.from({ length: 3000 }, (_, n) => `file ${n}`), branch: "feature" },
++    });
++    try {
++      const data = fieldValue(drawn.fields, "payload");
++      const files = memberValue(data, "files");
++      expect(items(files)).toHaveLength(20);
++      const next = within(files).getByRole("button", { name: /Next/ });
++      await user.click(next);
++      expect(next).toHaveFocus();
++      expect(items(files)).toHaveLength(20);
++      expect(items(files)[0]).toBe("file 20");
++      expect(memberValue(data, "branch")).toHaveTextContent("feature");
++      await user.click(within(files).getByRole("button", { name: /Previous/ }));
++      expect(items(files)[0]).toBe("file 0");
++    } finally {
++      drawn.unmount();
++    }
++  });
++
+   test("H5: each shape of the captured bodies draws every key", async () => {
+     await warmMarkdownRenderer();
+     expect(capturedBodies.length, "the fixture holds the captured shapes").toBeGreaterThan(5);
+diff --git a/packages/dispatch/web/src/features/issue-page/HistoryHandoff.tsx b/packages/dispatch/web/src/features/issue-page/HistoryHandoff.tsx
+index 4344e701e2377961b3cd166d7b6340711593ba5b..473ca70c4966db6e21312a95d991b4e7e2ef8730 100644
+--- a/packages/dispatch/web/src/features/issue-page/HistoryHandoff.tsx
++++ b/packages/dispatch/web/src/features/issue-page/HistoryHandoff.tsx
+@@ -12,6 +12,7 @@ import {
+   useSyncExternalStore,
+ } from "react";
+ 
++import { PageSteps, usePageSlice } from "../../components/RowPage";
+ import { ScrollingText } from "../../components/ScrollingText";
+ import { useNamedScrollers } from "../../components/scroll-box-names";
+ import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+@@ -143,6 +144,7 @@ function HandoffFields({
+   const retry = useRetryHandOff(handOffTo);
+   const loadingLeft = useFocusHandOff(handOffTo);
+   const fields = useMemo(() => (body === undefined ? undefined : handoffRows(body.body)), [body]);
++  const page = usePageSlice(fields?.length ?? 0);
+   if (body === undefined && failures > 0) {
+     return (
+       <span className="mt-1 block" id={id} ref={failure}>
+@@ -192,54 +194,57 @@ function HandoffFields({
+     );
+   }
+   return (
+-    <dl
+-      className={`mt-1 flex min-w-0 flex-col gap-2 text-xs outline-none ${pageInkText}`}
+-      id={id}
+-      tabIndex={-1}
+-      {...authorText}
+-    >
+-      {fields.map((row) => {
+-        const { entry, field, label, path } = row;
+-        const known = Object.hasOwn(KNOWN_FIELDS, field) ? KNOWN_FIELDS[field] : undefined;
+-        return (
+-          <div className="min-w-0" data-handoff-field={field} key={`${field}/${label}`}>
+-            <dt className={`font-medium [overflow-wrap:anywhere] ${pageMutedText}`}>
+-              {entry !== undefined ? (
+-                <span {...pageChrome}>
+-                  {CONTROL_LABELS.handoff_fields.proof} <span {...authorText}>{entry}</span>
+-                </span>
+-              ) : known !== undefined ? (
+-                <span {...pageChrome}>{known}</span>
+-              ) : (
+-                <span {...authorText}>{keyWords(field)}</span>
+-              )}
+-            </dt>
+-            <dd className="min-w-0">
+-              {row.shape === "prose" ? (
+-                <div className="min-w-0 [overflow-wrap:anywhere]" data-node-words="">
+-                  <MarkdownBody
+-                    taskComments={WHOLE_TEXT}
+-                    markdown={row.text}
+-                    surface="issue-page-history-handoff-body"
+-                    tree={
+-                      trees !== undefined && Object.hasOwn(trees, path) ? trees[path] : undefined
+-                    }
+-                    wholeText
+-                  />
+-                </div>
+-              ) : row.shape === "json" ? (
+-                <TopLevelData value={row.value} />
+-              ) : (
+-                <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">
+-                  {}
+-                  {row.text}
+-                </span>
+-              )}
+-            </dd>
+-          </div>
+-        );
+-      })}
+-    </dl>
++    <>
++      <dl
++        className={`mt-1 flex min-w-0 flex-col gap-2 text-xs outline-none ${pageInkText}`}
++        id={id}
++        tabIndex={-1}
++        {...authorText}
++      >
++        {fields.slice(page.offset, page.end).map((row) => {
++          const { entry, field, label, path } = row;
++          const known = Object.hasOwn(KNOWN_FIELDS, field) ? KNOWN_FIELDS[field] : undefined;
++          return (
++            <div className="min-w-0" data-handoff-field={field} key={`${field}/${label}`}>
++              <dt className={`font-medium [overflow-wrap:anywhere] ${pageMutedText}`}>
++                {entry !== undefined ? (
++                  <span {...pageChrome}>
++                    {CONTROL_LABELS.handoff_fields.proof} <span {...authorText}>{entry}</span>
++                  </span>
++                ) : known !== undefined ? (
++                  <span {...pageChrome}>{known}</span>
++                ) : (
++                  <span {...authorText}>{keyWords(field)}</span>
++                )}
++              </dt>
++              <dd className="min-w-0">
++                {row.shape === "prose" ? (
++                  <div className="min-w-0 [overflow-wrap:anywhere]" data-node-words="">
++                    <MarkdownBody
++                      taskComments={WHOLE_TEXT}
++                      markdown={row.text}
++                      surface="issue-page-history-handoff-body"
++                      tree={
++                        trees !== undefined && Object.hasOwn(trees, path) ? trees[path] : undefined
++                      }
++                      wholeText
++                    />
++                  </div>
++                ) : row.shape === "json" ? (
++                  <TopLevelData value={row.value} />
++                ) : (
++                  <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">
++                    {}
++                    {row.text}
++                  </span>
++                )}
++              </dd>
++            </div>
++          );
++        })}
++      </dl>
++      <PageSteps {...page} noun="fields" />
++    </>
+   );
+ }
+ 
+@@ -264,7 +269,10 @@ export function NoValue(): ReactNode {
+ }
+ 
+ function HandoffData({ level, value }: { level: number; value: unknown }): ReactNode {
+-  if (value !== null && typeof value === "object" && Object.keys(value).length === 0) {
++  const keys =
++    value !== null && typeof value === "object" && !Array.isArray(value) ? Object.keys(value) : [];
++  const page = usePageSlice(Array.isArray(value) ? value.length : keys.length);
++  if (value !== null && typeof value === "object" && page.total === 0) {
+     return <NoValue />;
+   }
+   if (value !== null && typeof value === "object" && level > HANDOFF_DATA_LEVELS) {
+@@ -276,30 +284,39 @@ function HandoffData({ level, value }: { level: number; value: unknown }): React
+   }
+   if (Array.isArray(value)) {
+     return (
+-      <ol className="flex min-w-0 list-decimal flex-col gap-1 pl-5" data-handoff-list="">
+-        {value.map((item, index) => (
+-          // biome-ignore lint/suspicious/noArrayIndexKey: a list can hold one value twice, so an item's place is its identity
+-          <li className="min-w-0" key={index}>
+-            <HandoffData level={level + 1} value={item} />
+-          </li>
+-        ))}
+-      </ol>
++      <>
++        <ol
++          className="flex min-w-0 list-decimal flex-col gap-1 pl-5"
++          data-handoff-list=""
++          start={page.offset + 1}
++        >
++          {value.slice(page.offset, page.end).map((item, index) => (
++            <li className="min-w-0" key={page.offset + index}>
++              <HandoffData level={level + 1} value={item} />
++            </li>
++          ))}
++        </ol>
++        <PageSteps {...page} noun="items" />
++      </>
+     );
+   }
+   if (value !== null && typeof value === "object") {
+     return (
+-      <dl className="flex min-w-0 flex-col gap-1">
+-        {Object.entries(value).map(([key, member]) => (
+-          <div className="min-w-0" data-handoff-key={key} key={key}>
+-            <dt className={`font-medium [overflow-wrap:anywhere] ${pageMutedText}`}>
+-              <span {...authorText}>{keyWords(key)}</span>
+-            </dt>
+-            <dd className="min-w-0 pl-3">
+-              <HandoffData level={level + 1} value={member} />
+-            </dd>
+-          </div>
+-        ))}
+-      </dl>
++      <>
++        <dl className="flex min-w-0 flex-col gap-1">
++          {keys.slice(page.offset, page.end).map((key) => (
++            <div className="min-w-0" data-handoff-key={key} key={key}>
++              <dt className={`font-medium [overflow-wrap:anywhere] ${pageMutedText}`}>
++                <span {...authorText}>{keyWords(key)}</span>
++              </dt>
++              <dd className="min-w-0 pl-3">
++                <HandoffData level={level + 1} value={(value as Record<string, unknown>)[key]} />
++              </dd>
++            </div>
++          ))}
++        </dl>
++        <PageSteps {...page} noun="fields" />
++      </>
+     );
+   }
+   return (
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueCollaboratorList.test.tsx b/packages/dispatch/web/src/features/issue-page/IssueCollaboratorList.test.tsx
+index 25ac58dbdbc2288fd7d2bf7390b53fa2ced41edd..208768f9800350e55953c251e9425ddd8729356c 100644
+--- a/packages/dispatch/web/src/features/issue-page/IssueCollaboratorList.test.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueCollaboratorList.test.tsx
+@@ -15,7 +15,6 @@ import { IssueCollaboratorList } from "./IssueCollaboratorList";
+ import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
+ import { PROPERTY_LABELS } from "./property-labels";
+ import { failRefreshOverHeld } from "./refresh-over-held-fixture";
+-import { SHOW_MORE, showMoreName } from "./show-more-fixture";
+ 
+ const NOON = new Date(2026, 10, 19, 12, 0, 0, 0);
+ beforeEach(() => setSystemTime(NOON));
+@@ -75,7 +74,20 @@ function renderCollaborators(
+   agents: readonly Agent[] = [],
+   firstFailure?: Error
+ ) {
+-  const read = spyOn(api, "getIssueCollaborators").mockResolvedValue(collaborators);
++  const people = collaborators.people ?? [];
++  const sessions = collaborators.agents ?? [];
++  const read = spyOn(api, "getIssueCollaborators").mockImplementation(async (_key, page) => {
++    if (!page) return collaborators;
++    const { offset, limit } = page;
++    const end = offset + limit;
++    return {
++      ...collaborators,
++      agents: sessions.slice(Math.max(0, offset - people.length), Math.max(0, end - people.length)),
++      offset,
++      people: people.slice(offset, end),
++      total: people.length + sessions.length,
++    };
++  });
+   if (firstFailure !== undefined) read.mockRejectedValueOnce(firstFailure);
+   const states = spyOn(api, "listAgentStates").mockImplementation(statesOf([...agents]));
+   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+@@ -112,7 +124,7 @@ function failRefreshThenFirstRead(list: {
+   readonly client: QueryClient;
+   readonly read: Mock<typeof api.getIssueCollaborators>;
+ }): Promise<void> {
+-  const key = ["issue", "CORE-1", "collaborators"];
++  const key = ["issue", "CORE-1", "collaborators", "page", 0];
+   return failRefreshOverHeld({
+     client: list.client,
+     failNextFetch: () =>
+@@ -235,7 +247,7 @@ test("the collaborators say when Legion's record could not be read, and when nob
+   try {
+     await screen.findByText(EMPTY_STATE_LINES.no_collaborators);
+     expect(screen.queryByText(STATE_LINES.legion_record_unreadable)).toBeNull();
+-    expect(empty.read).toHaveBeenCalledWith("CORE-1");
++    expect(empty.read).toHaveBeenCalledWith("CORE-1", { limit: 20, offset: 0 });
+   } finally {
+     empty.restore();
+   }
+@@ -419,7 +431,7 @@ test("a collaborator's reasons are the page's words, never their tokens", async
+   }
+ });
+ 
+-test("each list of collaborators draws 20 at a time, Legion's agents as one list across their roles, and Show more moves the focus to the first it drew", async () => {
++test("collaborators replace one page across people, roles and other agents", async () => {
+   const numbered = (stem: string, count: number) =>
+     Array.from({ length: count }, (_, index) => `${stem}-${index + 1}`);
+   const implementers = numbered("implementer", 15);
+@@ -440,30 +452,28 @@ test("each list of collaborators draws 20 at a time, Legion's agents as one list
+     })),
+   });
+   try {
+-    const legion = await screen.findByRole("region", { name: CONTROL_LABELS.collaborators_legion });
+-    expect(
+-      sessionsIn(legion),
+-      "Legion's agents are not one list across their roles, cut after its first 20"
+-    ).toEqual([...implementers, ...reviewers.slice(0, 5)]);
+-    for (const name of [
+-      CONTROL_LABELS.collaborators_legion,
+-      CONTROL_LABELS.collaborators_others,
+-      CONTROL_LABELS.collaborators_people,
+-    ]) {
+-      const group = screen.getByRole("region", { name });
+-      const rows = () => within(group).getAllByRole("listitem");
+-      expect(rows(), `${name} does not draw its first 20`).toHaveLength(20);
+-      const more = within(group).getByRole("button", { name: SHOW_MORE });
+-      expect(more.textContent).toBe(showMoreName(5));
+-      act(() => more.focus());
+-      await userEvent.keyboard("{Enter}");
+-      expect(rows(), `${name}: Show more did not draw the rest`).toHaveLength(25);
+-      expect(more.isConnected, `${name}: Show more stayed once every one was drawn`).toBe(false);
+-      expect(
+-        rows()[20]?.contains(document.activeElement),
+-        `${name}: Show more did not move the focus to the first it drew`
+-      ).toBe(true);
+-    }
++    const next = await screen.findByRole("button", { name: "Next ›" });
++    const rows = () => screen.getAllByRole("listitem");
++    expect(rows()).toHaveLength(20);
++    expect(rows()[0]).toHaveTextContent("person-1");
++    act(() => next.focus());
++    await userEvent.keyboard("{Enter}");
++    await screen.findByText("Collaborators 21–40 of 75");
++    expect(next).toHaveFocus();
++    expect(rows()).toHaveLength(20);
++    const legion = () => screen.getByRole("region", { name: CONTROL_LABELS.collaborators_legion });
++    expect(sessionsIn(legion())).toEqual(implementers);
++    await userEvent.keyboard("{Enter}");
++    await screen.findByText("Collaborators 41–60 of 75");
++    expect(rows()).toHaveLength(20);
++    expect(sessionsIn(legion())).toEqual(reviewers);
++    await userEvent.keyboard("{Enter}");
++    await screen.findByText("Collaborators 61–75 of 75");
++    expect(rows()).toHaveLength(15);
++    expect(next).toHaveAttribute("aria-disabled", "true");
++    await userEvent.click(screen.getByRole("button", { name: "‹ Previous" }));
++    await screen.findByText("Collaborators 41–60 of 75");
++    expect(list.read.mock.calls.map(([, page]) => page?.offset)).toEqual([0, 20, 40, 60, 40]);
+   } finally {
+     list.restore();
+   }
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueCollaboratorList.tsx b/packages/dispatch/web/src/features/issue-page/IssueCollaboratorList.tsx
+index 48fc1a1b4fc8be84ee4050964801a6f258efa92e..3ba8a17d55cbca9452b96775d3ca255f4a5ed8d2 100644
+--- a/packages/dispatch/web/src/features/issue-page/IssueCollaboratorList.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueCollaboratorList.tsx
+@@ -1,9 +1,7 @@
+ import type { LegionRole } from "@legion/contracts";
+ import { isLegionRole } from "@legion/contracts/legion-roles";
+-import { useQuery } from "@tanstack/react-query";
+ import type { ReactNode, RefObject } from "react";
+ 
+-import { issueCollaboratorsQuery } from "../../api/queries";
+ import type { IssueCollaboratorPerson } from "../../api/types";
+ import { Timestamp } from "../../components/list/age";
+ import { pagePaperBg } from "../../theme/classes";
+@@ -13,11 +11,10 @@ import {
+   pageMutedText,
+   pageQuietText,
+ } from "../../theme/shell-classes";
+-import { collaboratorSections } from "../issue/CollaboratorsTab";
++import { collaboratorSections, useCollaboratorPage } from "../issue/CollaboratorsTab";
+ import { AgentName } from "../refs/AgentName";
+ import { standsFailed } from "../refs/reference-target";
+ import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+-import { groupsDrawn, useListPages } from "./details-leaves";
+ import { pageChrome } from "./page-structure";
+ import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
+ import { PROPERTY_LABELS } from "./property-labels";
+@@ -75,10 +72,7 @@ export function IssueCollaboratorList({
+   issueKey: string;
+   owner: RefObject<HTMLElement | null>;
+ }): ReactNode {
+-  const query = useQuery(issueCollaboratorsQuery(issueKey));
+-  const legionPages = useListPages();
+-  const otherPages = useListPages<HTMLUListElement>();
+-  const peoplePages = useListPages<HTMLUListElement>();
++  const { pager, query } = useCollaboratorPage(issueKey);
+   const retry = useRetryHandOff(() => owner.current);
+   const failure = standsFailed(query) ? (
+     <DetailsErrorLine
+@@ -119,71 +113,56 @@ export function IssueCollaboratorList({
+         </p>
+       ) : null}
+       {sections.legion.length === 0 ? null : (
+-        <section
+-          aria-label={CONTROL_LABELS.collaborators_legion}
+-          className="space-y-3"
+-          ref={legionPages.list}
+-        >
++        <section aria-label={CONTROL_LABELS.collaborators_legion} className="space-y-3">
+           <SectionHeading>{CONTROL_LABELS.collaborators_legion}</SectionHeading>
+-          {groupsDrawn(sections.legion, ({ agents }) => agents, legionPages.drawn).map(
+-            ({ entries, group: { role } }) => {
+-              const word = isLegionRole(role) ? ROLE_WORDS[role] : role;
+-              return (
+-                <section aria-label={word} className="space-y-2" key={role}>
+-                  <h3
+-                    className={`text-xs font-semibold uppercase ${pageQuietText}`}
+-                    {...pageChrome}
+-                  >
+-                    {word}
+-                  </h3>
+-                  <ul className="space-y-2">
+-                    {entries.map((agent) => (
+-                      <Row
+-                        detail={
+-                          <>
+-                            <span>
+-                              <span {...pageChrome}>{CONTROL_LABELS.collaborator_started}</span>{" "}
+-                              <Timestamp at={agent.legion.started_at} />
++          {sections.legion.map(({ agents: entries, role }) => {
++            const word = isLegionRole(role) ? ROLE_WORDS[role] : role;
++            return (
++              <section aria-label={word} className="space-y-2" key={role}>
++                <h3 className={`text-xs font-semibold uppercase ${pageQuietText}`} {...pageChrome}>
++                  {word}
++                </h3>
++                <ul className="space-y-2">
++                  {entries.map((agent) => (
++                    <Row
++                      detail={
++                        <>
++                          <span>
++                            <span {...pageChrome}>{CONTROL_LABELS.collaborator_started}</span>{" "}
++                            <Timestamp at={agent.legion.started_at} />
++                          </span>
++                          {agent.legion.replaced_by === null ? null : (
++                            <span data-replaced-by={agent.legion.replaced_by}>
++                              <span {...pageChrome}>{CONTROL_LABELS.collaborator_replaced_by}</span>{" "}
++                              <AgentName
++                                inline
++                                sessionId={agent.legion.replaced_by}
++                                storedTitle={titles.get(agent.legion.replaced_by)}
++                              />
+                             </span>
+-                            {agent.legion.replaced_by === null ? null : (
+-                              <span data-replaced-by={agent.legion.replaced_by}>
+-                                <span {...pageChrome}>
+-                                  {CONTROL_LABELS.collaborator_replaced_by}
+-                                </span>{" "}
+-                                <AgentName
+-                                  inline
+-                                  sessionId={agent.legion.replaced_by}
+-                                  storedTitle={titles.get(agent.legion.replaced_by)}
+-                                />
+-                              </span>
+-                            )}
+-                          </>
+-                        }
+-                        key={agent.session_id}
+-                        name={
+-                          <AgentName
+-                            sessionId={agent.session_id}
+-                            storedTitle={agent.title ?? undefined}
+-                          />
+-                        }
+-                      />
+-                    ))}
+-                  </ul>
+-                </section>
+-              );
+-            }
+-          )}
+-          {legionPages.more(
+-            sections.legion.reduce((count, { agents }) => count + agents.length, 0),
+-            (index) => legionPages.list.current?.querySelectorAll("li")[index]
+-          )}
++                          )}
++                        </>
++                      }
++                      key={agent.session_id}
++                      name={
++                        <AgentName
++                          sessionId={agent.session_id}
++                          storedTitle={agent.title ?? undefined}
++                        />
++                      }
++                    />
++                  ))}
++                </ul>
++              </section>
++            );
++          })}
+         </section>
+       )}
+       {sections.others.length === 0 ? null : (
+         <section aria-label={CONTROL_LABELS.collaborators_others} className="space-y-2">
+           <SectionHeading>{CONTROL_LABELS.collaborators_others}</SectionHeading>
+-          <ul className="space-y-2" ref={otherPages.list}>
+-            {sections.others.slice(0, otherPages.drawn).map((agent) => (
++          <ul className="space-y-2">
++            {sections.others.map((agent) => (
+               <Row
+                 detail={<Worked lastAt={agent.last_at} reasons={agent.reasons} />}
+                 key={agent.session_id}
+@@ -193,14 +172,13 @@ export function IssueCollaboratorList({
+               />
+             ))}
+           </ul>
+-          {otherPages.more(sections.others.length)}
+         </section>
+       )}
+       {sections.people.length === 0 ? null : (
+         <section aria-label={CONTROL_LABELS.collaborators_people} className="space-y-2">
+           <SectionHeading>{CONTROL_LABELS.collaborators_people}</SectionHeading>
+-          <ul className="space-y-2" ref={peoplePages.list}>
+-            {sections.people.slice(0, peoplePages.drawn).map((person) => (
++          <ul className="space-y-2">
++            {sections.people.map((person) => (
+               <Row
+                 detail={<Worked lastAt={person.last_at} reasons={person.reasons} />}
+                 key={person.login}
+@@ -208,9 +186,9 @@ export function IssueCollaboratorList({
+               />
+             ))}
+           </ul>
+-          {peoplePages.more(sections.people.length)}
+         </section>
+       )}
++      {pager}
+     </section>
+   );
+ }
+diff --git a/packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx b/packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx
+index f9dc0aa1e5bbc28131bd7f23c5c24df61ce9b5d5..7429e765abffa1d3932433e0e7fe35dbf42784a2 100644
+--- a/packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx
++++ b/packages/dispatch/web/src/features/issue-page/shared-controls.tooltips.test.tsx
+@@ -274,7 +274,12 @@ function answerDefaults(stalledSeen?: number): void {
+   ];
+   stubs.listAgents.mockResolvedValue(registry);
+   stubs.listAgentStates.mockImplementation(statesOf(registry));
+-  stubs.listArtifactReviews.mockResolvedValue(reviews);
++  stubs.listArtifactReviews.mockResolvedValue({
++    items: reviews,
++    limit: 20,
++    offset: 0,
++    total: reviews.length,
++  });
+   stubs.listIssueAsks.mockResolvedValue([]);
+   stubs.listIssues.mockResolvedValue([]);
+   stubs.listPriorities.mockResolvedValue(priorities);
+diff --git a/packages/dispatch/web/src/features/issue/CollaboratorsTab.test.tsx b/packages/dispatch/web/src/features/issue/CollaboratorsTab.test.tsx
+index 991ea57a599f9dd1b5e8f5b6b2feb96338a51c69..6bf30307a323ae4f033a207fd28fe9dc3e5b249e 100644
+--- a/packages/dispatch/web/src/features/issue/CollaboratorsTab.test.tsx
++++ b/packages/dispatch/web/src/features/issue/CollaboratorsTab.test.tsx
+@@ -176,7 +176,7 @@ test("the Collaborators tab says when Legion's record could not be read, and whe
+     expect(
+       screen.queryByText("Legion's record of this issue's agents could not be read.")
+     ).toBeNull();
+-    expect(empty.read).toHaveBeenCalledWith("CORE-1");
++    expect(empty.read).toHaveBeenCalledWith("CORE-1", { limit: 20, offset: 0 });
+   } finally {
+     empty.restore();
+   }
+diff --git a/packages/dispatch/web/src/features/issue/CollaboratorsTab.tsx b/packages/dispatch/web/src/features/issue/CollaboratorsTab.tsx
+index a5c6661c63beaefc3ef6f269770a4ace46f3f02b..af18b7060eed1397a4f685607a95c10ea01a01fb 100644
+--- a/packages/dispatch/web/src/features/issue/CollaboratorsTab.tsx
++++ b/packages/dispatch/web/src/features/issue/CollaboratorsTab.tsx
+@@ -1,9 +1,9 @@
+ import type { LegionStepRole } from "@legion/contracts";
+ import { isLegionRole, isStepRole, LEGION_ROLES } from "@legion/contracts/legion-roles";
+ import { useQuery } from "@tanstack/react-query";
+-import type { ReactNode } from "react";
++import { type ReactNode, useState } from "react";
+ 
+-import { issueCollaboratorsQuery } from "../../api/queries";
++import { api } from "../../api/client";
+ import type {
+   IssueCollaboratorAgent,
+   IssueCollaboratorLegionAgent,
+@@ -13,6 +13,7 @@ import type {
+ import { EmptyState } from "../../components/EmptyState";
+ import { Timestamp } from "../../components/list/age";
+ import { QueryError } from "../../components/QueryError";
++import { PageSteps, ROW_PAGE_SIZE } from "../../components/RowPage";
+ import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
+ import {
+   borderDefault,
+@@ -91,8 +92,28 @@ function Worked({
+   );
+ }
+ 
++export function useCollaboratorPage(issueKey: string) {
++  const [place, setPlace] = useState({ issueKey, offset: 0 });
++  const offset = place.issueKey === issueKey ? place.offset : 0;
++  const query = useQuery({
++    placeholderData: (held) => (held?.issue_key === issueKey ? held : undefined),
++    queryFn: () => api.getIssueCollaborators(issueKey, { limit: ROW_PAGE_SIZE, offset }),
++    queryKey: ["issue", issueKey, "collaborators", "page", offset],
++  });
++  const pager = (
++    <PageSteps
++      busy={query.isFetching}
++      noun="collaborators"
++      offset={query.data?.offset ?? offset}
++      onPage={(next) => setPlace({ issueKey, offset: next })}
++      total={query.data?.total ?? (offset === 0 ? 0 : offset + 1)}
++    />
++  );
++  return { pager, query };
++}
++
+ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode {
+-  const query = useQuery(issueCollaboratorsQuery(issueKey));
++  const { pager, query } = useCollaboratorPage(issueKey);
+   if (query.isPending) {
+     return <p className={textMutedOnCanvas}>Loading collaborators…</p>;
+   }
+@@ -201,6 +222,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode
+           </ul>
+         </section>
+       )}
++      {pager}
+     </div>
+   );
+ }
+diff --git a/packages/dispatch/web/src/features/issue/DecisionsPanel.test.tsx b/packages/dispatch/web/src/features/issue/DecisionsPanel.test.tsx
+index bff0129965d554198c3e6e65cd62606007b75195..3dff0e1c3dad904e146941bd09d7b4490ee408bc 100644
+--- a/packages/dispatch/web/src/features/issue/DecisionsPanel.test.tsx
++++ b/packages/dispatch/web/src/features/issue/DecisionsPanel.test.tsx
+@@ -271,6 +271,32 @@ test("Keep records the decision and moves it from Waiting for your review to You
+   }
+ });
+ 
++test("the decisions page replaces the cards without hiding another section", async () => {
++  const user = userEvent.setup();
++  const read = spyOn(api, "getIssueDecisions").mockResolvedValue({
++    ...issueView(),
++    entries: [
++      ...Array.from({ length: 21 }, (_, n) =>
++        entry({ block: `area${n}`, text: `## Area ${n}\n\nReason.`, waiting_review: true })
++      ),
++      entry({ block: "past", replaced: true, text: "## Old plan\n\nReplaced." }),
++    ],
++  });
++  try {
++    renderPanel();
++    const group = await screen.findByRole("region", { name: "Waiting for your review" });
++    const next = within(group).getByRole("button", { name: "Next ›" });
++    expect(group.querySelectorAll("[data-decision]")).toHaveLength(20);
++    await user.click(next);
++    expect(next).toHaveFocus();
++    expect(group.querySelectorAll("[data-decision]")).toHaveLength(1);
++    expect(group.querySelector('[data-decision="area20"]')).not.toBeNull();
++    expect(list("Replaced").querySelector('[data-decision="past"]')).not.toBeNull();
++  } finally {
++    read.mockRestore();
++  }
++});
++
+ test("a decision block a person decided is drawn under Your decisions", async () => {
+   const words = "Cap each table at a million rows";
+   const view: IssueDecisions = {
+diff --git a/packages/dispatch/web/src/features/issue/DecisionsPanel.tsx b/packages/dispatch/web/src/features/issue/DecisionsPanel.tsx
+index 9bc42849ebe2066bc1c07ef3e857b0e9ddc1b31a..637217bcfe50b5a5d68997d698d69d8d8557d451 100644
+--- a/packages/dispatch/web/src/features/issue/DecisionsPanel.tsx
++++ b/packages/dispatch/web/src/features/issue/DecisionsPanel.tsx
+@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
+ import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
+ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+ import { QueryError } from "../../components/QueryError";
++import { PageSteps, usePageSlice } from "../../components/RowPage";
+ import { decisionUnsureAccent } from "../../theme/classes";
+ import {
+   card,
+@@ -89,18 +90,21 @@ function nodePath(ref: string): string | undefined {
+   return route === undefined ? undefined : referenceHref(route);
+ }
+ 
+-function Section({
++function Section<Row>({
+   children,
+   elementTiming,
+   empty,
++  rows,
+   title,
+ }: {
+-  children: ReactNode[];
++  children: (row: Row) => ReactNode;
+   elementTiming?: string | undefined;
+   empty: string;
++  rows: readonly Row[];
+   title: string;
+ }): ReactNode {
+   const id = useId();
++  const page = usePageSlice(rows.length);
+   return (
+     <section aria-labelledby={id} className="space-y-3">
+       <h2
+@@ -110,11 +114,12 @@ function Section({
+       >
+         {title}
+       </h2>
+-      {children.length === 0 ? (
++      {rows.length === 0 ? (
+         <p className={`text-sm ${textMutedOnSurface}`}>{empty}</p>
+       ) : (
+-        <ul className="space-y-3">{children}</ul>
++        <ul className="space-y-3">{rows.slice(page.offset, page.end).map(children)}</ul>
+       )}
++      <PageSteps {...page} noun={title} />
+     </section>
+   );
+ }
+@@ -154,7 +159,6 @@ function DecisionBlocks({
+       <div
+         className={`border-l-2 pl-2 ${decisionUnsureAccent}`}
+         data-testid="decision-unsure"
+-        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
+         key={index}
+       >
+         <MarkdownBody
+@@ -170,7 +174,6 @@ function DecisionBlocks({
+     ) : (
+       <MarkdownBody
+         taskComments={EMPTY_CUT}
+-        // biome-ignore lint/suspicious/noArrayIndexKey: the tree's blocks have no id of their own
+         key={index}
+         markdown={block.text}
+         referenceText={block.references}
+@@ -276,8 +279,8 @@ function DecisionSection({
+   writes: boolean;
+ }): ReactNode {
+   return (
+-    <Section empty={empty} title={title}>
+-      {rows.map(({ decision, documentId, shown }) => (
++    <Section empty={empty} rows={rows} title={title}>
++      {({ decision, documentId, shown }) => (
+         <TabDecision
+           decision={decision}
+           documentId={documentId}
+@@ -287,7 +290,7 @@ function DecisionSection({
+           spec={spec}
+           writes={writes}
+         />
+-      ))}
++      )}
+     </Section>
+   );
+ }
+@@ -367,11 +370,10 @@ export function DecisionsPanel({
+       <Section
+         elementTiming={entries.length === 0 ? undefined : "issue-panel-content"}
+         empty="No open questions."
++        rows={questions}
+         title="Open questions"
+       >
+-        {questions.map((entry) => (
+-          <OpenQuestion entry={entry} issueKey={issueKey} key={entry.ref} />
+-        ))}
++        {(entry) => <OpenQuestion entry={entry} issueKey={issueKey} key={entry.ref} />}
+       </Section>
+       <DecisionSection
+         empty="Nothing waits for your review."
+diff --git a/packages/dispatch/web/src/features/issue/IssueLabels.test.tsx b/packages/dispatch/web/src/features/issue/IssueLabels.test.tsx
+index 33f0fe29a0136f1a8ba5ef19c0f46402a82ee09e..17eb5227c0681e259c64f8bc75ee3556db600c1c 100644
+--- a/packages/dispatch/web/src/features/issue/IssueLabels.test.tsx
++++ b/packages/dispatch/web/src/features/issue/IssueLabels.test.tsx
+@@ -54,7 +54,10 @@ function renderImportedIssue(projectLabels: string[]) {
+   const queryClient = new QueryClient({
+     defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+   });
+-  queryClient.setQueryData(projectLabelsQuery("CORE").queryKey, projectLabels);
++  queryClient.setQueryData([...projectLabelsQuery("CORE").queryKey, "picker", ""], {
++    pageParams: [0],
++    pages: [projectLabels],
++  });
+   const saves: string[][] = [];
+   const view = render(
+     <QueryClientProvider client={queryClient}>
+@@ -168,7 +171,10 @@ for (const { value, address } of GITHUB_ADDRESSES) {
+     const queryClient = new QueryClient({
+       defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+     });
+-    queryClient.setQueryData(projectLabelsQuery("CORE").queryKey, ["triaged"]);
++    queryClient.setQueryData([...projectLabelsQuery("CORE").queryKey, "picker", ""], {
++      pageParams: [0],
++      pages: [["triaged"]],
++    });
+     const view = render(
+       <QueryClientProvider client={queryClient}>
+         <IssueLabels
+diff --git a/packages/dispatch/web/src/features/issue/IssueLabels.tsx b/packages/dispatch/web/src/features/issue/IssueLabels.tsx
+index 221cb1efe12b0468c7ef6b1f8fc7c1b229aa2117..ba172b575f86fe939f05c9aba47f54ed35596391 100644
+--- a/packages/dispatch/web/src/features/issue/IssueLabels.tsx
++++ b/packages/dispatch/web/src/features/issue/IssueLabels.tsx
+@@ -1,7 +1,8 @@
+ import { githubAddressURL, parseGitHubAddress } from "@legion/contracts/github-addresses";
+-import { useQuery } from "@tanstack/react-query";
++import { useInfiniteQuery } from "@tanstack/react-query";
+ import { type ReactNode, useCallback, useMemo, useState } from "react";
+ 
++import { api } from "../../api/client";
+ import { projectLabelsQuery } from "../../api/queries";
+ import type { ExternalLink } from "../../api/types";
+ import { EditorLabels, type LabelChipShape } from "../../components/list/labels";
+@@ -125,11 +126,26 @@ export function IssueLabels({
+   const [open, setOpen] = useState(false);
+   const [draft, setDraft] = useState<string[]>([]);
+   const [inputError, setInputError] = useState<string | null>(null);
+-  const projectLabels = useQuery({ ...projectLabelsQuery(project), enabled: open });
++  const [search, setSearch] = useState("");
++  const projectLabels = useInfiniteQuery({
++    enabled: open && search.length <= maxLabelLength,
++    getNextPageParam: (last: string[], _pages, offset) =>
++      last.length < 50 ? undefined : offset + 50,
++    initialPageParam: 0,
++    queryFn: async ({ pageParam }) =>
++      (
++        await api.getProjectLabels(project, {
++          limit: 50,
++          offset: pageParam,
++          ...(search ? { q: search } : {}),
++        })
++      ).labels,
++    queryKey: [...projectLabelsQuery(project).queryKey, "picker", search],
++  });
+   const ownLabelKey = ownRepoLabelKey(labels, externalLinks);
+   const options = useMemo(
+     () =>
+-      uniqueLabels([...draft, ...labels, ...(projectLabels.data ?? [])])
++      uniqueLabels([...draft, ...labels, ...(projectLabels.data?.pages.flat() ?? [])])
+         .filter((label) => label.length <= maxLabelLength || labelKey(label) === ownLabelKey)
+         .sort((left, right) => {
+           const selectedOrder =
+@@ -156,6 +172,7 @@ export function IssueLabels({
+       if (!open) return;
+       const nextLabels = saveLabels(draft, labels);
+       setOpen(false);
++      setSearch("");
+       setInputError(null);
+       if (!labelsMatch(nextLabels, labels)) {
+         void onSave(nextLabels).catch(() => undefined);
+@@ -173,6 +190,7 @@ export function IssueLabels({
+   };
+   const createLabel = (value: string) => {
+     const label = value.trim();
++    setSearch("");
+     if (label.length === 0 || label.length > maxLabelLength) {
+       setInputError(`Labels must be 1–${maxLabelLength} characters.`);
+       return;
+@@ -203,7 +221,15 @@ export function IssueLabels({
+           onChange={changeDraft}
+           onCreate={createLabel}
+           onOpenChange={setOpenState}
+-          onQueryChange={() => setInputError(null)}
++          onQueryChange={(value) => {
++            setInputError(null);
++            setSearch(value.trim());
++          }}
++          onScrollEnd={() => {
++            if (projectLabels.hasNextPage && !projectLabels.isFetching) {
++              void projectLabels.fetchNextPage({ cancelRefetch: false });
++            }
++          }}
+           open={open}
+           options={options}
+           searchLabel="Search or create label"
+diff --git a/packages/dispatch/web/src/features/issue/IssuePage.test.tsx b/packages/dispatch/web/src/features/issue/IssuePage.test.tsx
+index fcf319da37b6a3dc6e940222fa4ee816603fef22..94fde92dfca5679200355e3ca60ab7e23014c210 100644
+--- a/packages/dispatch/web/src/features/issue/IssuePage.test.tsx
++++ b/packages/dispatch/web/src/features/issue/IssuePage.test.tsx
+@@ -214,6 +214,7 @@ function stubIssuePage(
+   agents: Agent[] = []
+ ): () => void {
+   const originalGetIssue = api.getIssue;
++  const originalArtifacts = api.issueArtifactPage;
+   const originalGetIssueEvents = api.getIssueEvents;
+   const originalListIssueAsks = api.listIssueAsks;
+   const originalListIssueAskThreads = api.listIssueAskThreads;
+@@ -228,6 +229,7 @@ function stubIssuePage(
+   const originalListProjects = api.listProjects;
+   stubbedIssue = nextIssue;
+   api.getIssue = async () => nextIssue;
++  api.issueArtifactPage = async () => ({ items: [], limit: 50, offset: 0, total: 0 });
+   api.getMyState = async () => ({ "CORE-1": state });
+   api.getIssueEvents = async () => [];
+   api.listIssueAsks = async () => asks;
+@@ -242,6 +244,7 @@ function stubIssuePage(
+   api.listProjects = async () => [];
+   return () => {
+     api.getIssue = originalGetIssue;
++    api.issueArtifactPage = originalArtifacts;
+     api.getMyState = originalGetMyState;
+     api.getIssueEvents = originalGetIssueEvents;
+     api.listIssueAsks = originalListIssueAsks;
+@@ -907,7 +910,9 @@ test("IssuePage lists project labels with issue labels selected and filters them
+   try {
+     await user.click(await screen.findByRole("button", { name: "Edit labels" }));
+     const input = await screen.findByRole("combobox", { name: "Search or create label" });
+-    await waitFor(() => expect(getProjectLabels).toHaveBeenCalledWith("CORE"));
++    await waitFor(() =>
++      expect(getProjectLabels).toHaveBeenCalledWith("CORE", { limit: 50, offset: 0 })
++    );
+     expect(screen.getByRole("option", { name: "bug" })).toHaveAttribute("aria-selected", "true");
+     expect(screen.queryByRole("option", { name: /^BUG$/ })).not.toBeInTheDocument();
+     expect(await screen.findByRole("option", { name: "frontend" })).toHaveAttribute(
+@@ -918,7 +923,8 @@ test("IssuePage lists project labels with issue labels selected and filters them
+     await user.click(input);
+     await user.paste("front");
+ 
+-    expect(screen.getByRole("option", { name: "frontend" })).toBeDefined();
++    await screen.findByRole("option", { name: "frontend" });
++    expect(getProjectLabels).toHaveBeenLastCalledWith("CORE", { limit: 50, offset: 0, q: "front" });
+     expect(screen.queryByRole("option", { name: "backend" })).not.toBeInTheDocument();
+   } finally {
+     view.unmount();
+@@ -1780,7 +1786,9 @@ test("IssuePage opens the Collaborators tab with the t o chord", async () => {
+ 
+     await screen.findByRole("tab", { name: "Collaborators", selected: true });
+     expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-1/collaborators");
+-    await waitFor(() => expect(collaborators).toHaveBeenCalledWith("CORE-1"));
++    await waitFor(() =>
++      expect(collaborators).toHaveBeenCalledWith("CORE-1", { limit: 20, offset: 0 })
++    );
+   } finally {
+     view.unmount();
+     collaborators.mockRestore();
+diff --git a/packages/dispatch/web/src/features/people/PersonPage.tsx b/packages/dispatch/web/src/features/people/PersonPage.tsx
+index 7db4afb4bcb3dc9c91f5a7aa1773c8d1f9b17f68..e5f4ef1086964992332726693761ec8964988d62 100644
+--- a/packages/dispatch/web/src/features/people/PersonPage.tsx
++++ b/packages/dispatch/web/src/features/people/PersonPage.tsx
+@@ -1,49 +1,39 @@
+-import { useInfiniteQuery } from "@tanstack/react-query";
+-import type { ReactNode } from "react";
++import { infiniteQueryOptions, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
++import { lazy, type ReactNode, Suspense } from "react";
+ import { Link, useParams } from "react-router-dom";
+ import { api } from "../../api/client";
+ import { nextOffsetPage } from "../../api/queries";
+ import { EmptyState } from "../../components/EmptyState";
+ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+-import { Timestamp } from "../../components/list/age";
+-import { LabelPill } from "../../components/Pill";
+-import { ShowMore } from "../../components/ShowMore";
++import { ONE_POPULATION, queryContinuation } from "../../components/row-paging";
+ import { textMutedOnCanvas } from "../../theme/classes";
+ import {
+   borderDefault,
+-  card,
+   dangerText,
+   linkHoverText,
+   linkText,
+   textPrimaryOnCanvas,
+ } from "../../theme/shell-classes";
+-import { PostPreview } from "../refs/PostBody";
+-import { EditedMark } from "../refs/PostMarks";
+-import { parseIssuePath, unknownToShell } from "../refs/page-routes";
+-import { postDeletion } from "../refs/post-marks";
+-import { EMPTY_CUT } from "../refs/task-comments";
+-import { textSourceKind, textSourceOf } from "../refs/text-references";
+ import { useDocumentTitle } from "../shell/useDocumentTitle";
+ 
+ const PAGE_SIZE = 50;
+ 
+-const RELATION_LABELS: Record<string, string> = {
+-  authored_by: "Authored",
+-  delivered_to: "Received",
+-};
++const PersonRows = lazy(() => import("./PersonRows"));
+ 
+ export function PersonPage(): ReactNode {
+   const { login = "" } = useParams();
+   useDocumentTitle(`${login} · Dispatch`);
+-  const nodes = useInfiniteQuery({
++  const client = useQueryClient();
++  const query = infiniteQueryOptions({
+     getNextPageParam: nextOffsetPage,
+     initialPageParam: 0,
+     queryFn: ({ pageParam }) => api.listPersonNodes(login, { limit: PAGE_SIZE, offset: pageParam }),
+     queryKey: ["people", login, "nodes"],
+   });
++  const nodes = useInfiniteQuery(query);
+ 
+   if (nodes.isPending) return <LoadingSkeleton label="Loading this person's nodes" />;
+-  if (nodes.isError) {
++  if (nodes.data === undefined) {
+     return <p className={dangerText}>Could not load this page: {nodes.error.message}</p>;
+   }
+   const rows = nodes.data.pages.flatMap((page) => page.rows ?? []);
+@@ -67,57 +57,14 @@ export function PersonPage(): ReactNode {
+           message="Nothing this person wrote and nothing delivered to them is recorded yet."
+         />
+       ) : (
+-        <ul aria-label="Person nodes" className="space-y-3">
+-          {rows.map((row) => {
+-            const deleted = postDeletion(row);
+-            return (
+-              <li
+-                className={`rounded-xl border p-3 ${card} ${borderDefault}`}
+-                key={`${row.kind}:${row.id}`}
+-              >
+-                <div className={`flex flex-wrap items-center gap-2 text-xs ${textMutedOnCanvas}`}>
+-                  <Timestamp at={row.created_at} />
+-                  <span>
+-                    {row.kind}
+-                    <EditedMark at={row.edited_at} deleted={deleted} />
+-                  </span>
+-                  {(row.relations ?? []).map((relation) => (
+-                    <LabelPill key={relation}>{RELATION_LABELS[relation] ?? relation}</LabelPill>
+-                  ))}
+-                </div>
+-                <PostPreview
+-                  taskComments={EMPTY_CUT}
+-                  className="mt-2 text-sm"
+-                  deleted={deleted}
+-                  fullTitle
+-                  lines={2}
+-                  markdown={row.title}
+-                  source={textSourceOf(
+-                    textSourceKind(row.kind),
+-                    row.id,
+-                    unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key,
+-                    row.question_document
+-                  )}
+-                  surface="person-node-title"
+-                  tree={row.title_tree}
+-                  wholeText={!row.title_piece}
+-                />
+-                <Link
+-                  className={`mt-2 inline-block min-h-11 py-2 text-sm ${linkText} ${linkHoverText}`}
+-                  to={row.href}
+-                >
+-                  Open
+-                </Link>
+-              </li>
+-            );
+-          })}
+-        </ul>
++        <Suspense fallback={<LoadingSkeleton label="Loading this person's nodes" />}>
++          <PersonRows
++            after={queryContinuation(client, query, String, nodes, ONE_POPULATION)}
++            rows={rows}
++            total={nodes.data.pages[0]?.total ?? rows.length}
++          />
++        </Suspense>
+       )}
+-      <ShowMore
+-        fetching={nodes.isFetchingNextPage}
+-        hasMore={nodes.hasNextPage}
+-        onFetch={() => void nodes.fetchNextPage()}
+-      />
+     </section>
+   );
+ }
+diff --git a/packages/dispatch/web/src/features/people/PersonRows.tsx b/packages/dispatch/web/src/features/people/PersonRows.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..06af14ea89b7a2744806b3421ea6f5cef45a365b
+--- /dev/null
++++ b/packages/dispatch/web/src/features/people/PersonRows.tsx
+@@ -0,0 +1,90 @@
++import type { ReactNode } from "react";
++import { Link } from "react-router-dom";
++import type { PersonNode } from "../../api/types";
++import { Timestamp } from "../../components/list/age";
++import { LabelPill } from "../../components/Pill";
++import { type Continuation, RowWindow, useWindowRow } from "../../components/RowWindow";
++import { textMutedOnCanvas } from "../../theme/classes";
++import { borderDefault, card, linkHoverText, linkText } from "../../theme/shell-classes";
++import { PostPreview } from "../refs/PostBody";
++import { EditedMark } from "../refs/PostMarks";
++import { parseIssuePath, unknownToShell } from "../refs/page-routes";
++import { postDeletion } from "../refs/post-marks";
++import { EMPTY_CUT } from "../refs/task-comments";
++import { textSourceKind, textSourceOf } from "../refs/text-references";
++
++const RELATION_LABELS: Record<string, string> = {
++  authored_by: "Authored",
++  delivered_to: "Received",
++};
++
++function PersonRow({ row }: { row: PersonNode }): ReactNode {
++  const deleted = postDeletion(row);
++  return (
++    <li {...useWindowRow()} className={`rounded-xl border p-3 ${card} ${borderDefault}`}>
++      <div className={`flex flex-wrap items-center gap-2 text-xs ${textMutedOnCanvas}`}>
++        <Timestamp at={row.created_at} />
++        <span>
++          {row.kind}
++          <EditedMark at={row.edited_at} deleted={deleted} />
++        </span>
++        {(row.relations ?? []).map((relation) => (
++          <LabelPill key={relation}>{RELATION_LABELS[relation] ?? relation}</LabelPill>
++        ))}
++      </div>
++      <PostPreview
++        taskComments={EMPTY_CUT}
++        className="mt-2 text-sm"
++        deleted={deleted}
++        fullTitle
++        lines={2}
++        markdown={row.title}
++        source={textSourceOf(
++          textSourceKind(row.kind),
++          row.id,
++          unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key,
++          row.question_document
++        )}
++        surface="person-node-title"
++        tree={row.title_tree}
++        wholeText={!row.title_piece}
++      />
++      <Link
++        className={`mt-2 inline-block min-h-11 py-2 text-sm ${linkText} ${linkHoverText}`}
++        to={row.href}
++      >
++        Open
++      </Link>
++    </li>
++  );
++}
++
++export default function PersonRows({
++  after,
++  rows,
++  total,
++}: {
++  after: Continuation;
++  rows: readonly PersonNode[];
++  total: number;
++}): ReactNode {
++  return (
++    <RowWindow
++      after={after}
++      estimate={() => 144}
++      gap={12}
++      label="Person nodes"
++      rowKey={(row) => `${row.kind}:${row.id}`}
++      rows={rows}
++      total={total}
++      words={{
++        loading: "Loading…",
++        more: "Show more",
++        refused: "Could not load more work.",
++        retry: "Retry",
++      }}
++    >
++      {(row) => <PersonRow row={row} />}
++    </RowWindow>
++  );
++}
+diff --git a/packages/dispatch/web/src/features/refs/RefPickerList.tsx b/packages/dispatch/web/src/features/refs/RefPickerList.tsx
+index abc6b1496ef880fd22799ad78ed5ca247fcf43a1..1c420bc3ea5aefb6fe608359c529826e1e9be385 100644
+--- a/packages/dispatch/web/src/features/refs/RefPickerList.tsx
++++ b/packages/dispatch/web/src/features/refs/RefPickerList.tsx
+@@ -1,6 +1,7 @@
+ import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
+ import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
+ import { relativeTimeLabel } from "../../components/list/relative-time";
++import { PickerRows, type PickerSlot } from "../../components/PickerRows";
+ import { TruncatedText } from "../../components/TruncatedText";
+ import { useTooltips } from "../../components/tooltips";
+ import {
+@@ -295,6 +296,7 @@ export function RefPickerList({
+ }): ReactNode {
+   const rowIdPrefix = useId();
+   const activeOption = useRef<HTMLDivElement | null>(null);
++  const scroller = useRef<HTMLDivElement>(null);
+   const tooltips = useTooltips();
+   const placed = useRef<
+     | {
+@@ -350,8 +352,9 @@ export function RefPickerList({
+       </span>
+     );
+   };
+-  const row = (one: RefPickerRow) => (
++  const row = (one: RefPickerRow, slot: PickerSlot) => (
+     <div
++      {...slot}
+       aria-describedby={sessionLineId(one)}
+       aria-disabled={one.held || undefined}
+       aria-selected={one.id === picker.activeId}
+@@ -368,7 +371,10 @@ export function RefPickerList({
+       }}
+       onMouseDown={(event) => event.preventDefault()}
+       onMouseEnter={() => picker.highlight(one.id)}
+-      ref={one.id === picker.activeId ? activeOption : undefined}
++      ref={(node) => {
++        slot.ref?.(node);
++        if (one.id === picker.activeId) activeOption.current = node;
++      }}
+       data-ref-kind={one.kind}
+       role="option"
+       tabIndex={-1}
+@@ -390,9 +396,20 @@ export function RefPickerList({
+       className={`max-h-52 overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
+       data-testid="ref-picker"
+       id={id}
++      ref={scroller}
+       role="listbox"
+     >
+-      {picker.rows.map(row)}
++      <PickerRows
++        active={picker.activeId}
++        estimate={68}
++        keys={picker.rows.map((option) => option.id)}
++        scroller={scroller}
++      >
++        {(index, slot) => {
++          const option = picker.rows[index];
++          return option ? row(option, slot) : null;
++        }}
++      </PickerRows>
+       <RefPickerNotes picker={picker} words={words} />
+     </div>
+   );
+diff --git a/packages/dispatch/web/src/features/settings/ArchitectureSourcesSection.tsx b/packages/dispatch/web/src/features/settings/ArchitectureSourcesSection.tsx
+index ef0bf6ff6ff2881b3f4f72f45b9dbc2c2251ffdd..53b5bdf80fc287f3ae5bc145e366ce097dc4291f 100644
+--- a/packages/dispatch/web/src/features/settings/ArchitectureSourcesSection.tsx
++++ b/packages/dispatch/web/src/features/settings/ArchitectureSourcesSection.tsx
+@@ -10,6 +10,7 @@ import { pressOfWrite } from "../../components/focus-place";
+ import { heldField, heldPress } from "../../components/held-press";
+ import { Timestamp } from "../../components/list/age";
+ import { QueryError } from "../../components/QueryError";
++import { PageSteps, usePageSlice } from "../../components/RowPage";
+ import {
+   TableBody,
+   TableCell,
+@@ -58,6 +59,7 @@ export function ArchitectureSourcesSection(): ReactNode {
+   const [branch, setBranch] = useState("main");
+   const submitGuard = useSubmitGuard();
+   const sources = useQuery(architectureSourcesQuery());
++  const page = usePageSlice(sources.data?.length ?? 0);
+   const projects = useQuery(projectsQuery());
+   const saveSource = useKeyedWrite({
+     inline: true,
+@@ -164,7 +166,7 @@ export function ArchitectureSourcesSection(): ReactNode {
+               {sources.data.length === 0 ? (
+                 <TableEmpty colSpan={5}>No architecture sources yet.</TableEmpty>
+               ) : (
+-                sources.data.map((source) => (
++                sources.data.slice(page.offset, page.end).map((source) => (
+                   <TableRow key={`${source.project} ${source.repo}`}>
+                     <TableCell mono tone="primary">
+                       {source.project}
+@@ -236,6 +238,7 @@ export function ArchitectureSourcesSection(): ReactNode {
+               )}
+             </TableBody>
+           </TableShell>
++          <PageSteps {...page} noun="sources" />
+ 
+           <form
+             className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-2 sm:items-end ${borderDefault}`}
+diff --git a/packages/dispatch/web/src/features/settings/LegionDaemonsSection.test.tsx b/packages/dispatch/web/src/features/settings/LegionDaemonsSection.test.tsx
+index 1214458b8ec0d26ccbef63d481862ec77d8289fd..3ef4aa3b9c1b4feba7a76c49c6e4d4866b12e39f 100644
+--- a/packages/dispatch/web/src/features/settings/LegionDaemonsSection.test.tsx
++++ b/packages/dispatch/web/src/features/settings/LegionDaemonsSection.test.tsx
+@@ -71,7 +71,8 @@ function legionServer(initial: readonly LegionSetting[]): LegionServer {
+ async function renderSection(
+   server: LegionServer,
+   human = true,
+-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
++  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
++  projects = ["ACME", "CORE"]
+ ) {
+   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue(
+     human
+@@ -80,7 +81,7 @@ async function renderSection(
+   );
+   const getLegionDaemon = spyOn(api, "getLegionDaemon").mockImplementation(server.get);
+   const listProjects = spyOn(api, "listProjects").mockResolvedValue(
+-    ["ACME", "CORE"].map((key) => ({
++    projects.map((key) => ({
+       created_at: "2026-09-01T00:00:00Z",
+       gated_steps: [],
+       key,
+@@ -99,6 +100,36 @@ async function renderSection(
+   return within(await screen.findByRole("region", { name: "Legion" }));
+ }
+ 
++test("only the visible project page asks for its daemon, even when few are configured", async () => {
++  const user = userEvent.setup();
++  const keys = Array.from({ length: 41 }, (_, i) => `PROJ${i}`);
++  const server = legionServer([{ ...setting, project: "PROJ40" }]);
++  const requested: string[] = [];
++  const section = await renderSection(
++    {
++      ...server,
++      get: async (key) => {
++        requested.push(key);
++        return server.get(key);
++      },
++    },
++    true,
++    undefined,
++    keys
++  );
++  const next = await section.findByRole("button", { name: "Next ›" });
++  await section.findByText("No project on this page names a Legion daemon.");
++  expect(requested).toEqual(keys.slice(0, 20));
++  await user.click(next);
++  await section.findByText("Projects 21–40 of 41");
++  await waitFor(() => expect(next).not.toHaveAttribute("aria-disabled", "true"));
++  expect(requested).toEqual(keys.slice(0, 40));
++  await user.click(next);
++  await section.findByRole("cell", { name: "PROJ40" });
++  expect(next).toHaveFocus();
++  expect(requested).toEqual(keys);
++});
++
+ test("every project that names a daemon is a row of its own", async () => {
+   const section = await renderSection(
+     legionServer([setting, { ...setting, project: "CORE", state_url: "https://daemon.example" }])
+diff --git a/packages/dispatch/web/src/features/settings/LegionDaemonsSection.tsx b/packages/dispatch/web/src/features/settings/LegionDaemonsSection.tsx
+index 59ae33fdf56e4998a136e52f89e3c2aadf2f616b..89439d6a6bd11b1c5a27d1c10a4ef5030937f3ff 100644
+--- a/packages/dispatch/web/src/features/settings/LegionDaemonsSection.tsx
++++ b/packages/dispatch/web/src/features/settings/LegionDaemonsSection.tsx
+@@ -8,6 +8,7 @@ import type { LegionSetting } from "../../api/types";
+ import { heldField, heldPress } from "../../components/held-press";
+ import { Timestamp } from "../../components/list/age";
+ import { QueryError } from "../../components/QueryError";
++import { PageSteps, ROW_PAGE_SIZE } from "../../components/RowPage";
+ import {
+   TableBody,
+   TableCell,
+@@ -209,6 +210,7 @@ export function LegionDaemonsSection(): ReactNode {
+           />
+         </div>
+       ) : null}
++      <PageSteps {...legion.page} busy={writing || legion.isFetching} noun="projects" />
+       {legion.daemons !== undefined && legion.projects !== undefined ? (
+         <>
+           <TableShell
+@@ -229,7 +231,11 @@ export function LegionDaemonsSection(): ReactNode {
+             <TableBody>
+               {legion.daemons.length === 0 ? (
+                 <TableEmpty colSpan={human ? 4 : 3}>
+-                  <span data-legion-daemons-empty>No project names a Legion daemon yet.</span>
++                  <span data-legion-daemons-empty>
++                    {legion.page.total > ROW_PAGE_SIZE
++                      ? "No project on this page names a Legion daemon."
++                      : "No project names a Legion daemon yet."}
++                  </span>
+                 </TableEmpty>
+               ) : (
+                 legion.daemons.map((setting) => (
+diff --git a/packages/dispatch/web/src/features/settings/ProjectsSection.tsx b/packages/dispatch/web/src/features/settings/ProjectsSection.tsx
+index 04509974db1f4f4741bb33d1a0627d4838920364..6ae6bc9d974abb00303702000902edeafcd26d31 100644
+--- a/packages/dispatch/web/src/features/settings/ProjectsSection.tsx
++++ b/packages/dispatch/web/src/features/settings/ProjectsSection.tsx
+@@ -23,6 +23,7 @@ import { heldField, heldPress } from "../../components/held-press";
+ import { Timestamp } from "../../components/list/age";
+ import { MultiSelect } from "../../components/MultiSelect";
+ import { QueryError } from "../../components/QueryError";
++import { PageSteps, usePageSlice } from "../../components/RowPage";
+ import {
+   TableBody,
+   TableCell,
+@@ -62,6 +63,7 @@ export function ProjectsSection(): ReactNode {
+   const [projectAssignee, setProjectAssignee] = useState<string | null>(null);
+   const projectSubmitGuard = useSubmitGuard();
+   const projects = useQuery(projectsQuery());
++  const page = usePageSlice(projects.data?.length ?? 0);
+   const createProject = useKeyedWrite({
+     inline: true,
+     label: (input: CreateProjectInput) => `New project ${input.key}`,
+@@ -128,7 +130,7 @@ export function ProjectsSection(): ReactNode {
+               {projects.data.length === 0 ? (
+                 <TableEmpty colSpan={5}>No projects yet.</TableEmpty>
+               ) : (
+-                projects.data.map((candidate) => (
++                projects.data.slice(page.offset, page.end).map((candidate) => (
+                   <TableRow key={candidate.key}>
+                     <TableCell mono tone="primary">
+                       {candidate.key}
+@@ -158,6 +160,7 @@ export function ProjectsSection(): ReactNode {
+               )}
+             </TableBody>
+           </TableShell>
++          <PageSteps {...page} noun="projects" />
+           <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
+             Every project names a default assignee, and it cannot be cleared. An issue created
+             without an assignee or an explicit unassigned choice falls back to that person when no
+diff --git a/packages/dispatch/web/src/features/settings/useLegionDaemons.ts b/packages/dispatch/web/src/features/settings/useLegionDaemons.ts
+index fac6018bd8e731267bee6250f68d8b35079cb327..5c34a964405538f3e5f05f3daca2b6969eb94fbf 100644
+--- a/packages/dispatch/web/src/features/settings/useLegionDaemons.ts
++++ b/packages/dispatch/web/src/features/settings/useLegionDaemons.ts
+@@ -2,10 +2,12 @@ import { useQueries, useQuery } from "@tanstack/react-query";
+ 
+ import { legionDaemonQuery, projectsQuery } from "../../api/queries";
+ import type { LegionSetting, Project } from "../../api/types";
++import { type PageSlice, usePageSlice } from "../../components/RowPage";
+ 
+ export interface LegionDaemons {
+   readonly daemons: readonly LegionSetting[] | undefined;
+   readonly projects: readonly Project[] | undefined;
++  readonly page: PageSlice;
+   readonly isPending: boolean;
+   readonly isError: boolean;
+   readonly isFetching: boolean;
+@@ -14,7 +16,8 @@ export interface LegionDaemons {
+ 
+ export function useLegionDaemons(): LegionDaemons {
+   const projects = useQuery(projectsQuery());
+-  const keys = projects.data?.map((project) => project.key) ?? [];
++  const page = usePageSlice(projects.data?.length ?? 0);
++  const keys = projects.data?.slice(page.offset, page.end).map((project) => project.key) ?? [];
+   const reads = useQueries({
+     queries: keys.map((key) => legionDaemonQuery(key)),
+     combine: (results) => ({
+@@ -37,6 +40,7 @@ export function useLegionDaemons(): LegionDaemons {
+     isError: projects.isError || reads.isError,
+     isFetching: projects.isFetching || reads.isFetching,
+     isPending: projects.isPending || reads.isPending,
++    page,
+     projects: ready ? projects.data : undefined,
+     retry: () => {
+       if (projects.isError) {
+diff --git a/packages/envoy/.changes/unreleased/INFRA-9221-Changed-20261227-083433.yaml b/packages/envoy/.changes/unreleased/INFRA-9221-Changed-20261227-083433.yaml
+index 505af043fcc11b6141abba8b61aa93dd5647557d..b150c673d8da85e2521a701b4395b64249bb9e81 100644
+--- a/packages/envoy/.changes/unreleased/INFRA-9221-Changed-20261227-083433.yaml
++++ b/packages/envoy/.changes/unreleased/INFRA-9221-Changed-20261227-083433.yaml
+@@ -1,6 +1,7 @@
+ kind: Changed
+ body: |-
+   The project Documents list reads one page at a time. A document deleted at or before the cursor no longer causes the next page to skip a row. Title checks include files beyond the first page.
++  Issue artifact searches can put the primary document first and sort the rest by their latest update. The label picker can search a project's labels without downloading all of them.
+ time: 2026-12-27T08:34:33Z
+ custom:
+   Issue: INFRA-9221
+diff --git a/packages/envoy/internal/dispatch/api/BUILD.bazel b/packages/envoy/internal/dispatch/api/BUILD.bazel
+index 392bdf791966502986c49028c751fa492bc6010b..4fdb3094ca741ee15c5d4928c497710d548c7c00 100644
+--- a/packages/envoy/internal/dispatch/api/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/BUILD.bazel
+@@ -988,6 +988,7 @@ go_test_part(
+         "-test.run",
+         anchored([
+             "TestAV2ArtifactListsThatTakeNoCursorAnswerNone",
++            "TestAV2IssueArtifactSearchFiltersBeforeLimiting",
+             "TestAV2ProjectArtifactListAfterACursorSkipsNoRowADeletionMoves",
+             "TestAV2ProjectArtifactListCarriesOnWhenTheCursorsOwnRowIsDeleted",
+             "TestAV2ProjectArtifactListKeepsTheArtifactsOfAnExactName",
+diff --git a/packages/envoy/internal/dispatch/api/project_labels_test.go b/packages/envoy/internal/dispatch/api/project_labels_test.go
+index 3b6abddc9322bee600c431816abb0e5035ba314f..2a18b9d19a16cc7fa7d83b009cf3e4356ea11f2a 100644
+--- a/packages/envoy/internal/dispatch/api/project_labels_test.go
++++ b/packages/envoy/internal/dispatch/api/project_labels_test.go
+@@ -94,4 +94,13 @@ func TestProjectLabelsKeepTheIssueListSpellingOrder(t *testing.T) {
+ 	if got := response.Body.String(); got != "{\"labels\":[\"frontend\",\"\u00e9\",\"Frontend\",\"e\u0301\"]}\n" {
+ 		t.Fatalf("project labels changed the first occurrence order: %s", got)
+ 	}
++	second := wantStatus(t, "filtered second label", dispatchRequest(t, handler, http.MethodGet,
++		"/api/v2/projects/SEEN/labels?limit=1&offset=1&q=FRONT", nil, sightOutsider), http.StatusOK)
++	if got := second.Body.String(); got != "{\"labels\":[\"Frontend\"]}\n" {
++		t.Fatalf("the filter must precede the page and keep spelling order: %s", got)
++	}
++	for _, project := range []string{"HIDDEN", "NOPE"} {
++		wantStatus(t, "a page cannot open a private project", dispatchRequest(t, handler, http.MethodGet,
++			"/api/v2/projects/"+project+"/labels?limit=1&offset=1&q=hidden", nil, sightOutsider), http.StatusNotFound)
++	}
+ }
+diff --git a/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_artifacts+get.go b/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_artifacts+get.go
+index eab8dd73d49448729e31407edcf2fe692ab71c0d..acec64f55fe84203b53fc977ddf5aee2af5cf384 100644
+--- a/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_artifacts+get.go
++++ b/packages/envoy/internal/dispatch/api/route_api_v2_issues_{key}_artifacts+get.go
+@@ -10,7 +10,10 @@ var _ = declareRow(func(s *server) routeRow {
+ 		Sight:        sightPath,
+ 		Read:         artifactIncludeRead,
+ 		VariesOnAsks: true,
+-		Description: "List an issue's documents, files and images, its spec among them, oldest first. " + artifactRowText +
++		Description: "List an issue's documents, files and images, its spec among them, oldest first. " +
++			"order=updated puts the primary artifact first, then the most recently updated, with ID breaking ties. " +
++			"q matches a literal substring of the name or kind without regard to case. kind filters by artifact kind. " +
++			"title matches a name or slug exactly. Filters apply before paging. " + artifactRowText +
+ 			" " + artifactSlugText + " " + artifactIncludeText + " A deleted document is left out; include_deleted=true " +
+ 			"lists it too, with its deleted_at and deleted_by and neither text nor blocks, whatever include= asks, and a " +
+ 			"value other than true or false is 400 INVALID_QUERY. " + includedPageLimitText(v2ArtifactList, artifactListV2Query{}) +
+diff --git a/packages/envoy/internal/dispatch/api/route_api_v2_projects_{key}_labels+get.go b/packages/envoy/internal/dispatch/api/route_api_v2_projects_{key}_labels+get.go
+index a2db1b65426b439a1481591be071ba578fb00bc5..482d932e496881d09aad490ecaa1b08a0ab604e0 100644
+--- a/packages/envoy/internal/dispatch/api/route_api_v2_projects_{key}_labels+get.go
++++ b/packages/envoy/internal/dispatch/api/route_api_v2_projects_{key}_labels+get.go
+@@ -4,25 +4,32 @@ import (
+ 	"net/http"
+ 
+ 	"github.com/jackc/pgx/v5"
+-
+-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+ )
+ 
+ type projectLabelsAnswer struct {
+ 	Labels []string `json:"labels" required:"true" nullable:"false"`
+ }
+ 
++type projectLabelsQuery struct {
++	pageQuery
++	Search string `query:"q"`
++}
++
+ var _ = declareRow(func(s *server) routeRow {
+ 	return routeRow{
+ 		Method: http.MethodGet, Pattern: "/projects/{key}/labels", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
+ 		Sight: sightPath,
+ 		Read:  readNoHistory,
+ 		Description: "List the distinct label names used by open or closed issues in one project, in first occurrence " +
+-			"order of that project's issue list. Return no issue rows. 404 PROJECT_NOT_FOUND for a project that does not exist.",
++			"order of that project's issue list. q matches a literal substring without regard to case before paging. " +
++			"With no limit, offset or q the complete label report is returned. " +
++			"Return no issue rows. 404 PROJECT_NOT_FOUND for a project that does not exist.",
+ 		Handler:  s.listProjectLabels,
+ 		Resource: "labels", Kind: kindReport,
++		Query:    projectLabelsQuery{},
++		List:     listBounds{},
+ 		Shape:    routeShape{Status: http.StatusOK, Response: projectLabelsAnswer{}},
+-		Refusals: []apicode.Refusal{undeclaredKeyRefusal, projectMissingRefusal},
++		Refusals: listRefusals(projectMissingRefusal),
+ 	}
+ })
+ 
+@@ -32,6 +39,12 @@ func (s *server) listProjectLabels(w http.ResponseWriter, r *http.Request) {
+ 		s.writeHandlerError(w, r, err)
+ 		return
+ 	}
++	query := v2Query[projectLabelsQuery](r)
++	var limit *int
++	params := r.URL.Query()
++	if params.Has("limit") || params.Has("offset") || params.Has("q") {
++		limit = &query.Limit
++	}
+ 	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+ 		select i.label
+ 		from (
+@@ -39,10 +52,10 @@ func (s *server) listProjectLabels(w http.ResponseWriter, r *http.Request) {
+ 			       item.label, i.status, i.rank, i.created_at, i.key, item.position
+ 			from issues i
+ 			cross join lateral unnest(i.labels) with ordinality as item(label, position)
+-			where i.project_key = $1
++			where i.project_key = $1 and strpos(lower(item.label), lower($2::text)) > 0
+ 			order by item.label collate "C", `+issueListOrder+`, item.position
+ 		) i
+-		order by `+issueListOrder+`, i.position`, key)
++		order by `+issueListOrder+`, i.position limit $3 offset $4`, key, query.Search, limit, query.Offset)
+ 	if err != nil {
+ 		s.writeHandlerError(w, r, err)
+ 		return
+diff --git a/packages/envoy/internal/dispatch/api/routes_v2_tour_documents_test.go b/packages/envoy/internal/dispatch/api/routes_v2_tour_documents_test.go
+index c77e44584c4415ade5db21494b4c150ee0cb91c6..9331bc9b40d1abcdcdbbd85aa5bdd090b52a8673 100644
+--- a/packages/envoy/internal/dispatch/api/routes_v2_tour_documents_test.go
++++ b/packages/envoy/internal/dispatch/api/routes_v2_tour_documents_test.go
+@@ -1001,6 +1001,41 @@ func TestAV2UploadWhoseAnswerCannotBeReadStoresNothing(t *testing.T) {
+ 	}
+ }
+ 
++func TestAV2IssueArtifactSearchFiltersBeforeLimiting(t *testing.T) {
++	t.Parallel()
++	handler, database := newTestHandlerWithStore(t)
++	createReferenceAPIProject(t, handler, "CORE")
++	issue := createReferenceAPIIssue(t, handler, "CORE")
++	if _, err := database.Pool.Exec(t.Context(), `
++		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
++		select case when n = 5 then null else $1::text end, 'CORE', 'row-' || n,
++		       case when n = 1 then 'Literal_%' else 'Plan' end, 'file',
++		       '{"kind":"user","id":"alice"}', timestamptz '2026-01-01' + n * interval '1 day'
++		from generate_series(1, 5) n`, issue.Key); err != nil {
++		t.Fatal(err)
++	}
++	for _, test := range []struct {
++		query, slug string
++		total       int
++	}{
++		{"q=plaN&kind=file&order=updated", "row-4", 3},
++		{"q=file&order=updated&offset=2", "row-2", 4},
++		{"q=%25", "row-1", 1},
++		{"title=Plan", "row-2", 3},
++		{"title=row-1", "row-1", 1},
++	} {
++		target := "/api/v2/issues/" + issue.Key + "/artifacts?limit=1&" + test.query
++		response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
++		if response.Code != http.StatusOK {
++			t.Fatalf("%s: %d %s", target, response.Code, response.Body.String())
++		}
++		page := decodeBody[page[artifactV2]](t, response)
++		if page.Total != test.total || len(page.Items) != 1 || page.Items[0].Slug != test.slug {
++			t.Errorf("%s: got %s, want only %s of %d", target, response.Body.String(), test.slug, test.total)
++		}
++	}
++}
++
+ func TestAV2ProjectArtifactListKeepsTheArtifactsOfAnExactName(t *testing.T) {
+ 	t.Parallel()
+ 	handler, database := newTestHandlerWithStore(t)
+diff --git a/packages/envoy/internal/dispatch/api/v2_documents.go b/packages/envoy/internal/dispatch/api/v2_documents.go
+index 461d1cf60c2dddc56210398e6af394da72d4d85c..e84a844f8be71be3b5b4fc81c3498c45544b484f 100644
+--- a/packages/envoy/internal/dispatch/api/v2_documents.go
++++ b/packages/envoy/internal/dispatch/api/v2_documents.go
+@@ -259,6 +259,10 @@ type artifactReadV2Query struct {
+ type artifactListV2Query struct {
+ 	pageQuery
+ 	Slug           string   `query:"slug"`
++	Title          string   `query:"title"`
++	Search         string   `query:"q"`
++	Kind           string   `query:"kind" enum:"doc,file,image"`
++	Order          string   `query:"order" enum:"updated"`
+ 	IncludeDeleted bool     `query:"include_deleted"`
+ 	Include        []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
+ }
+@@ -283,6 +287,7 @@ type artifactList struct {
+ 	conditions []string
+ 	arguments  []any
+ 	beyond     *artifactPlace
++	updated    bool
+ }
+ 
+ type artifactPlace struct {
+@@ -358,10 +363,17 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
+ 	// One row beyond the page answers whether the list carries on, which a count cannot: a count of
+ 	// the live rows and a count of the rows a reader holds come from two different moments.
+ 	limit, offset := list.argument(query.Limit+1), list.argument(query.Offset)
++	order := "created_at, id"
++	if list.updated {
++		order = `is_primary desc, coalesce((
++			select v.created_at from artifact_versions v where v.artifact_id = artifacts.id
++			order by v.number desc limit 1
++		), artifacts.created_at) desc, artifacts.id`
++	}
+ 	rows, err := pool.Query(ctx, `
+ 		select `+docs.ArtifactColumns+`
+ 		from artifacts`+docs.ArtifactDeletionJoin+` where `+clause+`
+-		order by created_at, id limit `+limit+` offset `+offset, list.arguments...)
++		order by `+order+` limit `+limit+` offset `+offset, list.arguments...)
+ 	if err != nil {
+ 		s.writeHandlerError(w, r, fmt.Errorf("read the artifacts: %w", err))
+ 		return
+@@ -437,6 +449,10 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
+ 	shape.list("include", query.Include)
+ 	shape.flag("include_deleted", query.IncludeDeleted)
+ 	shape.given("slug", query.Slug != "")
++	shape.given("title", query.Title != "")
++	shape.given("q", query.Search != "")
++	shape.given("kind", query.Kind != "")
++	shape.given("order", query.Order != "")
+ 	shape.page(query.pageQuery)
+ 	noteReadShape(r.Context(), shape)
+ 	key := r.PathValue("key")
+@@ -446,6 +462,18 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
+ 	var list artifactList
+ 	list.where("issue_key = " + list.argument(key))
+ 	list.bySlugOrStanding(query.Slug)
++	if query.Title != "" {
++		title := list.argument(query.Title)
++		list.where("(name = " + title + " or slug = " + title + ")")
++	}
++	if query.Kind != "" {
++		list.where("kind = " + list.argument(query.Kind))
++	}
++	if query.Search != "" {
++		needle := "lower(" + list.argument(query.Search) + "::text)"
++		list.where("(strpos(lower(name), " + needle + ") > 0 or strpos(lower(kind::text), " + needle + ") > 0)")
++	}
++	list.updated = query.Order == "updated"
+ 	if !query.IncludeDeleted {
+ 		list.live()
+ 	}
