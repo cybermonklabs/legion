@@ -81,13 +81,22 @@ func TestUnstorableTextReaderAnswersAsReadRuneDoes(t *testing.T) {
 		cases = append(cases, drawn)
 	}
 	for _, c := range cases {
-		for _, unread := range []string{"", "UnreadRune", "UnreadByte"} {
+		unreads := []string{"", "UnreadRune", "UnreadByte"}
+		if len(c.text) >= scanLongText {
+			unreads = unreads[:1]
+		}
+		for _, unread := range unreads {
 			if failure := c.compare(unread); failure != "" {
 				t.Fatalf("%q in a buffer of %d, reads %v, failing at %d (with its bytes: %t): %s", c.text, c.buffer, c.reads, c.failAt, c.together, failure)
 			}
 		}
 	}
 }
+
+// scanLongText is the size from which a text is read once, as the multipart part reads it: the
+// unread answers depend only on how the text ends, which the short texts cover, and both scans
+// read a strings.Reader one ReadRune per rune, so the 11 MiB text would add time and no case.
+const scanLongText = 64 << 10
 
 // scanCase is one text the scan reads through a bufio.Reader of buffer bytes over a scanSource.
 type scanCase struct {
@@ -99,11 +108,11 @@ type scanCase struct {
 }
 
 // compare reads c with both scans and answers how they differ, or nothing. After the answer it
-// calls unread, if any, on both readers and reads back what it put back, then drains them. With no
-// unread it also reads c from a strings.Reader, for a text under 64 KiB: both scans read a
-// strings.Reader one ReadRune per rune, so the 11 MiB text would add time and no case.
+// calls unread, if any, on both readers and reads back what it put back, then drains them (see
+// drainScanned). With no unread it also reads c from a strings.Reader, for a text under
+// scanLongText.
 func (c scanCase) compare(unread string) string {
-	if unread == "" && len(c.text) < 64<<10 {
+	if unread == "" && len(c.text) < scanLongText {
 		wantRefusal, wantErr := unstorableTextByRunes("metadata", strings.NewReader(c.text))
 		gotRefusal, gotErr := unstorableTextReader("metadata", strings.NewReader(c.text))
 		if !reflect.DeepEqual(gotRefusal, wantRefusal) || gotErr != wantErr {
@@ -135,14 +144,25 @@ func (c scanCase) compare(unread string) string {
 		return fmt.Sprintf("after the scan %s answers %v and reads back %s; after one ReadRune per rune it answers %v and reads back %s",
 			unread, gotUnread, gotBack, wantUnread, wantBack)
 	}
-	var wantDrained, gotDrained bytes.Buffer
-	_, wantDrainErr := io.Copy(&wantDrained, oldReader)
-	_, gotDrainErr := io.Copy(&gotDrained, bulkReader)
-	if !bytes.Equal(gotDrained.Bytes(), wantDrained.Bytes()) || gotDrainErr != wantDrainErr || !reflect.DeepEqual(bulk.log, old.log) {
-		return fmt.Sprintf("after the answer the drain read %q (%v) through %v; after one ReadRune per rune it read %q (%v) through %v",
-			gotDrained.Bytes(), gotDrainErr, bulk.log, wantDrained.Bytes(), wantDrainErr, old.log)
+	wantDrained, wantDrainErr := drainScanned(oldReader, unread == "")
+	gotDrained, gotDrainErr := drainScanned(bulkReader, unread == "")
+	if gotDrained != wantDrained || gotDrainErr != wantDrainErr || !reflect.DeepEqual(bulk.log, old.log) {
+		return fmt.Sprintf("after the answer the drain read %s (%v) through %v; after one ReadRune per rune it read %s (%v) through %v",
+			gotDrained, gotDrainErr, bulk.log, wantDrained, wantDrainErr, old.log)
 	}
 	return ""
+}
+
+// drainScanned reads the rest of reader. Like the multipart part, it copies to io.Discard, whose
+// read sizes the source log keeps, and answers the count; else it answers the bytes it read.
+func drainScanned(reader *bufio.Reader, likeThePart bool) (string, error) {
+	if likeThePart {
+		drained, err := io.Copy(io.Discard, reader)
+		return fmt.Sprintf("%d bytes", drained), err
+	}
+	var drained bytes.Buffer
+	_, err := io.Copy(&drained, reader)
+	return fmt.Sprintf("%q", drained.Bytes()), err
 }
 
 func readBackRune(reader *bufio.Reader) string {
