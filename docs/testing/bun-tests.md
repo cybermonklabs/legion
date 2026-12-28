@@ -199,7 +199,7 @@ The one Bun package that does not is the fixture package itself, which holds no 
   Ordinary extraction and models commands use watched groups and finite append-mode file capture; direct-child completion and the named group-absence wait precede validation, parse-database access and success.
   Escaped descendants, early watcher loss, adopting-reaper delay and a blocked or dead preparer remain outside those source guarantees; combined cold fit requires measurement.
   Each isolated module's first ordinary acquisition reads, scans and hashes the binary and takes its existing native-cache lock even on a warm hit; four-way parallelism does not establish the number or cost of those acquisitions.
-  The retained private-build and built-cache APIs have test-only callers, and their private population, snapshot and metadata helpers require neither a deadline nor `flock`.
+  The private-build and built-cache APIs serve pi-envoy's form instead: its Oh My Pi tests are many targets of 60 s each, so `//packages/pi-envoy:omp_test_cache` builds one cache for them all, and the population, snapshot and metadata helpers that it calls require neither a deadline nor `flock`.
   `seedParseCache` in `packages/pi-shared/test/omp-parse-cache.ts` makes every HOME's parse-cache copy writable, including a copy from read-only built-cache input:
   Oh My Pi turns its parse cache off for the whole process when it cannot write that file, so every start would parse both plugins again.
 
