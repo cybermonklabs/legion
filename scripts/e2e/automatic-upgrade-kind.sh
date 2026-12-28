@@ -33,11 +33,19 @@ declare -A control_failure=(
   [replacement-ignore-active-turn]='replace-the-turn-pod: Kubernetes removed pod'
   [replacement-ignore-background-writer]='replace-the-background-pod: Kubernetes removed pod'
   [replacement-treat-nonbreaking-drift-as-due]='ordinary-image-drift-keeps-the-pod: ordinary image drift replaced healthy pod'
+  [replacement-unpushed-old-hold]='replace-the-due-pod: the old unpushed-work hold kept'
+  [replacement-waits-for-the-controller]='replace-the-due-pod: a replacement pod on the new image did not happen'
+  [replacement-loses-the-task]="resume-the-task-in-the-new-pod: the implementer's first turn in the replacement pod with no prompt did not happen"
+  [replacement-loses-the-session]="resume-the-task-in-the-new-pod: the implementer's"
+  [replacement-loses-the-pushed-work]="resume-the-task-in-the-new-pod: the replacement pod's workspace does not hold the pushed commit"
 )
-positive=(published dirty unpushed ordinary stale turn background)
+positive=(published dirty unpushed ordinary stale turn background due)
 controls=(replacement-read-logs-only replacement-helper-read-logs-only replacement-dirty-old-hold replacement-stale-uid
   replacement-ignore-active-turn replacement-ignore-background-writer replacement-treat-nonbreaking-drift-as-due
-  close-guard release-read dry-run-stops)
+  close-guard release-read dry-run-stops
+  replacement-unpushed-old-hold replacement-waits-for-the-controller replacement-loses-the-task replacement-loses-the-session
+  replacement-loses-the-pushed-work)
+driver_faults=(replacement-loses-the-pushed-work)
 usage() { printf 'usage: %s [--positive | --case {%s} | --control {%s}]\n' "$0" "${positive[*]}" "${controls[*]}" >&2; }
 runs=("${controls[@]}" "${positive[@]}")
 case $# in
@@ -213,15 +221,35 @@ pg_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}
 note "Postgres $pg at $pg_ip on the kind network: the daemon's store by its name, the pods' session database by its address"
 pass
 
+driver_reaches_pods() {
+  local dns_ip reached=
+  kind_k -n kube-system wait --for=condition=Ready pod -l k8s-app=kube-dns --timeout=120s >/dev/null ||
+    fail "the cluster's CoreDNS pods are not ready within 120s"
+  dns_ip=$(kind_k -n kube-system get pods -l k8s-app=kube-dns -o jsonpath='{.items[*].status.podIP}') ||
+    fail "could not list the cluster's CoreDNS pods"
+  dns_ip=${dns_ip%% *}
+  [ -n "$dns_ip" ] || fail "the cluster names no address of a CoreDNS pod"
+  for _ in 1 2 3; do
+    if docker exec "$driver" curl -fsS --noproxy '*' -m 5 -o /dev/null "http://$dns_ip:8181/ready"; then
+      reached=1
+      break
+    fi
+    sleep 2
+  done
+  [ -n "$reached" ] ||
+    fail "$driver does not reach CoreDNS's /ready at its pod address $dns_ip:8181, so the daemon in it cannot read a repository cache's /healthz at its pod's address"
+  note "$driver reaches CoreDNS's /ready at its pod address $dns_ip:8181"
+}
+
 build_driver() {
   local name=$1 arm=$2 source=$root patch
-  if [[ -n ${control_failure[$name]:-} ]]; then
+  if [[ -n ${control_failure[$name]:-} && " ${driver_faults[*]} " != *" $name "* ]]; then
     source=$work/source-$arm
     patch=$root/scripts/e2e/automatic-upgrade-kind/controls/$name.patch
     mkdir "$source"
     git -C "$root" archive "$head" go.work go.work.sum packages tools |
       tar -xf - -C "$source" || fail "could not extract the exact source for $name"
-    git -C "$source" apply --check "$patch" && git -C "$source" apply "$patch" ||
+    { git -C "$source" apply --check "$patch" && git -C "$source" apply "$patch"; } ||
       fail "the production patch $patch did not apply"
   fi
   CGO_ENABLED=0 go -C "$source/packages/daemon" test -c -tags e2e -o "$work/automatic-upgrade.test" ./internal/daemon ||
@@ -240,6 +268,8 @@ run_driver() {
     replacement-treat-nonbreaking-drift-as-due) fixture=ordinary ;;
     replacement-read-logs-only|replacement-helper-read-logs-only|replacement-dirty-old-hold|close-guard|release-read|dry-run-stops)
       fixture=dirty ;;
+    replacement-unpushed-old-hold|replacement-waits-for-the-controller|replacement-loses-the-task|replacement-loses-the-session|replacement-loses-the-pushed-work)
+      fixture=due ;;
   esac
   fixture=${3:-$fixture}
   out=$evidence/$arm
@@ -260,6 +290,7 @@ run_driver() {
   docker run --rm --cpus 0.1 --memory 64m --user 0:0 --network "container:$driver" --cap-add NET_ADMIN "$kind_busybox" \
     ip route add "$pod_range" via "$kind_broker_node_ip" ||
     fail "could not give $driver a route to the pods' addresses, $pod_range, through $kind_node"
+  driver_reaches_pods
   (umask 077 && printf 'LEGION_E2E_SESSION_DSN=postgres://postgres:p@%s:5432/sessions?sslmode=disable\nLEGION_TEST_PG_DSN=postgres://postgres:p@%s:5432/postgres?sslmode=disable\n' "$pg_ip" "$pg" >"$work/driver.env")
   set +e
   docker exec -e LEGION_E2E_HOST="$host" \
@@ -287,19 +318,28 @@ run_driver() {
   fi
   want=${control_failure[$name]}
   [[ ${statuses[0]} -ne 0 ]] || fail "the control $name passed, but must fail at $want"
-  grep -qF "FAIL $want" "$out/proof.log" ||
-    fail "the control $name did not fail at $want; see $out/proof.log"
+  local first
+  first=$(grep -m 1 '^FAIL ' "$out/proof.log" || true)
+  [[ $first == "FAIL $want"* ]] ||
+    fail "the control $name failed first at \"${first:-no step}\", where it must fail at $want; see $out/proof.log"
   local marker
   case "$name" in
-    replacement-read-logs-only|replacement-helper-read-logs-only|replacement-dirty-old-hold) marker="control $name reached its guard" ;;
+    replacement-read-logs-only|replacement-helper-read-logs-only|replacement-dirty-old-hold|replacement-unpushed-old-hold) marker="control $name reached its guard" ;;
     close-guard) marker='control close-guard is waiting for a confirmation' ;;
     release-read) marker='control release-read completed git status' ;;
     dry-run-stops) marker='control dry-run-stops stopped a live claim' ;;
+    replacement-waits-for-the-controller) marker="control $name holds the replacement until the project controller schedules it" ;;
+    replacement-loses-the-task) marker="control $name dropped the task the round cut off" ;;
+    replacement-loses-the-session) marker="control $name drops the session the round's replacement cut off" ;;
     *) marker= ;;
   esac
   if [[ -n $marker ]]; then
     grep -qF "\"msg\":\"$marker\"" "$out/boot-2/daemon.log" ||
       fail "the patched production code did not report: $marker"
+  fi
+  if [[ " ${driver_faults[*]} " == *" $name "* ]]; then
+    awk -v mark="   control $name: " 'index($0, mark) == 1 { found = 1; exit } /^FAIL / { exit } END { exit !found }' "$out/proof.log" ||
+      fail "the control $name failed at $want before the driver printed its fault (a \"control $name:\" line); see $out/proof.log"
   fi
   note "the control $name failed at $want"
 }
@@ -308,6 +348,9 @@ for name in "${runs[@]}"; do
   begin "run-$name"
   if [[ $name == replacement-dirty-old-hold ]]; then
     run_driver "$name" "$name-published" published pass
+  fi
+  if [[ $name == replacement-unpushed-old-hold ]]; then
+    run_driver "$name" "$name-all-pushed" due-pushed pass
   fi
   run_driver "$name"
   pass

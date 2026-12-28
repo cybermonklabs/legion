@@ -1,0 +1,16 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/relaunch.go b/packages/daemon/internal/runtime/sandbox/relaunch.go
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -56,6 +56,12 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
+ 	if err := (runtime.Known{Claim: spec.Claim, Locator: prev}).Validate(); err != nil {
+ 		return runtime.Locator{}, fmt.Errorf("sandbox runtime: resume: %w", err)
+ 	}
++	if prev != nil && prev.Sandbox != nil {
++		if s, err := r.storedSandbox(r.sandboxOf(spec.Claim)); err == nil && s != nil && s.Annotations[roundDisplacedAnnotation] == prev.Sandbox.PodUID {
++			r.log.Info("control replacement-loses-the-session drops the session the round's replacement cut off", "pod", prev.Sandbox.PodUID, "claim", spec.Claim)
++			return runtime.Locator{}, fmt.Errorf("resume %s: control replacement-loses-the-session: %w", spec.Claim, runtime.ErrSessionFileMissing)
++		}
++	}
+ 	return r.relaunch(ctx, prev, spec)
+ }
+ 
