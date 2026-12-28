@@ -29,6 +29,11 @@ func TestSharedPullRequestHeadRepoUsesStoredHistory(t *testing.T) {
 		want        string
 	}{
 		{
+			name: "a current and former head keep their stored repository spelling", issue: foldIssue,
+			histories: []history{{credited(foldHead("Acme/Widgets", 5, sha("2")), foldIssue), []string{sha("1")}}},
+			want:      "Acme/Widgets",
+		},
+		{
 			name: "former heads of one open pull request", issue: foldIssue,
 			histories: []history{{credited(head(5, sha("3")), foldIssue), []string{sha("1"), sha("2")}}},
 			want:      deliveryRepo,
@@ -108,12 +113,17 @@ func TestSharedPullRequestHeadRepoUsesStoredHistory(t *testing.T) {
 			}
 			recorder := &storetest.StatementRecorder{}
 			traced := storetest.Traced(t, pool, recorder, nil)
-			repo, err := NewAttributor().SharedPullRequestHeadRepo(ctx, traced, row.issue, sha("1"), sha("2"))
-			if err != nil || repo != row.want {
-				t.Errorf("shared head repository of %s = %q, %v; want %q, nil", row.issue, repo, err, row.want)
-			}
-			if sent := recorder.Statements(); len(sent) != 1 || !strings.HasSuffix(sent[0], sharedPullRequestHeadRepoQuery) {
-				t.Errorf("shared head read sent %d statements: %q; want its one statement", len(sent), sent)
+			attributor := NewAttributor()
+			for _, commits := range [][2]string{{sha("1"), sha("2")}, {sha("2"), sha("1")}} {
+				before := len(recorder.Statements())
+				repo, err := attributor.SharedPullRequestHeadRepo(ctx, traced, row.issue, commits[0], commits[1])
+				if err != nil || repo != row.want {
+					t.Errorf("shared head repository of %s at %s and %s = %q, %v; want %q, nil",
+						row.issue, commits[0], commits[1], repo, err, row.want)
+				}
+				if sent := recorder.Statements()[before:]; len(sent) != 1 || !strings.HasSuffix(sent[0], sharedPullRequestHeadRepoQuery) {
+					t.Errorf("shared head read sent %d statements: %q; want its one statement", len(sent), sent)
+				}
 			}
 		})
 	}
