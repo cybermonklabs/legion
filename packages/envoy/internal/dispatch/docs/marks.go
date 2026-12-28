@@ -1,11 +1,13 @@
 package docs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
@@ -75,11 +77,22 @@ func (m MarkSpec) pmMark() pmdoc.Mark {
 	return pmdoc.Mark{Type: string(m.Kind), Attrs: pmdoc.MarkAttrs{Core: core}}
 }
 
+// A Yjs snapshot is a stream of varints. Its decoder accepts a suffix, but no varint can contain ten continuation bytes.
+const quoteParagraphSnapshotSeparator = "\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff"
+
 func (s *Service) VerifyQuoteSnapshot(ctx context.Context, artifactID string, encoded []byte) error {
 	ctx = commentMarkOperation(ctx)
 	stale := fmt.Errorf("%w: the document changed. Select the text again to quote it", ErrAnchorOrphaned)
-	expected, err := crdt.DecodeSnapshot(encoded)
+	legacy, metadata, hasSelection := bytes.Cut(encoded, []byte(quoteParagraphSnapshotSeparator))
+	expected, err := crdt.DecodeSnapshot(legacy)
 	if err != nil {
+		return stale
+	}
+	var selection struct {
+		Version int `json:"version"`
+		pmdoc.QuoteParagraphSelection
+	}
+	if hasSelection && (!utf8.Valid(metadata) || json.Unmarshal(metadata, &selection) != nil || selection.Version != 1) {
 		return stale
 	}
 	if err := s.JoinWrite(ctx, artifactID); err != nil {
@@ -88,6 +101,16 @@ func (s *Service) VerifyQuoteSnapshot(ctx context.Context, artifactID string, en
 	doc, err := s.joinRead(ctx, artifactID)
 	if err != nil {
 		return err
+	}
+	if hasSelection {
+		current, err := s.readForkTree(doc)
+		if err != nil {
+			return err
+		}
+		if err := current.VerifyQuoteParagraphs(selection.QuoteParagraphSelection); err != nil {
+			return stale
+		}
+		return nil
 	}
 	if !crdt.EqualSnapshots(expected, crdt.CaptureSnapshot(doc)) {
 		return stale

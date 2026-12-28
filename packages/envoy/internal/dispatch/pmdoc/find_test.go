@@ -70,6 +70,40 @@ func TestBlockQuoteRangeUsesTheBlockAndUTF16Offsets(t *testing.T) {
 	}
 }
 
+func TestBlockQuoteRangeKeepsInlineObjectsAndSpaces(t *testing.T) {
+	t.Parallel()
+	doc := &Node{Type: "doc", Children: []*Node{{
+		Type:  "paragraph",
+		Attrs: Attrs{BlockID: Some("source")},
+		Children: []*Node{
+			{Type: "text", Text: "one"},
+			{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}},
+			{Type: "image", Attrs: Attrs{Core: ImageAttrs{Src: Some("beacon.png")}}},
+			{Type: "text", Text: "two  end"},
+		},
+	}}}
+	valid, err := ValidateDocument(doc, "test block quote")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		quote    string
+		from, to int
+		want     Range
+	}{
+		{quote: "  two", from: 3, to: 8, want: Range{From: 4, To: 9}},
+		{quote: "one  ", from: 0, to: 5, want: Range{From: 1, To: 6}},
+		{quote: "two  end", from: 5, to: 13, want: Range{From: 6, To: 14}},
+	} {
+		if got, err := valid.BlockQuoteRange("source", row.from, row.to, row.quote); err != nil || got != row.want {
+			t.Errorf("range for %q = %v, %v; want %v", row.quote, got, err, row.want)
+		}
+	}
+	if _, err := valid.BlockQuoteRange("source", 0, 8, "one two"); !errors.Is(err, ErrTargetNotFound) {
+		t.Fatalf("a quote which collapses two inline objects returned %v", err)
+	}
+}
+
 func TestFindQuoteStripsInlineMarkdownFromQuote(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

@@ -59,7 +59,9 @@ test("the first source belongs to the first block that contributes quoted Markdo
   expect(read.firstContentNode?.parentElement?.closest("[data-block-id]")).toBe(
     root.querySelector('[data-block-id="first"]')
   );
-  expect(read.lastContentNode?.parentElement).toBe(root.querySelector('[data-block-id="last"]'));
+  expect(read.lastContentNode?.parentElement).toBe(
+    root.querySelector<HTMLParagraphElement>('p[data-block-id="last"]')
+  );
 });
 
 test("each paragraph is a block of its own, its line breaks and runs of space one space", () => {

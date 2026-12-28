@@ -245,7 +245,12 @@ class ActionBarController {
   update(view: EditorView): void {
     this.view = view;
     const access = accessOf(view);
-    const range = getSelectionRange(view);
+    const range =
+      this.quoteButton !== undefined &&
+      !view.editable &&
+      (view.dom.ownerDocument.getSelection()?.isCollapsed ?? true)
+        ? null
+        : getSelectionRange(view);
     const quote = this.quoteButton === undefined ? undefined : documentQuoteRange(view.dom);
     const offersMarks = range !== null && offersActions(view, range, this.defines);
     for (const button of this.editButtons) button.hidden = !offersMarks || access !== "edit";

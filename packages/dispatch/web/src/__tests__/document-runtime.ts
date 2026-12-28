@@ -184,12 +184,20 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       root.setAttribute("elementtiming", options.firstTextTiming);
       options.onFirstText?.((root.textContent ?? "").trim() !== "");
     }
-    const handle = {
+    const fake = {
       applyRemoteMarks(metadata: Record<string, StoredMark>) {
         editor.remoteMarks.push(metadata);
       },
       blockIdAtSelection() {
         return editor.selectedBlock;
+      },
+      quoteSourceSnapshot(): string | undefined {
+        if (editor.destroyed) return undefined;
+        let bytes = "";
+        for (const byte of Y.encodeSnapshot(Y.snapshot(options.ydoc))) {
+          bytes += String.fromCharCode(byte);
+        }
+        return btoa(bytes);
       },
       commentOnSelection() {
         editor.commented += 1;
@@ -292,7 +300,8 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
           },
         },
       },
-    } as unknown as EditorHandle;
+    } satisfies Pick<EditorHandle, "quoteSourceSnapshot"> & Record<string, unknown>;
+    const handle = fake as unknown as EditorHandle;
     installTypedBlocks(
       handle.view,
       options.blockSchema,

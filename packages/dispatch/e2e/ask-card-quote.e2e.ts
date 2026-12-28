@@ -1387,7 +1387,8 @@ test("a live project quote keeps selected words across paragraphs and links to t
 }, testInfo) => {
   await seedProject();
   const { artifact } = await createProjectDocument(PROJECT, {
-    content: "The **ledger** moves first.\n\nThe *mirror* follows it tomorrow.",
+    content:
+      "The **ledger** moves first.\n\nThe *mirror* follows it tomorrow.\n\nThe forecast is sunny.",
     name: "Order.md",
   });
   const path = `/projects/${PROJECT}/documents/${artifact.slug}`;
@@ -1411,6 +1412,13 @@ test("a live project quote keeps selected words across paragraphs and links to t
   const quote = `> **ledger** moves first.\n>\n> The *mirror* follows\n>\n> [Source document](${reference})\n\n`;
   await expectQuoted(field, quote);
   await page.keyboard.insertText("What determines the order?");
+  await test.step("an edit outside the selected paragraphs leaves the pending quote valid", async () => {
+    await editArtifact(artifact.id, {
+      ops: [{ find: "The forecast is sunny.", op: "replace", with: "The forecast is cloudy." }],
+    });
+    await expect(page.locator(".ProseMirror p", { hasText: "The forecast is cloudy." })).toBeVisible();
+    await expect(field).toHaveValue(`${quote}What determines the order?`);
+  });
   const sent = page.waitForResponse(
     (response) =>
       response.request().method() === "POST" &&

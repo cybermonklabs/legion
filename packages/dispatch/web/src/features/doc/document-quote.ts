@@ -40,17 +40,26 @@ export function useDocumentQuoteReply(
     const route = documentRoute(artifact, version);
     refuse(undefined);
     const key = artifact.issue_key;
-    const range =
+    const liveSelection =
       route.kind === "document" && version === undefined
-        ? blockQuoteRange(
-            view.state.doc,
-            view.posAtDOM(selection.startContainer, selection.startOffset),
-            view.posAtDOM(selection.endContainer, selection.endOffset),
-            firstContentNode === undefined || lastContentNode === undefined
-              ? undefined
-              : { from: view.posAtDOM(firstContentNode, 0), to: view.posAtDOM(lastContentNode, 0) }
-          )
+        ? {
+            from: view.posAtDOM(selection.startContainer, selection.startOffset),
+            to: view.posAtDOM(selection.endContainer, selection.endOffset),
+            content:
+              firstContentNode === undefined || lastContentNode === undefined
+                ? undefined
+                : { from: view.posAtDOM(firstContentNode, 0), to: view.posAtDOM(lastContentNode, 0) },
+          }
         : undefined;
+    const range =
+      liveSelection === undefined
+        ? undefined
+        : blockQuoteRange(
+            view.state.doc,
+            liveSelection.from,
+            liveSelection.to,
+            liveSelection.content
+          );
     const start = firstContentNode ?? selection.startContainer;
     const element = start instanceof Element ? start : start.parentElement;
     const host = element?.closest(`[data-proof-block-type]${BLOCK_ID_SELECTOR}`);
@@ -66,9 +75,16 @@ export function useDocumentQuoteReply(
       void navigate(buildIssuePath({ key, kind: "conversation" }));
     } else if (route.kind === "document") {
       let sourceSnapshot: { snapshot: string; quote: string } | undefined;
-      if (range === undefined && version === undefined) {
+      if (range === undefined && liveSelection !== undefined) {
         const editor = current.current.liveEditor?.current;
-        const snapshot = editor?.view === view ? editor.quoteSourceSnapshot() : undefined;
+        const snapshot =
+          editor?.view === view
+            ? editor.quoteSourceSnapshot(
+                liveSelection.from,
+                liveSelection.to,
+                liveSelection.content
+              )
+            : undefined;
         if (snapshot === undefined) {
           refuse("Wait for the live document to load, then select the text again to quote it.");
           return;

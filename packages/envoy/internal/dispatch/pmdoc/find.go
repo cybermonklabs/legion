@@ -138,17 +138,31 @@ func (d ValidDocument) BlockQuoteRange(id string, from, to int, quote string) (R
 		block, bounds = node, Range{From: pos, To: end}
 		return true
 	})
-	if block == nil || duplicate || !isTextblock(block.Type) || from < 0 || to <= from || to > bounds.To-bounds.From-2 || quote == "" {
+	if block == nil || duplicate || !isTextblock(block.Type) || from < 0 || to <= from || to > bounds.To-bounds.From-2 || strings.TrimSpace(quote) == "" {
 		return Range{}, ErrTargetNotFound
 	}
-	local := Range{From: 1 + from, To: 1 + to}
-	text := buildFlattenedText(&Node{Type: "doc", Children: []*Node{block}}, false)
-	for _, match := range exactQuoteMatches(text, quote) {
-		if match.Range == local {
-			return Range{From: bounds.From + local.From, To: bounds.From + local.To}, nil
+	selected, err := quoteTextBetween(block, from, to)
+	if err != nil || selected != quote {
+		return Range{}, ErrTargetNotFound
+	}
+	return Range{From: bounds.From + 1 + from, To: bounds.From + 1 + to}, nil
+}
+
+func quoteTextBetween(block *Node, from, to int) (string, error) {
+	children, err := inlineRange(block, 0, from+1, to+1)
+	if err != nil {
+		return "", err
+	}
+	// The editor's textBetween supplies one space for each inline leaf at these offsets.
+	var out strings.Builder
+	for _, child := range children {
+		if child.Type == "text" {
+			out.WriteString(nulAsReplacement(child.Text))
+		} else {
+			out.WriteByte(' ')
 		}
 	}
-	return Range{}, ErrTargetNotFound
+	return out.String(), nil
 }
 
 type QuoteFinder struct {
