@@ -474,9 +474,10 @@ A database that ranks with the built-in text search moves to BM25 by itself once
 1. Install `pg_textsearch` on the server, add it to `shared_preload_libraries`, and below version 1.6.0 also set `pg_textsearch.compress_segments` to off.
    On Cloud SQL, set the database flag `cloudsql.enable_pg_textsearch` to `on`.
 
-2. Restart the server, then restart Dispatch.
+2. Restart the server, then restart every process of Dispatch.
    The boot creates the extension.
-   Where its login may not, the boot logs `CREATE EXTENSION pg_textsearch`, which an administrator runs in Dispatch's database before one more restart of Dispatch.
+   Where its login may not, the boot logs `CREATE EXTENSION pg_textsearch`, which an administrator runs in Dispatch's database before one more restart of every process.
+   Where the search table is too large for the boot to build its indexes, only a process whose roles include `worker`, and that started after the extension was created, builds the BM25 indexes.
 
 3. The boot logs `dispatch: keyword search ranks with BM25`, and Dispatch builds the BM25 indexes.
    Until every search index is built, an answer carries `degraded: indexes_building`, unless its meaning half already marked it, and can miss the items of a kind whose index is missing, as in every other index build.

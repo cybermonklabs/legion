@@ -222,6 +222,10 @@ func TestTheModelIsToldThatASearchWasIncomplete(t *testing.T) {
 				asked += message.Content
 			}
 		}
+		asked, guided := strings.CutSuffix(asked, going.BlockNoneGuide)
+		if !guided {
+			t.Fatalf("the model is given %q, want it to end with the block guide", asked)
+		}
 		return asked
 	}
 	for _, row := range []struct {
@@ -243,8 +247,12 @@ func TestTheModelIsToldThatASearchWasIncomplete(t *testing.T) {
 			if !foundOK || !toldOK || told == found {
 				t.Fatalf("an incomplete search gives the model %q, and a complete one %q; want a note after the question", incomplete, complete)
 			}
-			_, listed, _ := strings.Cut(found, ":\n")
-			if len(search.hits) > 0 && !strings.HasSuffix(told, found) || len(search.hits) == 0 && strings.HasSuffix(told, listed) {
+			note, placed := strings.CutSuffix(told, found)
+			if len(search.hits) == 0 {
+				_, listed, _ := strings.Cut(found, ":\n")
+				note, placed = told, !strings.Contains(told, strings.TrimSpace(listed))
+			}
+			if !placed || strings.TrimSpace(note) == "" {
 				t.Errorf("an incomplete search with %d items gives the model:\n%s\nwant the note before all that a complete search gives, and in its place where no item was found", len(search.hits), incomplete)
 			}
 		})
