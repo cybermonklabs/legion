@@ -292,6 +292,13 @@ It works on Linux with an x86-64 processor.
 
 - `incremental-engine show --store <dir> <unit>` prints the records of a unit with all that it asked, and with what is never compared, such as the other permission bits of a file.
 
+- With `INCREMENTAL_PROFILE=1` in its environment, the engine writes one line at its end on standard error: `{"profile": …}`.
+  It gives the wall time, the engine's CPU time, the CPU time of the plug-in and all that it started, and the largest memory.
+  It splits the time into looks at files, digests of their bytes, reading the records, reading the layers, waiting for the plug-in, and writing to the store.
+  The time that is left is the engine's own comparing.
+  It also says how long the plug-in took to start and to answer each request, with the number of questions.
+  Measure with nothing changed: run twice, and take the second run.
+
 ## If something else holds the order
 
 A build tool that decides the order itself calls `incremental-engine host` and writes the `Host` lines of `src/message.rs`.

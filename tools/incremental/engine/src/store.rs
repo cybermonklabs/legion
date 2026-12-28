@@ -5,6 +5,7 @@ use crate::facts::{Facts, Map, NoteNo, Notes};
 use crate::file;
 use crate::message::{Answer, Complete, Ended, Kept, Observer, Question, Unit};
 use crate::place::Search;
+use crate::profile::{self, Class, Span};
 use crate::today::{Key, Layer};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
@@ -167,6 +168,7 @@ impl Store {
             facts: Facts::default(),
             refused: Vec::new(),
         };
+        let _span = Span::new(Class::Records);
         for entry in fs::read_dir(store.dir.join("records")).on(store.dir.display())? {
             let path = entry.on(store.dir.display())?.path();
             let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -175,6 +177,9 @@ impl Store {
                 Err(error) if error.kind() == ErrorKind::NotFound => continue,
                 bytes => bytes.on(path.display()),
             };
+            if let Ok(bytes) = &bytes {
+                profile::bytes(Class::Records, bytes.len());
+            }
             match bytes.and_then(|bytes| file::read_records(&mut store.facts, &name, &bytes).on(path.display())) {
                 Ok(records) => {
                     store.files.insert(name);
@@ -289,6 +294,7 @@ impl Store {
 
     /// Writes these records as one file, newer than all that this store has. Their outputs must be in the store.
     pub fn write(&mut self, maker: &Rc<Maker>, records: Vec<Record>) -> Result<()> {
+        let _span = Span::new(Class::Write);
         if records.is_empty() {
             return Ok(());
         }
@@ -304,6 +310,7 @@ impl Store {
     }
 
     fn replace(&self, path: &Path, bytes: &[u8]) -> Result<()> {
+        let _span = Span::new(Class::Write);
         let scratch = self.scratch()?;
         fs::write(&scratch, bytes).on(scratch.display())?;
         fs::rename(&scratch, path).on(path.display())
@@ -311,12 +318,14 @@ impl Store {
 
     /// Reads a file that only saves time. One that is refused is as none.
     fn read<T: Default>(&mut self, name: &str, read: impl FnOnce(&mut Facts, &[u8]) -> Result<T>) -> Result<T> {
+        let _span = Span::new(Class::Layers);
         let path = self.dir.join(name);
         let bytes = match fs::read(&path) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(T::default()),
             Err(error) => return Err(error).on(path.display()),
         };
+        profile::bytes(Class::Layers, bytes.len());
         Ok(read(&mut self.facts, &bytes).on(path.display()).unwrap_or_else(|error| {
             self.refused.push(error);
             T::default()
