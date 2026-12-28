@@ -1663,7 +1663,13 @@ holder stops at a copy inside its hour, or three walks running make no progress 
 that failed is waited out on a widening cadence while the holder is live. A lane that NATS lists and
 cannot read (`bus.ErrUnreadableSubject`) ends its walk instead, so the role's lock and its other
 lanes do not wait for it: one retry for each role waits outside the lock and walks the lanes again on
-the same cadence, for the handover's ten minutes (`retryUnreadLanes`). The role's cursor,
+the same cadence, for the handover's ten minutes (`retryUnreadLanes`). A copy that the publish route
+or a hand-over keeps is marked with `Envoy-Keep-Keyed` (`bus.Keep.Keyed`), and a walk forwards it
+under the id that the route forwards its sender's key under, so a repeat under that key is the same
+stored message. Where the holder's subject has another message under that id, with another sender,
+topic or text, the walk forwards the copy under its own event id. A copy the role lane keeps has no
+mark and goes out under its event id, as the lane's own forwards do, since two messages published
+straight onto NATS can share a key. The role's cursor,
 `notifications.envoy.kept.cursor.<role>`, carries the lane's progress and one walk's claim of it,
 so two listeners walking one lane do not forward a copy twice. A copy a walk ends in one cursor
 write with no claim - one it sends nothing for, or one whose dead letter the stream would refuse

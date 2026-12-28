@@ -1032,14 +1032,27 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		forward.KeptAt = &keptAt
 		key := bus.MsgIDKey(item)
 		cfg.attemptCache.Record(key, holder)
-		msgID := handed.msgID(subject)
+		msgID, callersKey := handed.msgID(subject), keptUnderCallersKey(stored, item)
+		if callersKey {
+			msgID = bus.KeyedMsgID(forward, subject)
+		}
 		keep := stored.Keep
+		keep.Keyed = false
 		keep.Since = keptCopyStart(stored)
 		keep.Receipt = keptCopyReceipt(role, msgID, stored, item)
 		keep.OriginDropped = originDropReport(cfg, originCopyDrain, keep.Origin)
 		ack, forwarded := cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
 		duplicate := forwarded == nil && ack.Duplicate
-		if duplicate {
+		if duplicate && callersKey {
+			var other bool
+			if other, forwarded = keyHoldsAnotherMessage(ctx, cfg, subject, forward, ack.Sequence); other {
+				msgID = handed.msgID(subject)
+				keep.Receipt = keptCopyReceipt(role, msgID, stored, item)
+				ack, forwarded = cfg.forwardAndWait(ctx, subject, forward, msgID, roleForwardBound(), keep)
+				duplicate = forwarded == nil && ack.Duplicate
+			}
+		}
+		if duplicate && forwarded == nil {
 			forwarded = forwardPastLateFrame(ctx, cfg, role, subject, keep, forward, msgID, ack.Sequence)
 		}
 		if errors.Is(forwarded, errLateFrameKeyConflict) {
@@ -1090,6 +1103,19 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			return result, err
 		}
 	}
+}
+
+func keptUnderCallersKey(stored bus.StoredMessage, item contracts.Envelope) bool {
+	return stored.Keep.Keyed && !bus.KeyNamesTheMessage(item)
+}
+
+func keyHoldsAnotherMessage(ctx context.Context, cfg listenerDeliveryHandlerConfig, subject string, forward contracts.Envelope, seq uint64) (bool, error) {
+	held, _, err := storedCopy(ctx, cfg.client, subject, forward, seq)
+	if err != nil {
+		return false, err
+	}
+	return held.EventID != forward.EventID && (held.Source != forward.Source || held.SourceSession != forward.SourceSession ||
+		held.Topic != forward.Topic || held.PayloadSummary != forward.PayloadSummary || held.Payload != forward.Payload), nil
 }
 
 func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, walked bus.Keep, forward contracts.Envelope, msgID string, seq uint64) error {

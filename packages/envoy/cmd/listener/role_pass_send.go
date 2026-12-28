@@ -172,6 +172,7 @@ func passedPublishRequest(envelope contracts.Envelope) (listenerwire.PublishRequ
 func (s *roleSend) keepForNextHolder() (keptRoleCopy, error) {
 	retention := bus.ForwardKeep(s.item.Topic, s.retention)
 	if s.vouched == nil {
+		retention.Keyed = true
 		return keepForNextHolder(*s.d.delivery, s.role, s.item, retention)
 	}
 	if err := keepsNothing(*s.d.delivery, s.role); err != nil {

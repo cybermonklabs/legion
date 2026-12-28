@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -235,9 +236,63 @@ func TestOneIDOverTheRouteAndTheHandOverStoresOneMessage(t *testing.T) {
 					if routeFirst || sender.routeKnowsItsRepeat {
 						again.requireOwnRepeat(t, "the second send", stored.EventID)
 					}
+					if held {
+						return
+					}
+					rig.claimed(t, holder, role, "INFRA")
+					awaitKeptHandoversIdle(t, rig.deps.delivery, role)
+					rig.one(t, contracts.LegacyAgentSubject(holder))
+					first().require(t, "the first send, once the role has a holder", http.StatusOK)
+					second().require(t, "the second send, once the role has a holder", http.StatusOK)
+					rig.one(t, contracts.LegacyAgentSubject(holder))
 				})
 			}
 		}
+	}
+}
+
+func TestACopyThatAnOlderListenerKeptReachesTheHolder(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "kept with no mark")
+	if _, err := keepRoleMessage(*rig.deps.delivery, passRole, item, bus.ForwardKeep(item.Topic, bus.Keep{})); err != nil {
+		t.Fatalf("keep the message as an older listener does: %v", err)
+	}
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	rig.awaitLaneDrained(t)
+	if got := rig.one(t, contracts.LegacyAgentSubject(passHolder)); got.EventID != item.EventID {
+		t.Fatalf("the holder was sent %+v, want the kept message", got)
+	}
+	rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).require(t, "the message again", http.StatusOK)
+}
+
+func TestAKeptMessageUnderAnIDThatAnotherMessageTookReachesTheHolder(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	key := "own-key-" + id.New()
+	taken := passEnvelope(passRole, "agent", passSender, key, "the first message")
+	rig.send(t, passOf(t, passSession(passSender, "INFRA"), taken)).require(t, "the first message", http.StatusOK)
+	rig.goesSilent()
+	other := passEnvelope(passRole, "agent", passSender, key, "another message under the same id")
+	kept := rig.send(t, passOf(t, passSession(passSender, "INFRA"), other)).require(t, "another message, for a silent holder", http.StatusAccepted)
+	if kept.taken.PayloadSummary != other.PayloadSummary {
+		t.Fatalf("the listener says it keeps %+v, want the message that was sent", kept.taken)
+	}
+	awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+	another := *rig.deps.delivery
+	another.dedupeCache, another.attemptCache = dedupe.New[bus.MsgKey](time.Minute), dedupe.New[bus.MsgKey](time.Minute)
+	t.Cleanup(another.dedupeCache.Stop)
+	t.Cleanup(another.attemptCache.Stop)
+	rig.deps.delivery = &another
+	rig.comesBack(t)
+	rig.awaitLaneDrained(t)
+	var texts []string
+	for _, item := range rig.forwards(t, passHolder) {
+		texts = append(texts, item.PayloadSummary)
+	}
+	if !slices.Equal(texts, []string{taken.PayloadSummary, other.PayloadSummary}) {
+		t.Fatalf("the holder was sent %q, want both messages", texts)
 	}
 }
 

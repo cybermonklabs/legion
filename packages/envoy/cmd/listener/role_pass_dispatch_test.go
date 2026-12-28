@@ -181,6 +181,27 @@ func TestAnEventUnderAMentionsKeyIsAnsweredWithTheMentionThatIsStored(t *testing
 	})
 }
 
+func TestAPublishersOwnMarkOfACallersKeyIsNotBelieved(t *testing.T) {
+	t.Parallel()
+	rig := newPassRig(t)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(passOther, "INFRA"), passOther), http.StatusOK, "the registration of an agent without the role")
+	item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message that names itself keyed")
+	message := &natsgo.Msg{Subject: contracts.LegacyAgentSubject(passOther), Data: marshalListenerEnvelope(t, item),
+		Header: natsgo.Header{bus.KeptKeyedHeader: {"true"}}}
+	if _, err := rig.harness.client.JS().PublishMsg(message, natsgo.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("publish the message with the mark: %v", err)
+	}
+	var kept []bus.StoredMessage
+	testwait.Eventually(t, "the relay to copy the message to the role's lane", func() bool {
+		var err error
+		kept, err = readStored(testwait.Context(t), rig.harness.client, bus.KeptRoleSubject(passRole))
+		return err == nil && len(kept) == 1
+	})
+	if kept[0].Keep.Keyed {
+		t.Fatal("the role's lane marks the copy as kept under its caller's key, and only its publisher said so")
+	}
+}
+
 func TestAnAgentThatIsMentionedAndHoldsTheRoleSeesTheMessageOnce(t *testing.T) {
 	t.Parallel()
 	for name, item := range map[string]contracts.Envelope{"a comment": passPost(passRole), "an event": passEvent(passRole)} {
