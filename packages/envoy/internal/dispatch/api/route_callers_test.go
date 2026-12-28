@@ -663,6 +663,14 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 	for _, identity := range []identity.Identity{identity.HeaderIdentity{}, identity.IAPIdentity{}} {
 		served := &server{deps: Deps{Identity: identity}}
 		gated = append(gated,
+			gatedRoute{served, "GET /api/v2/going-runs", []callerCase{
+				{why: "reading one's own history with a sign-in", caller: person, admitted: true},
+				{why: "a personal token holding person", caller: personToken, admitted: true},
+				{why: "approval scope does not prevent reading", caller: approveToken, admitted: true},
+				{why: "a personal token missing person", caller: scopelessToken, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+				{why: "the shared token lacks person", caller: shared, refusal: apicode.OAuthScopeRequired, challenge: personChallenge},
+				{why: "a pod has no personal grant", caller: podToken, dpop: true, refusal: apicode.RunNeedsPersonCredential},
+			}},
 			gatedRoute{served, "PUT /api/v2/going-runs/{id}/plan-review", []callerCase{
 				{why: "the signed-in person reviewing a plan", caller: person, admitted: true},
 				{why: "a personal token holding person and approve is no sign-in", caller: approveToken, refusal: apicode.OAuthScopeRequired},

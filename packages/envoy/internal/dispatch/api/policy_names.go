@@ -58,6 +58,7 @@ const (
 	callerExclusionRosterReader   = CallerExclusionRosterReader
 	callerThePerson               = CallerThePerson
 	callerPersonalCredential      = CallerPersonalCredential
+	callerRunHistory               = CallerRunHistory
 	callerAdmin                   = CallerAdmin
 	callerAdminApprove            = CallerAdminApprove
 	callerSettings                = CallerSettings

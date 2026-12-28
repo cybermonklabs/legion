@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -51,7 +52,9 @@ func candidateReadForTest(ctx context.Context, doer GoingDoer, name string, raw 
 	allowIssue := func(keys []string) (map[string]bool, error) {
 		return map[string]bool{"TEST-1": len(keys) == 1 && keys[0] == "TEST-1"}, nil
 	}
-	return (&server{}).goingReadCandidates(ctx, doer, name, raw, allowIssue)
+	return (&server{}).goingReadCandidates(ctx, doer, name, raw, allowIssue, func(string, []string) (bool, error) {
+		return false, errors.New("this fixture does not enumerate children")
+	})
 }
 
 func TestGoingCandidateReadsGrantNoWrite(t *testing.T) {
@@ -121,7 +124,7 @@ func TestGoingCandidateReadsUsePersonRoutes(t *testing.T) {
 			t.Fatalf("%s: %+v, %v", call.name, got, err)
 		}
 	}
-	got, err := (&server{}).goingPeopleCandidates(t.Context(), doer, "Ada", 2)
+	got, _, err := (&server{}).goingPeopleCandidates(t.Context(), doer, "Ada", 2)
 	if err != nil || got.Cut || !strings.Contains(string(got.Body), "ada@example.test") || !strings.Contains(string(got.Body), "byron@example.test") || strings.Contains(string(got.Body), "grace@example.test") || len(want) != 0 {
 		t.Fatalf("people candidates: %+v, %v; remaining reads %v", got, err, want)
 	}
@@ -146,6 +149,7 @@ func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
 	}
 	seedMember(t, database, deps, "bob", "full", "")
 	seedExec(t, database, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
+	var afterRead func()
 	readAs := func(login, tool string, arguments map[string]string) agentwire.CallAnswer {
 		t.Helper()
 		raw, err := json.Marshal(arguments)
@@ -157,7 +161,11 @@ func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
 			t.Fatalf("resolve %s: human=%t err=%v", login, human, err)
 		}
 		doer := candidateTestDoer(func(r *http.Request) (*http.Response, error) {
-			return dispatchRequest(t, handler, r.Method, r.URL.RequestURI(), nil, login).Result(), nil
+			res := dispatchRequest(t, handler, r.Method, r.URL.RequestURI(), nil, login)
+			if afterRead != nil {
+				afterRead()
+			}
+			return res.Result(), nil
 		})
 		ctx := withRequestViewer(server.requestContext(t.Context()), caller)
 		got, err := server.goingCandidateRead(ctx, doer, caller, tool, raw)
@@ -181,14 +189,20 @@ func TestGoingCandidateReadKeepsThePersonsProjectBoundary(t *testing.T) {
 		t.Fatalf("nonmember's document candidate read: status=%d, body=%s", got.Status, got.Body)
 	}
 	children := map[string]string{"ref": "dispatch://" + parent.Key + "/children"}
-	if got := readAs("alice", "dispatch_read", children); got.Status != http.StatusOK || !strings.Contains(string(got.Body), title) {
+	if got := readAs("alice", "dispatch_read", children); got.Status != http.StatusOK || !got.CompleteChildren || !strings.Contains(string(got.Body), title) {
 		t.Fatalf("owner does not see her private child: status=%d, body=%s", got.Status, got.Body)
 	}
 	got := readAs("bob", "dispatch_read", children)
 	var list struct{ Children []map[string]any }
-	if got.Status != http.StatusOK || json.Unmarshal(got.Body, &list) != nil || len(list.Children) != 1 ||
+	if got.Status != http.StatusOK || got.CompleteChildren || json.Unmarshal(got.Body, &list) != nil || len(list.Children) != 1 ||
 		list.Children[0]["title"] != visibleTitle || len(list.Children[0]) != 3 || strings.Contains(string(got.Body), issue.Key) {
 		t.Fatalf("nonmember should see only the public child without its subtree rollup: status=%d, body=%s", got.Status, got.Body)
+	}
+	afterRead = func() {
+		seedExec(t, database, "end read access during the candidate read", `update projects set owner='alice', visibility='private' where key='OPEN'`)
+	}
+	if got := readAs("bob", "dispatch_read", children); got.Status != http.StatusNotFound || len(got.Body) != 0 || got.CompleteChildren {
+		t.Fatalf("losing the parent's project after the detail read must hide the entire answer: %+v", got)
 	}
 }
 

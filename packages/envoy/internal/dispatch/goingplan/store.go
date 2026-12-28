@@ -63,6 +63,7 @@ type storedChange struct {
 	Tool      string                `json:"tool"`
 	Class     goingtools.WriteClass `json:"class"`
 	Arguments json.RawMessage       `json:"arguments"`
+	Automatic bool                  `json:"automatic,omitempty"`
 }
 
 func scanGoingPlanRow(row pgx.Row, plan *Plan) (Row, error) {
@@ -71,6 +72,7 @@ func scanGoingPlanRow(row pgx.Row, plan *Plan) (Row, error) {
 	err := row.Scan(&plan.Number, &plan.State, &plan.Summary, &plan.Version, &plan.Mode,
 		&r.Number, &r.State, &change, &r.Needs, &r.Observation)
 	r.Tool, r.Class, r.Arguments = change.Tool, change.Class, change.Arguments
+	r.Automatic = change.Automatic
 	return r, err
 }
 
@@ -130,7 +132,7 @@ func insertPlan(ctx context.Context, tx pgx.Tx, step int, input []byte, plan *Pl
 	}
 	rows := make([]storedRow, 0, len(plan.Rows))
 	for _, row := range plan.Rows {
-		rows = append(rows, storedRow{row.Number, storedChange{row.Tool, row.Class, row.Arguments}, row.Needs, row.State, row.Observation})
+		rows = append(rows, storedRow{row.Number, storedChange{row.Tool, row.Class, row.Arguments, row.Automatic}, row.Needs, row.State, row.Observation})
 	}
 	encoded, err := json.Marshal(rows)
 	if err != nil {

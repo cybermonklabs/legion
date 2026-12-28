@@ -107,7 +107,9 @@ func storedGoingReversalVisible(ctx context.Context, reader *planBackend, run st
 		if err != nil || !visible {
 			return false, err
 		}
+		protectGoingEffect(ctx, l.Effect)
 	}
+	protectGoingReversal(ctx, keys)
 	return true, nil
 }
 
@@ -118,7 +120,11 @@ func appendGoingReversalTargets(keys []string, l goingplan.Landing, receipt *goi
 		return nil, false
 	}
 	switch effect.Kind {
-	case "create", "claim", "field":
+	case "create", "claim", "field", "message":
+	case "document":
+		if effect.Artifact == "" || len(effect.Fields) != 1 || effect.Fields[0] != "document" {
+			return nil, false
+		}
 	case "suggestion":
 		if effect.Artifact == "" || effect.Comment == "" || len(effect.Fields) != 1 || effect.Fields[0] != "suggestion" {
 			return nil, false
@@ -179,14 +185,27 @@ func (s *server) reverseGoingRun(w http.ResponseWriter, r *http.Request) {
 	if !requireAbsentReversalBody(w, r) {
 		return
 	}
-	undone, err := s.undoGoingEffects(r.Context(), id, person, signIn)
+	if err := s.checkGoingReplay(r, person, id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			writeGoingRunNotFound(w, r)
+		} else {
+			s.writeHandlerError(w, r, err)
+		}
+		return
+	}
+	undone, err := s.undoGoingEffects(s.withGoingSignIn(r.Context(), signIn), id, person, signIn)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		writeGoingRunNotFound(w, r)
 	case err != nil:
 		s.writeHandlerError(w, r, err)
 	default:
-		WriteJSON(w, http.StatusOK, undone)
+		if err := s.releaseGoingReplay(r, person, id, func() error {
+			WriteJSON(w, http.StatusOK, undone)
+			return nil
+		}); err != nil {
+			s.writeGoingReadError(w, r, err)
+		}
 	}
 }
 
@@ -251,6 +270,8 @@ func (s *server) undoGoingEffects(ctx context.Context, id string, person model.A
 					return out, err
 				}
 				if stillVisible {
+					protectGoingEffect(ctx, targets[i].effect)
+					protectGoingReversal(ctx, keys[start:end])
 					lines = append(lines, line)
 				}
 			}
@@ -274,6 +295,13 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		if err := lockGoingWrites(ctx, tx, id); err != nil {
 			return err
 		}
+		state, _, err := goingrun.LockOwned(ctx, tx, id, model.CanonicalLogin(person.ID))
+		if err != nil {
+			return err
+		}
+		if !goingrun.Ended(state) {
+			return errorf(apicode.GoingRunNotEnded, "the run has not ended")
+		}
 		saved, err := receipt(ctx, tx)
 		if err != nil {
 			return err
@@ -283,7 +311,6 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		return nil
 	}
-	login := model.CanonicalLogin(person.ID)
 	for range 2 {
 		line.Fields = line.Fields[:0]
 		reader, err := s.goingPlanReader(ctx, pool, person)
@@ -307,17 +334,10 @@ func (s *server) undoGoingEffect(ctx context.Context, id string, person model.Ac
 		}
 		mutation.beforeIssue = prepare
 		mutation.keep = func(ctx context.Context, tx pgx.Tx, _ *goingplan.Effect, _ int) error {
-			state, _, err := goingrun.LockOwned(ctx, tx, id, login)
-			if err != nil {
-				return err
-			}
-			if !goingrun.Ended(state) {
-				return errorf(apicode.GoingRunNotEnded, "the run has not ended")
-			}
 			if err := goingplan.KeepReversal(ctx, tx, id, l, line); err != nil {
 				return err
 			}
-			if err := s.confirmGoingSignInOn(ctx, tx, signIn); err != nil {
+			if err := s.holdGoingAuthority(ctx, tx, id, person, signIn); err != nil {
 				return err
 			}
 			current, err := s.goingPlanReader(ctx, tx, person)
@@ -410,7 +430,7 @@ func (s *server) keepUnchangedGoingUndo(ctx context.Context, mutation *goingRout
 }
 
 func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingplan.Effect) error {
-	if effect.Kind == "suggestion" {
+	if effect.Kind == "suggestion" || effect.Kind == "document" {
 		if effect.Artifact == "" {
 			return planTargetRefusal()
 		}
@@ -425,7 +445,7 @@ func goingEffectVisible(ctx context.Context, reader *planBackend, effect *goingp
 }
 
 func goingReversalArtifactVisible(ctx context.Context, reader *planBackend, effect *goingplan.Effect) (bool, error) {
-	if effect.Kind != "suggestion" {
+	if effect.Kind != "suggestion" && effect.Kind != "document" {
 		return true, nil
 	}
 	err := goingEffectVisible(ctx, reader, effect)
@@ -438,6 +458,9 @@ func goingReversalArtifactVisible(ctx context.Context, reader *planBackend, effe
 
 func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run string, effect *goingplan.Effect, line *goingplan.UndoLine, targets *[]string) (goingplan.Call, *goingRouteMutation, error) {
 	m := &goingRouteMutation{item: effect.Item, fields: effect.Fields}
+	if effect.Kind == "document" {
+		return s.prepareDocumentUndo(ctx, reader, effect, line, m)
+	}
 	if effect.Kind == "suggestion" {
 		tool, ok := goingtools.Lookup("dispatch_suggest")
 		if !ok || effect.Comment == "" {
@@ -464,6 +487,10 @@ func (s *server) prepareGoingUndo(ctx context.Context, reader *planBackend, run 
 		return goingplan.Call{}, nil, err
 	}
 	m.sequence = &issue.LastSeq
+	if effect.Kind == "message" {
+		line.Fields = []goingplan.UndoField{{Field: "message", Message: "sent, not undone"}}
+		return goingplan.Call{}, m, nil
+	}
 	path := "/api/v2/issues/" + url.PathEscape(issue.Key)
 	values := goingIssueValues(issue, effect.Fields)
 	if effect.Kind == "claim" {
@@ -561,6 +588,74 @@ func goingSetDifference(a, b []string) []string {
 		}
 	}
 	return out
+}
+
+func (m *goingRouteMutation) keepDocument(ctx context.Context, tx pgx.Tx, before string, version int, token string) error {
+	if m.restoreDocument != nil {
+		return m.keep(ctx, tx, nil, http.StatusOK)
+	}
+	if version <= 0 || token == "" {
+		return errGoingMutation
+	}
+	return m.keep(ctx, tx, &goingplan.Effect{
+		Kind: "document", Item: m.documentIssue, Artifact: m.item, Fields: []string{"document"},
+		Before: map[string]json.RawMessage{"document": goingValue(before)},
+		After:  map[string]json.RawMessage{"document": goingValue(goingDocumentBase{Token: token, Version: version})},
+	}, http.StatusOK)
+}
+
+func (s *server) prepareDocumentUndo(ctx context.Context, reader *planBackend, effect *goingplan.Effect, line *goingplan.UndoLine, m *goingRouteMutation) (goingplan.Call, *goingRouteMutation, error) {
+	var before string
+	var after goingDocumentBase
+	if json.Unmarshal(effect.Before["document"], &before) != nil ||
+		json.Unmarshal(effect.After["document"], &after) != nil || after.Version <= 0 || after.Token == "" {
+		return goingplan.Call{}, nil, errGoingMutation
+	}
+	issue, artifact, err := reader.document(ctx, effect.Item, effect.Artifact)
+	if err != nil {
+		return goingplan.Call{}, nil, err
+	}
+	var version int
+	var writer *goingplan.UndoWriter
+	// The version's author array is a set, not a chronology. Settlement
+	// records the latest sender on the event; live writes use the pending row.
+	if err := reader.q.QueryRow(ctx, `select v.number,
+			case when pending.artifact_id is not null then pending.last_actor else (
+				select actor from events where issue_key=$2 and type='artifact.version'
+				and payload->>'artifact_id'=$1::text and payload->'version'->>'number'=v.number::text
+				and v.number > $3 order by seq desc limit 1
+			) end
+		from artifact_versions v left join doc_settlements_pending pending on pending.artifact_id=v.artifact_id
+		where v.artifact_id=$1::uuid order by v.number desc limit 1`,
+		artifact.ID, issue.Key, after.Version).Scan(&version, &writer); err != nil {
+		return goingplan.Call{}, nil, err
+	}
+	_, token, err := s.deps.Docs.TextWithToken(ctx, artifact.ID)
+	if err != nil {
+		return goingplan.Call{}, nil, err
+	}
+	if version != after.Version || token != after.Token {
+		field := keptGoingField("document", writer)
+		if writer == nil || writer.Kind == "system" && writer.ID == "document-settlement" {
+			field.By = nil
+			field.Message = "kept; the document changed and the latest editor is unknown"
+		}
+		line.Fields = []goingplan.UndoField{field}
+		m.sequence = &issue.LastSeq
+		return goingplan.Call{}, m, nil
+	}
+	tool, ok := goingtools.Lookup("dispatch_doc_edit")
+	if !ok || len(tool.Routes) != 1 || len(tool.Routes[0].UndoRoutes) != 1 {
+		return goingplan.Call{}, nil, errGoingMutation
+	}
+	method, path, ok := strings.Cut(tool.Routes[0].UndoRoutes[0], " ")
+	if !ok {
+		return goingplan.Call{}, nil, errGoingMutation
+	}
+	m.item, m.documentIssue, m.document, m.restoreDocument = artifact.ID, issue.Key, &after, &before
+	line.Fields = []goingplan.UndoField{undoneGoingField("document")}
+	return goingplan.Call{Method: method, Path: strings.ReplaceAll(path, "{id}", url.PathEscape(artifact.ID)),
+		Body: goingValue(editArtifactInput{Summary: "Undo the command's document edit", Precondition: &model.EditPrecondition{Document: after.Token}})}, m, nil
 }
 
 func keptGoingField(field string, by *goingplan.UndoWriter) goingplan.UndoField {

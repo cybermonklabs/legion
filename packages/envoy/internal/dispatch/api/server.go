@@ -5,11 +5,13 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -104,6 +106,9 @@ type AgentPublisher interface {
 // WriteDestinationResolver reads destinations for stored events without publishing them.
 // It can return partial destinations with an error.
 type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
+
+// CommandDelivery checks proposed events using the outbox's own routing logic.
+type CommandDelivery func(context.Context, store.Queryer, model.Event) (bool, error)
 
 type CIRecords = delivery.CIRecords
 
@@ -209,6 +214,7 @@ type Deps struct {
 	Envoy                    *envoy.Client
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
+	CommandReachesAgent      CommandDelivery
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
@@ -667,6 +673,7 @@ type DepsInput struct {
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
 	ResolveWriteDestinations WriteDestinationResolver
+	CommandReachesAgent      CommandDelivery
 	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
 	// DISPATCH_MERGE_WINDOW_REPOS, and none where the window does not run (cmd/dispatch's main):
 	// Deps.Attributor owes the window a read of an open pull request of one of them whose link an
@@ -923,6 +930,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Envoy:                        envoyClient,
 		Events:                       input.Events,
 		ResolveWriteDestinations:     input.ResolveWriteDestinations,
+		CommandReachesAgent:          input.CommandReachesAgent,
 		GitHub:                       github,
 		ResultsGitHub:                resultsGitHub,
 		GitHubConnections:            connections,
@@ -1176,6 +1184,7 @@ func (s *server) background() Background {
 	return Background{
 		Wait:             s.waitBackground,
 		ListenAgent:      s.listenAgentAtItsDirectory,
+		ListenWorkerTLS:  s.listenWorkerTLS,
 		ArmExit:          s.natsExit.arm,
 		SettleDeliveries: asSystemWork(s.settleOwedDeliveries),
 		EventHead:        s.eventFeedHead,
@@ -1204,8 +1213,10 @@ func (s *server) background() Background {
 type Background struct {
 	// Wait is the wait Register describes, for shutdown.
 	Wait func()
-	// ListenAgent binds the private socket the worker supervisor uses.
+	// ListenAgent binds a Unix socket for local protocol and supervisor tests.
 	ListenAgent func(runtime string) (*AgentListener, error)
+	// ListenWorkerTLS serves agent/v1 on a separate listener, never on the public HTTP mux.
+	ListenWorkerTLS func(net.Listener, tls.Certificate, WorkerTLSConfig) (*AgentListener, error)
 	// ArmExit starts the absolute deadline for any agent-stream join or queued publish.
 	// Call it once, before draining HTTP.
 	ArmExit func(time.Time)
@@ -1705,6 +1716,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// line is timed on the server's clock, which a test hands the Latency too, so the two read
 		// one clock.
 		served = timedAnswersReads(s.deps.AnswersLatency, served)
+	}
+	if strings.HasPrefix(route.Pattern, "/api/v2/going-runs") && route.Kind != kindStream && route.Method != http.MethodPost {
+		served = s.serveGoingResponse(served)
 	}
 	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock(), s.deps.Logger, s.deps.Shares)
 	// Just outside the access-log line, so the request's time on authentication is observed as
