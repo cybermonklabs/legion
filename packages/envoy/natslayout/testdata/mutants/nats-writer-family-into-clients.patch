@@ -5,8 +5,8 @@
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -598,7 +598,7 @@
- // daemons; and the kept lane's expiry notices, which CLIENTS' listeners write too.
+@@ -521,7 +521,7 @@
+ 
  func writerFamilies() []writerFamily {
  	families := []writerFamily{
 -		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},

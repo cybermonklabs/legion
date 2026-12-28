@@ -5,7 +5,7 @@
 # must fail: TestEachFamilysNamedWriterPublishesAndOthersAreRefused
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -601,7 +601,6 @@
+@@ -524,7 +524,6 @@
  		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
  		{FanoutAccount, native.MailboxStream, native.MailboxFencePrefix + ">"},
  		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},

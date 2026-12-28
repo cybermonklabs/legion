@@ -914,7 +914,7 @@ func TestNamesSystemSubject(t *testing.T) {
 	for name, grant := range grants {
 		require.NotEmpty(t, slices.Concat(grant.Publish, grant.Subscribe), name)
 		want := map[string][]string{
-			"HoldCensus()":  {natsgrant.HoldCensusConnz, natsgrant.HoldCensusAccountz, natsgrant.HoldCensusKick},
+			"HoldCensus()":  {"$SYS.REQ.SERVER.PING.CONNZ", "$SYS.REQ.SERVER.PING.ACCOUNTZ", "$SYS.REQ.SERVER.PING.JSZ", "$SYS.REQ.SERVER.*.KICK"},
 			"RoleService()": {"$SYS.REQ.USER.INFO"},
 			"RoleStorage()": {"$SYS.REQ.USER.INFO"},
 		}[name]
