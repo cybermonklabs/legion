@@ -80,8 +80,8 @@ func stopNeedsRelease(ctx context.Context, issue record.Issue) bool {
 	return ok && marked(issue.Key)
 }
 
-// fenced holds the members of the issue's tree whose claim of the stop already stood: the leave
-// leaves each as it stands, as the stop did, also one that has run again since on its own move.
+// fenced holds the members of the issue's tree the stop leaves as they stand: those whose claim of it
+// already stood, also one that has run again since on its own move, and those that joined after it.
 func (e *Engine) leaveCutting(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string, cutsTurn, holding bool, fenced map[string]bool, nativeRetros ...claim.Token) error {
 	if err := e.leaveSteps(ctx, tx, issue, status, by, cutsTurn, holding, fenced, nativeRetros); err != nil {
 		return err
@@ -855,6 +855,12 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		return err
 	}
 	stops := stopsWork(status)
+	var shown map[string]string
+	if status == record.DoneStatus {
+		if shown, err = e.shownStatuses(ctx, tx, members); err != nil {
+			return err
+		}
+	}
 	for _, member := range members {
 		if holding && (member.Key != root.Key && member.StoppedBy != "" || member.Key == root.Key && !stopNeedsRelease(ctx, root)) || fenced[member.Key] {
 			continue
@@ -879,11 +885,11 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		}
 		request := record.SuperviseRequest{Op: "end_session", CutsTurn: cutsTurn, Release: stops,
 			Reason: fmt.Sprintf("the tree of %s lingers", root.Key)}
-		if status == record.DoneStatus && member.Key != root.Key && member.DispatchStatus == record.DoneStatus {
-			// A member Dispatch shows done, as a done the daemon kept in verifying, has no work left once
-			// its root closed done, since Dispatch's verified close counted it done. Its claims are
-			// released now, as its own done close (leaveSteps) and stopMembers release them, not at the
-			// linger's expiry: until then its old run could still act.
+		if status == record.DoneStatus && member.Key != root.Key && shown[member.Key] == record.DoneStatus {
+			// A member Dispatch shows done by its newest observation, the issue row's or the blockers
+			// mirror's (R41), as a done the daemon kept in verifying, has no work left once its root
+			// closed done, since Dispatch's verified close counted it done. Its claims are released now,
+			// as its own done close and stopMembers release them, not at the linger's expiry.
 			request = record.SuperviseRequest{Op: "issue_close", Reason: leftReason(member.Key, record.DoneStatus)}
 		}
 		if err := e.superviseIssueClaims(ctx, tx, member, request, holding && member.Key == root.Key, keep...); err != nil {
@@ -908,6 +914,15 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 		if err := e.tellKeptTurns(ctx, tx, root, status, by, nil, plan.runningAgent(), worker); err != nil {
 			return err
 		}
+	}
+	var running []string
+	for _, member := range members {
+		if fenced[member.Key] {
+			running = append(running, member.Key)
+		}
+	}
+	if err := record.SpareThroughLinger(ctx, tx, root, running); err != nil {
+		return err
 	}
 	if err := e.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation}, until); err != nil {
 		return err
@@ -1088,11 +1103,11 @@ func (e *Engine) fenceStop(ctx context.Context, tx pgx.Tx, key string, in record
 // fenceStops claims the stop on each reached issue, and answers the ones whose claim it won and that
 // it releases (stopNeedsRelease): the open ones it marks and releases. A held issue is claimed too,
 // so a replay of this stop after the issue's own todo does not take it again. It also answers the
-// issues whose claim already stood.
+// issues whose claim already stood, and those that joined the tree after the stop (stopJoinedKeys).
 func (e *Engine) fenceStops(ctx context.Context, tx pgx.Tx, in record.StopInput, reached []record.Issue) ([]record.Issue, map[string]bool, error) {
 	reached = stopLeavesJoined(ctx, in.Issue, reached)
 	open := make([]record.Issue, 0, len(reached))
-	fenced := map[string]bool{}
+	fenced := stopJoinedKeys(ctx, in.Issue)
 	for _, issue := range reached {
 		won, err := e.fenceStop(ctx, tx, issue.Key, in)
 		if err != nil {
@@ -1402,9 +1417,19 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 	if err != nil {
 		return intake.Result{}, err
 	}
-	var closing []record.Issue
+	spared, err := record.SparedThroughLinger(ctx, tx, *issue)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	var closing, stays []record.Issue
 	var kept []string
+	running := map[string]bool{}
 	for _, member := range members {
+		if leftRunning(spared, member) {
+			running[member.Key] = true
+			continue
+		}
+		stays = append(stays, member)
 		if slices.ContainsFunc(retros, func(retro record.RunRetro) bool { return retro.Issue == member.Key }) {
 			kept = append(kept, member.Key)
 			continue
@@ -1419,14 +1444,14 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		closed = append(closed, "retrosOpen", kept)
 	}
 	e.logOnCommit(ctx, "workflow: linger closed the tree", closed...)
-	handed, err := e.unfinishedHandOvers(ctx, tx, *issue, members)
+	handed, err := e.unfinishedHandOvers(ctx, tx, *issue, stays)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.closeLinger(ctx, issue.Tree); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.store.EndTreeFlowRuns(ctx, tx, *issue, e.now(), "linger-closed"); err != nil {
+	if err := e.endTreeFlowRuns(ctx, tx, *issue, "linger-closed", running); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.warnKeptDecisionsOfAClosedTree(ctx, tx, *issue, handed); err != nil {
@@ -1438,6 +1463,10 @@ func (e *Engine) lingerExpired(ctx context.Context, tx pgx.Tx, fact intake.Linge
 		}
 	}
 	return intake.Result{}, nil
+}
+
+func leftRunning(spared map[string]bool, member record.Issue) bool {
+	return spared[member.Key] && member.StoppedBy == "" && record.InWorkflow(member)
 }
 
 func (e *Engine) checksTheLingerWaitsOn(ctx context.Context, tx pgx.Tx, tree string) ([]record.ProductionCheck, error) {
