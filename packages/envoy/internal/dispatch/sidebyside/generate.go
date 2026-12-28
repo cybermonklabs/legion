@@ -69,6 +69,9 @@ const (
 	StateClosedIssue     = "a closed issue"
 	StateAnsweredAsk     = "an answered ask"
 	StateFile            = "a file that is no document"
+	StateUnloadable      = "a document whose history does not load"
+	StateNewerContent    = "a document holding an element of a newer build"
+	StateOutsideSchema   = "a document outside the schema"
 )
 
 // DeclaredKinds are the kinds Generate makes for each route or names with the reason it cannot.
@@ -475,6 +478,14 @@ func (g *generator) repeatedKeys(held url.Values) {
 	}
 }
 
+// shapingKeys pick a page, a past time or a form of an answer, and narrow no list to some of its items.
+var shapingKeys = map[string]bool{
+	"limit": true, "offset": true, "after": true, "before": true, "cursor": true, "comments_before": true, "order": true, "by": true,
+	"as_of": true, "version": true, "version_from": true, "version_to": true, "versions": true,
+	"include": true, "exclude": true, "include_deleted": true, "view": true, "blocks": true, "download": true, "task-identities": true,
+	"artifacts": true, "referenced_by_count": true, "wait": true, "branch": true,
+}
+
 func (g *generator) noItem() {
 	if !g.reads() {
 		g.cannot(KindNoItem, "", "a write reads no list")
@@ -486,15 +497,22 @@ func (g *generator) noItem() {
 			return
 		}
 	}
-	var keys []string
+	var shaping, narrowing []string
 	for _, key := range g.of.Query {
-		keys = append(keys, key.Name)
+		if shapingKeys[key.Name] {
+			shaping = append(shaping, key.Name)
+		} else {
+			narrowing = append(narrowing, key.Name)
+		}
 	}
-	if len(keys) == 0 {
+	switch {
+	case len(narrowing) > 0:
+		g.cannot(KindNoItem, "", "a gap: the run holds no value that every item misses for "+strings.Join(narrowing, ", "))
+	case len(shaping) > 0:
+		g.cannot(KindNoItem, "", "none of its query keys narrows a list: "+strings.Join(shaping, ", "))
+	default:
 		g.cannot(KindNoItem, "", "it declares no query key but session")
-		return
 	}
-	g.cannot(KindNoItem, "", "the run knows none of its query keys as a filter with a value to miss: "+strings.Join(keys, ", "))
 }
 
 var (

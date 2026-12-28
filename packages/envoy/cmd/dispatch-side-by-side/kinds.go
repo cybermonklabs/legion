@@ -296,6 +296,9 @@ var refusalRequests = map[string][]refusalRequest{
 	"ISSUE_CLOSED":                {{kind: sidebyside.KindRefusal, detail: sidebyside.StateClosedIssue}},
 	"ASK_NOT_OPEN":                {{kind: sidebyside.KindRefusal, detail: sidebyside.StateAnsweredAsk}},
 	"NOT_DOCUMENT":                {{kind: sidebyside.KindRefusal, detail: sidebyside.StateFile}},
+	"DOCUMENT_UNLOADABLE":         {{kind: sidebyside.KindRefusal, detail: sidebyside.StateUnloadable}},
+	"DOC_NEWER_CONTENT":           {{kind: sidebyside.KindRefusal, detail: sidebyside.StateNewerContent}},
+	"DOC_SCHEMA":                  {{kind: sidebyside.KindRefusal, detail: sidebyside.StateOutsideSchema}},
 	"DOCUMENT_DELETED_SINCE_READ": {{kind: sidebyside.KindStale}},
 	"EARLIER_PAGE_REFUSED":        {{kind: sidebyside.KindStale}},
 }
@@ -320,9 +323,6 @@ var unmadeRefusals = map[string]string{
 	"KEY_COMMITTED":             "a server fault: it stopped after the write and before it kept the answer",
 	"REQUEST_BODY_UNREADABLE":   "a broken connection: the body ends before its length",
 	"FEATURE_OFF":               "a setting: the run's servers serve the feature",
-	"DOC_NEWER_CONTENT":         unsettled,
-	"DOC_SCHEMA":                unsettled,
-	"DOCUMENT_UNLOADABLE":       unsettled,
 	"BLOCK_INDEX_OWED":          "a race: the document's newest version awaits its block index, which each settle fills",
 	"PARENT_CONTENDED":          concurrent,
 	"CHECK_CONTENDED":           concurrent,
@@ -334,10 +334,7 @@ var unmadeRefusals = map[string]string{
 	"EDIT_LOST_TO_CONCURRENT_CHANGE": concurrent,
 }
 
-const (
-	unsettled  = "a stored document that this build cannot settle: after one, no settle of its world would end"
-	concurrent = "a race: another request changes the record while this one runs"
-)
+const concurrent = "a race: another request changes the record while this one runs"
 
 func whyNoRequestGets(refusal sidebyside.Refusal) (why string, gap bool) {
 	if why, known := unmadeRefusals[refusal.Code]; known {

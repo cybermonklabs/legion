@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
@@ -42,12 +43,7 @@ type sideBySideState struct {
 }
 
 var sideBySideStates = []sideBySideState{
-	{name: sidebyside.StateDeletedDocument, ready: deletedDocumentState, needs: func(mount callerMount) string {
-		if !strings.Contains(mount.pattern, "/artifacts/{") {
-			return noDocument
-		}
-		return ""
-	}},
+	{name: sidebyside.StateDeletedDocument, ready: deletedDocumentState, needs: needsDocument},
 	{name: sidebyside.StateSharedPrefix, ready: twinRecordState, needs: func(mount callerMount) string {
 		if recordKind(mount.pattern) == "" {
 			return "its path names no document, ask, comment or message by its id"
@@ -81,12 +77,21 @@ var sideBySideStates = []sideBySideState{
 		}
 		return ""
 	}},
-	{name: sidebyside.StateFile, ready: fileState, needs: func(mount callerMount) string {
-		if !strings.Contains(mount.pattern, "/artifacts/{") {
-			return noDocument
-		}
-		return ""
-	}},
+	{name: sidebyside.StateFile, ready: fileState, needs: needsDocument},
+	{name: sidebyside.StateUnloadable, needs: needsDocument, ready: spoiledDocumentState(func(t *testing.T, w *callerWorld, document string) {
+		t.Helper()
+		w.set(t, sidebyside.State{Evicted: document})
+		breakHistory(t, w.database, document)
+	})},
+	{name: sidebyside.StateNewerContent, needs: needsDocument, ready: spoiledDocumentState(injected(docs.API.InjectUnknownElementForTest))},
+	{name: sidebyside.StateOutsideSchema, needs: needsDocument, ready: spoiledDocumentState(injected(docs.API.InjectSchemaInvalidForTest))},
+}
+
+func needsDocument(mount callerMount) string {
+	if !strings.Contains(mount.pattern, "/artifacts/{") {
+		return noDocument
+	}
+	return ""
 }
 
 // inState sends the mount's valid request for a target in the state, and answers whether the target is
@@ -219,6 +224,62 @@ func fileState(t *testing.T, w *callerWorld, mount callerMount, built callerBuil
 	name := "file-" + uuid.NewString()[:8] + ".txt"
 	named, _ := besideDocument(t, mount, built, multipartRequest(t, w.handler, owner+"/artifacts", map[string]string{"name": name}, name, "text/plain", []byte("A file.\n"), "alice"))
 	return named, "", nil
+}
+
+// injected writes content that no build of this one's schema reads into a document's room, waits until the
+// document's settlement has passed it over, and closes the room.
+func injected(inject func(documents docs.API, ctx context.Context, document string) error) func(t *testing.T, w *callerWorld, document string) {
+	return func(t *testing.T, w *callerWorld, document string) {
+		t.Helper()
+		if err := inject(w.served.deps.Docs, t.Context(), document); err != nil {
+			t.Fatalf("write into the document %s: %v", document, err)
+		}
+		awaitQuietDatabase(t, w.database, false)
+		seedExec(t, w.database, "the document's owed settlement cleared", `delete from doc_settlements_pending where artifact_id = $1`, document)
+		w.set(t, sidebyside.State{Evicted: document})
+	}
+}
+
+// spoiledDocumentState makes a document beside the one the request names and spoils what is stored of it,
+// so that this build cannot read it, and then gives its stored updates back. It owes no settlement while
+// it is spoiled: this build makes none of such a document, and a settle waits for each one owed.
+func spoiledDocumentState(spoil func(t *testing.T, w *callerWorld, document string)) func(*testing.T, *callerWorld, callerMount, callerBuilt) (callerBuilt, string, func(*testing.T)) {
+	return func(t *testing.T, w *callerWorld, mount callerMount, built callerBuilt) (callerBuilt, string, func(*testing.T)) {
+		t.Helper()
+		owner := w.artifactOwner(t, mount, built)
+		if owner == "" {
+			return built, noDocument, nil
+		}
+		named, document := besideDocument(t, mount, built, dispatchRequest(t, w.handler, http.MethodPost, owner+"/artifacts", map[string]string{
+			"name": "spoiled-" + uuid.NewString()[:8] + ".md", "content": "# A document the run spoils\n\nIts one passage.\n",
+		}, "alice"))
+		awaitSettled(t, w.database, document.ID)
+		type update struct {
+			Version int64
+			Update  []byte
+		}
+		rows, err := w.database.Pool.Query(context.Background(), `select version, update from doc_updates where artifact_id = $1 order by version`, document.ID)
+		if err != nil {
+			t.Fatalf("list the updates of %s: %v", document.ID, err)
+		}
+		held, err := pgx.CollectRows(rows, pgx.RowToStructByPos[update])
+		if err != nil || len(held) == 0 {
+			t.Fatalf("read the updates of %s: %d of them, %v", document.ID, len(held), err)
+		}
+		spoil(t, w, document.ID)
+		return named, "", func(t *testing.T) {
+			t.Helper()
+			w.set(t, sidebyside.State{Evicted: document.ID})
+			// A rebuild has put one update of its own in the place of them all, and stays.
+			last := held[len(held)-1].Version
+			seedExec(t, w.database, "the updates that spoiled "+document.ID+" taken away", `delete from doc_updates spoiled where artifact_id = $1 and version > $2
+				and exists (select from doc_updates kept where kept.artifact_id = spoiled.artifact_id and kept.version = $2)`, document.ID, last)
+			for _, kept := range held {
+				seedExec(t, w.database, "an update of "+document.ID+" given back", `update doc_updates set update = $3 where artifact_id = $1 and version = $2 and update <> $3`,
+					document.ID, kept.Version, kept.Update)
+			}
+		}
+	}
 }
 
 // answeredAskState answers the target as alice, whom the drives' asks are asked of or by.

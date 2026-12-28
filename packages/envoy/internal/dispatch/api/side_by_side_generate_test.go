@@ -205,6 +205,7 @@ var noItem = map[string]string{
 	"waiting_on": "nobody@example.com", "author_session": "ses_side_by_side_none", "issue": "NOPE-9", "id": sidebyside.MissingID,
 	"approver": "nobody@example.com", "ref": "dispatch://NOPE-9/spec", "on": "dispatch://NOPE-9/spec", "check": "zz-none",
 	"commit": strings.Repeat("0", 40), "repository": "zz-none/zz-none", "delivery_session": "ses_side_by_side_none",
+	"repo": "zz-none/zz-none", "day": "2001-01-01",
 }
 
 // oddTexts are texts that a document, or an item's body, refuses.
@@ -563,6 +564,9 @@ func TestTheRecorderSendsEachKindOfRequestARouteDeclares(t *testing.T) {
 		edits + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedDocument:                    http.StatusGone,
 		edits + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateSharedPrefix:                       http.StatusConflict,
 		edits + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateClosedIssue:                        http.StatusConflict,
+		edits + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateUnloadable:                         http.StatusConflict,
+		edits + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateNewerContent:                       http.StatusConflict,
+		edits + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateOutsideSchema:                      http.StatusConflict,
 		edits + ": " + string(sidebyside.KindStale) + ": from an earlier page":                                    http.StatusConflict,
 		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateSharedPrefix:                     http.StatusConflict,
 		comment + ": " + string(sidebyside.KindRefusal) + ": " + sidebyside.StateDeletedPost:                      http.StatusConflict,

@@ -592,6 +592,36 @@ func TestAWriteThatTakesNoBodyIsSentOne(t *testing.T) {
 	}
 }
 
+// A read with no key that narrows its list has no item to miss, which is a fact of the route. A key that
+// does and has no value in the run is a gap, and the reason says so.
+func TestAReadWithNoItemToMissSaysWhetherThatIsAGap(t *testing.T) {
+	t.Parallel()
+	for want, query := range map[string]reflect.Type{
+		"it declares no query key but session": reflect.TypeFor[struct{}](),
+		"none of its query keys narrows a list: as_of, include": reflect.TypeFor[struct {
+			AsOf    string `query:"as_of"`
+			Include string `query:"include"`
+		}](),
+		"a gap: the run holds no value that every item misses for colour": reflect.TypeFor[struct {
+			AsOf   string `query:"as_of"`
+			Colour string `query:"colour"`
+		}](),
+	} {
+		of := readRoute()
+		of.Query = QueryKeys(query)
+		_, unmade := Generate(of, Template{Method: http.MethodGet, Target: "/api/v1/projects/TOUR/threads"}, Answer{Status: http.StatusOK})
+		var said []string
+		for _, missing := range unmade {
+			if missing.Kind == KindNoItem {
+				said = append(said, missing.Reason)
+			}
+		}
+		if !slices.Equal(said, []string{want}) {
+			t.Errorf("the read says %q, want %q", said, want)
+		}
+	}
+}
+
 func TestARequestTwoLayersRefuseIsMadeForEachPair(t *testing.T) {
 	t.Parallel()
 	of, valid := writeRoute(), writeTemplate()

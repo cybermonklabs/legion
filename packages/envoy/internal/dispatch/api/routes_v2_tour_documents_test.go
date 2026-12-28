@@ -480,12 +480,18 @@ func (tour *routeTour) unloadableDocument(t *testing.T) string {
 	document := tour.document(t)
 	awaitSettled(t, tour.database, document)
 	tour.set(t, sidebyside.State{Evicted: document})
-	seedExec(t, tour.database, "the document's owed settlement cleared", `delete from doc_settlements_pending where artifact_id = $1`, document)
-	corrupted, err := tour.database.Pool.Exec(context.Background(), `update doc_updates set update = '\xff'::bytea where artifact_id = $1`, document)
+	breakHistory(t, tour.database, document)
+	return document
+}
+
+// breakHistory leaves a document that no room holds with a history that does not load.
+func breakHistory(t *testing.T, database *store.Store, document string) {
+	t.Helper()
+	seedExec(t, database, "the document's owed settlement cleared", `delete from doc_settlements_pending where artifact_id = $1`, document)
+	corrupted, err := database.Pool.Exec(context.Background(), `update doc_updates set update = '\xff'::bytea where artifact_id = $1`, document)
 	if err != nil || corrupted.RowsAffected() == 0 {
 		t.Fatalf("corrupt the document's history: %d rows, %v", corrupted.RowsAffected(), err)
 	}
-	return document
 }
 
 func sameDocumentRow(t *testing.T, v1, v2 map[string]json.RawMessage, members []string) {
