@@ -36,9 +36,12 @@ type fullSession struct {
 	// the reader is on its way to old copies for it. reach is the newest copy of which it had a live text:
 	// it names it when it reads, since fan-out's number can lie behind by a batch.
 	have, reach uint64
-	known       bool
-	waits       bool
-	rights      string
+	// confirmed is the stored place that the session came with, and then the last copy whose receipt was answered.
+	// It can lie behind have: a session is let go before an answer came, or was told of copies that it has lost.
+	confirmed uint64
+	known     bool
+	waits     bool
+	rights    string
 }
 
 // fullOdd is what no sound run has.
@@ -195,7 +198,7 @@ func (s *fullSession) read(ctx context.Context, why string) {
 			return
 		}
 		if !s.known {
-			s.have, s.known = answer.Place, true
+			s.have, s.confirmed, s.known = answer.Place, answer.Place, true
 		}
 		if answer.Unknown {
 			s.run.odd.unknown.Add(1)
@@ -258,6 +261,7 @@ func (s *fullSession) confirm(ctx context.Context, number uint64) time.Time {
 	if answer.After.Seq < number {
 		s.run.event("the receipt of %s for copy %d leaves its place at %d", s.name, number, answer.After.Seq)
 	}
+	s.confirmed = number
 	return time.Now()
 }
 

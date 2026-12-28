@@ -4,6 +4,7 @@ package loadrun
 
 import (
 	"cmp"
+	"context"
 	"encoding/binary"
 	"errors"
 	"flag"
@@ -17,6 +18,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+	natsgo "github.com/nats-io/nats.go"
 )
 
 func TestFullFlags(t *testing.T) {
@@ -888,5 +892,62 @@ func TestFullTaken(t *testing.T) {
 	c := fullConfigOf(1, 1, 1)
 	if c.Look = 15 * time.Second; c.whole() {
 		t.Error("a full run takes a look after 15 seconds")
+	}
+}
+
+// TestFullBehind has a session come with a stored place, get a copy or not, and go again. Its stored place may not
+// lie before the one that it came with, nor before a copy whose receipt was answered.
+func TestFullBehind(t *testing.T) {
+	server, err := natsserver.NewServer(&natsserver.Options{Host: "127.0.0.1", Port: natsserver.RANDOM_PORT, NoLog: true, NoSigs: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	go server.Start()
+	defer server.Shutdown()
+	if !server.ReadyForConnections(10 * time.Second) {
+		t.Fatal("the server takes no connection")
+	}
+	nc := must(natsgo.Connect(server.ClientURL()))
+	defer nc.Close()
+	const came, copied = 90, 100
+	for _, row := range []struct {
+		name          string
+		gone          uint64
+		got, answered bool
+		place         uint64
+		behind        int
+	}{
+		{"it got a copy, and its receipt was answered", 0, true, true, copied, 0},
+		{"it was let go before its receipt was answered", 0, true, false, came, 0},
+		{"its receipt was answered, and the place is not stored", 0, true, true, came, 1},
+		{"it got nothing", 0, false, false, came, 0},
+		{"it got nothing, and its place went back", 0, false, false, came - 1, 1},
+		{"it was told of a gap, and confirmed nothing", came + 5, false, false, came, 0},
+	} {
+		r := fullRulesRun(t)
+		r.askWait, r.c.Lose = plainAskWait, math.MaxInt
+		ctx, letGo := context.WithCancel(t.Context())
+		read := must(nc.Subscribe(fullReadSubject, func(msg *natsgo.Msg) {
+			_ = msg.Respond(encodePlain(fullReadAnswer{Place: came, Gone: row.gone}))
+		}))
+		receipt := must(nc.Subscribe(fullReceiptSubject, func(msg *natsgo.Msg) {
+			if !row.answered {
+				letGo()
+				return
+			}
+			_ = msg.Respond(encodePlain(plainReceiptAnswer{After: plainMark{Seq: copied}}))
+		}))
+		s := &fullSession{run: r, name: r.c.name(7), nc: nc, caught: make(chan time.Time, 1)}
+		s.read(ctx, "connect")
+		if row.got {
+			s.take(ctx, []fullText{{Number: copied, Before: s.have}}, "live")
+		}
+		letGo()
+		if got := fullBehind(map[int]uint64{7: row.place}, map[int]*fullSession{7: s}); got != row.behind {
+			t.Errorf("%s: %d places lie behind, want %d; it has %d and confirmed %d", row.name, got, row.behind, s.have, s.confirmed)
+		}
+		if err := errors.Join(read.Unsubscribe(), receipt.Unsubscribe()); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

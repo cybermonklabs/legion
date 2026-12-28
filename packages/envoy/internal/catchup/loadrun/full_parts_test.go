@@ -1127,14 +1127,17 @@ func (r *fullRun) returned(part, phase string, sessions []int, within time.Durat
 	r.report(question, phase+": largest resident memory of the reader of old copies", float64(r.peak(began, until, "reader"))/(1<<30), "GiB")
 	r.report(question, phase+": largest resident memory of a replica", float64(r.peak(began, until, "replica"))/(1<<30), "GiB")
 	r.judgeReader(question, phase, began)
-	now := r.placesOf()
-	behind := 0
-	for _, session := range sessions {
-		if now[session] < back[session].have {
+	r.atMost(question, phase+": sessions whose stored place lies before the last copy that they confirmed", float64(fullBehind(r.placesOf(), back)), 0, "sessions")
+}
+
+// fullBehind counts the sessions whose stored place lies before the last copy that they confirmed.
+func fullBehind(places map[int]uint64, back map[int]*fullSession) (behind int) {
+	for session, s := range back {
+		if places[session] < s.confirmed {
 			behind++
 		}
 	}
-	r.atMost(question, phase+": sessions whose stored place lies before the last copy that they confirmed", float64(behind), 0, "sessions")
+	return behind
 }
 
 func (r *fullRun) bounds() (first, last uint64, err error) {
