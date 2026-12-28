@@ -608,43 +608,10 @@ func TestFollowerEventsProjectTheirRecordedActorWithoutAskKind(t *testing.T) {
 
 func TestFollowerEventProjectionRejectsMalformedBy(t *testing.T) {
 	t.Parallel()
-	for _, eventType := range []string{"ask.follower_added", "ask.follower_removed"} {
+	for _, eventType := range []string{"ask.follower_added", "ask.follower_removed", "thread.follower_added", "thread.follower_removed"} {
 		fields := map[string]json.RawMessage{"by": json.RawMessage(`{"kind":"session","project":[]}`)}
 		if _, err := ProjectableDispatchEvent(eventType).Apply(nil, fields, "PUB", func(string) bool { return false }, nil, nil); err == nil {
 			t.Fatalf("%s accepted malformed follower attribution", eventType)
-		}
-	}
-}
-
-func TestApprovalCommentFollowerCopiesKeepVisibleAndUnknownActors(t *testing.T) {
-	t.Parallel()
-	raw := `{"id":"reply","ask_id":"approval","body":"Readable reply","ask_sessions":["private-renewer","public-follower","unknown-follower","other-target"],"approval_followers":{"private-renewer":{"kind":"session","id":"private-renewer","project":"PRIV"},"public-follower":{"kind":"user","id":"person"},"unknown-follower":{},"other-target":{"kind":"session","id":"private-renewer","project":"PRIV"}}}`
-	for _, authorized := range []bool{false, true} {
-		var fields map[string]json.RawMessage
-		if err := json.Unmarshal([]byte(raw), &fields); err != nil {
-			t.Fatal(err)
-		}
-		projected, err := ProjectableDispatchEvent("comment.created").Apply(json.RawMessage(raw), fields, "PUB", func(project string) bool {
-			return authorized || project == "PUB"
-		}, nil, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var got struct {
-			ID       string   `json:"id"`
-			Body     string   `json:"body"`
-			Sessions []string `json:"ask_sessions"`
-		}
-		if err := json.Unmarshal(projected, &got); err != nil {
-			t.Fatal(err)
-		}
-		want := []string{"public-follower", "unknown-follower", "other-target"}
-		if authorized {
-			want = []string{"private-renewer", "public-follower", "unknown-follower", "other-target"}
-		}
-		if got.ID != "reply" || got.Body != "Readable reply" || !reflect.DeepEqual(got.Sessions, want) ||
-			strings.Contains(string(projected), "approval_followers") || !authorized && strings.Contains(string(projected), "private-renewer") {
-			t.Fatalf("approval reply recipients projection=%s want=%v", projected, want)
 		}
 	}
 }

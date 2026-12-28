@@ -8,6 +8,7 @@ body: |-
   A session that only the request's `actor` names can follow itself, also when Dispatch has never seen it, unless Dispatch holds that session and the caller cannot see it.
   While the Envoy listener does not answer, adding another session whose id only the listener's session list could show gets `503 ENVOY_UNAVAILABLE` or `503 ENVOY_REFILLING`.
   Removing a session that the caller cannot see answers `404 FOLLOWER_NOT_FOUND`, and the session stays following.
+  A follower list also leaves out an agent that follows only through entries of its own whose writer Dispatch hides from the reader.
   The followers of a question or a comment thread leave out each session that the reader cannot see, also one that the reader added.
   This holds in both Inboxes, references, event lists, live events and replays.
 time: 2026-12-27T09:20:00Z
