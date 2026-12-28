@@ -2,7 +2,8 @@
 --
 -- Adds to each other table with an issue the foreign key that holds the copied project to the issue's. NOT VALID
 -- reads no stored row: the server validates the keys once it runs. Writers of these tables wait until the commit,
--- and readers do not. The tables are locked first, in the order in which one write takes them.
+-- and readers do not. This takes all of its locks at once and waits for none: where a table is held, the runner
+-- starts it again.
 set local lock_timeout = '500ms';
 
 lock table public.issues,
@@ -20,7 +21,8 @@ lock table public.issues,
     public.issue_role_session_holders,
     public.related_checks,
     public.user_issue_state,
-    public.write_suggestions in share row exclusive mode;
+    public.write_suggestions
+    in share row exclusive mode nowait;
 
 alter table public."check_results" add constraint "check_results_issue_key_row_security_fkey" foreign key ("issue_key", "project_key") references public."issues" ("key", "project_key") on delete cascade not valid;
 alter table public."handoffs" add constraint "handoffs_issue_key_row_security_fkey" foreign key ("issue_key", "project_key") references public."issues" ("key", "project_key") on delete cascade not valid;
