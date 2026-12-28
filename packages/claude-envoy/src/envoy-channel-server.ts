@@ -4052,10 +4052,11 @@ export async function runEnvoyChannelServer(): Promise<void> {
           //   withdrawn: drop the event (do NOT retry)
           //
           // Error categories from host-abi deliver():
-          //   NO_SUBSCRIBER  — no subscriber connected. Nak so NATS
+          //   STANDALONE     — explicit standalone registration
+          //                    (deliveryMode: "standalone"). Bypass the
+          //                    dispatch gate, fall through to TurnDelivery.
+          //   NO_SUBSCRIBER  — subscriber unavailable. Nak so NATS
           //                    redelivers when the subscriber connects.
-          //                    Only explicit standalone (HostCleanup33's
-          //                    everSubscribed=false) may bypass.
           //   SUBSCRIBER_DISCONNECTED — was connected, now dropped. Nak.
           //   DUPLICATE_DELIVERY — event already in flight. Nak.
           //   other — unexpected handler failure. Nak.
@@ -4092,11 +4093,17 @@ export async function runEnvoyChannelServer(): Promise<void> {
                 return "nak"
               }
             } catch (err) {
-              // NO_SUBSCRIBER: nak so NATS redelivers when the subscriber
-              // connects. Only explicit standalone (never subscribed)
-              // should bypass, which requires HostCleanup33's everSubscribed
-              // tracking — until then, always nak.
-              return "nak"
+              if (err instanceof HostAbiDeliveryError && err.code === "STANDALONE") {
+                // Explicit standalone registration (deliveryMode: "standalone").
+                // The host declared no subscriber will handle person turns.
+                // Fall through to TurnDelivery without the dispatch gate.
+                acceptedBody = rendered.content
+              } else {
+                // NO_SUBSCRIBER (subscriber unavailable), SUBSCRIBER_DISCONNECTED,
+                // DUPLICATE_DELIVERY, or unexpected error. Nak so NATS redelivers
+                // when the subscriber connects.
+                return "nak"
+              }
             }
           }
 

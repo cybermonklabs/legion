@@ -197,3 +197,33 @@ export function parseDisposition(result: unknown): PersonTurnDisposition | undef
   }
   return undefined;
 }
+
+// ---- Host-abi lifecycle types (from HostInterface 6013526d) ----
+// These types are defined here locally so the dispatch plugin can use
+// them without depending on host-abi source changes that HostCleanup33
+// owns. When the host-abi package exports these, switch to re-exports.
+
+/**
+ * Delivery mode for host-abi registration.
+ *   - "subscriber": the registrant subscribes to person-turn events
+ *   - "standalone": the host runs without a subscriber; deliver()
+ *     rejects with STANDALONE code
+ */
+export type HostAbiDeliveryMode = "subscriber" | "standalone";
+
+/**
+ * Lifecycle event types pushed by the host-abi server to watchers.
+ *   - "registered": a subscriber registered for this session
+ *   - "unregistered": the subscriber unregistered
+ *   - "generation_replaced": the session's generation changed
+ */
+export type HostAbiLifecycleType = "registered" | "unregistered" | "generation_replaced";
+
+/** A lifecycle event pushed from the host-abi server. */
+export interface HostAbiLifecycleEvent {
+  readonly type: HostAbiLifecycleType;
+  readonly generation: number;
+}
+
+/** Handler for lifecycle events from watchSession. */
+export type HostAbiLifecycleHandler = (event: HostAbiLifecycleEvent) => void;

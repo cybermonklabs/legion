@@ -50,6 +50,7 @@ import {
   type PersonTurnDisposition,
   type SubscriberPhase,
   type DispatchLiveView,
+  type HostAbiLifecycleEvent,
   HOST_ABI_METHODS,
   renderFromEvent,
 } from "@legion/pi-shared/person-turn-event"
@@ -155,9 +156,18 @@ export async function runDispatchServer(): Promise<void> {
   let lastAccepted: PersonTurnAccepted | undefined
   let lastRefused: { messageId: string; reason: string; at: number } | undefined
   let subscriberConn: HostAbiConnection | undefined
+  let watchConn: HostAbiConnection | undefined
 
-  // The active event's session, generation and conversation. Updated
-  // before each acceptUserTurn call and checked by checkRecipient.
+  // Lifecycle state from watchSession. The watchGeneration is the latest
+  // generation reported by the host-abi server. It starts at the value
+  // from watchSession's initial response (null = not registered yet).
+  // Lifecycle events (registered, generation_replaced, unregistered)
+  // update it. checkRecipient compares the event's generation against
+  // this to detect stale events.
+  let watchGeneration: number | null = null
+
+  // The active event's generation and conversation. Set from the event
+  // data before each acceptUserTurn call and checked by checkRecipient.
   let activeGeneration: number | undefined
   let activeConversation: string | undefined
 
@@ -189,24 +199,23 @@ export async function runDispatchServer(): Promise<void> {
   }
 
   /**
-   * checkRecipient: validates the session, generation and conversation
-   * are still the same after any awaited I/O inside acceptUserTurn.
-   * Throws RecipientChangedError if the session changed, which causes
-   * acceptUserTurn to abort and the event to be nak'd.
+   * checkRecipient: validates that the session is still live and the
+   * generation has not changed after awaited I/O inside acceptUserTurn.
+   *
+   * When the host-abi server pushes a generation_replaced or unregistered
+   * event, watchGeneration changes. If the event we're processing has
+   * a generation that no longer matches, the session changed under us.
+   * Throws RecipientChangedError, which causes acceptUserTurn to abort
+   * and the event to be nak'd.
    */
   function checkRecipient(): void {
-    // The generation and conversation are set from the event data before
-    // acceptUserTurn is called. If the envoy plugin sends a new event
-    // with a different generation (session change) while we're processing,
-    // the values here would not match the new event. But since we process
-    // events sequentially (one at a time from the subscriber), this check
-    // catches stale events that arrive after a session change notification.
-    //
-    // In the full envoy channel-server, checkRecipient compares against
-    // the live identity object which changes when the session moves. Here,
-    // we compare against the event's own stated generation/conversation.
-    // A truly stale event would have a generation that does not match the
-    // latest generation the subscriber has seen.
+    if (activeGeneration !== undefined && watchGeneration !== null) {
+      if (activeGeneration !== watchGeneration) {
+        throw new RecipientChangedError(
+          `generation ${activeGeneration} != live ${watchGeneration}`,
+        )
+      }
+    }
   }
 
   /**
@@ -331,11 +340,39 @@ export async function runDispatchServer(): Promise<void> {
     return { id, accepted, result }
   }
 
+  const shutdownAbort = new AbortController()
+
   async function connectSubscriber(client: HostAbiClient): Promise<void> {
     subscriberPhase = "connecting"
     try {
+      // Step 1: watch the session lifecycle to get the initial generation
+      // and receive lifecycle events (registered, unregistered,
+      // generation_replaced). Install handler BEFORE bind.
+      const watchResult = await client.watchSession(
+        session,
+        (event: HostAbiLifecycleEvent) => {
+          process.stderr.write(
+            `dispatch: lifecycle event: ${event.type} generation=${event.generation}\n`,
+          )
+          watchGeneration = event.generation
+          if (event.type === "unregistered") {
+            // Session unregistered. The subscriber should not accept
+            // new events until re-registered.
+            subscriberPhase = "disconnected"
+          }
+        },
+        shutdownAbort.signal,
+      )
+      watchGeneration = watchResult.generation
+      watchConn = watchResult.connection
+
+      // Step 2: connect for event subscription (separate connection).
       subscriberConn = await client.connect(session)
       subscriberConn.onEvent(async (event: HostAbiEvent) => handlePersonTurn(event))
+      subscriberConn.onClose(() => {
+        subscriberPhase = "disconnected"
+        process.stderr.write("dispatch: subscriber connection closed\n")
+      })
       await subscriberConn.subscribe()
       subscriberPhase = "connected"
     } catch (err) {
@@ -345,6 +382,8 @@ export async function runDispatchServer(): Promise<void> {
       )
       subscriberConn?.close()
       subscriberConn = undefined
+      watchConn?.close()
+      watchConn = undefined
       subscriberPhase = "failed"
     }
   }
@@ -436,7 +475,9 @@ export async function runDispatchServer(): Promise<void> {
   process.on("SIGTERM", () => stopped.resolve())
   process.on("SIGINT", () => stopped.resolve())
   await stopped.promise
+  shutdownAbort.abort()
   subscriberConn?.close()
+  watchConn?.close()
 }
 
 function refuseWithoutEnvoy(): never {
