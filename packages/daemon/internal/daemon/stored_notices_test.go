@@ -311,6 +311,12 @@ func rowOf(t *testing.T, c storedNoticeCase) int64 {
 // be refused again without end, and the architect's next start names them. A request for changes and
 // an approval that a person's newer approval has replaced do not come back, and a newer answer to
 // the same ask stays.
+//
+// Once the tree was admitted again, the clear has deleted the gates that could tell what was
+// replaced: the answer and the request for changes come back, whatever followed them, and the
+// approval does not, since the admission keeps the one that stands. A next change is no new
+// admission, and the approval comes back. Where no design step is gated, no approval replaces a
+// request, and none is owed.
 func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 	t.Parallel()
 	t.Run("a notice that names no decision", func(t *testing.T) {
@@ -370,6 +376,46 @@ func TestTheDaemonEndsAnExpiredOrARefusedNotice(t *testing.T) {
 			c.ends(reason)
 			c.owes(reason, record.KeptApproval{}, newer)
 		})
+		for _, row := range []struct {
+			name                        string
+			gated, replaced, readmitted bool
+		}{
+			{"once its tree was admitted again", true, false, true},
+			{"once its tree was admitted again, after a newer approval", true, true, true},
+			{"with no gated design step, after a newer approval", false, true, false},
+			{"with no gated design step, once its tree was admitted again", false, false, true},
+			{"with no gated design step, once its tree was admitted again, after a newer approval", false, true, true},
+		} {
+			t.Run("a catch-up, "+reason+" "+row.name, func(t *testing.T) {
+				t.Parallel()
+				c := newPublishedCatchUp(t)
+				c.told()
+				c.settled()
+				if !row.gated {
+					c.gates()
+				}
+				if row.replaced {
+					c.approve(9)
+				}
+				if row.readmitted {
+					c.generation()
+					c.write("clear the tree for its new admission", func(ctx context.Context, tx pgx.Tx) error {
+						return c.runner.engine.ClearTreeGeneration(ctx, tx, "INFRA-12", 1, c.clock)
+					})
+				}
+				c.ends(reason)
+				c.owes(reason, record.KeptApproval{}, c.answer, c.changes)
+			})
+		}
+		t.Run("a catch-up, "+reason+" once its root went on to its next change", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.told()
+			c.settled()
+			c.generation()
+			c.ends(reason)
+			c.owes(reason, c.approval, c.answer, c.changes)
+		})
 	}
 }
 
@@ -415,8 +461,7 @@ func newPublishedCatchUp(t *testing.T) *publishedCatchUp {
 			Seq: 8, Artifact: "artifact-spec", Version: 8},
 		approval: record.KeptApproval{Step: record.DesignStepSpec, Artifact: "artifact-spec", Approved: 7, Latest: 8}}
 	c.root(phase.Implementing, "in_progress")
-	c.runner.engine = workflow.New(c.runner.records, workflow.Config{Project: "infra", Repositories: testRepositories,
-		Steps: []record.DesignStep{record.DesignStepSpec}, Clock: func() time.Time { return c.clock }}, quietLogger(), workflowtest.Core)
+	c.gates(record.DesignStepSpec)
 	c.approve(c.approval.Approved)
 	c.write("keep the decisions and the approval, and queue the catch-up that names them", func(ctx context.Context, tx pgx.Tx) error {
 		for _, decision := range []record.ParkedDecision{c.answer, c.changes} {
@@ -444,6 +489,19 @@ func newPublishedCatchUp(t *testing.T) *publishedCatchUp {
 	}
 	c.run(c.connect(), c.handler())
 	return c
+}
+
+func (c *publishedCatchUp) gates(steps ...record.DesignStep) {
+	c.runner.engine = workflow.New(c.runner.records, workflow.Config{Project: "infra", Repositories: testRepositories,
+		Steps: steps, Clock: func() time.Time { return c.clock }}, quietLogger(), workflowtest.Core)
+}
+
+func (c *publishedCatchUp) generation() {
+	c.t.Helper()
+	c.write("raise the root's generation", func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, "update issues set generation = generation + 1 where key = 'INFRA-12'")
+		return err
+	})
 }
 
 func (c *publishedCatchUp) approve(version int) {
@@ -500,8 +558,8 @@ func (c *publishedCatchUp) owes(reason string, approval record.KeptApproval, dec
 			claimed = id
 		}
 	default:
-		if queued := c.queued(); queued != 0 {
-			c.t.Errorf("the outbox holds %d rows once it was refused, want none", queued)
+		if queued := catchUpRows(c.t, c.pool, "INFRA-12"); len(queued) != 0 {
+			c.t.Errorf("the outbox holds %d catch-ups once it was refused, want none", len(queued))
 		}
 	}
 	for i := range decisions {

@@ -14,12 +14,15 @@ body: |-
   notice ended undelivered: Envoy reported it <reason>`; any other reason is logged once and changes
   nothing. A catch-up that ends this way gives back the decisions and the approval that it named,
   also when the daemon had already recorded them as told: after `expired` one new catch-up names
-  them where the architect can hear it now, and else, as after `recipient_refused`, the architect's
-  next start does. An `expired` or `recipient_refused` notice about another send of the daemon's own
-  (a key beginning `legion-outbox:`, `legion-answer:` or `legion-update-ask:`) ends nothing and
-  writes one warning. The daemon now keeps the key it published a notice under for 7 days, not 72
-  hours. A stored notice with no `Nats-Msg-Id`, or whose body does not decode, is given up as
-  undecodable.
+  them where the architect can hear it now, and else, as after `recipient_refused`, the
+  architect's next start does. A decision that a newer approval has replaced does not come back
+  while the tree is in the run that sent the catch-up. Once the tree was admitted again, every
+  request for changes and every answer comes back, and the approval does not: the admission has
+  already kept the one that stands. An `expired` or `recipient_refused` notice about another send
+  of the daemon's own (a key beginning `legion-outbox:`, `legion-answer:` or `legion-update-ask:`)
+  ends nothing and writes one warning. The daemon now keeps the key it published a notice under
+  for 7 days, not 72 hours. A stored notice with no `Nats-Msg-Id`, or whose body does not decode,
+  is given up as undecodable.
 time: 2026-12-12T20:29:03Z
 custom:
     Issue: pr9239

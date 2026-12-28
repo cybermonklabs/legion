@@ -315,6 +315,6 @@ func (r *outbox) unreadKept(ctx context.Context, reported reportedNotice, reason
 		if err != nil {
 			return err
 		}
-		return engine.ReturnUnreadKept(ctx, tx, reported.issue, named, reason != listenerwire.ReasonRecipientRefused, r.now().UTC())
+		return engine.ReturnUnreadKept(ctx, tx, reported.issue, reported.notice.CatchUp.Generation, named, reason != listenerwire.ReasonRecipientRefused, r.now().UTC())
 	})
 }
