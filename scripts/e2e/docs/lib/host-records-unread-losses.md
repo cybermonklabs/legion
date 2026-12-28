@@ -3,14 +3,16 @@
 `unreadLosses` lets mail expire while no listener runs, for any host that supplies how it stops, starts, handles a message and counts its recorded losses.
 The `unread-losses` schedule of the [relay proof](../host-records-relay.md) runs it on each host.
 
-The listener cannot say whose such mail was, so it tells one notice for each position of a session.
+The listener cannot say whose such mail was, so one notice stands until the session takes its next message or starts again after a stop.
 The schedule therefore requires three things:
 
-- The first loss is told once, and its notice says that more messages can be lost until the session takes its next one.
+- The first loss is told, and its notice says that more messages can be lost until then.
 
-- A second loss with no handled message between the two brings no notice of its own, since the first one covers it.
+- A second loss before the session has taken a message is told once more, at the latest after the message that the session takes next.
 
-- A third loss, after a handled message, is told.
-  This is the control: a host or a listener that stops telling losses after the first one fails here.
+- A third loss is told in the same way.
+  A host or a listener that stops telling losses after an earlier one fails here.
+
+After the second and the third loss the session takes one more message, and then the number of notices must still be two and three.
 
 A quiet session can also be told of such mail, so this schedule has no quiet control; `two-losses-quiet-control` has it.
