@@ -93,6 +93,7 @@ func Extract(r io.Reader, root string) error {
 	defer dir.Close()
 	archive := tar.NewReader(r)
 	var dirs []*tar.Header
+	var links []string
 	for {
 		header, err := archive.Next()
 		if errors.Is(err, io.EOF) {
@@ -123,6 +124,7 @@ func Extract(r io.Reader, root string) error {
 			if err := dir.Symlink(header.Linkname, name); err != nil {
 				return err
 			}
+			links = append(links, name)
 			continue
 		case tar.TypeReg:
 			file, err := dir.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -154,6 +156,21 @@ func Extract(r io.Reader, root string) error {
 		}
 		if err := dir.Chtimes(name, header.ModTime, header.ModTime); err != nil {
 			return err
+		}
+	}
+	// Each link's target passed alone, but a link may lead through another (a -> ., b -> a/..), so
+	// each link is followed through the written tree, by the path a server's files take.
+	base, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
+	for _, name := range links {
+		target, err := filepath.EvalSymlinks(filepath.Join(root, name))
+		if err != nil {
+			return fmt.Errorf("the stores' archive holds a link %q that leads to no file it holds: %w", filepath.ToSlash(name), err)
+		}
+		if rel, err := filepath.Rel(base, target); err != nil || !filepath.IsLocal(rel) {
+			return fmt.Errorf("the stores' archive holds a link %q to %s, which is not under its root", filepath.ToSlash(name), target)
 		}
 	}
 	if _, err := dir.Stat(AppliedFile); err != nil {

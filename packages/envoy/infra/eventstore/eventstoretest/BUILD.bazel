@@ -23,9 +23,11 @@ go_test(
     srcs = [
         "archive_test.go",
         "claim_test.go",
+        "export_test.go",
+        "quorum_test.go",
     ],
+    embed = [":eventstoretest"],
     deps = [
-        ":eventstoretest",
         "//packages/envoy/internal/testwait",
         "@com_github_stretchr_testify//require",
     ],

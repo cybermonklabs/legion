@@ -78,11 +78,11 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	source.ready(t)
 	source.exec(t, "default", "", eventstoretest.CreateDatabase)
 	caughtUp(t, source)
-	waitCtx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
-	defer cancel()
-	wait := exec.CommandContext(waitCtx, eventstore.KeeperWaitCommand(eventstoretest.KeeperHosts)[0], eventstore.KeeperWaitCommand(eventstoretest.KeeperHosts)[1:]...)
-	out, err := wait.CombinedOutput()
-	require.NoError(t, err, "a member of the ensemble joins its quorum: %s", out)
+	testwait.Until(t, "the ensemble this test started to hold the Keeper addresses and join its quorum", func() (struct{}, bool) {
+		quorum, err := eventstoretest.InQuorum(t.Context(), stores)
+		require.NoError(t, err)
+		return struct{}{}, quorum
+	})
 	// A replica's server exits when no Keeper answers it at start (its replicated access storage), so
 	// each replica starts after the quorum.
 	writer := launchServer(t, binary, filepath.Join(stores, eventstoretest.ReplicaDir(1)), eventstoretest.ReplicaFiles(1, backup, backupUsers).WithoutMerges())

@@ -47,22 +47,31 @@ func TestExtractWritesBackWhatArchiveWrote(t *testing.T) {
 
 func TestExtractWritesNothingOutsideItsRoot(t *testing.T) {
 	t.Parallel()
-	for name, entries := range map[string][]tar.Header{
-		"a name out of the root": {{Name: "../outside", Typeflag: tar.TypeReg, Mode: 0o644}},
-		"a link out of the root": {{Name: "source/data/out", Typeflag: tar.TypeSymlink, Linkname: "../../../outside"}},
-		"an absolute link":       {{Name: "source/data/out", Typeflag: tar.TypeSymlink, Linkname: "/tmp"}},
+	const outside = "not under its root"
+	for name, c := range map[string]struct {
+		entries []tar.Header
+		fails   string
+	}{
+		"a name out of the root": {[]tar.Header{{Name: "../outside", Typeflag: tar.TypeReg, Mode: 0o644}}, outside},
+		"a link out of the root": {[]tar.Header{{Name: "source/data/out", Typeflag: tar.TypeSymlink, Linkname: "../../../outside"}}, outside},
+		"an absolute link":       {[]tar.Header{{Name: "source/data/out", Typeflag: tar.TypeSymlink, Linkname: "/tmp"}}, outside},
+		"a link out of the root through another link": {[]tar.Header{
+			{Name: "alias", Typeflag: tar.TypeSymlink, Linkname: "."},
+			{Name: "source", Typeflag: tar.TypeSymlink, Linkname: "alias/.."},
+		}, outside},
+		"a link to no file": {[]tar.Header{{Name: "source/data/gone", Typeflag: tar.TypeSymlink, Linkname: "store"}}, "leads to no file"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var archive bytes.Buffer
 			writer := tar.NewWriter(&archive)
-			for _, header := range entries {
+			for _, header := range c.entries {
 				require.NoError(t, writer.WriteHeader(&header))
 			}
 			require.NoError(t, writer.Close())
 			parent := t.TempDir()
 			root := filepath.Join(parent, "root")
 			require.NoError(t, os.Mkdir(root, 0o755))
-			require.ErrorContains(t, eventstoretest.Extract(&archive, root), "not under its root")
+			require.ErrorContains(t, eventstoretest.Extract(&archive, root), c.fails)
 			_, err := os.Lstat(filepath.Join(parent, "outside"))
 			require.ErrorIs(t, err, os.ErrNotExist)
 		})

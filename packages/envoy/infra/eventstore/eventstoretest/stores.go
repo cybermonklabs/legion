@@ -141,8 +141,9 @@ func (f ServerFiles) NativePort() int { return eventstore.NativePort + f.Offset 
 // test, so no row was an hour old while it ran. Every table of the store is replicated, and a
 // replicated table selects no merge while its queue holds max_replicated_merges_in_queue merges
 // and mutations (StorageReplicatedMergeTree::mergeSelectingTask), so with 0 no row expires while
-// the test counts, backs up and restores rows. The test's checks read no merge: a
-// ReplacingMergeTree count it compares is read with FINAL or left out.
+// the test counts, backs up and restores rows. No check of the test needs a merge: the only
+// ReplacingMergeTree table the stores fill is legion_schema_versions, which the row counts leave
+// out and the test reads with FINAL.
 const noMerges = "<merge_tree><max_replicated_merges_in_queue>0</max_replicated_merges_in_queue></merge_tree>"
 
 // WithoutMerges is f with noMerges, for a server the test starts from the built stores.
@@ -266,30 +267,77 @@ func KeeperPortsFree() error {
 	return nil
 }
 
-// InQuorum reports whether a member of the ensemble at KeeperHosts answers mntr as its leader or
-// a follower, as eventstore.KeeperWaitCommand asks, without the host's shell tools.
-func InQuorum(ctx context.Context) bool {
-	for _, host := range KeeperHosts {
-		dialer := net.Dialer{Timeout: 5 * time.Second}
-		conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(eventstore.KeeperPort)))
-		if err != nil {
-			continue
-		}
-		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-		_, err = io.WriteString(conn, "mntr")
-		var answer []byte
-		if err == nil {
-			answer, err = io.ReadAll(conn)
-		}
-		_ = conn.Close()
-		if err == nil && inQuorum.Match(answer) {
-			return true
-		}
+// InQuorum reports whether the ensemble this run started under root holds KeeperHosts and has a
+// quorum: each address answers envi as the Keeper whose working directory is KeeperDir(id) under
+// root (KeeperCommand), and a member answers mntr as its leader or a follower, as
+// eventstore.KeeperWaitCommand asks, without the host's shell tools. A Keeper of another run at an
+// address is an error, so a run never takes another ensemble's quorum for its own.
+func InQuorum(ctx context.Context, root string) (bool, error) {
+	addresses := make([]string, len(KeeperHosts))
+	for i, host := range KeeperHosts {
+		addresses[i] = net.JoinHostPort(host, strconv.Itoa(eventstore.KeeperPort))
 	}
-	return false
+	return inQuorumAt(ctx, root, addresses)
 }
 
-var inQuorum = regexp.MustCompile(`(?m)^zk_server_state[[:space:]]+(leader|follower)$`)
+// inQuorumAt is InQuorum with Keeper server i+1 at addresses[i].
+func inQuorumAt(ctx context.Context, root string, addresses []string) (bool, error) {
+	quorum := false
+	for i, address := range addresses {
+		want, err := filepath.EvalSymlinks(filepath.Join(root, KeeperDir(i+1)))
+		if err != nil {
+			return false, err
+		}
+		envi, err := fourLetters(ctx, address, "envi")
+		if err != nil {
+			return false, nil
+		}
+		dir := keeperDir.FindSubmatch(envi)
+		if dir == nil {
+			return false, nil
+		}
+		if got := filepath.Clean(string(dir[1])); got != want {
+			return false, fmt.Errorf("the Keeper at %s runs from %s, not from %s, where this run started it: a Keeper of another run holds the address", address, got, want)
+		}
+		mntr, err := fourLetters(ctx, address, "mntr")
+		if err == nil && inQuorum.Match(mntr) {
+			quorum = true
+		}
+	}
+	return quorum && ctx.Err() == nil, nil
+}
+
+// fourLetters sends Keeper's four-letter command to address and returns its answer, within ctx.
+func fourLetters(ctx context.Context, address, command string) ([]byte, error) {
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", address)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	deadline := time.Now().Add(5 * time.Second)
+	if end, ok := ctx.Deadline(); ok && end.Before(deadline) {
+		deadline = end
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return nil, err
+	}
+	if _, err := io.WriteString(conn, command); err != nil {
+		return nil, err
+	}
+	answer, err := io.ReadAll(conn)
+	if err == nil {
+		err = ctx.Err()
+	}
+	return answer, err
+}
+
+var (
+	inQuorum  = regexp.MustCompile(`(?m)^zk_server_state[[:space:]]+(leader|follower)$`)
+	keeperDir = regexp.MustCompile(`(?m)^user\.dir=(.+)$`)
+)
 
 func holderOf(dir, host string) int {
 	text, err := os.ReadFile(filepath.Join(dir, host))
@@ -498,8 +546,16 @@ func Build(ctx context.Context, binary, root string) (Applied, error) {
 	if err != nil {
 		return applied, err
 	}
-	if err := await(ctx, started[0], "a member of the Keeper ensemble to join its quorum", InQuorum); err != nil {
+	var foreign error
+	if err := await(ctx, started[0], "a member of the Keeper ensemble to join its quorum", func(ctx context.Context) bool {
+		quorum, err := InQuorum(ctx, root)
+		foreign = err
+		return quorum || err != nil
+	}); err != nil {
 		return applied, err
+	}
+	if foreign != nil {
+		return applied, foreign
 	}
 	writer := ReplicaFiles(1, "", "")
 	writerProcess, err := startServer(filepath.Join(root, ReplicaDir(1)), writer)
