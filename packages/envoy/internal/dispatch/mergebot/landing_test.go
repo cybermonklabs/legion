@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -568,19 +569,26 @@ func logLines(logs string, parts ...string) []string {
 
 const noTrailers = "has invalid Train-Run or Train-Member trailers"
 
-// GitHub can auto-merge on the check post before the bot sends its squash message.
-// Its commit lacks the required trailers. A squash whose answer was lost still has them.
+// A found squash with a malformed Train footer cannot use the same recovery path as a squash without Train trailers.
 func TestMergeBotLandsDirectSayingWhichMergesCarryNoTrailers(t *testing.T) {
-	t.Run("auto-merge", func(t *testing.T) {
+	t.Run("auto-merge with a malformed trailer", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		staging := r.first(t)
 		run := fmt.Sprintf("build:%s/%d", staging.ID, staging.Pushes[0].N)
 		g.autoMerge[2] = true
+		g.onMerge = func() {
+			if g.pulls[2].mergeCommit != g.main {
+				return
+			}
+			commit := g.commits[g.main]
+			commit.Message += "\n\nTrain-Run: wrong-run"
+			g.commits[g.main] = commit
+		}
 		r.step(t)
 		failure := landingFailure(t, r)
 		if landed(t, r) || !slices.Contains(g.calls, "auto-merge #2") ||
 			!strings.Contains(failure, "#2's squash "+g.pulls[2].mergeCommit+" "+noTrailers+" for run "+run) {
-			t.Fatalf("auto-merge without trailers was not refused: failure=%q calls=%v", failure, g.calls)
+			t.Fatalf("auto-merge with a malformed footer was not refused: failure=%q calls=%v", failure, g.calls)
 		}
 	})
 	t.Run("answer lost", func(t *testing.T) {
@@ -817,15 +825,20 @@ func TestMergeBotLandsDirectCountingAMergeAlreadyDoneAsItsOwn(t *testing.T) {
 	}
 }
 
-func TestMergeBotLandsDirectRejectingAutoMergeWithoutTrailers(t *testing.T) {
+func TestMergeBotLandsDirectCountingAnAutoMergeOnItsPostAsItsOwn(t *testing.T) {
 	t.Run("main at the auto-merge", func(t *testing.T) {
 		r, g := newLandingRig(t)
 		g.autoMerge[2] = true
 		r.step(t)
-		want := []string{"merge #1 head-1", "merge #2 head-2"}
-		if got := g.merges(); !slices.Equal(got, want) || landed(t, r) ||
-			!strings.Contains(landingFailure(t, r), noTrailers) || !slices.Contains(g.calls, "auto-merge #2") {
+		want := []string{"merge #1 head-1", "merge #2 head-2", "merge #3 head-3", "merge #4 head-4"}
+		if got := g.merges(); !slices.Equal(got, want) || !landed(t, r) ||
+			landingFailure(t, r) != "" || !slices.Contains(g.calls, "auto-merge #2") {
 			t.Fatalf("auto-merge: merges=%v want %v staging=%+v failure=%q calls=%v", got, want, r.first(t), landingFailure(t, r), g.calls)
+		}
+		actions, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil || len(actions) != 4 || actions[1].Action != mergebot.MergeFoundDone ||
+			actions[1].ConfirmedAt.IsZero() || actions[1].Layers[0].Commit != g.pulls[2].mergeCommit {
+			t.Fatalf("auto-merge was not confirmed from the tested head and parent: actions=%+v err=%v", actions, err)
 		}
 	})
 	t.Run("main moved past the auto-merge", func(t *testing.T) {
@@ -844,6 +857,63 @@ func TestMergeBotLandsDirectRejectingAutoMergeWithoutTrailers(t *testing.T) {
 			t.Fatalf("auto-merge then a push: merges=%v staging=%+v failure=%q", got, r.first(t), landingFailure(t, r))
 		}
 	})
+}
+
+func TestMergeBotRetriesUnconfirmedSquashesWhenGitReturns(t *testing.T) {
+	for _, tc := range []struct {
+		name, git  string
+		stack      bool
+		applied    []int
+		firstMerge string
+	}{
+		{name: "missing_git", applied: []int{1}, firstMerge: "merge #1 head-1"},
+		{name: "failing_git", git: "#!/bin/sh\nexit 19\n", applied: []int{1}, firstMerge: "merge #1 head-1"},
+		{name: "lost_stack_reply_with_missing_git", stack: true, applied: []int{1, 2}, firstMerge: "merge-async #2 head-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stack []int
+			if tc.stack {
+				stack = []int{1, 2}
+			}
+			r, g := newLandingRig(t, stack...)
+			g.loseStack = tc.stack
+			staging, path := r.first(t), os.Getenv("PATH")
+			dir := t.TempDir()
+			if tc.git != "" {
+				if err := os.WriteFile(filepath.Join(dir, "git"), []byte(tc.git), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("PATH", dir)
+			r.step(t)
+			rows, err := r.s.Merges(t.Context(), stagingRepo, staging.ID)
+			if err != nil || len(rows) != 1 || !rows[0].ConfirmedAt.IsZero() || rows[0].Refused != "" ||
+				rows[0].Action != mergebot.MergeSuccessPosted || !slices.Equal(g.applied, tc.applied) ||
+				!slices.Equal(g.merges(), []string{tc.firstMerge}) || landingFailure(t, r) != "" ||
+				!r.first(t).EndedAt.IsZero() || !strings.Contains(r.logs.String(), "git interpret-trailers") {
+				t.Fatalf("unable to read Git should leave the squash unconfirmed for retry: rows=%+v err=%v applied=%v failure=%q calls=%v logs=%s",
+					rows, err, g.applied, landingFailure(t, r), g.calls, r.logs.String())
+			}
+			t.Setenv("PATH", path)
+			r.step(t)
+			if !landed(t, r) || !slices.Equal(g.applied, []int{1, 2, 3, 4}) || landingFailure(t, r) != "" {
+				t.Fatalf("landing did not resume after Git returned: staging=%+v failure=%q calls=%v", r.first(t), landingFailure(t, r), g.calls)
+			}
+		})
+	}
+}
+
+func TestMergeBotCountsAStackFoundDoneWithoutTrainTrailers(t *testing.T) {
+	r, g := newLandingRig(t, 1, 2)
+	g.loseStack = true
+	g.stackMessage = func(int, string) string { return "" }
+	r.step(t)
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if !landed(t, r) || err != nil || len(rows) != 3 || rows[0].Action != mergebot.MergeFoundDone ||
+		rows[0].ConfirmedAt.IsZero() || rows[0].Layers[0].Commit != "squash-1-of-1" || rows[0].Layers[1].Commit != "squash-2-of-2" {
+		t.Fatalf("stack squashes at the tested heads and expected parents were not confirmed: rows=%+v err=%v failure=%q calls=%v",
+			rows, err, landingFailure(t, r), g.calls)
+	}
 }
 
 func TestMergeBotLandsDirectCheckingMainsTreeAfterTheLastMerge(t *testing.T) {
@@ -967,6 +1037,9 @@ func TestMergeBotReadsOnlyTheAcceptedRunAndTestedMember(t *testing.T) {
 		want               bool
 	}{
 		{"legacy run", prefix + "41\nTrain-Member: #3 head-3", "41", stack[1:], true},
+		{"dash_title", "--- Fix things (#3)\n\nTrain-Run: 41\nTrain-Member: #3 head-3", "41", stack[1:], true},
+		{"extra_member_after_divider", "Fix things (#3)\n\nTrain-Run: 41\nTrain-Member: #3 head-3\n---\nTrain-Member: #9 head-9\nSigned-off-by: Fixture Coworker <coworker@example.invalid>", "41", stack[1:], false},
+		{"unknown_train_trailer", prefix + "41\nTrain-Member: #3 head-3\nTrain-Extra: not part of this train", "41", stack[1:], false},
 		{"stack members", prefix + build + members, build, stack, true},
 		{"stack_with_signoff", prefix + build + members + "\nSigned-off-by: Fixture Coworker <coworker@example.invalid>", build, stack, true},
 		{"signoff_with_an_extra_train_member", prefix + build + members + "\nSigned-off-by: Fixture Coworker <coworker@example.invalid>\nTrain-Member: #4 head-4", build, stack, false},
@@ -1035,20 +1108,19 @@ func TestMergeBotLandTrailersAgreeWithGit(t *testing.T) {
 	}
 	var accepted, refused, mismatches int
 	for i, item := range corpus {
-		cmd := exec.CommandContext(t.Context(), "git", "interpret-trailers", "--parse")
+		cmd := exec.CommandContext(t.Context(), "git", "interpret-trailers", "--parse", "--no-divider")
 		cmd.Dir = dir
 		cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"}
 		cmd.Stdin = strings.NewReader(item.text)
 		out, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("git interpret-trailers --parse: %v", err)
+			t.Fatalf("git interpret-trailers --parse --no-divider: %v", err)
 		}
 		var train strings.Builder
 		for line := range strings.SplitAfterSeq(string(out), "\n") {
 			key, value, _ := strings.Cut(line, ":")
-			switch strings.ToLower(key) {
-			case "train-run", "train-member":
-				train.WriteString(strings.ToLower(key) + ":" + value)
+			if key := strings.ToLower(key); strings.HasPrefix(key, "train-") {
+				train.WriteString(key + ":" + value)
 			}
 		}
 		want := train.String() == wantTrain

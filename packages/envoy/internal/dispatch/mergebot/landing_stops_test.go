@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"regexp"
 	"slices"
@@ -110,15 +111,19 @@ func (s stagingRead) Staging(context.Context, string, uuid.UUID) (mergebot.Stagi
 }
 
 // The sweep can see an auto-merge after the success post's answer was lost.
-// Missing trailers or an unreadable staging never give it authority to confirm.
 func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
-	for _, read := range []string{"read", "read fails", "staging gone"} {
+	for _, read := range []string{"read", "without train trailers", "read fails", "staging gone"} {
 		t.Run(read, func(t *testing.T) {
 			r, g := newLandingRig(t)
 			g.onPost = func(post githubapp.CheckRunPost) {
 				if post.HeadSHA == "head-2" && post.Conclusion == "success" && !g.pulls[2].merged {
 					g.record("auto-merge #2")
-					g.apply(2)
+					sha := g.apply(2)
+					if read == "read" {
+						commit := g.commits[sha]
+						commit.Message += "\n\nTrain-Member: #2 wrong-head"
+						g.commits[sha] = commit
+					}
 				}
 			}
 			g.failPostAt["head-2"] = true
@@ -144,12 +149,15 @@ func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
 			r.b.Modes[stagingRepo] = mergebot.ModeLand
 			r.step(t)
 			want := []string{"success_posted confirmed=true #1@head-1=squash-1-of-1", "failure_posted confirmed=false #2@head-2=squash-2-of-2"}
-			if read == "read fails" {
+			switch read {
+			case "without train trailers":
+				want[1] = "found_done confirmed=true #2@head-2=squash-2-of-2"
+			case "read fails":
 				want[1] = "merge confirmed=false #2@head-2="
 				if !strings.Contains(r.logs.String(), "staging read failed") {
 					t.Fatalf("the sweep did not report the staging read error: %s", r.logs.String())
 				}
-			} else {
+			default:
 				actions, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
 				if err != nil || len(actions) != 2 {
 					t.Fatalf("read the actions after the sweep: %+v %v", actions, err)
@@ -166,6 +174,41 @@ func TestMergeBotLandsDirectSettlingAnAutoMergeAfterAStop(t *testing.T) {
 				t.Fatalf("journal after the sweep =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 			}
 		})
+	}
+}
+
+func TestMergeBotSettlementChecksLaterJournalRowsWhenGitIsMissing(t *testing.T) {
+	r, g := newLandingRig(t)
+	staging := r.first(t)
+	for i, member := range staging.Members[:2] {
+		id, err := r.s.IntendMerge(t.Context(), stagingRepo, staging.ID, []mergebot.Member{member}, g.main)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.s.PostedSuccess(t.Context(), id); err != nil {
+			t.Fatal(err)
+		}
+		g.checks[member.Head] = "success"
+		if i == 0 {
+			g.mergeOutside(member.Number)
+		}
+	}
+	if _, err := r.s.DiscardStaging(t.Context(), stagingRepo, staging.ID, "process stopped before confirmation"); err != nil {
+		t.Fatal(err)
+	}
+	holdNewStagings(r)
+	path := os.Getenv("PATH")
+	t.Setenv("PATH", t.TempDir())
+	r.step(t)
+	want := []string{"success_posted confirmed=false #1@head-1=", "failure_posted confirmed=false #2@head-2="}
+	if got := journal(t, r); !slices.Equal(got, want) || g.check("head-1") != "success" || g.check("head-2") != "failure" {
+		t.Fatalf("unable to read the first squash prevented the next settlement: journal=%v want=%v calls=%v logs=%s", got, want, g.calls, r.logs.String())
+	}
+	t.Setenv("PATH", path)
+	r.step(t)
+	want[0] = "found_done confirmed=true #1@head-1=squash-1-of-1"
+	if got := journal(t, r); !slices.Equal(got, want) {
+		t.Fatalf("the first squash did not settle after Git returned: journal=%v want=%v calls=%v", got, want, g.calls)
 	}
 }
 

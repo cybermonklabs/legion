@@ -306,6 +306,21 @@ func TestMergeBotJustInTimeCheckCountsAStackPrefixWhenThe202IsLost(t *testing.T)
 	}
 }
 
+func TestMergeBotJustInTimeCheckRejectsAWrongTrailerOnAFoundStackPrefix(t *testing.T) {
+	r, g := newLandingRig(t, 2, 3)
+	r.b.Writes = lostStackAnswer{landingGitHub: g, afterLower: func(string) {
+		squash := g.commits[g.main]
+		squash.Message = "Lower layer\n\nTrain-Member: #2 wrong-head"
+		g.commits[g.main] = squash
+	}}
+	r.step(t)
+	rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+	if err != nil || len(rows) != 2 || !rows[1].ConfirmedAt.IsZero() || !g.pulls[2].merged || g.pulls[3].merged ||
+		!strings.Contains(landingFailure(t, r), "#2's squash "+g.pulls[2].mergeCommit+" "+noTrailers) {
+		t.Fatalf("the found lower layer did not refuse its wrong trailer: rows=%+v err=%v failure=%q calls=%v", rows, err, landingFailure(t, r), g.calls)
+	}
+}
+
 func TestMergeBotJustInTimeCheckFindsAStackDoneWhenThe202IsLost(t *testing.T) {
 	for _, change := range []string{"none", "parent", "head"} {
 		t.Run(change, func(t *testing.T) {

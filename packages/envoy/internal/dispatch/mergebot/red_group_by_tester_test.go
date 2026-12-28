@@ -124,6 +124,11 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		g.members = 1
 		r.recordGroup(t)
 		g.autoMerge[1] = true
+		g.onMerge = func() {
+			commit := g.commits[g.main]
+			commit.Message += "\n\nTrain-Run: wrong-run"
+			g.commits[g.main] = commit
+		}
 		r.step(t)
 		started := r.first(t)
 		finish(started, testerBuildFailure(testerUnrelatedTarget, "z/z.go"))
@@ -562,7 +567,7 @@ func TestMergeBotStageRecoveryRejectsAnInvalidFinalSquashTrailer(t *testing.T) {
 	}
 	records.beforeConfirm = nil
 	commit := g.commits[landed]
-	commit.Message = "Squash without the train trailers"
+	commit.Message = "Squash with the wrong run\n\nTrain-Run: wrong-run"
 	g.commits[landed] = commit
 	r.b.Modes[stagingRepo] = mergebot.ModeStage
 	r.step(t)
@@ -571,7 +576,7 @@ func TestMergeBotStageRecoveryRejectsAnInvalidFinalSquashTrailer(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(actions) != len(started.Members) || !actions[len(actions)-1].ConfirmedAt.IsZero() || landingFailure(t, r) == "" {
-		t.Fatalf("stage recovery confirmed a squash without its trailers: actions=%+v failure=%q", actions, landingFailure(t, r))
+		t.Fatalf("stage recovery confirmed a squash with the wrong run: actions=%+v failure=%q", actions, landingFailure(t, r))
 	}
 }
 

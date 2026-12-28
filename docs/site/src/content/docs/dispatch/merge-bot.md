@@ -697,12 +697,11 @@ each unit not merged yet it:
    carries one `Train-Run` line and one `Train-Member` line for each layer in stack order. GitHub lands one squash
    commit per layer, in stack order. The bot makes no call for a lower layer, and reads the request
    at each later step until GitHub answers `merged` or `failed`. Before confirming a unit, the
-   bot parses each layer's squash footer with `git interpret-trailers --parse`. Dispatch requires
-   `git` on its `PATH` for this step. The `Train-Run` and `Train-Member` trailers must name
-   the staging run and the unit's full list at the tested heads, in stack order. Other Git
-   trailers, such as `Signed-off-by`, may appear in that footer. A missing, extra or reordered
-   train trailer keeps the squash unconfirmed and stops the landing. The same check applies
-   after a restart and during rollback, including a squash GitHub auto-merged on the check post.
+   bot parses each layer's squash footer with `git interpret-trailers --parse --no-divider`.
+   If `git` is missing or fails, the bot leaves the squash unconfirmed and retries. A squash
+   returned by the bot's direct merge call must carry the exact `Train-Run` and ordered
+   `Train-Member` trailers for the unit. Other Git trailers, such as `Signed-off-by`, may share
+   the footer. [A merge found done](#a-merge-found-done) can have no Train trailers.
    A stack's unit in a repository that `DISPATCH_MERGE_BOT_STACKS` does not name stops the landing
    as `stack_not_proven` before posting success on its heads. Rollback posts failure on them.
 
@@ -746,6 +745,11 @@ the commit of the layer below. This covers a merge whose answer the bot lost, an
 auto-merge made as soon as the bot's success posted. GitHub refuses the bot's call for a pull
 request that is merged already, and the bot then applies the same rule. The journal confirms the
 unit's row with each layer's squash commit, as `found_done`, and the landing goes on from it.
+A squash can count without Train trailers when the bot has a journal row that names the tested
+heads and records the parent before the success post. A refusal of a squash returned by the direct
+merge call stays in the journal through recovery.
+If a squash found done carries any `Train-*` trailer, it must carry exactly the expected Train
+run and ordered members. The same rule applies when the bot settles the journal after a restart.
 If only the lowest layers merged at their tested heads on that commit chain, they count as the
 bot's merges and keep their checks. The landing stops and the unmerged layers go back for another
 test. A merge at another head or on another parent does not count as the bot's.

@@ -9,5 +9,5 @@ func LandMessageForTest(s Staging, m Member) string { return landMessage(s, m) }
 
 // HasLandTrailersForTest checks the run and ordered members used to confirm a squash.
 func HasLandTrailersForTest(ctx context.Context, message, run string, members ...Member) (bool, error) {
-	return hasLandTrailers(ctx, message, run, members...)
+	return hasLandTrailers(ctx, message, run, false, members...)
 }

@@ -187,7 +187,7 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 	if merged == 0 {
 		return unitOpen, "", pulls, nil
 	}
-	parent := mergeParent(merges, unit, mainAt)
+	parent, action := mergeParent(merges, unit, mainAt)
 	run, commits, reason, err := l.ownMerge(ctx, unit, pulls, layers, parent)
 	if err != nil {
 		return unitOpen, "", nil, err
@@ -199,20 +199,24 @@ func (l *landing) landed(ctx context.Context, merges []MergeAction, unit []Membe
 			}
 		}
 	}
-	if run < len(unit) {
-		return unitPartial, layers[run-1].Commit, nil, nil
-	}
-	reason, err = invalidLandTrailers(ctx, l.s, layers, commits)
+	reason, err = invalidLandTrailers(ctx, l.s, layers, commits, action.ID != 0 && action.RefusedKind != RefusedMergedOutside)
 	if err != nil {
 		return unitOpen, "", nil, err
 	}
 	if reason != "" {
-		if l.s.Verdict == StagingLands {
-			if _, _, err := l.journalled(ctx, merges, unit, parent); err != nil {
+		if l.s.Verdict == StagingLands && action.ID == 0 {
+			id, _, err := l.journalled(ctx, merges, unit, parent)
+			if err != nil {
+				return unitOpen, "", nil, err
+			}
+			if err := l.store.RefuseMerge(ctx, id, RefusedMergedOutside, "unconfirmed merge: "+reason); err != nil {
 				return unitOpen, "", nil, err
 			}
 		}
 		return unitStopped, "", nil, l.fail(ctx, reason)
+	}
+	if run < len(unit) {
+		return unitPartial, layers[run-1].Commit, nil, nil
 	}
 	id, found, err := l.journalled(ctx, merges, unit, parent)
 	if err != nil {
@@ -233,7 +237,7 @@ func confirmedIn(merges []MergeAction, unit []Member) (MergeAction, bool) {
 	return merges[i], true
 }
 
-func invalidLandTrailers(ctx context.Context, s Staging, layers []MergeLayer, commits []Commit) (string, error) {
+func invalidLandTrailers(ctx context.Context, s Staging, layers []MergeLayer, commits []Commit, allowMissing bool) (string, error) {
 	run := landRun(s)
 	members := make([]Member, len(layers))
 	for i, layer := range layers {
@@ -241,7 +245,7 @@ func invalidLandTrailers(ctx context.Context, s Staging, layers []MergeLayer, co
 	}
 	for i, commit := range commits {
 		layer := layers[i]
-		ok, err := hasLandTrailers(ctx, commit.Message, run, members...)
+		ok, err := hasLandTrailers(ctx, commit.Message, run, allowMissing, members...)
 		if err != nil {
 			return "", fmt.Errorf("read Train trailers from #%d's squash %s: %w", layer.Number, layer.Commit, err)
 		}
@@ -278,13 +282,13 @@ func bindLayerCommits(layers []MergeLayer, commits []Commit) {
 	}
 }
 
-func mergeParent(merges []MergeAction, unit []Member, mainAt string) string {
+func mergeParent(merges []MergeAction, unit []Member, mainAt string) (string, MergeAction) {
 	for i := len(merges) - 1; i >= 0; i-- {
 		if a := merges[i]; a.of(unit) && a.Main != "" {
-			return a.Main
+			return a.Main, a
 		}
 	}
-	return mainAt
+	return mainAt, MergeAction{}
 }
 
 func readChain(ctx context.Context, reads LandReads, repo, parent string, layers []MergeLayer) ([]Commit, string, error) {
@@ -431,11 +435,14 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", l.fail(ctx, fmt.Sprintf("the commit GitHub returned for #%d is not a squash: %s", top.Number, commit))
 	}
 	layers := []MergeLayer{{Number: top.Number, Head: top.Head, Commit: commit, LandedAt: squash.CommittedAt}}
-	trailerReason, err := invalidLandTrailers(ctx, l.s, layers, []Commit{squash})
+	trailerReason, err := invalidLandTrailers(ctx, l.s, layers, []Commit{squash}, false)
 	if err != nil {
 		return false, "", err
 	}
 	if trailerReason != "" {
+		if err := l.store.RefuseMerge(ctx, id, RefusedMergedOutside, "unconfirmed merge: "+trailerReason); err != nil {
+			return false, "", err
+		}
 		return false, "", l.fail(ctx, trailerReason)
 	}
 	bindLayerCommits(layers, []Commit{squash})
@@ -464,12 +471,8 @@ func landTrailers(run string, members []Member) string {
 	return message.String()
 }
 
-func hasLandTrailers(ctx context.Context, message, run string, members ...Member) (bool, error) {
-	want := landTrailers(run, members)
-	if want == "" {
-		return false, nil
-	}
-	cmd := exec.CommandContext(ctx, "git", "--git-dir=/dev/null", "interpret-trailers", "--parse")
+func hasLandTrailers(ctx context.Context, message, run string, allowMissing bool, members ...Member) (bool, error) {
+	cmd := exec.CommandContext(ctx, "git", "--git-dir=/dev/null", "interpret-trailers", "--parse", "--no-divider")
 	cmd.Env = []string{"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "LC_ALL=C"}
 	cmd.Stdin = strings.NewReader(message)
 	out, err := cmd.Output()
@@ -479,14 +482,21 @@ func hasLandTrailers(ctx context.Context, message, run string, members ...Member
 	var train []string
 	for line := range strings.SplitSeq(string(out), "\n") {
 		key, value, _ := strings.Cut(line, ":")
-		switch {
-		case strings.EqualFold(key, "Train-Run"):
+		switch key := strings.ToLower(key); key {
+		case "train-run":
 			train = append(train, "Train-Run:"+value)
-		case strings.EqualFold(key, "Train-Member"):
+		case "train-member":
 			train = append(train, "Train-Member:"+value)
+		default:
+			if strings.HasPrefix(key, "train-") {
+				return false, nil
+			}
 		}
 	}
-	return strings.Join(train, "\n") == want, nil
+	if len(train) == 0 {
+		return allowMissing, nil
+	}
+	return strings.Join(train, "\n") == landTrailers(run, members), nil
 }
 
 func landRun(s Staging) string {
@@ -535,14 +545,17 @@ func (l *landing) mergeStack(ctx context.Context, unit []Member, id int64, mainA
 	if err != nil {
 		ctx, cancel := unitContext(ctx)
 		defer cancel()
-		if merges, readErr := l.store.Merges(ctx, l.s.Repo, l.s.ID); readErr == nil {
-			state, commit, _, landErr := l.landed(ctx, merges, unit, mainAt)
-			switch {
-			case landErr == nil && state == unitLanded:
-				return true, commit, nil
-			case landErr == nil && state == unitStopped:
-				return false, "", nil
-			}
+		merges, readErr := l.store.Merges(ctx, l.s.Repo, l.s.ID)
+		if readErr != nil {
+			return false, "", readErr
+		}
+		switch state, commit, _, landErr := l.landed(ctx, merges, unit, mainAt); {
+		case landErr != nil:
+			return false, "", landErr
+		case state == unitLanded:
+			return true, commit, nil
+		case state == unitStopped:
+			return false, "", nil
 		}
 		return false, "", l.fail(ctx, fmt.Sprintf("the stack merge of #%d has no recorded request: %v", top.Number, err))
 	}
@@ -642,6 +655,7 @@ func (l *landing) settle(ctx context.Context) (settlement, error) {
 func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads, writes LandWrites, repo string, merges []MergeAction, judge bool) (settlement, error) {
 	found := settlement{merged: map[string]bool{}}
 	requests := map[string]StackMerge{}
+	var trailerErr error
 	for _, a := range merges {
 		if a.settled() {
 			continue
@@ -674,6 +688,12 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			if judge {
 				continue
 			}
+			if a.RefusedKind == RefusedMergedOutside {
+				if err := store.PostedFailure(ctx, a.ID, layers); err != nil {
+					return settlement{}, err
+				}
+				continue
+			}
 			commits, reason, err := readChain(ctx, reads, repo, a.Main, layers)
 			if err != nil {
 				return settlement{}, err
@@ -687,9 +707,10 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 					reason = fmt.Sprintf("the staging %s for the merge's trailers is missing", a.Staging)
 				} else {
 					bindLayerCommits(layers, commits)
-					reason, err = invalidLandTrailers(ctx, staging, layers, commits)
+					reason, err = invalidLandTrailers(ctx, staging, layers, commits, true)
 					if err != nil {
-						return settlement{}, err
+						trailerErr = errors.Join(trailerErr, err)
+						continue
 					}
 				}
 			}
@@ -720,7 +741,7 @@ func (b *Bot) settleMerges(ctx context.Context, store LandStore, reads LandReads
 			return settlement{}, err
 		}
 	}
-	return found, nil
+	return found, trailerErr
 }
 
 func layerMerges(ctx context.Context, reads LandReads, repo string, a MergeAction) ([]MergeLayer, []MergeLayer, error) {
@@ -897,7 +918,7 @@ func (l *landing) recoverFinishedLanding(ctx context.Context) (bool, error) {
 		if err != nil || reason != "" || commits[len(commits)-1].Tree != l.s.Tree {
 			return false, err
 		}
-		reason, err = invalidLandTrailers(ctx, l.s, layers, commits)
+		reason, err = invalidLandTrailers(ctx, l.s, layers, commits, true)
 		if err != nil {
 			return false, err
 		}

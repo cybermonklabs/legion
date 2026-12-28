@@ -51,6 +51,34 @@ func TestMergeBotLandsDirectJournalsNoMergeOutsideTheLandingAsItsOwn(t *testing.
 	})
 }
 
+func TestMergeBotLandsDirectRequiresTrailersOutsideFoundMergeRecovery(t *testing.T) {
+	t.Run("direct squash reply", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.onMerge = func() {
+			squash := g.commits[g.main]
+			squash.Message = "Squash with no footer"
+			g.commits[g.main] = squash
+		}
+		r.step(t)
+		rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil || len(rows) != 1 || !rows[0].ConfirmedAt.IsZero() || rows[0].RefusedKind != mergebot.RefusedMergedOutside ||
+			!strings.Contains(landingFailure(t, r), noTrailers) || !g.pulls[1].merged || g.pulls[2].merged {
+			t.Fatalf("a direct reply without trailers was not durably refused: rows=%+v err=%v failure=%q calls=%v", rows, err, landingFailure(t, r), g.calls)
+		}
+	})
+	t.Run("found before the bot posted", func(t *testing.T) {
+		r, g := newLandingRig(t)
+		g.mergeOutside(1)
+		r.step(t)
+		rows, err := r.s.Merges(t.Context(), stagingRepo, r.first(t).ID)
+		if err != nil || !strings.Contains(landingFailure(t, r), noTrailers) ||
+			slices.ContainsFunc(rows, func(a mergebot.MergeAction) bool { return !a.ConfirmedAt.IsZero() }) || len(g.merges()) != 0 {
+			t.Fatalf("a squash without trailers or a prior journal intent counted as found done: rows=%+v err=%v failure=%q calls=%v",
+				rows, err, landingFailure(t, r), g.calls)
+		}
+	})
+}
+
 func TestMergeBotLandsDirectJournalsAFoundFirstMergeOnTheCommitItRead(t *testing.T) {
 	for _, tc := range []string{"a refused merge another token made", "a merge GitHub applied after the bot read it unmerged"} {
 		t.Run(tc, func(t *testing.T) {
