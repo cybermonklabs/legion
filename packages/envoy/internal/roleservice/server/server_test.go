@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/roleservice"
@@ -130,6 +131,38 @@ func startCallout(t *testing.T, token string, entries ...string) *testnatscallou
 		}
 		return account + raw, false, issued, issued.Add(time.Hour), nil
 	})
+}
+
+// The auth service sets the end of a login by its own clock, and the hub counts what is left by its own.
+func TestTwoClocksThatDifferALittleKeepTheServiceReady(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		ahead time.Duration
+		says  string
+	}{{10 * time.Second, ""}, {13 * time.Second, "needs an end within 10m10s"}} {
+		t.Run("the auth service is "+row.ahead.String()+" ahead", func(t *testing.T) {
+			t.Parallel()
+			issued := time.Now()
+			hub := testnatscallout.Start(t, "role-service/-/*=system:serviceaccount:example-ns:service", func(context.Context, string) (string, bool, time.Time, time.Time, error) {
+				return "system:serviceaccount:example-ns:service", false, issued, issued.Add(time.Hour), nil
+			}, func(_ testing.TB, deps *natscallout.Deps) {
+				deps.Now = func() time.Time { return time.Now().Add(row.ahead) }
+			})
+			shifts := inMemory(hub.URL(), roleservice.SideService)
+			dial := func() (*nats.Conn, error) {
+				return nats.Connect(hub.URL(), nats.UserInfo("role-service", "service"), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
+			}
+			shifts.Calls, shifts.Stores, shifts.Left = dial, dial, loginLeft
+			base, _, _ := runShifts(t, shifts)
+			said := testwait.Until(t, "/readyz to answer", func() (string, bool) {
+				code, body := health(t, base, "/readyz")
+				return body.Error, code == http.StatusOK || strings.Contains(body.Error, "the hub ends the connection")
+			})
+			if !strings.Contains(said, row.says) || row.says == "" && said != "" {
+				t.Errorf("the service says %q, want %q", said, row.says)
+			}
+		})
+	}
 }
 
 func TestASendThatRunsWhileTheNextShiftFollowsIsAnswered(t *testing.T) {

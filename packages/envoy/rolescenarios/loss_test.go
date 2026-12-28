@@ -234,11 +234,14 @@ func TestEachRoleStoreIsLostAlone(t *testing.T) {
 		old := l.copyOf(stream)
 		l.clock.Pass(time.Hour)
 		l.takesOver("ses_last", "ses_next", "ses_other")
-		rolestoretest.SetBack(t, l.cluster, l.admin, stream, old)
+		l.setBack(stream, old)
 		l.pass()
 		l.hasChain("ses_last")
 		l.hasChain("ses_next", "ses_other")
 		l.handlesAll(true)
+		if l.running.gapAt == 0 || l.stopped.gapAt == 0 {
+			t.Errorf("the running agent hears of a gap at %d, and the stopped one at %d", l.running.gapAt, l.stopped.gapAt)
+		}
 	})
 	t.Run("the presences", func(t *testing.T) {
 		t.Parallel()
@@ -357,6 +360,7 @@ func replaces(session string) func(*native.RoleClaimRequest) {
 
 func TestASuccessorKnowsTheWholeChain(t *testing.T) {
 	t.Parallel()
+	t.Run("a claim that replaces no session of its own", opensNoChain)
 	r := newRig(t)
 	a, b, c, stranger := r.agent("ses_a"), r.agent("ses_b"), r.agent("ses_c"), r.agentOf(somebodyElse, "ses_stranger")
 	a.holds()
@@ -422,6 +426,28 @@ func TestASuccessorKnowsTheWholeChain(t *testing.T) {
 	r.clock.Pass(2 * time.Minute)
 	if got := r.chainOf("ses_c"); len(got) != 0 {
 		t.Errorf("after 30 days the chain names %q", got)
+	}
+}
+
+func opensNoChain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	stopped, first, second := r.agentOf(somebodyElse, "ses_stopped").holds(), r.agent("ses_first"), r.agent("ses_second")
+	r.clock.Pass(301 * time.Second)
+	for _, claim := range []struct {
+		by      *agent
+		instead string
+	}{{first, stopped.by.identity}, {second, "ses_without_a_lease"}} {
+		claim.by.beat()
+		if got := claim.by.claim(native.RoleClaimModeSoft, replaces(claim.instead)); got.Result != native.RoleClaimResultHeld {
+			t.Fatalf("a claim that names %s hears %+v", claim.instead, got)
+		}
+		if got := r.chainOf(claim.by.by.identity); len(got) != 0 {
+			t.Errorf("a claim that names %s opens the chain %q", claim.instead, got)
+		}
+		if got := claim.by.release(native.RoleReleaseModeRelease); got != native.RoleEndResultDone {
+			t.Fatalf("the release hears %s", got)
+		}
 	}
 }
 
