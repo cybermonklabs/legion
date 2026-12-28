@@ -2719,7 +2719,6 @@
 ["TestEveryRouteLogsARequestItsClientClosedWithNoErrorLine"]	300
 ["TestEveryRouteOnTheRouteTableWaitsForItsOwnerLockHoldingNoTransactionID"]	300
 ["TestEveryRouteRefusesABadProjectKeyInOneWording"]	300
-["TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader"]	300
 ["TestEveryRouteThatCanStreamIsTimedByItsResponse"]	300
 ["TestEveryRouteThatReadsAKeyReadsTheKeyCasesByOneRule"]	300
 ["TestEveryRowAnswersEachReadOnlyTokenByItsClass"]	300

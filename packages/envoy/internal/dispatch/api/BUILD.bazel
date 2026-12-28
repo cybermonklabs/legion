@@ -208,6 +208,7 @@ _TEST_MEMBERSHIP = {
         "references_access_reserved",
         "snapshot_grants",
         "source_guards",
+        "stored_text_routes",
         "term_list_walks",
         "unreadable_rows",
     ]
@@ -281,6 +282,7 @@ go_test(
             _TEST_MEMBERSHIP["references_access_backlinks"] +
             _TEST_MEMBERSHIP["references_access_hidden_nodes"] +
             _TEST_MEMBERSHIP["references_access_reserved"] +
+            _TEST_MEMBERSHIP["stored_text_routes"] +
             _TEST_MEMBERSHIP["unreadable_rows"],
         ),
     ],  # keep
@@ -665,6 +667,25 @@ go_test_part(
     deadline = 300,
     shared = True,
     tags = ["resources:memory:1400"],
+)
+
+# The walk of every route that answers stored text reads four routes at once for about 20 s. Beside
+# a shard's other cases it shared the runner's CPU with them: in shard 34 it read 31-55 s and made
+# eight of them more than 1 s slower. Alone it read about 24 s (INFRA-9347).
+# keep
+go_test_part(
+    name = "api_stored_text_routes_test",
+    size = "small",
+    timeout = "short",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(_TEST_MEMBERSHIP["stored_text_routes"]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",  # keep
+    deadline = 60,
+    shared = True,
+    tags = _API_PART_TAGS,
 )
 
 # keep
