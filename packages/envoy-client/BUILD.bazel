@@ -37,7 +37,6 @@ _RUNTIME_READS = {
         "src/__tests__/dispatch-bin.test.ts",
         "src/__tests__/dispatch-cli.test.ts",
         "src/__tests__/dispatch-config-cli.test.ts",
-        "src/__tests__/dispatch-config-shapes.test.ts",
         "src/__tests__/dispatch-delivery-rank.test.ts",
         "src/__tests__/dispatch-job-result.test.ts",
         "src/__tests__/dispatch-next-issue.test.ts",
@@ -98,15 +97,18 @@ _STACK_TESTS = glob(["src/__tests__/*.live.test.ts"]) + [
     "src/__tests__/nats-stall.test.ts",
     "src/__tests__/newer-subject-delivery.test.ts",
     "src/__tests__/standalone-nkey.test.ts",
+    "test/dispatch-stack-ready.test.ts",
 ]
 
 _DISPATCH_CLI = ["src/__tests__/dispatch-cli.test.ts"]
 
+_DISPATCH_CONFIG_CLI = ["src/__tests__/dispatch-config-cli.test.ts"]
+
+_DISPATCH_CONFIG_SHAPES = ["src/__tests__/dispatch-config-shapes.test.ts"]
+
 _DISPATCH_IO = [
     "src/__tests__/dispatch-api.test.ts",
     "src/__tests__/dispatch-bin.test.ts",
-    "src/__tests__/dispatch-config-cli.test.ts",
-    "src/__tests__/dispatch-config-shapes.test.ts",
     "src/__tests__/dispatch-delivery-rank.test.ts",
     "src/__tests__/dispatch-next-issue.test.ts",
 ]
@@ -123,7 +125,7 @@ _PACKAGE_EXPORTS = ["src/__tests__/package-exports.test.ts"]
 
 _DISPATCH_TESTS = glob(
     ["src/__tests__/dispatch-*.test.ts"],
-    exclude = _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _LONG + _STACK_TESTS,
+    exclude = _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _LONG + _STACK_TESTS,
 )
 
 _SETTINGS_TESTS = glob(["src/__tests__/envoy-*.test.ts"])
@@ -172,13 +174,16 @@ _DISPATCH_SUBCOMMANDS = [
         name = name,
         size = "small",
         srcs = files,
-        api = True,
+        api = files != _DISPATCH_CONFIG_SHAPES,
         bun_args = [
             "--timeout",
             "45000",
         ] + ["./" + file for file in files],
         candidates = _TEST_SUPPORT,
-        data = _TEST_DATA,
+        data = _TEST_DATA + ([":dispatch_cli_bundle"] if files == _DISPATCH_CONFIG_SHAPES else []),
+        env = {
+            "BUN_RUNNER_RUNFILE_ONLY_DISPATCH_CLI_BUNDLE": "$(rlocationpath :dispatch_cli_bundle)",
+        } if files == _DISPATCH_CONFIG_SHAPES else {},
         reads = _RUNTIME_READS,
         script = None,
         tmpdir_left_empty = True,
@@ -188,7 +193,7 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _PACKAGE_EXPORTS + _STACK_TESTS,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
@@ -197,6 +202,8 @@ _DISPATCH_SUBCOMMANDS = [
         ("bun_test_settings", _SETTINGS_TESTS),
         ("bun_test_transport", _TRANSPORT_TESTS),
         ("bun_test_dispatch", _DISPATCH_TESTS),
+        ("bun_test_dispatch_config_cli", _DISPATCH_CONFIG_CLI),
+        ("bun_test_dispatch_config_shapes", _DISPATCH_CONFIG_SHAPES),
         ("bun_test_dispatch_io", _DISPATCH_IO),
         ("bun_test_dispatch_proxy", _DISPATCH_PROXY),
         ("bun_test_dispatch_subcommands", _DISPATCH_SUBCOMMANDS),
@@ -485,6 +492,9 @@ envoy_bun_test(
         reads = _RUNTIME_READS,
         script = None,
         services = _DISPATCH_SERVICES,
+        # The only target that runs test/dispatch-stack-ready.test.ts, so it checks that the file's
+        # temporary-directory hooks and rows leave $TMPDIR empty.
+        tmpdir_left_empty = lane == "dispatch_stack_ready",
     )
     for lane, test in [
         ("comment_mention", "src/__tests__/comment-mention.live.test.ts"),
@@ -593,15 +603,6 @@ exports_files(
 # keep
 exports_files(
     ["test/nats-server.ts"],
-    visibility = ["//visibility:private"],
-)
-
-filegroup(
-    name = "changelog",
-    srcs = [".changie.yaml"] + glob(
-        [".changes/unreleased/**"],
-        allow_empty = True,
-    ),
     visibility = ["//visibility:private"],
 )
 

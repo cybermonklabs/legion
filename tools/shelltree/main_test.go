@@ -80,8 +80,8 @@ func TestEachScriptHasItsAnswerInItsPlace(t *testing.T) {
 		if want := at == 1; failed != want {
 			t.Errorf("script %d, %q: failed %v, want %v: %v", at, script, failed, want, got[at])
 		}
-		word := strings.TrimPrefix(script, "echo ")
-		if text, _ := json.Marshal(got[at]); word != script && !bytes.Contains(text, []byte(`"`+word+`"`)) {
+		word, echoes := strings.CutPrefix(script, "echo ")
+		if text, _ := json.Marshal(got[at]); echoes && !bytes.Contains(text, []byte(`"`+word+`"`)) {
 			t.Errorf("answer %d is %s, want the tree of %q", at, text, script)
 		}
 	}

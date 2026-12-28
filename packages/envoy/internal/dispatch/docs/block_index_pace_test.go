@@ -10,10 +10,8 @@ import (
 )
 
 // TestTheBlockIndexPassesAgainAfterAPassThatLeftNothingOwed drives the periodic loop itself, at an
-// interval of this test's own, and asks it for a pass after one that left nothing to do. Every
-// other test of the block index either calls ReconcileBlockIndex once or drives
-// RunBlockIndexReconciliationOnWake, so a periodic loop that made its first pass and then never
-// asked for another would pass all of them.
+// interval of this test's own, and fails when the loop makes no pass after one that left nothing
+// to do.
 func TestTheBlockIndexPassesAgainAfterAPassThatLeftNothingOwed(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -40,7 +38,7 @@ func TestTheBlockIndexPassesAgainAfterAPassThatLeftNothingOwed(t *testing.T) {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		service.runBlockIndexReconciliation(ctx, leases, nil, interval)
+		service.RunBlockIndexReconciliation(ctx, leases, interval)
 	}()
 	testcleanup.Add(t, func() {
 		cancel()

@@ -1,4 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":defs.bzl", "postgres_server")
 
@@ -121,7 +122,27 @@ alias(
 sh_binary(
     name = "pg_server",
     srcs = ["pg_server.sh"],
-    data = [":locale"],
+    data = [
+        "bin/locale",
+        ":locale",
+    ],
+)
+
+sh_binary(
+    name = "pg_server_in_memory",
+    srcs = ["pg_server_in_memory.sh"],
+    data = [":pg_server"],
+    env = {"PG_SERVER": "$(rlocationpath :pg_server)"},
+)
+
+sh_test(
+    name = "pg_server_in_memory_test",
+    size = "small",
+    srcs = ["pg_server_in_memory.test.sh"],
+    data = [
+        "pg_server_in_memory.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
 )
 
 sh_binary(
@@ -157,6 +178,12 @@ postgres_server(
 )
 
 postgres_server(
+    name = "server_large",
+    shm_mib = 2048,
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
     name = "server_pg_stat",
     args = [
         "-c",
@@ -169,7 +196,6 @@ postgres_server(
 
 postgres_server(
     name = "server_bun",
-    scram_iterations = 4096,
     visibility = ["//visibility:public"],
 )
 
@@ -180,6 +206,44 @@ postgres_server(
         "track_commit_timestamp=on",
     ],
     visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "pg_schema",
+    srcs = ["pg_schema.sh"],
+    data = [
+        "bin/locale",
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale",
+        ":locale_ctype",
+        ":postgres",
+        "@postgresql//:pg_dump",
+    ],
+)
+
+_MIGRATEDB = "//packages/daemon/internal/testpg/cmd/migratedb"
+
+genrule(
+    name = "legion_schema",
+    srcs = [_MIGRATEDB],
+    outs = ["legion_schema.sql"],
+    cmd = " ".join([
+        "PG_SERVER=$(rlocationpath pg_server.sh)",
+        "POSTGRES=$(rlocationpath :bin_postgres)",
+        "LOCALE_CTYPE=$(rlocationpath :locale_ctype)",
+        "PG_DUMP=$(rlocationpath @postgresql//:pg_dump)",
+        "$(execpath :pg_schema) $(execpath %s) legion_migrated $@" % _MIGRATEDB,
+    ]),
+    tags = ["block-network"],
+    tools = [
+        "pg_server.sh",
+        ":bin_postgres",
+        ":locale_ctype",
+        ":pg_schema",
+        "@postgresql//:pg_dump",
+    ],
+    visibility = ["//scripts:__pkg__"],
 )
 
 all_files()
