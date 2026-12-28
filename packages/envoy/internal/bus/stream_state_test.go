@@ -9,11 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -48,7 +50,7 @@ func TestStreamStateUnchanged(t *testing.T) {
 
 const streamReadBehindALostOne = time.Second
 
-func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay) {
+func lostStreamRead(t *testing.T) (*SessionConsumers, *atomic.Int64) {
 	t.Helper()
 	_, uri := testnats.StartOnMemoryFilesystem(t)
 	owner, err := ConnectOwningStream([]string{uri})
@@ -57,11 +59,27 @@ func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay)
 	}
 	t.Cleanup(owner.Close)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil)
+	var streamReads atomic.Int64
+	counted := testnats.StartPublishRewriteRelayOn(t, relay.URL(), streamInfoSubject, func(data []byte) ([]byte, error) {
+		var request struct {
+			Filter string `json:"subjects_filter"`
+		}
+		if len(data) != 0 {
+			if err := json.Unmarshal(data, &request); err != nil {
+				return nil, err
+			}
+		}
+		if request.Filter == "" {
+			streamReads.Add(1)
+		}
+		return data, nil
+	})
+	consumers, err := ConnectSessionConsumers([]string{counted.URL()}, 0, nil)
 	if err != nil {
 		t.Fatalf("connect session consumers through the relay: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	streamReads.Store(0)
 
 	relay.Arm(1)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -72,7 +90,10 @@ func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay)
 		answered <- err
 	}()
 	testnats.AwaitSent(t, relay, 1, "the session consumers' read of the stream", answered)
-	return consumers, relay
+	if reads := streamReads.Load(); reads != 1 {
+		t.Fatalf("the lost stream read sent %d unfiltered stream reads, want 1", reads)
+	}
+	return consumers, &streamReads
 }
 
 func ensureFresh(consumers *SessionConsumers, sessionID string) (time.Duration, error) {
@@ -86,8 +107,6 @@ func ensureFresh(consumers *SessionConsumers, sessionID string) (time.Duration, 
 	return time.Since(started), err
 }
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // the create must answer within streamReadBehindALostOne (1 s), a wall-clock bound.
 func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T) {
 	consumers, _ := lostStreamRead(t)
@@ -102,12 +121,10 @@ func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-//
 //nolint:paralleltest // each create of the burst must answer within streamReadBehindALostOne (1 s), a wall-clock bound.
 func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
 	const burst = 10
-	consumers, relay := lostStreamRead(t)
+	consumers, streamReads := lostStreamRead(t)
 
 	var wg sync.WaitGroup
 	errs := make([]error, burst)
@@ -125,9 +142,113 @@ func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
 			t.Fatalf("create %d of the burst took %s, want within %s", i, took[i].Round(time.Millisecond), streamReadBehindALostOne)
 		}
 	}
-	if reads := relay.Sent() - 1; reads != 1 {
-		t.Fatalf("a burst of %d creates behind a lost stream read sent %d stream reads, want 1 shared by all of them", burst, reads)
+	if reads := streamReads.Load() - 1; reads != 1 {
+		t.Fatalf("a burst of %d creates behind a lost stream read sent %d unfiltered stream reads, want 1 shared by all of them", burst, reads)
 	}
+}
+
+func TestAQueuedStreamReadStartsAt250MillisecondsWhileTheFirstReadIsLost(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.StartOnMemoryFilesystem(t)
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
+	if err != nil {
+		t.Fatalf("connect the stream's owner: %v", err)
+	}
+	t.Cleanup(func() { closeClient(t, owner) })
+	stored := publishStored(t, owner, contracts.LegacyAgentSubject("ses_queued_stream_read"), "stored before the lost read")
+	info, err := owner.JS().StreamInfo(Stream)
+	if err != nil {
+		t.Fatalf("read the stream's identity: %v", err)
+	}
+	want := sessionStreamState{id: info.Config.Metadata[StreamIDMetadataKey], firstSeq: stored, lastSeq: stored}
+	if want.id == "" || stored == 0 {
+		t.Fatalf("the stream has identity %q and stored sequence %d, want a nonempty identity and a stored message", want.id, stored)
+	}
+
+	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
+	t.Cleanup(relay.Cut)
+	conn := testnats.Connect(t, relay.URL())
+	t.Cleanup(conn.Close)
+	start := time.Unix(0, 0)
+	overlap := clocktest.New(start)
+	client := &Client{
+		name:                   t.Name(),
+		clock:                  clocktest.TimeoutsAtGiveUp(t, clocktest.Held()),
+		streamReadOverlapClock: overlap,
+		lossAtOnce:             true,
+		stopCh:                 make(chan struct{}),
+	}
+	consumers := sessionConsumersOn(client, 0, nil)
+	var first, second *streamRead
+	t.Cleanup(func() {
+		for _, read := range []*streamRead{first, second} {
+			if read != nil {
+				testwait.ReceiveInCleanup(t, "the stream read to end after its connection closed", read.done)
+			}
+		}
+		if !testwait.Holds(testwait.CleanupShare(), testwait.Poll, func() bool {
+			consumers.streamMu.Lock()
+			defer consumers.streamMu.Unlock()
+			return !consumers.streamReading && consumers.streamNext == nil
+		}) {
+			t.Error("the shared stream-read loop did not stop after its connection closed")
+		}
+	})
+	t.Cleanup(func() { closeClient(t, client) })
+	if err := client.install(conn, false, true); err != nil {
+		t.Fatalf("install the session-consumer connection without background stream reads: %v", err)
+	}
+
+	relay.Arm(1)
+	first = consumers.joinStreamRead()
+	testnats.AwaitSent(t, relay, 1, "the first shared stream read", first.done)
+	requireNothingYet(t, first.done, "the first lost stream read")
+	boundary := start.Add(250 * time.Millisecond)
+	overlap.AwaitArmedAt(t, "the first lost read's overlap", boundary)
+
+	second = consumers.joinStreamRead()
+	if second == first {
+		t.Fatal("the next shared stream read reused the lost read")
+	}
+	requireQueued := func(when string) {
+		t.Helper()
+		consumers.streamMu.Lock()
+		pending, reading := consumers.streamNext, consumers.streamReading
+		consumers.streamMu.Unlock()
+		if pending != second || !reading {
+			t.Fatalf("%s: pending read = %p, loop running = %t, want the second read %p queued behind the lost read", when, pending, reading, second)
+		}
+		requireNothingYet(t, first.done, "the first lost stream read")
+		requireNothingYet(t, second.done, "the queued second stream read")
+		if sent := relay.Sent(); sent != 1 {
+			t.Fatalf("%s: the relay counted %d stream requests, want only the first lost request", when, sent)
+		}
+	}
+	requireQueued("before advancing the overlap clock")
+	standJustBefore(t, overlap, boundary, "the first lost read's overlap")
+	requireQueued("one nanosecond before 250 ms")
+
+	overlap.Set(boundary)
+	testnats.AwaitSent(t, relay, 2, "the second shared stream read", first.done)
+	requireNothingYet(t, first.done, "the first lost stream read after the second wire request")
+	testwait.Receive(t, "the queued second stream read to complete at 250 ms", second.done)
+	state, err := second.wait(testwait.Context(t))
+	if err != nil || state != want {
+		t.Fatalf("the queued second read returned %+v, %v, want the real stream state %+v", state, err, want)
+	}
+	consumers.streamMu.Lock()
+	pending := consumers.streamNext
+	consumers.streamMu.Unlock()
+	if pending != nil {
+		t.Fatalf("the pending read after the second read completed = %p, want none", pending)
+	}
+	if sent := relay.Sent(); sent != 2 {
+		t.Fatalf("the relay counted %d stream requests, want the lost first request and the successful second request", sent)
+	}
+	if now := overlap.Now(); !now.Equal(boundary) {
+		t.Fatalf("the overlap clock is at %s, want it held at %s", now, boundary)
+	}
+	requireNothingYet(t, first.done, "the first lost stream read after the second read completed")
 }
 
 func TestClientStreamIDAnswersErrNoStreamIDForAStreamWithNoIdentity(t *testing.T) {

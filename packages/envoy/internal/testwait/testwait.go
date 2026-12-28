@@ -31,10 +31,21 @@ func Eventually(t testing.TB, what string, holds func() bool) {
 	}
 }
 
+// BeforeDeadline is the end of a wait that must still report before go test's alarm: the test
+// binary's deadline less the second that Eventually keeps for its report, and the words that name
+// that end. With no deadline (-test.timeout 0), bounded is false and there is no end.
+func BeforeDeadline(t testing.TB) (end time.Time, description string, bounded bool) {
+	deadline, bounded := deadlineOf(t)
+	if !bounded {
+		return time.Time{}, "", false
+	}
+	return deadline.Add(-eventuallySpare), shared.DeadlineLess(eventuallySpare), true
+}
+
 func eventuallyEnd(t testing.TB, now time.Time) (end time.Time, when, description string) {
 	end, when, description = now.Add(time.Minute), afterTheMinute, "Eventually's one minute"
-	if deadline, bounded := deadlineOf(t); bounded && deadline.Add(-eventuallySpare).Before(end) {
-		end, when, description = deadline.Add(-eventuallySpare), aSecondBeforeTheDeadline, shared.DeadlineLess(eventuallySpare)
+	if last, lastDescription, bounded := BeforeDeadline(t); bounded && last.Before(end) {
+		end, when, description = last, aSecondBeforeTheDeadline, lastDescription
 	}
 	return end, when, description
 }
@@ -203,6 +214,9 @@ func Next[T any](t testing.TB, what string, s *Stream[T], match func(T) bool) T 
 }
 
 func GiveUpAt(t testing.TB) (time.Time, bool) {
+	if b, ok := t.(bubbled); ok {
+		return b.giveUp, b.bounded
+	}
 	return lessMargin(deadlineOf(t))
 }
 
@@ -395,7 +409,11 @@ func lessMargin(deadline time.Time, bounded bool) (time.Time, bool) {
 // for its cleanup to end and report: 30 s, or a quarter of the binary's -test.timeout where that is
 // shorter, so a 60-second test's binary keeps three quarters of its time for its waits.
 func Margin() time.Duration {
-	if span, ok := timeoutFlag(); ok && span/4 < marginCeiling {
+	return marginOf(timeoutFlag())
+}
+
+func marginOf(span time.Duration, bounded bool) time.Duration {
+	if bounded && span/4 < marginCeiling {
 		return span / 4
 	}
 	return marginCeiling
@@ -450,6 +468,10 @@ func announce(name, what, when string, reading func() string) string {
 
 func gaveUp(t testing.TB, what string, began, end time.Time, reading func() string) {
 	t.Helper()
-	text := announce(t.Name(), what, beforeTheDeadline(), reading)
+	when := beforeTheDeadline()
+	if b, ok := t.(bubbled); ok {
+		when = fmt.Sprintf("%s before its bubble's deadline", b.deadline.Sub(b.giveUp))
+	}
+	text := announce(t.Name(), what, when, reading)
 	shared.Fail(t, text, shared.Wait{What: what, Began: began, End: end, GaveUp: time.Now(), EndDescription: shared.DeadlineLess(Margin())})
 }

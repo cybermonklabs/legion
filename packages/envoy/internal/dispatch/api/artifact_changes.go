@@ -72,9 +72,6 @@ func (s *server) getArtifactChanges(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) changedDocument(w http.ResponseWriter, r *http.Request) (model.Artifact, bool) {
-	if !s.requireAuthenticated(w, r) {
-		return model.Artifact{}, false
-	}
 	artifact, err := loadLiveArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
