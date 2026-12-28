@@ -2,6 +2,7 @@ package mergestate
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,11 +31,17 @@ func (s foldedSubscribers) Subscriptions() ([]Subscription, error) {
 	return []Subscription{{PullRequest: subject, Sessions: s.sessions}}, nil
 }
 
-// conflictGitHub answers every number of a query CONFLICTING at head h1.
-type conflictGitHub struct{ reads int }
+// conflictGitHub answers every number of a query CONFLICTING at head h1, and keeps each pull request
+// a query named, as spelled.
+type conflictGitHub struct{ read map[PullRequest]bool }
 
 func (g *conflictGitHub) MergeStates(_ context.Context, owner, repo string, numbers []string) (map[string]Answer, error) {
-	g.reads++
+	if g.read == nil {
+		g.read = map[PullRequest]bool{}
+	}
+	for _, n := range numbers {
+		g.read[PullRequest{Owner: owner, Repo: repo, Number: n}] = true
+	}
 	answers := map[string]Answer{}
 	for _, n := range numbers {
 		answers[n] = Answer{PullRequest: PullRequest{Owner: owner, Repo: repo, Number: n}, State: "OPEN", Head: "h1", Base: "main", Mergeable: Conflicting}
@@ -130,9 +137,10 @@ func TestOneRecordForAPullRequestInAnyLetterCase(t *testing.T) {
 			}
 		}
 		record, one := canonicalRecord(t, bucket, mixed.Number)
-		if !one || notices != 1 || record.InterestUntil <= ms(*now) {
-			t.Fatalf("10 minutes after a head webhook for %s/%s#%s the pull request records are %v, s1 got %d notices and the record holds interest until %d (now %d); want one record, one notice and the subscription keeping the record read",
-				lower.Owner, lower.Repo, lower.Number, canonicalKeys(bucket, mixed.Number), notices, record.InterestUntil, ms(*now))
+		read := reader.GitHub.(*conflictGitHub).read
+		if !one || len(read) != 1 || notices != 1 || record.InterestUntil <= ms(*now) {
+			t.Fatalf("10 minutes after a head webhook for %s/%s#%s the pull request records are %v, GitHub was asked for %v, s1 got %d notices and the record holds interest until %d (now %d); want one record read under one spelling, one notice and the subscription keeping the record read",
+				lower.Owner, lower.Repo, lower.Number, canonicalKeys(bucket, mixed.Number), read, notices, record.InterestUntil, ms(*now))
 		}
 	})
 	t.Run("close", func(t *testing.T) {
@@ -162,5 +170,80 @@ func TestOneRecordForAPullRequestInAnyLetterCase(t *testing.T) {
 					push.Owner, push.Repo, record.Owner, record.Repo, record.Number)
 			}
 		})
+	}
+}
+
+// TestARecordAnEarlierReleaseKeptInAnotherCaseMovesWhole: a record an earlier release kept under
+// GitHub's spelling CyberMonkLabs/Legion#6058 moves to the one record of the pull request at the
+// listener's first pass, whole. Its owed read, its standing conflict, the head it told and the
+// session it reached carry over; its queued copy goes out under the stream key it was queued with;
+// the read after the move asks GitHub once and tells no session the standing conflict again; and a
+// webhook in GitHub's spelling then finds the one record.
+func TestARecordAnEarlierReleaseKeptInAnotherCaseMovesWhole(t *testing.T) {
+	mixed := PullRequest{Owner: "CyberMonkLabs", Repo: "Legion", Number: "6058"}
+	lower := PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
+	listener, bucket, stream := newTestListener(nil)
+	listener.Subscribers = foldedSubscribers{subject: mixed, sessions: []string{"s1", "s2"}}
+	now := time.Unix(100, 0)
+	listener.Now = func() time.Time { return now }
+	standing := Event{Head: "h1", Base: "main", ConfirmedAt: ms(now)}
+	if _, _, err := update(bucket, mixed, true, func(r *Record) error {
+		r.Owe("main")
+		r.Standing = &standing
+		r.Told = []string{"h1"}
+		r.recordDelivery("h1", "s1")
+		r.queue(standing, "s2")
+		r.Observed = []string{"s1", "s2"}
+		r.InterestUntil = ms(now.Add(3 * ScanInterval))
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if keys := canonicalKeys(bucket, mixed.Number); len(keys) != 1 {
+		t.Fatalf("UNKNOWN: the earlier release's record is at %v, want one key", keys)
+	}
+	if err := listener.PublishPending(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := readRecord(t, bucket, mixed)
+	moved, found := readRecord(t, bucket, lower)
+	if !old.MoveCommitted || old.MovedTo == nil || *old.MovedTo != lower || !found || !moved.Owed || moved.Standing == nil || moved.Standing.Head != "h1" ||
+		!slices.Equal(moved.Told, []string{"h1"}) || !slices.Contains(moved.Delivered["h1"], "s1") || len(moved.Observed) != 2 {
+		t.Fatalf("after the listener's first pass the earlier record is %+v and the record of %s/%s#%s is %+v (found %t); want the earlier record moved to it whole",
+			old, lower.Owner, lower.Repo, lower.Number, moved, found)
+	}
+	want := Copy(mixed, standing, "s2").DedupeKey
+	if len(stream.stored) != 1 {
+		t.Fatalf("the move published %d copies, want the one queued copy to s2", len(stream.stored))
+	}
+	for _, env := range stream.stored {
+		if env.Topic != contracts.LegacyAgentSubject("s2") || env.DedupeKey != want {
+			t.Fatalf("the queued copy went to %s under stream key %s, want s2 under %s", env.Topic, env.DedupeKey, want)
+		}
+	}
+	github := &conflictGitHub{}
+	reader := &Reader{Bucket: func() (Bucket, error) { return bucket, nil }, GitHub: github, Now: listener.Now}
+	reader.Pass(context.Background())
+	if err := listener.PublishPending(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(github.read) != 1 || !github.read[lower] || len(stream.stored) != 1 {
+		t.Fatalf("the read after the move asked GitHub for %v and the stream holds %d copies; want %s/%s#%s read once and no copy beyond the queued one",
+			github.read, len(stream.stored), lower.Owner, lower.Repo, lower.Number)
+	}
+	if err := listener.Observe(context.Background(), "pull_request", pullRequestEvent(mixed, "synchronize")); err != nil {
+		t.Fatal(err)
+	}
+	var active []string
+	for _, key := range canonicalKeys(bucket, mixed.Number) {
+		if r, err := decode(key, bucket.values[key].value); err != nil {
+			t.Fatal(err)
+		} else if r.MovedTo == nil {
+			active = append(active, key)
+		}
+	}
+	if after, _ := readRecord(t, bucket, lower); len(active) != 1 || !after.Owed {
+		t.Fatalf("after a webhook as %s/%s the pull request's records are %v and the record of %s/%s owes a read %t; want one record, owing one",
+			mixed.Owner, mixed.Repo, active, lower.Owner, lower.Repo, after.Owed)
 	}
 }

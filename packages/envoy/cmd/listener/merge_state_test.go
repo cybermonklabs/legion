@@ -153,3 +153,64 @@ func TestMergeStateSubscribersMatchAPullRequestInAnyLetterCase(t *testing.T) {
 		}
 	}
 }
+
+// TestMergeStateSubscribersFoldOnceAScan: the lookup without letter case costs one registry listing
+// a scan, not one a call. Subscriptions, which the listener's scan calls first, indexes the live
+// rows' pull requests without letter case, and Sessions reads that index and confirms each
+// candidate against its cached row. So a row in GitHub's spelling is a session of the pull request
+// in any spelling; a row that stops after the scan is no session at once; and a row in another
+// letter case that subscribes after the scan is a session from the next scan on.
+func TestMergeStateSubscribersFoldOnceAScan(t *testing.T) {
+	t.Parallel()
+	client := setupTestNATS(t)
+	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1))
+	if err != nil {
+		t.Fatalf("open the interest registry: %v", err)
+	}
+	if err := registry.WaitForCacheReady(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	const topic = "notifications.github.CyberMonkLabs.Legion.pr.6058.merge_state"
+	p := mergestate.PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_mixed", MachineID: "machine-1"}, []string{topic}); err != nil {
+		t.Fatalf("subscribe ses_mixed: %v", err)
+	}
+	subs := &mergeStateSubscribers{}
+	subs.set(registry)
+	if _, err := subs.Subscriptions(); err != nil {
+		t.Fatal(err)
+	}
+	if got := subs.Sessions(p); !slices.Equal(got, []string{"ses_mixed"}) {
+		t.Fatalf("sessions of %s/%s#%s %v, want ses_mixed, subscribed as CyberMonkLabs/Legion", p.Owner, p.Repo, p.Number, got)
+	}
+	raw, err := json.Marshal(listenerwire.Interest{SessionID: "ses_mixed", Stopped: true, Topics: []string{topic}, UpdatedAt: time.Now().UnixMilli()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawInterestBucket(t, client).Put("ses_mixed", raw); err != nil {
+		t.Fatalf("stop ses_mixed: %v", err)
+	}
+	testwait.Eventually(t, "the registry to hold the stopped row", func() bool {
+		row, ok := registry.Cached("ses_mixed")
+		return ok && row.Stopped
+	})
+	if got := subs.Sessions(p); got != nil {
+		t.Fatalf("after ses_mixed stopped, sessions of %s/%s#%s %v; want none: the scan's index names a candidate, the live row decides", p.Owner, p.Repo, p.Number, got)
+	}
+	if _, err := registry.Upsert(store.Interest{SessionID: "ses_late", MachineID: "machine-1"}, []string{topic}); err != nil {
+		t.Fatalf("subscribe ses_late: %v", err)
+	}
+	testwait.Eventually(t, "the registry to hold ses_late", func() bool {
+		_, ok := registry.Cached("ses_late")
+		return ok
+	})
+	if got := subs.Sessions(p); got != nil {
+		t.Fatalf("between scans, sessions of %s/%s#%s %v; want none yet: Sessions listed the registry itself, where the scan's index answers", p.Owner, p.Repo, p.Number, got)
+	}
+	if _, err := subs.Subscriptions(); err != nil {
+		t.Fatal(err)
+	}
+	if got := subs.Sessions(p); !slices.Equal(got, []string{"ses_late"}) {
+		t.Fatalf("after the next scan, sessions of %s/%s#%s %v, want ses_late", p.Owner, p.Repo, p.Number, got)
+	}
+}
