@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"os"
 	"reflect"
@@ -1294,11 +1295,11 @@ func readCallerSeconds(t *testing.T) callerSeconds {
 	seconds := callerSeconds{}
 	for at, line := range lines[1:] {
 		fields := strings.Split(line, "\t")
-		if len(fields) != 3 {
-			t.Fatalf("%s line %d has %d fields, want 3", callerSecondsPath, at+2, len(fields))
+		if len(fields) != 3 || fields[0] == "" || fields[1] == "" {
+			t.Fatalf("%s line %d is %q, want a world, a mount and seconds", callerSecondsPath, at+2, line)
 		}
 		value, err := strconv.ParseFloat(fields[2], 64)
-		if err != nil || value <= 0 {
+		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) || value <= 0 {
 			t.Fatalf("%s line %d gives %q seconds, want a positive number: %v", callerSecondsPath, at+2, fields[2], err)
 		}
 		key := fields[0] + " " + fields[1]
@@ -1308,6 +1309,22 @@ func readCallerSeconds(t *testing.T) callerSeconds {
 		seconds[key] = value
 	}
 	return seconds
+}
+
+func callerSecondsProblems(seconds callerSeconds, dealt []callerDealt) []string {
+	sent := map[string]bool{}
+	for _, held := range dealt {
+		for _, mount := range held.mounts {
+			sent[held.part.world()+" "+mount.name()] = true
+		}
+	}
+	var problems []string
+	for _, key := range slices.Sorted(maps.Keys(seconds)) {
+		if !sent[key] {
+			problems = append(problems, fmt.Sprintf("%s lists %s, which no part of that world sends, so its seconds weigh no mount", callerSecondsPath, key))
+		}
+	}
+	return problems
 }
 
 func (seconds callerSeconds) of(world string, mounts []callerMount) func(callerMount) float64 {
@@ -1393,8 +1410,12 @@ func holdCallerPartition(t *testing.T, mounts []callerMount) {
 	if callerRuleChecks != nil {
 		witnesses = callerRuleChecks.witnesses()
 	}
-	dealt := dealtCallerParts(mounts, readCallerSeconds(t))
+	seconds := readCallerSeconds(t)
+	dealt := dealtCallerParts(mounts, seconds)
 	for _, problem := range callerPartitionProblems(t.Name(), dealt, mounts, want, witnesses) {
+		t.Error(problem)
+	}
+	for _, problem := range callerSecondsProblems(seconds, dealt) {
 		t.Error(problem)
 	}
 	rows := slices.Collect(maps.Values(want))
@@ -1498,7 +1519,8 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 	t.Parallel()
 	mounts := callerMounts(t)
 	want := readCallerAnswers(t).byRow(t)
-	dealt := dealtCallerParts(mounts, readCallerSeconds(t))
+	seconds := readCallerSeconds(t)
+	dealt := dealtCallerParts(mounts, seconds)
 	first, second := dealt[0], dealt[1]
 	missed := "no part sends " + callerMounted{first.part.server, first.mounts[0].name()}.String()
 	writes := slices.IndexFunc(dealt, func(held callerDealt) bool { return !held.part.reads })
@@ -1547,6 +1569,15 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 	t.Run("a witness no part sends", func(t *testing.T) {
 		witness := callerWitness{callerReach: callerReach{"a listed check", stray.mounted()}}
 		expect(t, dealt, want, []callerWitness{witness}, "the witness of "+witness.entry)
+	})
+	t.Run("a measured mount no part sends", func(t *testing.T) {
+		stray := "Writes GET /api/v1/nowhere"
+		measured := maps.Clone(seconds)
+		measured[stray] = 1
+		problems := callerSecondsProblems(measured, dealt)
+		if len(problems) != 1 || !strings.HasPrefix(problems[0], callerSecondsPath+" lists "+stray+",") {
+			t.Errorf("the check of the measured seconds says %q, want one problem that names %s", problems, stray)
+		}
 	})
 }
 
