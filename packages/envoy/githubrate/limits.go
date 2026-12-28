@@ -22,10 +22,6 @@ const (
 	UnclassifiedLimit
 )
 
-// GitTransportClass is the class of a refusal of git's own transport (a 429 from the host git
-// fetches and pushes over), which names no limit of the API's.
-const GitTransportClass = "git_transport"
-
 const (
 	rateLimitPhrase          = "rate limit"
 	secondaryRateLimitPhrase = "secondary rate limit"

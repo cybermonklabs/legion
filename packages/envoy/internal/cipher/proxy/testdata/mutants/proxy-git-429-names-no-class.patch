@@ -1,18 +1,18 @@
-# proxy-git-429-names-no-class: a 429 github.com gives git's own transport names no class on its
-# call line, so a reader counting refusals by class misses every refusal of git's transport.
-# must fail: TestAGitTransport429NamesItsOwnClass
-# must fail: TestEveryGitHubHostButGitsOwnTransportGetsTheRefusalRule
+# proxy-git-429-names-no-class: a 429 github.com gives git's smart HTTP names no class and no
+# inspection_gap on its call line, so a reader counting refusals by class misses every 429 of git's
+# transport.
+# must fail: TestAGitSmartHTTPRefusalGetsTheRefusalRule
+# must fail: TestEveryGitHubHostGetsTheRefusalRule
 # Applied with patch -p1 from a copy.
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -734,8 +734,7 @@
- 		case ruled:
+@@ -746,7 +746,7 @@
+ 		// callFields names, so an hour of lines is counted by what each call asked and what it
+ 		// cost, and the class of a rate-limit refusal, which neither a 403's status nor a 200's
+ 		// tells.
+-		if ruled {
++		if ruled && !(gitTransport && result.upstreamStatus == http.StatusTooManyRequests) { // MUTANT: a 429 of git's smart HTTP names no class.
  			result.rate.class, result.rate.gap = result.refusal.Class()
  			fields = append(fields, result.rate.fields()...)
--		case gitTransport && result.upstreamStatus == http.StatusTooManyRequests:
--			fields = append(fields, "class", githubrate.GitTransportClass)
-+		// MUTANT: a 429 of git's own transport names no class.
  		}
- 		return fields
- 	}

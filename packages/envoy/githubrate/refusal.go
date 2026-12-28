@@ -135,22 +135,63 @@ func parseRuleBody(body []byte) ruleBody {
 	return read
 }
 
-func decodeRuleBody(reader io.Reader, compressed bool) (ruleBody, bool) {
+// peekRuleBody reads a refusal's body for the rule, gzip decoded where the answer says it is gzip:
+// the whole of it, or nothing and false for a body that passes the inspection limit (limitPeek) on
+// the wire or decoded, or that ends in an error.
+func peekRuleBody(reader io.Reader, compressed bool) ([]byte, bool) {
 	wire := &io.LimitedReader{R: reader, N: limitPeek + 1}
 	reader = wire
 	if compressed {
 		gz, err := gzip.NewReader(wire)
 		if err != nil {
-			return ruleBody{}, false
+			return nil, false
 		}
 		defer gz.Close()
 		reader = gz
 	}
 	body, err := io.ReadAll(io.LimitReader(reader, limitPeek+1))
 	if err != nil || wire.N == 0 || len(body) > limitPeek {
+		return nil, false
+	}
+	return body, true
+}
+
+func decodeRuleBody(reader io.Reader, compressed bool) (ruleBody, bool) {
+	body, whole := peekRuleBody(reader, compressed)
+	if !whole {
 		return ruleBody{}, false
 	}
 	read := parseRuleBody(body)
+	return read, read.read
+}
+
+// parseRuleText reads the text body of an answer of git's smart HTTP (ReadTextAnswer): GitHub's
+// JSON envelope where the body is one (parseRuleBody), else each line, trimmed of the space around
+// it, as a message (ruleMessage), so a line that starts with a documented rate message names its
+// limit, one that starts with a permission's message names that, and one that names either only
+// after words of its own names nothing. Text in which no line names one is nothing the rule
+// decoded: its ruleBody is not read, and the rule names the answer a gap.
+func parseRuleText(body []byte) ruleBody {
+	if read := parseRuleBody(body); read.read {
+		return read
+	}
+	var read ruleBody
+	for line := range bytes.Lines(body) {
+		message := string(bytes.TrimSpace(line))
+		if said, permission := ruleMessage(message); said != NoLimit || permission {
+			read.read = true
+			read.note("", message)
+		}
+	}
+	return read
+}
+
+func decodeRuleText(reader io.Reader, compressed bool) (ruleBody, bool) {
+	body, whole := peekRuleBody(reader, compressed)
+	if !whole {
+		return ruleBody{}, false
+	}
+	read := parseRuleText(body)
 	return read, read.read
 }
 
@@ -180,8 +221,19 @@ func readGraphQLRule(reader io.Reader, compressed bool) (ruleBody, bool) {
 }
 
 func readRefusal(response *http.Response, graphQL bool, finish func(quotaBodyResult)) {
+	if graphQL && response.StatusCode == http.StatusOK {
+		readRuleAnswer(response, true, readGraphQLRule, finish)
+		return
+	}
+	readRuleAnswer(response, false, decodeRuleBody, finish)
+}
+
+// readRuleAnswer reads one of GitHub's answers by the rule as its body passes: the body of a 403 or
+// a 429, or of a query's 200 (query), with decode, the reader of that body's form
+// (decodeRuleBody, readGraphQLRule, decodeRuleText). Any other answer refused nothing, and its body
+// is left as it was, unread.
+func readRuleAnswer(response *http.Response, query bool, decode func(io.Reader, bool) (ruleBody, bool), finish func(quotaBodyResult)) {
 	status, header := response.StatusCode, response.Header
-	query := status == http.StatusOK && graphQL
 	if !isRefusalStatus(status) && !query {
 		finish(quotaBodyResult{NoLimit, true})
 		return
@@ -197,13 +249,7 @@ func readRefusal(response *http.Response, graphQL bool, finish func(quotaBodyRes
 		return
 	}
 	parse := func(reader io.Reader) quotaBodyResult {
-		var read ruleBody
-		var inspected bool
-		if query {
-			read, inspected = readGraphQLRule(reader, compressed)
-		} else {
-			read, inspected = decodeRuleBody(reader, compressed)
-		}
+		read, inspected := decode(reader, compressed)
 		return quotaBodyResult{ruleKind(status, header, read), inspected}
 	}
 	if buffered, ok := response.Body.(quotaBodySnapshotter); ok {
@@ -218,7 +264,8 @@ func readRefusal(response *http.Response, graphQL bool, finish func(quotaBodyRes
 	observeQuotaBody(response, parse, finish)
 }
 
-// AnswerReading is the refusal rule's reading of one of GitHub's answers (ReadAnswer).
+// AnswerReading is the refusal rule's reading of one of GitHub's answers (ReadAnswer,
+// ReadTextAnswer).
 type AnswerReading struct {
 	mu     sync.Mutex
 	status int
@@ -245,6 +292,22 @@ func ReadAnswer(status int, header http.Header, body io.ReadCloser, graphQL bool
 	reading := &AnswerReading{status: status, header: header}
 	response := &http.Response{StatusCode: status, Header: header, Body: body}
 	readRefusal(response, graphQL, reading.finish)
+	return response.Body, reading
+}
+
+// ReadTextAnswer reads an answer of git's smart HTTP on github.com (its ref advertisement and its
+// pack exchange) by the rule ReadAnswer keeps, as its body passes, unchanged, to whoever reads the
+// body it returns. The body of a 403 or a 429 there is text, not GitHub's JSON: it is read to the
+// inspection limit as GitHub's envelope where it is one, else line by line, each line, trimmed of
+// the space around it, a message that names a limit or a non-rate refusal only where it starts
+// with one of the documented messages. Text in which no line starts with one is nothing the rule
+// decoded, so the reading names a gap, of the class the headers give, as it does for a body that
+// is cut off, passes the limit or has an encoding the reader does not read. Every other answer, a
+// 200's pack among them, is returned as it was, unread, and its reading names neither.
+func ReadTextAnswer(status int, header http.Header, body io.ReadCloser) (io.ReadCloser, *AnswerReading) {
+	reading := &AnswerReading{status: status, header: header}
+	response := &http.Response{StatusCode: status, Header: header, Body: body}
+	readRuleAnswer(response, false, decodeRuleText, reading.finish)
 	return response.Body, reading
 }
 

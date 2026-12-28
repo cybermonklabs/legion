@@ -123,6 +123,92 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 	}
 }
 
+// TestTheRefusalRuleReadsGitsTextAnswers holds ReadTextAnswer, the rule read on the text that
+// git's smart HTTP on github.com answers a 403 or a 429 with: X-RateLimit-Remaining 0 is primary,
+// else Retry-After is secondary, else a line that starts with a documented rate message, once
+// trimmed of the space around it, names its limit, and one that starts with a permission's message
+// makes a 403 no refusal; a body that is GitHub's JSON envelope is read as one. Text in which no
+// line starts with such a message, one that quotes a message after words of its own among them, is
+// a gap, as a body that is empty, cut off, past the inspection limit or of an encoding the reader
+// does not read is. Any other answer, a 200's pack among them, is returned as it was, unread. The
+// body passes on unchanged.
+func TestTheRefusalRuleReadsGitsTextAnswers(t *testing.T) {
+	t.Parallel()
+	const (
+		abuse     = "You have triggered an abuse detection mechanism. Please wait a few minutes before you try again.\n"
+		nameless  = "Something went wrong.\n"
+		pack      = "0008NAK\nPACK\x00\x00\x00\x02\x00\x00\x00\x01\x9d\x0ax\x9c\x00\xffYou have triggered an abuse detection mechanism.\n"
+		suspended = "This installation has been suspended\n"
+	)
+	var zipped bytes.Buffer
+	writer := gzip.NewWriter(&zipped)
+	_, _ = writer.Write([]byte(abuse))
+	_ = writer.Close()
+	spent := http.Header{"X-Ratelimit-Remaining": {"0"}}
+	waited := http.Header{"Retry-After": {"60"}, "X-Ratelimit-Remaining": {"4000"}}
+	padded := strings.Repeat("Counting objects.\n", limitPeek/16) + abuse
+	for _, row := range []struct {
+		name   string
+		status int
+		header http.Header
+		body   string
+		cut    bool
+		class  string
+		gap    bool
+	}{
+		{"a headerless 403 naming abuse detection", http.StatusForbidden, http.Header{}, abuse, false, "secondary", false},
+		{"a headerless 403 naming the secondary limit", http.StatusForbidden, http.Header{}, "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.\n", false, "secondary", false},
+		{"a headerless 403 naming the installation's limit", http.StatusForbidden, http.Header{}, "API rate limit exceeded for installation ID 7.\n", false, "primary", false},
+		{"a headerless 403 naming abuse detection on its second line", http.StatusForbidden, http.Header{}, "Your fetch was refused.\n" + abuse, false, "secondary", false},
+		{"a headerless 403 naming abuse detection between spaces and a CRLF", http.StatusForbidden, http.Header{}, "  \tYou have triggered an abuse detection mechanism.\r\n", false, "secondary", false},
+		{"a headerless 403 naming abuse detection with no line end", http.StatusForbidden, http.Header{}, "You have triggered an abuse detection mechanism", false, "secondary", false},
+		{"a headerless 403 quoting abuse detection after words of its own", http.StatusForbidden, http.Header{}, "Your fetch was refused: You have triggered an abuse detection mechanism.\n", false, "unclassified", true},
+		{"a headerless 403 whose text names nothing", http.StatusForbidden, http.Header{}, nameless, false, "unclassified", true},
+		{"a 403 with Retry-After whose text names nothing", http.StatusForbidden, waited, nameless, false, "secondary", true},
+		{"a 403 with no request remaining whose text names nothing", http.StatusForbidden, spent, nameless, false, "primary", true},
+		{"a 403 with no request remaining and Retry-After naming abuse detection", http.StatusForbidden, http.Header{"X-Ratelimit-Remaining": {"0"}, "Retry-After": {"60"}}, abuse, false, "primary", false},
+		{"a 403 with Retry-After naming the installation's limit", http.StatusForbidden, waited, "API rate limit exceeded for installation ID 7.\n", false, "secondary", false},
+		{"a permission's 403 with no request remaining", http.StatusForbidden, spent, "Resource not accessible by integration\n", false, "", false},
+		{"a suspended installation's 403 with Retry-After", http.StatusForbidden, waited, suspended, false, "", false},
+		{"a 403 naming a permission and then abuse detection", http.StatusForbidden, http.Header{}, suspended + abuse, false, "secondary", false},
+		{"a 403 of GitHub's JSON envelope naming abuse detection", http.StatusForbidden, http.Header{}, `{"message":"You have triggered an abuse detection mechanism."}`, false, "secondary", false},
+		{"a 403 of GitHub's JSON envelope naming no limit", http.StatusForbidden, http.Header{}, `{"message":"Repository access blocked"}`, false, "unclassified", false},
+		{"a 403 with no body", http.StatusForbidden, http.Header{}, "", false, "unclassified", true},
+		{"a 403 naming abuse detection past the inspection limit", http.StatusForbidden, http.Header{}, padded, false, "unclassified", true},
+		{"a 403 naming abuse detection cut off", http.StatusForbidden, http.Header{}, abuse[:40], true, "unclassified", true},
+		{"a gzipped 403 naming abuse detection", http.StatusForbidden, http.Header{"Content-Encoding": {"gzip"}}, zipped.String(), false, "secondary", false},
+		{"a 403 of an encoding the reader does not read", http.StatusForbidden, http.Header{"Content-Encoding": {"br"}}, "\x1b\x00", false, "unclassified", true},
+		{"a bare 429", http.StatusTooManyRequests, http.Header{}, "", false, "unclassified", true},
+		{"a 429 whose text names nothing", http.StatusTooManyRequests, http.Header{}, nameless, false, "unclassified", true},
+		{"a 429 with Retry-After whose text names nothing", http.StatusTooManyRequests, waited, nameless, false, "secondary", true},
+		{"a 429 naming abuse detection", http.StatusTooManyRequests, http.Header{}, abuse, false, "secondary", false},
+		{"a 200's pack holding the words", http.StatusOK, spent, pack, false, "", false},
+		{"a 404", http.StatusNotFound, spent, abuse, false, "", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var body io.ReadCloser = io.NopCloser(strings.NewReader(row.body))
+			switch {
+			case row.cut:
+				body = &cutBody{strings.NewReader(row.body)}
+			case row.body == "":
+				body = http.NoBody
+			}
+			passed, reading := ReadTextAnswer(row.status, row.header, body)
+			if row.status != http.StatusForbidden && row.status != http.StatusTooManyRequests && passed != body {
+				t.Errorf("a %d's body was wrapped; want it returned as it was, unread", row.status)
+			}
+			got, err := io.ReadAll(passed)
+			if string(got) != row.body || (err != nil) != row.cut {
+				t.Fatalf("the body passed on as %d bytes (error %v); want the %d bytes GitHub sent", len(got), err, len(row.body))
+			}
+			_ = passed.Close()
+			if class, gap := reading.Class(); class != row.class || gap != row.gap {
+				t.Errorf("Class() = %q, gap %t; want %q, gap %t", class, gap, row.class, row.gap)
+			}
+		})
+	}
+}
+
 // TestAnAnswerNotYetReadIsClassedByItsHeadersAsAGap: before its body has been read to its end or
 // closed, a 403 is classed by its headers alone and named a gap; once read, by its body too.
 func TestAnAnswerNotYetReadIsClassedByItsHeadersAsAGap(t *testing.T) {
