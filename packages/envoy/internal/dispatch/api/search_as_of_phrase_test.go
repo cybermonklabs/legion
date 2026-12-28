@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -184,7 +185,10 @@ func phraseBoundText(random *rand.Rand, chars int, holds phraseBoundHolds) strin
 const cutReadsBound = 1.5
 
 // phraseBoundWriters is how many of the corpus's writes are sent at once: the test store's pool
-// holds four connections (storetest), and each write holds one for its transaction.
+// holds four connections (storetest), and each write holds one for its transaction. A write holds
+// its issue's owner lock until it commits (owner_lock), so the comments are spread over as many
+// issues of the project, each write on the issue of its index, so that writes sent together seldom
+// wait for one another.
 const phraseBoundWriters = 4
 
 // If this test fails because it is brittle, delete it.
@@ -193,12 +197,20 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	ctx := t.Context()
 	statements := &statementCounter{}
 	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements}, "PHRASEB", "Survey the canal locks", "The lock keeper's log.")
-	// Each text is drawn in the order the writes were once sent one by one, so the corpus holds the
-	// same texts; the writes of one phase then go at once, each post's in its order.
+	// Every text is drawn before the first write, in the order the writes were once sent one by
+	// one, so the corpus holds the same texts in every run; the writes of one phase then go at
+	// once, each post's in its order.
 	random := rand.New(rand.NewPCG(phraseBoundSeed, 1))
+	drawn, texts := sha256.New(), 0
+	draw := func(chars int, holds phraseBoundHolds) string {
+		text := phraseBoundText(random, chars, holds)
+		_, _ = drawn.Write([]byte(text))
+		texts++
+		return text
+	}
 	filler := make([]string, phraseBoundFiller)
 	for index := range filler {
-		filler[index] = phraseBoundText(random, phraseBoundFillerChars, phraseBoundNone)
+		filler[index] = draw(phraseBoundFillerChars, phraseBoundNone)
 	}
 	holdings := make([]phraseBoundHolds, phraseBoundChaff+phraseBoundNeedles)
 	before := make([][]string, len(holdings))
@@ -207,18 +219,26 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 		if index >= phraseBoundChaff {
 			holdings[index] = phraseBoundTogether
 		}
-		before[index] = []string{phraseBoundText(random, phraseBoundChars, holdings[index])}
+		before[index] = []string{draw(phraseBoundChars, holdings[index])}
 		if index%phraseBoundReplacedEvery == 0 {
-			before[index] = append(before[index], phraseBoundText(random, phraseBoundChars, holdings[index]))
+			before[index] = append(before[index], draw(phraseBoundChars, holdings[index]))
 		}
 	}
+	after := make([][]string, len(holdings))
+	for range phraseBoundEditsAfter {
+		for index := range holdings {
+			after[index] = append(after[index], draw(phraseBoundChars, holdings[index]))
+		}
+	}
+	t.Logf("the corpus's %d drawn texts hash to %x", texts, drawn.Sum(nil))
+	owners := phraseBoundOwners(t, w)
 	phraseBoundAtOnce(t, len(filler), func(index int) error {
-		_, err := phraseBoundComment(t, w, filler[index])
+		_, err := phraseBoundComment(t, w, owners[index%len(owners)], filler[index])
 		return err
 	})
 	posts := make([]string, len(holdings))
 	phraseBoundAtOnce(t, len(posts), func(index int) error {
-		id, err := phraseBoundComment(t, w, before[index][0])
+		id, err := phraseBoundComment(t, w, owners[index%len(owners)], before[index][0])
 		posts[index] = id
 		for _, body := range before[index][1:] {
 			if err == nil {
@@ -233,12 +253,6 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	}
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
-	after := make([][]string, len(posts))
-	for range phraseBoundEditsAfter {
-		for index := range posts {
-			after[index] = append(after[index], phraseBoundText(random, phraseBoundChars, holdings[index]))
-		}
-	}
 	phraseBoundAtOnce(t, len(posts), func(index int) error {
 		for _, body := range after[index] {
 			if err := phraseBoundEdit(t, w, posts[index], body); err != nil {
@@ -354,11 +368,30 @@ func phraseBoundAtOnce(t *testing.T, count int, write func(index int) error) {
 	}
 }
 
-// phraseBoundComment writes a comment on w's issue as alice and answers its id. Unlike
+// phraseBoundOwners answers w's issue and phraseBoundWriters-1 more issues of its project, made
+// as alice, the issues the corpus's comments are spread over. No issue's title or spec holds a
+// word of the phrase, and each differs from the others, so the near-copy gate refuses none.
+func phraseBoundOwners(t *testing.T, w *searchAtCutWorld) []string {
+	t.Helper()
+	owners := []string{w.issue}
+	for _, issue := range [phraseBoundWriters - 1][2]string{
+		{"Repaint the north footbridge", "The bridge warden's notes."},
+		{"Dredge the mill pond", "The miller's tally of silt."},
+		{"Rehang the sluice gates", "The gatekeeper's ledger."},
+	} {
+		response := asOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues", map[string]string{
+			"project": "PHRASEB", "title": issue[0], "spec": issue[1],
+		}, "alice")
+		owners = append(owners, decodeBody[model.Issue](t, response).Key)
+	}
+	return owners
+}
+
+// phraseBoundComment writes a comment on the issue owner as alice and answers its id. Unlike
 // searchAtCutWorld.comment it answers a refusal rather than ending the test, so a writer's
 // goroutine may call it.
-func phraseBoundComment(t *testing.T, w *searchAtCutWorld, body string) (string, error) {
-	response, err := phraseBoundWrite(t, w, http.MethodPost, "/api/v1/issues/"+w.issue+"/comments", body)
+func phraseBoundComment(t *testing.T, w *searchAtCutWorld, owner, body string) (string, error) {
+	response, err := phraseBoundWrite(t, w, http.MethodPost, "/api/v1/issues/"+owner+"/comments", body)
 	if err != nil {
 		return "", err
 	}
