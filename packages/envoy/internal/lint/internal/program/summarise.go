@@ -3,11 +3,9 @@ package program
 import (
 	"fmt"
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"go/types"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,54 +13,17 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/objectpath"
 
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
-	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
 const (
-	docsPackage          = report.ModulePath + "/internal/dispatch/docs"
-	copyLockConstant     = "projectCopiesLock"
-	graphstorePackage    = report.ModulePath + "/internal/dispatch/graphstore"
 	DecisionBlockRefusal = "api.blockBoundError"
 	DecisionBlockCheck   = "itemblocks.Check"
-	pgxPackage           = "github.com/jackc/pgx/v5"
-	searchItemsTable     = "search_items"
 )
-
-var (
-	pendingRowWrite      = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|update)\s+doc_settlements_pending\b`)
-	EventInsertStatement = regexp.MustCompile(`\binsert\s+into\s+events\b(?:[^.]|$)`)
-	// SearchItemsWriteStatement is a write of the table search_items (SearchItemsWrite): an insert
-	// into, a delete from, a merge into, a copy into, a truncate or an update of it, wherever in the
-	// statement it sits, a data-modifying common table expression's included. search_items_queue
-	// and search_items_fill are tables of their own, which it leaves out.
-	SearchItemsWriteStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|copy|truncate(?:\s+table)?)(?:\s+only)?\s+` +
-		sqltext.TablePattern(searchItemsTable) + `|\bupdate\s+(?:only\s+)?` + sqltext.TablePattern(searchItemsTable) + `(?:\s+(?:as\s+)?\w+)?\s+set\b`)
-)
-
-func CopiesIntoSearchItems(info *types.Info, fold *sqltext.Result, node ast.Node) bool {
-	literal, ok := node.(*ast.CompositeLit)
-	if !ok || len(literal.Elts) == 0 {
-		return false
-	}
-	named, ok := types.Unalias(info.TypeOf(literal)).(*types.Named)
-	if !ok || named.Obj().Pkg() == nil || named.Obj().Pkg().Path() != pgxPackage || named.Obj().Name() != "Identifier" {
-		return false
-	}
-	table, ok := fold.Text(literal.Elts[len(literal.Elts)-1])
-	return ok && table == searchItemsTable
-}
-
-const AdvisoryLockWord = "pg_advisory"
-
-var rawQueryReads = []string{"net/url.Query", "net/url.RawQuery", "net/http.FormValue", "net/http.Form", "net/http.ParseForm"}
 
 var poolStatementMethods = []string{"Begin", "BeginFunc", "BeginTx", "CopyFrom", "Exec", "Query", "QueryRow", "SendBatch"}
-
-var storeWriters = graphstoretest.WriteFunctions()
 
 type builder struct {
 	pass     *analysis.Pass
@@ -81,22 +42,6 @@ type builder struct {
 	ifaces   map[string]int
 	encoder  *objectpath.Encoder
 	fields   map[*types.Package]map[*types.Var]string
-	writers  map[*types.TypeName]bool
-}
-
-func (b *builder) writer(typeName *types.TypeName) bool {
-	if is, ok := b.writers[typeName]; ok {
-		return is
-	}
-	set := types.NewMethodSet(types.NewPointer(typeName.Type()))
-	is := true
-	for _, method := range []string{"Header", "Write", "WriteHeader"} {
-		if set.Lookup(nil, method) == nil {
-			is = false
-		}
-	}
-	b.writers[typeName] = is
-	return is
 }
 
 type node struct {
@@ -104,7 +49,6 @@ type node struct {
 	body                                    *ast.BlockStmt
 	at                                      token.Pos
 	name                                    string
-	receiver                                string
 	declaring                               *node
 	calls                                   []*call
 	assigned                                map[int]bool
@@ -118,9 +62,6 @@ type node struct {
 
 type call struct {
 	expr     *ast.CallExpr
-	flags    Flags
-	first    int
-	after    bitset
 	names    target
 	variable *types.Var
 	passed   []target
@@ -154,7 +95,6 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 		ifaces:   map[string]int{},
 		encoder:  new(objectpath.Encoder),
 		fields:   map[*types.Package]map[*types.Var]string{},
-		writers:  map[*types.TypeName]bool{},
 	}
 	for _, file := range pass.Files {
 		name := pass.Fset.File(file.Pos()).Name()
@@ -204,9 +144,7 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 }
 
 func holds(fn *Function) bool {
-	return len(fn.Calls) > 0 || len(fn.Statements) > 0 || len(fn.Pools) > 0 || len(fn.Interfaces) > 0 || len(fn.RawQueries) > 0 ||
-		len(fn.Builds) > 0 || len(fn.Projections) > 0 || len(fn.RuntimeWrites) > 0 || len(fn.StoreWrites) > 0 ||
-		len(fn.DecisionChecks) > 0
+	return len(fn.Calls) > 0 || len(fn.Pools) > 0 || len(fn.Interfaces) > 0 || len(fn.DecisionChecks) > 0
 }
 
 func (b *builder) declare() {
@@ -223,7 +161,7 @@ func (b *builder) declare() {
 				if !ok {
 					continue
 				}
-				n := &node{object: object, body: decl.Body, at: decl.Pos(), name: functionName(object), receiver: receiverOf(decl)}
+				n := &node{object: object, body: decl.Body, at: decl.Pos(), name: functionName(object)}
 				b.nodes = append(b.nodes, n)
 				b.declared[object] = n
 				b.addLiterals(decl.Body, n)
@@ -263,36 +201,18 @@ func guardName(fn *types.Func) string {
 	return fn.Pkg().Name() + "." + functionName(fn)
 }
 
-func receiverOf(decl *ast.FuncDecl) string {
-	name, pointer, ok := astread.Receiver(decl)
-	if ok && pointer {
-		return "*" + name
-	}
-	return name
-}
-
 func (b *builder) collectCalls(n *node) {
-	var visit func(root ast.Node, flags Flags)
-	visit = func(root ast.Node, flags Flags) {
-		ast.Inspect(root, func(visited ast.Node) bool {
-			switch x := visited.(type) {
-			case *ast.FuncLit:
-				return false
-			case *ast.GoStmt:
-				visit(x.Call, flags|InGo)
-				return false
-			case *ast.DeferStmt:
-				visit(x.Call, flags|InDefer)
-				return false
-			case *ast.CallExpr:
-				c := &call{expr: x, flags: flags, first: -1}
-				b.resolveCall(c)
-				n.calls = append(n.calls, c)
-			}
-			return true
-		})
-	}
-	visit(n.body, 0)
+	ast.Inspect(n.body, func(visited ast.Node) bool {
+		switch x := visited.(type) {
+		case *ast.FuncLit:
+			return false
+		case *ast.CallExpr:
+			c := &call{expr: x}
+			b.resolveCall(c)
+			n.calls = append(n.calls, c)
+		}
+		return true
+	})
 }
 
 func (b *builder) resolveCall(c *call) {
@@ -439,79 +359,10 @@ func (b *builder) calledName(c *ast.CallExpr) string {
 }
 
 func (b *builder) readEffects(n *node) {
-	fn := &n.function
-	ast.Inspect(n.body, func(visited ast.Node) bool {
-		if _, ok := visited.(*ast.FuncLit); ok {
-			return false
-		}
-		if CopiesIntoSearchItems(b.pass.TypesInfo, b.fold, visited) {
-			fn.Statements = append(fn.Statements, Statement{At: b.pos(visited.Pos()), Kinds: SearchItemsWrite})
-			return false
-		}
-		expression, ok := visited.(ast.Expr)
-		if !ok {
-			return true
-		}
-		text, ok := b.fold.Text(expression)
-		if !ok {
-			return true
-		}
-		statement := sqltext.Collapse(text)
-		var kinds StatementKind
-		held := ""
-		if strings.Contains(statement, AdvisoryLockWord) {
-			kinds |= AdvisoryLock
-			held = statement
-		}
-		if pendingRowWrite.MatchString(statement) {
-			kinds |= PendingRow
-		}
-		if EventInsertStatement.MatchString(statement) {
-			kinds |= EventInsert
-		}
-		if SearchItemsWriteStatement.MatchString(statement) {
-			kinds |= SearchItemsWrite
-		}
-		if kinds != 0 {
-			fn.Statements = append(fn.Statements, Statement{At: b.pos(expression.Pos()), Kinds: kinds, Text: held})
-		}
-		return false
-	})
-	projections := n.object != nil || n.declaring != nil
-	inner := map[*ast.BinaryExpr]bool{}
-	ast.Inspect(n.body, func(visited ast.Node) bool {
-		switch x := visited.(type) {
-		case *ast.FuncLit:
-			return false
-		case *ast.SelectorExpr:
-			if selection, ok := b.pass.TypesInfo.Selections[x]; ok && selection.Obj().Pkg() != nil &&
-				slices.Contains(rawQueryReads, selection.Obj().Pkg().Path()+"."+selection.Obj().Name()) {
-				fn.RawQueries = append(fn.RawQueries, Selector{At: b.pos(x.Pos()), Name: x.Sel.Name})
-			}
-		case *ast.CompositeLit:
-			if name, ok := x.Type.(*ast.Ident); ok {
-				if typeName, ok := b.pass.TypesInfo.Uses[name].(*types.TypeName); ok && typeName.Pkg() == b.pass.Pkg &&
-					b.writer(typeName) {
-					fn.Builds = append(fn.Builds, Selector{At: b.pos(x.Pos()), Name: typeName.Name()})
-				}
-			}
-		case *ast.BasicLit:
-			if projections {
-				if _, text, ok := stringLiteral(x); ok && ProjectionWriteHead.MatchString(text) {
-					fn.Projections = append(fn.Projections, Literal{At: b.pos(x.Pos()), Text: text, Raw: strings.HasPrefix(x.Value, "`")})
-				}
-			}
-		case *ast.BinaryExpr:
-			if projections && x.Op == token.ADD && !inner[x] {
-				fn.RuntimeWrites = append(fn.RuntimeWrites, b.concatenatedTableWrites(concatenation(x, inner))...)
-			}
-		}
-		return true
-	})
 	for _, c := range n.calls {
-		b.readCall(n, c, projections)
+		b.readCall(n, c)
 	}
-	n.effects = holds(fn)
+	n.effects = holds(&n.function)
 	if n.object != nil {
 		switch guardName(n.object) {
 		case DecisionBlockRefusal, DecisionBlockCheck:
@@ -520,7 +371,7 @@ func (b *builder) readEffects(n *node) {
 	}
 }
 
-func (b *builder) readCall(n *node, c *call, projections bool) {
+func (b *builder) readCall(n *node, c *call) {
 	fn := &n.function
 	if pool, ok := b.poolCall(n, c.expr); ok {
 		fn.Pools = append(fn.Pools, pool)
@@ -529,32 +380,22 @@ func (b *builder) readCall(n *node, c *call, projections bool) {
 		fn.Interfaces = append(fn.Interfaces, statement)
 	}
 	called := b.calledFunction(c.expr)
-	if called == nil || called.Pkg() == nil {
+	if called == nil || called.Pkg() == nil || guardName(called) != DecisionBlockRefusal {
 		return
 	}
-	if called.Signature().Recv() == nil {
-		switch {
-		case called.Pkg().Path() == graphstorePackage && slices.Contains(storeWriters, called.Name()):
-			fn.StoreWrites = append(fn.StoreWrites, Selector{At: b.pos(c.expr.Pos()), Name: called.Name()})
-		case projections && called.Pkg().Path() == "fmt" && called.Name() == "Sprintf":
-			fn.RuntimeWrites = append(fn.RuntimeWrites, b.formattedTableWrites(c.expr)...)
-		}
+	checked := false
+	for _, argument := range c.expr.Args {
+		ast.Inspect(argument, func(visited ast.Node) bool {
+			inner, ok := visited.(*ast.CallExpr)
+			if !ok || b.calledName(inner) != DecisionBlockCheck {
+				return !checked
+			}
+			checked = true
+			return false
+		})
 	}
-	if guardName(called) == DecisionBlockRefusal {
-		checked := false
-		for _, argument := range c.expr.Args {
-			ast.Inspect(argument, func(visited ast.Node) bool {
-				inner, ok := visited.(*ast.CallExpr)
-				if !ok || b.calledName(inner) != DecisionBlockCheck {
-					return !checked
-				}
-				checked = true
-				return false
-			})
-		}
-		if checked {
-			fn.DecisionChecks = append(fn.DecisionChecks, b.pos(c.expr.Pos()))
-		}
+	if checked {
+		fn.DecisionChecks = append(fn.DecisionChecks, b.pos(c.expr.Pos()))
 	}
 }
 
@@ -695,16 +536,14 @@ func (b *builder) record() {
 			continue
 		}
 		fn := n.function
-		fn.Name, fn.Receiver, fn.At = n.name, n.receiver, b.pos(n.at)
+		fn.Name, fn.At = n.name, b.pos(n.at)
 		if n.declaring != nil {
 			fn.Declaring = n.declaring.index + 1
 		}
-		walkPaths(n)
 		fn.Calls = b.recordCalls(n)
 		for index := range fn.Interfaces {
 			fn.Interfaces[index].Method = b.str(n.interfaceMethods[index])
 		}
-		fn.Assigned = slices.Sorted(maps.Keys(n.assigned))
 		fn.Carries = slices.Sorted(maps.Keys(n.carries))
 		fn.Uses = recordUses(n.uses)
 		b.pkg.Functions[n.index] = fn
@@ -718,13 +557,6 @@ func (b *builder) record() {
 			}
 		}
 	}
-	if b.pass.Pkg.Path() == docsPackage {
-		if lock, ok := b.pass.Pkg.Scope().Lookup(copyLockConstant).(*types.Const); ok && b.inSource(lock.Pos()) &&
-			lock.Val().Kind() == constant.String {
-			b.pkg.CopyLock = sqltext.Collapse(constant.StringVal(lock.Val()))
-			b.pkg.CopyLockAt = b.pos(lock.Pos())
-		}
-	}
 }
 
 func (b *builder) recordCalls(n *node) []Call {
@@ -732,42 +564,19 @@ func (b *builder) recordCalls(n *node) []Call {
 	for _, c := range n.calls {
 		c.index = -1
 		if c.live {
+			c.index = len(kept)
 			kept = append(kept, c)
-		}
-	}
-	slices.SortStableFunc(kept, func(x, y *call) int {
-		switch {
-		case x.first >= 0 && y.first >= 0:
-			return x.first - y.first
-		case x.first >= 0:
-			return -1
-		case y.first >= 0:
-			return 1
-		}
-		return 0
-	})
-	byFirst := map[int]int{}
-	for index, c := range kept {
-		c.index = index
-		if c.first >= 0 {
-			byFirst[c.first] = index
 		}
 	}
 	calls := make([]Call, len(kept))
 	for index, c := range kept {
-		record := Call{At: b.pos(c.expr.Pos()), Flags: c.flags, Arity: len(c.expr.Args)}
-		if c.first < 0 {
-			record.Flags |= Unordered
-		}
+		record := Call{At: b.pos(c.expr.Pos()), Arity: len(c.expr.Args)}
 		record.Names, _ = b.value(c.names)
 		if c.variable != nil {
 			record.Var = b.str(b.varKey(c.variable)) + 1
 		}
 		if c.field != nil {
 			record.Field = b.str(b.varKey(c.field.Origin())) + 1
-		}
-		if record.Names.Func == 0 && record.Names.Interface == 0 {
-			record.Expr = types.ExprString(c.expr.Fun)
 		}
 		for at, passed := range c.passed {
 			if b.targetLive(passed) {
@@ -781,14 +590,6 @@ func (b *builder) recordCalls(n *node) []Call {
 			record.Handed = append(record.Handed, b.str(b.varKey(handed))+1)
 			record.HandedAt = append(record.HandedAt, c.handedAt[at])
 		}
-		var before []int
-		for first := range c.after.all() {
-			if at, ok := byFirst[first]; ok {
-				before = append(before, at)
-			}
-		}
-		slices.Sort(before)
-		record.After = runs(before)
 		if b.readsArguments(c) {
 			record.Flags |= ReadArgs
 			for at, argument := range c.expr.Args {
@@ -828,18 +629,6 @@ func (b *builder) readsArguments(c *call) bool {
 func isString(t types.Type) bool {
 	basic, ok := t.Underlying().(*types.Basic)
 	return ok && basic.Info()&types.IsString != 0
-}
-
-func runs(indices []int) []int {
-	var out []int
-	for _, index := range indices {
-		if len(out) > 0 && out[len(out)-1] == index {
-			out[len(out)-1]++
-			continue
-		}
-		out = append(out, index, index+1)
-	}
-	return out
 }
 
 func (b *builder) value(t target) (Value, bool) {

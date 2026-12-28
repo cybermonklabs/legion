@@ -5,7 +5,6 @@ import (
 	"iter"
 	"path"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
@@ -33,10 +32,8 @@ type Func struct {
 }
 
 type CallSite struct {
-	Func      *Func
 	Call      *Call
 	Callee    Ref
-	Name      string
 	Named     []*Func
 	Stored    []*Func
 	Passed    []*Func
@@ -57,8 +54,6 @@ func (c *CallSite) argument(index int, funcs []*Func) {
 	}
 	c.Arguments[at].Funcs = appendNew(c.Arguments[at].Funcs, funcs...)
 }
-
-func (c *CallSite) Site() report.Site { return c.Func.Package.Site(c.Call.At) }
 
 func (c *CallSite) Runs() iter.Seq[*Func] {
 	return func(yield func(*Func) bool) {
@@ -82,15 +77,6 @@ func (c *CallSite) Targets() iter.Seq[*Func] {
 			}
 		}
 	}
-}
-
-func (c *CallSite) Before() []*CallSite {
-	var before []*CallSite
-	after := c.Call.After
-	for index := 0; index+1 < len(after); index += 2 {
-		before = append(before, c.Func.Calls[after[index]:after[index+1]]...)
-	}
-	return before
 }
 
 func (p *Package) Site(at Pos) report.Site {
@@ -160,8 +146,7 @@ func newProgram(packages []*Package) *Program {
 		fn.Calls = make([]*CallSite, len(fn.Function.Calls))
 		for index := range fn.Function.Calls {
 			c := &fn.Function.Calls[index]
-			site := &CallSite{Func: fn, Call: c}
-			site.Callee, site.Name = p.callee(pkg, c.Names)
+			site := &CallSite{Call: c, Callee: p.callee(pkg, c.Names)}
 			site.Named = p.resolve(pkg, c.Names)
 			if c.Var > 0 {
 				site.Stored = p.stored[pkg.Strings[c.Var-1]]
@@ -235,13 +220,6 @@ func Stale(fn *Func, pkg *Package) report.Site {
 	return pkg.Site(pkg.Clause)
 }
 
-func (fn *Func) Declared() *Func {
-	if fn.Function.Name != "" {
-		return fn
-	}
-	return fn.Declaring
-}
-
 func (p *Program) Named(name string) []*Func {
 	return p.byName[name]
 }
@@ -254,34 +232,29 @@ func (p *Program) Package(path string) *Package {
 	return p.Packages[index]
 }
 
-func (p *Program) callee(pkg *Package, value Value) (Ref, string) {
+func (p *Program) callee(pkg *Package, value Value) Ref {
 	switch {
 	case value.Func > 0 && value.Func <= len(pkg.Functions):
-		fn := p.nodes[pkg][value.Func-1]
-		if fn.Function.Name == "" {
-			return Ref{}, ""
+		name := pkg.Functions[value.Func-1].Name
+		if name == "" {
+			return Ref{}
 		}
-		return Ref{Path: pkg.Path, Name: fn.Function.Name}, fn.Name
+		return Ref{Path: pkg.Path, Name: name}
 	case value.Func < 0 && -value.Func <= len(pkg.Refs):
-		ref := pkg.Refs[-value.Func-1]
-		name := ref.Path + "." + ref.Name
-		if held := p.Package(ref.Path); held != nil {
-			name = held.Name + "." + ref.Name
-		}
-		return ref, name
+		return pkg.Refs[-value.Func-1]
 	case value.Interface > 0 && value.Interface <= len(pkg.Interfaces):
 		iface := pkg.Interfaces[value.Interface-1]
 		method := iface.Methods[value.Method].ID
 		method = method[strings.LastIndex(method, ".")+1:]
 		if iface.Name == "" {
-			return Ref{Name: method}, method
+			return Ref{Name: method}
 		}
 		typeName := iface.Name[strings.Index(iface.Name, ".")+1:]
 		path, _, _ := strings.Cut(iface.Key, "[")
 		path = strings.TrimSuffix(strings.TrimSuffix(path, typeName), ".")
-		return Ref{Path: path, Name: typeName + "." + method}, iface.Name + "." + method
+		return Ref{Path: path, Name: typeName + "." + method}
 	}
-	return Ref{}, ""
+	return Ref{}
 }
 
 func sortPackages(packages []*Package) {
@@ -345,205 +318,4 @@ func appendNew(list []*Func, more ...*Func) []*Func {
 		}
 	}
 	return list
-}
-
-func (p *Program) String() string {
-	parts := make([]string, 0, len(p.Packages))
-	for _, pkg := range p.Packages {
-		var functions []string
-		for _, fn := range p.nodes[pkg] {
-			functions = append(functions, p.render(fn))
-		}
-		for _, t := range pkg.Types {
-			var methods []string
-			for _, method := range t.Methods {
-				if method.Func != 0 {
-					methods = append(methods, method.ID[strings.LastIndex(method.ID, ".")+1:])
-				}
-			}
-			functions = append(functions, "type "+pkg.Name+"."+t.Name+" {"+strings.Join(methods, " ")+"}")
-		}
-		for _, store := range pkg.Stores {
-			var values []string
-			for _, value := range store.Values {
-				for _, fn := range p.resolve(pkg, value) {
-					values = append(values, short(fn))
-				}
-			}
-			functions = append(functions, "store "+strings.TrimPrefix(pkg.Strings[store.Var], report.ModulePath+"/")+" {"+strings.Join(values, " ")+"}")
-		}
-		header := fmt.Sprintf("%s (declares %d", strings.TrimPrefix(strings.TrimPrefix(pkg.Path, report.ModulePath), "/"), pkg.Declared)
-		if len(pkg.Imports) > 0 {
-			var imports []string
-			for _, imported := range pkg.Imports {
-				imports = append(imports, strings.TrimPrefix(imported.Path, report.ModulePath+"/"))
-			}
-			header += ", imports " + strings.Join(imports, " ")
-		}
-		if pkg.CopyLock != "" {
-			header += ", copy lock " + strconv.Quote(pkg.CopyLock)
-		}
-		if len(pkg.Bodies) > 0 {
-			header += ", bodies " + strings.ReplaceAll(strings.Join(pkg.Bodies, " "), report.ModulePath+"/", "")
-		}
-		header += ")"
-		if len(functions) > 0 {
-			header += ": " + strings.Join(functions, "; ")
-		}
-		parts = append(parts, header)
-	}
-	return strings.Join(parts, " | ")
-}
-
-func short(fn *Func) string {
-	if fn.Function.Name != "" {
-		return fn.Name
-	}
-	where := fn.Package.Name
-	if fn.Declaring != nil {
-		where = fn.Declaring.Name
-	}
-	return fmt.Sprintf("%s.func@%d", where, fn.Function.At.Line)
-}
-
-func (p *Program) render(fn *Func) string {
-	f := fn.Function
-	var items []string
-	for _, statement := range f.Statements {
-		for _, kind := range []struct {
-			kind StatementKind
-			name string
-		}{{AdvisoryLock, "lock"}, {PendingRow, "pending"}, {EventInsert, "event"}, {SearchItemsWrite, "searchitems"}} {
-			if statement.Kinds&kind.kind != 0 {
-				items = append(items, kind.name)
-			}
-		}
-	}
-	sql := func(statement SQL) string {
-		switch {
-		case statement.Param >= 0:
-			return fmt.Sprintf(" param %d", statement.Param)
-		case statement.Known:
-			return " " + strconv.Quote(statement.Text)
-		}
-		return " unread"
-	}
-	for _, pool := range f.Pools {
-		item := "pool " + pool.Receiver[strings.LastIndex(pool.Receiver, "/")+1:] + "." + pool.Method
-		if pool.ReadOnly {
-			item += " readonly"
-		}
-		if pool.SQL != nil {
-			item += sql(*pool.SQL)
-		}
-		items = append(items, item)
-	}
-	for _, statement := range f.Interfaces {
-		method := fn.Package.Strings[statement.Method]
-		item := "iface " + method[strings.LastIndex(method, "/")+1:]
-		if statement.Receiver >= 0 {
-			item += fmt.Sprintf(" recv %d", statement.Receiver)
-		}
-		items = append(items, item+sql(statement.SQL))
-	}
-	if len(f.Assigned) > 0 {
-		items = append(items, "assigns "+strings.Trim(fmt.Sprint(f.Assigned), "[]"))
-	}
-	for _, use := range f.Uses {
-		item := fmt.Sprintf("uses %d", use.Param)
-		if len(use.Calls) > 0 {
-			item += " calls " + strings.Trim(fmt.Sprint(use.Calls), "[]")
-		}
-		for _, hand := range use.Hands {
-			item += fmt.Sprintf(" hands %d:%d", hand.Call, hand.Arg)
-		}
-		if !use.Followed {
-			item += " unfollowed"
-		}
-		items = append(items, item)
-	}
-	for _, read := range f.RawQueries {
-		items = append(items, "rawquery "+read.Name)
-	}
-	for _, build := range f.Builds {
-		items = append(items, "builds "+build.Name)
-	}
-	for range f.Projections {
-		items = append(items, "projection")
-	}
-	for _, write := range f.RuntimeWrites {
-		items = append(items, "runtime "+write.Verb+" "+write.Table)
-	}
-	for _, write := range f.StoreWrites {
-		items = append(items, "storewrite "+write.Name)
-	}
-	for range f.DecisionChecks {
-		items = append(items, "decisioncheck")
-	}
-	for index, site := range fn.Calls {
-		name := site.Name
-		switch {
-		case name != "":
-		case site.Call.Names.Func > 0 && len(site.Named) == 1:
-			name = short(site.Named[0])
-		default:
-			name = site.Call.Expr
-		}
-		item := fmt.Sprintf("%d %s", index, name)
-		if site.Call.Names.Interface > 0 || site.Call.Var > 0 {
-			runs := []string{}
-			for target := range site.Runs() {
-				runs = append(runs, short(target))
-			}
-			if len(runs) == 0 {
-				runs = append(runs, "nothing")
-			}
-			item += " -> " + strings.Join(runs, " ")
-		}
-		if len(site.Call.After) > 0 {
-			var before []string
-			for _, earlier := range site.Before() {
-				before = append(before, fmt.Sprint(slices.Index(fn.Calls, earlier)))
-			}
-			item += " after " + strings.Join(before, " ")
-		}
-		if len(site.Passed) > 0 {
-			var passed []string
-			for _, target := range site.Passed {
-				passed = append(passed, short(target))
-			}
-			item += " passes " + strings.Join(passed, " ")
-		}
-		if len(site.Handed) > 0 {
-			var handed []string
-			for _, target := range site.Handed {
-				handed = append(handed, short(target))
-			}
-			item += " hands " + strings.Join(handed, " ")
-		}
-		if site.Field != "" {
-			item += " field " + strings.TrimPrefix(site.Field, report.ModulePath+"/")
-		}
-		if site.Call.Flags&InGo != 0 {
-			item += " go"
-		}
-		if site.Call.Flags&InDefer != 0 {
-			item += " defer"
-		}
-		for _, argument := range site.Call.Args {
-			text := "unread"
-			if argument.Known {
-				text = strconv.Quote(argument.Text)
-			}
-			item += fmt.Sprintf(" arg %d %s", argument.Index, text)
-		}
-		for _, inside := range site.Call.Inside {
-			item += fmt.Sprintf(" inside %d", inside)
-		}
-		for _, held := range site.Call.Holds {
-			item += fmt.Sprintf(" holds %d as %d", held.Arg, held.Param)
-		}
-		items = append(items, item)
-	}
-	return short(fn) + " {" + strings.Join(items, ", ") + "}"
 }

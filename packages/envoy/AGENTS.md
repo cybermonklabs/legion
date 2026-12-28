@@ -39,4 +39,36 @@ Run each command from `packages/envoy`, unless it names another directory.
 
 - A transaction that appends events for more than one owner calls `events.Broker.LockOwners` on all of them before its first `Append`, or two writers can deadlock (`internal/dispatch/events/broker.go`).
 
+- No check asks these questions about a change to the Dispatch server, and a wrong answer gives no caller an error.
+  Ask each one of a change that adds such a write:
+
+  - An insert into `events`: does it go through `events.Broker.QueueAppendWithLogins` (`internal/dispatch/events/broker.go`)?
+    Otherwise an open page can miss a comment.
+
+  - A write of the CI record (the tables of `internal/dispatch/cievents`): does it keep the order of the deliveries, as `ApplyBatch` does (`internal/dispatch/cievents/apply.go`)?
+    Otherwise an older result can replace a newer one.
+
+  - A new decision for whom a question waits: does it use `AskedOfPersonExpression` (`internal/dispatch/inbox/inboxsql/asks.go`)?
+    Otherwise the question can be missing from the right person's Inbox.
+
+  - A saved approval: does it go through `queueReview` (`internal/dispatch/docs/approval_review.go`)?
+    Otherwise it can rank below older ones.
+
+  - A document's block index marked as current: does `BlockIndexing.queueStand` (`internal/dispatch/refs/block_stand.go`) mark it?
+    Otherwise an old index can replace a newer one.
+
+  - A new comment, document block or block reference, or a change of what the graph says about one: does the same transaction write its node and its links?
+    Compare `queueCommentRow` and `queueCommentCreated` (`internal/dispatch/api/comment_create.go`), and `storeArtifact` (`internal/dispatch/api/artifacts.go`).
+    Otherwise links show wrong data.
+
+  - A change of an issue's status or parent, or a new issue under a parent: does it ask the parent's rule first, as `writeIssueAttempt` does (`internal/dispatch/api/issue_patch.go`)?
+    Otherwise a child can break that rule.
+
+  - A write that can take a label off an issue: does it ask `checkLegionLabelRemoval` first (`internal/dispatch/api/issue_status_rights.go`)?
+    Otherwise it can take the issue out of Legion.
+
+  - A write of `search_items`: does its transaction take `lockSearchItemsQuery` first, and does it run outside a person's or an agent's write?
+    Otherwise an older read can replace a newer row, or that write waits for the worker.
+    Database triggers already queue the item for the worker, so such a write does nothing more.
+
 - A Dispatch route whose answer holds a credential goes in `answerHoldsSecret` (`internal/dispatch/api/request_keys.go`), or the keyed-write layer persists the credential in its cached answer.

@@ -5,7 +5,7 @@
 // function's last statement returns, its only return, whatever statements but a defer come
 // before it (routes_table.go, routes_versions.go). Of each it reads the method (a constant of
 // net/http), the pattern (a literal or a constant, through go/types), the handler (a method of
-// the package), the versions, the test-hook and INFRA-979 marks, and the query and body types.
+// the package), the versions, the test-hook and INFRA-979 marks, and the body type.
 // The routes the server mounts with its test hooks in, which of them register keys, and which the
 // rules of /api/v2 bind, are derived from them as routes(), keyedMethod (request_keys.go) and
 // apiRoute.v2Bound (decode_v2.go) compute them (Table.Routes).
@@ -29,7 +29,6 @@ import (
 	"iter"
 	"net/http"
 	"reflect"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -51,7 +50,6 @@ const (
 	FieldTestHook     = "TestHook"
 	FieldVersions     = "Versions"
 	FieldOfINFRA979   = "OfINFRA979"
-	FieldQuery        = "Query"
 	FieldBody         = "Body"
 	FieldShape        = "Shape"
 	FieldNoRequestKey = "NoRequestKey"
@@ -59,12 +57,12 @@ const (
 
 var readFields = map[string][]string{
 	"routeDecl": {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldTestHook},
-	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldVersions, FieldOfINFRA979, FieldQuery, FieldBody, FieldNoRequestKey},
+	"routeRow":  {FieldMethod, FieldPattern, FieldHandler, FieldShape, FieldVersions, FieldOfINFRA979, FieldBody, FieldNoRequestKey},
 }
 
 // Unmodelled is each field of routeDecl and routeRow the reader leaves unread, by its struct, with
 // why no rule about routes depends on it: none changes a route's method, pattern or handler, the
-// versions that serve it, whether the decoder reads it, its query and body types, or whether
+// versions that serve it, whether the decoder reads it, its body type, or whether
 // register keys it. The reader lists as unreadable each field of either struct that it neither
 // reads nor names here, so a field that comes to decide one of those, as NoRequestKey decides
 // keyedMethod, is reported by every rule about routes until the reader reads it.
@@ -99,6 +97,7 @@ var Unmodelled = map[string]map[string]string{
 		"Key":                     "the path segments that name one item",
 		"TimeFields":              "the time fields a windowed read takes",
 		"Position":                "the field a log's after and before read",
+		"Query":                   "the type its query is decoded into",
 		"CrossProject":            "that it reads across projects",
 		"Refusals":                "the refusals it answers",
 		"List":                    "a list's limit bounds",
@@ -109,7 +108,7 @@ var Unmodelled = map[string]map[string]string{
 		"Scope":                   "the write class the project check reads",
 		"ProjectOf":               "the path object whose project its write belongs to",
 		"SessionPath":             "the path value that names the session its write belongs to",
-		"NoSession":               "that the decoder refuses the implicit session query key and OpenAPI omits it; querykeys exempts the key independently of the route's query type",
+		"NoSession":               "that the decoder refuses the implicit session query key and OpenAPI omits it",
 		"IDs":                     "what the {id} of its pattern names",
 		"Read":                    "the read class of a GET route",
 		"CallerIntrospection":     "that every credential class reaches it",
@@ -159,19 +158,6 @@ type Table struct {
 
 func (*Table) AFact() {}
 
-// String lists the table's declarations and its unreadable calls, one after another, so a fact
-// row of a test names what the table holds.
-func (t *Table) String() string {
-	parts := make([]string, 0, len(t.Declarations)+len(t.Unreadable))
-	for index := range t.Declarations {
-		parts = append(parts, t.Declarations[index].String())
-	}
-	for _, unread := range t.Unreadable {
-		parts = append(parts, "unreadable at "+unread.Site.String())
-	}
-	return fmt.Sprintf("%d declarations: %s", len(t.Declarations), strings.Join(parts, "; "))
-}
-
 // Declaration is one route as its file declares it.
 type Declaration struct {
 	Site         report.Site
@@ -183,10 +169,8 @@ type Declaration struct {
 	OfINFRA979   bool
 	OnlyV2       bool
 	NoRequestKey bool
-	Query        string
 	BodyKind     string
 	Request      string
-	Multipart    bool
 	Arms         []Arm
 	Unread       []Unread
 }
@@ -227,60 +211,11 @@ func (t *Table) Unread(fields ...string) iter.Seq[Unread] {
 	}
 }
 
-// String names the declaration as a fact row of a test reads it: "row " for a routeRow, the
-// method, the pattern, the handler, and each mark and type it names, with the paths of packages
-// left out.
-func (d *Declaration) String() string {
-	var text strings.Builder
-	if d.Row {
-		text.WriteString("row ")
-	}
-	fmt.Fprintf(&text, "%s %q %s", d.Method, d.Pattern, short(d.Handler))
-	for _, mark := range []struct {
-		on   bool
-		name string
-	}{{d.TestHook, "hook"}, {d.OfINFRA979, "979"}, {d.OnlyV2, "onlyV2"}, {d.NoRequestKey, "nokey"}, {d.Multipart, "multipart"}} {
-		if mark.on {
-			text.WriteString(" " + mark.name)
-		}
-	}
-	for _, named := range []struct{ name, value string }{{"query", d.Query}, {"body", d.BodyKind}, {"request", d.Request}} {
-		if named.value != "" {
-			fmt.Fprintf(&text, " %s=%s", named.name, short(named.value))
-		}
-	}
-	if len(d.Arms) > 0 {
-		arms := make([]string, 0, len(d.Arms))
-		for _, arm := range d.Arms {
-			arms = append(arms, arm.Value+":"+short(arm.Type))
-		}
-		text.WriteString(" arms=" + strings.Join(arms, ","))
-	}
-	for _, unread := range d.Unread {
-		text.WriteString(" unread=" + unread.Field)
-	}
-	return text.String()
-}
-
-var packagePath = regexp.MustCompile(`(?:[\w.\-]+/)+`)
-
-func short(name string) string {
-	return packagePath.ReplaceAllString(name, "")
-}
-
 // Unread is a declaration, or one field of one, in a form the reader does not know.
 type Unread struct {
 	Site  report.Site
 	Field string
 	Why   string
-	pos   token.Pos
-}
-
-// Pos is where the unread declaration or field is in the pass of package api, which reads the
-// table, token.NoPos for a function the package does not declare: what a rule judged in that pass
-// reports at. A rule judged in another pass reports at Site.
-func (u Unread) Pos() token.Pos {
-	return u.pos
 }
 
 // Route is one route the server mounts with its test hooks in, as routes() builds the table of a
@@ -368,13 +303,9 @@ type Result struct {
 
 // Declared is one declaration of the pass's own files.
 type Declared struct {
-	Declaration *Declaration
-	Call        *ast.CallExpr
-	File        string
-	Fields      map[string]ast.Expr
-	Handler     *types.Func
-	Query       types.Type
-	Request     types.Type
+	Fields  map[string]ast.Expr
+	Handler *types.Func
+	Request types.Type
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -466,13 +397,10 @@ func (r *reader) table() {
 			case len(call.Args) != 1:
 				r.unreadable(call.Pos(), fmt.Sprintf("a call of %s with %d arguments; %s", kind, len(call.Args), declaredForm))
 			default:
-				r.declaration(r.pass.Fset.File(file.Pos()).Name(), call, kind == "declareRow")
+				r.declaration(call, kind == "declareRow")
 			}
 			return true
 		})
-	}
-	for index := range r.result.Declared {
-		r.result.Declared[index].Declaration = &r.result.Table.Declarations[index]
 	}
 	for _, name := range []string{"routeDecl", "routeRow"} {
 		r.coverFields(name)
@@ -500,7 +428,7 @@ func (r *reader) coverFields(name string) {
 }
 
 func (r *reader) unreadable(at token.Pos, why string) {
-	r.result.Table.Unreadable = append(r.result.Table.Unreadable, Unread{Site: r.site(at), Why: why, pos: at})
+	r.result.Table.Unreadable = append(r.result.Table.Unreadable, Unread{Site: r.site(at), Why: why})
 }
 
 func (r *reader) site(at token.Pos) report.Site {
@@ -551,7 +479,7 @@ func returnsOnly(body *ast.BlockStmt, last *ast.ReturnStmt) bool {
 	return only
 }
 
-func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
+func (r *reader) declaration(call *ast.CallExpr, row bool) {
 	literal := r.literal(call, row)
 	if literal == nil {
 		r.unreadable(call.Pos(), "a declaration whose argument the reader cannot read; "+declaredForm)
@@ -562,14 +490,14 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		r.unreadable(call.Pos(), "a declaration whose literal does not name each of its fields; "+declaredForm)
 		return
 	}
-	read := &Declared{Declaration: &Declaration{Site: r.site(call.Pos()), Row: row}, Call: call, File: file, Fields: fields}
-	declaration := read.Declaration
+	read := Declared{Fields: fields}
+	declaration := Declaration{Site: r.site(call.Pos()), Row: row}
 	unread := func(field string, at ast.Node, why string) {
 		pos := call.Pos()
 		if at != nil {
 			pos = at.Pos()
 		}
-		declaration.Unread = append(declaration.Unread, Unread{Site: r.site(pos), Field: field, Why: why, pos: pos})
+		declaration.Unread = append(declaration.Unread, Unread{Site: r.site(pos), Field: field, Why: why})
 	}
 
 	if method, ok := fields[FieldMethod]; !ok {
@@ -590,9 +518,9 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		declaration.Handler = read.Handler.FullName()
 	}
 
-	var shape routeShape
+	var shaped types.Type
 	if value, ok := fields[FieldShape]; ok {
-		if shape, ok = r.shape(value); !ok {
+		if shaped, ok = r.shape(value); !ok {
 			unread(FieldShape, value, "a Shape that is no routeShape literal naming each field, whose Params and Request hold values of a type that is no interface and whose Multipart is a constant")
 		}
 	}
@@ -603,7 +531,7 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 				unread(FieldTestHook, hook, "a TestHook that is no constant")
 			}
 		}
-		read.Query, read.Request, declaration.Multipart = shape.params, shape.request, shape.multipart
+		read.Request = shaped
 	} else {
 		if versions, ok := fields[FieldVersions]; ok {
 			if declaration.OnlyV2, ok = r.onlyV2(versions); !ok {
@@ -618,11 +546,6 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		if exempt, ok := fields[FieldNoRequestKey]; ok {
 			if declaration.NoRequestKey, ok = r.boolean(exempt); !ok {
 				unread(FieldNoRequestKey, exempt, "a NoRequestKey that is no constant")
-			}
-		}
-		if query, ok := fields[FieldQuery]; ok {
-			if read.Query, ok = r.typeOf(query); !ok {
-				unread(FieldQuery, query, "a Query holding a value of an interface type, whose own type the reader cannot tell")
 			}
 		}
 		var body types.Type
@@ -640,52 +563,44 @@ func (r *reader) declaration(file string, call *ast.CallExpr, row bool) {
 		if bodyRead {
 			switch declaration.BodyKind {
 			case "bodyJSON", "bodyUpload":
-				read.Request, declaration.Multipart = body, declaration.BodyKind == "bodyUpload"
+				read.Request = body
 			default:
-				read.Request, declaration.Multipart = shape.request, shape.multipart
+				read.Request = shaped
 			}
 		}
-	}
-	if read.Query != nil {
-		declaration.Query = types.TypeString(read.Query, nil)
 	}
 	if read.Request != nil {
 		declaration.Request = types.TypeString(read.Request, nil)
 	}
-	r.result.Declared = append(r.result.Declared, *read)
-	r.result.Table.Declarations = append(r.result.Table.Declarations, *declaration)
+	r.result.Declared = append(r.result.Declared, read)
+	r.result.Table.Declarations = append(r.result.Table.Declarations, declaration)
 }
 
-type routeShape struct {
-	params, request types.Type
-	multipart       bool
-}
-
-func (r *reader) shape(expression ast.Expr) (shape routeShape, ok bool) {
+func (r *reader) shape(expression ast.Expr) (request types.Type, ok bool) {
 	literal, ok := ast.Unparen(expression).(*ast.CompositeLit)
 	if !ok {
-		return shape, false
+		return nil, false
 	}
 	fields, ok := keyed(literal)
 	if !ok {
-		return shape, false
+		return nil, false
 	}
 	if params, named := fields["Params"]; named {
-		if shape.params, ok = r.typeOf(params); !ok {
-			return shape, false
+		if _, ok := r.typeOf(params); !ok {
+			return nil, false
 		}
 	}
-	if request, named := fields["Request"]; named {
-		if shape.request, ok = r.typeOf(request); !ok {
-			return shape, false
+	if value, named := fields["Request"]; named {
+		if request, ok = r.typeOf(value); !ok {
+			return nil, false
 		}
 	}
 	if multipart, named := fields["Multipart"]; named {
-		if shape.multipart, ok = r.boolean(multipart); !ok {
-			return shape, false
+		if _, ok := r.boolean(multipart); !ok {
+			return nil, false
 		}
 	}
-	return shape, true
+	return request, true
 }
 
 func keyed(literal *ast.CompositeLit) (map[string]ast.Expr, bool) {
