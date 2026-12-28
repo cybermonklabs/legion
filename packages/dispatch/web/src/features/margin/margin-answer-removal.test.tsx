@@ -39,10 +39,15 @@ interface AnswerOut {
   readonly editOldIssueAsks: () => Promise<void>;
   readonly land: () => Promise<void>;
   readonly landDocumentAsks: () => Promise<void>;
+  readonly failAskRefreshes: () => Promise<void>;
+  readonly expireAnswer: () => Promise<void>;
   readonly issueReadOut: () => boolean;
 }
 
-async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
+async function onAnswerOut(
+  body: (out: AnswerOut) => Promise<void>,
+  { holdIssueReadBeforeAnswer = false } = {}
+) {
   const user = userEvent.setup();
   const queryClient = new DispatchQueryClient({
     defaultOptions: {
@@ -103,6 +108,9 @@ async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
       return found;
     });
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
+    if (holdIssueReadBeforeAnswer) {
+      await waitFor(() => expect(issueReads).toBe(1));
+    }
     await user.click(within(card).getByRole("button", { name: "Answer" }));
     await waitFor(() => expect(answerAsk).toHaveBeenCalled());
     await body({
@@ -127,6 +135,34 @@ async function onAnswerOut(body: (out: AnswerOut) => Promise<void>) {
       landDocumentAsks: async () => {
         listedForDocument.resolve([]);
         await waitFor(() => expect(queryClient.getQueryData<Ask[]>(documentAsks)).toEqual([]));
+      },
+      failAskRefreshes: async () => {
+        await waitFor(() => expect(issueReads).toBeGreaterThan(1));
+        const error = new Error("Ask lists unavailable");
+        listIssueAsks.mockRejectedValue(error);
+        await act(async () => {
+          freshIssueAsks.reject(error);
+          await queryClient.refetchQueries({ exact: true, queryKey: documentAsks });
+          await nextFrame();
+        });
+        expect(queryClient.getQueryState(issueAsks)?.error).toBe(error);
+        expect(queryClient.getQueryState(documentAsks)?.error).toBe(error);
+        expect(queryClient.getQueryData<IssueAskRow[]>(issueAsks)).toEqual([staleRow]);
+        expect(queryClient.getQueryData<IssueAskRow[]>(documentAsks)).toEqual([]);
+      },
+      expireAnswer: async () => {
+        const cache = queryClient.getMutationCache();
+        const [answer] = cache.findAll({
+          exact: true,
+          mutationKey: ["outstanding-answer"],
+          status: "success",
+        });
+        if (answer === undefined) throw new Error("The answer has not succeeded");
+        await act(async () => {
+          cache.remove(answer);
+          await nextFrame();
+        });
+        expect(cache.getAll()).not.toContain(answer);
       },
       issueReadOut: () => issueReads > 0,
       needsYou,
@@ -183,4 +219,19 @@ test("an answered margin ask stays out of Needs you when only the older read of 
     await editOldIssueAsks();
     expect(needsYou()).toBeNull();
   });
+});
+
+test("an old issue list cannot restore an answered card after refreshes fail and the answer mutation expires", async () => {
+  await onAnswerOut(
+    async ({ expireAnswer, failAskRefreshes, land, landDocumentAsks, landOldIssueAsks, needsYou }) => {
+      await land();
+      await landDocumentAsks();
+      await landOldIssueAsks();
+      await failAskRefreshes();
+      expect(needsYou()).toBeNull();
+      await expireAnswer();
+      expect(needsYou()).toBeNull();
+    },
+    { holdIssueReadBeforeAnswer: true }
+  );
 });

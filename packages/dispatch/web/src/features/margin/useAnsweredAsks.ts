@@ -61,40 +61,56 @@ export function useAnsweredAsks(
     queryFn: scoped?.queryFn ?? (() => Promise.resolve(NO_ASKS)),
     queryKey: scoped?.queryKey ?? ["asks", undefined],
     ...freshness,
+    notifyOnChangeProps: "all",
   });
   const every = useQuery<AskWithTrees[]>({
     enabled: reachedEvery !== undefined,
     queryFn: reachedEvery?.queryFn ?? (() => Promise.resolve(NO_ASKS)),
     queryKey: reachedEvery?.queryKey ?? ["asks", undefined],
     ...freshness,
+    notifyOnChangeProps: "all",
   });
   const scopedAsks = query.data ?? NO_ASKS;
   const everyAsk = reachedEvery === undefined ? undefined : every.data;
-  const readTime = (key: readonly unknown[] | undefined, updatedAt: number) => {
-    const read =
-      client instanceof DispatchQueryClient && key !== undefined
-        ? client.askListReadTime(key)
-        : undefined;
-    return read ?? { startedAt: updatedAt, landedAt: updatedAt };
-  };
-  const { startedAt: scopedAt, landedAt: scopedLandedAt } = readTime(
-    scoped?.queryKey,
-    query.dataUpdatedAt
-  );
-  const { startedAt: everyAt, landedAt: everyLandedAt } = readTime(
-    reachedEvery?.queryKey,
-    every.dataUpdatedAt
-  );
-  const preferEvery = everyAsk !== undefined && (query.data === undefined || everyAt > scopedAt);
+  const readTime = (read: AsksRead | undefined) =>
+    client instanceof DispatchQueryClient && read !== undefined
+      ? client.askListReadTime(read.queryKey)
+      : undefined;
+  const answers = (read: AsksRead | undefined) =>
+    client instanceof DispatchQueryClient && read !== undefined
+      ? client.askListAnswers(read.queryKey)
+      : undefined;
+  const scopedTime = readTime(scoped);
+  const everyTime = readTime(reachedEvery);
+  const scopedAt = scopedTime?.startedAt ?? query.dataUpdatedAt;
+  const everyAt = everyTime?.startedAt ?? every.dataUpdatedAt;
+  const everyStartedLater =
+    everyTime !== undefined && scopedTime !== undefined
+      ? everyTime.startedOrder > scopedTime.startedOrder
+      : everyAt > scopedAt;
+  const preferEvery = everyAsk !== undefined && (query.data === undefined || everyStartedLater);
   const preferred = preferEvery ? everyAsk : scopedAsks;
   const alternate = preferEvery ? scopedAsks : everyAsk;
   const preferredAt = preferEvery ? everyAt : scopedAt;
   const alternateAt = preferEvery ? scopedAt : everyAt;
-  const alternateLandedAt = preferEvery ? scopedLandedAt : everyLandedAt;
-  const overlapping = preferredAt <= alternateLandedAt;
-  const { all, listed, listedReadAt } = useMemo(() => {
+  const preferredTime = preferEvery ? everyTime : scopedTime;
+  const alternateTime = preferEvery ? scopedTime : everyTime;
+  const alternateLandedAt =
+    alternateTime?.landedAt ?? (preferEvery ? query.dataUpdatedAt : every.dataUpdatedAt);
+  const overlapping =
+    preferredTime !== undefined && alternateTime !== undefined
+      ? preferredTime.startedOrder < alternateTime.landedOrder
+      : preferredAt <= alternateLandedAt;
+  const preferredAnswers = answers(preferEvery ? reachedEvery : scoped);
+  const alternateAnswers = answers(preferEvery ? scoped : reachedEvery);
+  const { all, listed, listedReadAt, listedAnswered } = useMemo(() => {
     if (alternate === undefined) {
-      return { all: preferred, listed: preferred, listedReadAt: () => preferredAt };
+      return {
+        all: preferred,
+        listed: preferred,
+        listedReadAt: () => preferredAt,
+        listedAnswered: (id: string) => preferredAnswers?.has(id) === true,
+      };
     }
     const preferredIds = new Set(preferred.map((ask) => ask.id));
     const beyond = alternate.filter((ask) => !preferredIds.has(ask.id));
@@ -103,8 +119,18 @@ export function useAnsweredAsks(
       all,
       listed: overlapping ? all : preferred,
       listedReadAt: (id: string) => (preferredIds.has(id) ? preferredAt : alternateAt),
+      listedAnswered: (id: string) =>
+        (preferredIds.has(id) ? preferredAnswers : alternateAnswers)?.has(id) === true,
     };
-  }, [alternate, alternateAt, overlapping, preferred, preferredAt]);
+  }, [
+    alternate,
+    alternateAnswers,
+    alternateAt,
+    overlapping,
+    preferred,
+    preferredAnswers,
+    preferredAt,
+  ]);
   const asks = useMemo(
     () =>
       owner?.kind === "document"
@@ -118,6 +144,7 @@ export function useAnsweredAsks(
     asks,
     error: query.isError ? query : every.isError ? every : undefined,
     listed,
+    listedAnswered,
     listedReadAt,
     pending: query.isPending,
   };

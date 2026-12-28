@@ -1024,6 +1024,7 @@ test("a pending margin card keeps its place when a later-started document read m
     state: "answered",
   };
   const specAsks = issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey;
+  const issueAsks = issueAsksQuery(issue.key).queryKey;
   client.setQueryData(["issue", issue.key], issue);
   client.setQueryData(specAsks, [askRow(unanchoredAsk)]);
   client.setQueryData(["user-state"], {});
@@ -1076,10 +1077,23 @@ test("a pending margin card keeps its place when a later-started document read m
     expect(stillOpen).toBeInTheDocument();
     expect(oldCard()).toBeNull();
 
-    await act(async () => client.refetchQueries({ exact: true, queryKey: specAsks }));
-    await waitFor(() => expect(stillOpen).not.toBeInTheDocument());
+    const wholeLandedAt = client.askListReadTime(issueAsks)?.landedAt;
+    if (wholeLandedAt === undefined) throw new Error("The whole-issue read has not landed");
     await act(async () => {
-      client.setQueryData(issueAsksQuery(issue.key).queryKey, [
+      const now = spyOn(Date, "now").mockReturnValue(wholeLandedAt);
+      let read: Promise<void>;
+      try {
+        read = client.refetchQueries({ exact: true, queryKey: specAsks });
+      } finally {
+        now.mockRestore();
+      }
+      await read;
+      await nextFrame();
+    });
+    expect(client.askListReadTime(specAsks)?.startedAt).toBe(wholeLandedAt);
+    expect(stillOpen).not.toBeInTheDocument();
+    await act(async () => {
+      client.setQueryData(issueAsks, [
         askRow(answered),
         askRow({ ...pending, question: "Who publishes the revised notes?" }),
       ]);
