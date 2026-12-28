@@ -411,10 +411,13 @@ export const PHASE_OP_SENTENCES = {
     "If you omit it, Legion uses the recorded head. For the reviewer, a matching assignment's head takes precedence. " +
     "For the reviewer, a confirmed review at the exact assigned target and head clears the assignment, including when an identical named request returns the already recorded review. " +
     "The result gives `reviewId` and `head`. A `comment` alone does not decide a review. " +
+    "Legion records whose review it is and the head it read, and decides only from that record. " +
+    "It ends the review body with a Legion footer that names your session and that head, for readers outside Legion. Do not write a footer yourself. " +
     "When deciding a review step, submit one review per named pull request. After Legion confirms them all, call `handoff_complete` once. " +
     "If the merger only asks for a fresh approval after a base merge, submit the review without completing. " +
     "Send its link to the architect and the current worker.\n\n" +
     "On `REVIEW_HEAD_MOVED`, review the new head before submitting a new decision. For your task's default target, wait for a pane with that head. " +
+    "If your assignment names a head from before its pull request merged, read the merged head and submit again, naming the pull request and that head. " +
     "On `GITHUB_WRITE_FAILED`, resend the same review at the same head. Legion first checks whether GitHub already posted it. " +
     "On `REVIEW_SUBMISSION_AMBIGUOUS`, check the refusal. If the review is not visible yet, retry the same review at the same head after the two-minute wait. " +
     "For different inline findings or several matches, inspect the pull request. If either remains unresolved, tell the architect and end the turn without completing.\n\n",

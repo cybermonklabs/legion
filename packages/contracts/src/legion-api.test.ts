@@ -1875,6 +1875,9 @@ const CLOSE_WAIT = {
     { repo: "acme/gadgets", number: 7, hold: "unread", since: "2026-12-05T09:00:00Z" },
     { repo: "acme/gadgets", number: 8, hold: "open", since: "2026-12-05T09:00:00Z" },
   ],
+  inFlight: [
+    { task: "default", head: "8f0ecfb8a1ee42b3e6378561532842befd2946a3", since: "2026-12-25T17:20:08Z" },
+  ],
   nextChanges: 1,
   unapproved: { checks: ["c-removed"], since: "2026-11-27T06:00:00Z" },
   unread: { cause: "no_read", since: "2026-11-27T06:00:00Z" },
@@ -1932,6 +1935,7 @@ test("an issue in verifying carries what its close waits on, every member option
     { beneath: [{ ...CLOSE_WAIT.beneath[0], key: "not an issue key" }] },
     { defects: [{ ...CLOSE_WAIT.defects[0], text: 7 }] },
     { pullRequests: [{ ...CLOSE_WAIT.pullRequests[0], number: "7" }] },
+    { inFlight: [{ ...CLOSE_WAIT.inFlight[0], since: "not a time" }] },
     { unapproved: { ...CLOSE_WAIT.unapproved, checks: "c-removed" } },
   ]) {
     waiting.closeWait = { ...CLOSE_WAIT, ...wrong };

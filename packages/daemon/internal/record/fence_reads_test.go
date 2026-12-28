@@ -82,7 +82,7 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record Postgres.WaitEndCauses": func(ctx context.Context, tx pgx.Tx) error {
-			_, err := records.WaitEndCauses(ctx, tx, "TEST", []Run{{
+			_, _, err := records.WaitEndCauses(ctx, tx, "TEST", []Run{{
 				Ref:   StepRef{task: TaskID{issue: "TEST-1", generation: 1, id: "default"}, kind: PlaceStep},
 				Claim: "legion-test-test-1-implementer", Role: "implementer",
 			}})
@@ -315,6 +315,7 @@ var silentEmpty = []string{
 	"record Postgres.ClearWaitShown",
 	"record Postgres.ClearWaitWithdrawals",
 	"record Postgres.ControllerNoticesPending",
+	"record Postgres.DeclaredWaitReleases",
 	"record Postgres.DesignChangesOf",
 	"record Postgres.DesignHistoryUnreadOf",
 	"record Postgres.DispatchChildren",
@@ -333,7 +334,7 @@ var silentEmpty = []string{
 	"record Postgres.PlansOf",
 	"record Postgres.ProjectionPullRequests",
 	"record Postgres.ProjectClaims",
-	"record Postgres.ProveCarriedUnmergedHeads",
+	"record Postgres.ProveUnmergedHeads",
 	"record Postgres.PullRequestSetsAndMergesOf",
 	"record Postgres.PullRequestSetsOf",
 	"record Postgres.PullRequestsOf",

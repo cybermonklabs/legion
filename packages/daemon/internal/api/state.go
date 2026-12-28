@@ -575,6 +575,7 @@ type CloseWaitView struct {
 	Beneath          []CloseWaitIssueView       `json:"beneath,omitempty"`
 	OpenChildren     []CloseWaitIssueView       `json:"openChildren,omitempty"`
 	PullRequests     []CloseWaitPullRequestView `json:"pullRequests,omitempty"`
+	InFlight         []CloseWaitHeadView        `json:"inFlight,omitempty"`
 	Checks           []CloseWaitCheckView       `json:"checks,omitempty"`
 	Production       *CloseWaitProductionView   `json:"production,omitempty"`
 	ProductionChecks []CloseWaitProductionView  `json:"productionChecks,omitempty"`
@@ -595,6 +596,14 @@ type CloseWaitPullRequestView struct {
 	Number int       `json:"number"`
 	Hold   string    `json:"hold"`
 	Since  time.Time `json:"since"`
+}
+
+// CloseWaitHeadView is a task head an open pull request of the issue still holds. No merge holds it
+// yet and it is no reason of a change: the close waits until a read classifies it.
+type CloseWaitHeadView struct {
+	Task  string    `json:"task,omitempty"`
+	Head  string    `json:"head"`
+	Since time.Time `json:"since"`
 }
 
 type CloseWaitCheckView struct {
