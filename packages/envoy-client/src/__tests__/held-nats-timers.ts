@@ -1,25 +1,31 @@
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { placeArming } from "@legion/test-fixtures/timer-record";
-
-const NATS_CORE_ROOT = dirname(Bun.resolveSync("@nats-io/nats-core/package.json", import.meta.dir));
+import { dirname } from "node:path";
+import { placeArming, recordTimers } from "@legion/test-fixtures/timer-record";
+import { delay, timeout } from "@nats-io/nats-core/internal";
 
 /** The roots of nats.js's own code, its core and its Node transport, as the frames of its stacks
  *  name them. */
 export const NATS_ROOTS: readonly string[] = [
-  NATS_CORE_ROOT,
+  dirname(Bun.resolveSync("@nats-io/nats-core/package.json", import.meta.dir)),
   dirname(Bun.resolveSync("@nats-io/transport-node/package.json", import.meta.dir)),
 ];
 
 export function natsUtilTimer(name: "timeout" | "delay"): string {
-  const file = join(NATS_CORE_ROOT, "lib/esm/util.js");
-  const lines = readFileSync(file, "utf8").split("\n");
-  const start = lines.findIndex((line) => line.startsWith(`export function ${name}(`));
-  const at = lines.findIndex(
-    (line, index) => start !== -1 && index > start && line.includes("setTimeout(")
-  );
-  if (at === -1) throw new Error(`no setTimeout of a ${name}() in ${file}`);
-  return `${file}:${at + 1}`;
+  const places: string[] = [];
+  const stop = recordTimers(NATS_ROOTS, (step) => {
+    if ("timer" in step) places.push(step.from);
+  });
+  try {
+    (name === "timeout" ? timeout(0, false) : delay(0)).cancel();
+  } finally {
+    stop();
+  }
+  const [place] = places;
+  if (place === undefined || places.length !== 1) {
+    throw new Error(
+      `nats.js's ${name}() armed ${places.length} timers, not one: ${places.join(", ")}`
+    );
+  }
+  return place;
 }
 
 export interface HeldNatsTimers {
