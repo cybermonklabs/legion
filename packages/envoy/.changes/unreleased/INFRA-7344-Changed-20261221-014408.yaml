@@ -71,19 +71,6 @@ body: |-
   sweep deletes the rows that no answers read can list from a day and an hour after their event: an
   unpublished event keeps them, and one inserted after a later-created event can keep them longer.
 
-  `artifact_versions.authors` refuses, by a trigger enabled always, every value that the Go readers
-  of a version cannot decode into a list of actors, and migration
-  `20261223090105_artifact_versions_authors_validated` reads every stored version and fails on one
-  that the trigger would refuse: with `DISPATCH_MIGRATE_STEP=on`, `envoy-dispatch migrate` fails
-  before the rollout and the release before keeps serving; with it off, the boot fails.
-
-  Migrations `20261223090100` to `20261223090105` add the three tables, their triggers on `events`,
-  the indexes `delivery_intents_session_target` and `events_person_words_published` (each built
-  concurrently), and the guard; migration `20261224210000` adds `events_delivery_receipts`, built
-  concurrently, through which an after read finds a touched post's delivery receipts. The build
-  before this one reads none of them. The read role `dispatch_reader` can read every column of the
-  three tables, also in a database that gave the role its columns before this release.
-
   The recipient-parity latency harness distinguishes missing measurements from measured breaches.
   Its conditional judgment applies absolute limits first and preserves each family's earlier breach
   and unresolved evidence independently. A replacement original no longer confirms an unfinished
