@@ -34,7 +34,7 @@ const (
 
 	v1PairRoundTrip = "1ms"
 	v1PairIssues    = 30000
-	v1PairSmallKeys = 500
+	v1PairSmallKeys = 3999
 	v1PairSmallMS   = 2.0
 )
 
