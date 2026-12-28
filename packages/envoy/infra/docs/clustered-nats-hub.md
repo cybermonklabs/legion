@@ -34,7 +34,7 @@ named after `<n>` rather than after the hub's own name:
 | Deployment `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | One session listener pod (see [The session listener](#the-session-listener)), rolled with `maxUnavailable: 0` and `maxSurge: 1`; with `listener.replaceUnderHold: true` or `tailnet.listener.replaceUnderHold: true`, `Recreate` with no `rollingUpdate` block, and `pulumi.com/skipAwait: "true"` ([writer hold update rule](writer-hold.md#the-consumer-name-mode-and-the-writer-holds-update-rule)). It waits on the ServiceAccount and the priority class read. |
 | Service `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | Port 9020 to the listener pod's port 9020. Each tailnet host, with `tailnet`, forwards the Tailscale Service's port 9020 to it, and the pods of the listener's `clientNamespaces` dial it. |
 | NetworkPolicy `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | An Ingress policy on the listener's pods with one rule per source: TCP 9020 from the tailnet hosts' pods with `tailnet`, then TCP 9020 from every pod of each namespace the listener's `clientNamespaces` names, when it names one. A listener with neither is refused. Every other port of that pod is admitted to nobody. |
-| PodDisruptionBudget `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | `maxUnavailable: 1` over the one listener pod, so a node drain or an Autopilot upgrade moves it rather than stalling on it. |
+| PodDisruptionBudget `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | `maxUnavailable: 0` over the one listener pod, so the cluster does not evict it to empty a node (see [The session listener](#the-session-listener)). |
 
 Each hub pod runs nats-server at `natsCpu` and `natsMemory`, each its request and its limit, under
 a `GOMEMLIMIT` (see [Sizing](#sizing)), beside the chart's config reloader at `50m` and `64Mi` and
@@ -455,8 +455,17 @@ Three more objects carry that pod:
   source: TCP 9020 from the tailnet entry's pods with `tailnet`, then TCP 9020 from the pods of
   each `<l>.clientNamespaces` namespace when it names one. A hub with neither is refused. Every
   other port of that pod is admitted to nobody;
-- the PodDisruptionBudget `<n>-listener`, `maxUnavailable: 1`, so a node drain or an Autopilot
-  upgrade moves the one pod rather than stalling on it.
+- the PodDisruptionBudget `<n>-listener`, `maxUnavailable: 0`, since every session signs in again
+  when the one pod goes. Kubernetes then refuses to evict the pod:
+  - GKE's autoscaler leaves the pod's node in place, since it
+    [removes a node only if the budgets of its pods allow it](https://github.com/kubernetes/autoscaler/blob/master/cluster-autoscaler/FAQ.md#does-ca-work-with-poddisruptionbudget-in-scale-down);
+  - a GKE node upgrade waits for the pod for
+    [one hour](https://docs.cloud.google.com/kubernetes-engine/docs/concepts/cluster-upgrades-autopilot#node_pool_upgrades),
+    then removes it;
+  - `kubectl drain` of the pod's node does not finish until you delete the pod with
+    `kubectl delete pod`. The Deployment then starts another pod on a different node.
+
+  A deploy still replaces the pod, since a Deployment's own update does not read the budget.
 
 The listener runs as machine `<l>.machineId`, `tailnet.serviceName` by default with `tailnet` and
 required without it, and binds `0.0.0.0`, the address its own Service reaches it at. It connects

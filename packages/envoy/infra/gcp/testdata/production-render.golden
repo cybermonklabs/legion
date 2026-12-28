@@ -9290,7 +9290,7 @@
                 "namespace": "envoy"
               },
               "spec": {
-                "maxUnavailable": 1,
+                "maxUnavailable": 0,
                 "selector": {
                   "matchLabels": {
                     "app.kubernetes.io/component": "listener",
@@ -11662,7 +11662,7 @@
                 "namespace": "envoy"
               },
               "spec": {
-                "maxUnavailable": 1,
+                "maxUnavailable": 0,
                 "selector": {
                   "matchLabels": {
                     "app.kubernetes.io/component": "listener",
