@@ -31,6 +31,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/dispatch-event-body.json",
     "fixtures/dispatch-events/plan-recorded.json",
     "fixtures/dispatch-events/step-recorded.json",
+    "fixtures/envelope-blank-fields.json",
     "fixtures/envoy-native/dead-letter.json",
     "fixtures/envoy-native/envelope.json",
     "fixtures/envoy-native/lane-message-id.json",
@@ -230,6 +231,7 @@ filegroup(
         "fixtures/dispatch-frame-verdicts.json",
         "fixtures/dispatch-public-url.json",
         "fixtures/dispatch-targeted-delivery.json",
+        "fixtures/envelope-blank-fields.json",
         "fixtures/envelope-without-role.json",
         "fixtures/envoy-session-no-interests.json",
         "fixtures/github-named-only-follow.json",
@@ -599,6 +601,12 @@ exports_files(
         "//packages/envoy/internal/contracts:__pkg__",
         "//packages/envoy/internal/dispatch/telemetry:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["fixtures/envelope-blank-fields.json"],
+    visibility = ["//packages/envoy/listenerwire:__pkg__"],
 )
 
 # keep
