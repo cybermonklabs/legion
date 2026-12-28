@@ -381,8 +381,6 @@ async function holdInboxCode(page: Page) {
       expect(await response?.finished(), "the released Inbox response did not finish").toBeNull();
       const url = request?.url();
       expect(url, "Inbox code was not held").toBeDefined();
-      // The page's own import of this URL resolves to the same module, so this settles only once
-      // the released code has run.
       await page.evaluate(async (module) => {
         await import(module);
       }, url);

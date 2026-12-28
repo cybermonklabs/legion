@@ -150,8 +150,6 @@ export async function focusRow(page: Page, id: string): Promise<Locator> {
 
 const LANDED_ON_A_ROW = "a row of the page";
 
-/** Waits for the page's opening to put the focus on one of its rows. A failure names the element
- *  that holds the focus instead. `timeout` 0 waits until the test's own time is over. */
 export async function expectOpeningLanded(page: Page, { timeout = 0 } = {}): Promise<void> {
   await expect
     .poll(
