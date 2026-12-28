@@ -581,6 +581,7 @@ async function openWaiting(input: {
   readonly identity?: SessionIdentity
   readonly handoffPid?: number
   readonly find?: FindDurableEvent
+  readonly firstAnswer?: Promise<void>
 }) {
   const { accepts, directory, identity = new SessionIdentity(SESSION, process.cwd()) } = input
   const nats = new FakeNats()
@@ -593,6 +594,7 @@ async function openWaiting(input: {
       request: async (_, args) => {
         const { message } = args as ModCallArguments["session.message"]
         const uuid = `row-${written.push(args)}`
+        if (written.length === 1) await input.firstAnswer
         return (
           message.kind === "person"
             ? { as: "prompt", waits: true }
@@ -747,6 +749,44 @@ async function moveSession(to: {
     `the session to listen as ${id}`,
   )
 }
+
+test.each(["the person's message", "another agent's message"] as const)(
+  "%s that Claude Code has not answered when the session changes is handed over again once the session is back",
+  async (kind) => {
+    const directory = scratchState()
+    const identity = new SessionIdentity(SESSION, process.cwd())
+    const handoffPid = kind === "the person's message" ? 786 : 787
+    const answer = Promise.withResolvers<void>()
+    const { nats, session, written } = await openWaiting({
+      accepts: [],
+      directory,
+      firstAnswer: answer.promise,
+      handoffPid,
+      identity,
+    })
+    const move = (id: string) => moveSession({ directory, handoffPid, id, identity, nats })
+    const raw =
+      kind === "the person's message"
+        ? waitingSend("88888888-8888-4888-8888-888888888888")
+        : peerMessage("unanswered").raw
+    try {
+      nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, reply: "_INBOX.a" })
+      await waitFor(async () => written.length === 1, "the first write")
+      await move("ses_cleared")
+      expect(await nats.settled("_INBOX.a")).toBe("nak")
+
+      await move(SESSION)
+      nats.emitRelay(SESSION, { subject: DIRECT, seq: 1, raw, delivered: 2, reply: "_INBOX.b" })
+      await waitFor(async () => nats.repliesOn("_INBOX.b").length > 0, "an answer to the repeat")
+      expect(nats.repliesOn("_INBOX.b")).toEqual(["received"])
+      answer.resolve()
+      await waitFor(async () => written.length === 2, "the write after the return")
+    } finally {
+      answer.resolve()
+      await session.shutdown()
+    }
+  },
+)
 
 test("a card whose session changes while its transcript is read is not written in the next one, and is once the session is back", async () => {
   const directory = scratchState()

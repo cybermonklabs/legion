@@ -1121,10 +1121,10 @@ Claude Code can still write such a row down: 2.1.311 does as it exits in order, 
 for a card by its event id, for a person's message by the rows that `turns/<session>.json` records
 for it. It counts only a row on the chain of parents that leads to the newest row
 (`src/claude-conversation.ts`), since a turn that was taken back can leave its rows in the file. A
-person's prompt ends with the first request after it, or with a turn that sent none. Claude Code
-offers a plugin no call that takes a queued prompt back, so where such a prompt then starts a turn
-in the next session, the mod replaces its words with a line that says so and aborts that turn. Where
-it enters a turn that already runs, the line alone stands there.
+person's prompt that enters a turn ends with the first request after it, or with a turn that sent
+none. Claude Code offers a plugin no call that takes a queued prompt back, so where such a prompt
+then starts a turn in the next session, the mod replaces its words with a line that says so and
+aborts that turn. Where it enters a turn that already runs, the line alone stands there.
 
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch

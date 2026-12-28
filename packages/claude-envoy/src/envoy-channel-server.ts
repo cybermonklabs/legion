@@ -2545,14 +2545,18 @@ function installRelay(
     handoff: RelayHandoff,
     refusal: CloseRefusal,
   ): Promise<void> | undefined => {
-    if (!handoff.handed || handoff.waits) handoff.claim.release()
-    if (handoff.replyOnClose === undefined) {
+    const giveBack = (): void => {
+      handoff.claim.release()
       handoff.frame.nak(refusal)
+    }
+    if (handoff.replyOnClose === undefined) {
+      giveBack()
       return undefined
     }
+    if (!handoff.handed || handoff.waits) handoff.claim.release()
     handoff.closing ??= handoff
       .replyOnClose()
-      .then((answer) => (answer === "nak" ? handoff.frame.nak(refusal) : handoff.frame.done()))
+      .then((answer) => (answer === "nak" ? giveBack() : handoff.frame.done()))
     return handoff.closing
   }
 
