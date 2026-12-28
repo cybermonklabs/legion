@@ -315,7 +315,7 @@ func TestAKeptLaneWhoseHeadCannotBeReadIsNotSkipped(t *testing.T) {
 	}
 	var hold keptSweepHold
 	walked := []walkedKeptCopy{{seq: d.kept, stored: time.Now(), window: roleKeepWindow}}
-	laneHasCopiesLeft(testwait.Context(t), d.cfg, lane, walked, keptOpenRange{}, &hold)
+	laneHasCopiesLeft(testwait.Context(t), d.cfg, lane, walked, keptOpenRange{}, passThroughAll, &hold)
 	if hold.kept.seq != d.kept || hold.reason != keptSweepHoldUnread {
 		t.Fatalf("the sweep holds its walk at %d for %q; want it held at the lane's copy %d for %q", hold.kept.seq, hold.reason, d.kept, keptSweepHoldUnread)
 	}

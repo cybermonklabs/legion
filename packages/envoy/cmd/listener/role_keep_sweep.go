@@ -178,7 +178,7 @@ func sweepKeptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 				hold.at(lane, keptSweepHoldUnseen, nil, open, false)
 				continue
 			}
-			if laneHasCopiesLeft(ctx, cfg, lane, copies, open, &hold) {
+			if laneHasCopiesLeft(ctx, cfg, lane, copies, open, through, &hold) {
 				left = append(left, lane)
 			}
 		}
@@ -614,7 +614,7 @@ func walkKeptCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, from
 	if last == 0 || last < from || from == 0 {
 		return walk, false, nil
 	}
-	const filter = bus.KeptTopicPrefix + ">"
+	filter := bus.KeptTopicPrefix + ">"
 	paced := false
 	for next := from; next <= last; {
 		if paced {
@@ -759,7 +759,12 @@ func (h *keptSweepHold) settle(first uint64) {
 	h.lanes = lanes
 }
 
-func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, walked []walkedKeptCopy, open keptOpenRange, hold *keptSweepHold) bool {
+// laneHasCopiesLeft reads a lane's head and holds the walked copies and open stretch its cursor has
+// not passed. The pass validates what it read through its end, through, alone, so a cursor written
+// past that end counts for nothing: a restore to a snapshot that keeps the message at through and
+// drops that cursor write would otherwise leave a copy the pass let go named by no index and passed
+// by no cursor. A later pass, whose end lies past the write, lets the copy go.
+func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane keptLane, walked []walkedKeptCopy, open keptOpenRange, through uint64, hold *keptSweepHold) bool {
 	if len(walked) == 0 && open.from == 0 {
 		return false
 	}
@@ -775,6 +780,13 @@ func laneHasCopiesLeft(ctx context.Context, cfg listenerDeliveryHandlerConfig, l
 			slog.String("role", lane.role),
 			slog.String("error", err.Error()))
 		return false
+	}
+	if head.cursorSeq > through {
+		cfg.logger.LogEvent(slog.LevelDebug, "listener kept role sweep found a role's cursor written past the pass's end, so it holds every copy it walked on the lane",
+			slog.String("role", lane.role),
+			slog.Uint64("cursor_written_at", head.cursorSeq),
+			slog.Uint64("through", through))
+		head.cursor, head.left = bus.KeptRoleCursor{}, head.last != 0
 	}
 	var left []walkedKeptCopy
 	if first := slices.IndexFunc(walked, func(c walkedKeptCopy) bool { return c.seq > head.cursor.Kept }); first >= 0 {

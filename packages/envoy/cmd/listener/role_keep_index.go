@@ -429,7 +429,13 @@ func nextKeptCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, lane k
 	swept := index.coverBySweep(after)
 	if after+1 < first {
 		gap := &keptGap{stream: stream, start: after + 1, reason: bus.KeptGivenUpBelowBase, cover: swept}
-		if i := slices.IndexFunc(named, func(seq uint64) bool { return seq >= first }); i >= 0 {
+		switch i := slices.IndexFunc(named, func(seq uint64) bool { return seq >= first }); {
+		case index.unread != nil:
+			// The index that may name a copy from the stream's first sequence cannot be read, so the
+			// stretch the stream no longer holds is all that is given up here; the read from first
+			// meets the guard below, as a read below the read floor does.
+			gap.to = first - 1
+		case i >= 0:
 			gap.before = named[i]
 		}
 		return keptNext{}, gap
