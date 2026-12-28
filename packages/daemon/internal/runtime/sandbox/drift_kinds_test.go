@@ -280,8 +280,8 @@ func TestTheNextPodAfterAReleaseTakesTheConfiguredShape(t *testing.T) {
 			if kinds := driftReasonsOf(t, g, r2, loc).Kinds(); !slices.Contains(kinds, runtime.DriftImage) || !slices.Contains(kinds, runtime.DriftVolumes) {
 				t.Fatalf("PodDrift names kinds %v, want the image and the volumes, or this case proves nothing", kinds)
 			}
-			if released, err := r2.ReleaseIssue(g.ctx, testTree, testTree, authorized, nil); err != nil || !released {
-				t.Fatalf("ReleaseIssue = %t, %v; want the pod released", released, err)
+			if err := r2.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {
+				t.Fatalf("ReplacePod: %v", err)
 			}
 			next := g.relaunchOnNewPod(loc, &spec)
 			if shape, want := g.sandbox(next.Sandbox.Name).Spec.PodTemplate.Metadata.Annotations[podShapeAnnotation], r2.podShapes[tc.key]; shape != want {

@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "leancodec",
+    srcs = [
+        "leancodec.go",
+        "roundtrip.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leancodec",
+    visibility = ["//packages/daemon/internal/core/agentsession/leancopy:__pkg__"],
+    deps = ["//packages/daemon/internal/core/agentsession/leancopy/leanlink"],
+)
+
+go_test(
+    name = "leancodec_test",
+    size = "small",
+    srcs = ["leancodec_test.go"],
+    embed = [":leancodec"],
+)

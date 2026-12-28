@@ -171,7 +171,7 @@ func TestLegionDaemonDeleteReadsBearerActor(t *testing.T) {
 			req := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			req.SetPathValue("key", "bad")
-			req = req.WithContext(context.WithValue(req.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}))
+			req = req.WithContext(context.WithValue(req.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}))
 			res := httptest.NewRecorder()
 			server.deleteLegionSetting(res, req)
 			if res.Code != http.StatusBadRequest || decodeBody[refusalAnswer](t, res).Code != tc.code {
@@ -187,7 +187,7 @@ func TestLegionDaemonDeleteUnboundBearerUsesBodyLimit(t *testing.T) {
 	request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(strings.Repeat(" ", int(maxJSONRequestBytes)+1)))
 	request.Header.Set("Content-Type", "application/json")
 	request.SetPathValue("key", "bad")
-	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}))
+	request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Credential: scopelessCredential}}))
 	answer := httptest.NewRecorder()
 	server.deleteLegionSetting(answer, request)
 	if code := decodeBody[refusalAnswer](t, answer).Code; answer.Code != http.StatusRequestEntityTooLarge || code != "REQUEST_TOO_LARGE" {
@@ -282,7 +282,7 @@ func TestLegionDaemonDeleteWarnsAndIgnoresInvalidLegacyActor(t *testing.T) {
 		request := httptest.NewRequest(http.MethodDelete, "/api/v1/projects/bad/legion/daemon", strings.NewReader(body))
 		request.Header.Set("Content-Type", "application/json")
 		request.SetPathValue("key", "bad")
-		request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+		request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
 		answer := httptest.NewRecorder()
 		server.deleteLegionSetting(answer, request)
 		if code := decodeBody[refusalAnswer](t, answer).Code; answer.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
@@ -314,7 +314,7 @@ func TestLegionDaemonDeleteDoesNotReadPersonBody(t *testing.T) {
 			request.Body, request.ContentLength = body, 1
 			request.Header.Set("Content-Type", contentType)
 			request.SetPathValue("key", "bad")
-			request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
+			request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "user", ID: "alice"}, human: true}))
 			answer := httptest.NewRecorder()
 			server.deleteLegionSetting(answer, request)
 			if body.read {
@@ -335,7 +335,7 @@ func TestLegionDaemonDeleteReadsBoundSessionBodyForWarning(t *testing.T) {
 	request.Body, request.ContentLength = body, 1
 	request.Header.Set("Content-Type", "application/json")
 	request.SetPathValue("key", "bad")
-	request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "session", ID: "proved", Credential: scopelessCredential}}))
+	request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, resolvedCaller{actor: model.Actor{Kind: "session", ID: "proved", Credential: scopelessCredential}}))
 	answer := httptest.NewRecorder()
 	server.deleteLegionSetting(answer, request)
 	if !body.read {
