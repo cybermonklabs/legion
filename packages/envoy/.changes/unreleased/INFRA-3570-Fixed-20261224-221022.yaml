@@ -1,6 +1,7 @@
 kind: Fixed
 body: |-
   Dispatch uses saved plan task starts when the versions in each run agree and the reader can read their stored renderings. It reads the stored text when these checks fail.
+  Older or unstamped renderings can require a text walk even with a complete block index.
 time: 2026-12-24T22:10:22Z
 custom:
     Issue: INFRA-3570

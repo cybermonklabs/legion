@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -142,4 +143,34 @@ func TestNoFillBothAPIsPreserveTaskRecreationAcrossMissingEmptyAndStoredMaps(t *
 		t.Fatalf("expected one stored, one empty, and one missing value at versions 1, 2 and 3: %d %d %d: %v", populated, empty, missing, err)
 	}
 	noFillCheckIdentity(t, handler, trace, plan.ID, plan.RefKey, 3, 3, true)
+}
+
+func TestVersionAPIsServeAFormerFileWithTaskIdentitiesRequested(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	issue := createArtifactIssue(t, handler)
+	const body = "The plan before conversion to a document.\n"
+	id := apitest.SeedRoleDocumentAsFile(t, database.Pool, issue.Key, "plan.md", "file", "text/plain", []byte(body))
+	seedExec(t, database, "store a second file version before the role changes kind", `
+		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+		select artifact_id, 2, content, mime, size, sha256, authors
+		from artifact_versions where artifact_id=$1 and number=1`, id)
+	target := "/api/v1/issues/" + issue.Key + "/artifacts"
+	converted := dispatchRequest(t, handler, http.MethodPost, target, map[string]string{
+		"name": "plan.md", "content": "# Plan\n\n" + noFillTask,
+	}, "alice")
+	if converted.Code != http.StatusCreated {
+		t.Fatalf("convert the file to a document: HTTP %d: %s", converted.Code, converted.Body)
+	}
+	for _, path := range noFillVersionPaths(id, 2) {
+		plain, _, _ := strings.Cut(path, "?")
+		ordinary := countedGet(t, handler, plain)
+		if ordinary.Code != http.StatusOK || ordinary.Body.String() != body {
+			t.Fatalf("%s cannot read the former file: HTTP %d: %s", plain, ordinary.Code, ordinary.Body)
+		}
+		withTasks := countedGet(t, handler, path)
+		if withTasks.Code != http.StatusOK || withTasks.Body.String() != body || withTasks.Header().Get("Content-Type") != "text/plain" {
+			t.Errorf("%s should serve the former file: HTTP %d: %s", path, withTasks.Code, withTasks.Body)
+		}
+	}
 }

@@ -1540,12 +1540,18 @@ func (s *server) serveArtifactVersion(w http.ResponseWriter, r *http.Request, ar
 	var contentType, sha *string
 	var size *int64
 	var newer bool
-	if err := pool.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select content, mime, sha256, size, `+newerVersionProbe+`
 		from artifact_versions where artifact_id = $1 and number = $2
 	`, artifact.ID, number).Scan(&content, &contentType, &sha, &size, &newer); err != nil {
 		refuse(err)
 		return
+	}
+	if snapshot != nil {
+		if err := snapshot.Commit(ctx); err != nil {
+			refuse(err)
+			return
+		}
 	}
 	filename := versionFilename(artifact.Name, false, number, newer)
 	s.serveFileVersion(w, r, artifact.ID, filename, number, options.download, content, contentType, sha, size)
