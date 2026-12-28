@@ -192,12 +192,13 @@ type privateProjectsView struct {
 }
 
 type privateProjects struct {
-	conn   func() *nats.Conn
-	logger *logging.Logger
-	now    func() time.Time
-	stale  time.Duration
-	static bool
-	view   atomic.Pointer[privateProjectsView]
+	conn         func() *nats.Conn
+	logger       *logging.Logger
+	now          func() time.Time
+	stale        time.Duration
+	static       bool
+	operatorMade bool
+	view         atomic.Pointer[privateProjectsView]
 
 	mu            sync.Mutex
 	kv            bus.KeyValue
@@ -278,7 +279,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	case err == nil:
 		p.seenSynced = true
 		p.recordRead(projects, "")
-	case !p.seenSynced && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
+	case !p.seenSynced && !p.operatorMade && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
 		if bus.BucketMissing(err) {
 			p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
 		}
@@ -286,7 +287,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 	case bus.BucketMissing(err):
 		p.kv, p.kvConn, p.haveListed = bus.KeyValue{}, nil, false
 		p.view.Store(nil)
-		p.failed(fmt.Errorf("the bucket is missing after a synced listing: %w", err))
+		p.failed(err)
 	case errors.Is(err, errPrivateProjectsUnsynced):
 		p.view.Store(nil)
 		p.failed(err)

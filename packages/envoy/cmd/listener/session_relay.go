@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/pace"
 )
 
 const (
@@ -225,6 +226,8 @@ type sessionRelays struct {
 	floorReadInterval time.Duration
 	clock             clock.Clock
 	nakDelay          time.Duration
+	missingCopiesMu   sync.Mutex
+	missingCopies     pace.Repeat
 	handOverWait      time.Duration
 	handOverCtx       context.Context
 	handOverEnd       context.CancelCauseFunc
@@ -569,6 +572,7 @@ type relayRun struct {
 	done              chan struct{}
 	lockedAt, heardAt time.Time
 	sentFrame         bool
+	unresolvedNamed   bool
 	restartedAt       atomic.Uint64
 	resume            chan uint64
 	pausedOn          uint64
@@ -1490,7 +1494,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if listed := run.listed; listed != nil {
 		run.listed = nil
 		unlock := m.delivery.locks.lock(sessionID)
-		run.lockedAt, run.sentFrame = m.clk().Now(), false
+		run.relock(m.clk().Now())
 		callCtx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 		defer cancel()
 		locked := bus.WithLockHeld(callCtx)
@@ -1541,7 +1545,7 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	defer func() { <-m.restarts }()
 	unlock := m.delivery.locks.lock(sessionID)
-	run.lockedAt, run.sentFrame = m.clk().Now(), false
+	run.relock(m.clk().Now())
 	if m.delivery.inFlight(sessionID) != nil {
 		unlock()
 		m.logger.Info("session relay paused: the session's consumer create is in flight; its landing starts the relay", slog.String("session_id", sessionID))
@@ -2130,6 +2134,9 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	}
 	msg, found, err := m.resolveCICopy(callCtx, run.sessionID, msg)
 	if err != nil {
+		m.logger.Warn("session relay could not resolve a CI copy reference; it pauses and sends the frame again",
+			slog.String("session_id", run.sessionID), slog.String("subject", msg.Subject),
+			slog.Uint64("stream_seq", msg.StreamSeq), slog.String("error", err.Error()))
 		return relayPaused, relayCancelUnknown
 	}
 	if !found {
@@ -2297,8 +2304,8 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		}
 		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
 		if err != nil {
-			nakErr := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered))
-			if msg.Delivered <= 1 || nakErr != nil {
+			named, nakErr := m.giveBackUnresolvedCopy(run, msg, err)
+			if named {
 				m.logger.Warn("listener could not resolve a CI copy reference; the consumer will retry it",
 					slog.String("session_id", sessionID), slog.String("subject", msg.Subject),
 					slog.Uint64("stream_seq", msg.StreamSeq), slog.Any("error", errors.Join(err, nakErr)))
@@ -2703,6 +2710,27 @@ func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {
 		return relayNakDelayMax
 	}
 	return first << shift
+}
+
+func (r *relayRun) relock(at time.Time) {
+	r.lockedAt, r.sentFrame, r.unresolvedNamed = at, false, false
+}
+
+func (r *relayRun) namesUnresolvedCopy(delivered uint64, giveBackFailed bool) bool {
+	first := !r.unresolvedNamed
+	r.unresolvedNamed = true
+	return first || delivered <= 1 || giveBackFailed
+}
+
+func (m *sessionRelays) giveBackUnresolvedCopy(run *relayRun, msg bus.SessionMessage, err error) (named bool, nakErr error) {
+	delay, repeat := relayNakDelayFor(m.nakDelay, msg.Delivered), false
+	if errors.Is(err, nats.ErrStreamNotFound) {
+		m.missingCopiesMu.Lock()
+		repeat = m.missingCopies.Due(m.clk().Now(), delay)
+		m.missingCopiesMu.Unlock()
+	}
+	nakErr = msg.NakWithDelay(delay)
+	return run.namesUnresolvedCopy(msg.Delivered, nakErr != nil) || repeat, nakErr
 }
 
 func (m *sessionRelays) onReply(msg *nats.Msg) {

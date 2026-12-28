@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy/envoybus",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/pace",
     ],
 )
 
