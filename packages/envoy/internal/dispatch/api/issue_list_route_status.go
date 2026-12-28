@@ -95,25 +95,22 @@ func (s *server) boardClaimRoster(w http.ResponseWriter, r *http.Request) (route
 
 // claimFilterArgument is the Board's takeable filter: a claim whose session holder the roster
 // lists is takeable unless it is blocked, and one it does not list is takeable only where the
-// list shows that such a holder is gone. Listed and Blocked are JSON objects keyed by session ID,
-// not arrays: the SQL's `?` finds an object's key by binary search but reads an array from its
-// start, once for each claimed issue, and with 1,154 sessions that made claim=takeable slower
-// than a page's 300 ms.
+// list shows that such a holder is gone.
 type claimFilterArgument struct {
-	Listed           map[string]bool `json:"listed"`
-	Blocked          map[string]bool `json:"blocked"`
-	UnlistedTakeable bool            `json:"unlisted_takeable"`
+	Listed           []string `json:"listed"`
+	Blocked          []string `json:"blocked"`
+	UnlistedTakeable bool     `json:"unlisted_takeable"`
 }
 
 func (r routeRoster) takeableClaimFilter(now time.Time) ([]byte, error) {
 	argument := claimFilterArgument{
-		Listed: make(map[string]bool, len(r.entries)), Blocked: make(map[string]bool, len(r.entries)),
+		Listed: make([]string, 0, len(r.entries)), Blocked: make([]string, 0, len(r.entries)),
 		UnlistedTakeable: judgeClaim(r.unlisted(), 0, now).takeable,
 	}
 	for id, index := range r.entries {
-		argument.Listed[id] = true
+		argument.Listed = append(argument.Listed, id)
 		if !judgeClaim(r.state(id), r.sessions[index].LastSeen, now).takeable {
-			argument.Blocked[id] = true
+			argument.Blocked = append(argument.Blocked, id)
 		}
 	}
 	return json.Marshal(argument)
