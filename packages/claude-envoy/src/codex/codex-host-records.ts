@@ -1,11 +1,18 @@
 import { createHash, randomUUID } from "node:crypto"
 import { dirname, resolve } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
-import { addCardMark, mark, readCardMark } from "@legion/envoy-client/host/card-correlation"
+import {
+  addCardMarks,
+  heldByMarks,
+  marksOf,
+  readCardMarks,
+} from "@legion/envoy-client/host/card-correlation"
 import {
   attemptKey,
+  findRepeat,
   type HandledIdentity,
-  identitiesMatch,
+  heldAs,
+  repeats,
 } from "@legion/envoy-client/host/identity"
 import { identityFromCard } from "@legion/envoy-client/host/legacy-takeover"
 import type {
@@ -42,6 +49,8 @@ import { codexHostRecordsFile } from "./codex-thread-id"
 
 export { codexHostRecordsFile }
 
+const RUN_SAVE_MAX_MS = 10_000
+
 export type CodexRunOutcome = "queued" | "refused" | "not-known"
 
 export interface CodexLegacyRow {
@@ -72,7 +81,11 @@ export interface CodexHostRecords extends HostFileRecords {
     eventId: string | undefined,
     attempt?: number,
   ): Promise<HandledIdentity | undefined>
-  listLegacyRows(): Promise<HostRead<readonly CodexLegacyRow[]>>
+  /**
+   * The rows that show a message. `olderRuns` are the queue runs of an earlier release that no
+   * record holds yet.
+   */
+  listLegacyRows(olderRuns?: readonly CodexQueueRun[]): Promise<HostRead<readonly CodexLegacyRow[]>>
   close(): Promise<void>
 }
 
@@ -239,10 +252,8 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     }
     const items = hookItems(row.text)
     if (items === undefined) {
-      return contextBlocks(row.text).flatMap((block) => {
-        const label = readDispatchItemLabel(block)
-        return label === undefined ? [] : labelled(label)
-      })
+      const label = contextBlocks(row.text).map(readDispatchItemLabel).find(Boolean)
+      return label === undefined ? [] : labelled(label)
     }
     return items.flatMap(({ identity, dispatchMessageId: messageId, dispatchAttempt: attempt }) => {
       if (identity !== undefined) return identity.sessionId === binding.sessionId ? [identity] : []
@@ -262,8 +273,21 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     const blocks = contextBlocks(row.text)
     const person = blocks.findIndex((block) => block.startsWith(DISPATCH_ITEM_PREFIX))
     return blocks.filter(
-      (block, index) => person === -1 || index < person || readCardMark(block) !== undefined,
+      (block, index) => person === -1 || index < person || readCardMarks(block) !== undefined,
     )
+  }
+
+  function shownCards(
+    rows: readonly CodexRecordRow[],
+    people: readonly CodexLegacyRow[],
+  ): readonly { readonly row: CodexRecordRow; readonly content: string }[] {
+    const posts = new Map(people.map(({ row }) => [rolloutRowKey(row), row.person?.id]))
+    return rows.flatMap((row) => {
+      const post = row.kind === "user" ? posts.get(row.key) : undefined
+      return cardsIn(row)
+        .filter((content) => post === undefined || content.includes(post))
+        .map((content) => ({ row, content }))
+    })
   }
 
   async function shownRows(
@@ -283,6 +307,7 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
   function personRows(
     view: RecordView | undefined,
     rows: readonly CodexRecordRow[],
+    runs: readonly CodexQueueRun[] = view === undefined ? [] : recordedRuns(view),
   ): readonly CodexLegacyRow[] {
     const found: CodexLegacyRow[] = []
     const recorded = view === undefined ? [] : recordedPersonRows(view)
@@ -309,10 +334,14 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       if (row.kind !== "hook") continue
       for (const identity of hookIdentities(view, row)) give(row, identity)
     }
-    const waiting = (view === undefined ? [] : recordedRuns(view)).filter(
-      (run) => run.outcome !== "refused" && !consumed.has(run.runId),
+    const unclaimed = runs.filter((run) => run.outcome !== "refused" && !consumed.has(run.runId))
+    if (unclaimed.length === 0) return found
+    const secret = (view === undefined ? undefined : secretOf(view)) ?? ""
+    const marks = rows.flatMap(cardsIn).flatMap((content) => readCardMarks(content) ?? [])
+    const cards = heldByMarks(marks, secret, Number.NEGATIVE_INFINITY)
+    const waiting = unclaimed.filter(
+      (run) => !run.identities.some((identity) => repeats(cards, identity, now())),
     )
-    if (waiting.length === 0) return found
     const open = rows.filter((row) => row.kind === "user" && !given.has(row.key))
     const claim = (
       row: CodexRecordRow,
@@ -351,44 +380,55 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
     binding,
     journal: rollouts.journal,
     steps: options.steps,
-    async findRow(address, identity) {
+    async findRow(address, identity, asOf) {
       const read = await records.read(address)
       if (read.kind === "unavailable") return read
       const view = read.kind === "found" ? read.value : undefined
       const rows = await shownRows(view)
       if (rows.kind !== "found") return rows
-      if (identity.person !== undefined) {
-        const attempt = attemptKey(identity)
-        const shown = personRows(view, rows.value).find(
-          (known) =>
-            attemptKey(known.identity) === attempt && identitiesMatch(known.identity, identity),
-        )
-        if (shown !== undefined) return { kind: "found", value: shown.row }
-      }
+      const times = new Map(rows.value.map((row) => [row.key, row.at]))
+      const people = personRows(view, rows.value)
+      const person = findRepeat(
+        people,
+        (known) => heldAs(known.identity, times.get(rolloutRowKey(known.row)) || now()),
+        identity,
+        asOf,
+      )
+      if (person !== undefined) return { kind: "found", value: person.row }
       const secret = view === undefined ? undefined : secretOf(view)
       if (secret === undefined) return { kind: "absent" }
-      const expected = mark(identity, secret)
-      const card = rows.value.find((row) =>
-        cardsIn(row).some((content) => readCardMark(content) === expected),
+      const wanted = new Set(marksOf(identity, secret))
+      const card = findRepeat(
+        shownCards(rows.value, people).flatMap(({ row, content }) => {
+          const marks = readCardMarks(content)
+          return marks?.some((mark) => wanted.has(mark)) ? [{ row, marks }] : []
+        }),
+        ({ row, marks }) => heldByMarks(marks, secret, row.at || now()),
+        identity,
+        asOf,
       )
-      return card === undefined ? { kind: "absent" } : { kind: "found", value: card.reference }
+      return card === undefined ? { kind: "absent" } : { kind: "found", value: card.row.reference }
     },
-    async confirmRow(address, row) {
-      const synced = await rollouts.sync(row)
+    async confirmRows(address, rows) {
+      const synced = await rollouts.sync(rows)
       if (synced.kind !== "found") return synced
+      const times = synced.value
+      if (times === undefined) return { kind: "absent" }
+      const confirmedAt = now()
       return {
         kind: "found",
-        value: {
+        value: rows.map((row) => ({
           kind: "conversation",
           row,
-          confirmedAt: now(),
+          confirmedAt,
+          seenAt: times.get(rolloutRowKey(row)) || undefined,
           receipt: {
             binding: address,
             journal: row.journal,
             frontier: row.location,
             fence: { kind: "local" },
           },
-        },
+        })),
       }
     },
   })
@@ -403,22 +443,29 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
       const metadata = await records.ensureMetadata()
       if (metadata.kind !== "found") return metadata
       try {
-        return { kind: "found", value: addCardMark(content, mark(identity, metadata.value.secret)) }
+        return {
+          kind: "found",
+          value: addCardMarks(content, identity, metadata.value.secret),
+        }
       } catch (error) {
         return unavailable(error)
       }
     },
     async recordRun(identity, input, clientId) {
-      const run: CodexQueueRun = {
-        identities: [identity],
-        runId: randomUUID(),
-        at: Date.now(),
-        digest: inputDigest(input),
-        outcome: "not-known",
-        ...(clientId === undefined ? {} : { clientId }),
+      const runId = randomUUID()
+      for (;;) {
+        const run: CodexQueueRun = {
+          identities: [identity],
+          runId,
+          at: Date.now(),
+          digest: inputDigest(input),
+          outcome: "not-known",
+          ...(clientId === undefined ? {} : { clientId }),
+        }
+        const saved = await records.append(binding, runRecords(binding, run, now()))
+        if (saved.kind !== "committed") return saved
+        if (Date.now() - run.at < RUN_SAVE_MAX_MS) return { kind: "found", value: run }
       }
-      const saved = await records.append(binding, runRecords(binding, run, now()))
-      return saved.kind === "committed" ? { kind: "found", value: run } : saved
     },
     recordRunOutcome: (run, outcome) =>
       records.append(binding, runRecords(binding, { ...run, outcome }, now())),
@@ -452,19 +499,27 @@ export function createCodexHostRecords(options: CodexHostRecordsOptions): CodexH
         accepted.at(-1)
       )
     },
-    async listLegacyRows() {
+    async listLegacyRows(olderRuns = []) {
       const read = await records.read(binding)
       const view = read.kind === "found" ? read.value : undefined
       const rows = await shownRows(view)
       if (rows.kind !== "found") return rows
       try {
-        const cards = rows.value.flatMap((row) =>
-          cardsIn(row).flatMap((content): CodexLegacyRow[] => {
+        const people = personRows(view, rows.value)
+        const posts =
+          olderRuns.length === 0
+            ? people
+            : personRows(view, rows.value, [
+                ...(view === undefined ? [] : recordedRuns(view)),
+                ...olderRuns,
+              ])
+        const cards = shownCards(rows.value, posts).flatMap(
+          ({ row, content }): CodexLegacyRow[] => {
             const identity = identityFromCard(binding, content)
             return identity === undefined ? [] : [{ identity, row: row.reference }]
-          }),
+          },
         )
-        return { kind: "found", value: [...cards, ...personRows(view, rows.value)] }
+        return { kind: "found", value: [...cards, ...people] }
       } catch (error) {
         return unavailable(error)
       }

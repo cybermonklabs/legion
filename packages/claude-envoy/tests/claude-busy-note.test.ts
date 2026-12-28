@@ -3,7 +3,7 @@ import { appendFile, readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import type { DeliveryReplyArgs } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
-import { readCardMark } from "@legion/envoy-client/host/card-correlation"
+import { readCardMarks } from "@legion/envoy-client/host/card-correlation"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import type {
@@ -394,9 +394,9 @@ test("of two equal messages, a row whose UUID was not saved goes to the one that
   await Promise.all([second.send(SECOND).settled, second.send(FIRST).settled])
   const rows = await at.showing(WORDS)
   expect(rows).toHaveLength(2)
-  expect(rows.map(({ message }) => readCardMark(claudeRowText(message.content)))).toEqual([
+  expect(rows.map(({ message }) => readCardMarks(claudeRowText(message.content)))).toEqual([
     undefined,
-    expect.any(String),
+    expect.any(Array),
   ])
   expect(await second.named(FIRST)).toBe(rows[0]?.uuid)
   expect(await second.outcomes()).toEqual(["conversation", "conversation"])
@@ -529,6 +529,8 @@ test.each(["before-write", "after-write"] as const)(
       records: (records) => ({
         append: (address, batch) => outage(() => records.append(address, batch)),
         findRow: (address, identity) => outage(() => records.findRow(address, identity)),
+        findRepeat: (address, identity, at) =>
+          outage(() => records.findRepeat(address, identity, at)),
         recordPersonAttempt: (identity, words) =>
           outage(() => records.recordPersonAttempt(identity, words)),
         recordPersonAttribution: (identity, uuid, words) =>

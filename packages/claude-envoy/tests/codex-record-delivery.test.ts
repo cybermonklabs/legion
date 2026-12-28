@@ -1,10 +1,11 @@
 import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
-import { writeFileSync } from "node:fs"
+import { existsSync, renameSync, statSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { processRunning } from "@legion/test-fixtures/process-end"
 import { span } from "@legion/test-fixtures/wait"
 import { inboxContext, QUEUE_RUN_MAX_MS } from "../src/codex/codex-inbox"
+import { CODEX_COMMAND_REFUSAL } from "../src/codex/codex-user-turns"
 import { codexPhaseNewsDirectory } from "../src/legion/codex-phase-news"
 import {
   codexConversations,
@@ -100,6 +101,70 @@ test("the lines of an outage start no turn and leave no record, and a restart th
   ])
 })
 
+test.each([
+  { row: "is written after that end", isWritten: true, fate: "done" },
+  { row: "is never written", isWritten: false, fate: "queued" },
+] as const)(
+  "a card shown before the terminal ended is $fate at the next start where its row $row",
+  async ({ isWritten, fate }) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    await run.start(journal)
+    const card = run.mail("evt-end", "shown before the end")
+    run.send(card)
+    const queued = await run.nextRun()
+    queued.end()
+    await run.end()
+    if (isWritten) journal.append(...inputRows(queued.message, queued.clientId))
+    await run.start(journal)
+    expect(await run.relay(card)).toBe(fate)
+  },
+)
+
+test("a server that still looks for a row makes no removed state directory again, and ends", async () => {
+  const run = open(THREAD)
+  await run.start(run.rollout({ made: 1 }))
+  run.send(run.mail("evt-gone", "its row never comes"))
+  ;(await run.nextRun()).end()
+  renameSync(run.state, `${run.state}.gone`)
+  await span(1_500, "a look that leaves the directory removed leaves nothing to wait for")
+  await run.end()
+  expect(existsSync(run.state)).toBe(false)
+})
+
+test("a server ends with its terminal although a sync of its rollout never returns", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  const hung = join(run.root, "hung-rollout")
+  const preload = join(run.root, "hang-a-sync.ts")
+  writeFileSync(
+    preload,
+    `import { existsSync, readFileSync, writeFileSync } from "node:fs"
+import { open } from "node:fs/promises"
+const probe = await open(import.meta.path)
+const handles = Object.getPrototypeOf(probe)
+await probe.close()
+const { sync } = handles
+const hung = ${JSON.stringify(hung)}
+handles.sync = async function () {
+  if (existsSync(hung) && readFileSync(hung, "utf8") === String((await this.stat()).ino)) {
+    writeFileSync(hung + ".reached", "")
+    await new Promise((resolve) => setTimeout(resolve, 2 ** 31 - 1))
+  }
+  return await sync.call(this)
+}
+`,
+  )
+  await run.start(journal, { preload })
+  run.send(run.mail("evt-hung", "its row is never synced"))
+  const queued = await run.nextRun()
+  queued.end()
+  writeFileSync(hung, String(statSync(journal.path).ino))
+  journal.append(...inputRows(queued.message, queued.clientId))
+  await run.until("the sync that never returns", () => existsSync(`${hung}.reached`))
+  await run.end()
+})
+
 test("the lines of an outage during a turn go to the hook with the message behind them, and only the message is recorded", async () => {
   const run = open(THREAD)
   const journal = run.rollout({ made: 1 })
@@ -170,15 +235,120 @@ test.each([
     const journal = run.rollout({ made: 1 })
     await run.start(journal)
     const asked = run.person(FIRST_SEND, "Ship it.", { post })
-    run.refuse(FIRST_SEND, "ACCEPT_WITHDRAWN")
+    run.dispatch.refusesWithdrawn = true
+    run.dispatch.takesStop([FIRST_SEND])
     expect(await run.relay(asked)).toBe("done")
     expect(run.recorded()).toEqual([{ attempt: 1, kind: "withdrawn" }])
 
     await run.kill()
     await run.start(journal)
     expect(await run.relay(asked)).toBe("done")
-    expect(run.accepts).toEqual([`${FIRST_SEND}#1`])
+    expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
     expect(run.queuedRuns()).toBe(0)
+  },
+)
+
+test.each([
+  ["accept", "with its answer lost", false],
+  ["reply", "before it", false],
+  ["reply", "with its answer lost", false],
+  ["reply", "before the record", false],
+  ["reply", "before it", true],
+] as const)(
+  "a command that Codex refuses never reaches the agent after a kill at its %s, %s (managed: %p), and waits while Dispatch does not answer",
+  async (step, at, managed) => {
+    const run = open(THREAD, { managed })
+    const journal = run.rollout({ made: 1 })
+    const faults = recordFaults(join(run.root, "faults"))
+    const env = managed ? run.managedRole(journal) : {}
+    await run.start(journal, { env: { ...env, ...faults.env } })
+    const asked = run.person(FIRST_SEND, "/compact")
+    await run.killAt(asked, step, at, faults)
+
+    await run.start(journal, { env })
+    run.dispatch.silent = true
+    expect(await run.relayOnce(asked)).toBe("nak")
+    run.dispatch.silent = false
+    expect(await run.relay(asked)).toBe("done")
+    expect(run.queuedRuns()).toBe(0)
+    expect(run.recorded()).toEqual([{ attempt: 1, kind: "answered-command" }])
+    expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
+    for (const { body } of run.dispatch.replies) {
+      expect(body).toMatchObject({
+        body: expect.stringContaining(CODEX_COMMAND_REFUSAL),
+        command_outcome: "refused",
+      })
+    }
+    expect(run.dispatch.replies.length).toBeGreaterThan(0)
+  },
+)
+
+test("a command whose take never reached Dispatch shows as a card, and nobody is told that it was refused", async () => {
+  const run = open(THREAD)
+  const journal = run.rollout({ made: 1 })
+  await run.start(journal)
+  const asked = run.person(FIRST_SEND, "/compact")
+  await run.killAt(asked, "accept", "before it", recordFaults(join(run.root, "faults")))
+
+  await run.start(journal)
+  run.dispatch.silent = true
+  expect(await run.relayOnce(asked)).toBe("nak")
+  run.dispatch.silent = false
+  expect(await run.relay(asked)).toBe("queued")
+  expect(run.dispatch.replies).toEqual([])
+})
+
+test.each([
+  ["message", "before it", false],
+  ["message", "with its answer lost", false],
+  ["message", "before the record", false],
+  ["direct post", "before the record", true],
+] as const)(
+  "a withdrawn %s never reaches the agent after a kill at its accept, %s, and waits while Dispatch does not answer",
+  async (_, at, post) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    const faults = recordFaults(join(run.root, "faults"))
+    await run.start(journal, { env: faults.env })
+    const asked = run.person(FIRST_SEND, "Ship it.", { post })
+    run.dispatch.refusesWithdrawn = true
+    run.dispatch.takesStop([FIRST_SEND])
+    await run.killAt(asked, "accept", at, faults)
+
+    await run.start(journal)
+    run.dispatch.silent = true
+    expect(await run.relayOnce(asked)).toBe("nak")
+    run.dispatch.silent = false
+    expect(await run.relay(asked)).toBe("done")
+    expect(run.queuedRuns()).toBe(0)
+    expect(run.recorded()).toEqual([{ attempt: 1, kind: "withdrawn" }])
+  },
+)
+
+test.each([
+  ["message", { status: 403, code: "FORBIDDEN" }, false],
+  ["direct post", { status: 404, code: "COMMENT_NOT_FOUND" }, true],
+] as const)(
+  "a %s with a saved attempt is not handed over where Dispatch refuses the read, and the agent hears so after the last try",
+  async (_, refusal, post) => {
+    const run = open(THREAD)
+    const journal = run.rollout({ made: 1 })
+    const faults = recordFaults(join(run.root, "faults"))
+    await run.start(journal)
+    const asked = { ...run.person(FIRST_SEND, "Ship it.", { post }), seq: 1 }
+    await run.killAt(asked, "accept", "with its answer lost", faults)
+
+    await run.start(journal)
+    run.dispatch.refusesReads = refusal
+    expect(await run.relayOnce(asked)).toBe("nak")
+    expect(await run.relayOnce(asked)).toBe("nak")
+    const last = run.send(asked)
+    const notice = await run.nextRun()
+    expect(notice.message).toContain("message not shown")
+    notice.end()
+    await run.until("the last try's answer", () => last.answers().includes("done"))
+    expect(run.queuedRuns()).toBe(1)
+    expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#1`])
   },
 )
 
@@ -216,7 +386,7 @@ test.each([
     journal.append(hookContextRow(context))
     await run.until("the message's answer", () => again.answers().includes("done"))
     expect(run.recorded()).toEqual([{ attempt: 2, kind: "conversation", row: 2 }])
-    expect(run.accepts).toEqual([`${FIRST_SEND}#2`])
+    expect(run.dispatch.accepts).toEqual([`${FIRST_SEND}#2`])
   },
 )
 

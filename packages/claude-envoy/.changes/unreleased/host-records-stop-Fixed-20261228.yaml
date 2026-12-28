@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  In a Legion pane, a Stop also takes back a person's message that goes to Claude Code as a card,
+  wherever it waits: in the plugin, on the link to the bridge or in the bridge's queue. Before,
+  such a card started a turn after the Stop. A Stop names a message as withdrawn only once the
+  records hold that, and never while Claude Code may have a copy of it: Dispatch then says that
+  the outcome is not known.
+time: 2026-12-28T12:50:00Z
+custom:
+  Issue: INFRA-8612

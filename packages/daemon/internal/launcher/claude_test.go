@@ -239,6 +239,25 @@ func TestAClaudeResumeRestoresThePhaseReminderRecordWithItsCount(t *testing.T) {
 	}
 }
 
+func TestAClaudeAgentInANewPodFindsTheSavedRecordsAndTheSocketThatSavesThem(t *testing.T) {
+	t.Parallel()
+	c := newClaudeRig(t, Config{})
+	records := filepath.Join(c.configDir, "envoy-host-records-"+claudeSession+".jsonl")
+	c.seed(c.transcript, "{\"n\":1}\n", time.Now())
+	c.seed(records, "{\"r\":1}\n", time.Now())
+	told := filepath.Join(t.TempDir(), "seen")
+	c.launch(1, `printf '%s\n' "$LEGION_CLAUDE_SAVE_SOCKET" > `+told+`.socket; `+seeing(records, told), true)
+	if got := seen(t, told); semanticTranscript(got) != `{"r":1}` {
+		t.Errorf("the agent found the records %q at its start, want the saved ones", got)
+	}
+	socket := strings.TrimSpace(seen(t, told+".socket"))
+	capability := askKeeper(t, socket, keeperRequest{RequestID: "cap", SessionID: claudeSession, Operation: keeperCapability})
+	if capability.Kind != keeperReady || capability.RecordsFile != records {
+		t.Errorf("the keeper behind the agent's socket answers %+v, want it ready for %s", capability, records)
+	}
+	c.stopSaving(1)
+}
+
 func TestAClaudeSaveRecordsTheTranscriptsMtimeAsItsRows(t *testing.T) {
 	t.Parallel()
 	_, dsnFile := testdb.DSNFile(t, "legion_launcher_claude_test")

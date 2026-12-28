@@ -3,6 +3,8 @@ package ompsessions
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +93,26 @@ func TestKeeperEveryWriteLeavesTheRowLonger(t *testing.T) {
 		}
 		wantMoved(t, "a delayed old write at the row's length before "+body, Replace(ctx, conn, claudeRecord, saved, []byte(`{"old":1}`), time.Now()))
 		saved = length
+	}
+}
+
+func TestKeeperChecksItsOwnerInTheTransactionOfTheWrite(t *testing.T) {
+	t.Parallel()
+	_, dsn := connectWithTables(t)
+	trace := &tracer{}
+	conn := tracedConn(t, dsn, trace)
+	fence := opening(1, "opening")
+	saved := acquire(t, conn, fence, keeperFiles).TranscriptBytes
+	for _, appended := range []bool{true, false} {
+		trace.take()
+		length, err := WriteKeeper(context.Background(), conn, fence, claudeTranscript, saved, []byte("{\"n\":1}\n"), time.Now(), appended)
+		if err != nil {
+			t.Fatal(err)
+		}
+		saved = length
+		if sent, _ := trace.take(); len(openings(sent)) != 1 {
+			t.Errorf("the write (append %t) and its check of the owner took %d transactions, want one: %q", appended, len(openings(sent)), texts(sent))
+		}
 	}
 }
 
@@ -209,11 +231,82 @@ func TestKeeperReadsAByteRangeAcrossPartsAndRefusesAGap(t *testing.T) {
 			t.Errorf("%s = %q, want it refused", name, got)
 		}
 	}
+	past := []KeeperRange{{Path: claudeTranscript, Start: 0, End: 9}, {Path: keeperRecords, Start: 0, End: 9}}
+	if got, err := ReadKeeperRanges(ctx, conn, fence, past); err == nil {
+		t.Errorf("a range past the shorter of two rows = %q, want it refused", got)
+	}
 	if _, err := fixture.Exec(ctx, "DELETE FROM omp_session_files_parts WHERE path = $1 AND start_offset = 9", claudeTranscript); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := ReadKeeperRanges(ctx, conn, fence, []KeeperRange{{Path: claudeTranscript, Start: 0, End: 12}}); err == nil {
 		t.Errorf("a range over a missing part = %q, want it refused", got)
+	}
+}
+
+func TestKeeperReadsManyRangesInAsManyQueriesAsOneAndChecksEachByItself(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	_, dsn := connectWithTables(t)
+	fixture := connectFor(t, dsn)
+	trace := &tracer{}
+	conn := tracedConn(t, dsn, trace)
+	fence := opening(1, "opening")
+	saved := acquire(t, conn, fence, keeperFiles).TranscriptBytes
+	whole := "\n"
+	var ranges []KeeperRange
+	for i := range 128 {
+		line := fmt.Sprintf("{\"é\":%d}\n", i)
+		length, err := WriteKeeper(ctx, conn, fence, claudeTranscript, saved, []byte(line), time.Now(), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ranges = append(ranges, KeeperRange{Path: claudeTranscript, Start: saved, End: length})
+		whole, saved = whole+line, length
+	}
+	slices.Reverse(ranges)
+	for _, rows := range []int{1, 32, 128} {
+		trace.take()
+		got, err := ReadKeeperRanges(ctx, conn, fence, ranges[:rows])
+		if err != nil {
+			t.Fatalf("read %d ranges: %v", rows, err)
+		}
+		for i, r := range ranges[:rows] {
+			if string(got[i]) != whole[r.Start:r.End] {
+				t.Errorf("of %d ranges, bytes %d to %d = %q, want %q", rows, r.Start, r.End, got[i], whole[r.Start:r.End])
+			}
+		}
+		sent, _ := trace.take()
+		work := slices.DeleteFunc(texts(sent), func(sql string) bool { return !isWork(sql) })
+		if len(work) != 3 {
+			t.Errorf("%d ranges took %d queries, want 3: the owner, the stored length and the parts: %q", rows, len(work), work)
+		}
+	}
+
+	across := []KeeperRange{{Path: claudeTranscript, Start: 1, End: saved}, ranges[64], {Path: claudeTranscript, Start: ranges[64].Start + 2, End: saved - 2}}
+	got, err := ReadKeeperRanges(ctx, conn, fence, across)
+	if err != nil {
+		t.Fatalf("read ranges that cover each other: %v", err)
+	}
+	for i, r := range across {
+		if string(got[i]) != whole[r.Start:r.End] {
+			t.Errorf("of ranges that cover each other, bytes %d to %d = %q, want %q", r.Start, r.End, got[i], whole[r.Start:r.End])
+		}
+	}
+
+	beside := []KeeperRange{ranges[63], ranges[65]}
+	for _, damage := range []struct{ name, sql string }{
+		{"a missing part", "DELETE FROM omp_session_files_parts WHERE path = $1 AND start_offset = $2"},
+		{"a part inside another", "INSERT INTO omp_session_files_parts (path, start_offset, content) VALUES ($1::text, $2::bigint, repeat('x', 10)), ($1::text, $2::bigint + 4, 'x')"},
+	} {
+		if _, err := fixture.Exec(ctx, damage.sql, claudeTranscript, ranges[64].Start); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := ReadKeeperRanges(ctx, conn, fence, ranges[:128]); err == nil {
+			t.Errorf("128 ranges over %s = %q, want them refused", damage.name, got)
+		}
+		if _, err := ReadKeeperRanges(ctx, conn, fence, beside); err != nil {
+			t.Errorf("the ranges beside %s: %v, want them read", damage.name, err)
+		}
 	}
 }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   follow,
@@ -15,6 +15,13 @@ import {
   streamRestored,
   twoRoutes,
 } from "./host-records-claude-handled";
+import {
+  clearedSession,
+  savedBetweenReads,
+  upgradedWithoutRecord,
+} from "./host-records-claude-sessions";
+import { stopUnechoed } from "./host-records-claude-stop";
+import { cutCommand } from "./host-records-cut-command";
 import { Host, type Rig } from "./host-records-host";
 import type { Model } from "./host-records-model";
 import type { Schedule, Selection } from "./host-records-options";
@@ -59,6 +66,7 @@ import {
 import { unreadLosses } from "./host-records-unread-losses";
 
 type CrashInput = "session" | "steer" | "aside" | { readonly topic: string };
+const PLUGIN_DIR_DATA = "plugins/data/claude-envoy-inline";
 const marker = (name: string) => `HOST-RECORDS-${name}-${randomUUID()}`;
 const identityHas = (record: Json, delivery: Json) => {
   const envelope = JSON.parse(delivery.data);
@@ -430,15 +438,25 @@ export class Scenarios {
     replacement.generation = host.generation;
     await replacement.start(true);
     assert.notEqual(replacement.uid, host.uid);
+    const verdict = await this.oldSavesRefused(host, replacement);
+    record(join(host.dir, "fence-verdict.jsonl"), {
+      capability,
+      ...verdict,
+      oldUID: host.uid,
+      replacementUID: replacement.uid,
+    });
+    await replacement.capture("replacement-confirmed");
+  }
+  async oldSavesRefused(old: Host, replacement: Host): Promise<{ stale: Json; saved: Json }> {
     const held = await replacement.stored("transcript");
     const staleWords = marker("old-keeper-local-only");
-    await host.prompt(staleWords);
+    await old.prompt(staleWords);
     await until("a real stale local row", async () =>
-      matching(await host.file("transcript"), host.id, staleWords).length === 1 ? true : undefined
+      matching(await old.file("transcript"), old.id, staleWords).length === 1 ? true : undefined
     );
-    const stale = await host.socket("keeper", {
+    const stale = await old.socket("keeper", {
       operation: "capability",
-      sessionId: host.id,
+      sessionId: old.id,
       requestId: randomUUID(),
       rows: [],
     });
@@ -447,11 +465,11 @@ export class Scenarios {
       "stale-owner",
       "The old real keeper remained a save authority after replacement"
     );
-    const events = jsonl(await host.file("events"));
+    const events = jsonl(await old.file("events"));
     const row = events.find((event) => event.operation === "after-confirmRow" && event.row)?.row;
     assert(row);
-    const saved = await host.socket("keeper", {
-      sessionId: host.id,
+    const saved = await old.socket("keeper", {
+      sessionId: old.id,
       requestId: randomUUID(),
       rows: [row],
     });
@@ -463,14 +481,7 @@ export class Scenarios {
       !authoritative.includes(staleWords),
       "An old save changed the replacement's authoritative bytes"
     );
-    record(join(host.dir, "fence-verdict.jsonl"), {
-      capability,
-      stale,
-      saved,
-      oldUID: host.uid,
-      replacementUID: replacement.uid,
-    });
-    await replacement.capture("replacement-confirmed");
+    return { stale, saved };
   }
   async loss(host: Host, name: string): Promise<void> {
     const words = marker(name);
@@ -619,30 +630,60 @@ export class Scenarios {
     } else await this.shown(host, backlog);
     await next.capture("follows-after");
   }
+  async take(host: Host, words: string, person = false): Promise<Json> {
+    const delivery = await this.send(host, words, person);
+    await this.shown(host, words);
+    await this.relay.done(delivery);
+    return delivery;
+  }
+  async changeBuild(
+    host: Host,
+    build: "base" | "head",
+    between?: () => Promise<unknown>
+  ): Promise<void> {
+    await host.capture(`before-${build}-${host.generation}`);
+    await host.kill();
+    await between?.();
+    await host.start(true, build === "base" ? this.rig.basePlugin : this.rig.plugin);
+  }
+  private async commandCut(host: Host): Promise<void> {
+    const commands = join(host.root, "config", "commands");
+    await cutCommand({
+      relay: this.relay,
+      session: host.id,
+      dir: host.dir,
+      command: (mark, shell) => {
+        mkdirSync(commands, { recursive: true, mode: 0o700 });
+        writeFileSync(
+          join(commands, "hr-cut.md"),
+          `---\ndescription: The long command of the return proof.\nallowed-tools: Bash\n---\n!\`${shell}\`\n`,
+          { mode: 0o600 }
+        );
+        return `/hr-cut ${mark}`;
+      },
+      handle: (label) => this.take(host, marker(label)),
+      changeBuild: (build, between) => this.changeBuild(host, build, between),
+      rows: async (words) => matching(await host.stored("transcript"), host.id, words).length,
+      baseTells: false,
+    });
+  }
   private async returned(host: Host): Promise<void> {
     await returnAndBack({
       relay: this.relay,
       session: () => host.id,
       handle: async (label, from) => {
         const words = marker(label);
-        const delivery = await this.send(host, words, from === "person");
-        await this.shown(host, words);
-        await this.relay.done(delivery);
-        return { words, delivery };
+        return { words, delivery: await this.take(host, words, from === "person") };
       },
-      changeBuild: async (build, between) => {
-        await host.capture(`before-${build}-${host.generation}`);
-        await host.kill();
-        await between?.();
-        await host.start(true, build === "base" ? this.rig.basePlugin : this.rig.plugin);
-      },
+      changeBuild: (build, between) => this.changeBuild(host, build, between),
       follow: (topic) => follow(this, host, topic),
       unfollow: (topic) => follow(this, host, topic, true),
       interests: () => interests(this, host),
       shown: (words, expected) => this.shown(host, words, expected),
-      again: async (sent) => {
-        await repeated(this, host, sent);
-        await handed(this, host, sent.delivery.data, sent.words, 1);
+      rows: async (words) => matching(await host.stored("transcript"), host.id, words).length,
+      again: async (sent, expected) => {
+        await repeated(this, host, sent, expected);
+        await handed(this, host, sent.delivery.data, sent.words, expected);
       },
     });
     await host.capture("returned-and-back");
@@ -695,21 +736,27 @@ export class Scenarios {
   }
   async run(schedule: Schedule, dir: string): Promise<void> {
     if (schedule.case === "expiry") requireKeyedGaps(this.rig);
-    if (schedule.base && !this.rig.basePlugin) {
+    const local = this.selection.placement === "local";
+    if (schedule.base && !(local ? this.rig.basePlugin : this.selection.baseImage)) {
       throw new Refusal(
-        `${schedule.case}/${schedule.name} requires --base <40-hex commit> packed by host-records-stack.sh`
+        local
+          ? `${schedule.case}/${schedule.name} requires --base <40-hex commit> packed by host-records-stack.sh`
+          : `${schedule.case}/${schedule.name} requires --base-image <image@sha256:digest>`
       );
     }
     const workload = schedule.case === "receipt-time" ? readReceiptWorkload() : undefined;
+    const cleared = local && schedule.name === "new-session";
     const terminal =
-      schedule.base ||
+      (local && schedule.base) ||
+      cleared ||
       ["terminal-retained-handle", "side-question", "terminal-save", "outage-line"].includes(
         schedule.name
       );
     const host = this.host(dir, terminal);
     host.localKeeper =
-      host.placement === "local" &&
-      ["keeper-message", "database-save", "periodic-save-control"].includes(schedule.name);
+      local && ["keeper-message", "database-save", "periodic-save-control"].includes(schedule.name);
+    if (cleared) host.pluginData = PLUGIN_DIR_DATA;
+    if (schedule.base && !local) host.image = this.selection.baseImage;
     await host.start(false, schedule.base ? this.rig.basePlugin : this.rig.plugin);
     const inputs =
       schedule.case === "handled" && this.selection.host === "claude"
@@ -788,7 +835,14 @@ export class Scenarios {
           await this.follows(host, false);
           break;
         case "new-session":
-          await this.follows(host, true);
+          if (host.placement === "pod") await this.follows(host, true);
+          else await clearedSession(this, host);
+          break;
+        case "old-pod-saves":
+          await savedBetweenReads(this, host);
+          break;
+        case "unseen-post":
+          await upgradedWithoutRecord(this, host);
           break;
         case "role-message":
           await roleMessage(
@@ -902,6 +956,9 @@ export class Scenarios {
         case "return-and-back":
           await this.returned(host);
           break;
+        case "cut-command":
+          await this.commandCut(host);
+          break;
         case "source-collisions":
           await sourceCollisions(this, host);
           break;
@@ -913,6 +970,9 @@ export class Scenarios {
           break;
         case "stop-not-known-retry":
           await stopRetry(this, host);
+          break;
+        case "stop-unechoed":
+          await stopUnechoed(this, host);
           break;
         case "database-restore":
           await databaseRestore(this, host);
@@ -928,6 +988,12 @@ export class Scenarios {
     }
   }
   async close(): Promise<void> {
-    for (const host of [...this.hosts].reverse()) if (host.active) await host.kill();
+    const hosts = [...this.hosts].reverse();
+    try {
+      for (const host of hosts) if (host.active) await host.kill();
+    } finally {
+      const running = new Set(hosts.filter((host) => host.active).map((host) => host.root));
+      for (const host of hosts) if (!running.has(host.root)) host.removeRoot();
+    }
   }
 }

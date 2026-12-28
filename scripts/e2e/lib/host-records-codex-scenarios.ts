@@ -26,6 +26,7 @@ import {
   recordDeleted,
   returned,
   unreadMail,
+  upgradedWithoutRecord,
 } from "./host-records-codex-transitions";
 import type { Rig } from "./host-records-host";
 import type { Schedule, Selection } from "./host-records-options";
@@ -463,22 +464,34 @@ export class CodexScenarios {
   private async laterAttempts(host: CodexHost): Promise<void> {
     const early = await this.handled(host, marker("retry-at-71h"), "person");
     const late = await this.handled(host, marker("retry-at-73h"), "person");
+    const own = await this.handled(host, marker("retry-under-its-own-key"), "person");
     await host.kill();
     this.age(host, early.id, 71);
     this.age(host, late.id, 73);
     await host.resume();
-    for (const [sent, expected] of [
+    const frames: { frame: string; words: string; expected: number }[] = [];
+    for (const [{ id, words, delivery }, expected] of [
       [early, 1],
       [late, 2],
+      [own, 2],
     ] as const) {
-      const { attempt } = await this.relay.retryPerson(sent.id);
-      await this.handed(
-        host,
-        this.relay.laterAttempt(sent.delivery.data, attempt),
-        sent.words,
-        expected
-      );
+      const { attempt } = await this.relay.retryPerson(id);
+      const later = this.relay.laterAttempt(delivery.data, attempt);
+      const frame =
+        id === own.id
+          ? JSON.stringify({
+              ...JSON.parse(later),
+              dedupe_key: `host-records-retry-${randomUUID()}`,
+            })
+          : later;
+      frames.push({ frame, words, expected });
     }
+    for (const { frame, words, expected } of [...frames, ...frames])
+      await this.handed(host, frame, words, expected);
+    await host.kill();
+    await host.resume();
+    for (const { frame, words, expected } of frames)
+      await this.handed(host, frame, words, expected);
     await host.capture("later-attempts");
   }
   private async manyRecords(host: CodexHost): Promise<void> {
@@ -745,6 +758,9 @@ export class CodexScenarios {
           break;
         case "lost-record/quoted-native-line":
           await quotedNative(this, dir);
+          break;
+        case "lost-record/unseen-post":
+          await upgradedWithoutRecord(this, dir);
           break;
         case "follows/restart-backlog":
           await follows(this, dir);

@@ -8,6 +8,7 @@ import {
 } from "./legacy-takeover";
 import { projectRecords } from "./records";
 import { BINDING, EFFECT, found, HOUR, PERSON, T0 } from "./records-test-fixtures";
+import { savedFollows } from "./saved-follows";
 
 const initialSource = { source: "replay", incarnation: "old-a", fingerprint: "bytes-a" };
 const sources = [initialSource];
@@ -60,7 +61,7 @@ describe("legacy takeover computation", () => {
         T0
       ).kind
     ).toBe("unseen");
-    expect([...view.follows]).toEqual(["X"]);
+    expect(savedFollows(view).state).toEqual({ topics: ["X"] });
   });
 
   test("imports exact attributed person evidence but never promotes acceptance alone", () => {
@@ -120,7 +121,7 @@ describe("legacy takeover computation", () => {
           id: "new-follow",
           recordedAt: T0 + 1,
           kind: "follow-change",
-          payload: { operation: "follow", topic: "Z" },
+          payload: { operation: "change", added: { topics: ["Z"] }, removed: {} },
         },
       ])
     );
@@ -156,7 +157,7 @@ describe("legacy takeover computation", () => {
       })
     );
     const restored = found(projectRecords(BINDING, [...first, ...records]));
-    expect([...restored.follows]).toEqual(["Y"]);
+    expect(savedFollows(restored).state).toEqual({ topics: ["Y"] });
     expect(restored.initialization?.firstUpgradedAt).toBe(T0 + HOUR);
     expect(decideCommand(restored, PERSON, T0 + 2 * HOUR).kind).toBe("result-not-known");
     expect(decideDelivery(restored, PERSON, undefined, T0 + 100 * HOUR).kind).toBe("handled");
@@ -186,7 +187,7 @@ describe("legacy takeover computation", () => {
           id: "old-follow",
           recordedAt: T0,
           kind: "follow-change",
-          payload: { operation: "follow", topic: "record-only" },
+          payload: { operation: "replace", topics: ["record-only"] },
         },
       ])
     );
@@ -204,10 +205,10 @@ describe("legacy takeover computation", () => {
         .kind
     ).toBe("unavailable");
     const batch = found(computeLegacyTakeover({ ...input, follows: { kind: "retain" } }));
-    expect([
-      ...found(projectRecords(BINDING, [...prior.records.map((record) => record.raw), ...batch]))
-        .follows,
-    ]).toEqual(["record-only"]);
+    const retained = found(
+      projectRecords(BINDING, [...prior.records.map((record) => record.raw), ...batch])
+    );
+    expect(savedFollows(retained).state).toEqual({ topics: ["record-only"] });
   });
 
   test("old queued only and missing creation times never launch while only new after latest boundary launches", () => {

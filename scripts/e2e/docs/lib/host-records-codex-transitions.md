@@ -9,9 +9,11 @@ There is no [pod proof](../host-records-pod-kind.md) placement.
 It damages an ancestor between Codex's start and the first prompt, because a running plugin holds its ancestors open and knows their rows.
 The source runs turns until its row ordinals have three digits, so that the past-cutoff control can write a later cutoff in place without moving the fork's rows.
 `recordDeleted` rebuilds from queued and hook card rows; `quotedNative` requires quoted card/native-looking text to remain ordinary text.
+`upgradedWithoutRecord` deletes the base release's `replay` file and gives the session to the [unseen post](host-records-unseen-post.md).
 
 `follows` preserves backlog when host or listener state alone retains the topic.
 `newSession` separates a new thread's follows and mail from its resumed predecessor.
+It also brings one event to both threads, and each shows it once, also when it comes again.
 `originCollision` reuses predicted scratch Dispatch identifiers in session mail in both source orders without suppressing genuine Dispatch events.
 
 `expiryLosses` kills and resumes the host; `reconnectLosses` instead cuts its NATS gate.

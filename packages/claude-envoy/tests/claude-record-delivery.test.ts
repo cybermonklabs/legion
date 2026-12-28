@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { appendFile, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -10,7 +11,11 @@ import {
   createClaudeRecordRuntime,
   recordClaudeGap,
 } from "../src/claude-record-delivery"
-import type { ChannelNotifier } from "../src/envoy-channel-server"
+import type {
+  ChannelNotification,
+  ChannelNotificationOutcome,
+  ChannelNotifier,
+} from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
 import { openDelivery, settled } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
@@ -39,13 +44,18 @@ function runtimeOn(records: ReturnType<typeof createClaudeHostRecords>): ClaudeR
   runtimes.add(runtime)
   return runtime
 }
-function deliveryOn(runtime: ClaudeRecordRuntime, notifier: ChannelNotifier) {
+function deliveryOn(
+  runtime: ClaudeRecordRuntime,
+  notifier: ChannelNotifier,
+  bridgeQueue?: boolean,
+) {
   return createClaudeRecordDelivery({
     identity: new SessionIdentity(sessionId, "/tmp"),
     runtime: () => runtime,
     notifier,
     router: () => undefined,
     reply: async () => undefined,
+    bridgeQueue,
     stderr: () => undefined,
   })
 }
@@ -74,10 +84,14 @@ async function fixture() {
 test("record outage before admission makes no harness effect", async () => {
   const f = await fixture()
   let offline = true
+  let refusals = 0
   const runtime = runtimeOn({
     ...f.records,
-    read: async (address) =>
-      offline ? { kind: "unavailable", reason: "offline" } : f.records.read(address),
+    async read(address) {
+      if (!offline) return await f.records.read(address)
+      refusals += 1
+      return { kind: "unavailable", reason: "offline" }
+    },
   })
   const shown: string[] = []
   const delivery = deliveryOn(runtime, {
@@ -87,12 +101,94 @@ test("record outage before admission makes no harness effect", async () => {
     },
   })
   const pending = delivery.enqueue(frame("one"), openDelivery)
-  await settled()
+  await until("five refused reads, or a card", () => refusals >= 5 || shown.length > 0)
   expect(shown).toEqual([])
   offline = false
   expect(await pending).toBe(true)
   expect(shown).toHaveLength(1)
 })
+
+test.each([
+  { store: "answers", isRefusing: false },
+  { store: "does not answer", isRefusing: true },
+])(
+  "a row wait ends once the process stops, also while the store $store its look, and a save still lands",
+  async ({ isRefusing }) => {
+    const f = await fixture()
+    let looks = 0
+    const runtime = runtimeOn({
+      ...f.records,
+      async findRow(address, identity) {
+        looks += 1
+        return isRefusing
+          ? { kind: "unavailable", reason: "offline" }
+          : await f.records.findRow(address, identity)
+      },
+    })
+    const identity = { sessionId, source: "github", eventId: "evt-row" } as const
+    let state: "found" | "ended" | undefined
+    void runtime
+      .row(identity, () => undefined)
+      .then(
+        () => {
+          state = "found"
+        },
+        () => {
+          state = "ended"
+        },
+      )
+    await until("a look for the row", () => looks >= 2)
+    runtime.endRowWaits()
+    await until("the row wait to end", () => state !== undefined)
+    expect(state).toBe("ended")
+    const reason = "saved after the row waits ended"
+    await runtime.complete(identity, { kind: "passed-over", shown: false, reason })
+    expect((await runtime.read()).completions.map(({ outcome }) => outcome)).toEqual([
+      { kind: "passed-over", shown: false, reason },
+    ])
+  },
+)
+
+test.each(["findRow", "confirmRow"] as const)(
+  "a message whose row the process has reached is saved although the row waits end during its %s",
+  async (step) => {
+    const f = await fixture()
+    const reached = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const held = async <T>(work: Promise<T>): Promise<T> => {
+      reached.resolve()
+      await release.promise
+      return await work
+    }
+    let isWritten = false
+    const runtime = runtimeOn({
+      ...f.records,
+      findRow: (address, identity) => {
+        const found = f.records.findRow(address, identity)
+        return isWritten && step === "findRow" ? held(found) : found
+      },
+      confirmRow: (address, row) => {
+        const confirmed = f.records.confirmRow(address, row)
+        return step === "confirmRow" ? held(confirmed) : confirmed
+      },
+    })
+    const delivery = deliveryOn(runtime, {
+      async notification({ content }) {
+        await f.row("one", content)
+        isWritten = true
+      },
+    })
+    const pending = delivery.enqueue(frame("one"), openDelivery)
+    await reached.promise
+    runtime.endRowWaits()
+    await settled()
+    release.resolve()
+    expect(await pending).toBe(true)
+    expect((await runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
+      "conversation",
+    ])
+  },
+)
 
 test("the card of a direct post names the post to Claude Code, and a mention's card does not", async () => {
   const f = await fixture()
@@ -120,6 +216,182 @@ test("the card of a direct post names the post to Claude Code, and a mention's c
     expect(await delivery.enqueue({ subject, raw }, openDelivery)).toBe(true)
   }
   expect(named).toEqual([post, undefined])
+})
+
+test.each([
+  { line: "is in the transcript", isWritten: true, sent: 1 },
+  { line: "is not in the transcript", isWritten: false, sent: 2 },
+])(
+  "a person's card whose input the bridge already has shows once where the line of that input $line",
+  async ({ isWritten, sent }) => {
+    const f = await fixture()
+    const lines: Pick<ChannelNotification, "inputUuid" | "repeats">[] = []
+    const notification = async ({
+      content,
+      inputUuid,
+      repeats,
+    }: ChannelNotification): Promise<ChannelNotificationOutcome> => {
+      lines.push({
+        ...(inputUuid === undefined ? {} : { inputUuid }),
+        ...(repeats === undefined ? {} : { repeats }),
+      })
+      if (inputUuid === undefined) {
+        await f.row("another-input", content)
+        return "taken"
+      }
+      if (isWritten) await f.row(inputUuid, content)
+      return { outcome: "repeat-pending", reason: "the bridge has it", inputUuid }
+    }
+    const delivery = deliveryOn(f.runtime, { notification }, true)
+    const postId = "44444444-4444-4444-8444-444444444444"
+    const raw = personPostFrame({
+      session: sessionId,
+      eventId: "event-1",
+      postId,
+      body: "Look at the build.",
+    })
+    await expect(delivery.enqueue({ subject, raw }, openDelivery)).rejects.toThrow("already has")
+    expect(await delivery.enqueue({ subject, raw }, openDelivery)).toBe(true)
+    const inputUuid = personInputUuid(sessionId, postId, 1, "steer", "card")
+    expect(lines).toEqual([{ inputUuid }, { repeats: inputUuid }].slice(0, sent))
+    expect((await f.runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
+      "conversation",
+    ])
+  },
+)
+
+test("a Stop takes a person's first card back while the records save its input", async () => {
+  const f = await fixture()
+  const saving = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const runtime = runtimeOn({
+    ...f.records,
+    async recordPersonAttribution(...input) {
+      saving.resolve()
+      await release.promise
+      return await f.records.recordPersonAttribution(...input)
+    },
+  })
+  const sent: string[] = []
+  const delivery = deliveryOn(
+    runtime,
+    {
+      async notification({ content }) {
+        sent.push(content)
+      },
+    },
+    true,
+  )
+  const postId = "44444444-4444-4444-8444-444444444444"
+  const raw = personPostFrame({
+    session: sessionId,
+    eventId: "event-1",
+    postId,
+    body: "Look at the build.",
+  })
+  const pending = delivery.enqueue({ subject, raw }, openDelivery)
+  await saving.promise
+  const waiting = delivery.markWaitingPersonMessages().finish([])
+  release.resolve()
+  expect(await delivery.savedWithdrawals(waiting)).toEqual([postId])
+  expect(await pending).toBe(true)
+  expect(sent).toEqual([])
+  expect((await runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
+    "withdrawn",
+  ])
+})
+
+test("a host without the bridge, whose records name no row by an input, shows a person's card", async () => {
+  const f = await fixture()
+  const { recordPersonAttribution: _, ...records } = f.records
+  const runtime = createClaudeRecordRuntime({ binding, records, storeRetryMs: 1, rowPollMs: 1 })
+  runtimes.add(runtime)
+  const inputs: (string | undefined)[] = []
+  const delivery = deliveryOn(runtime, {
+    async notification({ content, inputUuid }) {
+      inputs.push(inputUuid)
+      await f.row("the-card", content)
+    },
+  })
+  const raw = personPostFrame({
+    session: sessionId,
+    eventId: "event-1",
+    postId: "44444444-4444-4444-8444-444444444444",
+    body: "Look at the build.",
+  })
+  expect(await delivery.enqueue({ subject, raw }, openDelivery)).toBe(true)
+  expect(inputs).toEqual([undefined])
+})
+
+test.each([
+  ["the session's own copy", [subject], 1],
+  ["the quiet copy of the issue", ["issue"], 0],
+  ["the quiet copy, then the session's own", ["issue", subject], 1],
+  ["the session's own copy, then the quiet one", [subject, "issue"], 1],
+] as const)(
+  "of one Dispatch event, %s shows as many cards as its own copies",
+  async (_, topics, cards) => {
+    const f = await fixture()
+    const shown: string[] = []
+    const delivery = deliveryOn(f.runtime, {
+      async notification({ content }) {
+        shown.push(content)
+        await f.row(`row-${shown.length}`, content)
+      },
+    })
+    const actor = { kind: "user", id: "alice" }
+    for (const each of topics) {
+      const topic =
+        each === "issue" ? "notifications.dispatch.issue.CORE.CORE-1.message.created" : each
+      const raw = JSON.stringify({
+        event_id: "dispatch-7",
+        source: "dispatch",
+        source_event_id: "7",
+        topic,
+        dedupe_key: "dispatch-7",
+        issued_at: 1_760_000_000_000,
+        payload_summary: "CORE-1 message",
+        payload: JSON.stringify({
+          id: 7,
+          seq: 7,
+          issue_key: "CORE-1",
+          type: "message.created",
+          actor,
+          notify: false,
+          quiet: true,
+          created_at: "2026-11-02T00:00:00Z",
+          payload: {
+            id: "44444444-4444-4444-8444-444444444444",
+            issue_key: "CORE-1",
+            author: actor,
+            body: "the words",
+            created_at: "2026-11-02T00:00:00Z",
+          },
+        }),
+      })
+      expect(await delivery.enqueue({ subject: topic, raw }, openDelivery)).toBe(true)
+    }
+    expect(shown).toHaveLength(cards)
+  },
+)
+
+test("the inbox lists two messages that share an event id, and a repeat of one of them once", async () => {
+  const f = await fixture()
+  let rows = 0
+  const delivery = deliveryOn(f.runtime, {
+    async notification({ content }) {
+      rows += 1
+      await f.row(`row-${rows}`, content)
+    },
+  })
+  const from = (source_session: string) => ({
+    subject,
+    raw: JSON.stringify({ ...JSON.parse(frame("shared").raw), source_session }),
+  })
+  for (const sender of ["sender", "another", "sender"]) {
+    expect(await delivery.enqueue(from(sender), openDelivery)).toBe(true)
+  }
+  expect(delivery.inbox().map((entry) => entry.from)).toEqual(["another", "sender"])
 })
 
 test("burst admits distinct messages while an earlier row waits", async () => {
@@ -283,6 +555,101 @@ test("an outage after handover keeps the effect pending without another handover
   await pending
   expect((await runtime.read()).completions).toHaveLength(1)
 })
+
+test("a row that the store cannot confirm holds the next message, and both go on once it can", async () => {
+  const f = await fixture()
+  const refused = Promise.withResolvers<void>()
+  let answers = false
+  let tries = 0
+  const runtime = runtimeOn({
+    ...f.records,
+    async confirmRow(address, row) {
+      if (answers) return await f.records.confirmRow(address, row)
+      tries += 1
+      refused.resolve()
+      return { kind: "unavailable", reason: "the store is down" }
+    },
+  })
+  const shown: string[] = []
+  const delivery = deliveryOn(runtime, {
+    async notification({ content }) {
+      shown.push(content)
+      await f.row(`row-${shown.length}`, content)
+    },
+  })
+  const first = delivery.enqueue(frame("first"), openDelivery)
+  await refused.promise
+  const second = delivery.enqueue(frame("second"), openDelivery)
+  const before = tries
+  await until("twenty more refusals", () => tries >= before + 20)
+  expect(shown).toHaveLength(1)
+  answers = true
+  expect(await Promise.all([first, second])).toEqual([true, true])
+  expect(shown).toHaveLength(2)
+  expect((await runtime.read()).completions).toHaveLength(2)
+})
+
+test.each([
+  ["a session's message", frame("odd")],
+  [
+    "a person's message",
+    {
+      subject,
+      raw: personPostFrame({
+        session: sessionId,
+        eventId: "odd",
+        postId: "44444444-4444-4444-8444-444444444444",
+        body: "Look at the build.",
+      }),
+    },
+  ],
+])(
+  "%s whose own row is not there when it is confirmed does not stop the next one",
+  async (_kind, odd) => {
+    const f = await fixture()
+    const written = Promise.withResolvers<void>()
+    const ended = runtimeOn({
+      ...f.records,
+      append: async (address, batch) =>
+        batch.some(({ kind }) => kind === "completion")
+          ? { kind: "unavailable", reason: "the process ends here" }
+          : await f.records.append(address, batch),
+    })
+    const unfinished = deliveryOn(ended, {
+      async notification({ content }) {
+        await f.row("odd-row", content)
+        written.resolve()
+      },
+    })
+      .enqueue(odd, openDelivery)
+      .catch(() => "ended")
+    await written.promise
+    await ended.close()
+    expect(await unfinished).toBe("ended")
+
+    let gone = true
+    const restarted = runtimeOn({
+      ...f.records,
+      confirmRow: async (address, row) =>
+        gone && row.location.kind === "bytes" && row.location.startByte === 0
+          ? { kind: "absent" }
+          : await f.records.confirmRow(address, row),
+    })
+    const shown: string[] = []
+    const delivery = deliveryOn(restarted, {
+      async notification({ content }) {
+        shown.push(content)
+        await f.row("next-row", content)
+      },
+    })
+    const again = delivery.enqueue(odd, openDelivery)
+    await delivery.enqueue(frame("next"), openDelivery)
+    expect(shown).toEqual([expect.stringContaining("summary: next")])
+    gone = false
+    expect(await again).toBe(true)
+    expect(shown).toHaveLength(1)
+  },
+)
 
 test("a closed conversation ends its waits at once, and is closed once its running store call ends", async () => {
   const f = await fixture()

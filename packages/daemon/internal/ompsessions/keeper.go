@@ -283,8 +283,12 @@ func ReadKeeper(ctx context.Context, conn *Conn, fence KeeperFence, path string)
 			return err
 		}
 		ok = true
-		content, err = readRange(ctx, p, KeeperRange{Path: path, End: length})
-		return err
+		read, err := readRanges(ctx, p, path, []KeeperRange{{Path: path, End: length}})
+		if err != nil {
+			return err
+		}
+		content = read[0]
+		return nil
 	})
 	if err != nil {
 		return nil, false, fmt.Errorf("read session %s: %w", path, err)
@@ -300,19 +304,31 @@ func ReadKeeperRanges(ctx context.Context, conn *Conn, fence KeeperFence, ranges
 		if err != nil {
 			return err
 		}
+		places := make(map[string][]int)
 		for i, r := range ranges {
 			if !state.Files.holds(r.Path) {
 				return ErrKeeperFiles
 			}
-			length, err := storedLength(ctx, p, r.Path)
+			places[r.Path] = append(places[r.Path], i)
+		}
+		for path, at := range places {
+			length, err := storedLength(ctx, p, path)
 			if err != nil {
 				return err
 			}
-			if r.Start < 0 || r.End <= r.Start || r.End > length {
-				return fmt.Errorf("session %s holds %s, not the bytes from %d to %d", r.Path, describeLength(length), r.Start, r.End)
+			own := make([]KeeperRange, len(at))
+			for n, i := range at {
+				if r := ranges[i]; r.Start < 0 || r.End <= r.Start || r.End > length {
+					return fmt.Errorf("session %s holds %s, not the bytes from %d to %d", path, describeLength(length), r.Start, r.End)
+				}
+				own[n] = ranges[i]
 			}
-			if content[i], err = readRange(ctx, p, r); err != nil {
+			read, err := readRanges(ctx, p, path, own)
+			if err != nil {
 				return err
+			}
+			for n, i := range at {
+				content[i] = read[n]
 			}
 		}
 		return nil
@@ -323,40 +339,53 @@ func ReadKeeperRanges(ctx context.Context, conn *Conn, fence KeeperFence, ranges
 	return content, nil
 }
 
-func readRange(ctx context.Context, p pinned, r KeeperRange) ([]byte, error) {
+func readRanges(ctx context.Context, p pinned, path string, ranges []KeeperRange) ([][]byte, error) {
+	content := make([][]byte, len(ranges))
+	starts, ends := make([]int64, len(ranges)), make([]int64, len(ranges))
+	for i, r := range ranges {
+		content[i] = make([]byte, 0, r.End-r.Start)
+		starts[i], ends[i] = r.Start, r.End
+	}
 	rows, err := p.query(ctx,
-		"SELECT 0::bigint AS start_offset, octet_length(content)::bigint, "+
-			"substring(convert_to(content, 'UTF8') FROM ($2::bigint + 1)::int FOR ($3::bigint - $2::bigint)::int) "+
-			"FROM public.omp_session_files WHERE path = $1 AND octet_length(content) > $2::bigint "+
-			"UNION ALL SELECT start_offset, octet_length(content)::bigint, "+
-			"substring(convert_to(content, 'UTF8') FROM (GREATEST($2::bigint - start_offset, 0) + 1)::int "+
-			"FOR (LEAST($3::bigint, start_offset + octet_length(content)) - GREATEST($2::bigint, start_offset))::int) "+
-			"FROM public.omp_session_files_parts WHERE path = $1 AND start_offset < $3::bigint "+
-			"AND start_offset + octet_length(content) > $2::bigint ORDER BY start_offset", r.Path, r.Start, r.End)
+		"SELECT stored.start_offset, octet_length(stored.content)::bigint, needed.first, "+
+			"substring(convert_to(stored.content, 'UTF8') FROM (needed.first - stored.start_offset + 1)::int FOR (needed.past - needed.first)::int) "+
+			"FROM (SELECT 0::bigint AS start_offset, content FROM public.omp_session_files WHERE path = $1 "+
+			"UNION ALL SELECT start_offset, content FROM public.omp_session_files_parts WHERE path = $1 AND start_offset < $5::bigint) AS stored "+
+			"CROSS JOIN LATERAL (SELECT GREATEST(min(wanted.first), stored.start_offset) AS first, "+
+			"LEAST(max(wanted.past), stored.start_offset + octet_length(stored.content)) AS past "+
+			"FROM unnest($2::bigint[], $3::bigint[]) AS wanted (first, past) "+
+			"WHERE wanted.first < stored.start_offset + octet_length(stored.content) AND wanted.past > stored.start_offset "+
+			"HAVING count(*) > 0) AS needed "+
+			"WHERE stored.start_offset + octet_length(stored.content) > $4::bigint ORDER BY stored.start_offset",
+		path, starts, ends, slices.Min(starts), slices.Max(ends))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	content := make([]byte, 0, r.End-r.Start)
-	covered := r.Start
 	for rows.Next() {
-		var start, length int64
+		var start, length, first int64
 		var piece []byte
-		if err := rows.Scan(&start, &length, &piece); err != nil {
+		if err := rows.Scan(&start, &length, &first, &piece); err != nil {
 			return nil, err
 		}
-		from, through := max(start, r.Start), min(start+length, r.End)
-		if from != covered || int64(len(piece)) != through-from {
-			return nil, fmt.Errorf("session %s holds parts that leave a gap or overlap at byte %d", r.Path, covered)
+		for i, r := range ranges {
+			from, through := max(start, r.Start), min(start+length, r.End)
+			if from >= through {
+				continue
+			}
+			if covered := r.Start + int64(len(content[i])); from != covered || from < first || through > first+int64(len(piece)) {
+				return nil, fmt.Errorf("session %s holds parts that leave a gap or overlap at byte %d", path, covered)
+			}
+			content[i] = append(content[i], piece[from-first:through-first]...)
 		}
-		content = append(content, piece...)
-		covered = through
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	if covered != r.End {
-		return nil, fmt.Errorf("session %s holds no part at byte %d", r.Path, covered)
+	for i, r := range ranges {
+		if covered := r.Start + int64(len(content[i])); covered != r.End {
+			return nil, fmt.Errorf("session %s holds no part at byte %d", path, covered)
+		}
 	}
 	return content, nil
 }

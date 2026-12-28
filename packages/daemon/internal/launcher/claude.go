@@ -35,6 +35,9 @@ const tailWindow = 4096
 
 const resumeLookupTimeout = 30 * time.Second
 
+var errRecordChanged = errors.New("the local file no longer holds the saved record at its start, so nothing is saved over the record until it does; " +
+	"the next start of the session puts the saved record back")
+
 type resumeLookup struct {
 	timeout time.Duration
 	backoff []time.Duration
@@ -130,6 +133,7 @@ type claudeKeeper struct {
 	fence                 *ompsessions.KeeperFence
 	unfenced              *ompsessions.UnfencedWrite
 	rewrites              uint64
+	reopened              int
 	stale                 bool
 	listener              net.Listener
 	requests              chan keeperCall
@@ -149,8 +153,10 @@ type keptFile struct {
 	path    string
 	lines   bool
 	marker  bool
+	grows   bool
 	extends bool
 	recheck bool
+	changed bool
 	keptState
 	pending   []pendingSave
 	stopped   bool
@@ -209,7 +215,7 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 		proofDir:    shimwire.EnvValue(env, "LEGION_HOST_RECORDS_PROOF_DIR"),
 		transcript:  &keptFile{lines: true, marker: resume == "", keptState: keptState{saved: ompsessions.Absent}},
 		record:      &keptFile{path: filepath.Join(configDir, "legion-phase-stall-"+session+".json"), keptState: keptState{saved: ompsessions.Absent}},
-		hostRecords: &keptFile{path: filepath.Join(configDir, "envoy-host-records-"+session+".jsonl"), lines: true, keptState: keptState{saved: ompsessions.Absent}}}
+		hostRecords: &keptFile{path: filepath.Join(configDir, "envoy-host-records-"+session+".jsonl"), lines: true, grows: true, keptState: keptState{saved: ompsessions.Absent}}}
 	if resume != "" {
 		id, err := claudelaunch.ResumeSession(configDir, resume)
 		if err != nil {
@@ -300,7 +306,7 @@ func (k *claudeKeeper) connect(ctx context.Context) error {
 		closeSessions(conn)
 		return err
 	}
-	k.conn = conn
+	k.conn, k.reopened = conn, 0
 	for _, f := range k.files() {
 		f.confirmed = confirmedPrefix{}
 	}
@@ -333,8 +339,17 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	case err != nil:
 		return err
 	case !bytes.HasPrefix(local, row):
-		if source = bytes.TrimRight(row, "\n"); k.fence == nil || !bytes.HasPrefix(local, source) {
+		source = f.unpadded(row)
+		switch {
+		case (f.grows || k.fence != nil) && bytes.HasPrefix(local, source):
+		case !f.grows:
 			return nil
+		default:
+			k.logf("puts the saved record back at %s: the local file does not hold it at its start", f.path)
+			if err := writeRestored(f.path, row); err != nil {
+				return err
+			}
+			source = row
 		}
 	}
 	info, err := os.Lstat(f.path)
@@ -346,6 +361,18 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	f.spans = []keptSpan{{end: f.source}}
 	f.dev, f.ino = fileID(info)
 	return nil
+}
+
+func (f *keptFile) unpadded(row []byte) []byte {
+	source := bytes.TrimRight(row, "\n")
+	if f.grows && len(source) != 0 {
+		return row[:min(len(source)+1, len(row))]
+	}
+	return source
+}
+
+func (f *keptFile) holdsRecords() bool {
+	return f.grows && f.extends && (f.source > int64(len(f.tail)) || !blank(f.tail))
 }
 
 func (k *claudeKeeper) run() {
@@ -426,8 +453,10 @@ func (k *claudeKeeper) save(ctx context.Context) {
 			err = k.saveFile(ctx, f)
 		}
 		var moved *ompsessions.MovedError
+		logged := f.changed
+		f.changed = errors.Is(err, errRecordChanged)
 		switch {
-		case err == nil:
+		case err == nil, f.changed && logged:
 		case errors.Is(err, ompsessions.ErrStaleKeeper):
 			k.stale = true
 			k.logf("stops saving for the rest of the generation: %v; nothing of it is overwritten", err)
@@ -521,6 +550,9 @@ func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
 			state.spans = extendSpans(f.spans, keptSpan{start: f.source, end: state.source, stored: f.saved})
 			return k.saveRow(ctx, f, state, true, added)
 		}
+	}
+	if f.holdsRecords() {
+		return errRecordChanged
 	}
 	content := make([]byte, state.size)
 	if _, err := file.ReadAt(content, 0); err != nil {

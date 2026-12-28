@@ -64,13 +64,14 @@ Omitting `--host` runs every applicable host for the selected case and schedule.
 Codex has no pod placement and is refused with exit 2.
 Unknown and inapplicable schedules are refused with exit 2 before cluster creation.
 `HOST_RECORDS_VALIDATE_ONLY=1` checks CLI selection without requiring Docker or kind.
-`--base-image` must be an immutable digest (`<ref>@sha256:<64-hex>`) and is required whenever `rollback` is selected (including `--case all`).
+`--base-image` must be an immutable digest (`<ref>@sha256:<64-hex>`) and is required whenever `rollback` or `lost-record/unseen-post` is selected (including `--case lost-record` and `--case all`).
 
 The launcher is the production `legion launcher`, controlled through its real launcher protocol.
 Resume reads the transcript or journal and HostRecords from the isolated PostgreSQL database alone.
 The root PostgreSQL connection remains loopback on the VM.
 Pods reach the forwarded services through the host gateway in the PostgreSQL container's `NetworkSettings.Networks.kind.Gateway` endpoint field.
 The SQL session store uses that container's kind-network IP.
+For `old-pod-saves`, the replacement reaches the store through a [route on the VM](lib/host-records-database-gate.md) that can hold it.
 For scoped Pi schedules, the [host helper](lib/host-records-host.md) mounts each phase's `token.json` and `key.pem` read-only at `/credentials`.
 It removes the temporary Kubernetes Secret manifest after creation.
 The [access helper](lib/host-records-access.md) describes the credential rotation and listener-state checks.
@@ -84,9 +85,13 @@ The [access helper](lib/host-records-access.md) describes the credential rotatio
 
 - `upgrade`: `keeper-blank-line`.
 
-- `lost-record`: `record-deleted`, `quoted-native-line`.
+- `lost-record`: `record-deleted`, `quoted-native-line`, `unseen-post`, `old-pod-saves`.
+  `unseen-post` starts on the base image, which leaves its record on the old disk, and goes on with the candidate on a new one.
+  `old-pod-saves` lets the old pod go on with a message while its replacement stands between its read of the conversation and its read of the records.
+  The [session helper](lib/host-records-claude-sessions.md) describes both.
 
 - `follows`: `restart-backlog`, `new-session`.
+  In a pod `new-session` starts a second host, because a new session of a Legion agent is a new process.
 
 - `rollback`: `new-old-new`.
 
@@ -113,6 +118,8 @@ Keep the evidence directory private.
 It contains source identity, OCI image metadata and ID, host pins, preflight, raw launcher frames, pod UIDs and image IDs, local and SQL transcript/journal/record copies, sanitized source boundaries, relay frames and replies, negative controls and per-schedule verdicts under `<evidence-dir>/<host>/<case>/<schedule>/`.
 `report.json` reports failure or refusal without treating either as a pass.
 Failure evidence includes remaining pod and cluster state.
+`postgres.log` holds the output of the isolated PostgreSQL container.
+If that container does not become ready within 90 seconds, the script also prints its state and the last 100 lines of its log.
 If a host's first pod does not open its control endpoint within 120 seconds, no later schedule starts.
 A launcher `lastExit` for that generation also fails the startup gate immediately.
 The driver saves that agent's `pod-<generation>.log` before cleanup, along with launcher frames and pod state.

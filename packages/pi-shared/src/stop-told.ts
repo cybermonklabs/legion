@@ -46,13 +46,14 @@ export type StopOutcome =
   | (Extract<NoDisplayOutcome, { reason: string }> & { readonly kind: "withdrawn" })
   | Extract<NoDisplayOutcome, { kind: "stop-not-known" }>;
 
+/** No answer of Dispatch about an attempt. `refused` says that Dispatch itself refused the read. */
 export class StopUnreadError extends Error {
   override readonly name = "StopUnreadError";
+  readonly refused: boolean;
 
   constructor(cause: unknown) {
-    super(`Dispatch did not say whether a Stop ended this message: ${messageFor(cause)}`, {
-      cause,
-    });
+    super(`Dispatch did not say what became of this message: ${messageFor(cause)}`, { cause });
+    this.refused = refusedForGood(cause);
   }
 }
 
@@ -71,7 +72,7 @@ const ShownDeliverySchema = /* @__PURE__ */ lazySchema("StopShownDeliverySchema"
   })
 );
 
-interface ShownAttempt {
+export interface ShownAttempt {
   readonly body: string;
   readonly delivery: z.infer<typeof ShownDeliverySchema>;
 }
@@ -85,7 +86,7 @@ async function readPosts(client: DispatchClient, sessionId: string, { resource, 
   return [comment, ...(replies ?? [])];
 }
 
-async function readAttempt(
+export async function readAttempt(
   dispatch: DispatchSource,
   sessionId: string,
   post: Attempt
@@ -101,7 +102,6 @@ async function readAttempt(
       ? undefined
       : { body: stored.body, delivery: ShownDeliverySchema.parse(delivery) };
   } catch (error) {
-    if (refusedForGood(error)) return undefined;
     throw new StopUnreadError(error);
   }
 }
@@ -127,7 +127,7 @@ const notKnown = (sessionId: string, { resource, id, attempt, mode }: Attempt): 
   },
 });
 
-function stopOutcome(
+export function stopOutcome(
   { delivery }: ShownAttempt,
   sessionId: string,
   attempt: Attempt
@@ -210,7 +210,7 @@ export function untoldWithdrawals(
         now - saved.recordedAt < DELIVERY_DUPLICATE_WINDOW_MS &&
         isTargetedPost(person) &&
         key !== undefined &&
-        view.handledByIdentity.get(key) === saved
+        view.completionByAttempt.get(key) === saved
         ? [{ identity: saved.identity, person }]
         : [];
     })
@@ -257,7 +257,9 @@ export function untoldWithdrawals(
           await settle(withdrawal);
           open.delete(withdrawal);
         } catch (error) {
-          if (refusedForGood(error)) open.delete(withdrawal);
+          if (refusedForGood(error) || (error instanceof StopUnreadError && error.refused)) {
+            open.delete(withdrawal);
+          }
           host.failed(withdrawal.person.id, error);
         }
       }

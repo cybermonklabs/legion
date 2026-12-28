@@ -12,6 +12,7 @@ export type Selection = {
   baseImage?: string;
   evidence: string;
 };
+/** `base` marks a schedule that starts on the base release: `--base` locally, `--base-image` in a pod. */
 export type Schedule = { case: string; name: string; placement: readonly Placement[]; base?: true };
 
 export const schedules: readonly Schedule[] = [
@@ -40,15 +41,19 @@ export const schedules: readonly Schedule[] = [
   { case: "outage", name: "after-exposure", placement: ["local"] },
   { case: "upgrade", name: "legacy-takeover", placement: ["local"], base: true },
   { case: "upgrade", name: "return-and-back", placement: ["local"], base: true },
+  { case: "upgrade", name: "cut-command", placement: ["local"], base: true },
   { case: "upgrade", name: "keeper-blank-line", placement: ["local", "pod"] },
   { case: "lost-record", name: "marked-card-fork", placement: ["local"] },
   { case: "lost-record", name: "record-deleted", placement: ["local", "pod"] },
   { case: "lost-record", name: "quoted-native-line", placement: ["local", "pod"] },
+  { case: "lost-record", name: "unseen-post", placement: ["local", "pod"], base: true },
+  { case: "lost-record", name: "old-pod-saves", placement: ["pod"] },
   { case: "follows", name: "restart-backlog", placement: ["local", "pod"] },
   { case: "follows", name: "new-session", placement: ["local", "pod"] },
   { case: "follows", name: "role-message", placement: ["local"] },
   { case: "origin", name: "session-dispatch-collision", placement: ["local"] },
   { case: "stop", name: "stop-not-known-retry", placement: ["local"] },
+  { case: "stop", name: "stop-unechoed", placement: ["local"] },
   { case: "expiry", name: "two-losses-quiet-control", placement: ["local"] },
   { case: "expiry", name: "reconnect-losses", placement: ["local"] },
   { case: "expiry", name: "unread-losses", placement: ["local"] },
@@ -134,9 +139,14 @@ export async function select(args: string[], placement: Placement): Promise<Sele
     throw new Refusal(
       `Case or schedule does not apply to ${placement}/${host ?? "all"}/${chosen}/${selection.schedule ?? "all"}`
     );
-  if (selected.some((item) => item.base) && !base)
+  const startsOnBase = selected.some((item) => item.base);
+  if (placement === "local" && startsOnBase && !base)
     throw new Refusal(`${chosen} requires --base <exact commit>`);
-  if (selected.some((item) => item.case === "rollback") && !baseImage)
+  if (
+    placement === "pod" &&
+    (startsOnBase || selected.some((item) => item.case === "rollback")) &&
+    !baseImage
+  )
     throw new Refusal(`${chosen} requires --base-image <image@sha256:digest>`);
   return selection;
 }

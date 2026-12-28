@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { marksOf } from "../../../packages/envoy-client/src/host/card-correlation";
 import { type CodexHost, deleteRecords, dispatchDatabase, marker } from "./host-records-codex-host";
 import { NatsGate } from "./host-records-codex-nats";
 import type { Rollout } from "./host-records-codex-rollout";
@@ -10,6 +11,7 @@ import { returnAndBack } from "./host-records-return";
 import { command, type Json, jsonl, Refusal, record, until } from "./host-records-runtime";
 import { newEventsAfterRestore } from "./host-records-transitions";
 import { unreadLosses } from "./host-records-unread-losses";
+import { unseenPost } from "./host-records-unseen-post";
 
 async function dispatchSql(scenarios: CodexScenarios, sql: string): Promise<Json[]> {
   return jsonl(
@@ -199,12 +201,42 @@ export async function returned(scenarios: CodexScenarios, dir: string): Promise<
     unfollow: (topic) => host.follow(topic, true),
     interests: () => host.interests(),
     shown: (words, expected) => scenarios.shown(host, words, expected),
-    again: async (sent) => {
-      await scenarios.repeated(host, sent);
-      await scenarios.handed(host, sent.delivery.data, sent.words, 1);
+    rows: async (words) => host.shown(words).length,
+    again: async (sent, expected) => {
+      await scenarios.repeated(host, sent, expected);
+      await scenarios.handed(host, sent.delivery.data, sent.words, expected);
     },
   });
   await host.capture("returned-and-back");
+}
+
+export async function upgradedWithoutRecord(scenarios: CodexScenarios, dir: string): Promise<void> {
+  const { relay, install } = scenarios;
+  if (install.base === undefined)
+    throw new Refusal("lost-record/unseen-post requires --base <40-hex commit>");
+  const host = scenarios.host(join(dir, "upgraded"));
+  await host.start(install.base);
+  await unseenPost({
+    relay,
+    session: host.id,
+    follow: (topic) => host.follow(topic),
+    shown: async (words) => {
+      await scenarios.shown(host, words);
+      await host.idle();
+    },
+    leave: async () => {
+      await host.capture("base-release");
+      await host.kill();
+      const replay = join(host.stateDir, `replay-${host.id}.json`);
+      if (!existsSync(replay)) throw new Refusal(`The base release wrote no ${replay}`);
+      rmSync(replay);
+    },
+    upgrade: async () => {
+      await host.installPlugin(install.head, "upgrade");
+      await host.resume();
+    },
+  });
+  await host.capture("upgraded-without-record");
 }
 
 async function broughtTo(
@@ -425,7 +457,7 @@ export async function quotedNative(scenarios: CodexScenarios, dir: string): Prom
     [
       "",
       "envoy:",
-      `  mark: ${"a".repeat(64)}`,
+      `  mark: ${marksOf({ sessionId: host.id, source: "dispatch", eventId: quoted }, "another store's secret").join(" ")}`,
       `  id: ${quoted}`,
       "  from: host-records-driver",
       `  message: ${words}`,
@@ -486,11 +518,17 @@ export async function newSession(scenarios: CodexScenarios, dir: string): Promis
   const host = await scenarios.started(dir);
   const topic = `notifications.team.host-records-${randomUUID()}`;
   await host.follow(topic);
+  const id = randomUUID();
+  const event = { event_id: id, source_event_id: id, dedupe_key: `host-records-${id}` };
+  const first = await scenarios.handled(host, marker("one-event-to-two-sessions"), "card", event);
   const before = host.id;
   const next = await host.newSession();
   const owed = marker("owed-to-the-session-before");
   await relay.publish(before, owed, {}, topic);
   const own = await scenarios.handled(host, marker("mail-of-the-new-session"));
+  const second = await scenarios.handled(host, first.words, "card", event);
+  await scenarios.repeated(host, second);
+  await scenarios.handed(host, second.delivery.data, second.words, 1);
   assert(
     !(await host.interests()).includes(topic),
     "The new session follows the topic of the session before it"
@@ -507,6 +545,8 @@ export async function newSession(scenarios: CodexScenarios, dir: string): Promis
   await scenarios.shown(host, owed);
   assert((await host.interests()).includes(topic), "The resumed session lost its own follow");
   assert.equal(host.shown(own.words).length, 0);
+  await scenarios.repeated(host, first);
+  await scenarios.handed(host, first.delivery.data, first.words, 1);
   record(join(host.dir, "sessions.jsonl"), { at: Date.now(), before, next, topic });
   await host.capture("resumed-session");
 }

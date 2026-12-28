@@ -29,7 +29,12 @@ After an outage, `again` brings each message at a new sequence, so that a second
 After its records are deleted, a session or its fork also gets a new message of its own.
 `marked-card-fork` forks at a terminal, because the bridge of a Legion pane takes no second session id.
 `bridge-repeat-echo` sends its first message until Claude Code takes it, because Claude Code can end its step before it takes the line.
-The [Claude handled helper](host-records-claude-handled.md), and the transition and terminal helpers, hold the longer schedules.
+`replacement-fence` and `lost-record/old-pod-saves` share `oldSavesRefused`, which requires `stale-owner` for a request and a save of the replaced pod, and unchanged stored bytes.
+`follows/new-session` types `/clear` in a local terminal; in a pod it starts a second host.
+A schedule whose row says `base` starts on the packed base plugin locally, in a terminal, and on the base image in a pod.
+`take` sends a message and waits until its row stands and the relay has its answer, and `changeBuild` kills the host and resumes it on the other build.
+`upgrade/cut-command` gives a custom `/` command with inline shell to the shared [cut command](host-records-cut-command.md).
+The Claude [handled](host-records-claude-handled.md), [session](host-records-claude-sessions.md) and [Stop](host-records-claude-stop.md) helpers, and the transition and terminal helpers, hold the longer schedules.
 `receipt` gives the started host to the shared [receipt replay](host-records-receipt-workload.md) and requires a storage-to-receipt p99 of at most 2,000 ms.
 `run` reads the replay's `HOST_RECORDS_WORKLOAD_FILE` first, so an unusable file is refused before a host starts.
 `periodic-save-control` disables requested saves and replays only the quiet part of the window.

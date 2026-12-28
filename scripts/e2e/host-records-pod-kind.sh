@@ -70,6 +70,7 @@ cleanup() {
     kind_k -n legion get pods -o json | jq '[.items[]|{name:.metadata.name,uid:.metadata.uid,status}]' >"$evidence/pods-at-exit.json" 2>"$evidence/pods-at-exit.error.txt" || status=1
   fi
   kind_sandbox_teardown 0 "$evidence" || status=1
+  if [ -s "$evidence/postgres-container.txt" ]; then docker logs "$pg" >"$evidence/postgres.log" 2>&1 || true; fi
   docker rm -f "$pg" >/dev/null 2>&1 || true
   rm -rf -- "$work"
   printf 'Evidence: %s\n' "$evidence"
@@ -97,7 +98,11 @@ docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --shm-size 1g -p 
   ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
   postgres -c max_connections=400 >"$evidence/postgres-container.txt"
 for ((i=0;i<90;i++)); do if docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1; then break; fi; sleep 1; done
-docker exec "$pg" pg_isready -U postgres >/dev/null || fail 'isolated PostgreSQL did not become ready'
+if ! docker exec "$pg" pg_isready -U postgres >/dev/null; then
+  docker inspect --format 'postgres container: {{json .State}}' "$pg" >&2 || true
+  docker logs --tail 100 "$pg" >&2 || true
+  fail 'isolated PostgreSQL did not become ready'
+fi
 docker network inspect kind >"$evidence/kind-network.json"
 docker inspect --format '{{json (index .NetworkSettings.Networks "kind")}}' "$pg" >"$evidence/postgres-endpoint.json"
 pg_ip=$(jq -er '.IPAddress | select(type == "string" and length > 0)' "$evidence/postgres-endpoint.json") || fail 'the isolated PostgreSQL container has no kind-network address'

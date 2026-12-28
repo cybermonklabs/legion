@@ -111,6 +111,7 @@ func inTransaction(ctx context.Context, conn *Conn, readOnly bool, fn func(pinne
 					pgdsn.ConnectError(dsnFileSetting, conn.c.Config().ConnString(), err), nil)
 			}
 			conn.openingVersion = openingUnread
+			conn.reopened++
 		}
 		if conn.openingVersion == openingUnread {
 			version := parseOpeningVersion(conn.c.ServerVersion())
@@ -321,6 +322,7 @@ type Conn struct {
 	c              *pg.SessionStoreConn
 	closed         bool
 	openingVersion openingVersion
+	reopened       int
 	evidenceSocket *evidenceSocket
 }
 
@@ -333,6 +335,8 @@ func (c *Conn) Close(ctx context.Context) error {
 }
 
 func (c *Conn) IsClosed() bool { return c.closed || c.c.IsClosed() }
+
+func (c *Conn) Reopened() int { return c.reopened }
 
 func Connect(ctx context.Context, dsnFile string) (*Conn, error) {
 	dsn, err := ReadDSN(dsnFile)
@@ -575,7 +579,7 @@ func replaceContent(ctx context.Context, p pinned, path string, content []byte, 
 	}
 	for start := 0; start < len(content); {
 		end := min(start+partBytes, len(content))
-		for end < len(content) && content[end]&0xc0 == 0x80 {
+		for back := 1; back < utf8.UTFMax && end < len(content) && !utf8.RuneStart(content[end]); back++ {
 			end--
 		}
 		if err := insertPart(ctx, p, path, int64(start), content[start:end]); err != nil {
