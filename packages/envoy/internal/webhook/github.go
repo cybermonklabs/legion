@@ -374,9 +374,9 @@ func GitHubHandler(secret, mentionTrigger, verdictAppID string, publisher Publis
 		// reader that takes it has every other record of the delivery before it. It is the envelope
 		// the stream holds for the delivery but for its subject.
 		if bodyCopy != nil {
-			copied := *bodyCopy
-			copied.EventID, copied.TraceID, copied.IssuedAt = original.EventID, original.TraceID, original.IssuedAt
-			if _, ok := publish(copied); !ok {
+			held := *bodyCopy
+			held.EventID, held.TraceID, held.IssuedAt = original.EventID, original.TraceID, original.IssuedAt
+			if _, ok := publish(held); !ok {
 				return
 			}
 		}

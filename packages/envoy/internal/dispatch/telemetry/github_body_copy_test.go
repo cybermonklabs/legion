@@ -18,6 +18,8 @@ import (
 // The raw table events.bus keeps the copy. The deliveries go in as the reader inserts them, one
 // message at a time, with the table's merges stopped, so no merge hides a second row. The control
 // is a push to a tag named body: its own subject ends in ".body" too, and the typed table keeps it.
+//
+//nolint:paralleltest // migratedStore leases one shared event store and refuses concurrent tests.
 func TestTheTypedDeliveriesLeaveOutTheBodyCopy(t *testing.T) {
 	store := migratedStore(t)
 	ctx := t.Context()

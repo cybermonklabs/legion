@@ -171,6 +171,8 @@ func TestTheBodyCopyIsItsDeliverysLastRecordWithOrWithoutTheCICopies(t *testing.
 
 // The line "github mention detected" follows the mention routing: a review that mentions the
 // trigger logs it once, and a review that does not logs none, with bodies on as with bodies off.
+//
+//nolint:paralleltest // captureLog changes the process-wide logger.
 func TestOnlyAReviewThatMentionsTheTriggerLogsAMention(t *testing.T) {
 	logged := captureLog(t)
 	plain := githubFixtureBody(t, "recorded/pull_request_review-submitted.json")
