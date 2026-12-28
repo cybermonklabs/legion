@@ -875,6 +875,8 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
             f"test size ratchet: the change base {base} does not load {' '.join(unloaded)}, so the tests there were "
             "compared with its exception lists alone. Their shard counts, unlisted budgets and Bun timeouts could not "
             "be compared. The case-cap check uses the repaired test list for these packages."
+            " The slow test check uses the repaired rules as its baseline for sizes, timeouts, deadlines, shard counts "
+            "and identifying new tests in these packages."
         ] * bool(unloaded)
         + [
             f"test size ratchet: {'this may be new' if in_packages(finding, unloaded) else 'the change base has this already'}: {finding}"
