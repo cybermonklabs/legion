@@ -25,7 +25,6 @@ go_test(
     ],
     data = ["//packages/envoy/internal/dispatch/envoy:reads_listenerwire"],  # keep
     embed = [":listenerwire"],
-    deps = ["@com_github_nats_io_nats_go//:nats_go"],
 )
 
 # keep

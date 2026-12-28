@@ -25,7 +25,6 @@ go_test(
     srcs = ["marks_test.go"],
     deps = [
         ":fanoutcmd",
-        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
