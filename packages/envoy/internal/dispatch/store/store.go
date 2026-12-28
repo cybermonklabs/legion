@@ -39,6 +39,7 @@ type Store struct {
 	retirementHooks                retirementHooks
 	locking                        pgmigrate.Locking
 	ranking                        atomic.Pointer[SearchRanking]
+	searchItemsQueueRows           atomic.Int64
 	system                         *Store
 }
 
@@ -586,6 +587,9 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		if err != nil {
 			return applied, fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
+	}
+	if err := s.grantVersionTable(ctx, run); err != nil {
+		return applied, err
 	}
 	return applied, s.finishRequestRoles(ctx, run)
 }
