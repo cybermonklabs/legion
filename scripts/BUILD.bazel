@@ -773,6 +773,11 @@ exports_files(
 )
 
 exports_files(
+    ["e2e/plan-ratings.sh"],
+    visibility = ["//packages/pi-legion:__pkg__"],
+)
+
+exports_files(
     [
         "e2e/consumer-lag-judge.sh",
     ],
