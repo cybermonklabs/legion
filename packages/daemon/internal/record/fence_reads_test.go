@@ -230,6 +230,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, err := store.OpenPauseStopsTx(ctx, tx, 1)
 			return err
 		},
+		"record Postgres.EnqueueStart": func(ctx context.Context, tx pgx.Tx) error {
+			return records.EnqueueStart(ctx, tx, OutboxRow{Kind: OutboxKindSupervise, Issue: "A-1",
+				Payload: []byte(`{"op":"start","tree":"A-1","role":"implementer","task":"carry on","phase":"implementing","generation":1}`)})
+		},
 	}
 }
 
@@ -255,7 +259,6 @@ var silentRefusals = []string{
 	"record Postgres.EnqueueGatedSteps",
 	"record Postgres.EnqueueID",
 	"record Postgres.EnqueueProjectController",
-	"record Postgres.EnqueueStart",
 	"record Postgres.EnqueueStateChange",
 	"record Postgres.EndRun",
 	"record Postgres.EndRunWait",
