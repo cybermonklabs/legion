@@ -73,9 +73,9 @@ Where no row is captured, it returns no row and no error.
 It refuses an empty table and no captured subject.
 It reads an `auth.conf` only as this module's hub components write it, since nats-server reads forms
 that the census does not. It refuses a file that holds a seed or declares no user, a key that the
-components do not write in each block it reads, an account whose name they do not write, such as
-`$SYS`, and a value of another form, such as an import of a subject with a placeholder (`$1`,
-`{{...}}`).
+components do not write in each block it reads, an account whose name is not of capital letters,
+digits and underscores, such as `$SYS`, and a value of another form, such as an import of a subject
+with a placeholder (`$1`, `{{...}}`).
 A user can publish on a subject that its publish allow reaches outside its denies, taken together,
 and on one that an import carries such a publish onto: a service import of its account, onto the
 imported subject, a stream import another account takes from its account, and chains of those.

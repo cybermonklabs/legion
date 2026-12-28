@@ -89,12 +89,13 @@ type StaticUsers struct{ users []staticUser }
 // render gains there is added here. It refuses each value it reads that is not of the form they
 // write: an nkey that is no public user key, a subject that is none, an import from an account that
 // the file does not declare, and an import of a subject with a placeholder ($1 or {{...}}), which
-// nats-server reads there as a wildcard. It refuses an account whose name is not of capital
-// letters, digits and underscores, $SYS above all: nats-server imports services of $SYS into every
-// account, and no import in the file shows it. A refusal names the block and the key, and quotes no
-// value, since auth.conf can hold a credential.
+// nats-server can replace there. It refuses an account whose name is not of capital letters, digits
+// and underscores, $SYS above all: nats-server imports services of $SYS into every account, and no
+// import in the file shows it. A refusal names the block and the key, and quotes no value, since
+// auth.conf can hold a credential.
 //
-// It does not read what an account's jetstream and exports hold, or auth_callout.
+// It does not read what an account's jetstream and exports hold, auth_callout, or the values of a
+// user's subscribe lists and allowed_connection_types.
 //
 // nats-server keeps no name for an nkey user. A user's name is the comment line of one word that
 // the render writes above it, where the user's line is its own JSON object and nothing else; another
