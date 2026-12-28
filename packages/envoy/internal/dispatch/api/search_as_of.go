@@ -273,6 +273,9 @@ const searchAsOfAskDocumentSession = `(
             where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))`
 
 func searchAsOfDocumentLegs(cut string) string {
+	if zzOld.Load() {
+		return zzOldDocumentLegs(cut)
+	}
 	columns := `  select 'document' as kind, 'keyword', a.issue_key, case when a.issue_key is null then a.id else null::uuid end, a.id, a.id::text, null::text,
          null::text, null::text[],
          i.title, i.status, p.key, a.slug, a.name,
@@ -354,8 +357,8 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchK
 }
 
 func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds, inline bool) string {
-	return searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
-		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
+	return zzText(searchQOpener(9, inline) + searchAsOfVersions(versions, ranksFirst, searchSeenParam, kinds) +
+		searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam))
 }
 
 func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
@@ -367,8 +370,8 @@ func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, 
 }
 
 func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds) string {
-	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
+	return zzText(searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
+		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds()))
 }
 
 func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds) string {
@@ -467,6 +470,9 @@ func searchAsOfHiddenNode(kind string, seen int) string {
 }
 
 func searchAsOfPostWindows(kind, cut, key string, scope meaningProjectScope, windowFilter, kept, check, held, limit string) string {
+	if zzOld.Load() {
+		return zzOldPostWindows(kind, cut, key, scope, windowFilter, kept, check, held, limit)
+	}
 	return searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
                   from (select (select `+kept+check+` and `+key+` = `+windowItemUUID+` limit 1) as kept offset 0) entry, q
                  where case when entry.kept is null then false else `+held+` end`, limit)
