@@ -907,6 +907,52 @@ test("an agent artifact names a session that holds no slash, query, fragment or 
   expect(parseAgentArtifactPath("/agents/ses-1/artifacts/shot-png", "?v=0")).toBeUndefined();
 });
 
+test("an ask on a file of an agent's conversation is addressed under the conversation and links to its live view", () => {
+  const ask = {
+    item: { id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", kind: "ask" as const },
+    kind: "agent-item" as const,
+    session: "s1;é",
+  };
+  const reference = "dispatch://agent/s1;é/ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  expect(parseDispatchReference(reference)).toEqual(ask);
+  expect(buildDispatchReference(ask)).toBe(reference);
+  expect(buildReferencePath(ask)).toBe("/agents/s1%3B%C3%A9/live");
+  expect(referenceTargetKind(ask)).toBe("ask");
+  expect(shortForm({ ...ask, session: "0123456789abcdef" })).toBe("agent/session:01234567… ask");
+  expect(
+    referenceRouteFromHref(
+      "https://dispatch.test/agents/s1%3B%C3%A9/artifacts/cover-png?ask=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa#b-b3",
+      ["https://dispatch.test"]
+    )
+  ).toEqual(ask);
+  expect(parseAgentArtifactPath("/agents/s1%3B%C3%A9/artifacts/cover-png", "?ask=a")).toEqual({
+    kind: "agent-artifact",
+    session: "s1;é",
+    slug: "cover-png",
+  });
+
+  const part = { ...ask, block: { id: "b3", pin: "2" } };
+  expect(parseDispatchReference(`${reference}#b-b3@v2`)).toEqual(part);
+  expect(buildDispatchReference(part)).toBe(`${reference}#b-b3@v2`);
+  expect(referenceTargetKind(part)).toBe("block");
+
+  for (const refused of [
+    "dispatch://agent/a/b/ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "dispatch://agent/s1/asks/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "dispatch://agent/s1/ask/",
+    "dispatch://agent/s1/ask/a/b",
+  ]) {
+    expect(parseDispatchReference(refused)).toBeUndefined();
+  }
+  for (const href of [
+    "https://dispatch.test/agents/s1/artifacts/cover-png?ask=a&comment=b",
+    "https://dispatch.test/agents/s1/artifacts/cover-png?ask=",
+    "https://dispatch.test/agents/a%2Fb/artifacts/cover-png?ask=a",
+  ]) {
+    expect(referenceRouteFromHref(href, ["https://dispatch.test"])).toBeUndefined();
+  }
+});
+
 test("an agent, a role and a person are the three parties a reference names", () => {
   const agent = { kind: "agent-session" as const, session: "ses-1" };
   expect(parseDispatchReference("dispatch://agent/ses-1")).toEqual(agent);

@@ -3,6 +3,7 @@ package text
 import (
 	"cmp"
 	"encoding/json"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -910,6 +911,60 @@ func TestExtractParsesAgentArtifactReferences(t *testing.T) {
 		server + "/agents/a%20b/artifacts/shot-png",
 		server + "/agents/abc/artifacts/shot-png?v=0",
 		server + "/agents/abc/artifacts/shot-png?comment=c1",
+	} {
+		for _, ref := range Extract(body, NewOrigins(server)) {
+			if ref.Kind != "url" {
+				t.Errorf("Extract(%q) cites %#v; want nothing", body, ref)
+			}
+		}
+	}
+}
+
+// An ask on a file an agent's conversation holds is addressed under the conversation, as an issue's
+// ask is under the issue: `dispatch://agent/<session id>/ask/<id>`, the session id as written and
+// the id decoded as any item id is. The dashboard page of the file it is on, with `?ask=`, names the
+// same ask, the session id decoded from the path. A block of the ask is its part, as for an issue's
+// ask. The ask under the file's own address, or a session id no artifact could have, names nothing.
+func TestExtractParsesAgentConversationAskReferences(t *testing.T) {
+	const server = "https://dispatch.example"
+	const ask = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	for _, session := range []string{"01a1058e-f14f", "s1;é"} {
+		want := Ref{Kind: "ask", Session: session, ID: ask}
+		for _, body := range []string{
+			"dispatch://agent/" + session + "/ask/" + ask,
+			"dispatch://agent/" + session + "/ask/" + strings.ReplaceAll(ask, "a", "%61"),
+			server + "/agents/" + url.PathEscape(session) + "/artifacts/cover-png?ask=" + ask,
+			server + "/agents/" + url.PathEscape(session) + "/artifacts/cover-png?v=2&ask=" + ask + "#b-b3",
+		} {
+			got := Extract(body, NewOrigins(server))
+			if len(got) != 1 || got[0] != want {
+				t.Errorf("Extract(%q) = %#v; want %#v", body, got, want)
+				continue
+			}
+			written := "dispatch://agent/" + got[0].Session + "/ask/" + got[0].ID
+			if again, ok := ParseRef(written, NewOrigins(server)); !ok || again != want {
+				t.Errorf("ParseRef(%q), written back from %q, = %#v; want %#v", written, body, again, want)
+			}
+		}
+		part := "dispatch://agent/" + session + "/ask/" + ask + "#b-b3@v2"
+		if got, ok := ParseRef(part, NewOrigins(server)); !ok || got != (Ref{Kind: "block", Item: "ask", Session: session, ID: ask, Block: "b3", Pin: 2}) {
+			t.Errorf("ParseRef(%q) = %#v, %t; want part b3 of the ask, pinned to revision 2", part, got, ok)
+		}
+		if id := TargetID(want); id != ask {
+			t.Errorf("TargetID(%#v) = %q; want the ask's id, the target an issue's ask has", want, id)
+		}
+	}
+	for _, body := range []string{
+		"dispatch://agent/abc/artifact/cover-png/ask/" + ask,
+		"dispatch://agent/abc/ask/",
+		"dispatch://agent/abc/ask/a/b",
+		"dispatch://agent/a/b/ask/" + ask,
+		"dispatch://agent/abc/asks/" + ask,
+		"dispatch://agent/abc/message/" + ask,
+		server + "/agents/abc/artifacts/cover-png?ask=",
+		server + "/agents/abc/artifacts/cover-png?ask=a/b",
+		server + "/agents/a%2Fb/artifacts/cover-png?ask=" + ask,
+		server + "/agents/abc/artifacts/cover-png?ask=" + ask + "&comment=c1",
 	} {
 		for _, ref := range Extract(body, NewOrigins(server)) {
 			if ref.Kind != "url" {

@@ -226,7 +226,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 	var (
 		visible, stored              bool
 		project, docIssueKey         *string
-		slug, name                   string
+		slug, name, session          string
 		deletedAt                    *time.Time
 		deletedBy                    []byte
 		docRev, ownerRev, projectRev int64
@@ -239,7 +239,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		copiedBlockIDs, copiedAskIDs []string
 	)
 	if err := q.QueryRow(ctx, `
-		select dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''),
+		select dv.visible, a.id is not null, a.project_key, coalesce(a.slug, ''), coalesce(a.session_id, ''),
 		       a.issue_key, coalesce(a.name, ''), a_deletion.deleted_at, a_deletion.deleted_by,
 		       `+documentRevisionSQL(`d.id`)+`,
 		       `+ownerRevisionSQL(`a.issue_key`, `case when a.issue_key is null then a.id end`)+`,
@@ -265,7 +265,7 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 			`+copiedFromTupleJoin("db")+`
 			where db.artifact_id = d.id and db.node_address is not null and c.asserted
 		) cp`, args.values...).Scan(
-		&visible, &stored, &project, &slug, &docIssueKey, &name, &deletedAt, &deletedBy,
+		&visible, &stored, &project, &slug, &session, &docIssueKey, &name, &deletedAt, &deletedBy,
 		&docRev, &ownerRev, &projectRev,
 		&versionNumber, &versionStamp, &versionOwn, &storedMarkdown,
 		&blockIDs, &askIDs, &issueKeys, &copiedBlockIDs, &copiedAskIDs,
@@ -320,13 +320,13 @@ func documentQuestions(ctx context.Context, q store.Queryer, who *model.Actor, d
 		}
 		for index, blockID := range blockIDs {
 			if _, isDeclared := declared[blockID]; isDeclared {
-				questions[blockID] = questionRef(askIDs[index], issueKeys[index], project, slug)
+				questions[blockID] = questionRef(askIDs[index], issueKeys[index], project, slug, session)
 			}
 		}
 		if pending != nil {
 			for _, ask := range pending.PendingBlockAsks(doc) {
 				if _, isDeclared := declared[ask.BlockID]; isDeclared {
-					questions[ask.BlockID] = questionRef(ask.ID, ask.IssueKey, project, slug)
+					questions[ask.BlockID] = questionRef(ask.ID, ask.IssueKey, project, slug, session)
 				}
 			}
 		}
@@ -389,6 +389,7 @@ func copiedQuestions(ctx context.Context, q store.Queryer, who *model.Actor, met
 		       a.id::text,
 		       a.project_key,
 		       coalesce(a.slug, ''),
+		       coalesce(a.session_id, ''),
 		       `+documentRevisionSQL(`a.id`)+`,
 		       `+askVisible+`,
 		       `+docVisible+`
@@ -458,11 +459,13 @@ func DocumentCopiedFrom(ctx context.Context, q store.Queryer, doc string) (map[s
 	return stated, rows.Err()
 }
 
+// AskRef is the address of the ask ref names, built by itemRef's rule from the owner ref carries:
+// its issue, the project document that owns it, or the agent's conversation that holds its file.
 func AskRef(ref text.Ref) string {
 	if ref.IssueKey != "" {
-		return itemRef("ask", &ref.IssueKey, "", "", ref.ID)
+		return itemRef("ask", &ref.IssueKey, "", "", "", ref.ID)
 	}
-	return itemRef("ask", nil, ref.Project, ref.Document, ref.ID)
+	return itemRef("ask", nil, ref.Project, ref.Document, ref.Session, ref.ID)
 }
 
 func scanCopiedQuestions(rows pgx.Rows, err error) (visible map[string]text.Ref, copyDocs map[string]int64, found int, unbacked bool, scanErr error) {
@@ -473,11 +476,11 @@ func scanCopiedQuestions(rows pgx.Rows, err error) (visible map[string]text.Ref,
 	visible = map[string]text.Ref{}
 	copyDocs = map[string]int64{}
 	for rows.Next() {
-		var askID, slug string
+		var askID, slug, session string
 		var issueKey, docID, project *string
 		var docRev int64
 		var askVisible, docVisible bool
-		if err := rows.Scan(&askID, &issueKey, &docID, &project, &slug, &docRev, &askVisible, &docVisible); err != nil {
+		if err := rows.Scan(&askID, &issueKey, &docID, &project, &slug, &session, &docRev, &askVisible, &docVisible); err != nil {
 			return nil, nil, 0, false, err
 		}
 		found++
@@ -487,18 +490,21 @@ func scanCopiedQuestions(rows pgx.Rows, err error) (visible map[string]text.Ref,
 			copyDocs[*docID] = docRev
 		}
 		if askVisible && docVisible {
-			visible[askID] = questionRef(askID, issueKey, project, slug)
+			visible[askID] = questionRef(askID, issueKey, project, slug, session)
 		}
 	}
 	return visible, copyDocs, found, unbacked, rows.Err()
 }
 
-func questionRef(id string, issueKey, project *string, slug string) text.Ref {
+func questionRef(id string, issueKey, project *string, slug, session string) text.Ref {
 	ref := text.Ref{Kind: "ask", ID: id}
-	if issueKey != nil {
+	switch {
+	case issueKey != nil:
 		ref.IssueKey = *issueKey
-	} else if project != nil {
+	case project != nil:
 		ref.Project, ref.Document = *project, slug
+	default:
+		ref.Session = session
 	}
 	return ref
 }

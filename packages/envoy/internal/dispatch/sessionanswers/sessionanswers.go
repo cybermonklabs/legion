@@ -332,12 +332,17 @@ func postOwnerJoins(post string, atCut bool) string {
 
 func readablePost(viewer string, atCut bool) string {
 	project := "coalesce(i.project_key, ar.project_key)"
-	session := "ar.session_id"
 	if atCut {
 		project = "coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key)"
-		session = "coalesce(ar.session_id, current_artifact.session_id)"
 	}
-	return access.ConversationFilePostClause(project, session, viewer)
+	return access.ConversationFilePostClause(project, postSession(atCut), viewer)
+}
+
+func postSession(atCut bool) string {
+	if atCut {
+		return "coalesce(ar.session_id, current_artifact.session_id)"
+	}
+	return "ar.session_id"
 }
 
 func readableMessage(viewer string, atCut bool) string {
@@ -359,7 +364,7 @@ func itemRows(viewer string, atCut bool) string {
 	       (select count(distinct ae.answer->>'at') from answer_events ae
 	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user') > 1 as replaced,
 	       a.id::text as ask_id, a.question as ask_question,
-	       i.key as issue_key, i.title as issue_title, ar.project_key, ar.slug, ar.name,
+	       i.key as issue_key, i.title as issue_title, ar.project_key, ar.slug, ar.name, ` + postSession(atCut) + ` as owner_session,
 	       false as mentioned, false as in_comment_thread, false as on_document,
 	       false as replies_to_session,
 	       ` + ownsAsk + ` as owns,
@@ -373,7 +378,7 @@ func itemRows(viewer string, atCut bool) string {
 	union all
 	select 'comment', c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
-	       i.key, i.title, ar.project_key, ar.slug, ar.name,
+	       i.key, i.title, ar.project_key, ar.slug, ar.name, ` + postSession(atCut) + `,
 	       x.mentioned,
 	       c.reply_to is not null,
 	       c.artifact_id is not null or c.anchor->>'artifact_id' is not null,
@@ -389,7 +394,7 @@ func itemRows(viewer string, atCut bool) string {
 	union all
 	select 'message', m.id::text, m.created_at, m.edited_at, m.deleted_at, m.deleted_by, m.author, m.body, null, null, null, false,
 	       null, null,
-	       i.key, i.title, null, null, null,
+	       i.key, i.title, null, null, null, null,
 	       false, false, false,
 	       exists (select 1 from messages p where p.id = m.in_reply_to
 	               and p.author->>'kind' = 'session' and p.author->>'id' = $1),
@@ -469,7 +474,7 @@ func itemRows(viewer string, atCut bool) string {
 	       x.resolution->'actor', x.resolution->>'reason', x.resolution->>'dispatch_words',
 	       null, null, false,
 	       a.id::text, a.question,
-	       i.key, i.title, ar.project_key, ar.slug, ar.name,
+	       i.key, i.title, ar.project_key, ar.slug, ar.name, ` + postSession(atCut) + `,
 	       false, false, false,
 	       false,
 	       ` + ownsAsk + `,
@@ -568,13 +573,14 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		deletedAt                                          *time.Time
 		body, dispatchWords, askID, askQuestion            *string
 		issueKey, issueTitle, docProject, docSlug, docName *string
+		ownerSession                                       *string
 		mentioned, inCommentThread, onDocument             bool
 		repliesToSession, owns                             bool
 	)
 	if err := row.Scan(
 		&item.Kind, &item.ID, &item.At, &item.EditedAt, &deletedAt, &deletedBy,
 		&author, &body, &dispatchWords, &answer, &rowAnswer, &item.Replaced,
-		&askID, &askQuestion, &issueKey, &issueTitle, &docProject, &docSlug, &docName,
+		&askID, &askQuestion, &issueKey, &issueTitle, &docProject, &docSlug, &docName, &ownerSession,
 		&mentioned, &inCommentThread, &onDocument, &repliesToSession, &owns,
 		&item.CommandOutcome, &item.Targeted,
 	); err != nil {
@@ -671,15 +677,17 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 	if askID != nil {
 		item.Ask = &model.SessionAnswerAsk{ID: *askID, Question: *askQuestion}
 	}
-	item.Owner, item.Ref, item.Href = place(item.Kind, item.ID, session, issueKey, issueTitle, docProject, docSlug, docName)
+	item.Owner, item.Ref, item.Href = place(item.Kind, item.ID, session, issueKey, issueTitle, docProject, docSlug, docName, ownerSession)
 	return item, nil
 }
 
 // place is where an item lives: its owner, its dispatch:// address and its relative deep link, in
 // the shapes DISPATCH_HREF_REFERENCES (packages/contracts/src/dispatch-href.ts) lists - under its
-// issue, or under the project document holding it. A message on no issue is a direct message to
-// the session: it has no owner and no address, and links to the session's conversation.
-func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, docName *string) (*model.OpenAskOwner, *string, string) {
+// issue, under the project document holding it, or, for an answer or a decline of an ask on a file
+// an agent's conversation holds (ownerSession, the file's session), under that conversation, with
+// no owner and a link to that conversation's live view. A message on no issue is a direct message
+// to the session: it has no owner and no address, and links to the session's conversation.
+func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, docName, ownerSession *string) (*model.OpenAskOwner, *string, string) {
 	var segment string
 	switch kind {
 	// A decline is about an ask, as an answer is, so it lives at that ask's address.
@@ -699,6 +707,10 @@ func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, 
 		ref := "dispatch://" + *docProject + "/artifact/" + *docSlug + "/" + segment + "/" + id
 		return &model.OpenAskOwner{Document: &model.OpenAskDocument{Project: *docProject, Slug: *docSlug, Name: *docName}},
 			&ref, "/projects/" + *docProject + "/documents/" + *docSlug + "?" + segment + "=" + id
+	case ownerSession != nil && segment == "ask":
+		ref := "dispatch://agent/" + *ownerSession + "/" + segment + "/" + id
+		_, _, live := place(kind, id, *ownerSession, nil, nil, nil, nil, nil, nil)
+		return nil, &ref, live
 	default:
 		return nil, nil, "/agents/" + url.PathEscape(session) + "/live"
 	}

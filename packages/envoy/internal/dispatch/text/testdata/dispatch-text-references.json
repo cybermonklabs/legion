@@ -308,6 +308,18 @@
     ]
   },
   {
+    "body": "Asked on it: dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa here.",
+    "refs": [
+      "dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ]
+  },
+  {
+    "body": "See https://dispatch.test/agents/01a1058e-f14f-7684-87eb-3dc885955551/artifacts/shot-png?ask=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa here.",
+    "refs": [
+      "dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    ]
+  },
+  {
     "body": "Not an owner: dispatch://agent/a/b/artifact/shot-png here.",
     "refs": []
   },

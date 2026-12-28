@@ -62,7 +62,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	scope := scopes.column(func() string { return itemBlockNodeScopes()[kind] })
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
-		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,
+		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.session_id, ''), coalesce(a.name, ''), `+maker+`,
 		       `+part+`, `+storedColumns+`, `+kind.postMarkColumns("t")+`, `+scope+`
 		from `+tables.blocks+` b
 		join `+tables.items+` t on t.id = b.`+tables.item+`
@@ -78,7 +78,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	blocks := []itemBlockNode{}
 	for rows.Next() {
 		var block itemBlockNode
-		var nodeID, blockID, itemID, project, slug, name string
+		var nodeID, blockID, itemID, project, slug, session, name string
 		var issueKey *string
 		var madeAt *time.Time
 		var changedAt time.Time
@@ -88,7 +88,7 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 		var marks postMarks
 		var scope *string
 		if err := rows.Scan(append(append([]any{&nodeID, &blockID, &block.excerpt, &madeAt, &changedRevision, &changedAt, &block.removedAt,
-			&itemID, &issueKey, &project, &slug, &name, &author, &block.askPart, &stored.State, &stored.Visibility}, marks.targets()...), &scope)...); err != nil {
+			&itemID, &issueKey, &project, &slug, &session, &name, &author, &block.askPart, &stored.State, &stored.Visibility}, marks.targets()...), &scope)...); err != nil {
 			return nil, fmt.Errorf("scan %s block node: %w", string(kind), err)
 		}
 		block.documentName = projectDocumentName(issueKey, project, slug, name)
@@ -102,13 +102,13 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 			BlockID:        blockID,
 			IssueKey:       issueKey,
 			Project:        project,
-			Ref:            BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID),
+			Ref:            BlockRef(itemRef(string(kind), issueKey, project, slug, session, itemID), blockID),
 			ChangedVersion: changedRevision,
 			MadeBy:         authors,
 			MadeAt:         madeAt,
 			ChangedBy:      authors,
 			ChangedAt:      &changedAt,
-			Parent:         itemParentNamed(string(kind), issueKey, project, slug, itemID, scopes.named(scope)),
+			Parent:         itemParentNamed(string(kind), issueKey, project, slug, session, itemID, scopes.named(scope)),
 			ParentVersion:  &changedRevision,
 			EditedAt:       marks.editedAt,
 		}
@@ -162,12 +162,12 @@ func loadMessageBlockNodes(ctx context.Context, q store.Queryer, who model.Actor
 			BlockID:   blockID,
 			IssueKey:  issueKey,
 			Project:   project,
-			Ref:       BlockRef(itemRef("message", issueKey, project, "", messageID), blockID),
+			Ref:       BlockRef(itemRef("message", issueKey, project, "", "", messageID), blockID),
 			MadeBy:    authors,
 			MadeAt:    &madeAt,
 			ChangedBy: authors,
 			ChangedAt: &changedAt,
-			Parent:    itemParentNamed("message", issueKey, project, "", messageID, scopes.named(scope)),
+			Parent:    itemParentNamed("message", issueKey, project, "", "", messageID, scopes.named(scope)),
 			EditedAt:  marks.editedAt,
 		}
 		if node.DeletedAt, node.DeletedBy, err = marks.deleted(); err != nil {
@@ -231,9 +231,9 @@ func messageBlockText(blocks []itemblocks.Block, position int, sum, excerpt stri
 	return excerpt
 }
 
-func itemBlockParent(issueKey *string, project, slug, nodeID string, named model.NamedDocument) *model.NodeParent {
+func itemBlockParent(issueKey *string, project, slug, session, nodeID string, named model.NamedDocument) *model.NodeParent {
 	kind, itemID, blockID, _ := ParseItemBlockNode(nodeID)
-	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID), NamedDocument: named}
+	return &model.NodeParent{Kind: "block", ID: nodeID, Ref: BlockRef(itemRef(string(kind), issueKey, project, slug, session, itemID), blockID), NamedDocument: named}
 }
 
 type ItemBlockRevision struct {

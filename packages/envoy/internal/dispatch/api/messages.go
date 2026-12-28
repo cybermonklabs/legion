@@ -380,7 +380,7 @@ func (s *server) createStoredMessage(
 		return model.Message{}, nil, err
 	}
 	message.RepliesToBlock = block.nodeID()
-	message.ReplyBlock = block.replyBlock(issueKey, "", "")
+	message.ReplyBlock = block.replyBlock(issueKey, "", "", "")
 	var directLogins []string
 	if issueKey == nil {
 		if directLogins, err = directThreadLogins(ctx, tx, message); err != nil {

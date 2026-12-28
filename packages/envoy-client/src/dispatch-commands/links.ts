@@ -2,6 +2,7 @@ import {
   DISPATCH_DASHBOARD_PAGES,
   decodeBlockId,
   encodeBlockId,
+  isSessionId,
   itemFromSearch,
 } from "@legion/contracts";
 import { isCleanUrl } from "@legion/contracts/log-text";
@@ -59,8 +60,16 @@ export function dispatchRefFromUrl(value: string, serverUrl: string): string | u
   const agentArtifactPage = url.pathname.match(/^\/agents\/([^/]+)\/artifacts\/([^/]+)\/?$/);
   if (agentArtifactPage) {
     const [, session, slug] = agentArtifactPage;
+    const item = itemFromSearch(url.search);
+    if (item === null || item?.kind === "comment") return undefined;
     try {
-      return `dispatch://agent/${decodeURIComponent(session ?? "")}/artifact/${decodeURIComponent(slug ?? "")}${versionOf("v")}`;
+      const owner = `dispatch://agent/${decodeURIComponent(session ?? "")}`;
+      if (item !== undefined) {
+        return isSessionId(decodeURIComponent(session ?? ""))
+          ? `${owner}/${item.kind}/${item.id}`
+          : undefined;
+      }
+      return `${owner}/artifact/${decodeURIComponent(slug ?? "")}${versionOf("v")}`;
     } catch {
       return undefined;
     }

@@ -198,12 +198,13 @@ func CurrentItemBlock(ctx context.Context, q store.Queryer, who model.Actor, kin
 }
 
 // ItemBlockRef is the reference of block blockID of comment, message or ask itemID, the one
-// ReplyBlocks reads for a reply naming it: the item addressed under its issue (issueKey), or,
-// for a comment on a document, under that document (project, slug). A direct message has no
-// address, and so its blocks have no reference. A write that names a block before its reply row
-// exists, which that read has nothing to join, builds the reference with it.
-func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, itemID, blockID string) string {
-	return BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), blockID)
+// ReplyBlocks reads for a reply naming it: the item addressed by itemRef's rule, under its issue
+// (issueKey), under the project document that owns it (project, slug), or, for an ask on a file an
+// agent's conversation holds, under that conversation (session). A direct message has no address,
+// and so its blocks have no reference. A write that names a block before its reply row exists,
+// which that read has nothing to join, builds the reference with it.
+func ItemBlockRef(kind ItemKind, issueKey *string, project, slug, session, itemID, blockID string) string {
+	return BlockRef(itemRef(string(kind), issueKey, project, slug, session, itemID), blockID)
 }
 
 // ReplyBlocks reads the block each of the replies replyIDs names in replies_to_block, keyed by
@@ -267,13 +268,13 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 	}
 	kind = tables.kind
 	replies, _ := repliesFrom(kind).tables()
-	owner, joins := `coalesce(a.project_key, ''), coalesce(a.slug, '')`, `
+	owner, joins := `coalesce(a.project_key, ''), coalesce(a.slug, ''), coalesce(a.session_id, '')`, `
 			left join lateral (
-				select a.project_key, a.slug from artifacts a
+				select a.project_key, a.slug, a.session_id from artifacts a
 				where r.issue_key is null and r.artifact_id is not null and a.id = r.artifact_id limit 1
 			) a on true`
 	if repliesFrom(kind) == ItemMessage {
-		owner, joins = `'', ''`, ``
+		owner, joins = `'', '', ''`, ``
 	}
 	statusBody := "null::text"
 	if kind == ItemComment {
@@ -292,12 +293,12 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 
 // ScanReplyBlock reads one row of ReplyBlocksStatement(kind): the reply's id and the block it names.
 func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) bool) (string, *model.ReplyBlock, error) {
-	var replyID, itemID, project, slug string
+	var replyID, itemID, project, slug, session string
 	var issueKey, quote, generatedBody *string
 	var occurrence *int
 	var marks postMarks
 	block := model.ReplyBlock{}
-	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &quote, &occurrence, &generatedBody}, marks.targets()...)...); err != nil {
+	if err := row.Scan(append([]any{&replyID, &block.Node, &block.BlockID, &block.Text, &block.Removed, &itemID, &issueKey, &project, &slug, &session, &quote, &occurrence, &generatedBody}, marks.targets()...)...); err != nil {
 		return "", nil, fmt.Errorf("scan the block a %s reply names: %w", kind, err)
 	}
 	var err error
@@ -313,6 +314,6 @@ func ScanReplyBlock(row pgx.Row, kind ItemKind, seesStatusProject func(string) b
 		block.Quote, block.Occurrence = quote, occurrence
 	}
 	block.EditedAt = marks.editedAt
-	block.Ref = BlockRef(itemRef(string(kind), issueKey, project, slug, itemID), block.BlockID)
+	block.Ref = BlockRef(itemRef(string(kind), issueKey, project, slug, session, itemID), block.BlockID)
 	return replyID, &block, nil
 }

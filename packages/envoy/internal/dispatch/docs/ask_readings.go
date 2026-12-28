@@ -97,7 +97,7 @@ func readingAnswers(ctx context.Context, tx pgx.Tx, blockIDs []string, rows map[
 func askAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askAnswer, error) {
 	rows, err := tx.Query(ctx, `
 		select k.id::text, `+asks.NodeStateOf("k")+`,
-		       k.issue_key, a.project_key, coalesce(a.slug, ''),
+		       k.issue_key, a.project_key, coalesce(a.slug, ''), coalesce(a.session_id, ''),
 		       k.node_kind is not null and k.node_address is not null
 		from asks k join artifacts a on a.id = k.block_artifact_id
 		where k.id = any($1::uuid[])
@@ -108,17 +108,17 @@ func askAnswers(ctx context.Context, tx pgx.Tx, ids []string) (map[string]askAns
 	defer rows.Close()
 	answers := make(map[string]askAnswer, len(ids))
 	for rows.Next() {
-		var id, state, slug string
+		var id, state, slug, session string
 		var issueKey, project *string
 		var named bool
-		if err := rows.Scan(&id, &state, &issueKey, &project, &slug, &named); err != nil {
+		if err := rows.Scan(&id, &state, &issueKey, &project, &slug, &session, &named); err != nil {
 			return nil, fmt.Errorf("scan the answer of an ask a reading stands in: %w", err)
 		}
 		var node asks.NodeAnswer
 		if err := node.Read(graphstore.TupleAnswerState, state); err != nil {
 			return nil, fmt.Errorf("read the answer state of ask %s: %w", id, err)
 		}
-		ref := text.Ref{ID: id, Document: slug}
+		ref := text.Ref{ID: id, Document: slug, Session: session}
 		if issueKey != nil {
 			ref.IssueKey = *issueKey
 		} else if project != nil {

@@ -551,6 +551,13 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
         .then(() => warmText(queryClient.getQueryData(query.queryKey), route.version));
       return;
     }
+    case "agent-item":
+      if (route.item.kind === "ask") {
+        void queryClient.prefetchQuery(askReferenceQuery(route.item.id));
+      } else {
+        void queryClient.prefetchQuery(commentReferenceQuery(route.item.id));
+      }
+      return;
     case "artifact": {
       const query = issueSummaryQuery(route.key);
       void queryClient.prefetchQuery(query).then(() => {

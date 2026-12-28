@@ -1613,7 +1613,7 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
 	storedJoin, storedColumns := storedNode("ask", "k.id::text")
 	rows, err := q.Query(ctx, `
-		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
+		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.session_id, ''), coalesce(a.name, ''), k.question,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
 		       case
 		         when `+anchorArtifact+` is not null then `+anchorVersion("k")+`
@@ -1623,7 +1623,7 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		       `+scopes.column(askNodeScope)+`, `+storedColumns+`
 		from asks k
 		left join lateral (select i.project_key from issues i where i.key = k.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
+		left join lateral (select a.project_key, a.slug, a.session_id, a.name from artifacts a where a.id = k.artifact_id limit 1) a on true
 		left join lateral (
 			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
 			from artifacts doc where doc.id = case
@@ -1648,7 +1648,7 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, project, slug, name, question string
+		var id, project, slug, session, name, question string
 		var issueKey, scope *string
 		var author, editedBy []byte
 		var createdAt time.Time
@@ -1656,11 +1656,11 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		var document documentParent
 		var version *int
 		var stored StoredNode
-		targets := append([]any{&id, &issueKey, &project, &slug, &name, &question, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
+		targets := append([]any{&id, &issueKey, &project, &slug, &session, &name, &question, &author, &createdAt, &editedAt, &editedBy}, document.targets()...)
 		if err := rows.Scan(append(targets, &version, &scope, &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan ask node: %w", err)
 		}
-		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, id)}
+		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, session, id)}
 		if err := setMadeAndChanged(&node, author, createdAt, editedBy, editedAt, storedActor); err != nil {
 			return err
 		}
@@ -1680,14 +1680,14 @@ var _ = declareNodeKind("comment", resolvedKind(loadCommentNodes))
 func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	storedJoin, storedColumns := storedNode("comment", "c.id::text")
 	rows, err := q.Query(ctx, `
-		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
+		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.session_id, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
 		       `+scopes.column(commentNodeScope)+`, `+scopes.column(commentParentScope)+`,
 		       `+storedColumns+`
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
-		left join lateral (select a.project_key, a.slug, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
+		left join lateral (select a.project_key, a.slug, a.session_id, a.name from artifacts a where a.id = c.artifact_id limit 1) a on true
 		left join lateral (
 			select doc.id, doc.issue_key, doc.project_key, doc.session_id, doc.slug, doc.kind, doc.is_primary
 			from artifacts doc where doc.id = coalesce((c.anchor->>'artifact_id')::uuid, c.artifact_id) limit 1
@@ -1699,7 +1699,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, project, slug, name, body string
+		var id, project, slug, session, name, body string
 		var issueKey, replyTo, replyBlock, askID, scope, parentScope *string
 		var author, deletedBy []byte
 		var createdAt time.Time
@@ -1707,11 +1707,11 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		var document documentParent
 		var version *int
 		var stored StoredNode
-		targets := append([]any{&id, &issueKey, &project, &slug, &name, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &replyTo, &replyBlock, &askID}, document.targets()...)
+		targets := append([]any{&id, &issueKey, &project, &slug, &session, &name, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &replyTo, &replyBlock, &askID}, document.targets()...)
 		if err := rows.Scan(append(targets, &version, &scope, &parentScope, &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan comment node: %w", err)
 		}
-		node := model.GraphNode{Kind: "comment", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("comment", issueKey, project, slug, id), EditedAt: editedAt}
+		node := model.GraphNode{Kind: "comment", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("comment", issueKey, project, slug, session, id), EditedAt: editedAt}
 		if err := setMadeAndChanged(&node, author, createdAt, author, editedAt, storedActor); err != nil {
 			return err
 		}
@@ -1723,11 +1723,11 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		parentNamed := scopes.named(parentScope)
 		switch parent := document.parent(); {
 		case replyBlock != nil:
-			node.Parent = itemBlockParent(issueKey, project, slug, *replyBlock, parentNamed)
+			node.Parent = itemBlockParent(issueKey, project, slug, session, *replyBlock, parentNamed)
 		case replyTo != nil:
-			node.Parent = itemParentNamed("comment", issueKey, project, slug, *replyTo, parentNamed)
+			node.Parent = itemParentNamed("comment", issueKey, project, slug, session, *replyTo, parentNamed)
 		case askID != nil:
-			node.Parent = itemParentNamed("ask", issueKey, project, slug, *askID, parentNamed)
+			node.Parent = itemParentNamed("ask", issueKey, project, slug, session, *askID, parentNamed)
 		case parent != nil:
 			node.Parent, node.ParentVersion = parent, version
 		default:
@@ -1765,7 +1765,7 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 			&scope, &parentScope, &stored.State, &stored.Visibility); err != nil {
 			return fmt.Errorf("scan message node: %w", err)
 		}
-		node := model.GraphNode{Kind: "message", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("message", issueKey, project, "", id), EditedAt: editedAt}
+		node := model.GraphNode{Kind: "message", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("message", issueKey, project, "", "", id), EditedAt: editedAt}
 		if err := setMadeAndChanged(&node, author, createdAt, author, editedAt, storedActor); err != nil {
 			return err
 		}
@@ -1777,9 +1777,9 @@ func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		parentNamed := scopes.named(parentScope)
 		switch {
 		case replyBlock != nil:
-			node.Parent = itemBlockParent(issueKey, project, "", *replyBlock, parentNamed)
+			node.Parent = itemBlockParent(issueKey, project, "", "", *replyBlock, parentNamed)
 		case inReplyTo != nil:
-			node.Parent = itemParentNamed("message", issueKey, project, "", *inReplyTo, parentNamed)
+			node.Parent = itemParentNamed("message", issueKey, project, "", "", *inReplyTo, parentNamed)
 		default:
 			node.Parent = issueParent(issueKey)
 		}
@@ -1844,8 +1844,8 @@ func issueParent(key *string) *model.NodeParent {
 	return &model.NodeParent{Kind: "issue", ID: *key, Ref: "dispatch://" + *key, NamedDocument: noParentDocument()}
 }
 
-func itemParentNamed(kind string, issueKey *string, project, slug, id string, named model.NamedDocument) *model.NodeParent {
-	return &model.NodeParent{Kind: kind, ID: id, Ref: itemRef(kind, issueKey, project, slug, id), NamedDocument: named}
+func itemParentNamed(kind string, issueKey *string, project, slug, session, id string, named model.NamedDocument) *model.NodeParent {
+	return &model.NodeParent{Kind: kind, ID: id, Ref: itemRef(kind, issueKey, project, slug, session, id), NamedDocument: named}
 }
 
 var (
@@ -1962,7 +1962,6 @@ func ArtifactRef(issueKey *string, project string, session *string, slug, kind s
 	}
 	if issueKey == nil {
 		if project == "" {
-			// The row's owner is one a later schema adds (LEGION-541); main names no address for it.
 			return ""
 		}
 		return "dispatch://" + project + "/artifact/" + slug
@@ -1973,17 +1972,23 @@ func ArtifactRef(issueKey *string, project string, session *string, slug, kind s
 	return "dispatch://" + *issueKey + "/artifact/" + slug
 }
 
-// itemRef addresses an ask, comment, or message: under its issue, or under the project document
-// that owns it. An issue-less message has no address, nor has an item on an artifact with no
-// project, whose owner is one a later schema adds (LEGION-541).
-func itemRef(kind string, issueKey *string, project, slug, id string) string {
-	if issueKey != nil {
+// itemRef addresses an ask, a comment or a message under its owner, the one rule every address of
+// such an item is built by: under its issue, `dispatch://<KEY>/<kind>/<id>`; under the project
+// document that owns it, `dispatch://<PROJECT>/artifact/<slug>/<kind>/<id>`; or, for an ask on a
+// file an agent's conversation holds (session, the file's session id), under that conversation,
+// `dispatch://agent/<session id>/ask/<id>`, at the owner's level as an issue's ask is, the session
+// id as the conversation's own address writes it. A message on no issue, a direct message, has no
+// address: what it is sent to may be a role, not a conversation.
+func itemRef(kind string, issueKey *string, project, slug, session, id string) string {
+	switch {
+	case issueKey != nil:
 		return "dispatch://" + *issueKey + "/" + kind + "/" + id
+	case documentOwned(issueKey, project, slug):
+		return "dispatch://" + project + "/artifact/" + slug + "/" + kind + "/" + id
+	case session != "" && kind == "ask":
+		return "dispatch://agent/" + session + "/" + kind + "/" + id
 	}
-	if !documentOwned(issueKey, project, slug) {
-		return ""
-	}
-	return "dispatch://" + project + "/artifact/" + slug + "/" + kind + "/" + id
+	return ""
 }
 
 // documentOwned reports whether itemRef addresses an item of no issue under the project document

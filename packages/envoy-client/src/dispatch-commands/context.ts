@@ -21,7 +21,7 @@ import {
   type DispatchRunWait,
   type DispatchWriteRetry,
 } from "../dispatch-http";
-import type { Owner, ParsedDispatchRef } from "../dispatch-owner";
+import type { AgentItemRef, Owner, ParsedDispatchRef } from "../dispatch-owner";
 import type { AgentArtifactRef, LocalPicture, ToolImage } from "../dispatch-pictures";
 import type { Reading } from "./as-of";
 import { linkBaseOf } from "./links";
@@ -109,6 +109,7 @@ export interface OwnerResolution {
   readonly ref: ParsedDispatchRef | null;
   readonly owner: Owner | null;
   readonly agentArtifact?: AgentArtifactRef;
+  readonly agentItem?: AgentItemRef;
   readonly ownerMissing?: true;
 }
 export interface CheckedCall {

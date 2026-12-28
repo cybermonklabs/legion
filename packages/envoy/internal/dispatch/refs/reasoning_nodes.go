@@ -230,7 +230,7 @@ func pinnedParentSQL(kindExpr, idExpr string) string {
 		items.WriteString(`
 		union all
 		select null::uuid, null::text, null::text, null::text, null::text, null::text, null::boolean,
-			pinned_item.issue_key, coalesce(pinned_issue.project_key, pinned_on.project_key, ''), coalesce(pinned_on.slug, ''),
+			pinned_item.issue_key, coalesce(pinned_issue.project_key, pinned_on.project_key, ''), coalesce(pinned_on.slug, ''), coalesce(pinned_on.session_id, ''),
 			null::text, pinned_removal.revision - 1
 		from ` + tables.blocks + ` pinned_item_block
 		join ` + tables.items + ` pinned_item on pinned_item.id = pinned_item_block.` + tables.item + `
@@ -245,7 +245,7 @@ func pinnedParentSQL(kindExpr, idExpr string) string {
 	}
 	return `select pinned_document.id, pinned_document.issue_key, pinned_document.project_key, pinned_document.session_id,
 			pinned_document.slug, pinned_document.kind, pinned_document.is_primary,
-			null::text as item_issue_key, null::text as item_project, null::text as item_slug,
+			null::text as item_issue_key, null::text as item_project, null::text as item_slug, null::text as item_session,
 			case when ` + kindExpr + ` = '` + BlockNodeKind + `' then ` + block + ` end as block_id, pinned_at.version
 		from artifacts pinned_document
 		cross join lateral (
@@ -281,19 +281,19 @@ func PinnedKinds() []string {
 }
 
 func pinnedParentColumns(alias string) string {
-	return documentColumns(alias) + `, ` + alias + `.item_issue_key, ` + alias + `.item_project, ` + alias + `.item_slug, ` +
+	return documentColumns(alias) + `, ` + alias + `.item_issue_key, ` + alias + `.item_project, ` + alias + `.item_slug, ` + alias + `.item_session, ` +
 		alias + `.block_id, ` + alias + `.version`
 }
 
 type pinnedParent struct {
-	document                         documentParent
-	itemIssue, itemProject, itemSlug *string
-	block                            *string
-	version                          *int
+	document                                      documentParent
+	itemIssue, itemProject, itemSlug, itemSession *string
+	block                                         *string
+	version                                       *int
 }
 
 func (p *pinnedParent) targets() []any {
-	return append(p.document.targets(), &p.itemIssue, &p.itemProject, &p.itemSlug, &p.block, &p.version)
+	return append(p.document.targets(), &p.itemIssue, &p.itemProject, &p.itemSlug, &p.itemSession, &p.block, &p.version)
 }
 
 func (p pinnedParent) parent(nodeID string) (*model.NodeParent, int) {
@@ -302,8 +302,8 @@ func (p pinnedParent) parent(nodeID string) (*model.NodeParent, int) {
 	}
 	named := p.document.parent()
 	switch {
-	case p.itemProject != nil && p.itemSlug != nil:
-		named = itemBlockParent(p.itemIssue, *p.itemProject, *p.itemSlug, nodeID, model.NamedDocument{})
+	case p.itemProject != nil && p.itemSlug != nil && p.itemSession != nil:
+		named = itemBlockParent(p.itemIssue, *p.itemProject, *p.itemSlug, *p.itemSession, nodeID, model.NamedDocument{})
 	case named == nil:
 		return nil, 0
 	case p.block != nil:

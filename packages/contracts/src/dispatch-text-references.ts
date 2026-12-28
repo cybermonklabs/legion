@@ -196,6 +196,18 @@ const WRITTEN: readonly DispatchTextReferenceRow[] = [
     body: "See https://dispatch.test/agents/01a1058e-f14f-7684-87eb-3dc885955551/artifacts/shot-png?v=3 here.",
     refs: ["dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/artifact/shot-png@v3"],
   },
+  {
+    body: "Asked on it: dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa here.",
+    refs: [
+      "dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    ],
+  },
+  {
+    body: "See https://dispatch.test/agents/01a1058e-f14f-7684-87eb-3dc885955551/artifacts/shot-png?ask=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa here.",
+    refs: [
+      "dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/ask/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    ],
+  },
   { body: "Not an owner: dispatch://agent/a/b/artifact/shot-png here.", refs: [] },
   {
     body: "Pasted: dispatch://agent/pi.worker_2~a:b@host/artifact/shot-png here.",

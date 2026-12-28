@@ -23,6 +23,9 @@ export function referenceTargetKind(route: DispatchReferenceRoute): ReferenceTar
   if (route.kind === "document") {
     return route.item?.kind ?? "document";
   }
+  if (route.kind === "agent-item") {
+    return route.item.kind;
+  }
   switch (route.kind) {
     case "ask":
     case "comment":
@@ -50,6 +53,8 @@ function routeTarget(route: DispatchReferenceRoute): string {
   switch (route.kind) {
     case "agent-artifact":
       return `agent/${route.session}/${route.slug}`;
+    case "agent-item":
+      return route.item.id;
     case "document":
       return route.item?.id ?? `${route.project}/${route.slug}${block}`;
     case "spec":

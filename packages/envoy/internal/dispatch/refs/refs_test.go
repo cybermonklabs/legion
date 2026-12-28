@@ -327,6 +327,10 @@ func TestEveryTargetIDIsTheNodeIDTheGraphStores(t *testing.T) {
 		{"dispatch://CORE/component/api", "component", "CORE/api"},
 		{"dispatch://CORE-1/ask/a1", "ask", "a1"},
 		{"dispatch://CORE/artifact/handbook-md/ask/a2", "ask", "a2"},
+		{"dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/ask/a3", "ask", "a3"},
+		{"https://dispatch.example/agents/01a1058e-f14f-7684-87eb-3dc885955551/artifacts/shot-png?ask=a4", "ask", "a4"},
+		{"dispatch://agent/s1;é/ask/a%3B5", "ask", "a;5"},
+		{"dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/ask/a6#b-b2@v1", "ask_block", "ask/a6#b2"},
 		{"dispatch://CORE-1/comment/c%3B1", "comment", "c;1"},
 		{"https://dispatch.example/issues/CORE-1/spec?comment=c2", "comment", "c2"},
 		{"dispatch://CORE-1/message/m1", "message", "m1"},
@@ -851,5 +855,135 @@ func TestMergeChangesNamesEachTargetOnceWithinTheCap(t *testing.T) {
 		Targets: []model.ChangedReference{ask}, TruncatedKinds: []string{"issue"},
 	}) {
 		t.Fatalf("%d issues over two parts merged = %#v, want the issue kind truncated and the ask named", CountedChangeLimit+1, pastCap)
+	}
+}
+
+func createReferenceAsk(t *testing.T, tx pgx.Tx, owner string, args ...any) string {
+	t.Helper()
+	var id string
+	if err := tx.QueryRow(context.Background(), `
+		insert into asks (`+owner+`, author, question)
+		values ($1, '{"kind":"user","id":"alice"}', 'Which photo goes on the cover?')
+		returning id::text
+	`, args...).Scan(&id); err != nil {
+		t.Fatalf("create an ask on %s %v: %v", owner, args, err)
+	}
+	return id
+}
+
+func createConversationFile(t *testing.T, tx pgx.Tx, session string) string {
+	t.Helper()
+	var id string
+	if err := tx.QueryRow(context.Background(), `
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ($1, 'cover-png', 'cover.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
+		returning id::text
+	`, session).Scan(&id); err != nil {
+		t.Fatalf("create a file of conversation %q: %v", session, err)
+	}
+	return id
+}
+
+// An ask on a file an agent's conversation holds is on no issue and in no project document. The
+// graph addresses it under that conversation, `dispatch://agent/<session id>/ask/<id>`, as it
+// addresses an issue's ask under the issue, with the session id as the conversation's own
+// reference writes it; AskRef builds the same address from the parsed reference, and the address
+// parses back to that ask. An issue's ask and a project document's ask keep their addresses.
+func TestAnAskOnAConversationsFileIsAddressedUnderTheConversation(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "CORE")
+	createReferenceIssue(t, tx, "CORE-1", "CORE")
+	handbook, _ := createReferenceArtifact(t, tx, "", "CORE", "handbook")
+	issueAsk := createReferenceAsk(t, tx, "issue_key", "CORE-1")
+	documentAsk := createReferenceAsk(t, tx, "artifact_id", handbook)
+	want := map[string]text.Ref{
+		issueAsk:    {Kind: "ask", IssueKey: "CORE-1", ID: issueAsk},
+		documentAsk: {Kind: "ask", Project: "CORE", Document: "handbook", ID: documentAsk},
+	}
+	addresses := map[string]string{
+		issueAsk:    "dispatch://CORE-1/ask/" + issueAsk,
+		documentAsk: "dispatch://CORE/artifact/handbook/ask/" + documentAsk,
+	}
+	for _, session := range []string{"session-0123456789abcdef", "s1;é"} {
+		ask := createReferenceAsk(t, tx, "artifact_id", createConversationFile(t, tx, session))
+		want[ask] = text.Ref{Kind: "ask", Session: session, ID: ask}
+		addresses[ask] = "dispatch://agent/" + session + "/ask/" + ask
+	}
+	targets := make([]Target, 0, len(want))
+	for ask := range want {
+		targets = append(targets, Target{Kind: "ask", ID: ask})
+	}
+	nodes, err := Nodes(ctx, tx, model.Actor{}, targets)
+	if err != nil {
+		t.Fatalf("resolve the asks: %v", err)
+	}
+	for ask, parsed := range want {
+		address := addresses[ask]
+		if node, found := nodes[Target{Kind: "ask", ID: ask}]; !found || node.Ref != address {
+			t.Errorf("the graph addresses ask %s as %q (found %t), want %q", ask, node.Ref, found, address)
+		}
+		if built := AskRef(parsed); built != address {
+			t.Errorf("AskRef(%#v) = %q, want %q", parsed, built, address)
+		}
+		located := text.Extract(address, text.Origins{})
+		if len(located) != 1 || !reflect.DeepEqual(located[0], parsed) {
+			t.Errorf("%s parses as %#v, want %#v", address, located, parsed)
+			continue
+		}
+		if target, ok := TargetOf(located[0]); !ok || target != (Target{Kind: "ask", ID: ask}) {
+			t.Errorf("%s targets %#v (%t), want ask %s", address, target, ok, ask)
+		}
+	}
+}
+
+// The question map of a file an agent's conversation holds names the ask of its ask block by the
+// ask's address under that conversation, as the question map of a project document names its ask
+// under the document.
+func TestTheQuestionMapOfAConversationsFileNamesItsAskUnderTheConversation(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	createReferenceProject(t, tx, "ACME")
+	handbook, _ := createReferenceArtifact(t, tx, "", "ACME", "handbook")
+	const session = "s1;é"
+	var notes string
+	if err := tx.QueryRow(ctx, `
+		insert into artifacts (session_id, slug, name, kind, created_by)
+		values ($1, 'notes-md', 'notes.md', 'doc', jsonb_build_object('kind', 'session', 'id', $1::text))
+		returning id::text
+	`, session).Scan(&notes); err != nil {
+		t.Fatalf("create a document of conversation %q: %v", session, err)
+	}
+	projectAsk := insertScopeBlockAsk(t, tx, nil, handbook, "rule")
+	conversationAsk := insertScopeBlockAsk(t, tx, nil, notes, "rule")
+	for _, doc := range []string{handbook, notes} {
+		insertScopeVersion(t, tx, doc, 1, ":::ask{#rule}\nWhich?\n:::\n")
+	}
+	for doc, want := range map[string]struct {
+		ask     text.Ref
+		address string
+	}{
+		handbook: {text.Ref{Kind: "ask", Project: "ACME", Document: "handbook", ID: projectAsk}, "dispatch://ACME/artifact/handbook/ask/" + projectAsk},
+		notes:    {text.Ref{Kind: "ask", Session: session, ID: conversationAsk}, "dispatch://agent/" + session + "/ask/" + conversationAsk},
+	} {
+		got := readQuestionMap(t, ctx, tx, model.Actor{}, doc)
+		if !reflect.DeepEqual(got, map[string]text.Ref{"rule": want.ask}) {
+			t.Errorf("question map of %s = %#v; want %#v", doc, got, want.ask)
+		}
+		if address := AskRef(got["rule"]); address != want.address {
+			t.Errorf("the ask of the block rule of %s is addressed %q, want %q", doc, address, want.address)
+		}
 	}
 }

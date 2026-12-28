@@ -142,7 +142,7 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	visible := args.andVisible(who, kind, `item.id::text`) + args.andReads(viewer.Projects, func(bound string) string {
 		return access.OwnedRowClause(`coalesce(issue.project_key, doc.project_key)`, `doc.session_id`, bound)
 	})
-	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
+	rows, err := q.Query(ctx, `select item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), coalesce(doc.session_id, ''), item.`+column+`,
 		       `+ItemKind(kind).postMarkColumns("item")+documents+`
 		from `+table+` item
 		left join issues issue on issue.key = item.issue_key
@@ -155,17 +155,17 @@ func itemPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Actor
 	defer rows.Close()
 	var found []Candidate
 	for rows.Next() {
-		var id, project, slug, body string
+		var id, project, slug, session, body string
 		var issueKey, named *string
 		var marks postMarks
-		targets := append([]any{&id, &issueKey, &project, &slug, &body}, marks.targets()...)
+		targets := append([]any{&id, &issueKey, &project, &slug, &session, &body}, marks.targets()...)
 		if viewer.Documents {
 			targets = append(targets, &named)
 		}
 		if err := rows.Scan(targets...); err != nil {
 			return nil, fmt.Errorf("scan the %s an id prefix names: %w", table, err)
 		}
-		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, viewer.Origins, marks)
+		candidate, err := itemCandidate(kind, id, issueKey, project, slug, session, body, viewer.Origins, marks)
 		if err != nil {
 			return nil, err
 		}
@@ -242,7 +242,7 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 		if err := rows.Scan(targets...); err != nil {
 			return nil, fmt.Errorf("scan the messages an id prefix names: %w", err)
 		}
-		candidate, err := itemCandidate("message", id, issueKey, project, "", body, viewer.Origins, marks)
+		candidate, err := itemCandidate("message", id, issueKey, project, "", "", body, viewer.Origins, marks)
 		if err != nil {
 			return nil, err
 		}
@@ -265,11 +265,11 @@ var candidateScopeColumns = sync.OnceValue(func() map[string]string {
 	}
 })
 
-func itemCandidate(kind, id string, issueKey *string, project, slug, body string, origins text.Origins, marks postMarks) (Candidate, error) {
+func itemCandidate(kind, id string, issueKey *string, project, slug, session, body string, origins text.Origins, marks postMarks) (Candidate, error) {
 	candidate := Candidate{
 		Kind:     kind,
 		ID:       id,
-		Ref:      itemRef(kind, issueKey, project, slug, id),
+		Ref:      itemRef(kind, issueKey, project, slug, session, id),
 		EditedAt: marks.editedAt,
 	}
 	candidate.FirstLine, candidate.FirstLinePiece = FirstLine(body, origins)

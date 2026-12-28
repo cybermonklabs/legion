@@ -698,12 +698,12 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 		Mentions: mentions, Deliveries: []model.CommentDelivery{}, RepliesToBlock: threadTarget.ReplyBlock.nodeID(),
 	}
 	if threadTarget.ReplyBlock != nil {
-		issueKey, project, slug, err := s.ownerAddress(r.Context(), tx, owner)
+		issueKey, project, slug, session, err := s.ownerAddress(r.Context(), tx, owner)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		comment.ReplyBlock = threadTarget.ReplyBlock.replyBlock(issueKey, project, slug)
+		comment.ReplyBlock = threadTarget.ReplyBlock.replyBlock(issueKey, project, slug, session)
 	}
 	reads, err := readNewComment(r.Context(), tx, comment)
 	if err != nil {

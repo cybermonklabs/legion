@@ -57,7 +57,7 @@ func TestAFirstLineIsAPieceUnlessItStartsItsText(t *testing.T) {
 			if got, piece := FirstLine(test.body, text.Origins{}); got != test.want || piece != test.piece {
 				t.Errorf("FirstLine(%q) = %q, %v, want %q, %v", test.body, got, piece, test.want, test.piece)
 			}
-			candidate, err := itemCandidate("comment", "c1", nil, "", "", test.body, text.Origins{}, postMarks{})
+			candidate, err := itemCandidate("comment", "c1", nil, "", "", "", test.body, text.Origins{}, postMarks{})
 			if err != nil {
 				t.Fatalf("itemCandidate: %v", err)
 			}
@@ -89,7 +89,7 @@ func TestAFirstLineIsChosenPastTheMarkItsTextStartsWith(t *testing.T) {
 			if got, piece := FirstLine(test.body, text.Origins{}); got != test.want || piece != test.piece {
 				t.Errorf("FirstLine(%q) = %q, %v, want %q, %v", test.body, got, piece, test.want, test.piece)
 			}
-			candidate, err := itemCandidate("comment", "c1", nil, "", "", test.body, text.Origins{}, postMarks{})
+			candidate, err := itemCandidate("comment", "c1", nil, "", "", "", test.body, text.Origins{}, postMarks{})
 			if err != nil {
 				t.Fatalf("itemCandidate: %v", err)
 			}

@@ -2,6 +2,7 @@ import type { AskWithTrees } from "@legion/contracts";
 import { askAnswerText } from "../ask-answer";
 import type { IssueReadOptions } from "../dispatch-http";
 import {
+  dispatchAgentItemRef,
   dispatchChildRef,
   dispatchDocumentRef,
   dispatchIssueRef,
@@ -16,6 +17,7 @@ import {
   readPictures,
 } from "../dispatch-picture-tools";
 import { type DatedText, picturesNewestFirst } from "../dispatch-pictures";
+import { ToolInputError } from "../tool-input-errors";
 import { LEFT_OUT, type ReadCut } from "./as-of";
 import { readAskRef } from "./asks";
 import {
@@ -120,6 +122,38 @@ export async function readCommand(
         message: thread.message.id,
         ...(issueKey === null ? {} : { issue: issueKey }),
       },
+      ...showImages(pictures),
+    };
+  }
+  if (ownerArguments.agentItem !== undefined) {
+    const item = ownerArguments.agentItem;
+    const conversation = `the conversation of session ${item.session}`;
+    const askRead = await readAskRef(
+      input.tool,
+      item.id,
+      conversation,
+      client,
+      async () => [],
+      cut
+    );
+    const file =
+      askRead.ask.issue_key === null && typeof askRead.ask.artifact_id === "string"
+        ? await client.getArtifact(askRead.ask.artifact_id, cut)
+        : undefined;
+    if (file?.session_id !== item.session) {
+      throw new ToolInputError(input.tool, [
+        `${stringArg(args, "ref")} names ask ${askRead.ask.id} on ${conversation}, but it is not on a file of that conversation`,
+      ]);
+    }
+    const askRef = dispatchAgentItemRef({ ...item, id: askRead.ask.id });
+    const [pictures, incoming, outgoing] = await Promise.all([
+      picturesOf(askTexts(askRead)),
+      graphReferences(client, { to: askRef }, cut),
+      graphReferences(client, { from: askRef }, cut),
+    ]);
+    return {
+      text: askSummary(askRead, askRef, pictures.lines, incoming, outgoing, cut?.asOf),
+      details: { session: item.session },
       ...showImages(pictures),
     };
   }

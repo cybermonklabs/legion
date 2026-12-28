@@ -509,14 +509,14 @@ func (s *server) awaitSideAnswer(ctx context.Context, id, session string, deadli
 }
 
 func (s *server) askAddress(ctx context.Context, id string) string {
-	var issueKey, project, slug string
+	var issueKey, project, slug, session string
 	if err := s.deps.Store.Pool.QueryRow(ctx, `
-		select coalesce(k.issue_key, ''), coalesce(a.project_key, ''), coalesce(a.slug, '')
+		select coalesce(k.issue_key, ''), coalesce(a.project_key, ''), coalesce(a.slug, ''), coalesce(a.session_id, '')
 		from asks k left join artifacts a on a.id = k.artifact_id
-		where k.id = $1::uuid`, id).Scan(&issueKey, &project, &slug); err != nil {
+		where k.id = $1::uuid`, id).Scan(&issueKey, &project, &slug, &session); err != nil {
 		return id
 	}
-	if address := refs.AskRef(text.Ref{IssueKey: issueKey, Project: project, Document: slug, ID: id}); address != "" {
+	if address := refs.AskRef(text.Ref{IssueKey: issueKey, Project: project, Document: slug, Session: session, ID: id}); address != "" {
 		return address
 	}
 	return id

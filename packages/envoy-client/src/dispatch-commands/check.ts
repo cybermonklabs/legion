@@ -13,7 +13,7 @@ import type { z } from "zod";
 import { commandName } from "../dispatch-command";
 import type { ActiveDispatchConfig } from "../dispatch-config";
 import { defaultExec, resolveCwdRepo } from "../dispatch-cwd";
-import { type ParsedDispatchRef, parseDispatchRef } from "../dispatch-owner";
+import { type ParsedDispatchRef, parseAgentItemRef, parseDispatchRef } from "../dispatch-owner";
 import { localPictures, parseAgentArtifactRef } from "../dispatch-picture-tools";
 import { formatZodIssues } from "../tool-input-errors";
 import { realZodSchemaApi } from "../zod-schema-api";
@@ -472,6 +472,20 @@ export async function resolveOwnerArguments(
   if (typeof refArgument === "string") {
     const refText = await resolveDashboardRef(refArgument, context.serverUrls, context.whoami);
     if (refText !== refArgument) args = { ...input, ref: refText };
+    const agentItem = parseAgentItemRef(refText);
+    if (agentItem !== null) {
+      if (tool !== "dispatch_read") {
+        problems.push(
+          `ref ${refText} names an ask on a file of a conversation on the Agents page; only dispatch read reads one`
+        );
+      }
+      if (args.issue !== undefined || args.project !== undefined || args.artifact !== undefined) {
+        problems.push(
+          "a dispatch://agent/... ref names its ask alone: name no issue, project, or artifact with it"
+        );
+      }
+      return { args, ref: null, owner: null, agentItem };
+    }
     const agentArtifact = parseAgentArtifactRef(refText);
     if (agentArtifact !== null) {
       if (tool !== "dispatch_doc_read") {

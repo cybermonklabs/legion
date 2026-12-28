@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `dispatch read dispatch://agent/<session id>/ask/<ask id>` reads an ask on a file an agent's
+  conversation holds, and refuses the address when the ask is not on a file of that conversation.
+  The other dispatch tools refuse the address, which names no issue and no project. A dashboard
+  link `/agents/<session id>/artifacts/<slug>?ask=<ask id>` reads as the same address.
+time: 2026-12-28T01:07:44Z
+custom:
+    Issue: INFRA-9398

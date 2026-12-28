@@ -93,7 +93,7 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		documents[index] = id.Scope.Document
 	}
 	args := queryArgs{values: []any{lows, highs, issues, documents}}
-	rows, err := q.Query(ctx, `select p.n, item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), item.`+column+`,
+	rows, err := q.Query(ctx, `select p.n, item.id::text, item.issue_key, coalesce(issue.project_key, doc.project_key, ''), coalesce(doc.slug, ''), coalesce(doc.session_id, ''), item.`+column+`,
 		       item.edited_at, item.deleted_at, item.deleted_by
 		from unnest($1::text[], $2::text[], $3::text[], $4::text[]) with ordinality as p (low, high, issue_key, document, n)
 		cross join lateral (
@@ -116,13 +116,13 @@ func itemShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 	defer rows.Close()
 	for rows.Next() {
 		var ordinal int64
-		var id, project, slug, body string
+		var id, project, slug, session, body string
 		var issueKey *string
 		var marks postMarks
-		if err := rows.Scan(append([]any{&ordinal, &id, &issueKey, &project, &slug, &body}, marks.targets()...)...); err != nil {
+		if err := rows.Scan(append([]any{&ordinal, &id, &issueKey, &project, &slug, &session, &body}, marks.targets()...)...); err != nil {
 			return fmt.Errorf("scan the %ss that %d short ids name: %w", kind, len(ids), err)
 		}
-		candidate, err := itemCandidate(kind, id, issueKey, project, slug, body, origins, marks)
+		candidate, err := itemCandidate(kind, id, issueKey, project, slug, session, body, origins, marks)
 		if err != nil {
 			return err
 		}
@@ -162,7 +162,7 @@ func messageShortIDCandidates(ctx context.Context, q store.Queryer, who *model.A
 		if err := rows.Scan(append([]any{&ordinal, &id, &issueKey, &project, &body}, marks.targets()...)...); err != nil {
 			return fmt.Errorf("scan the messages that %d short ids name: %w", len(ids), err)
 		}
-		candidate, err := itemCandidate("message", id, issueKey, project, "", body, origins, marks)
+		candidate, err := itemCandidate("message", id, issueKey, project, "", "", body, origins, marks)
 		if err != nil {
 			return err
 		}

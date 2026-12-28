@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { DISPATCH_DASHBOARD_PAGES, DISPATCH_HREF_REFERENCES } from "@legion/contracts";
 
 import { dispatchRefFromUrl } from "../dispatch-execute";
-import { parseDispatchRef } from "../dispatch-owner";
+import { parseAgentItemRef, parseDispatchRef } from "../dispatch-owner";
 import { parseAgentArtifactRef } from "../dispatch-picture-tools";
 
 const server = "http://dispatch.test";
@@ -102,7 +102,7 @@ test.each([
   const ref = dispatchRefFromUrl(`${server}${href}`, server);
   expect(ref).toBeDefined();
   const read = ref?.startsWith("dispatch://agent/")
-    ? parseAgentArtifactRef(ref)
+    ? (parseAgentArtifactRef(ref) ?? parseAgentItemRef(ref))
     : parseDispatchRef(ref ?? "");
   expect(read).not.toBeNull();
 });

@@ -5,6 +5,7 @@ import {
   legacyDispatchIssueSubject,
   type OpenAskOwner,
   parseBlockFragment,
+  SESSION_ID_PATTERN,
 } from "@legion/contracts";
 
 const issueViewReferences = DISPATCH_DASHBOARD_PAGES.tabs
@@ -56,6 +57,26 @@ export type ItemKind = (typeof ITEM_KINDS)[number];
 
 export function dispatchChildRef(ownerRef: string, kind: ItemKind, id: string): string {
   return `${ownerRef}/${kind}/${id}`;
+}
+
+export interface AgentItemRef {
+  readonly session: string;
+  readonly kind: "ask";
+  readonly id: string;
+}
+
+const agentItemReferencePattern = new RegExp(
+  `^dispatch://agent/(${SESSION_ID_PATTERN})/(ask)/([^/#]+)$`,
+  "u"
+);
+
+export function parseAgentItemRef(ref: string): AgentItemRef | null {
+  const [, session, kind, id] = ref.match(agentItemReferencePattern) ?? [];
+  return session === undefined || kind !== "ask" || id === undefined ? null : { session, kind, id };
+}
+
+export function dispatchAgentItemRef(item: AgentItemRef): string {
+  return `dispatch://agent/${item.session}/${item.kind}/${item.id}`;
 }
 
 export type Owner =

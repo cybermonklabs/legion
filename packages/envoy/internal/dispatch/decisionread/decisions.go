@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -385,6 +386,8 @@ func (node heldNode) decision(ctx context.Context, versions *walker, facts []fac
 		switch {
 		case node.askIssue != nil:
 			decision.Ref = "dispatch://" + *node.askIssue + "/ask/" + node.id
+		case node.session != nil:
+			decision.Ref = refs.AskRef(text.Ref{Session: *node.session, ID: node.id})
 		case documentRef != "":
 			decision.Ref = documentRef + "/ask/" + node.id
 		}

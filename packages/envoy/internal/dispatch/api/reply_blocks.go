@@ -38,13 +38,13 @@ type namedBlock struct {
 	occurrence *int
 }
 
-func (block *namedBlock) replyBlock(issueKey *string, project, slug string) *model.ReplyBlock {
+func (block *namedBlock) replyBlock(issueKey *string, project, slug, session string) *model.ReplyBlock {
 	if block == nil {
 		return nil
 	}
 	return &model.ReplyBlock{
 		Node:       block.node,
-		Ref:        refs.ItemBlockRef(block.kind, issueKey, project, slug, block.item, block.id),
+		Ref:        refs.ItemBlockRef(block.kind, issueKey, project, slug, session, block.item, block.id),
 		BlockID:    block.id,
 		Text:       block.excerpt,
 		Quote:      block.quote,
@@ -59,16 +59,16 @@ func replyQuote(block *model.ReplyBlock) (quote *string, occurrence *int) {
 	return block.Quote, block.Occurrence
 }
 
-func (s *server) ownerAddress(ctx context.Context, tx pgx.Tx, owner owner) (issueKey *string, project, slug string, err error) {
+func (s *server) ownerAddress(ctx context.Context, tx pgx.Tx, owner owner) (issueKey *string, project, slug, session string, err error) {
 	if owner.ArtifactID == nil {
-		return owner.IssueKey, "", "", nil
+		return owner.IssueKey, "", "", "", nil
 	}
 	if err := tx.QueryRow(ctx, `
-		select coalesce(project_key, ''), slug from artifacts where id = $1
-	`, *owner.ArtifactID).Scan(&project, &slug); err != nil {
-		return nil, "", "", fmt.Errorf("load the address of document %s: %w", *owner.ArtifactID, err)
+		select coalesce(project_key, ''), slug, coalesce(session_id, '') from artifacts where id = $1
+	`, *owner.ArtifactID).Scan(&project, &slug, &session); err != nil {
+		return nil, "", "", "", fmt.Errorf("load the address of document %s: %w", *owner.ArtifactID, err)
 	}
-	return owner.IssueKey, project, slug, nil
+	return owner.IssueKey, project, slug, session, nil
 }
 
 func deferredRefusal(err error) (refusal, failure error) {

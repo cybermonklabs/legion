@@ -61,9 +61,9 @@ var (
 	followOfAnotherSessionRefusal = apicode.Refusal{Condition: apicode.FollowOfAnotherSession, Code: apicode.FollowerForbidden}
 )
 
-const askRowText = "The ask's own fields at top level, ref (its dispatch:// address, " +
-	"\"\" for an ask no address names); include=thread adds its thread and include=mark (the person scope) the " +
-	"caller's mark on it."
+const askRowText = "The ask's own fields at top level, ref (its dispatch:// address: under its issue, under the " +
+	"project document that owns it, or under the agent's conversation that holds its file); include=thread adds its " +
+	"thread and include=mark (the person scope) the caller's mark on it."
 
 func v2AskIDs() *idRoute { return &idRoute{Kind: "ask", NotFound: apicode.AskNotFound} }
 
@@ -84,8 +84,9 @@ type askWriteV2 struct {
 
 type askV2 struct {
 	askWriteV2
-	Thread *askThread `json:"thread,omitempty"`
-	Mark   *askMarkV2 `json:"mark,omitempty"`
+	Thread       *askThread `json:"thread,omitempty"`
+	Mark         *askMarkV2 `json:"mark,omitempty"`
+	conversation string
 }
 
 type askMarkV2 struct {
@@ -189,7 +190,7 @@ func (read askV2Read) clause() string {
 	return strings.Join(read.conditions, " and ")
 }
 
-var askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name, ` + askScopeColumn
+var askV2Columns = `, i.key, i.title, i.assignee, i.priority, ar.project_key, ar.slug, ar.name, coalesce(ar.session_id, ''), ` + askScopeColumn
 
 func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page *pageQuery) ([]askV2, error) {
 	read.arguments = slices.Clone(read.arguments)
@@ -223,9 +224,10 @@ func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
 	listed := []askV2{}
 	var row askV2
 	var issueKey, issueTitle, issueAssignee, documentProject, documentSlug, documentName, scopeArtifact, askScope *string
+	var conversation string
 	var snoozedUntil *time.Time
 	extra := []any{&issueKey, &issueTitle, &issueAssignee, &row.Priority,
-		&documentProject, &documentSlug, &documentName, &scopeArtifact, &snoozedUntil}
+		&documentProject, &documentSlug, &documentName, &conversation, &scopeArtifact, &snoozedUntil}
 	if scoped {
 		extra = append(extra, &askScope)
 	}
@@ -238,7 +240,7 @@ func scanAskV2Rows(rows pgx.Rows, marked, scoped bool) ([]askV2, error) {
 		if scoped {
 			ask.Scope = model.ScopeNamed(askScope)
 		}
-		row.Ask, row.LastReply, row.ScopeArtifactID = ask, reply, deref(scopeArtifact)
+		row.Ask, row.LastReply, row.ScopeArtifactID, row.conversation = ask, reply, deref(scopeArtifact), conversation
 		if issueKey != nil {
 			row.Issue = &inboxIssue{Key: *issueKey, Title: *issueTitle, Assignee: issueAssignee}
 		}
@@ -365,6 +367,8 @@ func askV2Ref(row askV2) string {
 		ref.IssueKey = *row.IssueKey
 	case row.Document != nil:
 		ref.Project, ref.Document = row.Document.Project, row.Document.Slug
+	default:
+		ref.Session = row.conversation
 	}
 	return refs.AskRef(ref)
 }

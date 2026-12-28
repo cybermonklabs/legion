@@ -1053,6 +1053,9 @@ func refuseDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID 
 			continue
 		}
 		ask := text.Ref{Project: project, Document: slug, ID: askID}
+		if session != nil {
+			ask.Session = *session
+		}
 		if askIssue != nil {
 			ask.IssueKey = *askIssue
 		}

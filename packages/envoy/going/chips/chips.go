@@ -112,9 +112,12 @@ func (t Target) Reference() string {
 			written = ref.IssueKey + ref.Project + "/artifact/" + ref.ID
 		}
 	default:
-		if ref.Document != "" {
+		switch {
+		case ref.Document != "":
 			written = ref.Project + "/artifact/" + ref.Document + "/" + kind + "/" + ref.ID
-		} else {
+		case ref.Session != "":
+			written = "agent/" + ref.Session + "/" + kind + "/" + ref.ID
+		default:
 			written = ref.IssueKey + "/" + kind + "/" + ref.ID
 		}
 	}
@@ -147,6 +150,8 @@ func (t Target) Short() string {
 		written = ref.IssueKey + " " + ref.ID
 	case ref.Document != "":
 		written = ref.Project + "/" + ref.Document + " " + kind
+	case ref.Session != "":
+		written = "agent/" + shortSessionID(ref.Session) + " " + kind
 	default:
 		written = ref.IssueKey + " " + kind
 	}

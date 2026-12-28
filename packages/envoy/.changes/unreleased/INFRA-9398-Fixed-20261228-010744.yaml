@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  An ask on a file an agent's conversation holds has a Dispatch address,
+  `dispatch://agent/<session id>/ask/<ask id>`, under that conversation as an issue's ask is under
+  its issue. Before, such an ask was on no issue and in no project document, so the v2 ask reads
+  answered `ref` `""`, and the reference graph, the question map and the session answers named it
+  by no address. Now the v2 ask reads, the graph's nodes and parents, the ask's block references,
+  the question map, the session answers and the decisions read give that address, and the Go
+  parser reads it, and reads the dashboard link `/agents/<session id>/artifacts/<slug>?ask=<ask id>`
+  as the same ask. The session answers link such an answer to the conversation's live view,
+  `/agents/<session id>/live`.
+time: 2026-12-28T01:07:44Z
+custom:
+    Issue: INFRA-9398

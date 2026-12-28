@@ -120,12 +120,14 @@ func IsSessionID(value string) bool {
 // the three parties (Kind "session", "role" and "person"), which name a reader rather than a
 // record and are the kinds the graph stores nothing for (refs.TargetOf). Project is set instead
 // of IssueKey for unlinked project-document references and for components, and Session instead
-// of both for an artifact an agent's conversation owns (`agent/<session id>/artifact/<slug>`);
-// none of the three is set for the kinds a reference names by their store id alone.
+// of both for what an agent's conversation owns: an artifact (`agent/<session id>/artifact/<slug>`)
+// and an ask on one of its files (`agent/<session id>/ask/<id>`), whose reference names the
+// conversation alone, as an issue's ask names the issue alone; none of the three is set for the
+// kinds a reference names by their store id alone.
 // Document is the slug of the project document an ask or a comment is written on
 // (`dispatch://<PROJECT>/artifact/<slug>/ask/<id>`, and the dashboard address of the same item),
 // the owner such an item has in place of an issue; it is empty for every other reference,
-// an item of an issue's document included, since that item's reference names the issue alone.
+// an item of an issue's document or of a conversation's file included.
 // A block (Kind "block") carries the block's id as written in Block, and in Pin the version or
 // revision a pinned reference (`@v<N>` after the fragment) names, or 0. A block of a document
 // carries its document's fields; a block of an ask, a comment or a message, or a finding of a
@@ -649,10 +651,11 @@ func DispatchSpans(value string) [][2]int {
 
 // parseDispatch reads a `dispatch://` reference, without its scheme, by the grammar the dashboard's
 // `parseDispatchReference` reads: a slug as written, an `@v` version, an agent's session id as
-// written, an item id decoded as `itemSegment` decodes it, a node of a kind addressed by its store
-// id alone as parseStoreAddress reads it, a `#b-` block of a document, an ask, a comment or a
-// message, or a finding of a lens, as parseBlock reads it, and the three parties, `agent/<session
-// id>`, `role/<token>` and `person/<login>`. An issue's key with nothing after it, a trailing
+// written, what an agent's conversation owns as parseAgentOwned reads it, an item id decoded as
+// `itemSegment` decodes it, a node of a kind addressed by its store id alone as parseStoreAddress
+// reads it, a `#b-` block of a document, an ask, a comment or a message, or a finding of a lens, as
+// parseBlock reads it, and the three parties, `agent/<session id>`, `role/<token>` and
+// `person/<login>`. An issue's key with nothing after it, a trailing
 // slash, or a tab of its page by its page's segment or by its reference's (issueTabPages,
 // issueTabReferences: `plan`, `conversation`, and `log`, the conversation's older name) is the
 // issue. A reference holding a control character names nothing.
@@ -690,12 +693,10 @@ func parseDispatch(value string) (Ref, bool) {
 		if !IsSessionID(session) {
 			return Ref{}, false
 		}
-		// The session alone is the agent itself; anything under it is what its conversation
-		// owns, which is a document and nothing else.
 		if !owns {
 			return Ref{Kind: "session", ID: session}, true
 		}
-		return parseAgentArtifact(session, rest)
+		return parseAgentOwned(session, rest)
 	}
 	if key == "role" {
 		if !roleTokenPattern.MatchString(tail) {
@@ -751,19 +752,27 @@ func (r Ref) IsParty() bool {
 	return r.Kind == "session" || r.Kind == "role" || r.Kind == "person"
 }
 
-// parseAgentArtifact reads what an agent's session owns, `artifact/<slug>` with an optional
-// `@v` version, the one thing an agent's conversation owns. The session is its caller's, which
-// read it out of the reference and held it to IsSessionID.
-func parseAgentArtifact(session, rest string) (Ref, bool) {
-	artifact, ok := strings.CutPrefix(rest, "artifact/")
-	if !ok {
-		return Ref{}, false
+// parseAgentOwned reads what an agent's conversation owns, the rest of `agent/<session id>/...`
+// after the session id: a file or an image sent in it, `artifact/<slug>` with an optional `@v`
+// version, or an ask on one of those files, `ask/<id>`, which is addressed under the conversation
+// as an issue's ask is under the issue, its id read as itemSegment reads one. The session alone is
+// the agent itself, a party, which its caller reads. The session is its caller's, which read it out
+// of the reference and held it to IsSessionID.
+func parseAgentOwned(session, rest string) (Ref, bool) {
+	if artifact, ok := strings.CutPrefix(rest, "artifact/"); ok {
+		slug, ok := parseArtifactSlug(artifact)
+		if !ok {
+			return Ref{}, false
+		}
+		return Ref{Kind: "artifact", Session: session, ID: slug}, true
 	}
-	slug, ok := parseArtifactSlug(artifact)
-	if !ok {
-		return Ref{}, false
+	kind, segment, _ := strings.Cut(rest, "/")
+	if kind == "ask" {
+		if id, ok := itemSegment(segment); ok {
+			return Ref{Kind: kind, Session: session, ID: id}, true
+		}
 	}
-	return Ref{Kind: "artifact", Session: session, ID: slug}, true
+	return Ref{}, false
 }
 
 // parseStoreAddress reads a reference to a node of a kind addressed by its store id alone
@@ -966,8 +975,9 @@ func CanonicalBlockRef(value string) (Ref, bool) {
 
 // parseBlock reads `<document or item reference>#b-<block id>[@v<N>]`: a block of an issue's
 // spec, an issue's document or a project's document, optionally pinned to version N of that
-// document, or a part of an ask (`KEY/ask/<id>`, or a project document's
-// `PROJECT/artifact/<slug>/ask/<id>`), optionally pinned to revision N of the ask's parts, or a
+// document, or a part of an ask (`KEY/ask/<id>`, a project document's
+// `PROJECT/artifact/<slug>/ask/<id>`, or an agent conversation's `agent/<session id>/ask/<id>`),
+// optionally pinned to revision N of the ask's parts, or a
 // block of a comment (`KEY/comment/<id>`, or a project document's
 // `PROJECT/artifact/<slug>/comment/<id>`), optionally pinned to revision N of that comment, or of
 // an issue's message (`KEY/message/<id>`), or a finding of a lens (`lens/<uuid>`). A message
@@ -1156,8 +1166,9 @@ func pageBlock(ref Ref, page *url.URL) Ref {
 
 // agentArtifactPage reads the dashboard page of an artifact an agent's conversation owns,
 // `/agents/<session id>/artifacts/<slug>[?v=N]`: both segments decoded as the browser encoded
-// them, the session id then held to IsSessionID. The conversation owns no comment or ask, so a
-// `?comment=` or `?ask=` there, which Dispatch never emits, names nothing.
+// them, the session id then held to IsSessionID. An `?ask=` there names that ask, as documentItem
+// reads one, addressed under the conversation. The conversation's file holds no comment, so a
+// `?comment=` there names nothing.
 func agentArtifactPage(sessionSegment, slugSegment string, query url.Values) (Ref, bool) {
 	session, err := url.PathUnescape(sessionSegment)
 	if err != nil || !IsSessionID(session) {
@@ -1170,18 +1181,20 @@ func agentArtifactPage(sessionSegment, slugSegment string, query url.Values) (Re
 	if version := query.Get("v"); version != "" && !versionPattern.MatchString(version) {
 		return Ref{}, false
 	}
-	if query.Has("comment") || query.Has("ask") {
+	if query.Has("comment") {
 		return Ref{}, false
 	}
-	return Ref{Kind: "artifact", Session: session, ID: slug}, true
+	return documentItem(Ref{Kind: "artifact", Session: session, ID: slug}, query)
 }
 
 // documentItem is the one link rule every Dispatch URL parser applies: `?comment=` or `?ask=` on a
 // document path names that item, not the document. A query Dispatch never emits - both parameters
 // at once, or an id that is empty, holds a `/` or does not decode (`decodeItemID`) - names nothing
-// rather than a guess. The same rule is `itemFromSearch` in `@legion/contracts` for the SPA and the
-// agent client, and `testdata/dispatch-href-references.json` is the one table all three are tested
-// against.
+// rather than a guess. The item is addressed as its `dispatch://` form writes it: under the project
+// document that owns it, carrying the document's slug, or under the issue or the agent's
+// conversation, which name no slug. The same rule is `itemFromSearch` in `@legion/contracts` for the
+// SPA and the agent client, and `testdata/dispatch-href-references.json` is the one table all three
+// are tested against.
 func documentItem(document Ref, query url.Values) (Ref, bool) {
 	hasAsk, hasComment := query.Has("ask"), query.Has("comment")
 	if !hasAsk && !hasComment {
@@ -1202,13 +1215,11 @@ func documentItem(document Ref, query url.Values) (Ref, bool) {
 	if !ok {
 		return Ref{}, false
 	}
-	// A project document's item is addressed under that document, as its `dispatch://` form
-	// writes it; an issue's document's item is addressed under the issue, which names no slug.
 	slug := ""
 	if document.Project != "" {
 		slug = document.ID
 	}
-	return Ref{Kind: kind, IssueKey: document.IssueKey, Project: document.Project, ID: id, Document: slug}, true
+	return Ref{Kind: kind, IssueKey: document.IssueKey, Project: document.Project, Session: document.Session, ID: id, Document: slug}, true
 }
 
 // searchParams reads a query as the browser's URLSearchParams does, which is how the dashboard
