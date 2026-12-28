@@ -31,6 +31,7 @@ import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
+import { claudeMidTurnMessage } from "./claude-rows"
 import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
@@ -650,7 +651,8 @@ export function createModUserTurnRouter<Effort>(
       if (awaited.length === 0 || (!inPane && event.origin.kind === "composer")) return
       const { message } = event
       if (message.type !== "user" && message.role !== "user") return
-      const said = comparableLines(rowText(message.content)).join("\n")
+      const text = rowText(message.content)
+      const said = comparableLines(claudeMidTurnMessage(text) ?? text).join("\n")
       const index = awaited.findIndex((row) => comparableLines(row.body).join("\n") === said)
       const row = awaited[index]
       if (row === undefined) return

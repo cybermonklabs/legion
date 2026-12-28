@@ -131,8 +131,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   server answers each frame `received` as it decodes and `done` once the session has it: in a
   Legion pane once the bridge reports that Claude Code took the delivery, and in a terminal
   session once the mod reports the write: a row stored in the turn running
-  (`$.session.append`), or, while the session is idle, a prompt the engine took
-  (`$.prompt.submit`). Envoy sends a frame the mod reported no write for again, and the mod
+  (`$.session.append`), or a prompt the engine took (`$.prompt.submit`): for any message while the
+  session is idle, and for a person's during a turn on a Claude Code that lets a prompt enter the
+  turn (below, "How a message reaches the model"). Envoy sends a frame the mod reported no write for again, and the mod
   writes each Envoy event once, by its event id (`writeOnce` in `hooks/mod-writer.ts`), so the
   repeat is answered from the first write's record.
   A frame not taken yet when Claude Code stops, or published while the session was not running
@@ -1086,10 +1087,21 @@ A tmux Stop whose three seconds pass before that event cancels the armed withdra
 
 A person's own message from Dispatch's Agents page becomes the session's own user turn
 (`src/user-turn-router.ts`): the frame is only a candidate, and what makes a turn is Dispatch
-recording that this session accepted that attempt, whose stored body is what is injected. During
-a turn it is a row of the conversation the model reads at the turn's next request; while the
-session is idle it is the prompt of a new turn, in the person's own words. A `/` message runs as
-the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
+recording that this session accepted that attempt, whose stored body is what is injected. While
+the session is idle it is the prompt of a new turn, in the person's own words. During a turn it
+reaches the model at the turn's next request, by the Claude Code that runs:
+
+- From 2.1.333 on it is a prompt that enters the turn (`$.prompt.submit` with `wait: false`), which
+  the model reads as Claude Code words a line typed during a turn. Where the turn sends no further
+  request, the prompt starts the next one. A Stop takes it out of Claude Code's queue. Where an
+  Escape that no Stop from Dispatch armed drops it, the mod keeps it as a row for the next turn.
+- Before 2.1.333 the option is ignored and such a prompt waits until the session is idle, so the
+  message is a row (`$.session.append`). From 2.1.326 on Claude Code heads each row of a plugin with
+  "Note from the claude-envoy plugin, not from the user", so the row says that the user wrote it.
+
+Claude Code takes no picture from a plugin, in a prompt or a row, so either is the message's text
+alone. A card of another agent's message is a row on every version, under Claude Code's own heading.
+A `/` message runs as the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
 name; a BTW is answered off to the side and adds nothing to the conversation. When a direct post
 reached the session as a comment and Dispatch stored no try of such an answer or outcome, the session
 gets a row with its text and the command that sends it again, and the row starts no turn. A pane with
