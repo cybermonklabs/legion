@@ -41,6 +41,9 @@ var retroHoldsPod = builtSQL(`(exists (select 1 from run_retros rr where rr.open
 
 const checkHoldsPod = `exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null)`
 
+var checkHoldsLeftPod = builtSQL(`exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null
+	and (pc.look_open or not ` + pods.VerificationParkedSQL("i") + `))`)
+
 func StandsForUnstartedClaim(ctx context.Context, tx pgx.Tx, issue string, outOfWorkflow func(status string) bool) (bool, error) {
 	var issuePhase, status, rootPhase, rootStatus string
 	var lingering, rootLingering, openCheck bool
@@ -111,12 +114,12 @@ func (s *Store) LeftPods(ctx context.Context, project, claimProject string, outO
 			return err
 		}
 		rows, err := tx.Query(ctx, `select i.key from issues i join issues root on root.key = i.tree
-			where i.project = $1 and i.key <> i.tree
-			and i.phase = 'done' and i.status = any($2) and i.linger_until is null
+			where i.project = $1 and i.key <> i.tree and i.linger_until is null
+			and (i.phase = 'done' and i.status = any($2) or `+pods.VerificationParkedSQL("i")+`)
 			and root.status <> all($2) and root.phase <> 'done' and root.linger_until is null
 			and exists (select 1 from claims c where c.issue = i.key and c.project = $3)
 			and not `+string(retroHoldsPod)+`
-			and not (`+checkHoldsPod+`)
+			and not (`+string(checkHoldsLeftPod)+`)
 			order by i.key`, project, outOfWorkflow, claimProject)
 		if err != nil {
 			return err

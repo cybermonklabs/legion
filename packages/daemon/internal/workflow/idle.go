@@ -198,8 +198,8 @@ func liveReleaseClaims(view pods.IdleView) []store.ReleasedClaim {
 }
 
 func leftUnderRunningTree(view pods.IdleView) bool {
-	return !view.IsRoot() && view.Phase == phase.Done && record.OutOfWorkflow(view.Status) &&
-		view.LingerUntil == nil && view.Root.LingerUntil == nil &&
+	left := view.Phase == phase.Done && record.OutOfWorkflow(view.Status) || view.Standing().VerificationParked()
+	return !view.IsRoot() && left && view.LingerUntil == nil && view.Root.LingerUntil == nil &&
 		view.RootStanding().InWorkflow(record.OutOfWorkflow)
 }
 

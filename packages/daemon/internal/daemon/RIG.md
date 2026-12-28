@@ -326,7 +326,7 @@ It reads nothing of how the daemon answers the death: each piece proves that for
 
 `TestAWaitingCheckersPodIsNotTornDownBetweenLooks` runs the idle pass and the outbox against the fake pod runtime while a production checker waits between its looks.
 It holds another role's turn, then stops that role, leaves the pod quiet for 30 minutes and runs three idle passes: no pass queues a row or takes the pod, and the waiting check and the checker's session stay as they were.
-No idle pass tears a pod down between production checks.
+No idle pass tears a pod down between the production checks of an issue that is not parked.
 
 `TestAWaitingProductionCheckerReceivesMessagesAndRunsEachLook` sends role-topic, direct-session and Dispatch-comment messages to the live checker and checks that it receives each one without moving the saved check or issue.
 It also checks that two competing looks send no overlapping worker-stream prompts, that each sends once under its own look ID, and that the final looks and closed-check cleanup run.

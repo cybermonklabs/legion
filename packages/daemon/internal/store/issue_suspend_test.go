@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -82,6 +83,39 @@ func TestIssueSuspensionFencesReadmissionAndWaitsForAllStoredRoles(t *testing.T)
 			}
 			if !reservedBefore && cleanupStarted(t, st) {
 				t.Fatal("suspension reserved destructive cleanup")
+			}
+		})
+	}
+}
+
+func TestAnIssueSuspensionTakesAParkedVerifyingChildAfterItsReadAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		status     string
+		look, read bool
+		wantAct    bool
+	}{
+		{name: "parked, its workspace read", status: "backlog", read: true, wantAct: true},
+		{name: "parked, and no read of its workspace", status: "backlog"},
+		{name: "resumed since the read", status: "testing", read: true},
+		{name: "resumed and parked again, with the look it opened", status: "backlog", read: true, look: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx := context.Background()
+			openRunningTree(t, st)
+			parent := rootIssue
+			putRunIssue(t, st, record.Issue{Key: childIssue, Tree: rootIssue, Parent: &parent, Project: "LEGION", Title: "child",
+				Phase: phase.Verifying, Generation: 1, Status: tc.status, Rank: "B", LastDispatchSeq: 1})
+			seedUnclosedCheck(t, st, childIssue, tc.look)
+			closing := IssueClose{Issue: childIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 10}
+			if tc.read {
+				closing.TurnStart = &time.Time{}
+			}
+			act, err := st.IssueSuspension(ctx, "legion", closing, record.OutOfWorkflow)
+			if err != nil || act != tc.wantAct {
+				t.Fatalf("suspension = %t, %v; want act %t", act, err, tc.wantAct)
 			}
 		})
 	}

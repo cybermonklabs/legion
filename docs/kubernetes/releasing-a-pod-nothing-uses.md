@@ -1,14 +1,19 @@
 # Releasing a pod nothing uses
 
 The daemon ends no issue pod for idle time: the pod of an issue in the workflow stands from the issue's first role start until one of the ends in [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), whether or not a claim of the issue is live, and no timer reads how long it has been quiet.
-Once a minute, on every runtime that runs a pod per issue, its pod pass (`tickIdle`, `internal/daemon/idle.go`) decides one kind of pod: the pod of a child that left the workflow while its tree runs on, which an operator's task or retry, or the controller's fresh session, built again after the child's own close.
+Once a minute, on every runtime that runs a pod per issue, its pod pass (`tickIdle`, `internal/daemon/idle.go`) decides the pods of two kinds of child whose tree runs on:
+
+- a child that left the workflow, whose pod an operator's task or retry, or the controller's fresh session, built again after the child's own close;
+- a child that the controller parked in `backlog` or `icebox` while it was verifying (`record.VerificationParked`), whose park stopped its claims, left its production check unclosed and closed no pod.
+
 The pass finishes that close (`workflow.LeftPodClose`, `closeLeftPods`).
 A `legion.yaml` that still sets `runtime.kubernetes.idle_release` loads with a warning that the setting changes nothing, and the daemon reads nothing from the block.
 The pass takes no pod while the project is paused (`paused`, [Pausing a project](pausing-a-project.md#pausing-a-project)).
 
 **The close of a left pod.**
-The child's park or close was its one close: it stopped or closed each of its claims and deleted its Sandbox, and nothing of its running tree closes it again.
-Once a pod built again for it has no turn in progress, no delivery waiting for a role of it and no background work reported, the pass finishes that close:
+For a child that left the workflow, its park or close was its one close: it stopped or closed each of its claims and deleted its Sandbox, and nothing of its running tree closes it again.
+For a child parked while verifying, the pass's close is the only one.
+Once such a pod has no turn in progress, no delivery waiting for a role of it and no background work reported, the pass finishes the close:
 it stops each live claim and suspends the issue's Sandbox, which deletes it with the pod and the disk.
 Where a live claim stands, the pass first queues the workspace check alone, through that role's shim:
 a clean read queues the stops and the suspension, and a read that finds work, or fails, records a decline and keeps the pod under `unpushed_work` or `workspace_unread`, with the role told once.
@@ -18,6 +23,8 @@ Such a decline holds the pod until a start or a turn of a claim of the issue aft
 The daemon pushes and saves nothing.
 The stops and the suspension carry the newest turn start the pass read, so a turn that starts after the read leaves them without acting, and the next pass decides the close again with a read of its own.
 While that check waits on the lane, the pass holds the pod as its own act under way (`releasing`), which no record counts.
+The suspension of a parked child's Sandbox acts only while the child is still parked with no look open (`store.Store.IssueSuspension`), so a child moved back to work before then keeps its pod.
+A child moved back to work later starts its check's next look in a new pod.
 The close also keeps the pod while a role stop or a Sandbox suspension of the issue is still queued, or a look of the issue's production check or a retro after its close is open (`tree_not_live`);
 while the project is paused (`paused`); while a live claim is in a turn, starting or stopping (`in_turn`);
 while a stopped claim records a process (`unowned_claim_process`);
@@ -28,6 +35,7 @@ On Claude Code that is a backgrounded command or a background subagent, until th
 A turn that ends in a `StopFailure` or an operator's stop carries no task list, so a task owed there, and the background work that turn end keeps for a tool call it saw, hold until a later `Stop`, the task's notification, or two hours, the longest a backgrounded command may run in Claude Code 2.1.311 (`UNLISTED_TASK_SAFETY_BOUND_MS`).
 A background workflow or a remote subagent is not followed this way.
 On Oh My Pi it is any job, until the job manager no longer lists it among the results it owes (`delivery.pendingJobIds`).
+The pass passes over the pod of a child whose unclosed production check keeps it, and records no hold for it: for a child parked while verifying, a check with a look open, and for any other child, every unclosed check.
 Every other pod of an issue that has left the workflow, or whose tree lingers, is held as `tree_not_live` while its close is still to come or still running.
 When a tree starts lingering, it keeps a verifying member's production-check worker and any agent doing that member's retro.
 The member's last open check or retro queues teardown of its Sandbox when it ends and neither kind of work remains open.

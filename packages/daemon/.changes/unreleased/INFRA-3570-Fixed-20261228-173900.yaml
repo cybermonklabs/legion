@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+    The pod of a child issue parked in `backlog` or `icebox` while its production check waits is
+    now closed. The daemon's one-minute pass reads the pod's workspace first and keeps the pod when
+    it finds unpushed work or a look of the check is open. Before, the pod kept its CPU and memory
+    until someone deleted it. A check that resumes after the close starts in a new pod.
+time: 2026-12-28T17:39:00Z
+custom:
+    Issue: INFRA-3570

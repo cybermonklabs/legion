@@ -74,7 +74,7 @@ func InWorkflow(issue Issue) bool {
 }
 
 func VerificationParked(issue Issue) bool {
-	return issue.Phase == phase.Verifying && (issue.Status == "backlog" || issue.Status == "icebox")
+	return issue.Standing().VerificationParked()
 }
 
 func RunsAgain(issue Issue) bool {

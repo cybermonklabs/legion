@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -28,18 +29,22 @@ func (s *Store) IssueSuspension(ctx context.Context, project string, close Issue
 	err := ReadScoped(ctx, s.pool, "issue suspend", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		var issueGeneration, rootGeneration int64
 		var issuePhase, status string
-		var lingering bool
-		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation, root.linger_until is not null
+		var lingering, looking bool
+		err := tx.QueryRow(ctx, `select i.generation, i.phase, i.status, root.tree_generation, root.linger_until is not null,
+			exists (select 1 from production_checks pc where pc.issue = i.key and pc.closed_at is null and pc.look_open)
 			from issues i join issues root on root.key = i.tree where i.key = $1 and i.tree = $2`,
-			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering)
+			close.Issue, close.Tree).Scan(&issueGeneration, &issuePhase, &status, &rootGeneration, &lingering, &looking)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		leftDone := close.Issue != close.Tree && phase.Phase(issuePhase) == phase.Done && outOfWorkflow(status)
-		if uint64(issueGeneration) != close.IssueGeneration || uint64(rootGeneration) != close.TreeGeneration || !(lingering || leftDone) {
+		at := pods.Standing{Phase: phase.Phase(issuePhase), Status: status}
+		leftDone := at.Phase == phase.Done && outOfWorkflow(status)
+		readWhileParked := at.VerificationParked() && close.TurnStart != nil && !looking
+		left := close.Issue != close.Tree && (leftDone || readWhileParked)
+		if uint64(issueGeneration) != close.IssueGeneration || uint64(rootGeneration) != close.TreeGeneration || !(lingering || left) {
 			return nil
 		}
 		var restarted bool

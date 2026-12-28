@@ -12,6 +12,8 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -24,11 +26,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	t.Helper()
+	if parked {
+		return newLeftPodRigAt(t, phase.Done, "backlog")
+	}
+	return newLeftPodRigAt(t, phase.Implementing, "in_progress")
+}
+
+func newLeftPodRigAt(t *testing.T, at phase.Phase, status string) *idleRig {
+	t.Helper()
 	ctx := context.Background()
+	stopped := at != phase.Implementing
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
@@ -36,10 +48,10 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
 	parent := root.Key
 	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "child", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", Rank: "V", LastDispatchSeq: 1}
-	if parked {
-		child.Phase, child.Status, child.DispatchStatus = phase.Done, "backlog", "backlog"
+		Project: "LEGION", Tree: root.Key, Parent: &parent, Title: "child", Phase: at, Generation: 1,
+		Status: status, Rank: "V", LastDispatchSeq: 1}
+	if stopped {
+		child.DispatchStatus = status
 	}
 	putOutboxIssue(t, pool, records, root)
 	putOutboxIssue(t, pool, records, child)
@@ -57,7 +69,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 		Role: claim.RolePlanner, TreeEpoch: 1, Generation: 1, ServingGeneration: 1,
 		State: supervise.StateIdle, Session: "ses-planner", SessionFile: "/tmp/planner.jsonl",
 		PluginContract: api.DaemonAPIVersion()}
-	if parked {
+	if stopped {
 		stored.State = supervise.StateQueued
 	} else {
 		locator, err := rt.Spawn(ctx, runtime.SpawnSpec{Claim: token, Role: claim.RolePlanner})
@@ -298,6 +310,127 @@ func TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop(t *testing.T
 	if queued := rig.queuedBy(t, func() { idlePasses(rig) }); len(queued) != 0 {
 		t.Fatalf("the passes after the close queued %v, want nothing: the runtime holds no pod of the issue", queued)
 	}
+}
+
+func newUnclosedCheckRig(t *testing.T, status string, lookOpen bool) *idleRig {
+	t.Helper()
+	rig := newLeftPodRigAt(t, phase.Verifying, status)
+	check := openCheck(rig.issue, "a-merged-commit")
+	check.LookOpen = lookOpen
+	putProductionCheck(t, rig.pool, rig.issues, check)
+	return rig
+}
+
+func readQueued(t *testing.T, rig *idleRig) {
+	t.Helper()
+	if queued := rig.queuedBy(t, func() { idlePasses(rig) }); !slices.Equal(queued, []string{"issue_bundle"}) {
+		t.Fatalf("the pass queued %v, want the workspace check alone", queued)
+	}
+	if launcherReads(rig) != 0 || len(rig.rt.teardownsAsked()) != 0 {
+		t.Fatal("the pass itself read the workspace or took the pod, want both left to the lane")
+	}
+}
+
+func TestAParkedVerifyingChildsPodClosesAfterItsRead(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			rig := newUnclosedCheckRig(t, status, false)
+			readQueued(t, rig)
+			rig.drain(t)
+			if reads := launcherReads(rig); reads != 1 {
+				t.Fatalf("the pod's launcher read the workspace %d times, want once before the close", reads)
+			}
+			if _, suspended := rig.rt.reads(); suspended != 1 {
+				t.Fatalf("Sandbox teardowns the store authorized = %d, want the one that takes the pod", suspended)
+			}
+			if left := rig.rows(t); len(left) != 0 {
+				t.Fatalf("rows left after the close = %v, want none", left)
+			}
+			if check := readProductionCheck(t, rig.pool, rig.issues, rig.issue.Key); !check.Open() {
+				t.Fatalf("the check after the close = %+v, want it unclosed for the resume", check)
+			}
+		})
+	}
+}
+
+func TestAVerifyingChildsPodStaysWhileItsCheckNeedsIt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, status string
+		lookOpen     bool
+	}{
+		{name: "parked with a look open", status: "backlog", lookOpen: true},
+		{name: "in the workflow with its check unclosed", status: "testing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newUnclosedCheckRig(t, tc.status, tc.lookOpen)
+			for range idleRigPasses {
+				if queued := rig.queuedBy(t, func() { idlePasses(rig) }); len(queued) != 0 {
+					t.Fatalf("the pass queued %v, want nothing", queued)
+				}
+				rig.drain(t)
+			}
+			if asked := rig.rt.teardownsAsked(); len(asked) != 0 {
+				t.Fatalf("teardowns asked = %v, want none", asked)
+			}
+		})
+	}
+}
+
+func TestAParkedVerifyingChildsPodStaysWithUnpushedWork(t *testing.T) {
+	t.Parallel()
+	rig, publisher := noRoleRigOver(t, newUnclosedCheckRig(t, "backlog", false))
+	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
+	keptOverPasses(t, rig, publisher, func() { idlePasses(rig) }, workflow.IdleHoldUnownedUnpushedWork.String(), idleRigUnpushed.Commits[0])
+	if rows := rig.rows(t); slices.Contains(rows, "issue_suspend") {
+		t.Fatalf("rows left after the passes = %v, want no Sandbox suspension queued", rows)
+	}
+}
+
+func resumeParkedCheck(t *testing.T, rig *idleRig) {
+	t.Helper()
+	engine := workflow.New(rig.issues, workflow.Config{Project: "legion", Steps: config.DesignGateRootIssues.Steps(),
+		ProductionCheckRole: claim.RoleImplementer}, quietLogger(), workflowtest.Core)
+	if _, err := intake.ApplyFact(context.Background(), rig.pool, "dispatch", "resume-parked-check", intake.DispatchIssue{
+		Key: rig.issue.Key, Seq: 2, Type: "issue.updated", Status: "todo", Title: rig.issue.Title, Parent: rig.issue.Tree, Rank: rig.issue.Rank,
+		DaemonActor: true, Requester: claim.RoleController, StatusMoveSeq: 2}, engine); err != nil {
+		t.Fatalf("resume %s: %v", rig.issue.Key, err)
+	}
+	if rows := rig.rows(t); !slices.Contains(rows, "check_wake") {
+		t.Fatalf("rows after the resume = %v, want the check's wake named again", rows)
+	}
+}
+
+func TestAResumedVerifyingChildKeepsThePodItsCloseHadStartedToTake(t *testing.T) {
+	t.Parallel()
+	t.Run("resumed before the read", func(t *testing.T) {
+		rig := newUnclosedCheckRig(t, "backlog", false)
+		readQueued(t, rig)
+		resumeParkedCheck(t, rig)
+		rig.runRow(t, "issue_bundle", "")
+		if rows := rig.rows(t); slices.Contains(rows, "issue_suspend") {
+			t.Fatalf("rows after the read = %v, want no Sandbox suspension of the resumed child", rows)
+		}
+		if asked := rig.rt.teardownsAsked(); len(asked) != 0 {
+			t.Fatalf("teardowns asked = %v, want none", asked)
+		}
+	})
+
+	t.Run("resumed between the read and the suspension", func(t *testing.T) {
+		rig := newUnclosedCheckRig(t, "backlog", false)
+		readQueued(t, rig)
+		rig.runRow(t, "issue_bundle", "")
+		if rows := rig.rows(t); !slices.Equal(rows, []string{"issue_suspend"}) {
+			t.Fatalf("rows after the clean read = %v, want the Sandbox suspension alone", rows)
+		}
+		resumeParkedCheck(t, rig)
+		rig.runRow(t, "issue_suspend", "")
+		if _, suspended := rig.rt.reads(); suspended != 0 || rig.rt.refusals() != 1 {
+			t.Fatalf("Sandbox teardowns the store authorized = %d and refused = %d, want the one refused: the resumed check runs in that pod",
+				suspended, rig.rt.refusals())
+		}
+	})
 }
 
 func TestAPodClosedBetweenThePassReadsIsNotClosedAgain(t *testing.T) {

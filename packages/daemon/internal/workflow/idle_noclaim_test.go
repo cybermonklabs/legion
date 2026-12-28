@@ -212,6 +212,40 @@ func leftChild() pods.IdleView {
 	return v
 }
 
+func TestTheCloseOfAParkedVerifyingChildsPod(t *testing.T) {
+	t.Parallel()
+	parkedChild := func(change func(v *pods.IdleView)) pods.IdleView {
+		v := leftChild()
+		v.Phase, v.Status, v.CheckOpen = phase.Verifying, "backlog", true
+		v.Claims[0].State = supervise.StateQueued
+		change(&v)
+		return v
+	}
+	for _, tc := range []struct {
+		name string
+		view pods.IdleView
+		want IdleHold
+	}{
+		{name: "in backlog", view: parkedChild(func(*pods.IdleView) {})},
+		{name: "in icebox", view: parkedChild(func(v *pods.IdleView) { v.Status = "icebox" })},
+		{name: "a look open", view: parkedChild(func(v *pods.IdleView) { v.CheckLookOpen = true }), want: IdleHoldTreeNotLive},
+		{name: "a retro open", view: parkedChild(func(v *pods.IdleView) { v.RetroHolds = true }), want: IdleHoldTreeNotLive},
+		{name: "a role stop queued", view: parkedChild(func(v *pods.IdleView) { v.RoleStopQueued = true }), want: IdleHoldTreeNotLive},
+		{name: "a suspension queued", view: parkedChild(func(v *pods.IdleView) { v.IssueSuspendQueued = true }), want: IdleHoldTreeNotLive},
+		{name: "still in the workflow", view: parkedChild(func(v *pods.IdleView) { v.Status = "testing" }), want: IdleHoldTreeNotLive},
+		{name: "a tree root", view: parkedChild(func(v *pods.IdleView) { v.Tree = v.Issue }), want: IdleHoldTreeNotLive},
+		{name: "the project paused", view: parkedChild(func(v *pods.IdleView) { v.Paused = true }), want: IdleHoldPaused},
+		{name: "a delivery waiting", view: parkedChild(func(v *pods.IdleView) { v.Waiting = true }), want: IdleHoldDelivery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := LeftPodClose(tc.view, idleNow)
+			if closes := tc.want == IdleHoldNone; got.Hold != tc.want || got.Close != closes || got.Read != closes {
+				t.Fatalf("decision = %+v, want hold %s and a read before the close only where nothing holds", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestTheCloseOfALeftPodReadsTheWorkspaceOfALiveRoleFirst(t *testing.T) {
 	t.Parallel()
 	standing := pods.IdleDecline{At: idleNow.Add(-30 * time.Minute), Reason: pods.DeclineUnpushedWork}

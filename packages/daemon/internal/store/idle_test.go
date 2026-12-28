@@ -873,6 +873,88 @@ func TestStandsForUnstartedClaim(t *testing.T) {
 	}
 }
 
+func TestTheStoreReadsTheParkedStateTheRecordReads(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	statuses := append(slices.Clone(record.OutOfWorkflowStatuses), "todo", "in_progress", "testing", "needs_review", "retro")
+	var parked []string
+	for _, at := range []phase.Phase{phase.Implementing, phase.Merging, phase.Verifying, phase.Held, phase.Done} {
+		for _, status := range statuses {
+			var stored bool
+			if err := st.Pool().QueryRow(ctx, `select `+pods.VerificationParkedSQL("i")+` from (values ($1::text, $2::text)) i (phase, status)`,
+				string(at), status).Scan(&stored); err != nil {
+				t.Fatalf("read whether %s at %s is parked: %v", at, status, err)
+			}
+			if want := record.VerificationParked(record.Issue{Phase: at, Status: status}); stored != want {
+				t.Errorf("the store reads %s at %s as parked %t, and the record %t", at, status, stored, want)
+			}
+			if stored {
+				parked = append(parked, string(at)+" "+status)
+			}
+		}
+	}
+	if want := []string{"verifying icebox", "verifying backlog"}; !slices.Equal(parked, want) {
+		t.Fatalf("the parked states = %v, want %v", parked, want)
+	}
+}
+
+func TestLeftPodsListsAParkedVerifyingChildWhoseCheckHasNoLookOpen(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	openRunningTree(t, st)
+	var want []string
+	for _, child := range []struct {
+		key, status   string
+		at            phase.Phase
+		checked, look bool
+		listed        bool
+	}{
+		{key: "LEGION-301", at: phase.Verifying, status: "backlog", checked: true, listed: true},
+		{key: "LEGION-302", at: phase.Verifying, status: "icebox", checked: true, listed: true},
+		{key: "LEGION-303", at: phase.Verifying, status: "backlog", listed: true},
+		{key: "LEGION-304", at: phase.Verifying, status: "backlog", checked: true, look: true},
+		{key: "LEGION-305", at: phase.Verifying, status: "testing", checked: true},
+		{key: "LEGION-306", at: phase.Done, status: "done", listed: true},
+		{key: "LEGION-307", at: phase.Done, status: "done", checked: true},
+	} {
+		parent := rootIssue
+		putRunIssue(t, st, record.Issue{Key: child.key, Tree: rootIssue, Parent: &parent, Project: "LEGION", Title: child.key,
+			Phase: child.at, Generation: 1, Status: child.status, Rank: "B", LastDispatchSeq: 1})
+		token, err := claim.NewToken("legion", child.key, claim.RoleImplementer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.PutClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: child.key,
+			Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, State: supervise.StateQueued}); err != nil {
+			t.Fatalf("seed the stopped implementer of %s: %v", child.key, err)
+		}
+		if child.checked {
+			seedUnclosedCheck(t, st, child.key, child.look)
+		}
+		if child.listed {
+			want = append(want, child.key)
+		}
+	}
+	got, err := st.LeftPods(ctx, "LEGION", "legion", record.OutOfWorkflowStatuses)
+	if err != nil {
+		t.Fatalf("LeftPods: %v", err)
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("LeftPods = %v, want %v", got, want)
+	}
+}
+
+func seedUnclosedCheck(t *testing.T, st *Store, issue string, look bool) {
+	t.Helper()
+	if _, err := st.Pool().Exec(context.Background(), `insert into production_checks
+		(issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at, looks, look_open)
+		values ($1, 'LEGION', $2, 'acme/widgets', 304, 'abc', now(), now() + interval '336 hours', 1, $3)`, issue, rootIssue, look); err != nil {
+		t.Fatalf("seed the unclosed production check of %s: %v", issue, err)
+	}
+}
+
 func TestASlotWaitFollowsTheQueuedTasksOwnRunAndClaim(t *testing.T) {
 	t.Parallel()
 	const reviewer claim.Token = "legion-legion-legion-208-reviewer-2"

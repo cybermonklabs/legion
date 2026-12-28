@@ -271,6 +271,18 @@ func (s Standing) InWorkflow(outOfWorkflow func(status string) bool) bool {
 	return !outOfWorkflow(s.Status) && s.Phase != phase.Done
 }
 
+var parkedStatuses = []string{"backlog", "icebox"}
+
+var parkedStatusSQL = builtSQL("'" + strings.Join(parkedStatuses, "', '") + "'")
+
+func (s Standing) VerificationParked() bool {
+	return s.Phase == phase.Verifying && slices.Contains(parkedStatuses, s.Status)
+}
+
+func VerificationParkedSQL(issue string) string {
+	return `(` + issue + `.phase = '` + string(phase.Verifying) + `' and ` + issue + `.status in (` + string(parkedStatusSQL) + `))`
+}
+
 func InWorkflowNotLingering(issue, root Standing, outOfWorkflow func(status string) bool) bool {
 	check := issue.CheckOpen && (issue.Phase == phase.Verifying || !issue.InWorkflow(outOfWorkflow))
 	return check || issue.RetroHolds || issue.live(outOfWorkflow) && root.live(outOfWorkflow)

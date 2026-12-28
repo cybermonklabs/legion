@@ -22,8 +22,12 @@ import (
 
 func noRoleRig(t *testing.T, parked bool) (*idleRig, *outboxPublisher) {
 	t.Helper()
+	return noRoleRigOver(t, newLeftPodRig(t, parked))
+}
+
+func noRoleRigOver(t *testing.T, rig *idleRig) (*idleRig, *outboxPublisher) {
+	t.Helper()
 	ctx := context.Background()
-	rig := newLeftPodRig(t, parked)
 	publisher := &outboxPublisher{}
 	rig.runner.notices = publisher
 	if _, err := rig.pool.Exec(ctx, `update claims set state = 'failed', locator = null
