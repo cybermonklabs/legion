@@ -1921,7 +1921,7 @@
       "protocol": "This model covers the mark that an owner sets on a suspended agent's session, the answers of fan-out and the role service to it, and what each reader concludes from it after a pause, a stop or a loss of a store.",
       "owner": "INFRA-9512",
       "dir": "tests/models/suspended-marks",
-      "code": ["packages/envoy/listenerwire/native/marks.go"],
+      "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
       "quint": {
         "main": "suspended_marks.qnt",
         "module": "suspended_marks",
@@ -2224,7 +2224,7 @@
       "protocol": "This instance of the suspended-marks model is searched whole: one session, two suspends, an owner's process and its successor, one message and one loss of the store of marks.",
       "owner": "INFRA-9512",
       "dir": "tests/models/suspended-marks",
-      "code": ["packages/envoy/listenerwire/native/marks.go"],
+      "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
       "quint": {
         "main": "suspended_marks_small.qnt",
         "module": "suspended_marks_small",

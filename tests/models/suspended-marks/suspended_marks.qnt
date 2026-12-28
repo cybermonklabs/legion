@@ -71,8 +71,9 @@ module suspended_marks {
     // Ghosts. broken names each property that a step broke; seen names each situation reached.
     // cut is when the present mark was written, since when a session last began to be kept, freed
     // whether an end or an operator let its roles go, used every id a store held, gap whether mail was
-    // lost that the agent has not heard of, owed the agents that a loss starts, and quiet and lostWakes
-    // the sessions whose confirmed mark or "waits since" the servers lost without a word.
+    // lost that the agent has not heard of, owed the agents that a loss starts, quiet the sessions
+    // whose confirmed mark the servers lost without a word, or an end that such a loss let through
+    // took away, until the next mark, and lostWakes those whose "waits since" was lost so.
     broken: Set[str], seen: Set[str], cut: str -> int, since: str -> int, freed: str -> bool,
     used: Set[(int, str, int)], gap: str -> bool, owed: Set[str], quiet: Set[str], lostWakes: Set[str],
   }
@@ -126,11 +127,14 @@ module suspended_marks {
   pure def putStands(x: World, s: str, id: int, gen: int): World = {
     val key = (x.ids.get("marks"), s, id)
     val y = breaks(x, "endHolds", x.marks.get(s).st == "ended" and x.used.contains(key))
-    putMark({ ...y, used: y.used.union(Set(key)), cut: y.cut.set(s, y.serial + 1), freed: y.freed.set(s, false) },
-      s, { st: "stands", id: id, gen: gen, rev: 0 })
+    putMark({ ...y, used: y.used.union(Set(key)), cut: y.cut.set(s, y.serial + 1), freed: y.freed.set(s, false),
+      quiet: y.quiet.exclude(Set(s)) }, s, { st: "stands", id: id, gen: gen, rev: 0 })
   }
   pure def putEnded(x: World, s: str, mark: Mark, reason: str): World = {
-    putMark({ ...x, freed: x.freed.set(s, reason != "resumed") }, s, { ...mark, st: "ended" })
+    val now = x.marks.get(s)
+    val hitsAnother = now.rev == mark.rev and now.id != mark.id
+    putMark({ ...x, freed: x.freed.set(s, reason != "resumed"),
+      quiet: if (hitsAnother) x.quiet.union(Set(s)) else x.quiet }, s, { ...mark, st: "ended" })
   }
 
   // ---- The owner. Its record is durable, and each change of it is one conditional write.

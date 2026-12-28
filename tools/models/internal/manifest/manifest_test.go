@@ -423,6 +423,15 @@ func TestCIPartsDivideTheScriptedFaults(t *testing.T) {
 		})
 	}
 	f.valid(1)
+	whole := f.load().Models()[0]
+	leg, _ := whole.Depths["ci"].Leg("scripted")
+	var names []string
+	for _, fault := range leg.Select(whole).Faults {
+		names = append(names, fault.Name)
+	}
+	if !slices.Equal(names, []string{"one", "two"}) {
+		t.Errorf("a scripted part without members runs the faults %v, want each", names)
+	}
 
 	second := fields{"name": "scripted-two", "part": "scripted", "members": []string{"two"}}
 	f.depth("ci")["legs"] = append(slices.Clone(legs), second)

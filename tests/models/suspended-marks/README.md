@@ -64,7 +64,10 @@ The search looks at that state in every sixteenth step.
 
 - **A mark that the servers lost without a word.**
   A soft claim can take the role until the owner's next pass, or until the owner starts.
-  The model names these sessions in `quiet`.
+  Such a loss also gives the lost mark's number out again.
+  Where an older process of the owner was about to end the lost mark, its end can take the new mark away.
+  A soft claim can take the role then until the owner has started the agent again.
+  The model names the sessions of both cases in `quiet`, until their next mark.
 
 - **A claim that read the mark before it was written, on an agent that was silent already.**
   `since` holds when the session's mark began to count.
@@ -119,7 +122,7 @@ The third case that the design accepts, a loss of the role service's leases toge
 
 - A value that a server cannot read.
   A reader stops there, so the owner takes every key that did not come for unknown and freezes no agent, and fan-out compares with the leader's list of keys.
-  The tests of `packages/envoy/marks/markstore` show both against a real server.
+  The tests of `packages/envoy/marks/markstore` show the second against a real server.
 
 ## Faults
 

@@ -19,6 +19,15 @@ module suspended_marks_owner_test {
     .then(ends("Q")).then(freezes("Q")).then(steps("P", 2)).then(claims)
     .expect(markedKeepsRole)
 
+  // The servers lose the first mark without a word, and Q's new mark gets its number. So P's end takes Q's
+  // mark away, which the design accepts until the next mark. The new mark itself counts as any other.
+  run endAfterAQuietLossTest = from(late).then(steps("P", 2)).then(do(loseQuietly(w, "a"))).then(hearsAll("Q")).then(freezes("Q"))
+    .expect(w.quiet == Set() and kept(w, "a"))
+    .then(steps("P", 1))
+    .expect(w.quiet == Set("a") and not(kept(w, "a")))
+    .then(claims)
+    .expect(markedKeepsRole)
+
   // P has heard both answers. Before it freezes the agent, Q gives the suspend up and ends the mark.
   run freezeByAnOldProcessTest = from(marked).then(answers("F")).then(hearsAll("P")).then(do(freeze(w, "P")))
     .then(hearsAll("Q")).then(gives("Q")).then(ends("Q")).then(steps("P", 1)).then(claims)
