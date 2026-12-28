@@ -84,9 +84,7 @@ func (m *roomMetrics) observeRoundTrip(received time.Time, applied bool) {
 	if applied {
 		series, outcome = m.applied, roundTripApplied
 	}
-	if series != nil {
-		series.Observe(returned.Sub(received).Seconds())
-	}
+	_ = series
 	if m.roundTripped != nil {
 		m.roundTripped(received, returned, outcome)
 	}
