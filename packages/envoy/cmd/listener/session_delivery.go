@@ -202,6 +202,10 @@ var sessionAckWaitBuild string
 
 var listenerSessionAckWait = listenerBuildDuration("sessionAckWaitBuild", sessionAckWaitBuild, 0)
 
+var sessionPullStallBuild string
+
+var listenerSessionPullStall = listenerBuildDuration("sessionPullStallBuild", sessionPullStallBuild, 0)
+
 func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
 	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(),
 		append([]bus.ConnectOption{bus.WithConsumerNames(stream.ConsumerNames())}, options...)...)
@@ -210,6 +214,9 @@ func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stre
 	}
 	if listenerSessionAckWait > 0 {
 		consumers.SetAckWait(listenerSessionAckWait)
+	}
+	if listenerSessionPullStall > 0 {
+		consumers.SetPullStall(listenerSessionPullStall)
 	}
 	consumers.SetNarrowed(func(sessionID string, passedOver map[string]uint64, confirmed bool) {
 		topics := slices.Sorted(maps.Keys(passedOver))

@@ -160,6 +160,25 @@ func requireStillPending(t *testing.T, consumers *bus.SessionConsumers, sessionI
 	})
 }
 
+func endsARelayRunOf(line, sessionID string) bool {
+	if strings.Contains(line, `"msg":"session relays follow the durable binding"`) {
+		return strings.Contains(line, `"relaying":false`)
+	}
+	if !strings.Contains(line, `"session_id":"`+sessionID+`"`) {
+		return false
+	}
+	for _, message := range []string{
+		`"msg":"session relay lost its NATS connection`,
+		`"msg":"session relay pull ended; restarting at the ack floor"`,
+		`"msg":"session relay could not publish a frame; restarting at the ack floor"`,
+	} {
+		if strings.Contains(line, message) {
+			return true
+		}
+	}
+	return strings.Contains(line, `"msg":"session relay stopped; `) && !strings.Contains(line, `"reason":"new_epoch"`)
+}
+
 func TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testing.T) {
 	t.Parallel()
 	testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t, false)
@@ -173,7 +192,7 @@ func TestAnotherSessionsDoneStillDeliversAfterALateFrameFromThePreviousEpoch(t *
 func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testing.T, lateFrame bool) {
 	t.Helper()
 	s1, s2 := newSessionUser(t, "ses_one_"), newSessionUser(t, "ses_two_")
-	uri, listenerURI, listener := startSessionGrantHub(t, secondListenerBinary(t), "relay-reply-sessions", s1, s2)
+	uri, listenerURI, listener := startSessionGrantHub(t, heldSessionWaitsListenerBinary(t), "relay-reply-sessions", s1, s2)
 	consumers := observeConsumers(t, listenerURI)
 	publisher := connectPublisher(t, listenerURI)
 	one := startSessionStandInOn(t, s1.connect(t, uri), s1.id, answerDone)
@@ -295,6 +314,7 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 
 	awaitSessionConsumerStored(t, publisher.Conn, s2.id)
 	newest(heldFrame)
+	registered := len(listener.Output.String())
 	registerAsTheClientDoes(t, listener.port, consumerRegistration(s2.id, "epoch-2"))
 	if lateFrame {
 		testwait.Until(t, "the listener to log new_epoch for "+s2.id, func() (string, bool) {
@@ -317,36 +337,46 @@ func testAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt(t *testi
 		t.Logf("the first frame after the listener logged new_epoch for %s is the held epoch-1 frame, with reply subject %s", s2.id, again.msg.Reply)
 	}
 	two.reply(again, bus.RelayReplyDone)
-	answeredAfter := 0
-	last := "no read of the consumer answered"
-	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold 0 pending ack with everything through %d acked", s2.id, heldFrame.seq), func() (string, bool) {
-		for {
-			select {
-			case next := <-two.frames:
-				requireFrames(t, []relayedFrame{next}, held)
-				two.reply(next, bus.RelayReplyDone)
-				answeredAfter++
-			default:
-				info, err := consumers.Info(ctx, s2.id)
-				if errors.Is(err, bus.ErrSessionConsumerNotFound) {
-					last = "no consumer yet"
-					return last, false
-				}
-				if err != nil {
-					if testwait.PastGiveUp(ctx) {
-						return fmt.Sprintf("%s; the next read of the consumer had no answer by the give-up: %v", last, err), false
-					}
-					t.Fatalf("read the consumer of %s: %v", s2.id, err)
-				}
-				last = fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream)
-				return last, info.NumAckPending == 0 && info.AckFloor.Stream >= heldFrame.seq
+	if lateFrame {
+		live := two.receive(t, 1)[0]
+		requireFrames(t, []relayedFrame{live}, held)
+		if live.msg.Reply == lateReply {
+			t.Fatalf("the frame of %s received after the held epoch-1 frame carries reply subject %s, the held epoch-1 frame's reply subject %s; want the epoch-2 frame under a new token",
+				s2.id, live.msg.Reply, lateReply)
+		}
+		two.reply(live, bus.RelayReplyDone)
+	}
+	runEnds := func() string {
+		var ends []string
+		for line := range strings.SplitSeq(listener.Output.String()[registered:], "\n") {
+			if endsARelayRunOf(line, s2.id) {
+				ends = append(ends, line)
 			}
 		}
-	})
-	if lateFrame && answeredAfter == 0 {
-		t.Fatalf("the consumer of %s holds the event at seq %d acknowledged with no frame answered after the held epoch-1 frame %s",
-			s2.id, heldFrame.seq, lateReply)
+		if len(ends) == 0 {
+			return "the listener's output after the epoch-2 registration holds no line that ends or restarts a run of " + s2.id
+		}
+		return "the listener's lines after the epoch-2 registration that end or restart a run of " + s2.id + ":\n" + strings.Join(ends, "\n")
 	}
+	last := "no read of the consumer answered"
+	testwait.Until(t, fmt.Sprintf("the consumer of %s to hold 0 pending ack with everything through %d acked", s2.id, heldFrame.seq), func() (string, bool) {
+		info, err := consumers.Info(ctx, s2.id)
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			last = "no consumer yet"
+			return last + "; " + runEnds(), false
+		}
+		if err != nil {
+			if testwait.PastGiveUp(ctx) {
+				return fmt.Sprintf("%s; the next read of the consumer had no answer by the give-up: %v; %s", last, err, runEnds()), false
+			}
+			t.Fatalf("read the consumer of %s: %v", s2.id, err)
+		}
+		last = fmt.Sprintf("%d pending ack, ack floor %d", info.NumAckPending, info.AckFloor.Stream)
+		if info.NumAckPending == 0 && info.AckFloor.Stream >= heldFrame.seq {
+			return last, true
+		}
+		return last + "; " + runEnds(), false
+	})
 
 	if got := s1.refusals(); !slices.Equal(got, []string{refusedSubject}) {
 		t.Fatalf("the server refused s1 publishes to %v, want only s2's reply subject %s", got, refusedSubject)

@@ -114,6 +114,7 @@ type SessionConsumers struct {
 	inactiveThreshold          time.Duration
 	maxAckPending              int
 	pullExpires, pullHeartbeat time.Duration
+	pullStall                  time.Duration
 	pullClock                  clock.Clock
 	logger                     *slog.Logger
 	pendingMu                  sync.Mutex
@@ -229,6 +230,8 @@ func (s *SessionConsumers) SetPullObserver(observer PullObserver) {
 }
 
 func (s *SessionConsumers) SetAckWait(wait time.Duration) { s.ackWait = wait }
+
+func (s *SessionConsumers) SetPullStall(stall time.Duration) { s.pullStall = stall }
 
 func (s *SessionConsumers) SetBeforeNextPull(hold func(sessionID string)) {
 	s.pendingMu.Lock()
