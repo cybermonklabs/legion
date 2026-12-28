@@ -399,6 +399,15 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.True(t, dispatch.InputProperties["nativeRemovalStep"].Plain)
 	require.False(t, dispatch.InputProperties["nativeRemovalStep"].Secret)
 	require.NotContains(t, dispatch.RequiredInputs, "nativeRemovalStep")
+	for input, typ := range map[string]string{
+		"meaningGraphBuildMemory": "string", "meaningGraphBuildCpus": "integer", "meaningGraphBuildWorkers": "integer",
+		"meaningVectorArms": "boolean", "meaningPrewarmScope": "string", "meaningPrewarmSessions": "integer",
+	} {
+		require.Equal(t, typ, dispatch.InputProperties[input].Type, input)
+		require.True(t, dispatch.InputProperties[input].Plain, input)
+		require.False(t, dispatch.InputProperties[input].Secret, input)
+		require.NotContains(t, dispatch.RequiredInputs, input)
+	}
 	existingCluster := dispatch.InputProperties["existingCluster"]
 	require.Equal(t, "#/types/envoy-infra:gcp:DispatchCluster", existingCluster.Ref)
 	require.False(t, existingCluster.Secret)

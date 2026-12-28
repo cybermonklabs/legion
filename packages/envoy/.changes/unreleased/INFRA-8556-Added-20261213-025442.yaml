@@ -56,8 +56,9 @@ body: |-
   hnsw.max_scan_tuples does not help, and re-embeds beside a live vector cost none. No part of
   the server rebuilds a graph. pg_prewarm is created where the login may (Cloud SQL's dispatch login);
   elsewhere a superuser creates it, or every graph stays cold.
-  Shared buffers must hold the graphs and the set the prewarm reads beside them. Do not deploy to
-  production before the embeddings cleanup and the 104 GiB database tier.
+  Shared buffers must hold the graphs and the set the prewarm reads beside them. Do not unpause the
+  vector fill or turn the switch on in production before the embeddings cleanup and the 104 GiB
+  database tier. A deploy with the switch off and the fill paused builds no graph.
 time: 2026-12-13T02:54:42Z
 custom:
     Issue: INFRA-8556
