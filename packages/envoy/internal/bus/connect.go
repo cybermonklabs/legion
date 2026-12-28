@@ -390,7 +390,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		select {
 		case connected := <-result:
 			if connected.err == nil && oneByOne {
-				return withServers(connected.conn, urls)
+				return withServers(connected.conn, natsurl.Named(urls))
 			}
 			if connected.err == nil {
 				return connected.conn, nil

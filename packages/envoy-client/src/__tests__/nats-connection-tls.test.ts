@@ -12,8 +12,11 @@ afterEach(async () => {
   for (const hub of hubs.splice(0)) hub.stop();
 });
 
-function hubWithoutTls(): { readonly address: string; readonly connects: () => number } {
-  const hub = startAuthHub();
+function hubWithoutTls(info: Readonly<Record<string, unknown>> = {}): {
+  readonly address: string;
+  readonly connects: () => number;
+} {
+  const hub = startAuthHub(true, info);
   hubs.push(hub);
   return { address: new URL(hub.url).host, connects: hub.connects };
 }
@@ -37,6 +40,16 @@ test.each(["tls", "TLS"])(
   async (scheme) => {
     const hub = hubWithoutTls();
     const dialed = await dial([`${scheme}://${hub.address}`]);
+    expect(hub.connects()).toBe(0);
+    expect(dialed.error?.code).toBe("SERVER_OPT_NA");
+  }
+);
+
+test.each([1, "true", {}])(
+  "a tls:// server that says tls_available is %p, and starts no TLS, is sent no CONNECT",
+  async (tlsAvailable) => {
+    const hub = hubWithoutTls({ tls_available: tlsAvailable });
+    const dialed = await dial([`tls://${hub.address}`]);
     expect(hub.connects()).toBe(0);
     expect(dialed.error?.code).toBe("SERVER_OPT_NA");
   }

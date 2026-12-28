@@ -3,6 +3,7 @@ package logindb_test
 import (
 	"context"
 	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,8 +72,10 @@ func TestTheTablesStandInTheOneSchemaOfTheAddress(t *testing.T) {
 		_, err := logindb.Open(t.Context(), setting, at(searchPath), time.Minute)
 		require.ErrorContains(t, err, setting, "the search_path %q", searchPath)
 	}
-	_, err = logindb.Open(t.Context(), setting, at("example_login")+"&SEARCH_PATH=example_login", time.Minute)
-	require.ErrorContains(t, err, "more than once")
+	for _, twice := range []string{"&SEARCH_PATH=example_login", "&idle_in_transaction_session_timeout=1&IDLE_IN_TRANSACTION_SESSION_TIMEOUT=1"} {
+		_, err = logindb.Open(t.Context(), setting, at("example_login")+twice, time.Minute)
+		require.ErrorContains(t, err, "more than once", twice)
+	}
 }
 
 func TestOpenAsksNothingOfTheDatabase(t *testing.T) {
@@ -210,12 +213,27 @@ func TestEveryCopyWaitsBehindASilentMigrationUntilItsConnectionIsEndedOnTheServe
 	require.Error(t, testwait.Receive(t, "the first copy's migration to end", firstEnded))
 }
 
+func spelled(params map[string]string, name string) map[string]string {
+	found := map[string]string{}
+	for given, value := range params {
+		if strings.EqualFold(given, name) {
+			found[given] = value
+		}
+	}
+	return found
+}
+
 func TestTheServerEndsASilentMigrationByItself(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.DatabaseURL(t)
-	var limit string
-	require.NoError(t, open(t, databaseURL).Pool.QueryRow(t.Context(), `show idle_in_transaction_session_timeout`).Scan(&limit))
-	require.Equal(t, "1min", limit, "the time that the server gives a connection that says nothing within a transaction")
+	for named, want := range map[string]string{"": "1min", "&IDLE_IN_TRANSACTION_SESSION_TIMEOUT=90000": "90s"} {
+		login := open(t, databaseURL+named)
+		var limit string
+		require.NoError(t, login.Pool.QueryRow(t.Context(), `show idle_in_transaction_session_timeout`).Scan(&limit))
+		require.Equal(t, want, limit, "the time that the server gives a connection that says nothing within a transaction, with %q in the address", named)
+		require.Equal(t, map[string]string{"idle_in_transaction_session_timeout": login.Pool.Config().ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"]},
+			spelled(login.Pool.Config().ConnConfig.RuntimeParams, "idle_in_transaction_session_timeout"), "the setting goes out once")
+	}
 
 	address, silent, endRelay := silentFrom(t, databaseURL+"&idle_in_transaction_session_timeout=2000", "create table session_paths")
 	defer endRelay()

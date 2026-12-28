@@ -136,7 +136,10 @@ interface AuthHubSocket {
   decided: boolean;
 }
 
-export function startAuthHub(withNonce = true): AuthHub {
+export function startAuthHub(
+  withNonce = true,
+  info: Readonly<Record<string, unknown>> = {}
+): AuthHub {
   let admitting = true;
   const answered: AuthHubAnswer[] = [];
   const admitted = new Set<Socket<AuthHubSocket>>();
@@ -150,7 +153,10 @@ export function startAuthHub(withNonce = true): AuthHub {
       open(socket) {
         socket.data = { buffered: "", name: "", token: "", decided: false };
         socket.write(
-          infoLine(server.port, withNonce ? { nonce: randomBytes(12).toString("base64url") } : {})
+          infoLine(server.port, {
+            ...(withNonce ? { nonce: randomBytes(12).toString("base64url") } : {}),
+            ...info,
+          })
         );
       },
       data(socket, chunk) {

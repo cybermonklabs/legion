@@ -8,6 +8,6 @@
  			pool.ConnConfig.ConnectTimeout = dial
  		}
 -		leaveDeadConnections(pool)
- 		if _, set := pool.ConnConfig.RuntimeParams[idleInTransactionSetting]; !set {
- 			pool.ConnConfig.RuntimeParams[idleInTransactionSetting] = strconv.FormatInt(idleInTransaction.Milliseconds(), 10)
- 		}
+ 		params := pool.ConnConfig.RuntimeParams
+ 		if _, fault = pinParam(setting, params, idleInTransactionSetting, strconv.FormatInt(idleInTransaction.Milliseconds(), 10)); fault == nil {
+ 			schema, fault = pinSchema(setting, params)

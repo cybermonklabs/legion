@@ -239,10 +239,10 @@ func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, 
 			pool.ConnConfig.ConnectTimeout = dial
 		}
 		leaveDeadConnections(pool)
-		if _, set := pool.ConnConfig.RuntimeParams[idleInTransactionSetting]; !set {
-			pool.ConnConfig.RuntimeParams[idleInTransactionSetting] = strconv.FormatInt(idleInTransaction.Milliseconds(), 10)
+		params := pool.ConnConfig.RuntimeParams
+		if _, fault = pinParam(setting, params, idleInTransactionSetting, strconv.FormatInt(idleInTransaction.Milliseconds(), 10)); fault == nil {
+			schema, fault = pinSchema(setting, params)
 		}
-		schema, fault = pinSchema(setting, pool.ConnConfig.RuntimeParams)
 	})...)
 	if err != nil {
 		return nil, err
@@ -257,19 +257,29 @@ func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, 
 }
 
 func pinSchema(setting string, params map[string]string) (string, error) {
-	schema, named := defaultSchema, 0
-	for name, value := range params {
-		if strings.EqualFold(name, "search_path") {
-			schema = value
-			named++
-		}
-	}
-	if named > 1 {
-		return "", fmt.Errorf("%s: it names search_path more than once, in small letters and in capitals", setting)
+	schema, err := pinParam(setting, params, "search_path", defaultSchema)
+	if err != nil {
+		return "", err
 	}
 	if schema == "" || strings.Trim(schema, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
 		return "", fmt.Errorf("%s: its search_path is not the name of one schema, in which the tables of the NATS login stand, of the letters a to z, digits and _ alone", setting)
 	}
-	pgdsn.SetRuntimeParam(params, "search_path", schema)
 	return schema, nil
+}
+
+// pinParam answers the value that the address gives name, in any letter case, or else otherwise, and
+// leaves that one value under that one name.
+func pinParam(setting string, params map[string]string, name, otherwise string) (string, error) {
+	value, named := otherwise, 0
+	for given, itsValue := range params {
+		if strings.EqualFold(given, name) {
+			value = itsValue
+			named++
+		}
+	}
+	if named > 1 {
+		return "", fmt.Errorf("%s: it names %s more than once, in small letters and in capitals", setting, name)
+	}
+	pgdsn.SetRuntimeParam(params, name, value)
+	return value, nil
 }
