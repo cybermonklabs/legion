@@ -827,6 +827,45 @@ test.each(LISTS)(
 );
 
 test.each(LISTS)(
+  "$name offers the agent no second press between the answer to a press from before a reload and the list's next read",
+  async (place) => {
+    answer = lost;
+    let page = await place.open();
+    const held = Promise.withResolvers<Response>();
+    const read = Promise.withResolvers<void>();
+    try {
+      await unsubscribeAgent(page, "Planner");
+      await waitFor(() => expect(sent).toHaveLength(1));
+      answer = () => held.promise;
+      page = await reload(place, page);
+      for (const reads of [api.getIssueSubscribers, api.getArtifactSubscribers]) {
+        if (!("mockImplementation" in reads)) continue;
+        (reads as Mock<() => Promise<Subscriber[]>>).mockImplementation(async () => {
+          await read.promise;
+          return listed;
+        });
+      }
+
+      listed = [{ ...PLANNER, unsubscribe_requested: true }];
+      await act(async () => held.resolve(await taken()));
+      await waitFor(() => expect(writesOf(page.client).rows()).toEqual([]));
+      expect(buttonIn(page, "Planner")).toHaveTextContent("Requesting…");
+      expect(buttonIn(page, "Planner")).toHaveAttribute("aria-disabled", "true");
+
+      await act(async () => read.resolve());
+      await within(page.container).findByText("Unsubscribe requested");
+      expect(distinctSends()).toHaveLength(1);
+    } finally {
+      await act(async () => {
+        held.resolve(await taken());
+        read.resolve();
+      });
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
   "$name puts a second press on an agent in the place of its refused one",
   async (place) => {
     answer = refusedWith("NOT_REMOVABLE", 409);
