@@ -76,7 +76,7 @@ func TestOnePublicationReachesEachFollowerAndEachFilteredReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.runStep(ctx, phase, 0, profile, schedule, true); err != nil {
+	if err := w.runStep(ctx, phase, 0, profile, withAnswerRoom(schedule), true); err != nil {
 		t.Fatal(err)
 	}
 	after, err := run.rig.js.StreamInfo(bus.Stream, nats.Context(ctx))

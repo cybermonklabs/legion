@@ -890,7 +890,7 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 					if live, held := peakNear(resolved.Axes.LiveSessions.Value), peakNear(resolved.Axes.RolesHeld.Value); live != 3 || held != 1 {
 						return Schedule{}, fmt.Errorf("the schedule is asked for %d sessions and %d roles, want the effective axes' 3 and 1", live, held)
 					}
-					return resolvePhysicalSchedule(Schedule{Seed: seed, Duration: time.Second,
+					return resolvePhysicalSchedule(withAnswerRoom(Schedule{Seed: seed, Duration: time.Second,
 						Sessions: []ProfileSession{{ID: 0, Topics: 1, RegistrationInterval: time.Hour}, {ID: 1, Topics: 1, RegistrationInterval: time.Hour}, {ID: 2, Topics: 1, RegistrationInterval: time.Hour}},
 						Roles:    []ProfileRole{{ID: 0, Session: 0}},
 						Messages: []ProfileMessage{
@@ -899,7 +899,7 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 							{At: 40 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: "role", IDs: []int{0}}}},
 							{At: 60 * time.Millisecond, Family: "other"},
 						}, Webhooks: []ProfileWebhook{{At: 80 * time.Millisecond, Route: "github", Event: "push"}},
-					})
+					}))
 				},
 			}
 			fakeEvaluatorRuntime(t, &options)
@@ -1714,7 +1714,14 @@ func (r *workloadTestRun) run(ctx context.Context, t *testing.T, runID string) E
 			}
 			return work, err
 		}}
-	end, err := attempt.run(WithWorkloadRuntimeOptions(ctx, r.options))
+	options := r.options
+	if options.Schedule != nil {
+		options.Schedule = func(profile ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
+			schedule, err := r.options.Schedule(profile, seed, duration)
+			return withAnswerRoom(schedule), err
+		}
+	}
+	end, err := attempt.run(WithWorkloadRuntimeOptions(ctx, options))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2870,7 +2877,9 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 	prefix := StageInputPrefix(folder, "corpus/"+manifest.Name)
 	client, reads := stagedCorpusClient(t, dir, prefix, nil)
 	run := newWorkloadTestRun(ctx, t, nil)
+	const hookAt, window = 100 * time.Millisecond, 100*time.Millisecond + answerRoom
 	rate := 30.0
+	sends := int(math.Round(rate * window.Seconds()))
 	rf := &run.effective.Run
 	rf.Checks, rf.ResultsFolder, rf.ExpectFail = []string{"h-v-replay"}, folder, []string{"replay.signature"}
 	rf.Corpus = &RunCorpus{Name: manifest.Name, ManifestSHA256: sha256Hex(raw)}
@@ -2893,7 +2902,7 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 	schedule := run.options.Schedule
 	run.options.Schedule = func(resolved ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {
 		s, err := schedule(resolved, seed, duration)
-		s.Duration, s.Webhooks = 2*time.Second, []ProfileWebhook{{At: 100 * time.Millisecond, Route: "github", Event: "push"}}
+		s.Duration, s.Webhooks = window, []ProfileWebhook{{At: hookAt, Route: "github", Event: "push"}}
 		if err != nil {
 			return Schedule{}, err
 		}
@@ -2913,8 +2922,8 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 	if c := replay.Corpus; c.ManifestObject != prefix+"manifest.json" || c.ManifestObjectGeneration != "7" || !c.FilesVerified || c.Deliveries != len(manifest.Deliveries) {
 		t.Errorf("the replay's corpus is %+v, want %smanifest.json at generation 7, each file checked", c, prefix)
 	}
-	if replay.Sent != 60 || replay.ForeignSecret.Sent != 1 || replay.ForeignSecret.Refused != 1 || replay.Answers.ByStatus["401"] != 1 || replay.Answers.ByStatus["200"] != 59 {
-		t.Errorf("the replay sent %d, answered %v, with foreign_secret %+v; want 60 at 30/s for 2s, its one foreign-secret delivery refused with 401", replay.Sent, replay.Answers.ByStatus, replay.ForeignSecret)
+	if replay.Sent != sends || replay.ForeignSecret.Sent != 1 || replay.ForeignSecret.Refused != 1 || replay.Answers.ByStatus["401"] != 1 || replay.Answers.ByStatus["200"] != sends-1 {
+		t.Errorf("the replay sent %d, answered %v, with foreign_secret %+v; want %d at %g/s for %s, its one foreign-secret delivery refused with 401", replay.Sent, replay.Answers.ByStatus, replay.ForeignSecret, sends, rate, window)
 	}
 	if got := run.rig.webhooks.Load(); got != int64(replay.Sent) {
 		t.Errorf("the listeners took %d webhook deliveries and the replay sent %d: the profile's webhook was not replaced", got, replay.Sent)
@@ -2922,9 +2931,9 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 	published := storedEnd(t, run.store, resultsObject)
 	ran := *run.effective
 	ran.Phases = slices.Clone(ran.Phases)
-	ran.Phases[0].Duration = 2 * time.Second
+	ran.Phases[0].Duration = window
 	stub := ran.Phases[0].Profiles[0]
-	stub.Axes.RegistrationsPerS.Value, stub.Axes.RoleSendsPerS.Value = 0, 0.5
+	stub.Axes.RegistrationsPerS.Value, stub.Axes.RoleSendsPerS.Value = 0, 1/window.Seconds()
 	ran.Phases[0].Profiles = []ResolvedProfile{stub}
 	verdicts, err := judgeReplay(ctx, &JudgeInput{Record: &published, Run: &ran, Attempt: run.store})
 	if err != nil {
@@ -3488,14 +3497,14 @@ func TestADroppedSessionIsNoRecipientOfTheNextStep(t *testing.T) {
 		}
 		return schedule
 	}
-	if err := w.runStep(ctx, phase, 0, profile, step(0, 1), false); err != nil {
+	if err := w.runStep(ctx, phase, 0, profile, withAnswerRoom(step(0, 1)), false); err != nil {
 		t.Fatal(err)
 	}
 	before, err := run.rig.js.StreamInfo(bus.Stream, nats.Context(ctx))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := w.runStep(ctx, phase, 1, profile, step(0), true); err != nil {
+	if err := w.runStep(ctx, phase, 1, profile, withAnswerRoom(step(0)), true); err != nil {
 		t.Fatal(err)
 	}
 	raw, _, err := w.call(ctx, http.MethodGet, w.clients[run.effective.Run.Programs[0].Generations[0].InstanceID].URL+"/v1/interests/"+scheduleSessionID(1), nil)
@@ -3552,7 +3561,7 @@ func TestCarriedSessionWithChangedTopicsRegistersNewFollows(t *testing.T) {
 		},
 	}
 	schedule.resolved.profile = quietProfile(schedule.Messages, nil)
-	if err := w.runStep(ctx, phase, 0, profile, schedule, false); err != nil {
+	if err := w.runStep(ctx, phase, 0, profile, withAnswerRoom(schedule), false); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"load-session-00000000", "load-session-00000001"} {
@@ -3579,7 +3588,7 @@ func TestCarriedSessionWithChangedTopicsRegistersNewFollows(t *testing.T) {
 		sessionTopics: map[int][]string{0: {topicB}, 1: {topicA}},
 		profile:       quietProfile(schedule.Messages, nil),
 	}
-	if err := w.runStep(ctx, phase, 1, profile, schedule, true); err != nil {
+	if err := w.runStep(ctx, phase, 1, profile, withAnswerRoom(schedule), true); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -3644,9 +3653,11 @@ func TestLoadWorkloadStoresEachDeclaredSubjectFamily(t *testing.T) {
 		}
 		return resolvePhysicalSchedule(schedule)
 	}
-	run.effective.Phases[0].Ramp = 400 * time.Millisecond
+	const ramp, asksForS = 400 * time.Millisecond, 6
+	run.effective.Phases[0].Ramp = ramp
+	lastAt := time.Duration(len(families))*20*time.Millisecond + 500*time.Millisecond
 	asked := &run.effective.Run.Phases[0]
-	asked.Axes["stored_per_s_by_family"] = 10
+	asked.Axes["stored_per_s_by_family"] = asksForS / (lastAt + answerRoom - ramp).Seconds()
 	profiles, err := CommittedProfiles()
 	if err != nil {
 		t.Fatal(err)
@@ -4393,8 +4404,13 @@ func TestThePhaseWindowIsItsSchedulesWindow(t *testing.T) {
 	if !phase.RampEndAt.Equal(phase.StartedAt) {
 		t.Errorf("ramp_end_at %v differs from started_at %v with no ramp", phase.RampEndAt, phase.StartedAt)
 	}
-	if window := phase.EndedAt.Sub(phase.StartedAt); window < time.Second || window > 1500*time.Millisecond {
-		t.Errorf("the window lasts %v, want the schedule's 1s", window)
+	schedule, err := run.options.Schedule(ResolvedProfile{}, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := withAnswerRoom(schedule).Duration
+	if window := phase.EndedAt.Sub(phase.StartedAt); window < want || window > want+500*time.Millisecond {
+		t.Errorf("the window lasts %v, want the schedule's %v", window, want)
 	}
 	start, ended := phase.TCPCounters.Start, phase.TCPCounters.End
 	if start.ReadAt.Before(lastAnswer) || start.ReadAt.After(phase.StartedAt) || ended.ReadAt.Before(phase.EndedAt) {

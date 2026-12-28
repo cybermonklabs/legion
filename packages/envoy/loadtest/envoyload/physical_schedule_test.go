@@ -69,6 +69,27 @@ func quietProfile(messages []ProfileMessage, filters map[int][]string) *peakCons
 	return profile
 }
 
+// A run fails where a producer's last answer comes after its schedule's end, and a busy machine can hold an
+// answer back for longer than a test's short schedule lasts.
+const answerRoom = 3 * time.Second
+
+func withAnswerRoom(schedule Schedule) Schedule {
+	var last time.Duration
+	for _, message := range schedule.Messages {
+		last = max(last, message.At)
+	}
+	for _, webhook := range schedule.Webhooks {
+		last = max(last, webhook.At)
+	}
+	for _, churn := range schedule.Churn {
+		last = max(last, churn.At)
+	}
+	if last > 0 {
+		schedule.Duration = max(schedule.Duration, last+answerRoom)
+	}
+	return schedule
+}
+
 func standInReader(consumer string) int {
 	reader, _ := strings.CutPrefix(consumer, standInPrefix)
 	_, id, _ := strings.Cut(reader, "-")

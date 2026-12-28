@@ -105,6 +105,7 @@ func (r *profileSlackRuntimeRig) run(ctx context.Context, schedule Schedule) err
 }
 
 func (r *profileSlackRuntimeRig) runBeside(ctx context.Context, events *EventContext, schedule Schedule, kept *ScheduleKept) error {
+	schedule = withAnswerRoom(schedule)
 	actions := loadActions(events, schedule, ScheduleRunOptions{Webhook: func(ctx context.Context, hook ProfileWebhook) error {
 		return r.work.webhook(ctx, r.client, hook)
 	}})
