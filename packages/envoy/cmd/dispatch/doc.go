@@ -11,24 +11,52 @@
 // `GET /healthz`, `GET /livez` and `GET /metrics` run before the application router. They do not
 // resolve the caller address or return `400 FORWARDED_FOR_INVALID`.
 //
-// GET /healthz is the readiness probe. It needs no credential.
+// GET /healthz is the readiness probe of a server without DISPATCH_MIGRATE_STEP, and the probe
+// that gates envoy-infra's aws:Dispatch target group, the Compose health check and the
+// auto-deployer. It needs no credential.
 //
-// Postgres alone determines readiness. If it answers within store.HealthProbeTimeout, the response
-// is 200 and ok is true.
+// Postgres and the outbox's reply path determine readiness. If Postgres answers within
+// store.HealthProbeTimeout and the reply path is ready, the response is 200 and ok is true.
 //
 // The probe uses the dedicated health pool, not the shared pool.
 //
 // If Postgres does not answer within the probe deadline, the response is 503 with db and ok false.
 // Dispatch logs the reason.
 //
+// The outbox's reply path (bus.ReplyPath) is the outbox's own NATS connection and its subscription
+// under the outbox's inbox, which Dispatch's grant for ENVOY_MACHINE_ID must hold, or under _INBOX.
+// where that setting is unset. Once the server has confirmed that subscription, the reply path is
+// ready for the life of the process, whatever the subscription does later: a grant withdrawn from
+// running processes reaches them all at once and stops their outboxes, and probes that followed it
+// would take the web app down with them. Until then a refused subscription is not ready, also after
+// its connection ends, one sent and not yet confirmed is not ready, and one not yet sent, as while
+// NATS is down, is. A process refused before its first confirmation answers 503 with ok false.
+//
+// While a refusal is the last settled outcome, outbox_inbox_refused names it and the outbox sends
+// nothing, whatever the status. Dispatch writes one line at ERROR for the first refusal after each
+// connect, "dispatch outbox: the server refused the outbox's inbox".
+//
+// Once the server serves its routes, GET /readyz, with or without DISPATCH_MIGRATE_STEP, answers 503
+// naming outbox_inbox, beside any other part it finds missing, whenever the reply path is not ready.
+// Both read the reply path's state directly, under the reply path's own lock and with no cache, so
+// neither waits on NATS. Once the subscription was confirmed or refused, a lost, reconnecting or
+// closed NATS connection changes neither status.
+//
 // Use /livez for liveness. A liveness probe on /healthz would restart processes during a database
-// outage.
+// outage, and each new process while the grant lacks the outbox's inbox.
 //
 // No other field changes ok or the status. A deploy check that needs NATS, file storage or sign-in
 // must check nats, files or signin separately.
 //
-// nats reports whether the publisher is connected. With DISPATCH_NATS_DISABLED=1 it is null. An
-// outage reports false without changing readiness. The outbox waits for the bus.
+// nats reports whether the publisher is connected, and outbox_nats whether the outbox's reply path
+// has a live connection. outbox_inbox is the state of the reply path's subscription since its
+// connection last connected: not_subscribed, pending, confirmed or refused. outbox_one_at_a_time is
+// true while the outbox sends no fast batch by its own settings: ENVOY_MACHINE_ID is unset, or
+// DISPATCH_OUTBOX_LANE_WINDOW is 1 or 2. With
+// DISPATCH_NATS_DISABLED=1 nats and every outbox_ field of the reply path are null. Those outbox_
+// fields are null too in a process that does not run `worker`, which opens no reply path and whose
+// readiness does not depend on one. An outage reports false without changing readiness. The outbox
+// waits for the bus.
 //
 // The NATS client pings at bus.silentCutPingInterval. It declares the connection lost when
 // the next tick would exceed bus.silentCutMaxPingsOut. A silent cut makes nats report false
@@ -261,6 +289,17 @@
 // be read.
 //
 // A role hold waits for a session. It does not count as a publish failure.
+//
+// envoy_dispatch_outbox_send_seconds is a histogram, with no label, of each acknowledged send of
+// the outbox's reply path, from its hand-off to NATS to its answer; a fast batch counts two sends,
+// its first message and its commit. Its buckets run from 1 ms to 50 ms, each at most 1.25 times the
+// one below, and are coarser above.
+//
+// envoy_dispatch_outbox_windows_total{outcome} counts each run of one lane's topic publishes the
+// outbox handed to a JetStream fast batch (DISPATCH_OUTBOX_LANE_WINDOW). batch means the batch
+// covered the run whole. stopped means it stopped or went unanswered part-way with some of it sent;
+// a stopped run's rest goes again one at a time. one_at_a_time means none of it was sent,
+// whether a gate or a pre-send refusal stopped the run.
 //
 // envoy_dispatch_outbox_fallback_copies_held and
 // envoy_dispatch_outbox_fallback_copy_held_oldest_seconds report the count and oldest wait of
