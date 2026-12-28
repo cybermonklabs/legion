@@ -270,7 +270,7 @@ No Dispatch build sends these requests yet.
 `<identity>` is the listener's machine id as `bus.ListenerSpelling` spells it, which is also the machine id of Dispatch's grant.
 `packages/contracts/src/envoy-dispatch-endpoints.ts` declares each request and answer, and `listenerwire` holds the Go types that it generates.
 Each endpoint runs the code of the route it stands beside, with the rights that the route gives Dispatch's own principal.
-The two differ where Dispatch would act for good on the route's answer: the endpoint alone judges an item of a private project, and for the target of a send and for a removal it answers `unavailable` where the known-session record cannot be read or written.
+The two differ where Dispatch would act for good on the route's answer: the endpoint alone judges an item of a private project, and alone keeps from a daemon a message that holds anything of one; and for the target of a send and for a removal it answers `unavailable` where the known-session record cannot be read or written.
 
 | Subject | Request | Answer |
 |---------|---------|--------|
@@ -282,7 +282,7 @@ The two differ where Dispatch would act for good on the route's answer: the endp
 
 Every request carries a `request_id`, and its answer echoes it.
 A request that does not decode, or that the endpoint never takes, is a `bad_request`.
-Every other failure is `unavailable` with `retry_after_ms` and a `reason`: `refilling` while the copy that the answer reads cannot be served, `too_large` for an answer past the NATS payload limit, `busy` while 64 requests are in flight, and `failed` for a store or a bus that did not answer, for a message whose subject the deployed stream does not take, or for a request whose handling panicked.
+Every other failure is `unavailable` with `retry_after_ms` and a `reason`: `refilling` while a copy that the answer needs, the list of private projects among them, cannot be served, `too_large` for an answer past the NATS payload limit, `busy` while 64 requests are in flight, and `failed` for a store or a bus that did not answer, for a message whose subject the deployed stream does not take, or for a request whose handling panicked.
 The listener never answers a list that is short of a row.
 A removal is also `unavailable` where the topics are off the interest row and the write of the session's known-session record failed, since a publish counts its recipients by that record.
 A repeat of the removal writes the record, and answers the topics asked for.
@@ -293,6 +293,11 @@ It hands off and reports the wake under the message's dedupe key, so a repeat of
 A message whose `project` is named is an item of a private project, and the listener reads the session's entry for it from the bucket's leader.
 Where that entry does not name the project, the answer is `outside_projects`, and nothing is probed, handed off or woken.
 For a session with no entry the answer is `stopped`, `unknown` or `refused`, and its agent gets the wake alone, with nothing of the message.
+A message with no `project` named is handed off only where the rule for a stored message that no session took lets its daemon have it ("Role delivery and exceptions" below).
+One that holds anything of a private project, such as a private parent or a quoted private comment, is answered and its agent woken as for an item of a private project.
+While the list of private projects cannot be read, a message that this rule needs the list for is `unavailable`, with nothing handed off or woken.
+A session with an entry has no hand-off, and neither has a message that Dispatch sends with `handoff` false or `connected_only` true, so the list has no say in those answers.
+A read names no message, so its `handoff` says that a daemon could take a message for the session, and not that it will take a given one.
 For a direct Send to a live session that can prove first handling, the answer also carries the receiver's epoch and the stream's id, which Dispatch stores with the message.
 
 The five subscriptions share the queue group `envoy-dispatch-endpoints`, so one listener of an identity takes each request.

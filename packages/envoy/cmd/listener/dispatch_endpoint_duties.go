@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// errBadEndpointRequest is a request that decodes and that its endpoint refuses for good.
 type errBadEndpointRequest string
 
 func (e errBadEndpointRequest) Error() string { return string(e) }
@@ -66,8 +65,6 @@ func serveDispatchEndpoint(ctx context.Context, d *listenerDeps, logger *logging
 	return call.unavailable(listenerwire.DispatchUnavailableFailed, fmt.Errorf("this listener has no duty for the endpoint %s", call.endpoint))
 }
 
-// settle answers a duty's failure as unavailable, since its caller may ask again, but for a refusal
-// of the request itself.
 func (c endpointCall) settle(outcome string, body any, err error) endpointCall {
 	var bad errBadEndpointRequest
 	switch {
@@ -75,7 +72,8 @@ func (c endpointCall) settle(outcome string, body any, err error) endpointCall {
 		return c.with(outcome, body)
 	case errors.As(err, &bad):
 		return c.badRequest(err)
-	case errors.Is(err, kvwatch.ErrRefilling), errors.Is(err, store.ErrRoleViewNotReady), errors.Is(err, session.ErrKnownSessionsUnavailable):
+	case errors.Is(err, kvwatch.ErrRefilling), errors.Is(err, store.ErrRoleViewNotReady), errors.Is(err, session.ErrKnownSessionsUnavailable),
+		errors.Is(err, errPrivateProjectsUnknown):
 		return c.unavailable(listenerwire.DispatchUnavailableRefilling, err)
 	}
 	return c.unavailable(listenerwire.DispatchUnavailableFailed, err)
@@ -150,8 +148,8 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	}
 	duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload}
 	var read legionEntryRead
-	if request.Project == nil {
-		duty.handOff = legionHandOff(d, request.SessionID, request.Envelope, !request.Handoff || request.ConnectedOnly, &read)
+	if request.Project == nil && request.Handoff && !request.ConnectedOnly {
+		duty.handOff = legionHandOff(d, request.SessionID, request.Subject, request.Envelope, &read)
 	}
 	decision, err := decideSend(ctx, d, target, duty)
 	if errors.Is(err, bus.ErrRefused) {

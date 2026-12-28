@@ -19,8 +19,10 @@ body: |-
   same holds for a message of a public project that names a private parent, quotes a private comment
   or holds anything else that a session without the private project would not be shown. While
   the listener cannot read which projects are private, it sends a stored message that names a
-  project back and decides it again. A listener that connects as a static NATS user reads no project
-  as private, so it hands off as before.
+  project back and decides it again. The resolve keeps the same rule for a message that Dispatch is
+  about to store, and answers `unavailable` where the listener would send a stored one back. A
+  listener that connects as a static NATS user reads no project as private, so it hands off as
+  before.
 
   The listener's log line `listener received` no longer holds `payload_summary`, which could hold
   words of a private message. Its `event_id` names the message.

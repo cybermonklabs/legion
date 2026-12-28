@@ -1,9 +1,4 @@
 /**
- * The bodies of the five request subjects that the Envoy listener serves for Dispatch
- * (`dispatchEndpointSubject`, `ENVOY_DISPATCH_ENDPOINTS`). `scripts/gen-go-envoy-dispatch-endpoints.ts`
- * renders each schema here as a Go type and its decoder in `listenerwire`, and
- * `fixtures/envoy-native/dispatch-endpoints.json` holds the bodies that both languages read alike.
- *
  * A request is read strictly: an unknown or a missing field refuses it, so a caller that leaves out
  * the item's private project, or the `read_only` mark, is refused instead of acted for. An answer's
  * unknown fields are ignored, so the listener can add one before Dispatch reads it.
@@ -47,7 +42,6 @@ export const InterestsListRequestSchema = /* @__PURE__ */ lazySchema(
   () => z.strictObject({ request_id: requestId(), subject: text() })
 );
 
-/** A `session` asker names its own id, which the listener holds to the request's session. */
 export const UnfollowAskerSchema = /* @__PURE__ */ lazySchema("UnfollowAskerSchema", () =>
   z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("person") }),
@@ -66,20 +60,14 @@ export const InterestsUnfollowRequestSchema = /* @__PURE__ */ lazySchema(
     })
 );
 
-/** A person's direct Send: Dispatch's message and the number of this attempt at it. */
 export const DirectSendSchema = /* @__PURE__ */ lazySchema("DirectSendSchema", () =>
   z.strictObject({ message_id: text(), attempt: z.number().int().min(1) })
 );
 
-/** The whole envelope that Dispatch stores, of the one format that the listener reads. */
 export const StoredEnvelopeSchema = /* @__PURE__ */ lazySchema("StoredEnvelopeSchema", () =>
   EnvelopeSchema.refine(({ format }) => format === undefined || format === 1)
 );
 
-/**
- * `project` is the item's project where that project is private, and `null` for any other item.
- * `handoff` false keeps the item from the daemon of a stopped Legion agent.
- */
 export const SendsResolveRequestSchema = /* @__PURE__ */ lazySchema(
   "SendsResolveRequestSchema",
   () =>
@@ -182,12 +170,15 @@ export const InterestsUnfollowAnswerSchema = /* @__PURE__ */ lazySchema(
     ])
 );
 
-/** What the stored publish of a direct Send that qualifies carries for its proof of first handling. */
 export const DirectSendReceiverSchema = /* @__PURE__ */ lazySchema("DirectSendReceiverSchema", () =>
   z.object({ epoch: text(), stream_id: text() })
 );
 
-/** `handoff` says whether a send to a session of state `gone` or `unknown` would be handed off. */
+/**
+ * `handoff` says whether a Legion daemon could take a message for a session of state `gone` or
+ * `unknown`, and not that it will take a given one: a read names no message, and one that holds
+ * anything of a private project goes to no daemon.
+ */
 export const ResolvedSessionSchema = /* @__PURE__ */ lazySchema("ResolvedSessionSchema", () =>
   z.object({
     session_id: text(),
@@ -219,11 +210,6 @@ export const StoppedMoveOwnerSchema = /* @__PURE__ */ lazySchema("StoppedMoveOwn
   })
 );
 
-/**
- * The first seven outcomes answer a request to act, and `outside_projects` also a read of the word
- * `send`, which is otherwise answered `session`. A move word is answered `registration`, `owner` or
- * `not_found`.
- */
 export const SendsResolveAnswerSchema = /* @__PURE__ */ lazySchema("SendsResolveAnswerSchema", () =>
   z.discriminatedUnion("outcome", [
     answered("connected", { direct_send: DirectSendReceiverSchema.optional() }),
@@ -275,7 +261,6 @@ export const SessionsRolesAnswerSchema = /* @__PURE__ */ lazySchema(
     ])
 );
 
-/** Each endpoint's requests, each a form of its own, and its answer. */
 export const DISPATCH_ENDPOINT_BODIES = {
   interests_list: { requests: [InterestsListRequestSchema], answer: InterestsListAnswerSchema },
   interests_unfollow: {

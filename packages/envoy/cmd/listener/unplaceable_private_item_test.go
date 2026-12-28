@@ -10,31 +10,38 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
+func messageTo(t *testing.T, issue, sessionID, words string) string {
+	t.Helper()
+	return payloadJSON(t, map[string]any{
+		"event":    apiEvent(issue, "message.created", message(issue, words, "session:"+sessionID)),
+		"delivery": map[string]any{"attempt": 1, "mode": "steer"},
+	})
+}
+
+func childOf(t *testing.T, parent, words string) string {
+	t.Helper()
+	return payloadJSON(t, issueEvent("INFRA", "issue.created", map[string]any{"title": words, "parent": parent}))
+}
+
+func quoting(t *testing.T, project, sessionID, words string) string {
+	t.Helper()
+	reply := comment("INFRA-7", words)
+	reply.ReplyBlock = &model.ReplyBlock{Node: "comment/" + parentID + "#b1", BlockID: "b1", Text: "the words that it quotes"}
+	reply.ReplyBlockProjects = &[]string{project}
+	return payloadJSON(t, map[string]any{
+		"event":    apiEvent("INFRA-7", "comment.created", reply),
+		"delivery": map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": "session:" + sessionID},
+	})
+}
+
 func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 	t.Parallel()
 	const (
 		target = "ses_stored_private_agent"
 		words  = "the words of this message"
 	)
-	payload := func(issue, to string) string {
-		return payloadJSON(t, map[string]any{
-			"event":    apiEvent(issue, "message.created", message(issue, words, "session:"+to)),
-			"delivery": map[string]any{"attempt": 1, "mode": "steer"},
-		})
-	}
-	private, public, direct, unread := payload("PRIV-7", target), payload("INFRA-7", target), payload("", target), payload("", "ses_another")
-	childOf := func(parent string) string {
-		return payloadJSON(t, issueEvent("INFRA", "issue.created", map[string]any{"title": words, "parent": parent}))
-	}
-	quoting := func(project string) string {
-		reply, mentioned := comment("INFRA-7", words), "session:"+target
-		reply.ReplyBlock = &model.ReplyBlock{Node: "comment/" + parentID + "#b1", BlockID: "b1", Text: "the words that it quotes"}
-		reply.ReplyBlockProjects = &[]string{project}
-		return payloadJSON(t, map[string]any{
-			"event":    apiEvent("INFRA-7", "comment.created", reply),
-			"delivery": map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": mentioned},
-		})
-	}
+	private, public := messageTo(t, "PRIV-7", target, words), messageTo(t, "INFRA-7", target, words)
+	direct, unread := messageTo(t, "", target, words), messageTo(t, "", "ses_another", words)
 	listed := func(projects ...string) *privateProjects {
 		now := time.Now()
 		copied := newPrivateProjects(nil, logging.New("test"))
@@ -51,10 +58,10 @@ func TestAStoredPrivateItemGivesAStoppedAgentTheWakeAlone(t *testing.T) {
 		{"a private item", "dispatch", private, listed("PRIV"), false, false},
 		{"an item whose project cannot be read", "dispatch", unread, listed("PRIV"), false, false},
 		{"a public item", "dispatch", public, listed("PRIV"), true, false},
-		{"a public item with a private parent", "dispatch", childOf("PRIV-1"), listed("PRIV"), false, false},
-		{"a public item with a public parent", "dispatch", childOf("CORE-1"), listed("PRIV"), true, false},
-		{"a public item that quotes a private comment", "dispatch", quoting("PRIV"), listed("PRIV"), false, false},
-		{"a public item that quotes a public comment", "dispatch", quoting("CORE"), listed("PRIV"), true, false},
+		{"a public item with a private parent", "dispatch", childOf(t, "PRIV-1", words), listed("PRIV"), false, false},
+		{"a public item with a public parent", "dispatch", childOf(t, "CORE-1", words), listed("PRIV"), true, false},
+		{"a public item that quotes a private comment", "dispatch", quoting(t, "PRIV", target, words), listed("PRIV"), false, false},
+		{"a public item that quotes a public comment", "dispatch", quoting(t, "CORE", target, words), listed("PRIV"), true, false},
 		{"a person's direct message, which names no project", "dispatch", direct, listed("PRIV"), true, false},
 		{"an item that names no project", "agent", words, listed("PRIV"), true, false},
 		{"an item that names no project, the list unread", "agent", words, unlisted, true, false},

@@ -1455,8 +1455,6 @@ func writeLiveMoveRegistration(ctx context.Context, w http.ResponseWriter, r *ht
 	writeMoveRead(w, registration, missing, err)
 }
 
-// moveReadMissing is why a session has no answer to a read of a session move, as its text and as the
-// route's 404.
 type moveReadMissing struct {
 	text string
 	body any
@@ -1712,16 +1710,12 @@ func interestRowFor(sessions *session.SessionRegistry, item store.Interest) list
 	return row
 }
 
-// interestsUnshown is listedInterests' failure to judge what its hold hides, apart from one of the
-// interest copy.
 type interestsUnshown struct{ err error }
 
 func (e interestsUnshown) Error() string { return e.err.Error() }
 
 func (e interestsUnshown) Unwrap() error { return e.err }
 
-// listedInterests is each session's interests that match subject, and every interest for an empty
-// subject.
 func listedInterests(registry *store.Registry, sessions *session.SessionRegistry, known *session.KnownSessions, hold *privateHold, subject string) ([]listenerwire.InterestRow, error) {
 	items, err := registry.ListMatching(subject)
 	if err != nil {
@@ -3613,9 +3607,6 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return stored, landed || stored
 }
 
-// removeInterests takes topics off sessionID's interest row, or ends the row for no topic. The caller
-// writes what the session follows then to its known-session record, by which a publish counts its
-// recipients.
 func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority) (store.InterestRemoval, error) {
 	removal, err := d.registry.Remove(ctx, sessionID, topics, authority, sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe"))
 	if err != nil {

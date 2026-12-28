@@ -40,8 +40,6 @@ func sessionSuccessorsHandler(d *listenerDeps, logger *logging.Logger) http.Hand
 	}
 }
 
-// sessionSuccessors names the successors' principal, and a read of the known-session records that is
-// still pending, for Dispatch alone.
 func sessionSuccessors(ctx context.Context, d *listenerDeps, sessionID string, scope *edgeScope, hold *privateHold, forDispatch bool, logger *logging.Logger) (listenerwire.SessionSuccessors, error) {
 	var none listenerwire.SessionSuccessors
 	hidden, err := hold.hidesSession(d.sessions, d.known, sessionID)

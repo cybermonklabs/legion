@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -15,9 +16,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// sendTarget is the session a send names, as the stores hold it: its entry, or, with no entry that
-// the read accepts, its known-session record. alias marks a task subagent's address, whose entry is
-// the parent's.
 type sendTarget struct {
 	sessionID string
 	entry     session.SessionEntry
@@ -28,17 +26,14 @@ type sendTarget struct {
 	alias     bool
 }
 
-// readSendTarget answers nats.ErrKeyNotFound beside a target with no entry that accept takes. Such a
-// target still holds the entry it has, past the gone horizon.
 func readSendTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, accept func(session.State) bool) (sendTarget, error) {
 	entry, state, err := liveSessionEntry(ctx, d.clk(), d.sessions, sessionID, bound, accept, d.sessions.Refresh)
 	return sendTargetOf(d, sessionID, entry, state, err)
 }
 
-// readDispatchTarget is readSendTarget for the resolve, where Dispatch ends an item for good on an
-// answer that is out of date. The cached entry can name a project that the session's token has lost,
-// so an item of a private project is judged by the entry that the bucket's leader holds. And while the
-// known-session records cannot be read, a session with no entry is an error and not an unknown one.
+// readDispatchTarget reads more than readSendTarget, since Dispatch ends an item for good on its answer:
+// the cached entry can name a project that the session's token has lost, and while the known-session
+// records cannot be read, a session with no entry is not one that nobody knows.
 func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, bound time.Duration, project *string) (sendTarget, error) {
 	readEntry, read := liveSessionEntry, d.sessions.Refresh
 	if project != nil {
@@ -67,8 +62,6 @@ func (t sendTarget) verdict(address, payload string) forwardVerdict {
 	return stoppedDeliveryModeVerdict(address, t.known, payload)
 }
 
-// connection probes the session's own connection where a consumer delivers to it, and is one of
-// sessionStateConnected, sessionStateNoReceiver and sessionStateStopped.
 func (t sendTarget) connection(ctx context.Context, d *listenerDeps, logger *logging.Logger) string {
 	if t.hasEntry && t.entry.Delivery == session.DeliveryConsumer {
 		switch {
@@ -85,9 +78,6 @@ func (t sendTarget) connection(ctx context.Context, d *listenerDeps, logger *log
 	return sessionStateStopped
 }
 
-// sendDuty is what a send asks of its target. handOff gives the message to the daemon of a target
-// that is a stopped Legion agent, and says whether the daemon has it. It is nil where nothing of the
-// message may reach a daemon.
 type sendDuty struct {
 	address string
 	subject string
@@ -95,8 +85,6 @@ type sendDuty struct {
 	handOff func(context.Context) (bool, error)
 }
 
-// sendDecision is a send's end before its target is probed. outcome is empty where the target's
-// connection decides. With wakeOwed the caller reports the agent's wake, whatever the outcome.
 type sendDecision struct {
 	outcome  string
 	refusal  string
@@ -129,10 +117,8 @@ func decideSend(ctx context.Context, d *listenerDeps, target sendTarget, duty se
 	return decision, nil
 }
 
-// directSendReceiver is the receiver epoch and the stream that a direct Send's proof of first
-// handling is stored with, both empty for a send whose target can give no such proof. The epoch is
-// one that the entry and the bucket's leader agree on: a target that registered again since the
-// entry was read has another receiver.
+// directSendReceiver answers an epoch only where the entry and the bucket's leader agree on it: a target
+// that registered again since the entry was read has another receiver.
 func directSendReceiver(ctx context.Context, d *listenerDeps, target sendTarget, item contracts.Envelope, send *listenerwire.DirectSend, connectedOnly bool) (epoch, streamID string) {
 	if send == nil || item.Source != "dispatch" || item.Role != "" || connectedOnly ||
 		!target.hasEntry || !sessionIsLive(target.state) || !receivesFirstHandling(target.entry) ||
@@ -156,12 +142,21 @@ func receivesFirstHandling(entry session.SessionEntry) bool {
 	return entry.Delivery == session.DeliveryConsumer && len(entry.Capabilities) != 0
 }
 
-// legionHandOff is the hand-off of item to the daemon of the stopped Legion agent that sessionID
-// names, for a caller that charges no sender and answers no stored copy.
-func legionHandOff(d *listenerDeps, sessionID string, item contracts.Envelope, optedOut bool, read *legionEntryRead) func(context.Context) (bool, error) {
+func legionHandOff(d *listenerDeps, sessionID, subject string, item contracts.Envelope, read *legionEntryRead) func(context.Context) (bool, error) {
 	return func(ctx context.Context) (bool, error) {
+		data, err := json.Marshal(item)
+		if err != nil {
+			return false, fmt.Errorf("encode the message to %s: %w", sessionID, err)
+		}
+		switch d.privateProjects.handOffVerdict(copyScopeOf(sessionID, subject, subject, data)).action {
+		case framePass:
+		case frameGiveBack:
+			return false, errPrivateProjectsUnknown
+		default:
+			return false, nil
+		}
 		handed, err := d.handoff.handOffToLegion(ctx, legionHandoffTarget{
-			envelope: item, session: sessionID, stampSender: true, optedOut: optedOut, read: read,
+			envelope: item, session: sessionID, stampSender: true, read: read,
 		})
 		return handed != nil, err
 	}

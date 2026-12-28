@@ -2,7 +2,6 @@ import { z } from "zod";
 import * as endpoints from "../src/envoy-dispatch-endpoints";
 import { goNamedValues, goRegexp, goWord } from "./gen-go-words";
 
-/** The parts of a body that `listenerwire.go` holds already, since a route reads or answers them. */
 const HELD = new Set([
   "DirectSend",
   "InterestRow",
@@ -52,7 +51,6 @@ function arms(schema: z.ZodDiscriminatedUnion): z.ZodObject[] {
   return schema.options as unknown as z.ZodObject[];
 }
 
-/** The fields of a body, a union's being those of all its arms. */
 function fieldsOf(schema: z.ZodType): Map<string, Field> {
   if (schema instanceof z.ZodObject) return objectFields(schema);
   if (!(schema instanceof z.ZodDiscriminatedUnion)) {

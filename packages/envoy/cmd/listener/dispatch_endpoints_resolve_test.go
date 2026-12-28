@@ -32,7 +32,6 @@ func dispatchItem(sessionID string) contracts.Envelope {
 	return contracts.AgentSendEnvelope(sessionID, "", contracts.Message{Source: "dispatch", Text: "the words of this message"})
 }
 
-// resolveRequest asks to send item to sessionID as a public item, stored on the item's own topic.
 func resolveRequest(item contracts.Envelope, sessionID string, changes ...map[string]any) map[string]any {
 	fields := map[string]any{
 		"read_only": false, "session_id": sessionID, "subject": item.Topic, "envelope": item,
@@ -61,7 +60,6 @@ func (rig *endpointsRig) standIn(t *testing.T, sessionID string) *sessionStandIn
 	return startSessionStandInOn(t, testnats.Connect(t, rig.url), sessionID, answerDone)
 }
 
-// storeEntry writes the entry as another listener does, and returns once this one's copy holds it.
 func (rig *endpointsRig) storeEntry(t *testing.T, sessionID string, change func(*session.SessionEntry)) {
 	t.Helper()
 	entry := rig.putEntry(t, sessionID, change)
@@ -89,7 +87,6 @@ func (rig *endpointsRig) putEntry(t *testing.T, sessionID string, change func(*s
 	return entry
 }
 
-// requireOneWake reads the stream, where a second report under the same key is dropped.
 func (rig *endpointsRig) requireOneWake(t *testing.T, sessionID, without string) {
 	t.Helper()
 	awaitWake(t, rig.wakes, wakeKindAgent, sessionID)
@@ -169,7 +166,7 @@ func TestTheResolveDutyDecidesEachTarget(t *testing.T) {
 			var read legionEntryRead
 			got, err := decideSend(ctx, rig.deps, target, sendDuty{
 				address: row.sessionID, subject: item.Topic, payload: cmp.Or(row.payload, item.Payload),
-				handOff: legionHandOff(rig.deps, row.sessionID, item, false, &read),
+				handOff: legionHandOff(rig.deps, row.sessionID, item.Topic, item, &read),
 			})
 			if err != nil || got != row.want {
 				t.Fatalf("a send to %s is decided %+v (%v), want %+v", row.sessionID, got, err, row.want)
@@ -531,22 +528,113 @@ func TestAReadOnlyResolveActsOnNothing(t *testing.T) {
 
 func TestAPrivateItemToAStoppedSessionReportsOnlyTheWake(t *testing.T) {
 	t.Parallel()
-	const recorded, unknown = "ses_private_recorded_agent", "ses_private_unknown_agent"
-	rig := newEndpointsRig(t)
-	agents := withLegionAgent(t, rig.deps, legionAgentEntry(recorded, "INFRA-204", "implementer"))
-	putLegionAgent(t, agents, legionAgentEntry(unknown, "INFRA-205", "tester"))
-	rig.register(t, recorded, nil)
-	rig.stop(t, recorded)
-	rig.serve(t)
-	for sessionID, outcome := range map[string]string{recorded: listenerwire.DispatchOutcomeStopped, unknown: listenerwire.DispatchOutcomeUnknown} {
-		private := resolveRequest(dispatchItem(sessionID), sessionID, map[string]any{"project": "INFRA"})
-		for _, what := range []string{"a private item", "its repeat"} {
-			rig.requireOutcome(t, what+" to "+sessionID, private, outcome)
-			awaitNoWakeInFlight(t, rig.deps.wakes)
-		}
-		rig.requireHandoffs(t, sessionID, 0)
-		rig.requireOneWake(t, sessionID, "the words of this message")
-		rig.requireOutcome(t, "control: a public item to "+sessionID, resolveRequest(dispatchItem(sessionID), sessionID), listenerwire.DispatchOutcomeHandedOff)
-		rig.requireHandoffs(t, sessionID, 1)
+	const (
+		words                  = "the words of this message"
+		live, waiting, optsOut = "ses_private_live", "ses_private_waiting_agent", "ses_private_opted_out_agent"
+	)
+	item := func(project string) func(string) string {
+		return func(sessionID string) string { return messageTo(t, project+"-7", sessionID, words) }
 	}
+	child := func(parent string) func(string) string {
+		return func(string) string { return childOf(t, parent, words) }
+	}
+	quote := func(project string) func(string) string {
+		return func(sessionID string) string { return quoting(t, project, sessionID, words) }
+	}
+	send := func(sessionID, payload string, changes ...map[string]any) map[string]any {
+		sent := dispatchItem(sessionID)
+		sent.Payload = payload
+		return resolveRequest(sent, sessionID, changes...)
+	}
+	// The listener's list of private projects can be older than Dispatch's.
+	named := map[string]any{"project": "LATER"}
+	const stopped, unknown, refused = listenerwire.DispatchOutcomeStopped, listenerwire.DispatchOutcomeUnknown, listenerwire.DispatchOutcomeRefused
+	rows := []struct {
+		name, sessionID, outcome string
+		mark                     map[string]any
+		private, public          func(sessionID string) string
+	}{
+		{"an item of a project that the request alone calls private", "ses_private_recorded_agent", stopped, named, item("LATER"), item("INFRA")},
+		{"an item of a project that the request alone calls private, to a session that no store knows", "ses_private_unknown_agent", unknown, named, item("LATER"), item("INFRA")},
+		{"an item of a private project that the request does not name", "ses_private_unnamed_agent", stopped, nil, item("PRIV"), item("INFRA")},
+		{"a public item with a private parent", "ses_private_parent_agent", stopped, nil, child("PRIV-1"), child("CORE-1")},
+		{"a public item that quotes a private comment", "ses_private_quote_agent", stopped, nil, quote("PRIV"), quote("CORE")},
+		{"a public item that quotes a private comment, to a session that no store knows", "ses_private_quote_unknown_agent", unknown, nil, quote("PRIV"), quote("CORE")},
+		{"a public item that quotes a private comment, in a mode that the session does not take", "ses_private_quote_refused_agent", refused, nil, quote("PRIV"), quote("CORE")},
+	}
+
+	rig := newEndpointsRig(t)
+	agents := withLegionAgent(t, rig.deps, legionAgentEntry(waiting, "INFRA-204", "implementer"))
+	putLegionAgent(t, agents, legionAgentEntry(optsOut, "INFRA-205", "implementer"))
+	for index, row := range rows {
+		putLegionAgent(t, agents, legionAgentEntry(row.sessionID, fmt.Sprintf("INFRA-%d", 300+index), "implementer"))
+		if row.outcome == unknown {
+			continue
+		}
+		capabilities := []string{"aside", "btw", "steer"}
+		if row.outcome == refused {
+			capabilities = []string{"btw"}
+		}
+		rig.register(t, row.sessionID, map[string]any{"capabilities": capabilities})
+		rig.stop(t, row.sessionID)
+	}
+	for _, sessionID := range []string{waiting, optsOut} {
+		rig.register(t, sessionID, nil)
+		rig.stop(t, sessionID)
+	}
+	rig.register(t, live, deliveryModes(nil))
+	rig.standIn(t, live)
+	now := time.Now()
+	rig.deps.privateProjects = listedCopy("PRIV")
+	rig.deps.privateProjects.now = func() time.Time { return now }
+	rig.serve(t)
+	requireWhole := func(t *testing.T, sessionID string, request map[string]any) {
+		t.Helper()
+		rig.requireHandoffs(t, sessionID, 1)
+		_, data := handoffs(t, rig.harness.client, sessionID)
+		var handed contracts.Envelope
+		if err := json.Unmarshal(decodeHandoff(t, data).Envelope, &handed); err != nil || handed.Payload != request["envelope"].(contracts.Envelope).Payload {
+			t.Errorf("the daemon of %s was handed %s (%v), want the item whole", sessionID, data, err)
+		}
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			private := send(row.sessionID, row.private(row.sessionID), row.mark)
+			for _, what := range []string{"the item", "its repeat"} {
+				got := rig.resolve(t, private)
+				rig.requireHandoffs(t, row.sessionID, 0)
+				if got["outcome"] != row.outcome {
+					t.Fatalf("%s is answered %v, want %s", what, got, row.outcome)
+				}
+				awaitNoWakeInFlight(t, rig.deps.wakes)
+			}
+			rig.requireOneWake(t, row.sessionID, words)
+			if row.outcome == unknown {
+				got := rig.resolve(t, map[string]any{"read_only": listenerwire.ResolveReadSend, "session_id": row.sessionID, "project": nil})
+				if read, _ := got["session"].(map[string]any); read["state"] != listenerwire.ResolvedUnknown || read["handoff"] != true {
+					t.Errorf("the read of %s answers %v, want unknown, with a daemon that could take a message", row.sessionID, got)
+				}
+			}
+			public := send(row.sessionID, row.public(row.sessionID))
+			rig.requireOutcome(t, "control: a like item that holds nothing private", public, listenerwire.DispatchOutcomeHandedOff)
+			requireWhole(t, row.sessionID, public)
+		})
+	}
+
+	t.Run("while the list of private projects cannot be read", func(t *testing.T) {
+		unread := newPrivateProjects(nil, rig.harness.config.logger)
+		unread.now = func() time.Time { return now }
+		rig.deps.privateProjects = unread
+		public := send(waiting, item("INFRA")(waiting))
+		for _, what := range []string{"a public item", "its repeat"} {
+			requireRefusal(t, what, rig.resolve(t, public), listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchUnavailableRefilling)
+			rig.requireHandoffs(t, waiting, 0)
+		}
+		requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, waiting)
+		rig.requireOutcome(t, "an item to a session with an entry", send(live, item("INFRA")(live)), listenerwire.DispatchOutcomeConnected)
+		rig.requireOutcome(t, "an item that Dispatch keeps from the daemon", send(optsOut, item("INFRA")(optsOut), map[string]any{"handoff": false}), stopped)
+		unread.recordRead([]string{"PRIV"}, "")
+		rig.requireOutcome(t, "the same request once the list is read", public, listenerwire.DispatchOutcomeHandedOff)
+		requireWhole(t, waiting, public)
+	})
 }

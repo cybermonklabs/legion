@@ -98,7 +98,6 @@ func (q *QueueSubscriptions) subscribe(conn *nats.Conn, subject string) (*nats.S
 	return sub, nil
 }
 
-// refused drops the subscription that the server ended, or did not take again after a reconnect.
 func (q *QueueSubscriptions) refused(refusal subscriptionRefusalText) {
 	if !refusal.revoked && refusal.queue != q.queue {
 		return

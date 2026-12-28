@@ -36,8 +36,6 @@ import (
 
 const endpointsMachine = "test-machine"
 
-// endpointsRig is a listener whose routes and whose endpoints for Dispatch answer from the same
-// stores. A test prepares deps before it calls serve.
 type endpointsRig struct {
 	*knownSessionRig
 	served *dispatchEndpoints
@@ -120,7 +118,6 @@ func endpointRequest(t *testing.T, requestID string, fields map[string]any) []by
 	return encoded
 }
 
-// askEndpoint answers what the endpoint answered, without the request id that it echoed.
 func askEndpoint(t *testing.T, conn *nats.Conn, endpoint string, fields map[string]any) map[string]any {
 	t.Helper()
 	requestID := id.New()
@@ -568,7 +565,6 @@ func TestTheServiceDropsForeignRepliesAndRefusesPastItsBound(t *testing.T) {
 	})
 }
 
-// panickingClock panics with said where a request bounds its first read of a store.
 type panickingClock struct {
 	clock.Clock
 	said string

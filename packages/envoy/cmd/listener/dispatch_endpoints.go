@@ -35,8 +35,6 @@ const dispatchEndpointsInFlight = 64
 // static user's connection may never reconnect, so nothing else would bring it back.
 const dispatchEndpointsRenewInterval = 5 * time.Second
 
-// dispatchEndpointDropped counts a request whose reply subject is not Dispatch's. It is answered
-// nothing, so it is no outcome of the contract.
 const dispatchEndpointDropped = "dropped"
 
 var dispatchEndpointOutcomes = map[string][]string{
@@ -74,9 +72,8 @@ func endpointLabels(endpoint, outcome string) [][2]string {
 	return [][2]string{{"endpoint", endpoint}, {"outcome", outcome}}
 }
 
-// dispatchEndpoints serves the five request subjects of the Dispatch whose NATS user this listener
-// connects as. Dispatch has checked its caller before it asks, so the grant's queue rows and the
-// reply prefix are what keeps every other client away.
+// dispatchEndpoints checks no caller: the queue rows and the reply prefix of Dispatch's grant are what
+// keeps every other client away.
 type dispatchEndpoints struct {
 	d             *listenerDeps
 	logger        *logging.Logger
@@ -151,7 +148,6 @@ func (e *dispatchEndpoints) serves() bool {
 	return e != nil && e.subscriptions.Stand() && e.d.registry.Servable() == nil
 }
 
-// stop takes no further request, and returns once those in flight are answered, or ctx ends.
 func (e *dispatchEndpoints) stop(ctx context.Context) {
 	if e == nil {
 		return
@@ -238,7 +234,6 @@ func respond(msg *nats.Msg, body any) error {
 	return msg.Respond(encoded)
 }
 
-// endpointCall is one request to an endpoint as its log line names it, with its answer.
 type endpointCall struct {
 	endpoint, requestID, sessionID, asker string
 
@@ -275,7 +270,6 @@ func (c endpointCall) badRequest(err error) endpointCall {
 	})
 }
 
-// unavailable is a bad request where the request holds no id: an unavailable answer names one.
 func (c endpointCall) unavailable(reason string, err error) endpointCall {
 	if c.requestID == "" {
 		return c.badRequest(errUnreadableRequestID)

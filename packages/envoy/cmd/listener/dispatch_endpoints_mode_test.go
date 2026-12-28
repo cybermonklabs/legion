@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// dispatchHub is a NATS server whose Dispatch user both the listener beside Dispatch and the test's
-// requests sign in as.
 type dispatchHub struct {
 	*testnats.Granted
 	admin        *bus.Client
@@ -86,7 +84,6 @@ func (hub *dispatchHub) dispatch(t *testing.T) *nats.Conn {
 	return conn
 }
 
-// endpointsServed is the health answer's field, nil where the answer has none.
 func (p *listenerProcess) endpointsServed(t *testing.T) *bool {
 	t.Helper()
 	status, body := callListener(t, p.port, http.MethodGet, "/healthz", "")

@@ -47,10 +47,6 @@ export const ENVOY_ROLE_CALL_VERBS = [
 ] as const;
 export type RoleCallVerb = (typeof ENVOY_ROLE_CALL_VERBS)[number];
 export const ENVOY_ROLE_HOLDERS_PREFIX = `${ENVOY_ROLE_SERVICE_PREFIX}holders.dispatch.` as const;
-/**
- * The endpoints that the listener serves for Dispatch alone, each `<service>_<verb>` of its request
- * subject. `envoy-dispatch-endpoints.ts` holds their bodies.
- */
 export const ENVOY_DISPATCH_ENDPOINTS = [
   "interests_list",
   "interests_unfollow",

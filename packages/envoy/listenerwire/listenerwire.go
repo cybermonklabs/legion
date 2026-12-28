@@ -510,18 +510,16 @@ const (
 )
 
 type Health struct {
-	Bucket               string  `json:"bucket,omitempty"`
-	CICache              string  `json:"ci_cache,omitempty"`
-	ConsumerNames        string  `json:"consumer_names,omitempty"`
-	ConsumerNamesUnknown string  `json:"consumer_names_unknown,omitempty"`
-	Cutover              *string `json:"cutover,omitempty"`
-	// DispatchEndpoints says whether the listener answers its endpoints for Dispatch. It is absent
-	// where ENVOY_DISPATCH_ENDPOINTS is off, and false changes no status: the routes still answer.
-	DispatchEndpoints *bool    `json:"dispatch_endpoints,omitempty"`
-	Error             string   `json:"error,omitempty"`
-	Google            *bool    `json:"google"`
-	Key               string   `json:"key,omitempty"`
-	MissingBuckets    []string `json:"missing_buckets,omitempty"`
+	Bucket               string   `json:"bucket,omitempty"`
+	CICache              string   `json:"ci_cache,omitempty"`
+	ConsumerNames        string   `json:"consumer_names,omitempty"`
+	ConsumerNamesUnknown string   `json:"consumer_names_unknown,omitempty"`
+	Cutover              *string  `json:"cutover,omitempty"`
+	DispatchEndpoints    *bool    `json:"dispatch_endpoints,omitempty"`
+	Error                string   `json:"error,omitempty"`
+	Google               *bool    `json:"google"`
+	Key                  string   `json:"key,omitempty"`
+	MissingBuckets       []string `json:"missing_buckets,omitempty"`
 	*DurableLag
 	OIDC            *bool            `json:"oidc"`
 	Reason          string           `json:"reason,omitempty"`
