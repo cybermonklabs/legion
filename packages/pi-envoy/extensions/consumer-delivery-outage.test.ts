@@ -707,6 +707,78 @@ describe("consumer delivery", () => {
     })
   );
 
+  test(
+    "deep-first with display rejection: restored sends github_withheld, host rejects, queue retries on next heartbeat",
+    inRow(async () => {
+      const error =
+        "the repositories of PRIV's issues could not be read";
+      const logged: string[] = [];
+      rowLogSink((entry) => {
+        if (entry.message.startsWith("envoy: ")) logged.push(entry.message);
+      });
+      let refuseNext = true;
+      await onPassClock(async (clock) => {
+        const session = await bootConsumer("consumer-deep-first-display-rejection", {
+          clock,
+          refuseCard: () => {
+            if (refuseNext) {
+              refuseNext = false;
+              return true;
+            }
+            return false;
+          },
+        });
+
+        // Refuse with consumer_error (depth 2) first.
+        let logBefore = logged.length;
+        session.refuse({ status: 503, reason: "consumer_error" });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the consumer_error refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+
+        // Then refuse with repositories_unknown (depth 1). tell suppressed.
+        logBefore = logged.length;
+        session.refuse({ status: 503, reason: "repositories_unknown", error });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the github_withheld refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+
+        // Accept: wrapper fires restored for github_withheld.
+        // sendGithubWithheldOnce tries to send, but host rejects (refuseCard).
+        // The notice stays in the unwritten-frames queue.
+        session.accept();
+        await session.tick(clock);
+        expect(session.cards("Envoy GitHub topics followed again")).toEqual([]);
+
+        // Next heartbeat: queue retries, host accepts this time.
+        await session.tick(clock);
+        expect(session.cards("Envoy GitHub topics followed again")).toHaveLength(1);
+
+        // Episode 2: flag was reset by the restored callback even though
+        // display was initially rejected.
+        logBefore = logged.length;
+        session.refuse({ status: 503, reason: "repositories_unknown", error });
+        await session.tick(clock);
+        await clock.steppingUntil(
+          "the second refusal logged",
+          () => logged.length > logBefore,
+          60_000,
+          100
+        );
+        expect(session.cards("Envoy GitHub topics withheld")).toHaveLength(1);
+        await session.stop();
+      });
+    })
+  );
+
   const UNRECORDED = `${BUS_UNANSWERED_PREFIX}: write the known-session record of ${SESSION}: context deadline exceeded`;
 
   async function refusedTick(session: {

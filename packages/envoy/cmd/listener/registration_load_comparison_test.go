@@ -292,15 +292,33 @@ func TestRegistrationLoadComparison(t *testing.T) {
 
 	t.Run("step timing from structured log", func(t *testing.T) {
 		logs := rig.harness.logs.String()
-		timingLines := 0
+		var registered, refused, created int
 		for _, line := range strings.Split(logs, "\n") {
-			if strings.Contains(line, "registration step times") {
-				timingLines++
+			if !strings.Contains(line, "registration step times") {
+				continue
+			}
+			switch {
+			case strings.Contains(line, `"outcome":"registered"`):
+				registered++
+			case strings.Contains(line, `"outcome":"refused"`):
+				refused++
+			case strings.Contains(line, `"outcome":"created"`):
+				created++
 			}
 		}
-		t.Logf("registration step timing log lines: %d", timingLines)
-		if timingLines == 0 {
+		total := registered + refused + created
+		t.Logf("registration step timing: registered=%d refused=%d created=%d total=%d", registered, refused, created, total)
+		if total == 0 {
 			t.Error("no registration step timing log lines found in structured output")
+		}
+		if registered == 0 && created == 0 {
+			t.Error("no successful registration step timing (registered or created)")
+		}
+		// Under load with GOMAXPROCS=1, some registrations are refused because
+		// the consumer-info call times out within the 3.5s budget. If none
+		// are refused, the load test did not exercise the refused path.
+		if busUnanswered.Load() > 0 && refused == 0 {
+			t.Error("bus-unanswered refusals occurred but no step timing line with outcome=refused was logged")
 		}
 	})
 
@@ -1213,6 +1231,119 @@ func TestRegistrationLoadComparison(t *testing.T) {
 
 		t.Logf("matching guard: stream_id=%s original_start=%d recovery_start=%d pre_seq=%d post_seq=%d received=%d",
 			streamID, originalStart, recoveryStart, prePub.Sequence, postPub.Sequence, len(got))
+	})
+
+	t.Run("kept.start stream-identity guard: mismatched streamID discards kept start", func(t *testing.T) {
+		keptID := "ses_kept_stream"
+		keptTopic := "notifications.dispatch.issue.LOADKEPT.>"
+		keptConsumer := "s-" + keptID
+
+		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, keptID, keptTopic)
+		rec := httptest.NewRecorder()
+		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("initial register: %d %s", rec.Code, rec.Body.String())
+		}
+		streamID, originalStart := parseAnswer(t, rec.Body.String())
+
+		// Publish a message.
+		subject := "notifications.dispatch.issue.LOADKEPT.msg"
+		pub, err := rig.harness.client.JS().Publish(subject, []byte("payload:kept"))
+		if err != nil {
+			t.Fatalf("publish: %v", err)
+		}
+
+		// Delete the consumer externally.
+		if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, keptConsumer); err != nil {
+			t.Fatalf("external delete: %v", err)
+		}
+
+		// Inject a keptCreate with a WRONG streamID. This simulates a create
+		// failure that happened on a different stream (before stream replacement).
+		rig.deps.consumers.keepStart(keptID, keptCreate{
+			start:    originalStart,
+			cause:    "simulated create failure on old stream",
+			streamID: "replaced-stream-id",
+		})
+
+		// Re-register. The kept.start guard should discard the kept start
+		// because its streamID does not match the current stream.
+		rec = httptest.NewRecorder()
+		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("re-register with wrong kept: %d %s", rec.Code, rec.Body.String())
+		}
+		_, recoveryStart := parseAnswer(t, rec.Body.String())
+
+		// Because kept.start was discarded, initialFloor should be used instead
+		// (from the session entry, which still has the correct stream). The
+		// consumer starts at or before the published message.
+		if recoveryStart > pub.Sequence {
+			t.Errorf("recovery start %d > published seq %d; discarded kept should fall through to initialFloor", recoveryStart, pub.Sequence)
+		}
+
+		t.Logf("kept.start guard: stream=%s original_start=%d recovery_start=%d pub_seq=%d",
+			streamID, originalStart, recoveryStart, pub.Sequence)
+	})
+
+	t.Run("kept.start stream-identity guard: matching streamID uses kept start", func(t *testing.T) {
+		keptMatchID := "ses_kept_match"
+		keptMatchTopic := "notifications.dispatch.issue.LOADKEPTMATCH.>"
+		keptMatchConsumer := "s-" + keptMatchID
+
+		body := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"topics":[%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, keptMatchID, keptMatchTopic)
+		rec := httptest.NewRecorder()
+		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("initial register: %d %s", rec.Code, rec.Body.String())
+		}
+		streamID, originalStart := parseAnswer(t, rec.Body.String())
+
+		// Publish a message.
+		subject := "notifications.dispatch.issue.LOADKEPTMATCH.msg"
+		pub, err := rig.harness.client.JS().Publish(subject, []byte("payload:kept-match"))
+		if err != nil {
+			t.Fatalf("publish: %v", err)
+		}
+
+		// Delete the consumer externally.
+		if err := rig.harness.client.JS().DeleteConsumer(bus.Stream, keptMatchConsumer); err != nil {
+			t.Fatalf("external delete: %v", err)
+		}
+
+		// Inject a keptCreate with the CORRECT streamID.
+		rig.deps.consumers.keepStart(keptMatchID, keptCreate{
+			start:    originalStart,
+			cause:    "simulated create failure on current stream",
+			streamID: streamID,
+		})
+
+		// Re-register. The kept.start guard should accept the kept start
+		// because its streamID matches the current stream.
+		rec = httptest.NewRecorder()
+		rig.mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/interests/subscribe", strings.NewReader(body)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("re-register with matching kept: %d %s", rec.Code, rec.Body.String())
+		}
+		answer := subscribeAnswer{raw: rec.Body.String()}
+		if err := json.Unmarshal([]byte(answer.raw), &answer); err != nil {
+			t.Fatalf("decode answer: %v", err)
+		}
+
+		// The answer should include a warning about the kept create failure.
+		hasWarning := false
+		for _, w := range answer.Warnings {
+			if strings.Contains(w, "create of the consumer") && strings.Contains(w, "failed after its last registration") {
+				hasWarning = true
+				break
+			}
+		}
+		if !hasWarning {
+			t.Errorf("no kept-create warning in answer; warnings=%v", answer.Warnings)
+		}
+
+		t.Logf("kept.start matching: stream=%s original_start=%d pub_seq=%d warnings=%v",
+			streamID, originalStart, pub.Sequence, answer.Warnings)
 	})
 }
 
