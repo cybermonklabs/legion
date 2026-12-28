@@ -212,6 +212,7 @@ func withReferencesAccessArms(t *testing.T, world *apitest.ReferencesAccessWorld
 	t.Helper()
 	storetest.SkipWithoutDatabase(t)
 	served, compared := make(chan referencesAccessArm, 1), make(chan struct{})
+	finish := sync.OnceFunc(func() { close(compared) })
 	var side sync.WaitGroup
 	side.Go(func() {
 		defer close(served)
@@ -223,6 +224,7 @@ func withReferencesAccessArms(t *testing.T, world *apitest.ReferencesAccessWorld
 		})
 	})
 	t.Run("against the seed without the hidden rows", func(t *testing.T) {
+		defer finish()
 		database, client := referencesAccessServer(t)
 		full, held := <-served
 		if !held {
@@ -233,7 +235,7 @@ func withReferencesAccessArms(t *testing.T, world *apitest.ReferencesAccessWorld
 		apitest.PrepareReferencesAccessScalars(t, full.world, without.world)
 		compare(t, full, without)
 	})
-	close(compared)
+	finish()
 	side.Wait()
 }
 
