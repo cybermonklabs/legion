@@ -25,14 +25,6 @@ import (
 
 const previousBuildVariable = "DISPATCH_PREVIOUS_BUILD"
 
-const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
-
-const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
-
-const rankFirstBuildVariable = "DISPATCH_RANK_FIRST_BUILD"
-
-const rankFirstRelease = "4cf2bd80d2bb68ead8850588867fa1cc707a0461"
-
 var previousBuildParts = []struct {
 	path string
 	dir  bool
@@ -56,16 +48,6 @@ type previousBuild struct {
 func openPreviousBuild(t *testing.T) previousBuild {
 	t.Helper()
 	return openBuild(t, previousBuildVariable, "--previous-release")
-}
-
-func openFirstRolloutBuild(t *testing.T) previousBuild {
-	t.Helper()
-	return openPinnedBuild(t, firstRolloutBuildVariable, firstRolloutRelease, "first-rollout", "firstRolloutRelease")
-}
-
-func openRankFirstBuild(t *testing.T) previousBuild {
-	t.Helper()
-	return openPinnedBuild(t, rankFirstBuildVariable, rankFirstRelease, "rank-first", "rankFirstRelease")
 }
 
 func openPinnedBuild(t *testing.T, variable, release, what, pin string) previousBuild {
@@ -128,13 +110,10 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecut
 	t.Helper()
 	earlier := build.executable()
 	key := "two builds after " + build.dir + ", migrated by " + current.path
-	if build.variable != previousBuildVariable {
-		return laneDatabase(t, key, earlier, current)
-	}
 	return laneDatabaseFromSolo(t, key, earlier, current)
 }
 
-func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
+func laneDatabase(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store { //nolint:unused,nolintlint // used by the taskprogressroll rows
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(url string) error {
 		migrateLaneDatabase(t, url, earlier, later)

@@ -553,8 +553,6 @@ The proxy sets this test-only header after the upstream answers; neither a proxy
 A row that must read every Dispatch answer whole, also one the browser drops unread, arms the proxy's answer capture (`POST /_proxy/answers/start`), reads it from `GET /_proxy/answers` and disarms it when it ends (`POST /_proxy/answers/stop`): the token scans of `e2e/github-account-link.multiprocess.e2e.ts` do, since the GitHub link's relay page leaves without reading the completion's answer.
 While armed, the proxy answers each request only once its upstream has ended the answer, so an event stream does not stream; each answer it captures carries the same header, and its record the same `id`.
 The proxy accepts a browser's websocket upgrade before it opens the upstream, so an upgrade the upstream refuses reaches the page as a socket that opened and then closed.
-A row that judges a refused upgrade as production's browser meets it sets the passthrough handshake (`POST /_proxy/handshake/passthrough`): the proxy opens the upstream first and answers a refused upgrade with the upstream's own status, `Content-Type` and body, which the browser reports as a failed handshake, and lists it at `GET /_proxy/refused-upgrades`.
-`POST /_proxy/handshake/eager` and the reset before each row put the default back.
 Each `/_proxy/sockets` record also names the close the upstream sent the page (`closed`, its code and reason), where the upstream closed first.
 A row stops, kills and starts one process through its stack's control: `stopProcess`, `killProcess`, `startProcess` and `restoreProcesses` (`e2e/process-control.ts`) call the control server the harness pool runs beside each stack (`e2e/harness-pool.ts`), at `POST /stop/{a|b}`, `/kill/{a|b}`, `/start/{a|b}` and `/restore`.
 The control server closes no idle connection: after a stall of the machine it would find its limit passed, and close the connection before it read the request that waited there.
@@ -601,12 +599,9 @@ The cross-build comparison runs in these targets under `//packages/dispatch`:
 
 | Target | Rows |
 | --- | --- |
-| `e2e_cross_build_previous` | Rollback, saved-edit Pages, and the unknown event type |
-| `e2e_cross_build_previous_compatibility` | Lazy loads, comments, references, and the other saved-edit compatibility rows |
-| `e2e_cross_build_previous_earlier_input` | An earlier page typing through a delete and restore |
-| `e2e_cross_build_previous_stale_reconnect` | The earlier page reconnecting after restore with its pre-delete count |
-| `e2e_cross_build_previous_returning_tab` | A tab returning after a delete and restore |
-| `e2e_cross_build_previous_safe_delete` | Deleted on return, count 0, and other callers |
+| `e2e_cross_build_previous` | Rollback and the unknown event type |
+| `e2e_cross_build_previous_compatibility` | Lazy loads, a kept comment edit, a comment's mentions, and references |
+| `e2e_cross_build_previous_safe_delete` | This tree's page and a request with no page build writing to a restored document |
 | `e2e_cross_build_previous_reload` | Kept writes and the retired tab |
 | `e2e_cross_build_previous_transport` | Both cross-build page and server walks |
 | `e2e_cross_build_previous_store` | A lock held during a write and the cross-process store ordering rows |
@@ -623,7 +618,8 @@ DISPATCH_E2E_BINARY_B=<dir>/envoy-dispatch DISPATCH_E2E_WEB_DIST_B=<dir>/web \
 ```
 
 B then runs that envoy-dispatch and serves that web dist (both paths absolute or from `packages/envoy`).
-That build must be `legion-envoy-v30.11.0` or later, which `build-dispatch-build.sh` refuses to go below: it writes the default assignee every project needs since migration `20261111210103`, it serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
+That build must be `legion-envoy-v51.5.9` or later, because every earlier release reads tables that this tree's migrations drop.
+It serves on the port the harness holds for it, as A does, and signs cookies with the run's shared key, so no run names a port for B and the run's global setup checks it like any other B.
 `e2e/cross-build.multiprocess.e2e.ts` splits each browser context, its page from one build and its API, sockets and `/auth` from the other.
 It refuses a `DISPATCH_E2E_WEB_DIST_B` other than A's dist without `DISPATCH_E2E_BINARY_B`, since it reads a page of B only from the build beside that binary.
 The Bazel release comparisons preload the compiled Chromium network shim and load

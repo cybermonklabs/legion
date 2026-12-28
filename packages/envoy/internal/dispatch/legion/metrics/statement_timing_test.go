@@ -211,7 +211,7 @@ func requireMainSchema(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
 		select name from unnest($1::text[]) as name where to_regclass(name) is not null order by name`,
-		[]string{"issue_sessions", "issue_sessions_fill", "events_issue_ask_turns", "events_issue_status_marks"})
+		[]string{"issue_sessions", "events_issue_ask_turns", "events_issue_status_marks"})
 	if err != nil {
 		t.Fatalf("look for this change's tables and indexes: %v", err)
 	}

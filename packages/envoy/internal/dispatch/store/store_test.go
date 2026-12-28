@@ -386,12 +386,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"document_search",
 		"search_term_queue",
 		"search_items",
-		"search_items_fill",
 		"search_items_queue",
 		"handoffs",
 		"post_body_history",
 		"issue_sessions",
-		"issue_sessions_fill",
 		"merge_bot_groups",
 		"merge_bot_outcomes",
 		"merge_bot_queue_reads",
@@ -401,6 +399,25 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		from pg_tables
 		where schemaname = current_schema()
 	`, expectedTables)
+	assertDatabaseObjectsAbsent(t, ctx, store.Pool, `
+		select tablename
+		from pg_tables
+		where schemaname = current_schema()
+	`, []string{
+		"session_titles_backfill",
+		"document_search_backfill",
+		"issue_sessions_fill",
+		"embeddings_project_key_backfill",
+		"search_coverage_filled",
+		"issue_resolved_fill",
+		"search_items_fill",
+		"priority_members_fill",
+		"priority_members_fields_fill",
+		"priority_members_order_fill",
+		"parent_status_fix",
+		"broker_revocations",
+		"access_events_scrubbed",
+	})
 
 	expectedIndexes := []string{
 		"issue_external_links_url",
@@ -619,7 +636,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"handoffs_version_check",
 		"handoffs_issue_key_phase_version_key",
 		"issue_sessions_pkey",
-		"issue_sessions_fill_pkey",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select conname

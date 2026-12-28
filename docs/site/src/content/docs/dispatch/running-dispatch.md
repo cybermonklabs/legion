@@ -1498,13 +1498,14 @@ A failed build in a step-off server leaves its migration pending and does not pr
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
 Before rolling back to a release that builds them at startup, wait until all their migration versions are recorded.
 
-This version reads what ten one-time fills of earlier releases wrote as complete, and runs none of them.
-Before you upgrade an existing database, run this query on it.
-If it does not answer `0`, keep the database on `legion-envoy-v51.1.1`, or a later release that still runs the fills, until it does.
+This version reads what ten one-time fills of earlier releases wrote as complete, runs none of them, and drops the tables that recorded them.
+Before you upgrade a database that still has those tables, run this query on it.
+If it does not answer `0`, run `legion-envoy-v51.1.1` on the database until it does: that release still runs the fills, and it starts with or without `pg_textsearch`.
 A database running an older release must first upgrade to `legion-envoy-v51.1.1` and wait for `0` before upgrading further.
-A failed query, including one whose fill tables do not exist yet, does not confirm completion.
-If this version already runs on a database that an earlier release created, and the query answers above `0`, run a release that still runs the fills until it answers `0`, then return to this version.
-Restoring a backup taken before the fills finished leaves the same gap under this release, and the auto-deployer starts the newest image without asking.
+A failed query does not confirm completion: before `legion-envoy-v51.1.1`, some of the tables may not exist yet.
+The migration that drops the tables does not check the fills.
+If a release that drops them has already run on unfinished fills, no release can finish the fills there: go back to the backup from before the upgrade.
+A backup taken before the fills finished needs `legion-envoy-v51.1.1` first too, and the auto-deployer starts the newest image without asking.
 
 ```sql
 select (select count(*) from session_titles_backfill)
@@ -1681,11 +1682,8 @@ moment may land twice. Rolling back to a build whose keyed layer passes a caller
 resolve on to the handler, rather than answering that caller itself, brings the double write back
 too, for as long as that build serves: a `dispatch` command that sends a failed write again
 without reading `/healthz` can have that build run it once with no key and again under its key.
-Do not roll Dispatch back past `91be99d7ce57`, the rollback floor and the first build with
-`/api/v2`; it carries `b1c42d1d7d`, the first build whose keyed layer answers that caller itself
-(cybermonklabs/legion#4350). The database refuses the dashboard publish and the registration of a
-build before `dca0357eb`, which has no owner lock protocol. A build from `dca0357eb` up to the floor
-is admitted, and only the floor keeps it out; fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v51.5.9`, the rollback floor: an earlier release reads
+tables that this version drops, so it does not start or never becomes ready. Fix forward instead.
 Once a later release has dropped the broadcast send's old key table (migration `0141`),
 rolling back past this version also stops broadcasts: the earlier version's broadcast send reads and
 writes that table, so every broadcast send fails while the rest of that version keeps working. A tab opened

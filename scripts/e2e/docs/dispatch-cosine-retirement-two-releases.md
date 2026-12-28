@@ -10,6 +10,7 @@ It tests the release order and the retirement, not a production rollout or a pro
 
 Run from a checkout with no uncommitted tracked change and no untracked file under `packages/envoy`, so the head stamp names the source the build compiles.
 The checkout must hold the Git objects of all three commits; the script fetches nothing and changes no checkout.
+It must not hold migration `20261228100954_drop_finished_fill_tables`, which drops tables that the earlier reader and the reader release read.
 
 - `--base-commit` names the earlier reader: a commit whose search at a past time still finds documents and comments by meaning.
   Use the last build production served before the reader release, so the proof runs against the reader that had to end before the retirement deploys:

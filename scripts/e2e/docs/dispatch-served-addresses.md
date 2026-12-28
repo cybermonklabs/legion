@@ -42,6 +42,7 @@ Each item below names an input and its default, then what it means.
   Unset, it is the `main` commit the branch's latest merge of `main` took: the script reads the merge base of `main` and the checkout's commit from `origin` with [`lib/merge-base.sh`](./lib/merge-base.md#libmerge-basesh) and fetches that commit where the checkout lacks it.
   A fixed commit would fall behind `main`: once `main` edits a migration that commit's build applied as another text, that build refuses the database this build migrates.
   A checkout whose commit is not on `origin`, such as an unpushed head, or that is its own merge base with `main`, is refused: set `BASE_COMMIT` or `BASE_BIN` there
+  In a checkout with migration `20261228100954_drop_finished_fill_tables`, name `legion-envoy-v51.5.9` or a later build: every earlier release reads tables that the migration drops
 
 - `ISSUER_BIN` — unset
 

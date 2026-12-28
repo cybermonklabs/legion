@@ -49,6 +49,7 @@ DELIVERY_RANK_STEPS=c-no-setting-two-builds \
 Within either group, `DELIVERY_RANK_STEPS` selects comma-separated step names or prefixes ending at a hyphen boundary; an unset filter runs the selected group in full.
 The manual group is not in the Bazel suite: it builds archived releases and needs a checkout with their history, Go, Git, Jujutsu, tmux, jq, tar, Python 3, libpq, and the Bun version pinned by each archived checkout.
 The earlier Dispatch build installs its own Bun dependencies.
+Run the steps that serve an earlier Dispatch from a checkout without migration `20261228100954_drop_finished_fill_tables`: it drops tables that every release before `legion-envoy-v51.5.9` reads.
 Each step owns its Dispatch and daemon databases; the archived daemon first boots on its own empty database.
 
 | Steps | What the manual group exercises |

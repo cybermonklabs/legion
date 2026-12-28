@@ -292,6 +292,7 @@ In CI, `//packages/envoy/cmd/dispatch:dispatch_previous_schema_test` starts the 
 The previous release is the pinned one (`PREVIOUS_RELEASE_COMMIT`), and it can be older than the newest release.
 A removal needs that pin at the release that its waiver names, or at a newer one.
 If the pin is older, move it in the same pull request.
+`bazel/dispatch_release_archives.bzl` then still holds the old release's archive, and Bazel builds the new release from Git until the archive step of [`CONTRIBUTING.md`](../../../../../CONTRIBUTING.md) is done for it.
 For a table that no release ever used, the waiver names a release that has already shipped.
 The author of the removal also runs `dispatch_twobuild_previous_test` [against the newest release](../../../cmd/dispatch/compatibility-testing.md), and names the result on the pull request.
 Neither test uses every table and column, so a pass does not prove that no use is left.
@@ -604,7 +605,7 @@ The fill stores the reach in each batch's transaction and never lowers it, and a
 So a database whose fill is caught up and quiet is not refused a cut that the fill has reached.
 
 **The search table holds one row for every item that today's keyword arms search.**
-Migration `20261201082431_search_items` creates `search_items` and `search_items_fill`, and `20261201082432_search_items_queue` creates `search_items_queue` and its triggers, with no foreign key.
+Migration `20261201082431_search_items` creates `search_items`, and `20261201082432_search_items_queue` creates `search_items_queue` and its triggers, with no foreign key.
 `search_items` holds one row for each issue, each document of kind `doc` in a project whose latest version holds markdown, each comment, each ask and each message on an issue, keyed by its kind and the id that today's arm answers for it (`buildSearchKeywordLegs` in `../api/search.go`).
 A row holds the item's project, issue, author, written time and the node that `refs.VisibleEnd` reads (a document's by its `ref_key`), its text as the functions of its kind's `search` column make it, its vector, and a name field: an issue's key and title as `SearchNameOfIssue` joins them, or a document's name and slug as `SearchNameOfDocument` joins them, which leaves the name's extension out of the name and off the end of the slug and drops the slug's words where they are the name's.
 Both put their words through `SearchNameWords`, which writes them in lower case and reads each `-`, `_` and `.` as a space, so `infra-controller.md` and `Infra_Controller` are the one name `infra controller`.
@@ -615,8 +616,6 @@ A statement that queued a row notifies `dispatch_events` with the empty payload 
 The worker's batch (`Store.TryDrainSearchItemsQueue`) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more, so an item's row follows its write within a second or two.
 It first tries for the lease `search-items-worker` for its transaction alone (`duty.TryTransactionLease`), and ends at once where another process's worker batch holds it; the refused worker tries again a second later while the queue holds a row.
 Every writer of the table, the worker's batch and a search's own drain, takes one transaction-scoped advisory lock before it reads (`lockSearchItemsQuery`), so a row written from an older read never lands over one written from a newer read, and none runs in a person's or an agent's write (the code-rule analyzer `searchitemswriters` holds the Go code to that).
-This release no longer runs the one-time fill recorded by `search_items_fill` or reads that record while serving.
-Its historical migrations still write the record, and the previous release still reads it during a roll, so the table stays until a later release.
 [Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md) says how a search of the present reads the table through its bm25, GIN and btree indexes (`../api/search_bm25.go`), and what it answers while any of those indexes is still being built.
 
 **The search word counts keep, per project, each word's count of its rows of `search_items`.**

@@ -3,7 +3,7 @@ set -euo pipefail
 shopt -s inherit_errexit
 
 usage() {
-  printf 'usage: %s resolve <build> | prepare <build> <dir>\n  <build>: previous or first-rollout\n' "$0" >&2
+  printf 'usage: %s resolve <build> | prepare <build> <dir>\n  <build>: previous\n' "$0" >&2
   exit 2
 }
 
@@ -19,21 +19,6 @@ note() {
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 readonly here
 readonly build_script=$here/build-dispatch-build.sh
-readonly pins=$here/dispatch-build-pins.txt
-
-pin() {
-  local values
-  values=$(sed -n "s/^$1=//p" "$pins") || fail "could not read $pins."
-  [[ -n "$values" && "$values" != *$'\n'* ]] || fail "$pins gives $1 no single value."
-  printf '%s\n' "$values"
-}
-
-commit_pin() {
-  local commit
-  commit=$(pin "$1")
-  [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || fail "$pins sets $1 to '$commit', not a full commit sha."
-  printf '%s\n' "$commit"
-}
 
 readonly fetch_seconds=300
 
@@ -196,36 +181,23 @@ release_history() {
 }
 
 known_build() {
-  case "$1" in previous | first-rollout) ;; *) usage ;; esac
+  [[ "$1" == previous ]] || usage
 }
 
 resolve() {
-  local commit tag resolved
-  case "$1" in
-  previous)
-    if [[ -n "${TWO_BUILDS_PREVIOUS:-}" ]]; then
-      resolved=$("$build_script" --commit "$TWO_BUILDS_PREVIOUS" --resolve)
-      note "the previous build is $TWO_BUILDS_PREVIOUS (TWO_BUILDS_PREVIOUS), commit $resolved"
-      printf '%s\n' "$resolved"
-    else
-      DISPATCH_RELEASE_BASE="$release_base" "$build_script" --previous-release --resolve
-    fi
-    ;;
-  first-rollout)
-    commit=$(commit_pin FIRST_ROLLOUT_COMMIT)
-    tag=$(pin FIRST_ROLLOUT_TAG)
-    resolved=$("$build_script" --commit "$tag" --resolve)
-    [[ "$resolved" == "$commit" ]] ||
-      fail "the tag $tag names commit $resolved, but FIRST_ROLLOUT_COMMIT in $pins pins the first-rollout build to $commit, and firstRolloutRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit. Move the tag back to $commit, or change the pin in both places."
-    printf '%s\n' "$commit"
-    ;;
-  *) usage ;;
-  esac
+  local resolved
+  if [[ -n "${TWO_BUILDS_PREVIOUS:-}" ]]; then
+    resolved=$("$build_script" --commit "$TWO_BUILDS_PREVIOUS" --resolve)
+    note "the previous build is $TWO_BUILDS_PREVIOUS (TWO_BUILDS_PREVIOUS), commit $resolved"
+    printf '%s\n' "$resolved"
+  else
+    DISPATCH_RELEASE_BASE="$release_base" "$build_script" --previous-release --resolve
+  fi
 }
 
 prepare() {
   local build=$1 dir=$2 sha entry entries=()
-  sha=$(resolve "$build")
+  sha=$(resolve)
   if [[ -e "$dir" && -n "$(ls -A -- "$dir")" ]]; then
     fail "$dir is not empty. Give an absent or empty directory."
   fi
@@ -255,7 +227,7 @@ resolve)
   (($# == 1)) || usage
   known_build "$1"
   release_history
-  resolve "$1"
+  resolve
   ;;
 prepare)
   (($# == 2)) || usage

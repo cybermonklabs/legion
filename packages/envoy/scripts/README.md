@@ -2372,10 +2372,8 @@ packages/envoy/scripts/dispatch-build-prepare.sh resolve <build>
 packages/envoy/scripts/dispatch-build-prepare.sh prepare <build> <dir>
 ```
 
-`<build>` is `previous` (the commit `TWO_BUILDS_PREVIOUS` names, else the newest public `legion-envoy-v*`
-release in main's history) or `first-rollout` (the commit `dispatch-build-pins.txt` pins; the
-first-rollout tag must still name it). `resolve` prints the full commit with
-`build-dispatch-build.sh --resolve`'s checks.
+`<build>` is `previous`: the commit `TWO_BUILDS_PREVIOUS` names, else the newest public `legion-envoy-v*` release in main's history.
+`resolve` prints the full commit with `build-dispatch-build.sh --resolve`'s checks.
 `prepare` writes the build into an absent or empty `<dir>`: where `DISPATCH_BUILD_CACHE` names
 restored cache entries (a colon-separated list), it copies the entry whose `COMMIT` is the resolved
 commit and lets `build-dispatch-build.sh` check the copy, building instead where the copy is
@@ -2397,10 +2395,9 @@ Git's potentially credential-bearing diagnostic. A whole checkout whose refs mat
 fetches no objects, but still needs the remote ref read. A shallow checkout is fetched with
 `--unshallow` even when all its refs are present.
 
-`dispatch-build-pins.txt` holds the previous-release, first-rollout, base, keyed-write rollback and
-rank-first commits, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend
-from.
-`dispatch-build-prepare.sh` and the `@dispatch_build_pins` repository read the same file.
+`dispatch-build-pins.txt` gives the commit of each release that `MODULE.bazel` declares with a `pin`, and the floor release's (`FLOOR_COMMIT`), which every fetched pin must descend from.
+The `@dispatch_build_pins` repository and `dispatch_release_sources` read it.
+A pin stays in the file while `MODULE.bazel` declares its release, even when no target builds that release: `dispatch_release_sources` fails when a declared pin is missing.
 
 The Go two-build tests read their builds as Bazel outputs. Each `dispatch_release_sources`
 repository fetches one pinned commit, archives its tree, installs its locked Bun dependencies
@@ -2408,10 +2405,8 @@ without lifecycle scripts, adds the cyclic bin links, and downloads the Go modul
 pins. `dispatch_release_build` takes the two archives and the files in the Go proxy as declared
 inputs, then runs `build-dispatch-build.sh` with no registry or Git access. The action cache holds
 the compiled results. Within a CI runner, Bazel's `--repo_contents_cache` reuses the fetched
-files in another output base when the pin, floor, tools and fetch rule match. The release targets
-include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_first_rollout_release`,
-`:dispatch_include_parent_release`, `:dispatch_retry_rollback_release`, `:dispatch_rank_first_release`,
-`:dispatch_rollback_floor_release` and `:dispatch_base_release`.
+files in another output base when the pin, floor, tools and fetch rule match.
+The release targets include `//packages/envoy/scripts:dispatch_previous_release`, `:dispatch_rollback_floor_release` and `:dispatch_base_release`.
 `dispatch_tree_build` lays out this tree's own build the same way, from Bazel outputs of this tree:
 `//packages/envoy/cmd/dispatch:dispatch_current_build`. `dispatch_next_release_build`
 (`packages/envoy/cmd/dispatch/server_variants.bzl`) links release N+1, this tree's server with shipped
@@ -2432,8 +2427,7 @@ When a tagged test target lists tests in `DISPATCH_TWOBUILD_DEDICATED_TESTS`, ea
 runs on its own shard, and the remaining shards exclude those tests.
 
 In `//packages/envoy/cmd/dispatch`, `dispatch_twobuild_previous_test` pairs this tree with
-the pinned previous release and includes the protocol-0 refusal rows against the pinned
-first-rollout build and the step rows against the pinned rollback floor. It,
+the pinned previous release and includes the step rows against the pinned rollback floor. It,
 `dispatch_twobuild_same_test` (this tree beside its own build), `dispatch_previous_schema_test`
 (the pinned previous release alone on this tree's schema) and `dispatch_basebuild_test`
 (`TestNoReadReachesTheDecisionsDocument` beside the pinned base release, which `--base-build` links

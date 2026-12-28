@@ -99,65 +99,25 @@ func (r *metricsStatementTracer) find(t *testing.T, caller, wantNormalized strin
 // firstIssueSessionsMigration.
 func versionBeforeIssueSessions(t *testing.T) int {
 	t.Helper()
-	before, err := migrationBeforeIssueSessions()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return before
-}
-
-// migrationBeforeIssueSessions is the lookup used both by TestMain's From and tests that apply
-// these migrations themselves.
-func migrationBeforeIssueSessions() (int, error) {
 	entries, err := os.ReadDir(filepath.Join("..", "..", "store", "migrations"))
 	if err != nil {
-		return 0, fmt.Errorf("read the migrations directory: %w", err)
+		t.Fatalf("read the migrations directory: %v", err)
 	}
 	before := 0
 	for _, entry := range entries {
 		digits, _, _ := strings.Cut(entry.Name(), "_")
 		number, err := strconv.Atoi(digits)
 		if err != nil {
-			return 0, fmt.Errorf("%s: %w", entry.Name(), err)
+			t.Fatalf("%s: %v", entry.Name(), err)
 		}
 		if number < firstIssueSessionsMigration && number > before {
 			before = number
 		}
 	}
 	if before == 0 {
-		return 0, fmt.Errorf("no migration sorts before %d", firstIssueSessionsMigration)
+		t.Fatalf("no migration sorts before %d", firstIssueSessionsMigration)
 	}
-	return before, nil
-}
-
-// beforeIssueSessionsFrom is the pre-trigger schema that TestMain makes once. Its clones still
-// run this change's real migrations after writing pre-trigger events.
-func beforeIssueSessionsFrom() storetest.From {
-	return storetest.From{
-		Key: "this tree's runner before issue_sessions (openBeforeIssueSessions)",
-		Migrate: func(databaseURL string) error {
-			before, err := migrationBeforeIssueSessions()
-			if err != nil {
-				return err
-			}
-			ctx := context.Background()
-			database, err := store.Open(ctx, databaseURL)
-			if err != nil {
-				return fmt.Errorf("open the database: %w", err)
-			}
-			storetest.WithBuildDeadline(database)
-			defer database.Pool.Close()
-			return database.MigrateThrough(ctx, before)
-		},
-	}
-}
-
-// openBeforeIssueSessions opens a clone of the schema before this change's first migration, so a
-// test can write pre-trigger events before issue_sessions exists and apply the real migrations.
-func openBeforeIssueSessions(t *testing.T) *store.Store {
-	t.Helper()
-	from := beforeIssueSessionsFrom()
-	return storetest.OpenFrom(t, from.Key, from.Migrate)
+	return before
 }
 
 // rowsQueryer runs a statement with args on a transaction or a pool.

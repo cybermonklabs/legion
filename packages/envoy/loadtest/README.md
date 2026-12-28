@@ -1524,7 +1524,7 @@ The generator's revision tokens start at `r0`, because the database is at the se
 These examples run both builds on one seed, so neither build may still run one of the ten one-time fills that Dispatch has retired.
 A build runs none of them when `git merge-base --is-ancestor fd07553d <commit>` exits 0.
 An older build needs a seed of its own: name it in `LOADTEST_DISPATCH_COMMIT` or `LOADTEST_DISPATCH_SRC`, run `stack.sh setup` and `stack.sh seed --force`, then its steps.
-On a newer build's seed it would run its fills, and send its older SQL until they end, while a step measures it.
+On the seed of a build that has dropped the fills' tables it cannot start; on a newer seed that still has them it would run its fills, and send its older SQL until they end, while a step measures it.
 `run-step.sh` refuses that pair only where the older build lacks a migration that the seed holds.
 Nothing checks that an older build's fills ended on its own seed: before its steps, run the query under Migrations in `docs/site/src/content/docs/dispatch/running-dispatch.md` on `dispatch_seed`, without the tables that its schema lacks.
 It has to answer `0`, and no wait changes the answer, since `seed` stops Dispatch before it names the database `dispatch_seed`, and each step runs on a copy.
@@ -3135,7 +3135,7 @@ To finish them:
   manual SQL in [Repairing an old dump's default assignee](#repairing-an-old-dumps-default-assignee).
 - Stop that release once the query under Migrations in
   `docs/site/src/content/docs/dispatch/running-dispatch.md` answers 0, and only then start the build
-  under test.
+  under test: a current build drops the fills' tables, and no release can finish a fill after that.
 
 On the local stack, an already restored `dispatch_replay_seed` can be upgraded in place for direct `stack.sh replay-prepare` and `stack.sh reset --replay` use.
 `run-step.sh --replay` always runs `replay-get` first, so it still needs the new dump and manifest described below; finishing the restored database does not change the default manifest.
