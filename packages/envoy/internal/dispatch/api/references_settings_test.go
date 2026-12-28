@@ -38,7 +38,7 @@ func TestTheIssueReferencesReadRunsWithJITOffAndTheGenericPlan(t *testing.T) {
 		return read
 	}
 
-	if err := registered.inSettingsRead(t.Context(), closureSettings, func(tx pgx.Tx) error {
+	if err := registered.inSettingsRead(asServer(t.Context()), closureSettings, func(tx pgx.Tx) error {
 		if got, want := settings(tx), [2]string{"off", "force_generic_plan"}; got != want {
 			t.Errorf("the closure's settings leave jit and plan_cache_mode at %q in their transaction, want %q", got, want)
 		}

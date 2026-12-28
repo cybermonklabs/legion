@@ -1,6 +1,4 @@
-["TestAKeptStatementIsTheStatementBuiltForItsRequest"]	300
 ["TestCountReadJoinsNoEntryColumns"]	300
-["TestEachRowStatementResolvesInboxAccess"]	300
 ["TestReadApprovalGate"]	300
 ["TestReadAtACut"]	300
 ["TestReadClosedIssueAsk"]	300

@@ -1,10 +1,11 @@
-package inbox_test
+package integration_test
 
 import (
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -241,10 +243,11 @@ func read(t *testing.T, pool *store.Pool, r inbox.Request) inbox.Page {
 	if err != nil {
 		var failed *pgconn.PgError
 		if errors.As(err, &failed) && failed.Position > 0 {
-			for _, threads := range []bool{false, true} {
-				statement, _, _ := inbox.StatementForTest(t.Context(), r, threads)
-				if at := int(failed.Position) - 1; at < len(statement) {
-					t.Logf("in the half with threads %t:\n%s<<HERE>>%s", threads, statement[max(0, at-600):at], statement[at:min(len(statement), at+200)])
+			sent := &storetest.StatementRecorder{}
+			_, _ = inbox.Read(t.Context(), storetest.Traced(t, pool, sent, nil), r)
+			for _, statement := range sent.Statements() {
+				if at := int(failed.Position) - 1; strings.HasPrefix(statement, "with recursive") && at < len(statement) {
+					t.Logf("in a half's statement:\n%s<<HERE>>%s", statement[max(0, at-600):at], statement[at:min(len(statement), at+200)])
 				}
 			}
 		}
@@ -253,16 +256,18 @@ func read(t *testing.T, pool *store.Pool, r inbox.Request) inbox.Page {
 	return page
 }
 
-// statements records the text of each statement a pool sends (a pgx.QueryTracer).
+// statements records the text and the arguments of each statement a pool sends (a pgx.QueryTracer).
 type statements struct {
 	mu   sync.Mutex
 	sent []string
+	args [][]any
 }
 
 func (s *statements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.sent = append(s.sent, strings.TrimSpace(data.SQL))
+	s.args = append(s.args, data.Args)
 	return ctx
 }
 
@@ -278,6 +283,12 @@ func (s *statements) count() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return len(s.sent)
+}
+
+func (s *statements) argsOf(at int) []any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.args[at]
 }
 
 func TestReadIsTwoStatementsOverOneSnapshot(t *testing.T) {
@@ -472,12 +483,18 @@ func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 	s := seedInbox(t)
 	r := request(t, alice, inbox.WaitingOnMe, inbox.StateInbox)
 	r.CountsOnly, r.Trees = true, true
-	for _, threads := range []bool{false, true} {
-		statement, args, err := inbox.StatementForTest(t.Context(), r, threads)
-		if err != nil {
-			t.Fatal(err)
+	counting := &statements{}
+	read(t, storetest.Traced(t, s.db.Pool, counting, nil), r)
+	halves := map[string]bool{}
+	for at, statement := range counting.since(0) {
+		if !strings.HasPrefix(statement, "with recursive") {
+			continue
 		}
-		rows, err := s.db.Pool.Query(t.Context(), "explain "+statement, args...)
+		if halves[statement] {
+			t.Fatalf("the count read sent the statement of one half twice:\n%s", statement)
+		}
+		halves[statement] = true
+		rows, err := s.db.Pool.Query(t.Context(), "explain "+statement, counting.argsOf(at)...)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -495,9 +512,12 @@ func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 		for _, read := range []string{"text_trees", "priority_members", "artifact_reviews", "ask_followers", "comment_deliveries",
 			"ask_blocks", "CTE entries", "CTE thread_rows", "CTE agent_rows", "CTE paged"} {
 			if strings.Contains(plan.String(), read) {
-				t.Fatalf("the count statement of the half with threads %t reads %s, which only an entry draws:\n%s", threads, read, plan.String())
+				t.Fatalf("a half's count statement reads %s, which only an entry draws:\n%s\n%s", read, plan.String(), statement)
 			}
 		}
+	}
+	if len(halves) != 2 {
+		t.Fatalf("the count read sent %d count statements, want one for each half", len(halves))
 	}
 }
 
@@ -593,7 +613,7 @@ func TestReadPriorityRank(t *testing.T) {
 		t.Fatalf("%d ask rows, want %d", len(page.Asks), len(want))
 	}
 	for _, row := range page.Asks {
-		id, err := inbox.TextForTest(row.Row, -4)
+		id, err := textAt(row.Row, -4)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -732,7 +752,7 @@ func holdsThread(page inbox.Page, id string) bool {
 func keyedBy(t *testing.T, records []inbox.Record, at int, want string) bool {
 	t.Helper()
 	for _, record := range records {
-		got, err := inbox.TextForTest(record, at)
+		got, err := textAt(record, at)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -741,6 +761,30 @@ func keyedBy(t *testing.T, records []inbox.Record, at int, want string) bool {
 		}
 	}
 	return false
+}
+
+const mostPostgresColumns = 1664
+
+func textAt(record inbox.Record, at int) (*string, error) {
+	fields := []any{}
+	for err := record.Scan(fields...); err != nil; err = record.Scan(fields...) {
+		if len(fields) == mostPostgresColumns {
+			return nil, err
+		}
+		fields = append(fields, nil)
+	}
+	if at < 0 {
+		at += len(fields)
+	}
+	if at < 0 || at >= len(fields) {
+		return nil, fmt.Errorf("a record of %d fields has no field %d", len(fields), at)
+	}
+	var value pgtype.Text
+	fields[at] = &value
+	if err := record.Scan(fields...); err != nil || !value.Valid {
+		return nil, err
+	}
+	return &value.String, nil
 }
 
 // serveDispatch is Dispatch's API on db, as a deployment registers it, for alice, bob and the
