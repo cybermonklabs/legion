@@ -90,7 +90,7 @@ A later `Start` in the same binary, for example under `-test.count`, clears the 
 The `clickhouse` service starts empty and each test applies its migrations.
 The test of one migration applies the migrations up to that one and no later one, with `migrateThrough` in `telemetry/store_test.go`, so that its time does not grow with each new migration.
 Two tests apply all of them on purpose, because each asks what the newest public views show of a row stored earlier: `TestLegionReaderReadsNoCICopyOfAPrivateRepository` and `TestAResultStoredBeforeCheckAttemptsReachesNoPublicView`.
-A third, `TestPrivateRecordsReachTheUpgradedEventStore`, applies all of them because it upgrades the store through `telemetry.Run`, as a starting server does.
+A third, `TestPrivateRecordsReachTheUpgradedEventStore`, applies all of them with `store.MigrateSchema`, because it then reads the upgraded store through `telemetry.Run`, which applies every migration as a starting server does.
 `TestLaterMigrationsKeepTheStoredRowsAndTypeNewOnes` guards what those tests do not see: it takes a store with rows through the newest migrations, counts every table's rows before and after them, and reads the fields of what arrives after them.
 When its whole target takes more than 20 s on a calm machine, move its start forward: give the target a prepared state with a later cutoff, and set `laterMigrationsStart` to that cutoff.
 Then also run the timeline's refresh once after the last migration, over the rows that the older release stored: today the test leaves that out for its time.

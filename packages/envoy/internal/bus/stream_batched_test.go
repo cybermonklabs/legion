@@ -185,6 +185,9 @@ func TestAStreamOfTheGenerationBeforeKeepsAllowBatched(t *testing.T) {
 			t.Parallel()
 			url, conn, js := ownServer(t)
 			before := parseConnectOptions([]ConnectOption(nil)).streamConfig()
+			carried := before.Subjects
+			isPrivateRecord := func(subject string) bool { return subject == privateRecordFilter }
+			before.Subjects = slices.DeleteFunc(slices.Clone(carried), isPrivateRecord)
 			before.Retention = row.retention
 			before.Metadata = map[string]string{
 				streamGenerationKey: strconv.Itoa(streamConfigGeneration - 1),
@@ -197,6 +200,7 @@ func TestAStreamOfTheGenerationBeforeKeepsAllowBatched(t *testing.T) {
 			if row.retention == nats.InterestPolicy {
 				durable := RetentionDurableConfig()
 				durable.Durable = previous
+				durable.FilterSubjects = slices.DeleteFunc(slices.Clone(durable.FilterSubjects), isPrivateRecord)
 				if _, err := js.AddConsumer(Stream, &durable); err != nil {
 					t.Fatalf("make the generation before's retention durable %s: %v", previous, err)
 				}
@@ -214,10 +218,11 @@ func TestAStreamOfTheGenerationBeforeKeepsAllowBatched(t *testing.T) {
 				got := deployedStream(t, js).Config
 				got.Metadata = OwnMetadata(got.Metadata, 0)
 				want := made
+				want.Subjects = carried
 				want.Metadata = OwnMetadata(made.Metadata, 0)
 				want.Metadata[streamGenerationKey] = strconv.Itoa(streamConfigGeneration)
 				if !reflect.DeepEqual(got, want) {
-					t.Fatalf("after %s the stream is %+v, want the stream the generation before made, stamped %d: %+v", after, got, streamConfigGeneration, want)
+					t.Fatalf("after %s the stream is %+v, want the stream the generation before made, with this build's subjects and stamped %d: %+v", after, got, streamConfigGeneration, want)
 				}
 			}
 			keeps, held := heldKeeper()
