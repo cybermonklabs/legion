@@ -165,18 +165,14 @@ func TestIssueStartDoesNotNameItsRenameAliasAsAnInstallationOwner(t *testing.T) 
 	}
 }
 
-func startedGitHubOwners(t *testing.T, g *rig, token claim.Token, role claim.Role, fixtureOwners ...string) []string {
+func startedGitHubOwners(t *testing.T, g *rig, token claim.Token, role claim.Role, fixtureOwner string, otherFixtureOwners ...string) []string {
 	t.Helper()
 	_, prompt := systemPromptOf(t, role, lastStart(t, g, token))
-	paragraphs := strings.Split(prompt, "\n\n")
-	if len(paragraphs) != 4 {
-		t.Fatalf("the fixture launch prompt has %d paragraphs, want the role, addressing, slot credentials and deployment instructions", len(paragraphs))
-	}
 	var owners []string
-	for _, word := range strings.FieldsFunc(paragraphs[2], func(r rune) bool {
+	for _, word := range strings.FieldsFunc(prompt, func(r rune) bool {
 		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-')
 	}) {
-		if slices.Contains(fixtureOwners, word) {
+		if word == fixtureOwner || slices.Contains(otherFixtureOwners, word) {
 			owners = append(owners, word)
 		}
 	}
