@@ -62,9 +62,13 @@ describe("the notice of an ended subagent's mail", () => {
   test("says what came later in a line or two", () => {
     const { text } = notice(mail(Array.from({ length: 16 }, () => "z".repeat(2_000))), true);
     expect(text.length).toBeLessThan(1_500);
-    expect(notice(mail(["one more"]), true).text).toBe(
-      "envoy:\n  notice: more mail for an ended subagent\n  subagent: Scout\n  messages[1]{from,text}:\n    ses_peer,one more"
-    );
+    expect(decode(notice(mail(["one more"]), true).text)).toEqual({
+      envoy: {
+        notice: "more mail for an ended subagent",
+        subagent: "Scout",
+        messages: [{ from: "ses_peer", text: "one more" }],
+      },
+    });
   });
 
   test("a sender's text stays inside its own field", () => {
