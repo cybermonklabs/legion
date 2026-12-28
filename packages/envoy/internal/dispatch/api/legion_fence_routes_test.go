@@ -36,11 +36,6 @@ var fenceRaiseRoutes = []string{
 	"PUT /api/v2/projects/{key}/legion/fence",
 }
 
-// fenceOuterRefusal is the code with which a layer outside the fence's wrapper refuses every Legion
-// daemon's write to route, whatever the server's settings, and "" where none does: the browser
-// sign-in gate, the scope gate, which lets a credential that proves its session past a row that
-// names the controller rule, or the project check, since a daemon's token names its one project.
-// The issue creates get "", since they refuse a daemon only with DISPATCH_ISSUE_CREATE_SCOPE on.
 func fenceOuterRefusal(route apiRoute) string {
 	facts := route.Caller.Kind.facts()
 	daemon := model.Actor{Kind: "session", ID: fenceTestDaemon, Proven: true,
