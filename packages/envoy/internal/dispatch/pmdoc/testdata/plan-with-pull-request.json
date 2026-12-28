@@ -30,6 +30,7 @@
             "issue": null,
             "pull_request": "acme/widgets#41",
             "workspace": null,
+            "fixes_defect": null,
             "blockId": "imported"
           },
           "content": [
