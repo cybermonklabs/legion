@@ -36,6 +36,11 @@ func TestAFormsCopyIsDecidedForTheSessionItsSubjectNames(t *testing.T) {
 	harness := newListenerDeliveryHarness(t)
 	ctx := testwait.Context(t)
 	const agent, stranger, recorded, malformed = "ses-form-stopped-agent", "ses-form-stranger", "ses-form-recorded", "ses-form-malformed"
+	const conflicted = "ses-form-merge-state-stranger"
+	mergeState, err := native.MergeStateSubject("acme", "widgets", "7", conflicted)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	agents, err := legionagents.Open(t.Context(), harness.client.Conn, legionagents.WithReplicas(1))
 	if err != nil {
@@ -90,6 +95,8 @@ func TestAFormsCopyIsDecidedForTheSessionItsSubjectNames(t *testing.T) {
 
 	deliver(formSubject(t, contracts.NoProject, stranger), envelopeFor(contracts.AgentSubject(contracts.NoProject, stranger), "form-stranger-"+id.New(), "dispatch"))
 	awaitWake(t, wakes, wakeKindAgent, stranger)
+	deliver(mergeState, envelopeFor(contracts.LegacyAgentSubject(conflicted), "form-merge-state-"+id.New(), "github"))
+	awaitWake(t, wakes, wakeKindAgent, conflicted)
 
 	for _, tc := range []struct{ subject, named string }{
 		{formSubject(t, "INFRA", agent) + ".extra", agent},
