@@ -360,7 +360,11 @@ async function runCommand(
     }
     if (child.exitCode !== 0) {
       return {
-        failure: `exited with ${child.signalCode ?? `status ${child.exitCode}`}`,
+        // Bun 1.4.4 names a real-time signal by its number, so a signal reads apart from a status.
+        failure:
+          child.signalCode === null
+            ? `exited with status ${child.exitCode}`
+            : `was killed by signal ${child.signalCode}`,
         timedOut: false,
       };
     }

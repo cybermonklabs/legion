@@ -1097,6 +1097,28 @@ describe("a ! command in envoy.json", () => {
     }
   });
 
+  // Bun 1.4.4 names a real-time signal by its number, which must not read as an exit status.
+  test.each([
+    ...(process.platform === "linux" ? [["kill -36 $$", "was killed by signal 36"]] : []),
+    ["kill -TERM $$", "was killed by signal SIGTERM"],
+  ])(
+    "a command that `%s` ends is refused by the signal's name or number",
+    async (command, failure) => {
+      const home = tempDir();
+      const env = commandEnvironment(home);
+      const file = writeFile(path.join(home, "envoy.json"), {
+        dispatch: { ...dispatchOn, token: `!${command}` },
+      });
+      const config = await readEnvoyConfig(file, env, { cwd: tempDir() });
+      expect(await dispatchSettings(env, config)).toEqual({
+        enabled: false,
+        notice: null,
+        error: `${file}: dispatch.token's command ${failure}`,
+      });
+    },
+    20_000
+  );
+
   test("one that ran out of time is kept failed for the life of the process", async () => {
     useRowGuard(45_000);
     const home = tempDir();
