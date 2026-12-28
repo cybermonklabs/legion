@@ -370,16 +370,24 @@ type preparedTexts struct {
 	byConnection map[int]map[string]bool
 }
 
-func (p *preparedTexts) add(trips []storetest.RoundTrip) {
-	for _, trip := range trips {
-		p.read++
-		if p.byConnection[trip.Connection] == nil {
-			p.byConnection[trip.Connection] = map[string]bool{}
-		}
-		for _, sql := range trip.Prepared {
-			p.byConnection[trip.Connection][sql] = true
+// add takes in one more round trip, and answers the texts it ran that no earlier round trip of its
+// connection had prepared. A text sent unnamed is parsed and run in one, so it is among them.
+func (p *preparedTexts) add(trip storetest.RoundTrip) (unprepared []string) {
+	p.read++
+	held := p.byConnection[trip.Connection]
+	if held == nil {
+		held = map[string]bool{}
+		p.byConnection[trip.Connection] = held
+	}
+	for _, statement := range trip.Statements {
+		if trip.Kind == storetest.RoundTripSync && !held[statement.SQL] {
+			unprepared = append(unprepared, statement.SQL)
 		}
 	}
+	for _, sql := range trip.Prepared {
+		held[sql] = true
+	}
+	return unprepared
 }
 
 type sentRead struct {
@@ -414,7 +422,9 @@ func (r readWireRig) acquire(t *testing.T) *pgxpool.Conn {
 
 func (r readWireRig) request(t *testing.T, target string, trees bool) (*httptest.ResponseRecorder, sentRead) {
 	t.Helper()
-	r.prepared.add(r.sent.RoundTripsSince(r.prepared.read))
+	for _, trip := range r.sent.RoundTripsSince(r.prepared.read) {
+		r.prepared.add(trip)
+	}
 	before := r.prepared.read
 	measured := fmt.Sprintf("%s after %d round trips", target, before)
 	r.arguments.Begin(measured)
@@ -426,7 +436,7 @@ func (r readWireRig) request(t *testing.T, target string, trees bool) (*httptest
 	r.handler.ServeHTTP(response, request)
 	read := sentRead{largestArgumentBytes: r.arguments.Largest(measured)}
 	for _, trip := range r.sent.RoundTripsSince(before) {
-		r.prepared.add([]storetest.RoundTrip{trip})
+		unprepared := r.prepared.add(trip)
 		if strings.HasSuffix(trip.ApplicationName, documentStorePool) {
 			read.documents = append(read.documents, trip)
 			continue
@@ -441,11 +451,9 @@ func (r readWireRig) request(t *testing.T, target string, trees bool) (*httptest
 			continue
 		}
 		read.trips = append(read.trips, trip)
+		read.unprepared = append(read.unprepared, unprepared...)
 		for _, statement := range trip.Statements {
 			read.largestArgumentBytes = max(read.largestArgumentBytes, statement.ArgumentBytes())
-			if trip.Kind == storetest.RoundTripSync && !r.prepared.byConnection[trip.Connection][statement.SQL] {
-				read.unprepared = append(read.unprepared, statement.SQL)
-			}
 		}
 	}
 	if len(read.documents) != 0 && !r.readsDocuments {
