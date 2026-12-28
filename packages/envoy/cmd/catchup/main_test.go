@@ -29,7 +29,7 @@ import (
 
 var update = flag.Bool("update", false, "write testdata/served-series.txt from what the program serves now")
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
 func TestHelpAndTheReadmeNameEverySetting(t *testing.T) {
 	t.Parallel()
