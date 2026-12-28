@@ -1,19 +1,57 @@
 package storetest
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+var phases = struct {
+	sync.Mutex
+	took  map[string]time.Duration
+	calls map[string]int
+	slow  map[string]float64
+}{took: map[string]time.Duration{}, calls: map[string]int{}, slow: map[string]float64{}}
+
+func phase(name string) func() {
+	began := time.Now()
+	return func() {
+		phases.Lock()
+		defer phases.Unlock()
+		phases.took[name] += time.Since(began)
+		phases.calls[name]++
+	}
+}
+
+func printPhases() {
+	phases.Lock()
+	defer phases.Unlock()
+	for _, name := range slices.Sorted(maps.Keys(phases.took)) {
+		fmt.Fprintf(os.Stderr, "\nPHASE %-34s %8.2f s %6d calls\n", name, phases.took[name].Seconds(), phases.calls[name])
+	}
+	places := slices.SortedFunc(maps.Keys(phases.slow), func(a, b string) int { return cmp.Compare(phases.slow[b], phases.slow[a]) })
+	total := 0.0
+	for index, place := range places {
+		total += phases.slow[place]
+		if index < 12 || index%50 == 0 {
+			fmt.Fprintf(os.Stderr, "\nSLOW %4d %8.0f ms %s\n", index, phases.slow[place], place)
+		}
+	}
+	fmt.Fprintf(os.Stderr, "\nPHASE planning time by Postgres itself %8.2f s of %d statements\n", total/1000, len(places))
+}
 
 type tableRows struct {
 	held    int64
@@ -85,6 +123,7 @@ func prepareTables(ctx context.Context, tx pgx.Tx, rows []string) (checkCatalog,
 			return checkCatalog{}, fmt.Errorf("check the test's rows: %w", err)
 		}
 	}
+	done := phase("fixed: seed rows")
 	oneRow, err := oneRowTables(ctx, tx)
 	if err != nil {
 		return checkCatalog{}, err
@@ -96,6 +135,8 @@ func prepareTables(ctx context.Context, tx pgx.Tx, rows []string) (checkCatalog,
 	if _, err := tx.Exec(ctx, onePrivateProject); err != nil {
 		return checkCatalog{}, fmt.Errorf("make one project private: %w", err)
 	}
+	done()
+	done = phase("fixed: statistics")
 	catalog := checkCatalog{protected: protected}
 	var large bool
 	if err := tx.QueryRow(ctx, largeTables, slices.AppendSeq([]string{}, maps.Keys(oneRow))).Scan(&large); err != nil {
@@ -107,6 +148,8 @@ func prepareTables(ctx context.Context, tx pgx.Tx, rows []string) (checkCatalog,
 	if err := tx.QueryRow(ctx, catalogNames, store.RequestRole).Scan(&catalog.partial, &catalog.projects, &catalog.policies, &catalog.closed, &catalog.closedRevoked); err != nil {
 		return checkCatalog{}, fmt.Errorf("read the partial indexes, the projects and the policies: %w", err)
 	}
+	done()
+	defer phase("fixed: read bodies")()
 	if catalog.bodies, err = readBodies(ctx, tx); err != nil {
 		return checkCatalog{}, err
 	}
@@ -143,7 +186,20 @@ func searchesOf(ctx context.Context, tx pgx.Tx, statements []requestStatement, p
 			if planned[index].skipped = whyNoPlan(statement.sql); planned[index].skipped != "" || planned[index].refused != nil {
 				continue
 			}
+			var role string
+			_ = tx.QueryRow(ctx, "select current_user").Scan(&role)
+			one := phase("plan: as " + map[bool]string{true: "dispatch_app", false: "owner"}[role == store.RequestRole] + ", bitmaps " + bitmaps)
 			plan, text, err := genericPlan(ctx, tx, statement.sql)
+			one()
+			planningNow = ""
+			phases.Lock()
+			var timed []struct {
+				Time float64 `json:"Planning Time"`
+			}
+			if json.Unmarshal(text, &timed) == nil && len(timed) == 1 {
+				phases.slow[statement.place+" | "+excerpt(statement.sql)] += timed[0].Time
+			}
+			phases.Unlock()
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
@@ -173,6 +229,8 @@ var sessionCommands = []string{
 	"set", "reset", "show", "lock", "notify", "listen", "unlisten", "savepoint", "release", "rollback", "fetch",
 }
 
+var planningNow string
+
 var quotedOrComment = regexp.MustCompile(`(?s)'(?:[^']|'')*'|"(?:[^"]|"")*"|--[^\n]*|/\*.*?\*/`)
 
 func whyNoPlan(sql string) string {
@@ -195,12 +253,16 @@ func whyNoPlan(sql string) string {
 }
 
 func genericPlan(ctx context.Context, tx pgx.Tx, sql string) (planNode, json.RawMessage, error) {
+	begun := phase("part: savepoint and its rollback")
 	savepoint, err := tx.Begin(ctx)
+	begun()
 	if err != nil {
 		return planNode{}, nil, err
 	}
-	defer func() { _ = savepoint.Rollback(ctx) }()
-	results, err := savepoint.Conn().PgConn().Exec(ctx, "explain (generic_plan, verbose, format json) "+sql).ReadAll()
+	defer func() { defer phase("part: savepoint and its rollback")(); _ = savepoint.Rollback(ctx) }()
+	explained := phase("part: explain")
+	results, err := savepoint.Conn().PgConn().Exec(ctx, "explain (generic_plan, verbose, summary, format json) "+sql).ReadAll()
+	explained()
 	if err != nil {
 		return planNode{}, nil, err
 	}

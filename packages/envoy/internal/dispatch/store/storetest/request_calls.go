@@ -181,6 +181,7 @@ func readBodies(ctx context.Context, tx pgx.Tx) (map[string]catalogBody, error) 
 }
 
 func (c checkCatalog) calledIn(sql string) ([]string, error) {
+	defer phase("go: parse for calls")()
 	_, names, err := publicNamesIn(sql)
 	if err != nil {
 		return nil, fmt.Errorf("the functions that it calls cannot be read: %w", err)
@@ -202,6 +203,7 @@ var (
 var viewerFunctions = []string{"dispatch_privacy_active", "dispatch_viewer_projects"}
 
 func (c checkCatalog) reachedFrom(function string) (tables []string, dynamic bool) {
+	defer phase("go: tables of a function")()
 	if tables, dynamic = c.namedFrom(function, false); !dynamic {
 		tables, _ = c.namedFrom(function, true)
 	}
@@ -247,6 +249,7 @@ type scanCount struct {
 }
 
 func scanCounts(ctx context.Context, tx pgx.Tx) (map[string]scanCount, error) {
+	defer phase("call: scan counters")()
 	rows, err := tx.Query(ctx, `
 		select c.relname::text, root.relname::text, false, pg_stat_get_xact_numscans(c.oid),
 			pg_stat_get_xact_tuples_returned(c.oid), pg_stat_get_xact_tuples_inserted(c.oid), pg_stat_get_xact_tuples_fetched(c.oid)
@@ -1226,6 +1229,7 @@ func judgeReads(reads tableReads, rows int64, beside []indexSearch) (whole bool,
 }
 
 func executeAgain(ctx context.Context, tx pgx.Tx, statement requestStatement) error {
+	defer phase("call: execute")()
 	if !statement.kept {
 		return errors.New("its arguments were not kept")
 	}

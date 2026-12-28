@@ -333,7 +333,12 @@ func judgeProcessStatements(statements []requestStatement, bound time.Time) (ind
 }
 
 func judgeRequestStatements(ctx context.Context, statements []requestStatement, rows []string, end time.Time, bounded bool, proofs map[string]OwnerFunctionProof) (indexReport, error) {
+	defer printPhases()
+	defer phase("whole check")()
+	done := phase("fixed: template")
 	template, err := makeOpen(end, bounded)
+	done()
+	done = phase("fixed: clone and connect")
 	if err != nil {
 		return indexReport{}, fmt.Errorf("prepare Open's template: %w", err)
 	}
@@ -364,6 +369,7 @@ func judgeRequestStatements(ctx context.Context, statements []requestStatement, 
 		return indexReport{}, fmt.Errorf("connect to the request index check's database: %w", err)
 	}
 	defer closeWithin(conn)
+	done()
 	return checkStatementsWithProofs(ctx, conn, statements, rows, proofs)
 }
 
@@ -381,7 +387,9 @@ func checkStatementsWithProofs(ctx context.Context, conn *pgx.Conn, statements [
 	if err != nil {
 		return indexReport{}, err
 	}
+	done := phase("fixed: controls")
 	proved, notApplicable, err := proveControls(ctx, tx, catalog)
+	done()
 	if err != nil {
 		return indexReport{}, err
 	}
@@ -409,7 +417,10 @@ func judgeStatements(ctx context.Context, tx pgx.Tx, statements []requestStateme
 	if _, err := tx.Exec(ctx, "set local role none"); err != nil {
 		return indexReport{}, fmt.Errorf("become the tables' owner: %w", err)
 	}
+	kind := map[bool]string{true: "judge: ", false: "controls: "}[execute]
+	done := phase(kind + "plans as owner")
 	owner, err := searchesOf(ctx, tx, statements, catalog.partial)
+	done()
 	if err != nil {
 		return indexReport{}, fmt.Errorf("plan the statements as the owner: %w", err)
 	}
@@ -419,7 +430,10 @@ func judgeStatements(ctx context.Context, tx pgx.Tx, statements []requestStateme
 	if err := store.SetViewer(ctx, tx, store.Viewer{Open: true, Sees: catalog.projects}); err != nil {
 		return indexReport{}, fmt.Errorf("give the plans a viewer: %w", err)
 	}
+	done = phase(kind + "plans as dispatch_app")
 	request, err := searchesOf(ctx, tx, statements, catalog.partial)
+	done()
+	defer phase(kind + "the loop after the plans")()
 	if err != nil {
 		return indexReport{}, fmt.Errorf("plan the statements as %s: %w", store.RequestRole, err)
 	}
