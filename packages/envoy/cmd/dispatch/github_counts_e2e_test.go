@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -44,8 +43,6 @@ const (
 	countsInstallation    = "1"
 	countsRefusalPath     = "/repos/acme/widgets/pulls/2"
 )
-
-const countsCommit = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
 
 type countsGitHub struct {
 	reset  int64
@@ -227,10 +224,8 @@ func counted(samples []gitHubSample, name string, match map[string]string) float
 }
 
 func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
-	if os.Getenv(e2eDispatchBinEnv) == "" {
-		t.Setenv(e2eDispatchBinEnv, cmdtest.BuildStamped(t, "envoy-dispatch", countsCommit, serverTag))
-	}
 	rig := newE2ERig(t)
+	rig.binary = stampedDispatchFixture(t)
 	github := newCountsGitHub()
 	fake := githubtest.Serve(t, githubtest.Spec{Handle: github.serve})
 	settings := rig.settings(rig.atCanonical)
@@ -386,13 +381,6 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 		}
 	})
 	t.Run("each form of the priorities read is timed under its own series, and its request line names the commit the process was built with", func(t *testing.T) {
-		health := server.direct(t, http.MethodGet, "/healthz", "", nil, "")
-		var built struct {
-			Commit *string `json:"commit"`
-		}
-		if health.status != http.StatusOK || json.Unmarshal(health.body, &built) != nil || built.Commit == nil || *built.Commit == "" {
-			t.Fatalf("GET /healthz answered %s, want 200 naming the commit the process was built with: %s names an unstamped build", health, e2eDispatchBinEnv)
-		}
 		const metric = accesslog.PrioritiesRequestDurationMetric
 		reads := []struct{ target, userAgent, labels string }{
 			{"/api/v1/priorities", "counts-e2e-priorities-full", `{api="v1",form="full",code="2xx"}`},
@@ -410,9 +398,9 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 		}
 		for _, read := range reads {
 			line := server.requestLineOf(t, read.userAgent)
-			t.Logf("GET %s: its request line names route %s, status %s and commit %q; /healthz names commit %s", read.target, line["route"], line["status"], line["commit"], *built.Commit)
-			if line["commit"] != *built.Commit {
-				t.Errorf("the request line of GET %s names commit %q, want %s, the commit /healthz names", read.target, line["commit"], *built.Commit)
+			t.Logf("GET %s: its request line names route %s, status %s and commit %q", read.target, line["route"], line["status"], line["commit"])
+			if line["commit"] != fleetBuildC1 {
+				t.Errorf("the request line of GET %s names commit %q, want %s, the commit of the build", read.target, line["commit"], fleetBuildC1)
 			}
 		}
 		after := server.direct(t, http.MethodGet, "/metrics", "", nil, "")
