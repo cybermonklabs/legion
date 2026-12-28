@@ -8,12 +8,18 @@ import {
   agentStreamControlSubject,
   IDEMPOTENCY_KEY_COMMITTED,
 } from "@legion/contracts"
-import type {
-  DeliveryReplyArgs,
-  DispatchDelivery,
-  RenderInboundResult,
+import {
+  type DeliveryReplyArgs,
+  type DispatchDelivery,
+  type RenderInboundResult,
+  renderInbound,
 } from "@legion/envoy-client/delivery"
-import { type DispatchClient, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
+import {
+  type DispatchClient,
+  DispatchServiceError,
+  DispatchWriteLandedError,
+} from "@legion/envoy-client/dispatch-http"
+import { USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/pi-shared/accept-user-turn"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
 import { settled, until } from "@legion/test-fixtures/wait"
@@ -54,8 +60,10 @@ import {
 } from "../src/codex/codex-session-record"
 import { CODEX_COMMAND_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import { recordTakenMessage } from "../src/taken-messages"
+import { takeWithdrawn } from "../src/user-turn-router"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 import { FakeNats, waitFor } from "./channel-session-harness"
+import { personPostFrame } from "./dispatch-frames"
 import { recordedTakes } from "./recorded-takes"
 import { collected } from "./row-deadline"
 
@@ -645,6 +653,7 @@ function frame(mode: "steer" | "btw", body: string): RenderInboundResult {
     id: MESSAGE,
     issueKey: null,
     mode,
+    replyFields: {},
     resource: "message",
   } as unknown as DispatchDelivery
   return {
@@ -675,6 +684,7 @@ describe("the Codex router of a person's messages", () => {
     const replySessions: (string | undefined)[] = []
     const asked: string[] = []
     const warnings: string[] = []
+    const dispatchBounds: number[] = []
     const warned = Promise.withResolvers<void>()
     const router = createCodexUserTurnRouter({
       ask: async (question) => {
@@ -685,13 +695,19 @@ describe("the Codex router of a person's messages", () => {
       deliver: async (item) => {
         delivered.push(item)
       },
-      dispatch: async () =>
-        ({
+      dispatch: async (ms) => {
+        dispatchBounds.push(ms)
+        return {
           acceptMessageDelivery: async (id: string) => {
             if (options.acceptThrows !== undefined) throw options.acceptThrows
             return { body, delivery: "steer", message_id: id }
           },
-        }) as unknown as DispatchClient,
+          acceptCommentDelivery: async (id: string) => {
+            if (options.acceptThrows !== undefined) throw options.acceptThrows
+            return { body, delivery: "steer", comment_id: id }
+          },
+        } as unknown as DispatchClient
+      },
       taken: async (take) => {
         if (!options.recordTakes) return
         await recordTakenMessage(takeDirectory, take).catch((error) => warnings.push(String(error)))
@@ -711,6 +727,7 @@ describe("the Codex router of a person's messages", () => {
       },
     })
     return {
+      dispatchBounds,
       takeDirectory,
       asked,
       delivered,
@@ -735,16 +752,45 @@ describe("the Codex router of a person's messages", () => {
   }
 
   test("a Send puts the body Dispatch stored into the session as the person's message", async () => {
-    const { delivered, router } = await harness("the stored words")
+    const { delivered, dispatchBounds, router } = await harness("the stored words")
     expect(await router.route(frame("steer", "the frame's words"))).toBe(true)
     expect(delivered).toEqual([
       {
         content: "the stored words",
         dispatchMessageId: "33333333-3333-4333-8333-333333333333",
+        dispatchAttempt: 1,
         eventId: "evt-1",
         take: { sessionId: "s1", messageId: MESSAGE },
       },
     ])
+    expect(dispatchBounds).toEqual([10_000])
+  })
+
+  // If this test fails because it is brittle, delete it.
+  test("a direct post puts the body Dispatch stored into the session, taken through a client bounded to hold the no-route waits", async () => {
+    const { delivered, dispatchBounds, router } = await harness("the stored words")
+    const rendered = renderInbound(
+      personPostFrame({
+        session: "s1",
+        eventId: "evt-post",
+        postId: MESSAGE,
+        body: "the frame's words",
+        attempt: 2,
+      }),
+      "s1",
+    )
+
+    expect(await router.route(rendered)).toBe(true)
+    expect(delivered).toEqual([
+      {
+        content: "the stored words",
+        dispatchMessageId: MESSAGE,
+        dispatchAttempt: 2,
+        eventId: "evt-post",
+        take: { sessionId: "s1", messageId: MESSAGE },
+      },
+    ])
+    expect(dispatchBounds).toEqual([USER_TURN_ACCEPT_TIMEOUT_MS.comment])
   })
 
   test("a BTW is answered in a side question and posted back, writing nothing into the session", async () => {
@@ -829,6 +875,27 @@ describe("the Codex router of a person's messages", () => {
     expect(warnings).toEqual([
       `Dispatch recorded this session's accept of message ${MESSAGE} and gave no copy of its answer (${landed.message}), so no turn follows; it arrives as a card`,
     ])
+  })
+
+  // If this test fails because it is brittle, delete it.
+  test("a Send whose take Dispatch refuses because a Stop of this session withdrew it is neither a turn nor a card", async () => {
+    const { delivered, replies, router, warnings } = await harness("unused", {
+      acceptThrows: new DispatchServiceError(
+        "ACCEPT_WITHDRAWN",
+        409,
+        "a Stop of this session withdrew attempt 1",
+      ),
+    })
+    const write = await router.prepare(
+      frame("steer", "ship it"),
+      () => undefined,
+      () => undefined,
+    )
+    expect(write).toBeDefined()
+    expect(await write?.handoff()).toBe("withdrawn")
+    expect(delivered).toEqual([])
+    expect(replies).toEqual([])
+    expect(warnings).toEqual([takeWithdrawn(MESSAGE)])
   })
 
   for (const mode of ["command", "btw"] as const) {
@@ -1010,7 +1077,7 @@ describe("codex queue", () => {
 })
 
 test.each([false, true])(
-  "a side question keeps its read-only profile (managed=%s)",
+  "a side question keeps its read-only profile (managed=%j)",
   async (managed) => {
     const calls = join(directory, `side-calls-${managed}`)
     const executable = join(directory, `side-codex-${managed}`)
