@@ -41,6 +41,8 @@ body: |-
   `closed_to=` over the plain list tests each key against it, rather than reading every issue's row
   for the time. `envoy-dispatch refill-issue-list-times` writes the table again from `issues`, in
   one transaction that locks out writes of `issues`, after writes that fired no trigger.
+  Migration `20261228150000_dispatch_reader_issue_list_columns` lets the read role
+  `dispatch_reader` read the columns of the two continuation tables and of `issue_list_times`.
   The continuation cost harness times each filter of the two lists, counts the keys of its groups
   before any timing and refuses, on the seed, a group that would make no continuation, holds each
   group to its own limit, rejects incomplete measurement walks and missing page-counter
