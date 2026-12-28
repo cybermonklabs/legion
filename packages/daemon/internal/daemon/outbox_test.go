@@ -444,7 +444,11 @@ func TestAReopenBetweenTheHandOverCheckAndItsPatchKeepsTheChild(t *testing.T) {
 	}
 }
 
-func TestAnAlreadyTodoAndLabelledChildConsumesItsHandover(t *testing.T) {
+// TestAnAlreadyTodoAndLabelledChildsHandoverWaitsForItsLogToProveTheMove: Dispatch already shows the
+// handed-over child at todo and labelled, so the hand-over writes nothing and no event of its own
+// comes. The record proves no move back to todo, so the hand-over opens no generation; it asks the
+// issue reconcile to read the child's Dispatch event log, which proves the move it re-admits on.
+func TestAnAlreadyTodoAndLabelledChildsHandoverWaitsForItsLogToProveTheMove(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-207", "LEGION-208"
 	pool := isolatedOutboxPool(t)
@@ -469,7 +473,9 @@ func TestAnAlreadyTodoAndLabelledChildConsumesItsHandover(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed hand-over: %v", err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	var reread []string
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+		RereadIssue: func(key string) { reread = append(reread, key) }}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	client := &outboxDispatch{issue: dispatch.Issue{Key: child, Status: "todo", HandedOver: true, Labels: []string{"legion"}}}
 	row := leasedOutboxRow(t, pool, records, mustOutboxRow(t, child, record.HandOverStatusWrite("todo", "in_progress", root, 1), time.Now()))
@@ -485,12 +491,16 @@ func TestAnAlreadyTodoAndLabelledChildConsumesItsHandover(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read child: %v", err)
 	}
-	if got.Tree != child || got.Generation != 2 || got.Phase != phase.Planning || got.Status != "in_progress" {
-		t.Fatalf("already-todo hand-over child = %#v, want its own carried planning root", got)
+	if got.Tree != root || got.Generation != 1 || got.ReadmittedSeq != 0 || !slices.Equal(reread, []string{child}) {
+		t.Fatalf("already-todo hand-over child = tree %s, generation %d, re-admitted at %d, re-reads asked %v; "+
+			"want it at generation 1 in its old tree until its log proves the move, and one re-read of %s", got.Tree, got.Generation, got.ReadmittedSeq, reread, child)
 	}
 }
 
-func TestAHandOverWriteIsConsumedWithoutWaitingForItsEvent(t *testing.T) {
+// TestAHandOverWriteReadmitsOnItsOwnEvent: the hand-over's write moves the child to todo, but the
+// outbox read the child before that write, so nothing it read proves the move: the child opens no
+// generation until the write's own event, which proves the move at its sequence, re-admits it there.
+func TestAHandOverWriteReadmitsOnItsOwnEvent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name                string
@@ -547,17 +557,19 @@ func TestAHandOverWriteIsConsumedWithoutWaitingForItsEvent(t *testing.T) {
 				}
 				return got
 			}
-			if got := read(); got.Tree != child || got.Generation != 2 || got.Phase != phase.Planning || got.Status != "in_progress" {
-				t.Fatalf("child after its hand-over write = %#v, want its own carried planning root without waiting for the event", got)
+			if got := read(); got.Tree != root || got.Generation != 1 || got.ReadmittedSeq != 0 {
+				t.Fatalf("child after its hand-over write = tree %s, generation %d, re-admitted at %d; want generation 1 until its event proves the move",
+					got.Tree, got.Generation, got.ReadmittedSeq)
 			}
 			if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", "handover-event", intake.DispatchIssue{
 				Key: child, ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true, DaemonActor: true,
+				StatusChanged: true, StatusMoveSeq: 5,
 			}, engine, admission); err != nil {
 				t.Fatalf("apply the hand-over's event: %v", err)
 			}
 			drainFixtureRank(t, pool, admission, client, engine, admission)
-			if got := read(); got.Tree != child || got.Generation != 2 || got.Phase != phase.Planning || got.Status != "in_progress" {
-				t.Fatalf("child after the hand-over's event = %#v, want it unchanged", got)
+			if got := read(); got.Tree != child || got.Generation != 2 || got.Phase != phase.Planning || got.Status != "in_progress" || got.ReadmittedSeq != 5 {
+				t.Fatalf("child after the hand-over's event = %#v, want its own carried planning root re-admitted at the event's move at 5", got)
 			}
 		})
 	}
