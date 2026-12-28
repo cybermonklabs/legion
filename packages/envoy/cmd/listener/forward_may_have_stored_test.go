@@ -20,7 +20,6 @@ func TestAForwardMayHaveStoredOnlyWhereItWasSent(t *testing.T) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	// The client's own recovery cannot finish on a frozen server, so the publish finds no connection.
 	t.Cleanup(server.Freeze(t))
 	client.Connection().Close()
 	item := listenerTestEnvelope("notifications.role.may-have-stored", "may-have-stored")
