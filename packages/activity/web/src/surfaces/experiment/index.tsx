@@ -20,7 +20,7 @@ import {
 } from "../../../../shared/contract";
 import { hours, type TimeParts } from "../../../../shared/timeline";
 import { readActivity } from "../../api";
-import { LoadError } from "../../receipt";
+import { LoadError, ReplicaStatusNotice } from "../../receipt";
 import type { SurfaceDescriptor, SurfaceProps } from "../../surface";
 
 const parts: readonly { key: keyof TimeParts; label: string; fill: string }[] = [
@@ -415,6 +415,11 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
           <h3 id="experiment-delivered" className={heading}>
             Merges by day, sorted by title
           </h3>
+          <ReplicaStatusNotice
+            coverage={receipt.coverage.filter(
+              ({ source }) => source === "events.github_deliveries"
+            )}
+          />
           {delivered.days.length === 0 ? (
             <p className={textSecondaryOnSurface}>No pull request merged in this window.</p>
           ) : (

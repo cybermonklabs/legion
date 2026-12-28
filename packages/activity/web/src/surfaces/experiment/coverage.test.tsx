@@ -64,6 +64,44 @@ function page(data: Experiment) {
   );
 }
 
+test("Experiment shows merge counts with the replica status limit", () => {
+  const response: Experiment = {
+    ...emptyPage,
+    receipt: {
+      ...emptyPage.receipt,
+      coverage: [
+        ...emptyPage.receipt.coverage,
+        {
+          source: "events.github_deliveries",
+          host: null,
+          through: null,
+          state: "unknown",
+          detail: "Replica status unavailable. Results may be incomplete.",
+        },
+      ],
+    },
+    delivered: {
+      ...emptyPage.delivered,
+      repositories: ["demo/repo"],
+      counts: { proof: 1, link: 0, other: 0 },
+      days: [{ day: window.from, proof: 1, link: 0, other: 0 }],
+      pulls: [
+        {
+          repo: "demo/repo",
+          number: 17,
+          title: "Prove Demo",
+          mergedAt: "2025-01-01T00:15:00.000Z",
+          kind: "proof",
+        },
+      ],
+    },
+  };
+  const markup = page(response);
+  expect(markup).toContain("events.github_deliveries");
+  expect(markup).toContain("Replica status unavailable. Results may be incomplete.");
+  expect(markup).toContain("/demo/repo/pull/17");
+});
+
 test.each([
   ["approximate", "The transcript times were clipped to the cut."],
   ["held", "The page shows the data of 1 Jan, 00:00 UTC."],

@@ -1,6 +1,6 @@
 import { Button } from "@legion/design/ui";
 import { type Ref, useEffect, useState } from "react";
-import type { Coverage, Receipt } from "../../shared/contract";
+import { type Coverage, eventReplicaStatusSources, type Receipt } from "../../shared/contract";
 import { dataAge } from "./data-age";
 
 const receiptTime = new Intl.DateTimeFormat("en-GB", {
@@ -86,6 +86,19 @@ function DataAge({ receipt }: { receipt: Receipt }) {
   );
 }
 
+export function ReplicaStatusNotice({ coverage }: Pick<Receipt, "coverage">) {
+  const unchecked = coverage.filter(
+    ({ source, state }) => state === "unknown" && eventReplicaStatusSources.includes(source)
+  );
+  const detail = unchecked[0]?.detail;
+  if (!detail) return null;
+  return (
+    <span>
+      {unchecked.map(({ source }) => source).join(", ")}. {detail}
+    </span>
+  );
+}
+
 export function CoverageNotice({
   receipt,
   selectionIncomplete,
@@ -121,6 +134,7 @@ export function CoverageNotice({
         )}
         {surface.loading && <span className="surface-loading">{surface.loading}</span>}
         <DataAge receipt={receipt} />
+        <ReplicaStatusNotice coverage={receipt.coverage} />
       </summary>
       <div className="coverage-detail">
         {receipt.refreshError && (

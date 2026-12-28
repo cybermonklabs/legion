@@ -24,6 +24,13 @@ export const workNotMeasuredSource = "work not measured yet";
 /** The coverage line for the new members that a capped refresh holds back for a later one. */
 export const sessionsBeingAddedSource = "sessions being added";
 
+export const eventReplicaStatusSources: readonly string[] = [
+  "events.dispatch_events",
+  "events.github_deliveries",
+  "events.ci_runs",
+  "events.ci_jobs",
+];
+
 /** Receipt sources for approximate, held or unknown session rows at the cut. */
 export const sessionCutCoverageSources: readonly string[] = [
   "approximate session rows",
