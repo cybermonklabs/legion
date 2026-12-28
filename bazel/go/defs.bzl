@@ -837,7 +837,7 @@ def go_vet_darwin(name, data = [], tags = [], deadline = None):
     script says why). The loop is _vet_each_tag_set's.
 
     Its build cache is the directory LEGION_DARWIN_VET_GOCACHE names, which it inherits, where that
-    is set, and else the GOCACHE the unit passes (.bazelrc's test:ci --test_env=GOCACHE). A step of
+    is set, and else the GOCACHE the unit passes (.bazelrc's --test_env=GOCACHE). A step of
     ci.yaml's test-x86_64 sets it in a leg whose part holds //packages/envoy:go_vet_darwin, after
     restoring there ci-caches.yaml's go-envoy-darwin-vet entry, so that vet reads the darwin objects
     its fill compiled, and no other test's leg downloads them. The other modules' vets run in

@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The worker image and CI install Jujutsu `v0.48.0-sami.20261222-110855`.
-  The release avoids repeated Git pack sweeps, unrelated linked-worktree HEAD
-  reads, and immutable policy reads outside the commits that can affect a rebase.
-  Git ref import and working-copy snapshots remain enabled.
-time: 2026-12-22T12:19:09Z
-custom:
-    Issue: INFRA-7897
