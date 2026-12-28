@@ -3,7 +3,7 @@
 # must fail: TestEachRefusalOfAChangeInTheOrderOfItsTable/other-path-over-change-open
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -181,10 +181,10 @@
+@@ -275,10 +275,10 @@
  	switch {
  	case path == "":
  		return RefusedNoPath
@@ -15,4 +15,4 @@
 -		return RefusedChangeOpen
  	case transfer.elsewhere:
  		return RefusedTransferUsed
- 	case !row.actor && !slices.Contains(row.programs, Path(r.To)):
+ 	case !slices.Contains(canRun(row.actor, row.programs), Path(r.To)):

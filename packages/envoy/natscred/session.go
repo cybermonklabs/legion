@@ -55,7 +55,8 @@ const signTimeout = 10 * time.Second
 // that each holds already, so a host sets its own handlers of these three before it applies the
 // option. nats.go tells a refused first connection to the caller of Connect alone, unless it retries
 // that connection (RetryOnFailedConnect), so a caller that connects again gives the error to the
-// Keeper's Failed first. A connection that ends without the server's refusal counts as none.
+// Keeper's Failed first. For a list of servers it tells the last one's error alone, so such a caller
+// connects to one server at a time. A connection that ends without the server's refusal counts as none.
 func Session(client *cipherclient.Client) (nats.Option, Keeper) {
 	credential := &sessionCredential{
 		key:      client.Key(),

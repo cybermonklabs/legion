@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 type reconnectErrThrottle struct {
@@ -346,8 +348,13 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			}
 		}()
 	}
+	pools := [][]string{urls}
+	if callbacks.notConnected != nil && len(urls) > 1 {
+		pools = slices.Collect(slices.Chunk(natsurl.Named(urls), 1))
+	}
+	oneByOne := len(pools) > 1
 	var lastErr error
-	for range tries {
+	for attempt := range tries * len(pools) {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -356,6 +363,10 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			if err := settings(&next); err != nil {
 				return nil, err
 			}
+		}
+		if oneByOne {
+			next.Servers = pools[attempt%len(pools)]
+			next.Secure = next.Secure || slices.ContainsFunc(urls, natsurl.AsksForTLS)
 		}
 		attemptDialer := dialer
 		if deadline, ok := ctx.Deadline(); ok {
@@ -387,6 +398,9 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		}()
 		select {
 		case connected := <-result:
+			if connected.err == nil && oneByOne {
+				return withServers(connected.conn, urls)
+			}
 			if connected.err == nil {
 				return connected.conn, nil
 			}
@@ -403,7 +417,7 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 			}()
 			return nil, ctx.Err()
 		}
-		if wait > 0 {
+		if wait > 0 && (attempt+1)%len(pools) == 0 {
 			if err := dialClock.Sleep(ctx, wait); err != nil {
 				return nil, err
 			}
@@ -415,4 +429,12 @@ func connectTrying(ctx context.Context, tries int, wait time.Duration, dialClock
 		}
 	}
 	return nil, natsconn.ConnectionError(lastErr)
+}
+
+func withServers(nc *nats.Conn, urls []string) (*nats.Conn, error) {
+	if err := nc.SetServerPool(urls); err != nil {
+		nc.Close()
+		return nil, err
+	}
+	return nc, nil
 }

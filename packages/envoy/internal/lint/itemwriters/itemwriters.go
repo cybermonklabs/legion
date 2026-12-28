@@ -266,11 +266,11 @@ const versionTableException = "none, and none to take: the table is a migration 
 const holdTableException = "none, and none to take: the tables are the broker's NATS writer " +
 	"hold tables (nats_hold, nats_hold_log, nats_hold_records, nats_hold_record_deletes, " +
 	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
-	"in the broker's database, which no item's owner lock reaches"
+	"in the database of the NATS login's tables, which no item's owner lock reaches"
 
 const pathTableException = "none, and none to take: the tables are the broker's mail paths of sessions " +
 	"(session_paths, session_path_changes, session_path_refusals), which sessionpath.Store names at run time " +
-	"with its schema, never an item row, in the broker's database, which no item's owner lock reaches"
+	"with its schema, never an item row, in the database of the NATS login's tables, which no item's owner lock reaches"
 
 const relayClaimException = "none, and none to take: these build a claim statement from the " +
 	"attempt table their caller names (comment_deliveries or message_deliveries) beside " +

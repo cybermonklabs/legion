@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsurl"
 )
 
 type sessionHub struct {
@@ -237,6 +238,83 @@ func TestARefusedFirstConnectionAsksForATokenAtItsSecondRefusal(t *testing.T) {
 			require.Equal(t, []string{"tok-1", "tok-1", "tok-2"}, hub.seen())
 		})
 	}
+}
+
+func TestEachServersRefusalCountsAtTheFirstConnection(t *testing.T) {
+	nothing := func(string) (string, bool) { return "", false }
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	down := "nats://" + closed.Addr().String()
+	require.NoError(t, closed.Close())
+	for name, list := range map[string]func(hub, other string) []string{
+		"refuses-then-down": func(hub, _ string) []string { return []string{hub, down} },
+		"down-then-refuses": func(hub, _ string) []string { return []string{down, hub} },
+		"both-refuse":       func(hub, other string) []string { return []string{hub, other} },
+		"one-has-no-scheme": func(hub, other string) []string { return []string{hub, strings.TrimPrefix(other, "nats://")} },
+	} {
+		for how, options := range map[string][]bus.DialOption{"at-once": nil, "in-the-background": {bus.WithConnectInBackground()}} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				hub := newSessionHub(t)
+				hub.admit("tok-2")
+				between := clocktest.New(time.Now())
+				between.MoveAtEachArm(t)
+				option, keeper := natscred.Session(hub.client)
+				urls := list(hub.url, relayTo(t, hub.url))
+				nc, err := bus.Dial("example-session", urls, nothing,
+					append(options, bus.WithCredential(option, keeper), bus.WithDialClock(between), bus.WithReconnectWait(5*time.Millisecond))...)
+				require.NoError(t, err)
+				t.Cleanup(nc.Close)
+				testwait.Eventually(t, "the connection by the second token", nc.IsConnected)
+				require.Equal(t, []string{"tok-1", "tok-1", "tok-2"}, hub.seen())
+				var known []string
+				for _, server := range nc.ServerPool() {
+					known = append(known, server.URL.String())
+				}
+				require.ElementsMatch(t, natsurl.Named(urls), known, "the servers that the connection redials")
+			})
+		}
+	}
+}
+
+func TestAServerThatAsksForTLSKeepsTheTokenOffEveryPlainOne(t *testing.T) {
+	hub := newSessionHub(t)
+	hub.admit("tok-1")
+	between := clocktest.New(time.Now())
+	between.MoveAtEachArm(t)
+	option, keeper := natscred.Session(hub.client)
+	nc, err := bus.Dial("example-session", []string{hub.url, "tls://" + strings.TrimPrefix(hub.url, "nats://")},
+		func(string) (string, bool) { return "", false }, bus.WithCredential(option, keeper), bus.WithDialClock(between))
+	if nc != nil {
+		nc.Close()
+	}
+	require.Empty(t, hub.seen(), "the tokens that went out without TLS")
+	require.Error(t, err)
+}
+
+func relayTo(t *testing.T, server string) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer client.Close()
+				upstream, err := net.Dial("tcp", strings.TrimPrefix(server, "nats://"))
+				if err != nil {
+					return
+				}
+				defer upstream.Close()
+				go func() { _, _ = io.Copy(upstream, client); _ = upstream.Close() }()
+				_, _ = io.Copy(client, upstream)
+			}()
+		}
+	}()
+	return "nats://" + listener.Addr().String()
 }
 
 func silentAt(t *testing.T, hub string, times int64) (url string, ended *atomic.Int64) {

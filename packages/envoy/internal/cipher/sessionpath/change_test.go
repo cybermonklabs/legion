@@ -1,6 +1,7 @@
 package sessionpath
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"testing"
@@ -398,9 +399,44 @@ func TestAfterARestoreEachRequestSetsThePathThatItNames(t *testing.T) {
 			if row.want == Native {
 				other = Legacy
 			}
-			if next := move(t, s, offered, change(session, 9, row.want, other)); next.Change.Place != row.place+1 {
+			request := change(session, 9, row.want, other)
+			if row.place == native.JSONSequenceMax {
+				rows := everyRow(t, s)
+				if changed, refused, err := s.Change(t.Context(), offered, request); err != nil || refused == nil || refused.Code != RefusedInvalid || everyRow(t, s) != rows {
+					t.Fatalf("a move after the highest place = %+v, refused %+v, %v; want invalid and nothing changed", changed, refused, err)
+				}
+				return
+			}
+			if next := move(t, s, offered, request); next.Change.Place != row.place+1 {
 				t.Fatalf("the next change has the place %d, want %d", next.Change.Place, row.place+1)
 			}
+		})
+	}
+}
+
+func TestASessionReadsAsAbleToRunWhatItsMoveIsJudgedBy(t *testing.T) {
+	for name, row := range map[string]struct {
+		says  []Path
+		actor bool
+		reads []Path
+	}{
+		"an-actor-that-names-none":    {nil, true, both},
+		"an-actor-that-names-legacy":  {[]Path{Legacy}, true, both},
+		"a-program-that-names-legacy": {[]Path{Legacy}, false, []Path{Legacy}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fixture(t)
+			told := tell(t, s, Rules{}, TokenRequest{Session: "example-session", Holder: owner, Programs: row.says, Actor: row.actor})
+			admit(t, s, Rules{}, Login{Session: "example-session", Holder: owner, Told: told, Programs: row.says, Actor: row.actor})
+			if got := read(t, s, "example-session"); got.Path != "legacy" || !reflect.DeepEqual(got.Programs, row.reads) {
+				t.Fatalf("Read = %+v, want legacy and the programs %v", got, row.reads)
+			}
+			request := change("example-session", 1, Legacy, Native)
+			if !row.actor {
+				refuseChange(t, s, offered, request, RefusedProgramTooOld)
+				return
+			}
+			move(t, s, offered, request)
 		})
 	}
 }
@@ -421,12 +457,191 @@ func TestAPlaceThatIsNotAboveTheStoredOneChangesNothing(t *testing.T) {
 }
 
 func TestARestoreStoresThePathWhateverWasStored(t *testing.T) {
+	const session = "example-session"
+	for name, row := range map[string]struct {
+		newest  Path
+		request ChangeRequest
+		want    Path
+		place   int64
+	}{
+		"no-change-and-no-id":                {"", restore(session, 0, 0, Native), Native, 0},
+		"no-change-and-a-place":              {"", restore(session, 2, 3, Native), Native, 3},
+		"no-id-to-native":                    {Native, restore(session, 0, 0, Native), Native, 0},
+		"no-id-to-legacy":                    {Legacy, restore(session, 0, 0, Legacy), Legacy, 0},
+		"the-newest-place-to-the-same-path":  {Native, restore(session, 2, 5, Native), Native, 5},
+		"the-newest-place-to-the-other-path": {Native, restore(session, 2, 5, Legacy), Native, 5},
+		"a-lower-place-to-the-other-path":    {Legacy, restore(session, 2, 3, Native), Legacy, 5},
+		"a-higher-place":                     {Native, restore(session, 2, 6, Legacy), Legacy, 6},
+		"the-newest-change-again":            {Native, restore(session, 1, 5, Native), Native, 5},
+		"the-operators-step":                 {Native, ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true}, Native, 0},
+		"the-operators-step-and-no-change":   {"", ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true}, Legacy, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fixture(t)
+			connect(t, s, session, Legacy)
+			if row.newest != "" {
+				move(t, s, restoring, restore(session, 1, 5, row.newest))
+			}
+			exec(t, s, `update session_paths set path = 'example-later'`)
+			if state := read(t, s, session); state.Path != StoredUnknown || (len(state.Changes) == 1) != (row.newest != "") {
+				t.Fatalf("Read = %+v, want the path %q and the session's changes", state, StoredUnknown)
+			}
+			got := move(t, s, restoring, row.request)
+			var path, link string
+			scan(t, s, &path, `select path from session_paths`)
+			scan(t, s, &link, `select link from session_paths`)
+			if got.Path != string(row.want) || path != string(row.want) {
+				t.Fatalf("the request is answered with the path %q and %q is stored, want %q", got.Path, path, row.want)
+			}
+			if row.place == 0 {
+				return
+			}
+			if got.Change == nil || got.Change.Place != row.place || got.Change.To != row.want || got.Change.Link != link {
+				t.Errorf("the answer names the change %+v and the link %s is stored, want the change at the place %d to %s under its own link", got.Change, link, row.place, row.want)
+			}
+		})
+	}
 	s := fixture(t)
-	exec(t, s, `insert into session_paths (session, path, link, set_at, used_at) values ('example-session', 'example-later', repeat('ab', 32), now(), now())`)
-	move(t, s, restoring, restore("example-session", 0, 0, Legacy))
-	stored(t, s, "example-session", "legacy")
-	move(t, s, restoring, restore("example-session", 0, 0, Native))
-	stored(t, s, "example-session", "native")
+	move(t, s, restoring, restore("example-other", 1, 1, Native))
+	connect(t, s, session, Legacy)
+	exec(t, s, `update session_paths set path = 'example-later' where session = $1`, session)
+	if refused := refuseChange(t, s, restoring, restore(session, 1, 2, Native), RefusedTransferUsed); refused.Path != StoredUnknown {
+		t.Errorf("the refusal of another session's id names the path %q, want %q", refused.Path, StoredUnknown)
+	}
+}
+
+func TestARestoreTakesNoPathFromAChangeToAnUnknownWord(t *testing.T) {
+	const session = "example-session"
+	step := ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true}
+	for name, row := range map[string]struct {
+		request ChangeRequest
+		want    Path
+		place   int64
+	}{
+		"an-older-change-again": {restore(session, 1, 4, Native), Native, 4},
+		"at-the-newest-place":   {restore(session, 3, 5, Native), Native, 6},
+		"at-a-lower-place":      {restore(session, 3, 2, Legacy), Legacy, 6},
+		"at-a-higher-place":     {restore(session, 3, 9, Legacy), Legacy, 9},
+		"no-id":                 {restore(session, 0, 0, Legacy), Legacy, 0},
+		"no-id-to-native":       {restore(session, 0, 0, Native), Native, 0},
+		"the-operators-step":    {step, Legacy, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for stands, spoil := range map[string]string{
+				"stored": `update session_paths set path = 'example-later'`,
+				"lapsed": `update session_paths set path = 'legacy', used_at = clock_timestamp() - interval '32 days'`,
+			} {
+				s := fixture(t)
+				connect(t, s, session, Legacy)
+				older := move(t, s, restoring, restore(session, 1, 4, Native))
+				move(t, s, restoring, restore(session, 2, 5, Legacy))
+				exec(t, s, `update session_path_changes set to_path = 'example-later' where place = 5`)
+				exec(t, s, spoil)
+				got := move(t, s, restoring, row.request)
+				var path, link string
+				scan(t, s, &path, `select path from session_paths`)
+				scan(t, s, &link, `select link from session_paths`)
+				if got.Path != string(row.want) || path != string(row.want) {
+					t.Fatalf("%s: the request is answered with the path %q and %q is stored, want %q", stands, got.Path, path, row.want)
+				}
+				if row.place == 0 {
+					if len(read(t, s, session).Changes) != 2 {
+						t.Fatalf("%s: a request without an id made a change", stands)
+					}
+				} else if got.Change == nil || got.Change.Place != row.place || got.Change.To != row.want || got.Change.Link != link {
+					t.Fatalf("%s: the answer names the change %+v and the link %s is stored, want the change at the place %d to %s under its own link", stands, got.Change, link, row.place, row.want)
+				} else if (link == older.Change.Link) != (row.place == 4) {
+					t.Fatalf("%s: the link %s is stored, and the older change's is %s", stands, link, older.Change.Link)
+				}
+				rows := everyRow(t, s)
+				if again := move(t, s, restoring, row.request); !reflect.DeepEqual(again, got) || everyRow(t, s) != rows {
+					t.Fatalf("%s: the same request again = %+v, %+v; want %+v and nothing changed", stands, again, again.Change, got)
+				}
+				endTheWindow(t, s, session)
+				tell(t, s, offered, TokenRequest{Session: session, Holder: owner, Programs: both})
+				other := Native
+				if row.want == Native {
+					other = Legacy
+				}
+				if next := move(t, s, offered, change(session, 8, row.want, other)); next.Change.Place != max(row.place, 5)+1 {
+					t.Fatalf("%s: the next move has the place %d, want %d", stands, next.Change.Place, max(row.place, 5)+1)
+				}
+			}
+		})
+	}
+	t.Run("at-the-highest-place", func(t *testing.T) {
+		s := fixture(t)
+		move(t, s, restoring, restore(session, 1, native.JSONSequenceMax, Native))
+		exec(t, s, `update session_path_changes set to_path = 'example-later'`)
+		exec(t, s, `update session_paths set path = 'example-later'`)
+		refuseChange(t, s, restoring, restore(session, 2, native.JSONSequenceMax, Native), RefusedInvalid)
+	})
+}
+
+func TestAnUnknownWordOfAChangeReadsAsUnknown(t *testing.T) {
+	const session = "example-session"
+	for name, row := range map[string]struct {
+		spoil          string
+		path, from, to Path
+	}{
+		"as-its-from": {`update session_path_changes set from_path = 'example-later' where session = $1`, Native, StoredUnknown, Native},
+		"as-its-to":   {`update session_path_changes set to_path = 'example-later' where session = $1`, Native, Legacy, StoredUnknown},
+		"lapsed": {`with lapsed as (update session_paths set path = 'legacy', used_at = clock_timestamp() - interval '32 days' where session = $1)
+			update session_path_changes set to_path = 'example-later' where session = $1`, StoredUnknown, Legacy, StoredUnknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := fixture(t)
+			var want []SessionChange
+			for i, name := range []string{"example-a", session, "example-z"} {
+				connect(t, s, name, Legacy)
+				want = append(want, SessionChange{Session: name, Changed: move(t, s, offered, change(name, i+1, Legacy, Native))})
+			}
+			endTheWindow(t, s, session)
+			exec(t, s, row.spoil, session)
+			state := read(t, s, session)
+			if len(state.Changes) != 1 || state.Path != string(row.path) || state.Changes[0].From != row.from || state.Changes[0].To != row.to {
+				t.Fatalf("Read = %+v, want the path %q and one change from %q to %q", state, row.path, row.from, row.to)
+			}
+			want[1].Changed = state.now()
+			if page, next, err := s.ChangedSince(t.Context(), time.Time{}, "", 9); err != nil || next != "" || !reflect.DeepEqual(page, want) {
+				t.Fatalf("ChangedSince = %+v, %q, %v; want %+v", page, next, err, want)
+			}
+			if row.path == Native {
+				move(t, s, offered, change(session, 9, Native, Legacy))
+				return
+			}
+			rows := everyRow(t, s)
+			if told, err := s.Tell(t.Context(), offered, TokenRequest{Session: session, Holder: owner, Programs: both}); !errors.Is(err, ErrUnknownPath) {
+				t.Errorf("Tell = %+v, %v; want %v", told, err, ErrUnknownPath)
+			}
+			if in, refused, err := s.Admit(t.Context(), offered, Login{Session: session, Holder: owner, Told: Told{Path: Legacy}, Programs: both}); !errors.Is(err, ErrUnknownPath) {
+				t.Errorf("Admit = %+v, %+v, %v; want %v", in, refused, err, ErrUnknownPath)
+			}
+			if changed, refused, err := s.Change(t.Context(), offered, change(session, 9, Native, Legacy)); !errors.Is(err, ErrUnknownPath) {
+				t.Errorf("Change = %+v, %+v, %v; want %v", changed, refused, err, ErrUnknownPath)
+			}
+			if everyRow(t, s) != rows {
+				t.Error("a session whose path is an unknown word was stored anew")
+			}
+		})
+	}
+}
+
+func TestOutsideARestoreAnUnknownWordStays(t *testing.T) {
+	const session = "example-session"
+	s := fixture(t)
+	connect(t, s, session, Legacy)
+	move(t, s, offered, change(session, 1, Legacy, Native))
+	exec(t, s, `update session_paths set path = 'example-later'`)
+	rows := everyRow(t, s)
+	for _, request := range []ChangeRequest{
+		change(session, 1, Legacy, Native), change(session, 2, Native, Legacy),
+		{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true},
+	} {
+		if changed, refused, err := s.Change(t.Context(), offered, request); err == nil || everyRow(t, s) != rows {
+			t.Errorf("Change(%+v) = %+v, refused %+v; want an error and nothing stored", request, changed, refused)
+		}
+	}
 }
 
 func TestAPathStoredOverOneThatLapsedIsANewSessions(t *testing.T) {
@@ -518,6 +733,8 @@ func TestTheChangedSessionsComeInPagesWithTheirNewestChange(t *testing.T) {
 	}
 	away(t, s, "example-d-lapsed", "32 days")
 	want[3].Path = StoredNone
+	exec(t, s, `update session_paths set path = 'example-later' where session = 'example-b'`)
+	want[1].Path = StoredUnknown
 	for limit, pages := range map[int]int{1: 5, 2: 3, 4: 2, 5: 1, 9: 1} {
 		var got []SessionChange
 		after, turns := "", 0
@@ -548,9 +765,8 @@ func TestTheChangedSessionsComeInPagesWithTheirNewestChange(t *testing.T) {
 
 func TestChangedSessionsThatCannotBeReadAreAnError(t *testing.T) {
 	for name, spoil := range map[string]string{
-		"no-table":        `alter table session_path_changes rename to session_path_changes_away`,
-		"no-path-table":   `alter table session_paths rename to session_paths_away`,
-		"an-unknown-path": `update session_paths set path = 'example-later'`,
+		"no-table":      `alter table session_path_changes rename to session_path_changes_away`,
+		"no-path-table": `alter table session_paths rename to session_paths_away`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := fixture(t)

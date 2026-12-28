@@ -352,7 +352,6 @@ type Client struct {
 	name                        string
 	logger                      *slog.Logger
 	connectionSettings          nats.Option
-	notConnected                func(error)
 	dialer                      *socks5Dialer
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
@@ -520,6 +519,8 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	return dial(nil)
 }
 
+var errKeeperNeedsDial = errors.New("bus: a credential with a keeper connects by Dial, which tells the keeper of each server that does not take it")
+
 func Connect(urls []string, options ...ConnectOption) (*Client, error) {
 	return newClient(urls, false, parseConnectOptions(options))
 }
@@ -529,6 +530,9 @@ func ConnectOwningStream(urls []string, options ...ConnectOption) (*Client, erro
 }
 
 func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client, error) {
+	if opts.notConnected != nil {
+		return nil, errKeeperNeedsDial
+	}
 	urls, err := checkedNATSURLs(configured)
 	if err != nil {
 		return nil, err
@@ -607,7 +611,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		urls:                        urls,
 		name:                        connectionName(opts.name),
 		connectionSettings:          settings,
-		notConnected:                opts.notConnected,
 		dialer:                      dialer,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,

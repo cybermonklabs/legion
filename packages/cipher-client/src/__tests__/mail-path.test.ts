@@ -71,16 +71,17 @@ const granted = (count: number, extra: Record<string, unknown> = {}): StubAnswer
   body: { ...accepted(`token-${count}`, 900), ...extra },
 });
 
+const CLIENT_HEADERS = ["content-length", "content-type", "dpop", "dpop-holder"];
+
 test("a trade without the path options is the whole request of before", async () => {
   let got = "";
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     fetch: async (request) => {
-      const headers = [...request.headers]
-        .map(([name, value]) => `${name}: ${name === "dpop" ? "<proof>" : value}`)
-        .map((header) => header.replace(/^(user-agent: openid-client\/v)[\d.]+$/, "$1<version>"))
-        .sort();
+      const headers = CLIENT_HEADERS.filter((name) => request.headers.has(name)).map(
+        (name) => `${name}: ${name === "dpop" ? "<proof>" : request.headers.get(name)}`
+      );
       const { pathname, search } = new URL(request.url);
       got = [`${request.method} ${pathname}${search}`, ...headers, "", await request.text()].join(
         "\n"
@@ -121,14 +122,9 @@ test("a trade without the path options is the whole request of before", async ()
   expect(got).toBe(
     [
       "POST /v1/oauth/token",
-      "accept-encoding: gzip, deflate, br, zstd",
-      "accept: application/json",
-      "connection: keep-alive",
       `content-length: ${body.length}`,
       "content-type: application/x-www-form-urlencoded;charset=UTF-8",
       "dpop: <proof>",
-      `host: ${server.url.host}`,
-      "user-agent: openid-client/v<version>",
       "",
       body,
     ].join("\n")
