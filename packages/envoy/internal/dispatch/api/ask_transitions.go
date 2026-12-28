@@ -318,7 +318,7 @@ func (s *server) resolveAsk(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) askCloser(w http.ResponseWriter, r *http.Request, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, bool) {
-	actor, noted, ok := s.sessionOrPerson(w, r, supplied)
+	actor, _, ok := s.sessionOrPerson(w, r, supplied)
 	if !ok {
 		return model.Actor{}, false
 	}
@@ -331,7 +331,6 @@ func (s *server) askCloser(w http.ResponseWriter, r *http.Request, supplied *mod
 		return model.Actor{}, false
 	}
 	if asker.SameAs(actor) {
-		noteActorSession(r, noted)
 		return actor, true
 	}
 	return s.personWithAgent(w, r, supplied)
