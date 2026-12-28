@@ -119,7 +119,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		if cfg.DispatchURL == "" || o.workflowTokens != nil {
 			return errors.New(gitHubQuotaListenAddrVariable + " needs the workflow's own GitHub counting transport")
 		}
-		quota, err = listenGitHubQuota(address)
+		quota, err = listenGitHubQuota(o.quotaListen, address)
 		if err != nil {
 			return err
 		}
