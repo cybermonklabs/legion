@@ -92,18 +92,113 @@ func startOneTrip(ctx context.Context, batch *pgx.Batch, tracer pgx.BatchTracer,
 		}
 		results.ctx = tracer.TraceBatchStart(ctx, conn, pgx.TraceBatchStartData{Batch: traced})
 	}
-	var encoded pgconn.Batch
-	var builder pgx.ExtendedQueryBuilder
-	for _, queued := range batch.QueuedQueries {
-		if err := builder.Build(conn.TypeMap(), nil, queued.Arguments); err != nil {
+	arguments := make([]pgx.ExtendedQueryBuilder, batch.Len())
+	for i, queued := range batch.QueuedQueries {
+		if err := arguments[i].Build(conn.TypeMap(), nil, queued.Arguments); err != nil {
 			results.err = fmt.Errorf("store: encode arguments to statement %q: %w", queued.SQL, err)
 			_ = results.Close()
 			return results
 		}
-		encoded.ExecParams(queued.SQL, builder.ParamValues, nil, builder.ParamFormats, nil)
 	}
-	results.multi = conn.PgConn().ExecBatch(results.ctx, &encoded)
+	results.pipeline = conn.PgConn().StartPipeline(results.ctx)
+	if ctx.Value(newTextsKey{}) != nil {
+		for i, queued := range batch.QueuedQueries {
+			results.pipeline.SendQueryParams(queued.SQL, arguments[i].ParamValues, nil, arguments[i].ParamFormats, nil)
+		}
+	} else {
+		results.names = namesOf(conn.PgConn())
+		results.parsed = results.names.send(results.pipeline, batch, arguments)
+		results.closes = len(results.names.drop)
+	}
+	results.err = results.pipeline.Sync()
 	return results
+}
+
+type newTextsKey struct{}
+
+// WithNewTexts is ctx under which a one-trip batch names no statement on its connection: the
+// batch's texts are of this one request.
+func WithNewTexts(ctx context.Context) context.Context {
+	return context.WithValue(ctx, newTextsKey{}, true)
+}
+
+const statementNamesKey = "dispatch.store.statementNames"
+
+const keptStatementNames = 256
+
+// statementNames are the statements that one-trip batches named on one connection. A name is used
+// once, so a Parse that was never answered cannot make a later one fail.
+type statementNames struct {
+	last, batches int
+	held          map[string]*statementName
+	drop          []string
+}
+
+type statementName struct {
+	name string
+	used int
+}
+
+func namesOf(conn *pgconn.PgConn) *statementNames {
+	custom := conn.CustomData()
+	names, ok := custom[statementNamesKey].(*statementNames)
+	if !ok {
+		names = &statementNames{held: map[string]*statementName{}}
+		custom[statementNamesKey] = names
+	}
+	return names
+}
+
+func (n *statementNames) send(pipeline *pgconn.Pipeline, batch *pgx.Batch, arguments []pgx.ExtendedQueryBuilder) []string {
+	n.batches++
+	for _, name := range n.drop {
+		pipeline.SendDeallocate(name)
+	}
+	parsed := make([]string, batch.Len())
+	fresh := map[string]string{}
+	for i, queued := range batch.QueuedQueries {
+		var name string
+		if held, ok := n.held[queued.SQL]; ok {
+			held.used = n.batches
+			name = held.name
+		} else if name = fresh[queued.SQL]; name == "" {
+			n.last++
+			name = fmt.Sprintf("one_trip_%d", n.last)
+			fresh[queued.SQL], parsed[i] = name, name
+			pipeline.SendPrepare(name, queued.SQL, nil)
+		}
+		pipeline.SendQueryPrepared(name, arguments[i].ParamValues, arguments[i].ParamFormats, nil)
+	}
+	return parsed
+}
+
+func (n *statementNames) forget(sql string) {
+	if held, ok := n.held[sql]; ok {
+		delete(n.held, sql)
+		n.drop = append(n.drop, held.name)
+	}
+}
+
+func (n *statementNames) settle(queued []*pgx.QueuedQuery, parsed []string, err error) {
+	var refused *pgconn.PgError
+	failed := errors.As(err, &refused)
+	for i, statement := range queued {
+		if held := n.held[statement.SQL]; parsed[i] != "" && (held == nil || held.name != parsed[i]) {
+			n.drop = append(n.drop, parsed[i])
+		}
+		if failed {
+			n.forget(statement.SQL)
+		}
+	}
+	for len(n.held) > keptStatementNames {
+		oldest := ""
+		for sql, held := range n.held {
+			if oldest == "" || held.used < n.held[oldest].used {
+				oldest = sql
+			}
+		}
+		n.forget(oldest)
+	}
 }
 
 type oneTripResults struct {
@@ -111,12 +206,40 @@ type oneTripResults struct {
 	conn    *pgx.Conn
 	release func()
 	tracer  pgx.BatchTracer
-	multi   *pgconn.MultiResultReader
 	queued  []*pgx.QueuedQuery
 	next    int
 	rows    *oneTripRows
 	err     error
 	closed  bool
+
+	pipeline *pgconn.Pipeline
+	names    *statementNames
+	parsed   []string
+	closes   int
+}
+
+func (r *oneTripResults) answer(index int) (*pgconn.ResultReader, error) {
+	for ; r.closes > 0; r.closes-- {
+		if _, err := r.pipeline.GetResults(); err != nil {
+			return nil, err
+		}
+		r.names.drop = r.names.drop[1:]
+	}
+	if r.names != nil && r.parsed[index] != "" {
+		if _, err := r.pipeline.GetResults(); err != nil {
+			return nil, err
+		}
+		r.names.held[r.queued[index].SQL] = &statementName{name: r.parsed[index], used: r.names.batches}
+	}
+	answer, err := r.pipeline.GetResults()
+	if err != nil {
+		return nil, err
+	}
+	reader, ok := answer.(*pgconn.ResultReader)
+	if !ok {
+		return nil, fmt.Errorf("store: a one-trip batch was answered %T for a statement's result", answer)
+	}
+	return reader, nil
 }
 
 func (r *oneTripResults) result(started time.Time) (*pgx.QueuedQuery, *pgconn.ResultReader, error) {
@@ -135,15 +258,13 @@ func (r *oneTripResults) result(started time.Time) (*pgx.QueuedQuery, *pgconn.Re
 	}
 	queued := r.queued[r.next]
 	r.next++
-	if r.multi.NextResult() {
-		return queued, r.multi.ResultReader(), nil
+	reader, err := r.answer(r.next - 1)
+	if err != nil {
+		r.err = err
+		r.trace(queued, started, pgconn.CommandTag{}, r.err)
+		return nil, nil, r.err
 	}
-	r.err = r.multi.Close()
-	if r.err == nil {
-		r.err = errors.New("no more results in batch")
-	}
-	r.trace(queued, started, pgconn.CommandTag{}, r.err)
-	return nil, nil, r.err
+	return queued, reader, nil
 }
 
 func (r *oneTripResults) Exec() (pgconn.CommandTag, error) {
@@ -190,10 +311,13 @@ func (r *oneTripResults) Close() error {
 		r.closeRows()
 	}
 	r.closed = true
-	if r.multi != nil {
-		if err := r.multi.Close(); r.err == nil {
+	if r.pipeline != nil {
+		if err := r.pipeline.Close(); r.err == nil {
 			r.err = err
 		}
+	}
+	if r.names != nil {
+		r.names.settle(r.queued, r.parsed, r.err)
 	}
 	if r.tracer != nil {
 		r.tracer.TraceBatchEnd(r.ctx, r.conn, pgx.TraceBatchEndData{Err: r.err})
