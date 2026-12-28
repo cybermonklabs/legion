@@ -133,9 +133,7 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	}
 	if options.seedStagedDocuments {
 		r.dispatch.stop()
-		r.dispatch.env = slices.DeleteFunc(r.dispatch.env, func(entry string) bool {
-			return entry == "DISPATCH_TEST_HOOKS=1" || entry == "DISPATCH_TEST_CREATE_STAGED=1"
-		})
+		r.dispatch.env = slices.DeleteFunc(r.dispatch.env, func(entry string) bool { return slices.Contains(dispatchEnv, entry) })
 		r.dispatch.start()
 	}
 	if made[0].Key != doneByChecksIssue {
