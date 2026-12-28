@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:common_settings.bzl", "string_list_setting")
 load("@rules_go//go:def.bzl", "nogo", _go_test = "go_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
@@ -274,4 +275,10 @@ tool_harness_test(
         "go_module_graph",
         "jq",
     ],
+)
+
+string_list_setting(
+    name = "own_tags",
+    build_setting_default = ["basebuild", "bazel", "censusautomation", "cipher_test_backoff", "cipher_test_time_unit", "clickhouselive", "codex_child_sandbox", "conforacle", "e2e", "envoy_observation_test", "failover", "farm", "gcpautomation", "harnesslive", "hubruletest", "intake_image", "leancopy", "legion_move_fixture", "legion_prepush_fixture", "legion_stagefault", "memory", "modellive", "moto", "multiprocess", "natslive", "onepasswordlive", "recordproofs", "sandbox_retained_role_init", "serverchange", "simparts", "smoke", "taskprogressroll", "testhooks", "twobuild"],
+    visibility = ["//visibility:public"],
 )
