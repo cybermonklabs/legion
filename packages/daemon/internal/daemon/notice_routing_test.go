@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -422,6 +423,129 @@ func TestANoticeHeldForAnAbsentArchitectArrivesInOrderOnceItReturns(t *testing.T
 	_, delivered = publisher.snapshot()
 	if got := deliveredKinds(t, delivered); fmt.Sprint(got) != "[phase-finished to LEGION-1 pull-request-missing to LEGION-1 design-approved to LEGION-1]" || outboxRows(t, pool) != 0 {
 		t.Fatalf("after the architect returned: delivered %v with %d rows left, want the three notices in the order written and none left", got, outboxRows(t, pool))
+	}
+}
+
+type afterEarlierNotices struct {
+	record.Store
+	after func()
+}
+
+func (s afterEarlierNotices) EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]record.OutboxRow, error) {
+	rows, err := s.Store.EarlierNotices(ctx, tx, tree, id)
+	s.after()
+	return rows, err
+}
+
+func TestANoticeFollowsTheEarlierOneItWaitedBehind(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                           string
+		earlierDue, laterDue           time.Duration
+		earlierAttempts, laterAttempts int
+		failsFor                       time.Duration
+		held, queuedLate, letOutAtRead bool
+		laterTries                     int
+	}{
+		{name: "the earlier one falls due after the due rows are listed", earlierDue: time.Millisecond, earlierAttempts: 6, laterAttempts: 6, laterTries: 2},
+		{name: "the later one fell due first", laterDue: -time.Millisecond, earlierAttempts: 6, laterAttempts: 6, laterTries: 2},
+		{name: "the earlier one fails for a minute", laterDue: -time.Millisecond, earlierAttempts: 2, laterAttempts: 6, failsFor: time.Minute, laterTries: 6},
+		{name: "the wake pacing lets the earlier one out after its turn", held: true, laterAttempts: 6, laterTries: 3},
+		{name: "the wake pacing lets the earlier one out while the later one reads the tree", held: true, letOutAtRead: true, laterAttempts: 6, laterTries: 3},
+		{name: "the wake pacing has yet to queue the earlier one", held: true, queuedLate: true, laterTries: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			noticeTree(t, pool, records, false)
+			sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+			sup.deps.WakePace = wakePaceOf(pacedWakes(), sup.deps.Clock)
+			architectClaim(t, sup, "LEGION-1", supervise.StateWorking)
+			now := wakeOrigin
+			pacingClock := &waveClock{now: now}
+			pacing := testCatchUpPacing(t, pool, wakepace.New(testWakeRate, testWakeBurst, nil), pacingClock)
+			publisher := &outboxPublisher{}
+			ran := map[int64][]time.Time{}
+			var read record.Store = records
+			if tc.letOutAtRead {
+				read = afterEarlierNotices{Store: records, after: func() { pacingClock.advanceTo(now) }}
+			}
+			runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: read, notices: publisher, supervisor: sup,
+				project: "legion", now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now },
+				catchUps: pacing,
+				hold: func(row record.OutboxRow) bool {
+					if row.Kind == record.OutboxKindNotice {
+						now = now.Add(time.Millisecond)
+						ran[row.ID] = append(ran[row.ID], now)
+					}
+					return false
+				}}
+			queue := func(notice record.Notice, due time.Duration, attempts int) int64 {
+				t.Helper()
+				row := mustOutboxRow(t, "LEGION-2", notice, wakeOrigin.Add(due))
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					if row.ID, err = records.EnqueueID(ctx, tx, row); err != nil {
+						return err
+					}
+					_, err = tx.Exec(ctx, "update outbox set attempts = $2 where id = $1", row.ID, attempts)
+					return err
+				}); err != nil {
+					t.Fatalf("queue the %s notice: %v", notice.Kind, err)
+				}
+				return row.ID
+			}
+			var earlier int64
+			earlierKind := "pull-request-missing"
+			if tc.held {
+				earlierKind = "catch-up"
+				earlier = pacedCatchUp(t, pool, records, "LEGION-1", 1, now, record.CatchUpHeldAt)
+				if !tc.queuedLate {
+					pacing.pacer.Join(wakepace.Second)
+					pacing.hold(earlier, "LEGION-1")
+				}
+			} else {
+				earlier = queue(record.Notice{Kind: record.NoticeKind(earlierKind), Role: claim.RoleArchitect, Reason: "max_fix_attempts"}, tc.earlierDue, tc.earlierAttempts)
+			}
+			later := queue(record.Notice{Kind: "phase-finished", Role: claim.RolePlanner, Phase: phase.Planning}, tc.laterDue, tc.laterAttempts)
+
+			for {
+				publisher.err = nil
+				if now.Before(wakeOrigin.Add(tc.failsFor)) {
+					publisher.err = errors.New("the listener is down")
+				}
+				if err := runner.RunOnce(ctx); err != nil {
+					t.Fatalf("run the outbox at %s: %v", now, err)
+				}
+				if tc.queuedLate {
+					pacing.hold(earlier, "LEGION-1")
+				}
+				pacingClock.advanceTo(now)
+				queued := noticeRows(t, pool)
+				if len(queued) == 0 {
+					break
+				}
+				next := slices.MinFunc(queued, func(a, b noticeRow) int { return a.nextAt.Compare(b.nextAt) }).nextAt
+				if next.After(now) {
+					now = next
+				}
+			}
+
+			want := append(slices.Repeat([]string{earlierKind + " to LEGION-1"}, len(ran[earlier])), "phase-finished to LEGION-1")
+			if published := deliveredKinds(t, publisher.publishes()); !slices.Equal(published, want) {
+				t.Fatalf("published %v, want %v: the later notice once, after the earlier one", published, want)
+			}
+			earlierEnded, laterEnded := ran[earlier][len(ran[earlier])-1], ran[later][len(ran[later])-1]
+			if after := laterEnded.Sub(earlierEnded); after > 2*time.Second {
+				t.Errorf("the later notice went out %s after the earlier one, want at most 2s", after)
+			}
+			if len(ran[later]) != tc.laterTries {
+				t.Errorf("the later notice was tried %d times, at %v, and the earlier one at %v; want %d tries of the later one",
+					len(ran[later]), ran[later], ran[earlier], tc.laterTries)
+			}
+		})
 	}
 }
 

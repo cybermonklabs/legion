@@ -57,6 +57,7 @@ const (
 	outboxLease          = 30 * time.Second
 	outboxSettleTimeout  = 5 * time.Second
 	releaseHoldSpacing   = 30 * time.Second
+	noticeBehindWait     = time.Second
 	heldWarnAfter        = 2 * time.Minute
 	messageReadSkew      = 5 * time.Second
 	waitWarnAttempts     = 7
@@ -2150,19 +2151,29 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		return waits
 	}
 	if earlier, due, held := earlierNoticeFor(tree, architect, r.ownerRuns(tree.coming)); earlier != 0 {
+		text := fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s", architect, row.ID, earlier, due.Format(time.RFC3339))
 		if held {
-			estimate := r.catchUps.estimate(earlier)
-			if !estimate.After(r.now()) {
-				estimate = r.now().Add(parkedWakeBound)
+			text = fmt.Sprintf("%s's notice row %d waits behind its catch-up, row %d, which the wake pacing holds", architect, row.ID, earlier)
+			if due = r.catchUps.estimate(earlier); due.IsZero() {
+				held, err = store.ReadOnly(ctx, r.pool, "read whether a catch-up is still held", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+					return record.CatchUpHeld(ctx, tx, earlier)
+				})
+				if err != nil {
+					return err
+				}
+				if held {
+					return wait.Routine(wait.New(text))
+				}
 			}
-			return r.parkedWait(estimate, fmt.Sprintf("%s's notice row %d waits behind its catch-up, row %d, which the wake pacing holds",
-				architect, row.ID, earlier))
 		}
-		if now := r.now().UTC(); due.After(now) {
-			return wait.Until(due, fmt.Sprintf("%s's notice row %d waits behind its row %d, due at %s",
-				architect, row.ID, earlier, due.Format(time.RFC3339)))
+		again := r.now().UTC().Add(noticeBehindWait)
+		if due.After(again) {
+			again = due
 		}
-		return fmt.Errorf("%w: %s's notice row %d waits behind its row %d", errNoticeWaits, architect, row.ID, earlier)
+		if held {
+			return r.parkedWait(again, text)
+		}
+		return wait.Until(again, text)
 	}
 	var withholding *record.Withholding
 	if withheld != nil {

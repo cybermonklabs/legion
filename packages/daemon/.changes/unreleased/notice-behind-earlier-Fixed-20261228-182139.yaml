@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A notice to an architect that waits behind an earlier notice to the same architect now goes out
+  within about a second of it. When the earlier notice was due at that moment, the later one waited
+  for its own retry delay, up to 64 seconds after several tries. Behind a catch-up that the wake
+  pacing was just letting out, it could wait five minutes.
+time: 2026-12-28T18:21:39Z
+custom:
+    Issue: notice-behind-earlier
