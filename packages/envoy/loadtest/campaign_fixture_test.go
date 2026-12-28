@@ -1193,7 +1193,27 @@ func (f *fakeCampaignTools) MeaningBounds(_ context.Context, _, _, commit, out s
 }
 
 func (f *fakeCampaignTools) ListInstances(_ context.Context, _, prefix string) ([]json.RawMessage, error) {
-	return []json.RawMessage{json.RawMessage(`{"name": "` + prefix + `left-behind"}`)}, nil
+	names := []string{prefix + "left-behind"}
+	deleted := map[string]bool{}
+	for _, j := range f.cluster.jobs {
+		if j.role == campaignRoleDelete {
+			deleted[j.args[len(j.args)-1]] = true
+		}
+	}
+	for _, j := range f.cluster.jobs {
+		name := prefix + argAfter(j.args, "--instance-part") + "-a1b2c3"
+		stays := j.role == campaignRolePrepare || j.role == campaignRoleDerive || slices.Contains(j.args, "--keep-instance")
+		life, err := time.Parse(time.RFC3339, argAfter(j.args, "--delete-after"))
+		if stays && !deleted[name] && err == nil && f.cluster.clock.now().Before(life) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	items := make([]json.RawMessage, len(names))
+	for i, name := range names {
+		items[i] = json.RawMessage(`{"name": "` + name + `"}`)
+	}
+	return items, nil
 }
 
 func (f *fakeCampaignTools) MemoryMax(context.Context, string, string, time.Time, time.Time) (float64, bool, error) {

@@ -924,6 +924,8 @@ const shapesRule = "a run is void when it started more than 24 hours after its c
 	"takes, the named shape or the one -taken names, and where that shape has a counted second run, or a run owed for its " +
 	"lost readings, that fails, or is stopped, the result says so and that the owner takes a shape again"
 
+const shapesDryRunRule = "a counted campaign's, which this dry run follows but for two things: no recall check gates a verdict here, and no shape is chosen. In a counted campaign " + shapesRule
+
 var shapeReadingPrefixes = []string{"db.", "search."}
 
 func isSearchLine(id string) bool {
@@ -1548,7 +1550,7 @@ func summarizeShapes(args shapeRunArgs, in shapesInputs) (shapesSummary, error) 
 		if len(in.hostLost) > 0 {
 			return sum, errors.New("-host-lost moves the runs of a check that gates their verdicts, and with -recall-not-gating no check does")
 		}
-		sum.RecallNotGating, gating = true, nil
+		sum.Rule, sum.RecallNotGating, gating = shapesDryRunRule, true, nil
 	}
 	noResult := slices.Clone(in.hostLost)
 	for _, h := range in.hostLost {
@@ -2501,7 +2503,59 @@ func compareShapePrice(a, b shapeResult) int {
 		cmp.Compare(a.PriceZonalUSD, b.PriceZonalUSD), cmp.Compare(a.Name, b.Name))
 }
 
+func dryRunWords(sum shapesSummary) string {
+	what := "a dry run"
+	if sum.Rehearsal != "" {
+		what = "a rehearsal of the dry run"
+	}
+	if slices.ContainsFunc(sum.Shapes, func(s shapeResult) bool {
+		return slices.ContainsFunc(s.Runs, func(r shapeRun) bool { return r.CopySourceKind == copySourceSeed })
+	}) {
+		what += " on the seed"
+	}
+	var checks []string
+	ended := map[string]bool{}
+	for _, c := range sum.Recalls {
+		ended[recallKey(c.Copy, c.DumpSnapshot)] = true
+		checks = append(checks, fmt.Sprintf("the recall check of the copy %s (dump %s%s) ended %s", c.Copy, c.DumpSnapshot.UTC().Format(time.RFC3339), ruledBy(c.Outcome == shapeRecallPass, c.DecidedBy), c.Outcome))
+	}
+	for _, s := range sum.Shapes {
+		for _, r := range s.Runs {
+			key := recallKey(r.Record.checkedCopy(), r.Record.DumpSnapshot)
+			if !ended[key] && r.Record.Copy != "" {
+				ended[key] = true
+				checks = append(checks, fmt.Sprintf("the recall check of the copy %s (dump %s) has given no record", r.Record.checkedCopy(), r.Record.DumpSnapshot.UTC().Format(time.RFC3339)))
+			}
+		}
+	}
+	return "this is " + what + ", which chooses no shape and lets no recall check gate a verdict: " + strings.Join(checks, ", ")
+}
+
+func dryRunDecision(sum shapesSummary) string {
+	ended := ""
+	switch {
+	case sum.CampaignStopped != nil:
+		ended = "its runs stopped: " + *sum.CampaignStopped
+	case sum.Named != nil:
+		ended = fmt.Sprintf("its runs followed the rule until it ended at %s, layout %s, which is no choice of a shape", *sum.Named, *sum.NamedLayout)
+	default:
+		cases := []string{"the rule has not ended"}
+		for _, c := range sum.Cases {
+			outcome := caseOutcome(c)
+			if c.Named != nil {
+				outcome = "ends at " + *c.Named
+			}
+			cases = append(cases, fmt.Sprintf("the %s case %s", c.Case, outcome))
+		}
+		ended = strings.Join(cases, "; ")
+	}
+	return dryRunWords(sum) + "; " + ended
+}
+
 func shapesDecision(sum shapesSummary) string {
+	if sum.RecallNotGating {
+		return dryRunDecision(sum)
+	}
 	switch {
 	case sum.CampaignStopped != nil && sum.RecallMissed != nil:
 		return "the campaign stopped: " + *sum.CampaignStopped + "; and " + *sum.RecallMissed
@@ -2545,10 +2599,14 @@ func nextShapeRuns(sum shapesSummary) string {
 		return ""
 	}
 	var next []string
+	ends := "is named in"
+	if sum.RecallNotGating {
+		ends = "ends"
+	}
 	for _, c := range sum.Cases {
 		i := slices.IndexFunc(sum.Shapes, func(s shapeResult) bool { return s.Case == c.Case && s.Eligible })
 		if i >= 0 && c.Named == nil && c.Blocked == nil {
-			next = append(next, sum.Shapes[i].Name+" is eligible and is named in the "+string(c.Case)+" case once "+strings.Join(c.Waiting, ", ")+", none costing more, is out")
+			next = append(next, sum.Shapes[i].Name+" is eligible and "+ends+" the "+string(c.Case)+" case once "+strings.Join(c.Waiting, ", ")+", none costing more, is out")
 		}
 	}
 	if len(sum.SecondRuns) > 0 {
@@ -2586,10 +2644,18 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		fmt.Fprintf(&b, "**This report is of a rehearsal (%s), which writes no counted run and whose records are not the dry run's record.**\n\n", sum.Rehearsal)
 	}
 	b.WriteString("# Candidate shapes at ten times\n\n")
+	takes, named := ", the shape the database owner takes", "Named"
+	checksRule := "A run of the head's build stands once its copy's recall check on its dump passed, and no shape is named while any copy's check that missed stands at the campaign's server commit; a check stopped at its limit with no form below its floor is no pass, and its copy's runs count, provisionally, where no check at its server commit missed; a check with no result and no run left to host it moves its copy's runs on that dump to the next dump."
+	if sum.RecallNotGating {
+		words := dryRunWords(sum)
+		fmt.Fprintf(&b, "**%s.**\n\n", strings.ToUpper(words[:1])+words[1:])
+		takes, named = "", "Rule ended at"
+		checksRule = "No check gates a verdict in a dry run: a run's verdict stands whatever its copy's check gave."
+	}
 	fmt.Fprintf(&b, "Rule: %s.\n\n", sum.Rule)
 	fmt.Fprintf(&b, "**Decision: %s.**\n\n", shapesDecision(sum))
 	if sum.Taken != nil {
-		fmt.Fprintf(&b, "The layout and search-load runs are %s's, the shape the database owner takes.\n\n", *sum.Taken)
+		fmt.Fprintf(&b, "The layout and search-load runs are %s's%s.\n\n", *sum.Taken, takes)
 	}
 	if sum.TakeAgain != nil {
 		fmt.Fprintf(&b, "**The database owner takes a shape again:** %s.\n\n", *sum.TakeAgain)
@@ -2622,7 +2688,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 		return *v
 	}
 	stamp := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
-	b.WriteString("| Case | Shapes | Named | Regional $/month | Why none | Ladder's next tier | As run | Stopped out | Blocked |\n| --- | --- | --- | ---: | --- | --- | --- | --- | --- |\n")
+	b.WriteString("| Case | Shapes | " + named + " | Regional $/month | Why none | Ladder's next tier | As run | Stopped out | Blocked |\n| --- | --- | --- | ---: | --- | --- | --- | --- | --- |\n")
 	for _, c := range sum.Cases {
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s | %s | %s | %s |\n", c.Case, strings.Join(c.Shapes, ", "), str(c.Named), exact(c.PriceRegionalUSD),
 			str(c.WhyNone), str(c.LadderTier), str(c.LadderName), strings.Join(c.StoppedOut, ", "), str(c.Blocked))
@@ -2679,7 +2745,7 @@ func renderShapesMarkdown(sum shapesSummary) string {
 	if sum.CampaignStopped != nil {
 		fmt.Fprintf(&b, "\n**Campaign stopped:** %s.\n", *sum.CampaignStopped)
 	}
-	b.WriteString("\n## Recall checks\n\nA run of the head's build stands once its copy's recall check on its dump passed, and no shape is named while any copy's check that missed stands at the campaign's server commit; a check stopped at its limit with no form below its floor is no pass, and its copy's runs count, provisionally, where no check at its server commit missed; a check with no result and no run left to host it moves its copy's runs on that dump to the next dump.\n\n")
+	b.WriteString("\n## Recall checks\n\n" + checksRule + "\n\n")
 	b.WriteString("| Copy | Dump | Host run | Server commit | Depths | Took, s | Exit status | Outcome |\n| --- | --- | --- | --- | --- | ---: | ---: | --- |\n")
 	for _, c := range sum.Recalls {
 		exit := "-"
@@ -2984,13 +3050,15 @@ its copy's runs on its dump at once (copies_held_check: the copy, its shapes, th
 reason naming which), with no rerun, either counting toward the two-dumps stop, posted for
 the architect or, where invalid, with its output for the check's owner, and their case waits
 (blocked). With -recall-not-gating (the dry run's checks on the seed) every check is posted and
-none gates a verdict (recall_not_gating). A record whose fault is campaign_input (the campaign's
-mark of an exit naming one of its own inputs) holds its copy's runs on its dump for the architect
-(copies_held_check) until a later record replaces it; one whose fault is awaiting_dry_run (a fix
-with a new input waiting for its dry run) holds nothing, its copy's runs pending. Either counts
-toward no stop, and the two-dumps stop passes over its dump, which neither counts nor breaks the
-row. A pass whose verdict is no_proof or miss, or that was stopped at its limit, ruled a pass by the
-check owner (decided_by, posted), counts as a pass and toward no stop.
+none gates a verdict (recall_not_gating): no shape is chosen, SHAPES.md and its decision open with
+that and with how each check ended, and named is only the shape at which the rule ended. A record
+whose fault is campaign_input (the campaign's mark of an exit naming one of its own inputs) holds
+its copy's runs on its dump for the architect (copies_held_check) until a later record replaces it;
+one whose fault is awaiting_dry_run (a fix with a new input waiting for its dry run) holds nothing,
+its copy's runs pending. Either counts toward no stop, and the two-dumps stop passes over its dump,
+which neither counts nor breaks the row. A pass whose verdict is no_proof or miss, or that was
+stopped at its limit, ruled a pass by the check owner (decided_by, posted), counts as a pass and
+toward no stop.
 Each void or late run posts (still_cold), from the files of the step that was void or late
 (shape.json's void_step or late_step; a step after the measured one ships graphs-warm-<step>.json
 and prewarm-log-<step>.txt, a prewarm step's <step> its id), its graphs-warm's large graphs not

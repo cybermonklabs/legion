@@ -172,3 +172,49 @@ func TestCampaignStartsAnUnfinishedSeedCarrierAgainOnResume(t *testing.T) {
 		t.Errorf("the campaign whose prepared copy failed after its carrier did ended with %v and the outcome %+v; want the carrier's error posted beside the copy's failure", err, st.Outcome)
 	}
 }
+
+func TestCampaignDryRunOnTheSeedChoosesNoShapeAndSaysHowItsCheckEnded(t *testing.T) {
+	t.Parallel()
+	fail := []string{"fail"}
+	for name, c := range map[string]struct {
+		outcomes map[string][]string
+		check    string
+	}{
+		"a miss":                    {map[string][]string{"recall/prepared": {"recall-miss"}}, "missed"},
+		"no result":                 {map[string][]string{"recall/prepared": {"recall-none"}}, "no result"},
+		"every shape's run failing": {map[string][]string{"prod-32/first": fail, "large-48/first": fail, "shared-64/first": fail, "shared-96/ladder": fail, "alone-32/first": fail, "n4-48/first": fail, "n4-48-inrow/first": fail, "ep-32-cache/first": fail, "alone-64/ladder": fail, "alone-96/ladder": fail}, "passed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, c.outcomes)
+			_, start := testSeedStart(t, tc)
+			err := tc.run(append(start, "-one-recall-check", "-no-controls")...)
+			st := tc.stateNow()
+			if st.Outcome == nil {
+				t.Fatalf("the dry run ended with %v and no outcome; it printed:\n%s", err, &tc.out)
+			}
+			for _, file := range []string{campaignResultFile, campaignPostDatabase, campaignPostStorage} {
+				lines := testResultLines(t, tc, file)
+				first := lines[2]
+				_, check, _ := strings.Cut(first, "copy prepared: ")
+				check, _, _ = strings.Cut(check, "; dump 1's copy ")
+				if !strings.HasPrefix(first, "This is a dry run on the seed") || !strings.Contains(first, "no shape") || !strings.Contains(check, c.check) {
+					t.Errorf("%s opens with %q, want what the run is, that it chooses no shape, and that its check ended %q", file, first, c.check)
+				}
+				if i := slices.IndexFunc(lines, testClaimsAShape); i >= 0 {
+					t.Errorf("%s of a dry run claims a chosen shape: %q", file, lines[i])
+				}
+			}
+			out := strings.Split(tc.out.String(), "\n")
+			if i := slices.IndexFunc(out, testClaimsAShape); i >= 0 {
+				t.Errorf("the dry run printed a claim of a chosen shape: %q", out[i])
+			}
+		})
+	}
+}
+
+func testClaimsAShape(line string) bool {
+	line = strings.ToLower(line)
+	return !strings.HasPrefix(line, "rule: ") && slices.ContainsFunc([]string{"the named shape is", "names prod-32", "names alone-32", "the shape the database's architect takes", "the shape the database owner takes", "no shape is named while"},
+		func(claim string) bool { return strings.Contains(line, claim) })
+}

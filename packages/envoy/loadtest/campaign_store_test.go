@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -218,5 +219,128 @@ func TestCampaignReadsTheRoomBeforeEachStart(t *testing.T) {
 	}
 	if runs != 5 {
 		t.Errorf("the prepared copy's wave 1 ran %d runs, want 5", runs)
+	}
+}
+
+func TestCampaignDryRunGoesOnPastAStreamThatShrankOrWasReadOnce(t *testing.T) {
+	t.Parallel()
+	const small, limit = 256 << 20, 6 * testGiB
+	stream := func(name string, growth any, maxBytes float64) any {
+		return map[string]any{"stream": name, "replicas": 3, "growth_bytes_per_hour": growth, "max_bytes": maxBytes, "discard": "old"}
+	}
+	dry := func(t *testing.T, streams func(shape string, usual []any) []any) (*testCampaign, error) {
+		t.Helper()
+		tc := newTestCampaign(t, nil)
+		tc.start = testDryRunStart(tc.start)
+		kube := &hookedCampaignCluster{fakeCampaignCluster: tc.cluster, fetched: func(name, dir string) {
+			if j := tc.cluster.jobs[name]; j.role == campaignRoleShape {
+				hub := testHubStreams(testHubGrowth)
+				hub["streams"] = streams(j.shape, hub["streams"].([]any))
+				if err := writeIndentedJSON(filepath.Join(dir, campaignHubStoreFile), hub); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}}
+		return tc, tc.runOn(kube, tc.tools, tc.start...)
+	}
+	tc, err := dry(t, func(shape string, usual []any) []any {
+		here, elsewhere := any(nil), any(small)
+		if shape == "alone-32" {
+			here, elsewhere = elsewhere, here
+		}
+		return append(usual, stream("shrank", -5<<20, -1), stream("read-once", nil, limit), stream("read-once-unlimited", nil, -1),
+			stream("alone-32-measured", here, limit), stream("others-measured", elsewhere, limit))
+	})
+	if err != nil {
+		t.Fatalf("the dry run ended with %v; it printed:\n%s", err, &tc.out)
+	}
+
+	growth := filepath.Join(tc.state, campaignHubGrowthFile)
+	posted, _, err := readStepFile[struct {
+		Streams []struct {
+			Stream     string   `json:"stream"`
+			Growth     *float64 `json:"growth_bytes_per_hour"`
+			Unmeasured bool     `json:"unmeasured"`
+		} `json:"streams"`
+	}](growth, "hub growth", "a hub-growth.json", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]float64{"revisions": testHubGrowth / 10, "events": testHubGrowth, "shrank": 0, "alone-32-measured": small, "others-measured": small}
+	for _, s := range posted.Streams {
+		largest, measured := want[s.Stream]
+		switch {
+		case !measured && (s.Growth != nil || !s.Unmeasured):
+			t.Errorf("the dry run posted %s, which each run read once, as measured", s.Stream)
+		case measured && (s.Growth == nil || s.Unmeasured || *s.Growth != largest):
+			t.Errorf("the dry run posted %s as unmeasured %t or with another growth than %.0f B/h, the largest a run measured", s.Stream, s.Unmeasured, largest)
+		}
+	}
+	if len(posted.Streams) != len(want)+2 {
+		t.Errorf("the dry run posted %d streams, want the %d measured and the 2 that every run read once", len(posted.Streams), len(want))
+	}
+	stores, _, err := readStepFile[struct {
+		First []struct {
+			Full []struct {
+				Stream     string `json:"stream"`
+				Unmeasured bool   `json:"unmeasured"`
+			} `json:"full"`
+		} `json:"first_runs"`
+	}](filepath.Join(tc.state, "dry-run-stores.json"), "stores", "the dry run's stores", false)
+	if err != nil || len(stores.First) == 0 {
+		t.Fatalf("the dry run posted the stores %+v (%v), want each first run's", stores, err)
+	}
+	for _, s := range stores.First[0].Full {
+		if s.Unmeasured != strings.HasPrefix(s.Stream, "read-once") {
+			t.Errorf("the dry run's stores mark %s unmeasured %t", s.Stream, s.Unmeasured)
+		}
+	}
+
+	counted := func(growth string) (*testCampaign, error) {
+		run := newTestCampaign(t, nil)
+		run.start = append(dropFlags(run.start, "-hub-growth"), "-hub-growth", growth)
+		run.cluster.crashWhen = func(st *campaignState) bool {
+			j := jobOfState(st, "prod-32", shapeKindFirst)
+			return j != nil && j.Store != nil
+		}
+		return run, run.run(run.start...)
+	}
+	alone := filepath.Join(jobOfState(tc.stateNow(), "alone-32", shapeKindFirst).Dir, campaignHubStoreFile)
+	for _, from := range []struct {
+		file                 string
+		unmeasured, measured float64
+	}{{growth, 1, 2}, {alone, 2, 1}} {
+		if run, err := counted(from.file); err == nil || !strings.Contains(err.Error(), "read-once-unlimited") || !strings.Contains(err.Error(), "max_bytes") || len(run.cluster.creates) != 0 {
+			t.Errorf("the campaign given %s, with a stream of neither a growth nor a limit, ended with %v and made %v, want it refused, naming the stream, before its first create", from.file, err, run.cluster.creates)
+		}
+		hub, _, err := readStepFile[map[string]any](from.file, "hub growth", "a hub growth", false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hub["streams"] = slices.DeleteFunc(hub["streams"].([]any), func(s any) bool { return s.(map[string]any)["stream"] == "read-once-unlimited" })
+		limited := filepath.Join(t.TempDir(), campaignHubGrowthFile)
+		if err := writeIndentedJSON(limited, hub); err != nil {
+			t.Fatal(err)
+		}
+		run, err := counted(limited)
+		if !errors.Is(err, errFakeCampaignCrash) {
+			t.Fatalf("the campaign given %s ended with %v before prod-32's first run was made; it printed:\n%s", from.file, err, &run.out)
+		}
+		store := jobOfState(run.stateNow(), "prod-32", shapeKindFirst).Store
+		hours := (store.BeforeStep4S + store.Step4S) / time.Hour.Seconds()
+		if bytes := 10*testGiB + testHubGrowth*hours + small*hours*from.measured + limit*from.unmeasured; store.Bytes < bytes-1 || store.Bytes > bytes+1 {
+			t.Errorf("given %s, prod-32's first run takes %.0f bytes over %g h, want %.0f: nothing for the stream that shrank and the whole limit of each stream read once",
+				from.file, store.Bytes, hours, bytes)
+		}
+	}
+
+	none, err := dry(t, func(shape string, usual []any) []any {
+		if shape == "alone-32" {
+			return []any{stream("read-once", nil, limit)}
+		}
+		return usual
+	})
+	if err == nil || !strings.Contains(err.Error(), "measured no hub store growth") || !strings.Contains(err.Error(), jobOfState(none.stateNow(), "alone-32", shapeKindFirst).Name) {
+		t.Errorf("the dry run whose alone-32 run read each stream once ended with %v, want its failure naming the run", err)
 	}
 }

@@ -377,8 +377,9 @@ func TestCampaignEndsWithItsRecordsClaimAloneAndNamesIt(t *testing.T) {
 	if err == nil {
 		err = json.Unmarshal(b, &after)
 	}
-	if err != nil || len(after.Left) != 1 || after.Left[0].Kind != "PersistentVolumeClaim" || after.Left[0].Name != claim || after.Left[0].Why == "" || after.Left[0].Delete != remove {
-		t.Errorf("instances-after.json names as left %+v (%v), want the claim %s alone with why and %q", after.Left, err, claim, remove)
+	claims := slices.DeleteFunc(after.Left, func(l struct{ Kind, Name, Why, Delete string }) bool { return l.Kind != "PersistentVolumeClaim" })
+	if err != nil || len(claims) != 1 || claims[0].Name != claim || claims[0].Why == "" || claims[0].Delete != remove {
+		t.Errorf("instances-after.json names as left the claims %+v (%v), want %s alone with why and %q", claims, err, claim, remove)
 	}
 	for what, text := range map[string]string{"output": tc.out.String(), "result": testCampaignResult(t, tc)} {
 		if !strings.Contains(text, claim) || !strings.Contains(text, remove) {
@@ -391,6 +392,71 @@ func TestCampaignEndsWithItsRecordsClaimAloneAndNamesIt(t *testing.T) {
 	}
 	if lacks := tc.records.lacks(t, tc.state); len(lacks) != 0 {
 		t.Errorf("the ended campaign's records lack %v", lacks)
+	}
+}
+
+func TestCampaignNamesEachInstanceItLeavesWithItsEndAndItsDeleteCommand(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		outcomes map[string][]string
+		start    func([]string) []string
+		roles    []string
+	}{
+		"a dry run":                             {start: testDryRunStart, roles: []string{campaignRoleDerive, campaignRolePrepare, campaignRolePrepare}},
+		"a dry run whose prepared copy failed":  {outcomes: map[string][]string{tableCopyPrepared: {"job-fails"}}, start: testDryRunStart, roles: []string{campaignRolePrepare, campaignRolePrepare}},
+		"a run's clone kept for a check's fix":  {outcomes: map[string][]string{"recall/aprime": {"recall-invalid"}}, start: slices.Clone[[]string], roles: []string{campaignRoleDerive, campaignRolePrepare, campaignRolePrepare, campaignRoleShape}},
+		"the dry run's recall part on one copy": {start: func(start []string) []string { return append(testDryRunStart(start), "-recall-only") }, roles: []string{campaignRolePrepare}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			tc := newTestCampaign(t, c.outcomes)
+			err := tc.run(c.start(tc.start)...)
+			after, _, readErr := readStepFile[struct {
+				Names []string `json:"names"`
+				Left  []struct {
+					Kind        string `json:"kind"`
+					Name        string `json:"name"`
+					Why         string `json:"why"`
+					DeleteAfter string `json:"delete_after"`
+					Delete      string `json:"delete"`
+				} `json:"left"`
+			}](filepath.Join(tc.state, "instances-after.json"), "instances", "the instances after a campaign", false)
+			if readErr != nil {
+				t.Fatalf("%v; the campaign ended with %v and printed:\n%s", readErr, err, &tc.out)
+			}
+			var roles, left []string
+			for _, l := range after.Left {
+				if l.Kind == "PersistentVolumeClaim" {
+					continue
+				}
+				left = append(left, l.Name)
+				i := slices.IndexFunc(tc.stateNow().Jobs, func(j *campaignJob) bool { return l.Name == "example-scratch-"+j.Name+"-a1b2c3" })
+				if i < 0 {
+					t.Errorf("the campaign names as left %s, which none of its Jobs made", l.Name)
+					continue
+				}
+				j := tc.stateNow().Jobs[i]
+				roles = append(roles, j.Role)
+				remove := "cluster.sh instance --namespace example-namespace --instance-prefix example-scratch- --tool-configmap " + argAfter(tc.start, "-tool-configmap") +
+					" --tool-key " + argAfter(tc.start, "-tool-key") + " delete " + l.Name
+				if life := argAfter(j.Args, "--delete-after"); l.Why == "" || l.DeleteAfter != life || l.Delete != remove {
+					t.Errorf("the campaign names %s as left with %+v, want why, its end %s and %q", l.Name, l, life, remove)
+				}
+				if !slices.ContainsFunc(strings.Split(tc.out.String(), "\n"), func(line string) bool {
+					return strings.Contains(line, l.DeleteAfter) && strings.HasSuffix(line, remove)
+				}) {
+					t.Errorf("the campaign printed no line with %s's end %s and %q", l.Name, l.DeleteAfter, remove)
+				}
+			}
+			slices.Sort(roles)
+			slices.Sort(left)
+			if !slices.Equal(roles, c.roles) {
+				t.Errorf("the campaign, which ended with %v, names as left the instances of %v, want of %v", err, roles, c.roles)
+			}
+			if want := slices.DeleteFunc(after.Names, func(n string) bool { return n == "example-scratch-left-behind" }); !slices.Equal(left, want) {
+				t.Errorf("the campaign names as left %v, want the listed instances that it made, %v", left, want)
+			}
+		})
 	}
 }
 

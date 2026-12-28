@@ -661,6 +661,13 @@ func TestShapesReportLetsNoRecallCheckGateAVerdictUnderRecallNotGating(t *testin
 		t.Fatalf("recall_not_gating %v, pending %v, copies_held_check %+v, recalls %d, b counted passes %d, named %v err %v, want every verdict taken, the check posted, and a named",
 			sum.RecallNotGating, sum.Pending, sum.CopiesHeldCheck, len(sum.Recalls), shapeNamed(t, sum, "b").CountedPasses, sum.Named, err)
 	}
+	md, err := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first := strings.Split(string(md), "\n")[2]; strings.Count(first, "copy "+testCopy+" ") != 1 || !strings.Contains(first, "no record") || !strings.Contains(first, "ended invalid") {
+		t.Errorf("SHAPES.md opens with %q, want copy-b's invalid check and, once, the copy %s, whose check gave no record", first, testCopy)
+	}
 	args := append([]string{"-out", filepath.Join(t.TempDir(), "out"), "-recall-not-gating", "-host-lost", testCopy + "@" + testDump1}, runArgs(t, t.TempDir(), runs[:1])...)
 	if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), "-recall-not-gating") {
 		t.Fatalf("err = %v, want -host-lost refused beside -recall-not-gating", err)
@@ -741,6 +748,7 @@ func TestShapesReportNamesNoShapeWhileAMissStandsAtTheCampaignsServerCommit(t *t
 		row    string
 		// provisional is a check that never finished, whatever was ruled on it.
 		provisional bool
+		dryRun      bool
 	}{
 		{name: "a miss", record: map[string]any{"outcome": "miss", "verdict": "miss"}, row: "miss"},
 		{name: "a miss read at the limit", record: map[string]any{"outcome": "miss", "limit": map[string]any{"seconds": 7200}, "reason": "the check reached its limit of 7200 s"}, row: "limit of 7200 s"},
@@ -748,7 +756,7 @@ func TestShapesReportNamesNoShapeWhileAMissStandsAtTheCampaignsServerCommit(t *t
 		{name: "a miss at another server commit", record: map[string]any{"outcome": "miss", "verdict": "miss", "server_commit": "0ddba11"}, named: true, row: "miss"},
 		{name: "a miss ruled a pass", record: map[string]any{"outcome": "pass", "verdict": "miss", "decided_by": "ruling-b"}, named: true, row: "ruled a pass by ruling-b"},
 		{name: "a miss read at the limit, ruled a pass", record: map[string]any{"outcome": "pass", "limit": map[string]any{"seconds": 7200}, "decided_by": "ruling-b"}, named: true, row: "ruled a pass by ruling-b", provisional: true},
-		{name: "no check gating", record: map[string]any{"outcome": "miss", "verdict": "miss"}, flags: []string{"-recall-not-gating"}, named: true, row: "miss"},
+		{name: "no check gating", record: map[string]any{"outcome": "miss", "verdict": "miss"}, flags: []string{"-recall-not-gating"}, named: true, row: "miss", dryRun: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -760,6 +768,10 @@ func TestShapesReportNamesNoShapeWhileAMissStandsAtTheCampaignsServerCommit(t *t
 			}
 			b := withRecall(on(shared("b", 3500, passingLines()), testDump1, "copy-b", "first", 1), recallNone)
 			b.serverCommit = record["server_commit"].(string)
+			if tc.dryRun {
+				b.files = map[string]any{shapeRecordFile: map[string]any{"copy_source_kind": copySourceSeed, "copy_build_started_at": "2026-12-01T06:00:00Z",
+					"copy_ready_at": "2026-12-01T10:00:00Z", "run_started_at": "2026-12-01T13:00:00Z"}}
+			}
 			sum, err := runShapesReportIn(t, root, append([]string{"-recall", "copy-b=" + missed}, tc.flags...), b,
 				on(shared("a", 3000, passingLines()), testDump1, "copy-a", "first", 1), on(shared("a", 3000, passingLines()), testDump1, "copy-a", "second", 2))
 			if a := shapeNamed(t, sum, "a"); a.CountedPasses != 2 {
@@ -773,6 +785,14 @@ func TestShapesReportNamesNoShapeWhileAMissStandsAtTheCampaignsServerCommit(t *t
 			decision := lines[slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "**Decision: ") })]
 			if row := lines[slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "| copy-b | "+testDump1+" |") })]; !strings.Contains(row, tc.row) {
 				t.Errorf("the missed check's row is %q, want it to say %q", row, tc.row)
+			}
+			for what, line := range map[string]string{"first line": lines[2], "decision": strings.TrimPrefix(decision, "**Decision: ")} {
+				if dry := strings.Contains(line, "dry run on the seed") && strings.Contains(line, "copy-b") && strings.Contains(line, "ended miss"); dry != tc.dryRun {
+					t.Errorf("SHAPES.md's %s is %q; says it is of a dry run and how its check ended: %t, want %t", what, line, dry, tc.dryRun)
+				}
+			}
+			if stands := strings.Contains(string(md), "no shape is named while any copy's check that missed stands"); stands == tc.dryRun || strings.Contains(decision, "named shape is") != (tc.named && !tc.dryRun) {
+				t.Errorf("SHAPES.md says that a standing miss stops the naming: %t, and decides %q; want neither that nor a named shape of a dry run", stands, decision)
 			}
 			if tc.named {
 				if err != nil || sum.Named == nil || *sum.Named != "a" || sum.RecallMissed != nil {

@@ -695,6 +695,7 @@ type campaignHubStream struct {
 	GrowthBytesPerHour *float64 `json:"growth_bytes_per_hour"`
 	MaxBytes           float64  `json:"max_bytes"`
 	Discard            string   `json:"discard"`
+	Unmeasured         bool     `json:"unmeasured,omitempty"`
 }
 
 type campaignCatalog struct {
@@ -1238,13 +1239,11 @@ func (c *campaign) run(ctx context.Context) error {
 	if err := c.finishJobs(ctx); err != nil {
 		return err
 	}
-	if err := c.postStores(ctx); err != nil {
+	if err := c.instancesAfter(ctx); err != nil {
 		return err
 	}
-	if c.st.InstancesAfter == "" {
-		if err := c.instancesAfter(ctx); err != nil {
-			return err
-		}
+	if err := c.postStores(ctx); err != nil {
+		return err
 	}
 	if err := c.writeResults(); err != nil {
 		return err
@@ -1257,6 +1256,10 @@ func (c *campaign) run(ctx context.Context) error {
 	}
 	if c.st.CheckFault != "" {
 		return errors.New(c.st.CheckFault)
+	}
+	if c.st.Outcome.Named != "" && c.st.Config.DryRun {
+		c.say("%s; %s, %s and %s are in %s", strings.TrimSuffix(c.dryRunOutcome(""), "."), campaignResultFile, campaignPostDatabase, campaignPostStorage, c.dir)
+		return nil
 	}
 	if c.st.Outcome.Named != "" {
 		provisional := ""
@@ -1291,6 +1294,9 @@ func (c *campaign) recallOnly(ctx context.Context, d *campaignDump) error {
 		}
 	}
 	if err := c.finishJobs(ctx); err != nil {
+		return err
+	}
+	if err := c.instancesAfter(ctx); err != nil {
 		return err
 	}
 	if err := c.endRecords(ctx); err != nil {
@@ -2275,22 +2281,26 @@ func (c *campaign) storePlan(r campaignPlannedRun) (campaignRunStore, error) {
 }
 
 type campaignStreamBytes struct {
-	Stream string  `json:"stream"`
-	Bytes  float64 `json:"bytes"`
+	Stream     string  `json:"stream"`
+	Bytes      float64 `json:"bytes"`
+	Unmeasured bool    `json:"unmeasured,omitempty"`
 }
 
 func hubStreams(hub *campaignHubFile, seconds float64) ([]campaignStreamBytes, float64) {
 	var streams []campaignStreamBytes
 	total := 0.0
 	for _, s := range hub.Streams {
-		b := *s.GrowthBytesPerHour * seconds / time.Hour.Seconds()
+		b := 0.0
+		if !s.Unmeasured {
+			b = *s.GrowthBytesPerHour * seconds / time.Hour.Seconds()
+		}
 		switch {
-		case s.MaxBytes >= 0 && s.Discard == "new":
+		case s.MaxBytes >= 0 && (s.Discard == "new" || s.Unmeasured):
 			b = s.MaxBytes
 		case s.MaxBytes >= 0:
 			b = min(b, s.MaxBytes)
 		}
-		streams = append(streams, campaignStreamBytes{Stream: s.Stream, Bytes: b})
+		streams = append(streams, campaignStreamBytes{Stream: s.Stream, Bytes: b, Unmeasured: s.Unmeasured})
 		total += b
 	}
 	if hub.MaxFileStore != nil {
@@ -3882,6 +3892,10 @@ func (c *campaign) deleteName(j *campaignJob) string {
 	return c.followName(j.Name, "del")
 }
 
+func (c *campaign) deleteInstanceArgs(name string) []string {
+	return append(append([]string{"instance", "--namespace", c.st.Config.Namespace}, c.scratchToolArgs()...), "delete", name)
+}
+
 func (c *campaign) releaseInstances(ctx context.Context) ([]*campaignJob, error) {
 	var made []*campaignJob
 	for _, j := range slices.Clone(c.st.Jobs) {
@@ -3892,8 +3906,7 @@ func (c *campaign) releaseInstances(ctx context.Context) ([]*campaignJob, error)
 		if err != nil {
 			continue
 		}
-		args := append(append([]string{"instance", "--namespace", c.st.Config.Namespace}, c.scratchToolArgs()...), "delete", inst.Name)
-		del, err := c.record(&campaignJob{Name: c.deleteName(j), Role: campaignRoleDelete, Dump: j.Dump, Copy: inst.Name, Host: j.Name, Dir: c.path("runs", c.deleteName(j)), Args: args})
+		del, err := c.record(&campaignJob{Name: c.deleteName(j), Role: campaignRoleDelete, Dump: j.Dump, Copy: inst.Name, Host: j.Name, Dir: c.path("runs", c.deleteName(j)), Args: c.deleteInstanceArgs(inst.Name)})
 		if err != nil {
 			return nil, err
 		}
@@ -4221,6 +4234,9 @@ func (c *campaign) recallOf(d *campaignDump, cp *campaignCopy) *campaignCopyReca
 		}
 		if checked := c.checkedCopy(d, cp); checked != cp && cp.Recall.NotRun == "" {
 			cp.Recall.NotRun = "a clone of the copy " + checked.Key + ", whose check decides its runs"
+			if c.st.Config.DryRun {
+				cp.Recall.NotRun = "not run, on a clone of the checked copy " + checked.Key
+			}
 		}
 	}
 	return cp.Recall
@@ -4321,6 +4337,9 @@ func (c *campaign) followName(host, suffix string) string {
 }
 
 func (c *campaign) instancesAfter(ctx context.Context) error {
+	if c.st.InstancesAfter != "" {
+		return nil
+	}
 	items, err := c.tools.ListInstances(ctx, c.st.Config.Project, c.st.Config.InstancePrefix)
 	if err != nil {
 		return fmt.Errorf("listing the scratch instances after the campaign: %w", err)
@@ -4335,13 +4354,45 @@ func (c *campaign) instancesAfter(ctx context.Context) error {
 		}
 		names = append(names, inst.Name)
 	}
+	left := c.instancesLeft(names)
 	out := c.path("instances-after.json")
-	if err := writeIndentedJSON(out, map[string]any{"listed_at": c.now(), "prefix": c.st.Config.InstancePrefix, "names": names, "instances": items, "left": c.recordsLeft()}); err != nil {
+	if err := writeIndentedJSON(out, map[string]any{"listed_at": c.now(), "prefix": c.st.Config.InstancePrefix, "names": names, "instances": items, "left": append(c.recordsLeft(), left...)}); err != nil {
 		return err
 	}
 	c.st.InstancesAfter = out
 	c.say("after the campaign, %d instances start with %s: %s", len(names), c.st.Config.InstancePrefix, cmp.Or(strings.Join(names, ", "), "none"))
+	for _, l := range left {
+		c.say("the instance %s stays until %s, when the deployment's sweeper deletes it: %s; delete it sooner with a Job (cluster.sh run-job) of: %s", l.Name, l.DeleteAfter, l.Why, l.Delete)
+	}
 	return c.save()
+}
+
+func (c *campaign) instancesLeft(names []string) []campaignLeft {
+	const randomChars = 6
+	var left []campaignLeft
+	for _, name := range names {
+		i := slices.IndexFunc(c.st.Jobs, func(j *campaignJob) bool {
+			part := argAfterFlag(j.Args, "--instance-part")
+			random, ok := strings.CutPrefix(name, c.st.Config.InstancePrefix+part+"-")
+			return part != "" && ok && len(random) == randomChars
+		})
+		if i < 0 {
+			continue
+		}
+		j := c.st.Jobs[i]
+		why := fmt.Sprintf("it is dump %d's copy %s, and the campaign deletes no copy", j.Dump, j.Copy)
+		switch {
+		case j.Role == campaignRoleShape && !c.keptForFix(j):
+			continue
+		case j.Role == campaignRoleShape:
+			why = fmt.Sprintf("the run %s kept it for a fix of its copy's recall check", j.Name)
+		case j.State == jobFailed:
+			why = fmt.Sprintf("it is dump %d's copy %s, whose Job failed, left for a person to read", j.Dump, j.Copy)
+		}
+		left = append(left, campaignLeft{Kind: "Cloud SQL instance", Name: name, Why: why, DeleteAfter: argAfterFlag(j.Args, "--delete-after"),
+			Delete: "cluster.sh " + strings.Join(c.deleteInstanceArgs(name), " ")})
+	}
+	return left
 }
 
 func (c *campaign) stepMemory(ctx context.Context, j *campaignJob, cp *campaignCopy) error {
@@ -4479,13 +4530,27 @@ const (
 	campaignHubGrowthFile = "hub-growth.json"
 )
 
-func (h campaignHubFile) check(file string) error {
-	if len(h.Streams) == 0 {
+func (h *campaignHubFile) normalize(file string) error {
+	measured := false
+	for i := range h.Streams {
+		s := &h.Streams[i]
+		if s.Stream == "" {
+			return fmt.Errorf("%s gives a stream with no name", file)
+		}
+		if s.Unmeasured = s.GrowthBytesPerHour == nil; !s.Unmeasured {
+			*s.GrowthBytesPerHour, measured = max(0, *s.GrowthBytesPerHour), true
+		}
+	}
+	if !measured {
 		return fmt.Errorf("%s gives no stream's growth", file)
 	}
+	return nil
+}
+
+func (h *campaignHubFile) refuseUnsized(file string) error {
 	for _, s := range h.Streams {
-		if s.GrowthBytesPerHour == nil || *s.GrowthBytesPerHour < 0 || s.Stream == "" {
-			return fmt.Errorf("%s gives the stream %q no growth_bytes_per_hour of 0 or more", file, s.Stream)
+		if s.Unmeasured && s.MaxBytes <= 0 {
+			return fmt.Errorf("%s gives the stream %q neither a growth_bytes_per_hour, as its run read it only once, nor a max_bytes, so no run's hub claims have a safe size: give the file of a dry run that read the stream twice or more", file, s.Stream)
 		}
 	}
 	return nil
@@ -4501,7 +4566,7 @@ func (c *campaign) postGrowth(j *campaignJob) error {
 		err = fmt.Errorf("%s is missing", file)
 	}
 	if err == nil {
-		err = hub.check(file)
+		err = hub.normalize(file)
 	}
 	if err != nil {
 		return fmt.Errorf("the dry run's run %s measured no hub store growth by stream: %w", j.Name, err)
@@ -4515,12 +4580,17 @@ func (c *campaign) postGrowth(j *campaignJob) error {
 	var parts []string
 	for _, s := range hub.Streams {
 		i := slices.IndexFunc(posted.Streams, func(p campaignHubStream) bool { return p.Stream == s.Stream })
-		if i < 0 {
+		switch {
+		case i < 0:
 			posted.Streams = append(posted.Streams, s)
-		} else if *s.GrowthBytesPerHour >= *posted.Streams[i].GrowthBytesPerHour {
+		case posted.Streams[i].Unmeasured || !s.Unmeasured && *s.GrowthBytesPerHour >= *posted.Streams[i].GrowthBytesPerHour:
 			posted.Streams[i] = s
 		}
-		parts = append(parts, fmt.Sprintf("%s %.0f B/h (max_bytes %.0f, discard %s)", s.Stream, *s.GrowthBytesPerHour, s.MaxBytes, s.Discard))
+		growth := "read once, so unmeasured"
+		if !s.Unmeasured {
+			growth = fmt.Sprintf("%.0f B/h", *s.GrowthBytesPerHour)
+		}
+		parts = append(parts, fmt.Sprintf("%s %s (max_bytes %.0f, discard %s)", s.Stream, growth, s.MaxBytes, s.Discard))
 	}
 	if err := writeIndentedJSON(out, posted); err != nil {
 		return err
@@ -6272,6 +6342,59 @@ func (l campaignLine) String() string {
 	return fmt.Sprintf("%s %s (limit %s): %s", l.ID, num(l.Value), num(l.Limit), l.State)
 }
 
+func (rc *campaignCopyRecall) end() string {
+	switch {
+	case rc == nil:
+		return "not run yet"
+	case rc.Passed != nil && *rc.Passed:
+		return "passed"
+	case rc.Passed != nil:
+		return "missed"
+	case rc.Held != "":
+		return rc.Held
+	case rc.AtLimit:
+		return "stopped at its limit, no pass and no miss"
+	}
+	for _, a := range slices.Backward(rc.Attempts) {
+		if a.Failure != "" {
+			return a.Failure
+		}
+	}
+	if rc.File != "" {
+		return "no result"
+	}
+	return cmp.Or(rc.NotRun, rc.HostLost, "not run yet")
+}
+
+func (c *campaign) dryRunOutcome(at string) string {
+	what := "dry run"
+	if c.st.Config.Rehearsal != "" {
+		what = "rehearsal of the dry run"
+	}
+	if slices.ContainsFunc(c.st.Dumps, func(d *campaignDump) bool { return d.SeedManifest != "" }) {
+		what += " on the seed"
+	}
+	var checks []string
+	for _, d := range c.st.Dumps {
+		for _, cp := range d.Copies {
+			checks = append(checks, fmt.Sprintf("dump %d's copy %s: %s", d.Index, cp.Key, cp.Recall.end()))
+		}
+	}
+	text := "This is a " + what + ", which chooses no shape and lets no recall check gate a verdict. How each copy's recall check ended: " + strings.Join(checks, "; ") + "."
+	switch o := c.st.Outcome; {
+	case o == nil:
+		text += " Its runs have not ended."
+	case o.Named != "":
+		text += " Its runs followed the campaign's rule until it ended at " + o.Named + ", which is no choice of a shape."
+	default:
+		text += " Its runs stopped: " + o.Stopped + "."
+	}
+	if at != "" {
+		text += " The layout and search-check runs are those of " + at + "."
+	}
+	return text
+}
+
 func (c *campaign) writeResults() error {
 	var res campaignResult
 	shapesMD := ""
@@ -6319,6 +6442,10 @@ func (c *campaign) writeResults() error {
 	}
 	if at != "" {
 		outcome += " The layout and search-check runs are those of **" + at + "**, the shape the database's architect takes."
+	}
+	named, takes := "the named shape", ", the shape the database's architect takes"
+	if c.st.Config.DryRun {
+		outcome, named, takes = c.dryRunOutcome(at), "one shape", ""
 	}
 
 	var b strings.Builder
@@ -6546,7 +6673,7 @@ func (c *campaign) writeResults() error {
 	}
 
 	var st strings.Builder
-	st.WriteString("# The storage variants and the runs at the named shape, for the meaning store's architect\n\n" + outcome + "\n\n## The storage variants\n\n")
+	st.WriteString("# The storage variants and the runs at " + named + ", for the meaning store's architect\n\n" + outcome + "\n\n## The storage variants\n\n")
 	storage := func(name string) bool {
 		s, ok := c.table.shape(name)
 		return ok && (s.Layout != "A" || s.Copy != tableCopyPrepared || s.Edition == tableEditionEnterprisePlus)
@@ -6564,7 +6691,7 @@ func (c *campaign) writeResults() error {
 		}
 	}
 	if at != "" {
-		fmt.Fprintf(&st, "\n## The runs at %s, the shape the database's architect takes: the layout and search-check runs\n", at)
+		fmt.Fprintf(&st, "\n## The runs at %s%s: the layout and search-check runs\n", at, takes)
 		for _, s := range res.Shapes {
 			if s.Name != at {
 				continue
@@ -6922,7 +7049,8 @@ carry. In order:
      count the servers' first start carries), kept with the rate in run.json's step_4_plan.
      Each run's hub claims (--hub-claim-bytes, one replica's, over the store watch's 80%) hold, by
      -hub-growth's streams at the ten-times rate, each stream's growth over the run up to its
-     max_bytes (a stream that discards new messages at its max_bytes), within max_file_store: the
+     max_bytes (a stream that discards new messages, or that the dry run read only once, at its
+     max_bytes; one read once with no max_bytes refuses the start), within max_file_store: the
      replay before step 4 (each headroom step at its factor, a data cache's warm-up) and of step 4
      its least, 60 minutes, or its full, max(60 minutes, twice its planned end), within the
      instance's 35 hours less an hour. A run starts only where its least store's three claims fit
@@ -7033,9 +7161,10 @@ carry. In order:
      nothing), on Hyperdisk with -peak-iops and -peak-mibps, its reads' and writes' highest
      minutes added; run.json (from run-measured.json while the run goes on, and again once its
      final one came) gains the commits of the judge's report and the fleet where it holds none.
-     In the dry run, each run that replayed must have measured the hub store's growth by stream
+     In the dry run, each run that replayed must have measured the hub store's growth of a stream
      (hub-store.json's streams), or the dry run fails; each stream's largest is posted in
-     hub-growth.json, the campaign's -hub-growth; and each search route's answers marked degraded
+     hub-growth.json, the campaign's -hub-growth, a stream that shrank as 0 and one that every run
+     read only once as unmeasured; and each search route's answers marked degraded
      (the judge's route.<route>.degraded.<class> and .degraded.meaning_partial.<cause> counts, over
      the answers its p99 counted), each class's and cause's largest share is posted in
      degraded-causes.json, the campaign's -degraded-causes, each cause outside the shape that
@@ -7091,14 +7220,18 @@ carry. In order:
      with their controls), written after each report; posting them is the operator's. At the end the
      records' pod is deleted and their claim kept, which recall-dispose needs while an attempt's
      claim is retained; instances-after.json and shapes-result.md name it as left, with why and the
-     loadgen campaign-records command that deletes it.
-Exits 0 with a named shape, 3 when the campaign stopped (the reason on stdout and in state.json's
-outcome), 4 when the dump's runs ended and the next dump owes the rest (resume with that dump's
--dump-bucket, -dump-prefix and -dump-snapshot), 5 when no Job is under way and the runs wait for an
-input only -resume brings (a fix, a decision, a version's dry run, the database owner's ruling on
-the dry run's degraded causes, INFRA-7170's architect's ruling on a database's load at the first
-dump's hour or INFRA-7302's fix of a copy's search index build, named
-on stdout), 1 on an error
+     loadgen campaign-records command that deletes it. instances-after.json and stdout also name each
+     instance left on purpose (each copy's, and a run's clone kept for a fix of its copy's check),
+     with why, the time the sweeper deletes it (delete_after) and the cluster.sh instance command
+     that deletes it sooner, run as a Job. A dry run chooses no shape: its result files open with
+     that and with how each copy's recall check ended.
+Exits 0 with a named shape or, for a dry run, once its rule ended at one, 3 when the campaign
+stopped (the reason on stdout and in state.json's outcome), 4 when the dump's runs ended and the
+next dump owes the rest (resume with that dump's -dump-bucket, -dump-prefix and -dump-snapshot),
+5 when no Job is under way and the runs wait for an input only -resume brings (a fix, a decision, a
+version's dry run, the database owner's ruling on the dry run's degraded causes, INFRA-7170's
+architect's ruling on a database's load at the first dump's hour or INFRA-7302's fix of a copy's
+search index build, named on stdout), 1 on an error
 (resume once it is fixed), 2 for a flag it refused. -resume takes only -state, -namespace with
 -campaign, the next dump's flags, -second-run, -taken, -held-ruling, -window-ruling, -stop-resolution, -case-none,
 -degraded-ruling, -copy-ruling, -load-ruling, -search-index-fix, -recall-fix with its
@@ -7756,7 +7889,7 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	if cfg.HubGrowth != "" {
 		hub, _, err := readStepFile[campaignHubFile](cfg.HubGrowth, "hub growth", "the dry run's hub-growth.json", false)
 		if err == nil {
-			err = hub.check(cfg.HubGrowth)
+			err = cmp.Or(hub.normalize(cfg.HubGrowth), hub.refuseUnsized(cfg.HubGrowth))
 		}
 		if err != nil {
 			return fmt.Errorf("-hub-growth: %w", err)

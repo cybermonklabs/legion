@@ -116,10 +116,11 @@ func (c *campaign) endRecords(ctx context.Context) error {
 }
 
 type campaignLeft struct {
-	Kind   string `json:"kind"`
-	Name   string `json:"name"`
-	Why    string `json:"why"`
-	Delete string `json:"delete"`
+	Kind        string `json:"kind"`
+	Name        string `json:"name"`
+	Why         string `json:"why"`
+	DeleteAfter string `json:"delete_after,omitempty"`
+	Delete      string `json:"delete"`
 }
 
 func (c *campaign) recordsLeft() []campaignLeft {
