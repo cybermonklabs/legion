@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { runListing, runWithPrivateStack } from "./cross-build-driver";
 
 const protocol = fileURLToPath(new URL("./cross-build-channel.ts", import.meta.url));
@@ -217,6 +218,44 @@ test.each([
   "a listing that `%s` ends gives %d",
   async (script, expectedStatus) => {
     expect(await runListing(["sh", "-c", script])).toBe(expectedStatus);
+  },
+  30_000
+);
+
+// The driver sets PWTEST_CACHE_DIR in its own environment before it starts Playwright.
+test(
+  "the browser command sees the driver's environment as it is when the command starts",
+  async () => {
+    const restore = captureEnvironment(["CROSS_BUILD_PROBE"]);
+    try {
+      process.env.CROSS_BUILD_PROBE = "set by the driver";
+      const status = await runWithPrivateStack(
+        ["node", "-e", 'process.exit(process.env.CROSS_BUILD_PROBE === "set by the driver" ? 7 : 8)'],
+        async (signal) => {
+          await untilAborted(signal);
+          throw new Error("startup aborted");
+        },
+        async () => {}
+      );
+      expect(status).toBe(7);
+    } finally {
+      restore();
+    }
+  },
+  30_000
+);
+
+test(
+  "a listing sees the driver's environment as it is when the listing starts",
+  async () => {
+    const restore = captureEnvironment(["CROSS_BUILD_PROBE"]);
+    try {
+      process.env.CROSS_BUILD_PROBE = "set by the driver";
+      const probe = '[ "$CROSS_BUILD_PROBE" = "set by the driver" ] && exit 5 || exit 6';
+      expect(await runListing(["sh", "-c", probe])).toBe(5);
+    } finally {
+      restore();
+    }
   },
   30_000
 );

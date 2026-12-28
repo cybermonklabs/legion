@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, jest } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { canonicalRepo } from "@legion/contracts/repo";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import {
@@ -355,16 +357,36 @@ describe("defaultExec", () => {
   });
 
   // Bun 1.4.4's node:child_process reports a real-time signal, which Bun names by its number, as exit 0.
-  it.if(process.platform === "linux").each(["kill -36 $$", "kill -64 $$"])(
+  it.if(process.platform === "linux").each([
+    ["kill -36 $$", "sh was killed by signal 36"],
+    ["kill -64 $$", "sh was killed by signal 64"],
+  ])(
     "refuses a child that `%s` ends",
-    async (script) => {
+    async (script, why) => {
       const call = defaultExec("sh", ["-c", script], {
         cwd: makeDirectory(),
         signal: new AbortController().signal,
       });
-      expect(await call.then(() => "resolved", (error: unknown) => String(error))).toMatch(
-        / was killed by signal (36|64)$/
-      );
+      expect(await call.then(() => "resolved", (error: unknown) => String(error))).toEndWith(why);
+    },
+    20_000
+  );
+
+  it.if(process.platform === "linux")(
+    "leaves resolveCwdRepo to git when a real-time signal ends jj",
+    async () => {
+      const restore = captureEnvironment(["PATH"]);
+      try {
+        const bin = makeDirectory();
+        writeFileSync(join(bin, "jj"), "#!/bin/sh\nkill -36 $$\n", { mode: 0o755 });
+        writeFileSync(join(bin, "git"), "#!/bin/sh\necho git@github.com:acme/widgets.git\n", {
+          mode: 0o755,
+        });
+        process.env.PATH = `${bin}:${process.env.PATH}`;
+        expect(await resolveCwdRepo(bin, defaultExec)).toBe(canonicalRepo("acme", "widgets"));
+      } finally {
+        restore();
+      }
     },
     20_000
   );

@@ -231,6 +231,7 @@ bun_test(
         "e2e/reaper.ts",
     ],
     bun_args = ["e2e/cross-build-driver.test.ts"],
+    data = ["//packages/test-fixtures:srcs"],
     script = "test:harness",
     tools = ["node"],
 )

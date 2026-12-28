@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { goOutput, goOutputSync } from "@legion/test-fixtures/go-command";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
@@ -73,6 +74,21 @@ test(
     const command = standInGo("echo printed");
     expect(await goOutput(["version"], command)).toBe("printed\n");
     expect(goOutputSync(["version"], { ...command, quiet: true })).toBe("printed\n");
+  },
+  20_000
+);
+
+test(
+  "goOutput without an environment of its own finds go on PATH as the process has it then",
+  async () => {
+    const command = standInGo("echo the stand-in");
+    const restore = captureEnvironment(["PATH"]);
+    try {
+      process.env.PATH = command.env.PATH;
+      expect(await goOutput(["version"], { cwd: command.cwd })).toBe("the stand-in\n");
+    } finally {
+      restore();
+    }
   },
   20_000
 );

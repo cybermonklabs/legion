@@ -14,26 +14,25 @@ export async function goOutput(
   }
 ): Promise<string> {
   // Bun.spawn, not node:child_process: Bun 1.4.4's node:child_process reports a signal it names by
-  // number, such as a real-time signal, as exit 0.
+  // number, such as a real-time signal, as exit 0. Bun.spawn's own default environment is the one
+  // the process started with, so the environment is copied as it is now.
   const child = Bun.spawn(["go", ...args], {
     cwd: command.cwd,
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    ...(command.env === undefined ? {} : { env: { ...command.env } }),
+    env: { ...(command.env ?? process.env) },
     ...(command.signal === undefined ? {} : { signal: command.signal, killSignal: "SIGINT" }),
   });
   const errors: Uint8Array[] = [];
-  const [out] = await Promise.all([
-    new Response(child.stdout).text(),
-    (async () => {
-      for await (const chunk of child.stderr) {
-        process.stderr.write(chunk);
-        errors.push(chunk);
-      }
-    })(),
-    child.exited,
-  ]);
+  const teeErrors = async () => {
+    const reader = child.stderr.getReader();
+    for (let read = await reader.read(); !read.done; read = await reader.read()) {
+      process.stderr.write(read.value);
+      errors.push(read.value);
+    }
+  };
+  const [out] = await Promise.all([new Response(child.stdout).text(), teeErrors(), child.exited]);
   if (child.exitCode !== 0) {
     throw failure(args, command, child, out, Buffer.concat(errors).toString());
   }

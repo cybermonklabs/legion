@@ -32,9 +32,12 @@ export async function runWithPrivateStack(
   const cancellation = new AbortController();
   let connected = true;
   // Bun.spawn, not node:child_process: Bun 1.4.4's node:child_process reports a signal it names by
-  // number, such as a real-time signal, as exit 0. Playwright runs under Node, so its messages are JSON.
+  // number, such as a real-time signal, as exit 0. Playwright runs under Node, so its messages are
+  // JSON. Bun.spawn's own default environment is the one this process started with, and the
+  // driver sets PWTEST_CACHE_DIR later, so the environment is copied as it is now.
   const browser = Bun.spawn([program, ...args], {
     detached: true,
+    env: { ...process.env },
     stdio: ["ignore", "inherit", "inherit"],
     serialization: "json",
     ipc: (value) => received(value),
@@ -161,7 +164,10 @@ export async function runWithPrivateStack(
 }
 
 export async function runListing(command: readonly string[]): Promise<number> {
-  const listing = Bun.spawn([...command], { stdio: ["inherit", "inherit", "inherit"] });
+  const listing = Bun.spawn([...command], {
+    env: { ...process.env },
+    stdio: ["inherit", "inherit", "inherit"],
+  });
   await listing.exited;
   return endedStatus(listing);
 }
