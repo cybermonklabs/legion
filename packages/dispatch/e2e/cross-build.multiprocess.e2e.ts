@@ -3309,7 +3309,10 @@ test("safe delete: flag and capability: already open: the flag does not reconnec
       "the flag left the same document socket open without reconnecting it"
     ).toEqual(socketStates(initial.doc));
     if (scope === "readonly" && openFlagControl) {
-      throw new Error("the open-flag control needs a writable original socket to send its edit");
+      const reason =
+        "NORESULT: the open-flag control needs a writable original socket to send its edit";
+      note("control", reason);
+      throw new Error(reason);
     }
     if (openFlagControl) await page.evaluate(() => window.__earlierDocumentSends?.hold());
     const issueKey = document.path.split("/")[2] ?? "";
