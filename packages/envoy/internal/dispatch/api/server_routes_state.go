@@ -15,4 +15,5 @@ type serverRouteState struct {
 	going            GoingCatalogue
 	goingV2          GoingCatalogue
 	referenceReads   *http.ServeMux
+	routeRegistries  routeRegistries
 }

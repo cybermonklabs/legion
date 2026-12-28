@@ -75,8 +75,8 @@ func provesResultsToken(credential *model.Credential) bool {
 
 func (s *server) gatePathSession(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, limit, optional := route.Caller, route.BodyLimit, route.Shape.OptionalRequest
-	issue := rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "key")
-	document := rule.Kind == callerSubscriptionRemover && patternNames(route.Pattern, "id")
+	issue := rule.Kind == callerSubscriptionRemover && PatternNames(route.Pattern, "key")
+	document := rule.Kind == callerSubscriptionRemover && PatternNames(route.Pattern, "id")
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, human, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -208,7 +208,7 @@ func (s *server) gateRunReport(route apiRoute, next http.HandlerFunc) http.Handl
 }
 
 func (s *server) gateUploadActor(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
-	wildcards := patternWildcards(route.Pattern)
+	wildcards := PatternWildcards(route.Pattern)
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, _, ok := s.admittedCaller(w, r)
 		if !ok {
@@ -288,7 +288,7 @@ func (s *server) bodyActor(w http.ResponseWriter, r *http.Request, limit routeBo
 		return nil, false
 	}
 	r.Body = io.NopCloser(bytes.NewReader(data))
-	if _, err := readJSONBody(r, &body, limit.Bytes, limit.TooLarge); err != nil {
+	if _, err := readJSONBody(r, &body, limit.Bytes, bodyLimitRefusal(limit)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
 	}

@@ -19,17 +19,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-type sightClass int
+type SightClass int
 
 const (
-	sightUnset sightClass = iota
-	sightPath
-	sightFiltered
-	sightUntilPrivate
-	sightOpenOnly
-	sightOwn
-	sightDeployment
-	sightProjectSettings
+	SightUnset SightClass = iota
+	SightPath
+	SightFiltered
+	SightUntilPrivate
+	SightOpenOnly
+	SightOwn
+	SightDeployment
+	SightProjectSettings
 )
 
 // String is the class as a route's declaration names it, for a refusal of the table and a test's
@@ -424,7 +424,7 @@ func sightRowRefusal(ctx context.Context, q queryer, route apiRoute, path pathVa
 	if err != nil || found && sees {
 		return nil, err
 	}
-	code, noun := sightNotFound(route)
+	code, noun := sightNotFound(route.ProjectOf, route.IDs)
 	return errorf(code, "%s not found", noun), nil
 }
 
@@ -545,12 +545,12 @@ type sightRow struct {
 	noun        string
 }
 
-func sightNotFound(route apiRoute) (apicode.Code, string) {
-	row, held := sightStatements[route.ProjectOf]
+func sightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
+	row, held := sightStatements[of]
 	if !held {
 		return apicode.NotFound, "row"
 	}
-	if ids := route.IDs; ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
+	if ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
 		return ids.NotFound, row.noun
 	}
 	return row.code, row.noun

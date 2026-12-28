@@ -73,7 +73,7 @@ func (s *server) drainBeforeAnswer(route apiRoute, handler http.HandlerFunc) htt
 }
 
 func (s *server) bodyBoundOf(route *apiRoute) (limit int64, tooLarge *apiError) {
-	tooLarge = route.BodyLimit.TooLarge
+	tooLarge = bodyLimitRefusal(route.BodyLimit)
 	if tooLarge == errUploadTooLarge {
 		tooLarge = uploadTooLarge(s.deps.LargeFileStorage)
 	}
