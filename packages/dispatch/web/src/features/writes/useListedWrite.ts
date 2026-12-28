@@ -40,57 +40,81 @@ function agentIn(request: WriteRequest | undefined): string | undefined {
 
 /** A press on one agent of a list, as the store holds it under the list's `subject`: what the list
  *  draws of it and what Pending changes says come from one entry, also after a reload and after a
- *  Retry pressed in either place. The session id of the pressed agent is `variables`. */
+ *  Retry pressed in either place. An agent has one such entry: a new press on an agent takes the
+ *  place of its refused one, under a key of its own. The session id of the pressed agent is
+ *  `variables`. */
 export function useListedWrite<TVariables>(
   press: Pick<KeyedWriteResult<unknown, TVariables, unknown>, "isPending" | "mutate" | "variables">,
   { agentOf, reread, subject }: ListedWriteOptions<TVariables>
 ): ListedWrite<TVariables> {
   const writes = useWrites();
-  const [out, refused] = useWriteSelection(
+  const [out, newest] = useWriteSelection(
     `listed:${subject ?? ""}`,
     subject === undefined ? [] : [{ subject }],
     (rows) => [rows.find(isLive), newestRefused(rows)] as const
   );
-  const [settling, setSettling] = useState<string | undefined>(undefined);
-  const latest = useRef({ pending: press.isPending, reread });
-  latest.current = { pending: press.isPending, reread };
+  const [read, setRead] = useState<{ readonly agent: string | undefined; readonly of: string }>();
+  const [landed, setLanded] = useState<{ readonly joined: number; readonly of: string }>();
+  const settling = read !== undefined && read.of === subject;
+  const pressedIn = useRef<string>(undefined);
+  const pending = press.isPending && pressedIn.current === subject;
+  const latest = useRef({ pending, reread });
+  latest.current = { pending, reread };
   const retryRead = useRef<() => void>(undefined);
   useEffect(
     () =>
       writes.onOutcome((outcome) => {
         if (subject === undefined || outcome.write.subject !== subject) return;
+        if (outcome.kind === "landed") setLanded({ joined: outcome.write.joined, of: subject });
         if (outcome.kind === "discarded" || latest.current.pending) return;
         const request =
           outcome.kind === "landed" ? outcome.request : writes.requestOf(outcome.write.id);
-        const read = retryRead.current;
+        const answered = retryRead.current;
         retryRead.current = undefined;
-        setSettling(agentIn(request));
+        const now = { agent: agentIn(request), of: subject };
+        setRead(now);
         void latest.current.reread().finally(() => {
-          setSettling(undefined);
-          read?.();
+          setRead((last) => (last === now ? undefined : last));
+          answered?.();
         });
       }),
     [subject, writes]
   );
 
-  const isPending = press.isPending || out !== undefined || settling !== undefined;
+  const again = (refused: RefusedWrite, how: "pressAnew" | "retry") => {
+    const reader = pressOfWrite();
+    retryRead.current = pressWriteOut(reader);
+    writes[how](refused.id, reader);
+  };
+  const refusedOf = (agent: string) =>
+    subject === undefined
+      ? undefined
+      : newestRefused(
+          writes.picked({ subject }).filter((row) => agentIn(writes.requestOf(row.id)) === agent)
+        );
+
+  const isPending = pending || out !== undefined || settling;
+  const since = landed !== undefined && landed.of === subject ? landed.joined : 0;
+  const older = newest !== undefined && newest.joined < since;
+  const shown = older ? undefined : newest;
   const pressed = press.variables === undefined ? undefined : agentOf(press.variables);
-  const agent = settling ?? (press.isPending ? pressed : undefined);
-  const shown = out ?? refused;
-  const error = isPending ? null : (refused?.refusal ?? null);
+  const drawn = out ?? shown;
+  const error = isPending ? null : (shown?.refusal ?? null);
   return {
     error,
     isError: error !== null,
     isPending,
     method: undefined,
-    mutate: press.mutate,
-    retry: () => {
-      if (refused === undefined) return;
-      const reader = pressOfWrite();
-      retryRead.current = pressWriteOut(reader);
-      writes.retry(refused.id, reader);
+    mutate: (variables) => {
+      const refused = refusedOf(agentOf(variables));
+      if (refused !== undefined) return again(refused, "pressAnew");
+      pressedIn.current = subject;
+      press.mutate(variables);
     },
-    submittedAt: refused?.pressedAt ?? 0,
-    variables: agent ?? (shown === undefined ? pressed : agentIn(writes.requestOf(shown.id))),
+    retry: () => {
+      if (shown !== undefined) again(shown, "retry");
+    },
+    submittedAt: shown?.pressedAt ?? 0,
+    variables: settling ? read.agent : (agentIn(writes.requestOf(drawn?.id ?? 0)) ?? pressed),
   };
 }

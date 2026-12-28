@@ -7,7 +7,13 @@ import type { UserEvent } from "@testing-library/user-event";
 import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError, type WriteBounds } from "../../api/client";
+import {
+  ApiError,
+  api,
+  askFollowerRequest,
+  NetworkError,
+  type WriteBounds,
+} from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -58,7 +64,8 @@ test("AskRecipients says an unfollow the reader stopped may have been made, not 
 test("AskRecipients and Pending changes say that an unfollow whose repeat was refused may have been made", async () => {
   let sends = 0;
   const page = await renderRecipients({
-    removeFollower: () => {
+    removeFollower: (askId, sessionId, bounds) => {
+      bounds.sent?.(askFollowerRequest(askId, sessionId));
       sends += 1;
       return Promise.reject(
         sends === 1
@@ -146,6 +153,29 @@ test("AskRecipients takes an unfollow answered FOLLOWER_NOT_FOUND as the unfollo
     await waitFor(() => expect(invalidated).toContainEqual(["ask-thread", "ask-1"]));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   } finally {
+    page.unmount();
+  }
+});
+
+test("AskRecipients holds no button of another ask while an unfollow of the ask before it is out", async () => {
+  const held = Promise.withResolvers<void>();
+  const page = await renderRecipients({ removeFollower: () => held.promise });
+  const buttons = () =>
+    within(screen.getByRole("list", { name: "Followers" })).getAllByRole("button");
+  try {
+    await unfollowFirst(page.user, false);
+    await waitFor(() => expect(buttons()[1]).toHaveAttribute("aria-disabled", "true"));
+    page.rerender({ askId: "ask-2" });
+    await waitFor(() => {
+      for (const button of buttons()) {
+        expect(button).toHaveTextContent("Unfollow");
+        expect(button).not.toHaveAttribute("aria-disabled", "true");
+      }
+    });
+    page.rerender({ askId: "ask-1" });
+    await waitFor(() => expect(buttons()[0]).toHaveTextContent("Unfollowing…"));
+  } finally {
+    await act(async () => held.resolve());
     page.unmount();
   }
 });

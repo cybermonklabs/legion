@@ -1755,9 +1755,7 @@ test("nothing went out: a kept Change's refused own Retry on the card is its one
       expect(corner).not.toContainElement(alert);
       expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
       expect(
-        within(corner).getByText(
-          /^Not confirmed: Change to .* Dispatch's last answer: "the comment cannot be posted"\./
-        )
+        within(corner).getByText(/^Not saved: Change to .* — the comment cannot be posted$/)
       ).toBeInTheDocument();
       expect(within(corner).queryByRole("alert")).toBeNull();
     } finally {

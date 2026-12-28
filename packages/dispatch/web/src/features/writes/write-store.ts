@@ -32,6 +32,7 @@ import {
   type RetryWords,
   retriesUnderItsKey,
   SEND_DEADLINE_MS,
+  SendInterruptedError,
   SendStoppedError,
   type Unseen,
   WriteBoundError,
@@ -569,6 +570,16 @@ export class Writes {
   }
 
   retry(id: number, press?: WritePress): void {
+    this.#pressAgain(id, press, false);
+  }
+
+  /** A new press that takes the refused write's place: under a new key even where a Retry would keep
+   *  the old one, since Dispatch answers a saved key with what it did for the first press. */
+  pressAnew(id: number, press?: WritePress): void {
+    this.#pressAgain(id, press, true);
+  }
+
+  #pressAgain(id: number, press: WritePress | undefined, anew: boolean): void {
     const pressed = pressAtStart(press);
     const entry = this.#entries.get(id);
     if (entry?.write.status !== "refused" || entry.keeping !== undefined) return;
@@ -578,12 +589,14 @@ export class Writes {
       return;
     }
     const old = entry.write.key;
-    if (retriesUnderItsKey(entry.write.refusal)) {
+    const { refusal } = entry.write;
+    if (!anew && retriesUnderItsKey(refusal)) {
       this.#retryUnder(entry, old, entry.write.sent, pressed);
       return;
     }
     const key = newSendKey();
-    const unseen = endedWithoutVerdict(entry.write.refusal) ? "elsewhere" : undefined;
+    const open = endedWithoutVerdict(refusal) && !(refusal instanceof SendInterruptedError);
+    const unseen = open ? "elsewhere" : undefined;
     entry.write = { ...entry.write, unseen };
     const { file } = entry;
     const { login } = entry.write;
@@ -1080,8 +1093,8 @@ export class Writes {
       writeUnderKey(entry.attempt, entry.write.key, {
         carried: this.#carried.get(entry.write.key) ?? null,
         login: entry.write.login,
-        leftOpen: () => {
-          if (current()) this.#update(entry, { ...entry.write, unseen: "under-key" });
+        leftOpen: (unseen) => {
+          if (current()) this.#update(entry, { ...entry.write, unseen });
         },
         planned: entry.request ?? undefined,
         sent: (request) => {
@@ -1102,6 +1115,10 @@ export class Writes {
           if (current() && (!entry.write.retried || entry.write.uploaded !== undefined)) {
             this.#show(entry, { ...entry.write, retried: true, uploaded: undefined });
           }
+        },
+        refused: () => {
+          this.#carried.delete(entry.write.key);
+          if (current()) this.#keep(entry);
         },
         signal: stop.signal,
         unseen: entry.write.unseen,
@@ -1131,7 +1148,12 @@ export class Writes {
               refusal = endingOf(new SendStoppedError(), entry.write.unseen);
             }
             if (held && (fellBack || retriesUnderItsKey(refusal))) this.#rejoin(entry);
-            else this.#refused(entry, refusal);
+            else {
+              if (refusal instanceof SendStoppedError && refusal.cause instanceof ApiError) {
+                refusal = refusal.cause;
+              }
+              this.#refused(entry, refusal);
+            }
           }
           turn.settled.reject(refusal);
         }
@@ -1224,6 +1246,8 @@ export class Writes {
     }
     const inline = typeof entry.inline === "function" ? entry.inline(refusal) : entry.inline;
     const stays = inline !== true && entry.write.presentation !== "quiet";
+    const unseen = endedWithoutVerdict(refusal) ? entry.write.unseen : undefined;
+    entry.write = { ...entry.write, unseen };
     const refused: Write = { ...baseOf(entry.write), claimed: false, refusal, status: "refused" };
     const claimed =
       stays && ((inline === "claim" && press !== undefined) || this.#claimed(refused, refusal));

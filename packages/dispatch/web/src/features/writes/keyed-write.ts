@@ -1,4 +1,5 @@
 import { IDEMPOTENCY_KEY_TTL_MS, retriesUnderKey } from "@legion/contracts/dispatch-api-constants";
+import { IDEMPOTENCY_KEY_REUSED } from "@legion/contracts/dispatch-api-limits";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 
 import {
@@ -9,7 +10,6 @@ import {
   isKeyCommitted,
   isKeyInFlight,
   isNotOfferedYet,
-  isSubscriberNotFound,
   isUnauthorized,
   NetworkError,
   RequestTimeoutError,
@@ -114,13 +114,22 @@ export type Unseen = "elsewhere" | "under-key";
 
 const unseenBefore = new WeakMap<Error, Unseen>();
 
-/** The one place that says what a write's ending leaves open: every alert, row and note reads it back
- *  through `endedWithoutVerdict` and `retryNote`. A send that went unseen may have been saved
- *  whatever the refusal is, but for one: Dispatch looks a key up before it looks for the
- *  subscriber, so SUBSCRIBER_NOT_FOUND says that no send under that key was saved. */
+function refusedByItsHandler(ending: Error): boolean {
+  return ending instanceof ApiError && !ending.beforeKey && ending.code !== IDEMPOTENCY_KEY_REUSED;
+}
+
+/** The one place that says what a write's ending leaves open, which `endedWithoutVerdict` and
+ *  `retryNote` read back. A send that went unseen may have been saved, whatever a later answer
+ *  says, but for one kind: Dispatch looks a request's key up before its handler runs, and answers a
+ *  saved send from there, so a handler's own refusal proves that no send under that key was saved. */
 export function endingOf<E>(ending: E, unseen: Unseen | undefined): E {
   if (unseen === undefined || !(ending instanceof Error)) return ending;
-  if (unseen === "under-key" && isSubscriberNotFound(ending)) return ending;
+  return unseen === "under-key" && refusedByItsHandler(ending)
+    ? ending
+    : leftOpenBy(ending, unseen);
+}
+
+export function leftOpenBy<E extends Error>(ending: E, unseen: Unseen): E {
   unseenBefore.set(ending, unseen);
   return ending;
 }
@@ -256,9 +265,10 @@ function pause(
 export interface KeyedWriteOptions {
   readonly carried: WriteMethod | null;
   readonly failed?: () => void;
-  readonly leftOpen?: () => void;
+  readonly leftOpen?: (unseen: Unseen) => void;
   readonly login?: string;
   readonly planned?: WriteRequest;
+  readonly refused?: () => void;
   readonly sent?: (request: WriteRequest) => void;
   readonly signal?: AbortSignal;
   readonly unauthorized?: () => Promise<boolean>;
@@ -282,16 +292,16 @@ export async function writeUnderKey<T>(
   key: string,
   options: KeyedWriteOptions
 ): Promise<T | null> {
-  const { carried, failed, leftOpen, login, planned, sent, signal, unauthorized, uploading } =
+  const { carried, failed, leftOpen, login, planned, refused, sent, signal, unauthorized } =
     options;
   let backoff = FIRST_BACKOFF_MS;
   let first: WriteRequest | undefined = planned;
   let underKey: SentRequest | null = carried === null ? null : { ...planned, method: carried };
   let { unseen } = options;
   const wentUnseen = () => {
-    if (unseen !== undefined) return;
-    unseen = "under-key";
-    leftOpen?.();
+    if (unseen !== undefined || underKey === null) return;
+    unseen = goesUnderKey(underKey) ? "under-key" : "elsewhere";
+    leftOpen?.(unseen);
   };
   if (carried !== null) wentUnseen();
   const told = (request: WriteRequest) => {
@@ -321,7 +331,7 @@ export async function writeUnderKey<T>(
           deadlineMs: KEYED_SEND_ATTEMPT_MS,
           key,
           login,
-          progress: uploading,
+          progress: options.uploading,
           sent: told,
         });
       } catch (error) {
@@ -339,6 +349,13 @@ export async function writeUnderKey<T>(
         }
         const wait = retryAfter(error, backoff);
         if (wait === undefined) throw endingOf(error, unseen);
+        const answered =
+          error instanceof ApiError && !mayHaveReachedServer(error.status) && !isKeyInFlight(error);
+        if (!answered) wentUnseen();
+        else if (unseen === undefined) {
+          underKey = null;
+          refused?.();
+        }
         if (isUnauthorized(error)) {
           const stillSignedIn = (await unauthorized?.()) === true;
           if (stillSignedIn && unauthorizedWhileSignedIn) {
@@ -349,9 +366,10 @@ export async function writeUnderKey<T>(
           unauthorizedWhileSignedIn = false;
         }
         failed?.();
-        if (!(error instanceof ApiError) || mayHaveReachedServer(error.status)) wentUnseen();
         if (!(await pause(wait.ms, wait.wakes, signal, ownRoute))) {
-          throw endingOf(new SendStoppedError(), unseen);
+          const stopped = new SendStoppedError();
+          if (answered && unseen === undefined) stopped.cause = error;
+          throw endingOf(stopped, unseen);
         }
         if (wait.grows) backoff = Math.min(backoff * 2, MAX_BACKOFF_MS);
       }

@@ -198,11 +198,7 @@ test("a kept dismissal's refused own Retry is the list's one alert, in Dispatch'
     const corner = screen.getByTestId("pending-writes");
     expect(corner).not.toContainElement(alert);
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
-    expect(
-      within(corner).getByText(
-        /^Not confirmed: Threads dismissed .* Dispatch's last answer: "these threads cannot be dismissed"\./
-      )
-    ).toBeInTheDocument();
+    expect(within(corner).getByText(`Not saved: Threads dismissed — ${words}`)).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();
   } finally {
     second.unmount();

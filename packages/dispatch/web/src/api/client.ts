@@ -175,8 +175,17 @@ export class ApiError extends Error {
 
   readonly body: Record<string, unknown>;
   readonly retryAfter: string | undefined;
+  /** Something before the request's handler answered, such as a proxy or the caller's rule: Dispatch
+   *  had not looked the request's key up, which it says by naming the key on its answer. */
+  readonly beforeKey: boolean;
 
-  constructor(status: number, payload: ErrorPayload, retryAfterMs?: number, retryAfter?: string) {
+  constructor(
+    status: number,
+    payload: ErrorPayload,
+    retryAfterMs?: number,
+    retryAfter?: string,
+    beforeKey = false
+  ) {
     super(payload.error ?? `Dispatch request failed (${status})`);
     this.name = "ApiError";
     this.code = payload.code;
@@ -188,6 +197,7 @@ export class ApiError extends Error {
     this.retryAfterMs = retryAfterMs;
     this.body = payload as Record<string, unknown>;
     this.retryAfter = retryAfter;
+    this.beforeKey = beforeKey;
     this.changesReason = payload.changes_reason;
     this.refusal = payload.refusal;
     this.deletedAt = payload.deleted_at;
@@ -798,7 +808,8 @@ async function errorFrom(response: Response): Promise<ApiError> {
     response.status,
     payload,
     retryAfterMs(response),
-    retryAfter === "" ? undefined : retryAfter
+    retryAfter === "" ? undefined : retryAfter,
+    !response.headers.has(IDEMPOTENCY_KEY_HEADER)
   );
 }
 

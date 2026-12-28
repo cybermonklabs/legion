@@ -1786,7 +1786,7 @@ test("a resent DELETE answered 404 lands", async () => {
   });
 });
 
-test("a resent DELETE that goes under its key may have landed, whatever its 404 says is gone", async () => {
+test("a resent DELETE that goes under its key is refused by a 404, since its key would answer for a first try that landed", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
     const remove: WriteRequest = {
@@ -1798,8 +1798,75 @@ test("a resent DELETE that goes under its key may have landed, whatever its 404 
     await tick(1_500);
     const refusal = await refused;
     expect(refusal).toMatchObject({ code: "NOT_THERE", status: 404 });
-    expect(refusedByDispatch(refusal), "the 404 is a verdict").toBe(false);
-    expect(row(writes)).toMatchObject({ status: "refused", unseen: "under-key" });
+    expect(refusedByDispatch(refusal), "the 404 is no verdict").toBe(true);
+    expect(row(writes)).toMatchObject({ status: "refused" });
+  });
+});
+
+const forbidden = (beforeKey: boolean) =>
+  new ApiError(403, { code: "FORBIDDEN", error: "not yours" }, undefined, undefined, beforeKey);
+
+test("only a send that got no answer leaves a write open, and only a refusal from before its key was looked up keeps it open", async () => {
+  await onFakeClock(async () => {
+    const slowDown = new ApiError(429, { code: "RATE_LIMITED", error: "slow down" });
+    const cases = [
+      { answers: [dropped(), forbidden(true)], open: true },
+      { answers: [dropped(), forbidden(false)], open: false },
+      { answers: [unavailable, forbidden(true)], open: true },
+      { answers: [slowDown, forbidden(true)], open: false },
+      { answers: [slowDown, dropped(), forbidden(true)], open: true },
+    ];
+    for (const { answers, open } of cases) {
+      const { writes } = storeOf();
+      const left = [...answers];
+      const ended = statusWrite(writes, () => Promise.reject(left.shift())).catch(
+        (error: unknown) => error
+      );
+      await tick(10_000);
+      expect(left).toEqual([]);
+      expect(refusedByDispatch(await ended), JSON.stringify(answers)).toBe(!open);
+      expect(row(writes)?.unseen).toBe(open ? "under-key" : undefined);
+    }
+  });
+});
+
+test("a write stopped after answers alone ends with the last of them, and one stopped after a lost answer ends open", async () => {
+  await onFakeClock(async () => {
+    const slowDown = new ApiError(429, { code: "RATE_LIMITED", error: "slow down" });
+    for (const [answer, stopped] of [
+      [slowDown, slowDown],
+      [dropped(), expect.any(SendStoppedError)],
+    ] as const) {
+      const { writes } = storeOf();
+      const ended = statusWrite(writes, () => Promise.reject(answer)).catch(
+        (error: unknown) => error
+      );
+      await tick(SEND_DEADLINE_MS + 1_000);
+      writes.stop(row(writes)?.id ?? 0);
+      await tick(1_000);
+      expect(await ended).toEqual(stopped);
+      expect(row(writes)).toMatchObject({ refusal: stopped, status: "refused" });
+    }
+  });
+});
+
+test("a read that fails before a write sends anything leaves nothing open", async () => {
+  await onFakeClock(async () => {
+    const { writes } = storeOf();
+    const answers = [dropped("/api/v1/me/state"), forbidden(true)];
+    const ended = writes
+      .run({
+        detail: null,
+        kind: plainWrite,
+        label: "CORE-1 pinned",
+        method: "PUT",
+        presentation: "indicator",
+        write: () => Promise.reject(answers.shift()),
+      })
+      .catch((error: unknown) => error);
+    await tick(5_000);
+    expect(refusedByDispatch(await ended)).toBe(true);
+    expect(row(writes)?.unseen).toBeUndefined();
   });
 });
 

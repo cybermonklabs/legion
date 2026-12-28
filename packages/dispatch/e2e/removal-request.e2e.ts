@@ -290,6 +290,11 @@ async function interceptPress(
 
 const refusal = (page: Page) => page.getByRole("alert").filter({ hasText: /unsubscribe/iu });
 
+const retryOnThePage = (page: Page) =>
+  refusal(page)
+    .locator("xpath=ancestor-or-self::div[1]")
+    .getByRole("button", { exact: true, name: "Retry" });
+
 async function expectPendingRows(page: Page, lines: readonly string[]): Promise<void> {
   for (const line of lines) {
     await expect(pendingWrites(page).getByText(line, { exact: true })).toBeVisible();
@@ -457,7 +462,7 @@ for (const place of PLACES) {
       await test.step("a Retry on the page takes its row along", async () => {
         await page.unrouteAll({ behavior: "ignoreErrors" });
         const taken = answerTo(page, "DELETE", subscriberPath(seeded.owner, OTHER.session_id));
-        await refusal(page).getByRole("button", { exact: true, name: "Retry" }).click();
+        await retryOnThePage(page).click();
         expect((await taken).status()).toBe(202);
         await expectPendingRows(page, rows.slice(0, 1));
         expect(await subscriptionEvents(seeded.owner)).toEqual([...events, events[0]]);
@@ -527,10 +532,11 @@ test("a Retry once the key of a press is over 24 hours old says that it makes a 
   });
 });
 
-test("a press kept over a reload is one request, however often its answer is lost", async ({
+test("a press kept over a reload is one request, however often its answer is lost, and another agent waits for it", async ({
   browser,
 }) => {
   const seeded = await seedIssue();
+  await subscribeBeforeWorker([OTHER], seeded.topic);
   await withAlice(browser, async (page) => {
     const answers = await interceptPress(page, seeded, "drop");
     await page.clock.install();
@@ -542,8 +548,8 @@ test("a press kept over a reload is one request, however often its answer is los
     await expect(pendingWrites(page), "the page took the press up").toBeVisible();
     await openIssueDetails(page);
     await page.getByRole("button", { name: /^Subscribers: [1-9]/u }).click();
-    await expect(unsubscribeControl(list)).toHaveText("Requesting…");
-    await expect(unsubscribeControl(list)).toBeDisabled();
+    await expect(unsubscribeControl(list, OTHER)).toHaveText("Unsubscribe");
+    await expect(unsubscribeControl(list, OTHER)).toBeDisabled();
     await page.clock.fastForward(SEND_DEADLINE_MS + 1);
     await expect(
       pendingWrites(page)
@@ -563,6 +569,7 @@ test("a press kept over a reload is one request, however often its answer is los
     answers.letThrough();
     await page.clock.fastForward(MAX_BACKOFF_MS);
     await expect(pendingWrites(page)).toHaveCount(0);
+    await expect(unsubscribeControl(list, OTHER)).toBeEnabled();
     expect(await subscriptionEvents(seeded.owner)).toEqual(["subscription.remove_requested"]);
   });
 });

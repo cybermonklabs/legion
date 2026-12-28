@@ -111,8 +111,13 @@ let mocks: Pick<Mock<() => unknown>, "mockRestore">[] = [];
 
 const taken = async (): Promise<Response> => new Response(null, { status: 202 });
 const lost = (): Promise<Response> => Promise.reject(new TypeError("Failed to fetch"));
-const refusedWith = (code: string, status: number) => async (): Promise<Response> =>
+const refusedBeforeKey = (code: string, status: number) => async (): Promise<Response> =>
   Response.json({ code, error: "refused" }, { status });
+const refusedWith = (code: string, status: number) => async (): Promise<Response> =>
+  Response.json(
+    { code, error: "refused" },
+    { headers: { "Idempotency-Key": sent.at(-1)?.key ?? "" }, status }
+  );
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -500,6 +505,19 @@ async function confirmUnsubscribe(page: OpenPlace, user: UserEvent): Promise<voi
   );
 }
 
+function buttonIn({ container }: OpenPlace, title: string): HTMLElement {
+  const row = within(container).getByText(title).closest("li");
+  if (row === null) throw new Error(`${title} is in no list`);
+  return within(row).getByRole("button");
+}
+
+async function unsubscribeAgent(page: OpenPlace, title: string): Promise<void> {
+  const user = userEvent.setup();
+  await user.click(buttonIn(page, title));
+  const dialog = within(page.container).getByRole("dialog", { name: "Unsubscribe" });
+  await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+}
+
 function alertText(page: OpenPlace): string | null {
   const alert = within(page.container).queryByRole("alert");
   return alert === null ? null : (alert.querySelector("p") ?? alert).textContent;
@@ -782,6 +800,7 @@ test.each(
     [
       { code: "SESSION_SCOPE", outcome: "may have been saved", status: 403 },
       { code: "ISSUE_NOT_FOUND", outcome: "may have been saved", status: 404 },
+      { code: "NOT_REMOVABLE", outcome: "was not taken", status: 409 },
       { code: "SUBSCRIBER_NOT_FOUND", outcome: "was not taken", status: 404 },
     ].map((refusal) => ({ ...place, refusal }))
   )
@@ -795,10 +814,10 @@ test.each(
       await confirmUnsubscribe(page, userOnFakeClock());
       await tick(0);
       expect(sent).toHaveLength(1);
-      answer = async () => Response.json({ code, error: "refused" }, { status });
+      const taken = outcome === "may have been saved";
+      answer = (taken ? refusedBeforeKey : refusedWith)(code, status);
       await tick(5_000);
       expect(sent).toHaveLength(2);
-      const taken = outcome === "may have been saved";
       expect(alertText(page)).toBe(taken ? `${LOST} ${NEW_REQUEST}` : NOT_TAKEN);
       const row = taken ? notConfirmed(place, NEW_REQUEST) : notSaved(place);
       expect(pendingRows(page)).toEqual([row]);
@@ -819,7 +838,7 @@ test.each(LISTS)(
       const user = userOnFakeClock();
       await confirmUnsubscribe(page, user);
       await tick(0);
-      answer = refusedWith("SESSION_SCOPE", 403);
+      answer = refusedBeforeKey("SESSION_SCOPE", 403);
       await tick(5_000);
       expect(alertText(page)).toBe(`${LOST} ${NEW_REQUEST}`);
       const first = sent.length;
@@ -847,7 +866,7 @@ test.each(LISTS)(
       try {
         await confirmUnsubscribe(page, userOnFakeClock());
         await tick(0);
-        answer = refusedWith("SESSION_SCOPE", 403);
+        answer = refusedBeforeKey("SESSION_SCOPE", 403);
         await tick(5_000);
       } finally {
         realClock();
@@ -899,17 +918,10 @@ test.each(LISTS)(
     listed = [PLANNER, TESTER];
     answer = lost;
     let page = await place.open();
-    const buttonOf = (title: string) => {
-      const row = within(page.container).getByText(title).closest("li");
-      if (row === null) throw new Error(`${title} is in no list`);
-      return within(row).getByRole("button");
-    };
+    const buttonOf = (title: string) => buttonIn(page, title);
     const held = Promise.withResolvers<Response>();
     try {
-      const user = userEvent.setup();
-      await user.click(buttonOf("Planner"));
-      const dialog = within(page.container).getByRole("dialog", { name: "Unsubscribe" });
-      await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+      await unsubscribeAgent(page, "Planner");
       await waitFor(() => expect(sent).toHaveLength(1));
       answer = () => held.promise;
       page = await reload(place, page);
@@ -924,6 +936,109 @@ test.each(LISTS)(
       expect(distinctSends()).toHaveLength(1);
     } finally {
       await act(async () => held.resolve(await taken()));
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name puts a second press on an agent in the place of its refused one",
+  async (place) => {
+    answer = refusedWith("NOT_REMOVABLE", 409);
+    const page = await place.open();
+    try {
+      await unsubscribeAgent(page, "Planner");
+      await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+      await unsubscribeAgent(page, "Planner");
+      await waitFor(() => expect(sent).toHaveLength(2));
+      await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+      expect(pendingRows(page)).toEqual([notSaved(place)]);
+
+      answer = taken;
+      listed = [{ ...PLANNER, unsubscribe_requested: true }];
+      await unsubscribeAgent(page, "Planner");
+      await within(page.container).findByText("Unsubscribe requested");
+      expect(alertText(page)).toBeNull();
+      expect(pendingRows(page)).toEqual([]);
+      expect(distinctSends()).toHaveLength(3);
+    } finally {
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name sends a second press under a key of its own after a stopped one, which Dispatch may have carried out before the agent followed again",
+  async (place) => {
+    answer = lost;
+    const page = await place.open();
+    try {
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      await confirmUnsubscribe(page, user);
+      await stopTheLateWrite(page.client);
+      expect(alertText(page)).toBe(`${LOST} ${SAME_KEY}`);
+      const [first] = distinctSends();
+
+      await confirmUnsubscribe(page, user);
+      await stopTheLateWrite(page.client);
+      expect(distinctSends()).toEqual([first, { key: expect.any(String), path: place.path }]);
+      expect(alertText(page)).toBe(`${LOST} ${PERHAPS_NEW}`);
+      expect(pendingRows(page)).toEqual([notConfirmed(place, PERHAPS_NEW)]);
+
+      answer = taken;
+      listed = [{ ...PLANNER, unsubscribe_requested: true }];
+      await press(within(page.container).getByRole("button", { name: "Retry" }));
+      await tick(2_000);
+      expect(distinctSends()).toHaveLength(2);
+      expect(alertText(page)).toBeNull();
+      expect(pendingRows(page)).toEqual([]);
+    } finally {
+      realClock();
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name draws no older refusal once a press on another agent is taken, and Pending changes keeps it",
+  async (place) => {
+    listed = [PLANNER, TESTER];
+    answer = refusedWith("NOT_REMOVABLE", 409);
+    const page = await place.open();
+    try {
+      await unsubscribeAgent(page, "Planner");
+      await waitFor(() => expect(alertText(page)).toBe(NOT_TAKEN));
+      answer = taken;
+      listed = [PLANNER, { ...TESTER, unsubscribe_requested: true }];
+      await unsubscribeAgent(page, "Tester");
+      await within(page.container).findByText("Unsubscribe requested");
+      await waitFor(() =>
+        expect(buttonIn(page, "Planner")).not.toHaveAttribute("aria-disabled", "true")
+      );
+      expect(alertText(page)).toBeNull();
+      expect(pendingRows(page)).toEqual([notSaved(place)]);
+    } finally {
+      page.close();
+    }
+  }
+);
+
+test.each(LISTS)(
+  "$name says that a press never went out where the page closed before it did",
+  async (place) => {
+    keepUnsentPress(place);
+    const page = await place.open();
+    try {
+      act(() => writesOf(page.client).resume("alice"));
+      expect(alertText(page)).toBe(
+        `Not sent: this page was closed before your unsubscribe request went out. ${SAME_KEY}`
+      );
+      expect(pendingRows(page)).toEqual([
+        `Not saved: Unsubscribe requested for Planner from ${place.saved} — this page was closed before it went out. ${SAME_KEY}`,
+      ]);
+      expect(sent).toEqual([]);
+    } finally {
       page.close();
     }
   }
@@ -1036,6 +1151,30 @@ function takeUpKeptWrites(): RenderResult {
   );
   act(() => writesOf(client).resume("alice"));
   return view;
+}
+
+function keepUnsentPress({ owner, path, saved }: ListPlace): void {
+  const key = newSendKey();
+  const kept = {
+    carried: null,
+    detail: null,
+    issue: owner.issue_key,
+    key,
+    keyed: true,
+    kind: "unsubscribe",
+    label: `Unsubscribe requested for Planner from ${saved}`,
+    login: "alice",
+    made: "saved",
+    presentation: "indicator",
+    pressedAt: Date.now() - KEPT_SEND_RESUME_MS - 1,
+    request: { method: "DELETE", path, underKey: true },
+    sent: false,
+    state: { status: "sending" },
+    subject: `subscribers:${owner.issue_key ?? owner.artifact_id}`,
+    target: null,
+    version: 1,
+  };
+  window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
 }
 
 const pendingLines = () =>

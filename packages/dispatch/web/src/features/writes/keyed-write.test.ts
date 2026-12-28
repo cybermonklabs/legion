@@ -99,7 +99,8 @@ async function verdictAfter(
   try {
     let attempts = 0;
     const ended = writeUnderKey(
-      () => {
+      ({ sent }) => {
+        sent?.({ method: "PUT", path: "/api/v1/asks/ask-1/snooze" });
         const failure = failures[Math.min(attempts, failures.length - 1)];
         attempts += 1;
         return Promise.reject(failure);

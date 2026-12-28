@@ -1030,7 +1030,7 @@ test("a kept snooze's refused own Retry is the control's one alert, in Dispatch'
     expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
     expect(
       within(corner).getByText(
-        /^Not confirmed: Ask snoozed .* Dispatch's last answer: "this ask cannot be snoozed"\./
+        `Not confirmed: Ask snoozed — it may have been saved. Dispatch's last answer: "${words}". A Retry sends the same change again, which is the same however often it is made.`
       )
     ).toBeInTheDocument();
     expect(within(corner).queryByRole("alert")).toBeNull();

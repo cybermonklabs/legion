@@ -1219,8 +1219,7 @@ test("unknown outcome: a kept Change retried from Pending changes and refused wh
       );
       const corner = screen.getByTestId("pending-writes");
       await user.click(within(corner).getByRole("button", { name: "Retry" }));
-      const refusal =
-        /^Not confirmed: Change One tree, five presets .* Dispatch's last answer: "the comment cannot be posted"\./;
+      const refusal = "Not saved: Change One tree, five presets — the comment cannot be posted";
       expect(await within(corner).findByText(refusal)).toBeInTheDocument();
       expect(within(corner).queryByRole("alert")).toBeNull();
       expect(posted.mock.calls[1]?.[2].key).toBe(key);
@@ -1696,9 +1695,7 @@ test("nothing went out: a kept Change's refused own Retry is the controls' one a
       expect(corner).not.toContainElement(alert);
       expect(within(corner).getAllByRole("listitem")).toHaveLength(1);
       expect(
-        within(corner).getByText(
-          /^Not confirmed: Change One tree, five presets .* Dispatch's last answer: "the comment cannot be posted"\./
-        )
+        within(corner).getByText(`Not saved: Change One tree, five presets — ${words}`)
       ).toBeInTheDocument();
       expect(within(corner).queryByRole("alert")).toBeNull();
     } finally {

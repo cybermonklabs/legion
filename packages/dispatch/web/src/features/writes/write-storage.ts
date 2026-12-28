@@ -9,8 +9,8 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import {
-  endingOf,
   keySpent,
+  leftOpenBy,
   SendExpiredError,
   SendInterruptedError,
   SendStoppedError,
@@ -160,7 +160,8 @@ export function refusalFrom(
   now: number,
   unseen?: Unseen
 ): Error {
-  return endingOf(rebuiltRefusal(kept, key, carried, now, unseen), unseen);
+  const refusal = rebuiltRefusal(kept, key, carried, now, unseen);
+  return unseen === undefined ? refusal : leftOpenBy(refusal, unseen);
 }
 
 function rebuiltRefusal(

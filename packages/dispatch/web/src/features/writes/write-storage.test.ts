@@ -335,15 +335,18 @@ const EXPIRED =
 const TWICE = "With a Retry, it can be saved twice.";
 const OWN_WORDS = { anew: "It makes a new one.", perhaps: "It can make a new one." };
 
-const refused = (status: number, code: string) => () =>
-  new ApiError(status, { code, error: "refused" });
+const refused =
+  (status: number, code: string, beforeKey = false) =>
+  () =>
+    new ApiError(status, { code, error: "refused" }, undefined, undefined, beforeKey);
 const ENDINGS = {
-  "403": refused(403, "SESSION_SCOPE"),
-  "404 of the issue": refused(404, "ISSUE_NOT_FOUND"),
-  "404 of the subscriber": refused(404, "SUBSCRIBER_NOT_FOUND"),
-  "409": refused(409, "NOT_REMOVABLE"),
-  expired: () => new SendExpiredError(),
-  stopped: () => new SendStoppedError(),
+  "a 403 before the key was looked up": refused(403, "SESSION_SCOPE", true),
+  "a 404 before the key was looked up": refused(404, "ISSUE_NOT_FOUND", true),
+  "a 404 of the handler": refused(404, "SUBSCRIBER_NOT_FOUND"),
+  "a 422 for a key of another write": refused(422, "KEY_REUSED"),
+  "a 422 of the handler": refused(422, "COMMENT_INVALID"),
+  "a stop": () => new SendStoppedError(),
+  "an expired key": () => new SendExpiredError(),
 };
 const NOT_SAVED = { note: undefined, own: undefined };
 const ANEW = { note: TWICE, own: OWN_WORDS.anew };
@@ -353,28 +356,31 @@ const LEFT_OPEN: Record<
   Record<keyof typeof ENDINGS, { note: string | undefined; own: string | undefined }>
 > = {
   elsewhere: {
-    "403": ANEW,
-    "404 of the issue": ANEW,
-    "404 of the subscriber": ANEW,
-    "409": ANEW,
-    expired: ANEW,
-    stopped: { note: TWICE, own: OWN_WORDS.perhaps },
+    "a 403 before the key was looked up": ANEW,
+    "a 404 before the key was looked up": ANEW,
+    "a 404 of the handler": ANEW,
+    "a 422 for a key of another write": ANEW,
+    "a 422 of the handler": ANEW,
+    "a stop": { note: TWICE, own: OWN_WORDS.perhaps },
+    "an expired key": ANEW,
   },
   nothing: {
-    "403": NOT_SAVED,
-    "404 of the issue": NOT_SAVED,
-    "404 of the subscriber": NOT_SAVED,
-    "409": NOT_SAVED,
-    expired: { note: EXPIRED, own: OWN_WORDS.anew },
-    stopped: { note: SAME_KEY, own: SAME_KEY },
+    "a 403 before the key was looked up": NOT_SAVED,
+    "a 404 before the key was looked up": NOT_SAVED,
+    "a 404 of the handler": NOT_SAVED,
+    "a 422 for a key of another write": NOT_SAVED,
+    "a 422 of the handler": NOT_SAVED,
+    "a stop": { note: SAME_KEY, own: SAME_KEY },
+    "an expired key": { note: EXPIRED, own: OWN_WORDS.anew },
   },
   "under-key": {
-    "403": ANEW,
-    "404 of the issue": ANEW,
-    "404 of the subscriber": NOT_SAVED,
-    "409": ANEW,
-    expired: { note: EXPIRED, own: OWN_WORDS.anew },
-    stopped: { note: SAME_KEY, own: SAME_KEY },
+    "a 403 before the key was looked up": ANEW,
+    "a 404 before the key was looked up": ANEW,
+    "a 404 of the handler": NOT_SAVED,
+    "a 422 for a key of another write": ANEW,
+    "a 422 of the handler": NOT_SAVED,
+    "a stop": { note: SAME_KEY, own: SAME_KEY },
+    "an expired key": { note: EXPIRED, own: OWN_WORDS.anew },
   },
 };
 
@@ -387,8 +393,9 @@ test.each(
   ({ ending, said, unseen }) => {
     const left = unseen === "nothing" ? undefined : (unseen as "elsewhere" | "under-key");
     const before = endingOf(ENDINGS[ending as keyof typeof ENDINGS](), left);
-    const now = PRESSED_AT + (ending === "expired" ? IDEMPOTENCY_KEY_TTL_MS : 0);
-    const after = refusalFrom(keptRefusal(before), KEY, KEYED, now, left);
+    const now = PRESSED_AT + (ending === "an expired key" ? IDEMPOTENCY_KEY_TTL_MS : 0);
+    const stored = endedWithoutVerdict(before) ? left : undefined;
+    const after = refusalFrom(keptRefusal(before), KEY, KEYED, now, stored);
     for (const refusal of [before, after]) {
       const open = endedWithoutVerdict(refusal);
       expect({
