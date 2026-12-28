@@ -384,6 +384,7 @@ Its other rows, including its fault rows, are model events. Its summary lists on
 A terminal event's `Elapsed` matches the printed time: two decimal places for a property and three for a model.
 The model's `FAIL` output is a frame. Its `ok` output is plain. Output events have no `Elapsed`.
 Where the target gives the runner a Go case wrapper (`LEGION_MODELS_GO_EXEC`), `run` also writes the target's `test.xml`: the cases of each run of the test binary that the target declares in `MODELS_GO_TEST_BINARY`, one run for each Go test of the model, as the binary reports them.
+Each of those runs has a directory of its own in the target's undeclared outputs, so that no two write one file.
 It leaves the report to Bazel, whose one case fails with the target, where a Go check left no report, or where the run failed and no Go case did.
 The manifest selects the Go tests. A target whose binary holds others too repeats the selection as the declaration's `run`, a `-test.run` pattern. The runner does not read it: it tells a reader of the build graph, such as `tools/inventory`, which tests to expect of the target, and a run that differs from it does not pass there.
 

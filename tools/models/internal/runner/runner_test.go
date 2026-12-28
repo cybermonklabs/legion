@@ -694,6 +694,9 @@ func TestDeclaredGoTestBinariesReportTheirCasesAsOneTest(t *testing.T) {
 			m.Properties = []manifest.Property{{Name: "firstAgrees", Kind: "hold", GoTest: "first"}, {Name: "secondAgrees", Kind: "hold", GoTest: "second"}}
 			output := filepath.Join(t.TempDir(), "test.xml")
 			t.Setenv("XML_OUTPUT_FILE", output)
+			outputs := t.TempDir()
+			t.Setenv("TEST_UNDECLARED_OUTPUTS_DIR", outputs)
+			var written sync.Map
 			t.Setenv("TEST_SRCDIR", s.work)
 			t.Setenv("LEGION_MODELS_GO_EXEC", "_main/wrapper.sh")
 			t.Setenv("LEGION_GO_CASE_ADAPTER", "_main/caprunner")
@@ -703,6 +706,10 @@ func TestDeclaredGoTestBinariesReportTheirCasesAsOneTest(t *testing.T) {
 				name := strings.Trim(strings.TrimPrefix(c.Args[len(c.Args)-1], "-test.run="), "^$")
 				if c.Args[4] != filepath.Join(s.work, "_main/wrapper.sh") || c.Env["LEGION_GO_CASE_ADAPTER"] != "" || c.Env["XML_OUTPUT_FILE"] == output {
 					t.Errorf("%s ran %q with adapter %q, reporting to %q", name, c.Args, c.Env["LEGION_GO_CASE_ADAPTER"], c.Env["XML_OUTPUT_FILE"])
+				}
+				dir := c.Env["TEST_UNDECLARED_OUTPUTS_DIR"]
+				if other, taken := written.LoadOrStore(dir, name); taken || filepath.Dir(dir) != outputs {
+					t.Errorf("%s writes its outputs in %q, want a directory of its own in %q (another run there: %v)", name, dir, outputs, other)
 				}
 				suite, status, code := `<testsuite name="s1" failures="0"><testcase name="TestFirst"></testcase></testsuite>`, "pass", 0
 				if name == "TestSecond" {
