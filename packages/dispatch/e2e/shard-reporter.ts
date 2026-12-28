@@ -1,4 +1,5 @@
 import { readFileSync, writeFileSync } from "node:fs";
+import * as nodeModule from "node:module";
 import { join, sep } from "node:path";
 import type { FullConfig, Reporter, Suite, TestCase, TestRun } from "@playwright/test/reporter";
 
@@ -234,6 +235,7 @@ export default class ShardReporter implements Reporter {
     const rows = suite.allTests().length;
     if (rows === 0) return;
     config.workers = Math.min(config.workers, rows);
+    if (nodeModule.getCompileCacheDir?.() !== undefined) nodeModule.flushCompileCache();
     await prepareBrowserStacks(config);
   }
 
