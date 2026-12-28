@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -11,10 +13,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -179,4 +185,39 @@ func observedRecord(t *testing.T, n int, webhook bool) []byte {
 		t.Errorf("record of head %d: %v", n, err)
 	}
 	return b
+}
+
+func TestTheLeaseQueryNamesTheDispatchProcessThatHoldsCIVerify(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	databaseURL := storetest.Open(t).Pool.Config().ConnString()
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		t.Fatalf("connect the lease poller: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	named, err := url.Parse(databaseURL)
+	if err != nil {
+		t.Fatalf("parse the database's URL: %v", err)
+	}
+	query := named.Query()
+	query.Set("application_name", crDispatchA)
+	named.RawQuery = query.Encode()
+	dispatch, err := store.Open(ctx, named.String())
+	if err != nil {
+		t.Fatalf("open the store as %s: %v", crDispatchA, err)
+	}
+	t.Cleanup(dispatch.Pool.Close)
+
+	held := false
+	duty.Exclusive(ctx, nil, storetest.Leases(t, dispatch.Pool), "ci-verify", time.Time{}, 0, func(ctx context.Context) {
+		held = true
+		sample, err := (&crLeasePoller{conn: conn}).holder(ctx, 0, crDispatchA, crDispatchB)
+		if err != nil || sample.Holder != crDispatchA || sample.Holders != 1 {
+			t.Errorf("while %s holds ci-verify, the poller reads %+v, %v; want that process as the one holder", crDispatchA, sample, err)
+		}
+	})
+	if !held {
+		t.Fatal("the store's lease pool did not take ci-verify")
+	}
 }

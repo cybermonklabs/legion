@@ -980,7 +980,7 @@ func (o *crStreamObserver) record(filter string) crObserverRecord {
 	}
 }
 
-const crLeaseQuery = `select coalesce(a.application_name, ''), l.pid
+const crLeaseQuery = `select coalesce(split_part(a.application_name, '/', 1), ''), l.pid
 	from pg_locks l left join pg_stat_activity a on a.pid = l.pid
 	where l.locktype = 'advisory' and l.granted and l.objsubid = 2
 	  and l.database = (select oid from pg_database where datname = current_database())

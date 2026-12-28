@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -571,6 +572,122 @@ func TestAVerifyReadHoldsItsAnswerWhileAnotherAppsSuiteOfTheHeadHasNotCompleted(
 	}
 	if state, _, _ := h.record(); state.VerifiedRev < request.Revision {
 		t.Fatalf("the record's VerifiedRev is %d, want at least the request's %d", state.VerifiedRev, request.Revision)
+	}
+}
+
+func TestVerifyEveryReplacesEachWaitOfTheVerifyLoop(t *testing.T) {
+	t.Parallel()
+	const (
+		every = 17 * time.Second
+		took  = 3 * time.Second
+	)
+	pull := head(741)
+	failing := func(ask func(*harness)) func(*harness) string {
+		return func(h *harness) string {
+			ask(h)
+			h.github.answerStatus(runsOf(pull), http.StatusBadGateway)
+			return runsOf(pull)
+		}
+	}
+	held := func(suite object, runs ...object) func(*harness) string {
+		suite["latest_check_runs_count"] = 1
+		return func(h *harness) string {
+			h.listHead()
+			run := checkRun(1, "ci-ok", "completed", "success", otherApp, "2026-11-22T00:05:00Z")
+			h.github.setCheckRuns(gitHubRepository, headSHA, append(slices.Clone(runs), run)...)
+			h.github.setCheckSuites(gitHubRepository, headSHA, suite)
+			h.post("check_run", webhookBody("check_run", run), "d1")
+			h.waitForRequest(0)
+			return checkRunsPath
+		}
+	}
+	quietSince := harnessStart.Add(30*time.Second - actionsSuiteQuiet).Format(time.RFC3339)
+	quietSuite := checkSuite(902, "in_progress", "", actionsApp, quietSince)
+	quietSuite["app"] = object{"id": actionsApp, "slug": githubActionsSlug}
+	quietRun := checkRun(2, "quality-report", "completed", "success", actionsApp, quietSince)
+	quietRun["check_suite"] = object{"id": 902}
+	reads := []struct {
+		name            string
+		begin           func(*harness) string
+		usual, replaced []time.Duration
+	}{
+		{
+			name:  "failed verify answers",
+			begin: failing(func(h *harness) { h.askVerify(h.ciBucket(), pull) }),
+			usual: []time.Duration{verifyRetry, 2 * verifyRetry}, replaced: []time.Duration{every, every},
+		},
+		{
+			name:  "failed read answers",
+			begin: failing(func(h *harness) { h.askRead(pull) }),
+			usual: []time.Duration{verifyRetry, 2 * verifyRetry}, replaced: []time.Duration{every, every},
+		},
+		{
+			name:  "answers another App's suite holds",
+			begin: held(checkSuite(901, "in_progress", "", otherApp, "2026-11-22T00:05:01Z")),
+			usual: []time.Duration{verifyRetry, verifyRetry}, replaced: []time.Duration{every, every},
+		},
+		{
+			name:  "answers a quiet hold holds, read at its end where that is sooner",
+			begin: held(quietSuite, quietRun),
+			usual: []time.Duration{30 * time.Second}, replaced: []time.Duration{every, 30*time.Second - every},
+		},
+	}
+	passes := []struct {
+		name   string
+		status int
+		from   time.Duration
+	}{
+		{name: "the next pass from the start of one that answered its request"},
+		{name: "the next pass from the end of one whose request failed", status: http.StatusBadGateway, from: took},
+	}
+	for _, value := range []time.Duration{0, every} {
+		begin := func(t *testing.T) (*harness, *clocktest.Fake) {
+			h := newVerifyHarness(t, verdictAppID)
+			bound := clocktest.New(harnessStart)
+			h.reconciler.passClock, h.reconciler.VerifyEvery = bound, value
+			return h, bound
+		}
+		for _, pass := range passes {
+			t.Run(fmt.Sprintf("VerifyEvery %v/%s", value, pass.name), func(t *testing.T) {
+				t.Parallel()
+				h, bound := begin(t)
+				h.askRead(pull)
+				h.github.answerStatus(runsOf(pull), pass.status)
+				h.github.onRequest(runsOf(pull), func() { bound.Advance(took) })
+				next := h.reconciler.Verify(h.ctx)
+				if ran := bound.Now().Sub(harnessStart); ran != took {
+					t.Fatalf("the pass took %v, want the %v of its one GitHub read", ran, took)
+				}
+				if due, want := next.Sub(harnessStart), pass.from+cmp.Or(value, VerifyInterval); due != want {
+					t.Fatalf("the next pass is due %v after the start of the one before, want %v", due, want)
+				}
+			})
+		}
+		for _, row := range reads {
+			t.Run(fmt.Sprintf("VerifyEvery %v/%s", value, row.name), func(t *testing.T) {
+				t.Parallel()
+				h, _ := begin(t)
+				path := row.begin(h)
+				advance := h.clockAt(harnessStart)
+				waits := row.usual
+				if value != 0 {
+					waits = row.replaced
+				}
+				h.verifyPass()
+				for i, wait := range waits {
+					advance(wait - time.Second)
+					h.verifyPass()
+					if got := h.github.countPath(path); got != i+1 {
+						t.Fatalf("a second before %v had passed since read %d, the head has %d reads", wait, i+1, got)
+					}
+					advance(time.Second)
+					h.verifyPass()
+					if got := h.github.countPath(path); got != i+2 {
+						t.Fatalf("%v after read %d, the head has %d reads, want one more", wait, i+1, got)
+					}
+				}
+			})
+		}
 	}
 }
 

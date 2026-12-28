@@ -26,9 +26,10 @@ import (
 )
 
 const (
-	// VerifyInterval is how often the verify loop lists the CI store's verify requests: a head a
-	// listener holds with ENVOY_CI_VERIFY on waits about this long, and the head's GitHub read,
-	// before its settlement is published.
+	// VerifyInterval is the default interval at which the verify loop lists the CI store's
+	// verify requests: a head a listener holds with ENVOY_CI_VERIFY on waits about this long,
+	// and the head's GitHub read, before its settlement is published. A zero VerifyEvery uses
+	// this default; a nonzero value replaces it (Reconciler.VerifyEvery).
 	VerifyInterval = 5 * time.Second
 
 	// verifyPassTimeout stops the pass from starting more requests, even with a growing queue.
@@ -40,15 +41,18 @@ const (
 
 	VerifyLease = "ci-verify"
 
-	// verifyRetry is how long the verify loop leaves a head after the first failed answer of an
-	// episode before it reads the head again: a repository whose token or read fails fails again
-	// at once, and every five seconds would spend the App's budget on it. A minute rides out a
-	// GitHub error or a NATS reconnect at the cost of one more read.
+	// verifyRetry is the default wait after the first failed answer of an episode before the
+	// verify loop reads the head again: a repository whose token or read fails fails again at
+	// once, and every five seconds would spend the App's budget on it. A minute rides out a
+	// GitHub error or a NATS reconnect at the cost of one more read. A zero VerifyEvery uses
+	// this wait; a nonzero value replaces it, including the wait after a held answer.
 	verifyRetry = time.Minute
 
-	// verifyRetryMax is the longest the verify loop leaves a head it fails to read: the wait after
-	// each failed answer of one episode doubles from verifyRetry up to it (verifyBackoff), and a
-	// request of the episode written again does not cut it short, so a GitHub or NATS outage costs
+	// verifyRetryMax is the default longest wait before the verify loop retries a failed read.
+	// With a zero VerifyEvery each failed answer of one episode doubles the wait from
+	// verifyRetry up to it (verifyBackoff); a nonzero value replaces every wait with that
+	// fixed duration. A request of the episode written again does not cut the wait short. With
+	// the defaults, a GitHub or NATS outage costs
 	// a waiting head reads at 1, 3, 7 and 15 minutes after the first and every 8 minutes from then,
 	// and the head is read at most 8 minutes after the outage ends, or at once in the listener's
 	// next episode. The loop never gives an episode up for such a failure: the listener holds its
@@ -164,12 +168,16 @@ var errVerifyRequestTimeout = errors.New("the request reached its own deadline")
 
 var errVerifyStartLate = errors.New("a limited request's budget would end after its pass")
 
+func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.VerifyEvery, def) }
+
 // Verify runs one leased pass over verify and read requests and returns when the next is due. A
 // pass in which attempts failed, and at least as many as GitHub answered, leaves the lease free
-// for VerifyInterval after its end, so another process can take it.
+// for VerifyInterval after its end, so another process can take it. A nonzero VerifyEvery, which
+// only a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces VerifyInterval, each wait
+// after a failed answer, and verifyRetry as the longest wait after a held one.
 func (r *Reconciler) Verify(ctx context.Context) time.Time {
-	clock := r.deadlineClock()
-	next := clock.Now().Add(VerifyInterval)
+	clock, interval := r.deadlineClock(), r.every(VerifyInterval)
+	next := clock.Now().Add(interval)
 	writer, err := r.Open()
 	if err != nil {
 		// NATS is not connected, or the listener has not made the bucket: no request can be
@@ -227,7 +235,7 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 			"timeout", verifyPassTimeout, "request_timeout", verifyRequestTimeout, "elapsed", clock.Now().Sub(began))
 	}
 	if mostlyFailed {
-		return clock.Now().Add(VerifyInterval)
+		return clock.Now().Add(interval)
 	}
 	return next
 }
@@ -686,7 +694,7 @@ func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head cont
 	return requestedRead{pull: pull}
 }
 
-func failure[K comparable](failures *map[K]verifyFailure, key K, failed verifyFailure, episode, revision uint64, now time.Time, held time.Duration, err error) (verifyFailure, time.Duration) {
+func failure[K comparable](failures *map[K]verifyFailure, key K, failed verifyFailure, episode, revision uint64, now time.Time, held time.Duration, err error, retryOverride time.Duration) (verifyFailure, time.Duration) {
 	failed.episode, failed.revision, failed.at, failed.placeHeld = episode, revision, now, held
 	failed.storageFailed = false
 	failed.failures++
@@ -694,7 +702,10 @@ func failure[K comparable](failures *map[K]verifyFailure, key K, failed verifyFa
 	if permanentVerifyFailure(err) {
 		failed.gaveUp = true
 	} else {
-		retry = verifyRetryAfter(failed.failures)
+		retry = retryOverride
+		if retryOverride == 0 {
+			retry = verifyRetryAfter(failed.failures)
+		}
 		failed.retryAt = now.Add(retry)
 	}
 	remember(failures, key, failed)
@@ -742,7 +753,7 @@ func (r *Reconciler) failAnswer(ctx context.Context, request contracts.CIVerifyR
 	r.verifyMu.Lock()
 	defer r.verifyMu.Unlock()
 	failed.stream, failed.claimID = request.Stream, request.ClaimID
-	return failure(&r.verifyFailed, verifyHeadKey(request.Head), failed, request.Episode, request.Revision, now, held, err)
+	return failure(&r.verifyFailed, verifyHeadKey(request.Head), failed, request.Episode, request.Revision, now, held, err, r.VerifyEvery)
 }
 
 func (r *Reconciler) failReadAnswer(ctx context.Context, request contracts.CIReadRequest, failed verifyFailure, now time.Time, err error) (verifyFailure, time.Duration) {
@@ -750,7 +761,7 @@ func (r *Reconciler) failReadAnswer(ctx context.Context, request contracts.CIRea
 	r.verifyMu.Lock()
 	defer r.verifyMu.Unlock()
 	key := readFailureIdentity(request)
-	return failure(&r.readFailed, key, failed, 0, request.Revision, now, held, err)
+	return failure(&r.readFailed, key, failed, 0, request.Revision, now, held, err, r.VerifyEvery)
 }
 
 func (r *Reconciler) heldCurrentness(key verifyCurrentnessKey) verifyCurrentness {
@@ -856,7 +867,7 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 	var judged suiteJudgement
 	var unanswered error
 	requested := r.readRequested(ctx, writer, head, time.Time{}, standing, &c, func(answer headAnswer) {
-		judged = judgeSuites(answer.suites, answer.runs, failed.suiteRuns, now)
+		judged = judgeSuites(answer.suites, answer.runs, failed.suiteRuns, now, r.every(verifyRetry))
 		failed.suiteRuns = judged.runs
 		if judged.held != "" {
 			return
@@ -1387,9 +1398,10 @@ func (r *Reconciler) doneReading(ctx context.Context, writer Writer, request con
 	}
 }
 
-// verifyRetryAfter is how long the verify loop leaves a head after the failures-th failed answer in
-// a row of one episode: verifyRetry, doubled at each failure after the first, up to verifyRetryMax
-// (verifyBackoff).
+// verifyRetryAfter is the default wait after the failures-th failed answer in a row of one
+// episode: verifyRetry, doubled at each failure after the first, up to verifyRetryMax
+// (verifyBackoff). The verify loop uses it when VerifyEvery is zero; a nonzero value replaces each
+// wait with that duration.
 func verifyRetryAfter(failures int) time.Duration {
 	return verifyBackoff.Ceiling(failures)
 }
@@ -1450,12 +1462,13 @@ type passedSuite struct {
 // Actions suite with no updated_at, or one of whose runs has no completed_at, holds too. The read
 // refuses a suite with no id or status (githubapp.Client.CommitCheckSuites), so none reaches here.
 //
-// A held head is read again at the latest end of its holds, a quiet hold's end or verifyRetry
-// after now for any other, and never later than verifyRetry after now. Suite and run ids are
-// decimal strings; a run that names no suite belongs to none.
-func judgeSuites(suites []github.CheckSuite, runs []github.CheckRun, seen map[string][]string, now time.Time) suiteJudgement {
+// A held head is read again at the latest end of its holds, a quiet hold's end or wait after now
+// for any other, and never later than wait after now: the verify loop passes verifyRetry, or a
+// nonzero VerifyEvery in its place. Suite and run ids are decimal strings; a run that names no
+// suite belongs to none.
+func judgeSuites(suites []github.CheckSuite, runs []github.CheckRun, seen map[string][]string, now time.Time, wait time.Duration) suiteJudgement {
 	var judged suiteJudgement
-	retry := now.Add(verifyRetry)
+	retry := now.Add(wait)
 	// latest is the latest end of the holds met: a quiet hold's end, and retry for any other.
 	var latest time.Time
 	hold := func(suite, reason string, until time.Time) {
