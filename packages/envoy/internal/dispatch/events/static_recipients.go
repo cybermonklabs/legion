@@ -15,10 +15,14 @@ import (
 // recipients.Statement passes.
 var StaticRecipientsRules = recipients.Rules{
 	MentionSession:      model.MentionSessionSQL,
-	MentionAbandoned:    model.MentionAbandonedSQL,
+	MentionAbandoned:    abandonedByEveryBuild,
 	PersonWords:         model.PersonWordsSQL,
 	RoleRoutePattern:    model.RoleRoutePattern,
 	SessionRoutePattern: model.SessionRoutePattern,
+}
+
+func abandonedByEveryBuild(row string) string {
+	return `(` + model.MentionAbandonedSQL(row) + ` and not ` + model.LaterReleaseSendsAloneSQL(row) + `)`
 }
 
 // The statement finds the event as store.LatestEventID, so it is queued right after
