@@ -19,8 +19,6 @@ import (
 )
 
 const (
-	loginLife = 10 * time.Minute
-
 	renewEarliest = 6 * time.Minute
 	renewLatest   = 4 * time.Minute
 	renewLimit    = 10 * time.Second
@@ -149,7 +147,7 @@ func (s *Service) dial(user string, options ...bus.DialOption) (*login, error) {
 }
 
 func (s *Service) loginEnd(token string) time.Time {
-	end := s.clock.Now().Add(loginLife)
+	end := s.clock.Now().Add(natsgrant.MailLoginLife)
 	if expiry, err := natscred.ExpiryOf(token); err == nil && expiry.Before(end) {
 		return expiry
 	}

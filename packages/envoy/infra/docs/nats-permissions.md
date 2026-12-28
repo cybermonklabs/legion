@@ -1084,7 +1084,7 @@ The auth service ends each connection 600 seconds after its sign-in at the lates
 
 - `natsgrant.CatchupStore()` publishes the keys of the presence bucket, `$KV.envoy_presence.>`, and the direct get of the one key that the service keeps of itself, `$JS.API.DIRECT.GET.KV_envoy_presence.$KV.envoy_presence._read_service`.
   It subscribes its own inbox, `_INBOX_envoy._catchup_store.>`, so the storage connection uses that inbox prefix.
-  The server sends the answer to a request to whatever reply address the request names.
+  The server sends the answer to a request to the reply address that the request names, and refuses the addresses that it reserves for itself, such as those under `_R_.` and `$JS.`.
   On a hub with one account that can be a session's address, so this login can have its own record `_read_service` sent there (`released`, above).
 
 - `natsgrant.CatchupAnswer()` subscribes `envoy.catchup.v1.heartbeat.session.*.*` in the queue `envoy-catchup` alone.
