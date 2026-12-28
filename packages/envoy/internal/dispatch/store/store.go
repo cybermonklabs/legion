@@ -39,6 +39,7 @@ type Store struct {
 	retirementHooks                retirementHooks
 	locking                        pgmigrate.Locking
 	ranking                        atomic.Pointer[SearchRanking]
+	searchItemsQueueRows           atomic.Int64
 }
 
 func (s *Store) clk() clock.Clock {
