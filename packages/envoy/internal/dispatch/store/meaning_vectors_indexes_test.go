@@ -170,10 +170,11 @@ func TestAMeaningVectorIndexBuildDefersToTheJobsQueuedBuild(t *testing.T) {
 // A search build defers to a meaning vector index build while that build holds its key, as it does
 // to the job: with LABL's partition awaiting its graph, the meaning vector build's statement queues
 // behind H's SHARE UPDATE EXCLUSIVE on meaning_vectors_p_labl, holding its snapshot with no progress
-// row; BuildSearchIndexesOn then answers ErrIndexBuildDeferred naming the key MVECIDXB and leaves
-// search_items_kind_written_at unbuilt, and once H commits and LABL's graph is built, the next call
-// builds it. The control is a search build that reads only the owed key: its last wait waits for the
-// queued statement's snapshot until its 2 s lock bound ends it with a LockTimeoutError.
+// row; BuildSearchIndexesOn's try of the key MVECIDXB is not granted, so it answers
+// ErrIndexBuildDeferred naming MVECIDXB and leaves search_items_kind_written_at unbuilt, and once H
+// commits and LABL's graph is built, the next call builds it. The control is a search build that
+// neither takes nor reads MVECIDXB: its last wait waits for the queued statement's snapshot until
+// its 2 s lock bound ends it with a LockTimeoutError.
 func TestASearchBuildDefersToTheMeaningVectorBuildsQueuedBuild(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -201,34 +202,26 @@ func TestASearchBuildDefersToTheMeaningVectorBuildsQueuedBuild(t *testing.T) {
 				and a.`+lockwaittest.WaitingOn("relation")+`)`).Scan(&queued)
 		return struct{}{}, err == nil && queued
 	})
-	built, err := db.BuildSearchIndexesOn(ctx, clock.Real(), 2*time.Second, time.Minute)
-	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), "MVECIDXB") || len(built) != 0 {
-		t.Fatalf("the search build beside the queued meaning vector build answered %q, %v; want nothing built and ErrIndexBuildDeferred naming MVECIDXB", built, err)
-	}
-	t.Logf("the deferral: %v", err)
-	if _, _, found := indexValidity(t, db, "search_items_kind_written_at"); found {
-		t.Fatal("search_items_kind_written_at stands after the deferred search build, want no build started")
-	}
+	requireTheSearchBuildDefers(t, ctx, db, "MVECIDXB")
 	if err := commit(); err != nil {
 		t.Fatalf("commit H: %v", err)
 	}
 	if got := testwait.Receive(t, "the meaning vector build of LABL's graph", answered); !slices.Contains(got, "meaning_vectors_p_labl_hnsw") {
 		t.Fatalf("the meaning vector build answered %v; want LABL's graph built", got)
 	}
-	if built, err := db.BuildSearchIndexes(ctx); err != nil || !slices.Contains(built, "search_items_kind_written_at") {
-		t.Fatalf("the search build once the meaning vector build ended answered %q, %v; want search_items_kind_written_at built", built, err)
-	}
+	requireTheSearchBuildBuilds(t, ctx, db)
 }
 
-// A meaning vector index build defers to a search build while that build holds its key, the
-// reverse of the order above: with LABL's partition awaiting its graph, the search build's
-// statement of search_items_kind_written_at queues behind H's SHARE UPDATE EXCLUSIVE on
-// search_items, holding its snapshot with no progress row; BuildMeaningVectorIndexes then answers
-// ErrIndexBuildDeferred naming SearchIndexLockKey and builds nothing, and once H commits and the
-// search build has built its index, the next pass builds LABL's graph. The control is a pass that
+// A meaning vector index build defers to a search build of a process of the release before this
+// one, which holds SearchIndexLockKey alone (a search build of this release also takes MVECIDXB
+// while it builds, and the pass then finds its own key held): with LABL's partition awaiting its
+// graph, that build's statement of search_items_kind_written_at queues behind H's SHARE UPDATE
+// EXCLUSIVE on search_items, holding its snapshot with no progress row; BuildMeaningVectorIndexes
+// then answers ErrIndexBuildDeferred naming SearchIndexLockKey and builds nothing, and once H
+// commits and that build has ended, the next pass builds LABL's graph. The control is a pass that
 // reads only the owed key: its last wait waits for the queued statement's snapshot until its 2 s
 // lock bound ends it with a LockTimeoutError.
-func TestAMeaningVectorIndexBuildDefersToTheSearchBuildsQueuedBuild(t *testing.T) {
+func TestAMeaningVectorIndexBuildDefersToAnEarlierReleasesQueuedSearchBuild(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := openLabelTestStore(t)
@@ -239,7 +232,7 @@ func TestAMeaningVectorIndexBuildDefersToTheSearchBuildsQueuedBuild(t *testing.T
 		drop index search_items_kind_written_at`); err != nil {
 		t.Fatal(err)
 	}
-	commit, answered := queueASearchBuild(t, ctx, db)
+	finish := queueABuildUnderKey(t, ctx, db, SearchIndexLockKey, "search_items", searchIndexNamed(t, "search_items_kind_written_at").Statement)
 	built, err := db.onBounds(clock.Real(), 2*time.Second, time.Minute).BuildMeaningVectorIndexes(ctx)
 	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), "SearchIndexLockKey") || len(built) != 0 {
 		t.Fatalf("the pass beside the queued search build answered %v, %v; want nothing built and ErrIndexBuildDeferred naming SearchIndexLockKey", built, err)
@@ -249,7 +242,7 @@ func TestAMeaningVectorIndexBuildDefersToTheSearchBuildsQueuedBuild(t *testing.T
 	if err := db.Pool.QueryRow(ctx, `select to_regclass('meaning_vectors_p_labl_hnsw') is not null`).Scan(&exists); err != nil || exists {
 		t.Fatalf("LABL's graph stands %t (%v) after the deferred pass, want no build started", exists, err)
 	}
-	requireTheSearchBuildBuilt(t, commit, answered)
+	finish()
 	if built, err := db.BuildMeaningVectorIndexes(ctx); err != nil || !slices.Contains(built, "meaning_vectors_p_labl_hnsw") {
 		t.Fatalf("the pass once the search build ended built %v (%v), want LABL's graph", built, err)
 	}
@@ -260,30 +253,49 @@ type searchBuildAnswer struct {
 	err   error
 }
 
-func queueASearchBuild(t *testing.T, ctx context.Context, db *Store) (commit func() error, answered <-chan searchBuildAnswer) {
+func requireTheSearchBuildDefers(t *testing.T, ctx context.Context, db *Store, keyWord string) {
 	t.Helper()
-	commit = lockTable(t, db, "search_items", "share update exclusive")
-	answers := make(chan searchBuildAnswer, 1)
-	go func() {
-		built, err := db.BuildSearchIndexes(ctx)
-		answers <- searchBuildAnswer{built, err}
-	}()
-	testwait.UntilBeforeAnswer(t, "the search build of search_items_kind_written_at to queue behind H", "BuildSearchIndexes", answers, func() (struct{}, bool) {
-		var queued bool
-		err := db.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity a
-			where a.datname = current_database() and a.pid <> pg_backend_pid() and a.query like '%search_items_kind_written_at%'
-				and a.`+lockwaittest.WaitingOn("relation")+`)`).Scan(&queued)
-		return struct{}{}, err == nil && queued
-	})
-	return commit, answers
+	built, err := db.BuildSearchIndexesOn(ctx, clock.Real(), 2*time.Second, time.Minute)
+	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), keyWord) || len(built) != 0 {
+		t.Fatalf("the search build answered %q, %v; want nothing built and ErrIndexBuildDeferred naming %s", built, err, keyWord)
+	}
+	t.Logf("the deferral: %v", err)
+	if _, _, found := indexValidity(t, db, "search_items_kind_written_at"); found {
+		t.Fatal("search_items_kind_written_at stands after the deferred search build, want no build started")
+	}
 }
 
-func requireTheSearchBuildBuilt(t *testing.T, commit func() error, answered <-chan searchBuildAnswer) {
+func requireTheSearchBuildBuilds(t *testing.T, ctx context.Context, db *Store) {
 	t.Helper()
-	if err := commit(); err != nil {
-		t.Fatalf("commit H: %v", err)
+	if built, err := db.BuildSearchIndexes(ctx); err != nil || !slices.Contains(built, "search_items_kind_written_at") {
+		t.Fatalf("the search build once the other session's statement ended answered %q, %v; want search_items_kind_written_at built", built, err)
 	}
-	if got := testwait.Receive(t, "the search build of search_items_kind_written_at", answered); got.err != nil || !slices.Contains(got.built, "search_items_kind_written_at") {
-		t.Fatalf("the search build answered %q, %v; want search_items_kind_written_at built", got.built, got.err)
+}
+
+func queueABuildUnderKey(t *testing.T, ctx context.Context, db *Store, key int64, table, statement string) (finish func()) {
+	t.Helper()
+	commit := lockTable(t, db, table, "share update exclusive")
+	runner := connectForTest(t, ctx, db)
+	if _, err := runner.Exec(ctx, "select pg_advisory_lock($1)", key); err != nil {
+		t.Fatalf("take the advisory key %#x on the build's session: %v", key, err)
+	}
+	built := startStatement(t, runner, db, statement)
+	testwait.UntilBeforeAnswer(t, "the build on "+table+" to queue behind H", "the build on "+table, built, func() (struct{}, bool) {
+		var queued bool
+		err := db.Pool.QueryRow(ctx, `select exists (select from pg_locks l
+			where l.pid = $1 and l.locktype = 'relation' and not l.granted and l.relation = to_regclass($2))`, runner.PgConn().PID(), table).Scan(&queued)
+		return struct{}{}, err == nil && queued
+	})
+	return func() {
+		t.Helper()
+		if err := commit(); err != nil {
+			t.Fatalf("commit H: %v", err)
+		}
+		if err := testwait.Receive(t, "the build on "+table+" once H committed", built); err != nil {
+			t.Fatalf("the build on %s once H committed: %v", table, err)
+		}
+		if _, err := runner.Exec(ctx, "select pg_advisory_unlock($1)", key); err != nil {
+			t.Fatalf("free the advisory key %#x: %v", key, err)
+		}
 	}
 }

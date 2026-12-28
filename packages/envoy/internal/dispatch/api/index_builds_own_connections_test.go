@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"slices"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -14,9 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -25,10 +21,11 @@ const ownConnectionsSharedPool = 3
 // TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns runs each background index build of a
 // worker process, the owed index build, the search index build and the meaning-vector index
 // build, on a store whose shared pool holds 3 connections, 2 of them held by the test as long
-// holders would hold them. Each build queues behind a lock the test holds and runs past its lock
-// watch's first reading, and the overdue check still reads through the shared pool's one free
-// connection and writes the overdue line of t_k, owed 7 hours. A build that took its session or
-// its watch from the shared pool would leave the check no connection to read on.
+// holders would hold them. Each build queues behind a lock the test holds, and the overdue check
+// starts once the build's lock watch has armed its second reading, which it arms only after its
+// first reading has ended on the connection it keeps. The check still reads through the shared
+// pool's one free connection and writes the overdue line of t_k, owed 7 hours. A build that took
+// its session or its watch from the shared pool would leave the check no connection to read on.
 //
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the check's lines.
 func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
@@ -67,7 +64,10 @@ func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			database := ownConnectionsStore(t)
+			_, database := owingStores(t, map[string]string{
+				"29991231000001_t.up.sql":   "create table t (k integer); insert into t select generate_series(1, 10)",
+				"29991231000002_t_k.up.sql": markedIndexBuild("t_k", "t (k)"),
+			}, store.WithPoolSizes(store.PoolSizes{Shared: new(ownConnectionsSharedPool + store.IndexBuildConnections)}))
 			since := owedHoursAgo(t, database, 29991231000002, 7)
 			table := row.setUp(t, database)
 			ctx := testwait.Context(t)
@@ -108,9 +108,7 @@ func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 			})
 			first := watchClock.AwaitArmed(t, "the build's lock watch to arm its first reading", 1)[0]
 			watchClock.Set(first)
-			watchClock.AwaitArmedWhere(t, "the watch's first reading to end or to wait for a connection", func(armed []time.Time) bool {
-				return slices.ContainsFunc(armed, first.Before)
-			})
+			watchClock.AwaitArmedAt(t, "the watch's second reading, which it arms only once its first has read on the connection it keeps", first.Add(first.Sub(start)))
 			records := &logtest.Recorder{}
 			logtest.SetDefault(t, records)
 			checkClock := clocktest.New(time.Now())
@@ -131,26 +129,4 @@ func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 			}
 		})
 	}
-}
-
-func ownConnectionsStore(t *testing.T) *store.Store {
-	t.Helper()
-	earlier := storetest.Open(t)
-	fsys := fstest.MapFS{
-		"29991231000001_t.up.sql":   {Data: []byte("create table t (k integer); insert into t select generate_series(1, 10)")},
-		"29991231000002_t_k.up.sql": {Data: []byte(markedIndexBuild("t_k", "t (k)"))},
-	}
-	later, err := store.Open(context.Background(), earlier.Pool.Config().ConnString(),
-		store.WithLargeTableBytes(1), store.WithExtraMigrations(fsys),
-		store.WithPoolSizes(store.PoolSizes{Shared: new(ownConnectionsSharedPool)}))
-	if err != nil {
-		t.Fatalf("open the later build's store: %v", err)
-	}
-	testcleanup.Add(t, func() {
-		testwait.Returns(t, "every connection of the later build's pool to come back, so the pool closes", later.Pool.Close)
-	})
-	if err := later.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate the later build's set: %v", err)
-	}
-	return later
 }

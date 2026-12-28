@@ -13,6 +13,8 @@ import (
 
 const LargeArgumentBytesForTest = largeArgumentBytes
 
+const MeaningVectorsIndexLockKeyForTest = meaningVectorsIndexLockKey
+
 func CountedArgumentBytesForTest(arg any) int {
 	counted, _ := knownArgumentBytes(arg, 0)
 	return counted

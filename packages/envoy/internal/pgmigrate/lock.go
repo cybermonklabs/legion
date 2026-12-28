@@ -737,35 +737,48 @@ func DiagnoseLockTimeout(ctx context.Context, err error) {
 
 const notCollected = " not collected: "
 
-func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial func(context.Context) (*pgx.Conn, func(), error), holders []Session) []string {
-	if len(holders) == 0 {
-		return nil
-	}
+func withDialed(ctx context.Context, c clock.Clock, d clock.Deadline, dial func(context.Context) (*pgx.Conn, func(), error), use func(ctx context.Context, conn *pgx.Conn) (end func(context.Context))) error {
 	ctx, cancel := d.WithTimeout(c, ctx, LockTimeout)
 	defer cancel()
 	conn, release, err := dial(ctx)
 	if err != nil {
-		return []string{"diagnosis" + notCollected + err.Error()}
+		return err
 	}
-	var tx pgx.Tx
+	var end func(context.Context)
 	defer func() {
 		cleanupCtx, cancel := d.WithTimeout(c, context.WithoutCancel(ctx), diagnosisCleanupTimeout)
 		defer cancel()
-		if tx != nil {
-			_ = tx.Rollback(cleanupCtx)
+		if end != nil {
+			end(cleanupCtx)
 		}
 		_ = conn.Close(cleanupCtx)
 		if release != nil {
 			release()
 		}
 	}()
-	tx, err = conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
-	if err != nil {
-		return []string{"diagnosis" + notCollected + diagnosisFailure(err)}
+	end = use(ctx, conn)
+	return nil
+}
+
+func diagnoseHolders(ctx context.Context, c clock.Clock, d clock.Deadline, dial func(context.Context) (*pgx.Conn, func(), error), holders []Session) []string {
+	if len(holders) == 0 {
+		return nil
 	}
-	diagnoses := make([]string, len(holders))
-	for i, holder := range holders {
-		diagnoses[i] = holderDiagnosis(ctx, tx, holder.PID)
+	var diagnoses []string
+	err := withDialed(ctx, c, d, dial, func(ctx context.Context, conn *pgx.Conn) func(context.Context) {
+		tx, err := conn.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			diagnoses = []string{"diagnosis" + notCollected + diagnosisFailure(err)}
+			return nil
+		}
+		diagnoses = make([]string, len(holders))
+		for i, holder := range holders {
+			diagnoses[i] = holderDiagnosis(ctx, tx, holder.PID)
+		}
+		return func(cleanup context.Context) { _ = tx.Rollback(cleanup) }
+	})
+	if err != nil {
+		return []string{"diagnosis" + notCollected + err.Error()}
 	}
 	return diagnoses
 }

@@ -243,19 +243,23 @@ func (row dispatchPoolRow) override(sizes *DispatchPoolSizesArgs) *int {
 	return *row.field(sizes)
 }
 
+func (row dispatchPoolRow) indexBuildsShare(mask roles.Set) int {
+	if row.setting == dispatchSharedPoolSetting && mask.Has(roles.Worker) {
+		return dispatchIndexBuildConnections
+	}
+	return 0
+}
+
 func (row dispatchPoolRow) floorFor(mask roles.Set) int {
 	if row.setting == dispatchLeasePoolSetting {
 		return leaseCallersFor(mask)
 	}
-	return row.floor
+	return row.floor + row.indexBuildsShare(mask)
 }
 
 func (row dispatchPoolRow) defaultFor(mask roles.Set) int {
-	switch {
-	case row.setting == dispatchLeasePoolSetting:
+	if row.setting == dispatchLeasePoolSetting {
 		return leaseCallersFor(mask)
-	case row.setting == dispatchSharedPoolSetting && mask.Has(roles.Worker):
-		return row.defaultSize - dispatchIndexBuildConnections
 	}
 	return row.defaultSize
 }
@@ -272,8 +276,10 @@ func dispatchPoolSizes(mask roles.Set, sizes *DispatchPoolSizesArgs, refuse func
 		if mask&row.roles == 0 {
 			return refuse("pool %s (%s) is not open for roles %s", row.name, row.setting, mask)
 		}
-		floor := row.floorFor(mask)
-		if *size < floor {
+		if floor := row.floorFor(mask); *size < floor {
+			if share := row.indexBuildsShare(mask); share != 0 {
+				return refuse("pool %s (%s) size %d is below its floor of %d: an entry whose roles include worker takes the %d connections of its background index builds out of the shared pool; raise it to %d or more, or unset it", row.name, row.setting, *size, floor, share, floor)
+			}
 			return refuse("pool %s (%s) size %d is below its floor of %d", row.name, row.setting, *size, floor)
 		}
 		if err := refuseAboveInt32(refuse, fmt.Sprintf("pool %s (%s) size", row.name, row.setting), *size); err != nil {
@@ -296,11 +302,11 @@ func dispatchRoleDemand(mask roles.Set, sizes *DispatchPoolSizesArgs) int {
 		if mask&row.roles == 0 {
 			continue
 		}
-		if size := row.override(sizes); size != nil {
-			total += *size
-		} else {
-			total += row.defaultFor(mask)
+		size := row.defaultFor(mask)
+		if override := row.override(sizes); override != nil {
+			size = *override
 		}
+		total += size - row.indexBuildsShare(mask)
 	}
 	return total
 }

@@ -23,8 +23,14 @@ body: |-
   (`DATABASE_URL`, `PGAPPNAME` or `PGOPTIONS`) set `application_name` to `dispatch-index-build`,
   under any letter case of the key or in `options`. In a process whose roles include `worker`, the
   job, the search index build and the meaning-vector index build take their sessions and lock
-  watches from a pool of their own, `dispatch-background-builds`, of 6 connections, and the shared
-  pool's default there is 45 rather than 51, so a process opens no more connections than before.
+  watches from a pool of their own, `dispatch-background-builds`, of 6 connections, which
+  `DISPATCH_POOL_SIZE_SHARED` counts there, whether it is set or left at its default of 51: the
+  shared pool there is the size less 6, 45 by default, so a process opens no more connections than
+  before. An explicit `DISPATCH_POOL_SIZE_SHARED`, or a role entry's `poolSizes.shared` in
+  `envoy-infra`'s `gcp:Dispatch`, of 2 to 7 in a process or entry whose roles include `worker` is
+  refused from this release on, by the server's start, `config check`, `migrate` and the
+  component's preview, naming the floor of 8: raise it to at least 8 or unset it. Without `worker`
+  the floor stays 2.
   The job writes `dispatch: an index build failed` at ERROR for a build, a drop of its INVALID
   leftover or a read of its state that a retry does not fix (SQLSTATE classes 22, 23, 42 and 54,
   0A000, or a relation of the index's name that is not that index), and builds that index no more
@@ -44,7 +50,12 @@ body: |-
   partial or expression index, while the job holds its key or while the other holds its own; the
   search build starts none while the index retirement holds its key, or while a process of the
   release before this one holds the key under which it builds the indexes that release defers, and
-  the retirement drops nothing while the search build holds its key. The job starts none while
+  the retirement drops nothing while the search build holds its key. The search build takes the
+  meaning-vector build's key and the retirement's key before its first build and holds both until
+  its session ends, so a process of the release before this one, which reads no search key, starts
+  no meaning-vector build or index drop that the search build would wait behind; the meaning-vector
+  pass logs that another session holds its key, and the retirement's line for a held key names a
+  search index build as a holder. The job starts none while
   either build holds its own key, and each logs that it waits. `envoy-dispatch migrate` and a start
   with the migrate step off no longer wait while another session holds the search index build's
   key: they log that the search index builds would wait behind another session's index build and

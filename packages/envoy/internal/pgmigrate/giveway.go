@@ -256,20 +256,10 @@ func (l Locking) dialedGiveWayDeadlock(ctx context.Context, conn *pgx.Conn, sign
 	if _, ok := l.giveWayDeadlockCandidate(err); !ok {
 		return err
 	}
-	c, d := l.clock(), l.deadline()
-	readCtx, cancel := d.WithTimeout(c, ctx, LockTimeout)
-	defer cancel()
-	reader, release, dialErr := l.watchDial(conn, signIn)(readCtx)
-	if dialErr != nil {
-		return err
-	}
-	defer func() {
-		cleanupCtx, cancel := d.WithTimeout(c, context.WithoutCancel(ctx), diagnosisCleanupTimeout)
-		defer cancel()
-		_ = reader.Close(cleanupCtx)
-		if release != nil {
-			release()
-		}
-	}()
-	return l.giveWayDeadlock(readCtx, reader, conn.PgConn().PID(), bound, err)
+	judged := err
+	_ = withDialed(ctx, l.clock(), l.deadline(), l.watchDial(conn, signIn), func(ctx context.Context, reader *pgx.Conn) func(context.Context) {
+		judged = l.giveWayDeadlock(ctx, reader, conn.PgConn().PID(), bound, err)
+		return nil
+	})
+	return judged
 }

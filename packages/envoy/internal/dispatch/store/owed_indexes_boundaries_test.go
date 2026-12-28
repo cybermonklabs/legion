@@ -9,13 +9,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -247,18 +245,9 @@ func TestASearchBuildDefersToTheJobsQueuedBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	commit, answered := queueTheJobsBuild(t, ctx, database)
-	built, err := database.BuildSearchIndexesOn(ctx, clock.Real(), 2*time.Second, time.Minute)
-	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), "OwedIndexLockKey") || len(built) != 0 {
-		t.Fatalf("the search build beside the queued job answered %q, %v; want nothing built and ErrIndexBuildDeferred naming OwedIndexLockKey", built, err)
-	}
-	t.Logf("the deferral: %v", err)
-	if _, _, found := indexValidity(t, database, "search_items_kind_written_at"); found {
-		t.Fatal("search_items_kind_written_at stands after the deferred search build, want no build started")
-	}
+	requireTheSearchBuildDefers(t, ctx, database, "OwedIndexLockKey")
 	requireTheJobBuilt(t, commit, answered)
-	if built, err := database.BuildSearchIndexes(ctx); err != nil || !slices.Contains(built, "search_items_kind_written_at") {
-		t.Fatalf("the search build once the job ended answered %q, %v; want search_items_kind_written_at built", built, err)
-	}
+	requireTheSearchBuildBuilds(t, ctx, database)
 }
 
 // A search build defers while a session holds deferredIndexKey, under which a runner of the release
@@ -276,38 +265,10 @@ func TestASearchBuildDefersToAnEarlierReleasesQueuedDeferredBuild(t *testing.T) 
 		create table ib_d (k integer); insert into ib_d select generate_series(1, 100)`); err != nil {
 		t.Fatal(err)
 	}
-	commit := lockTable(t, database, "ib_d", "share update exclusive")
-	runner := connectForTest(t, ctx, database)
-	if _, err := runner.Exec(ctx, "select pg_advisory_lock($1)", deferredIndexKey); err != nil {
-		t.Fatalf("take the deferred index key on the earlier release's runner: %v", err)
-	}
-	built := startStatement(t, runner, database, "create index concurrently ib_d_k on ib_d (k)")
-	testwait.UntilBeforeAnswer(t, "the earlier release's build of ib_d_k to queue behind H", "the build of ib_d_k", built, func() (struct{}, bool) {
-		var queued bool
-		err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks l
-			where l.pid = $1 and l.locktype = 'relation' and not l.granted and l.relation = to_regclass('ib_d'))`, runner.PgConn().PID()).Scan(&queued)
-		return struct{}{}, err == nil && queued
-	})
-	searched, err := database.BuildSearchIndexesOn(ctx, clock.Real(), 2*time.Second, time.Minute)
-	if !errors.Is(err, ErrIndexBuildDeferred) || !strings.Contains(err.Error(), "INBOXIDX") || len(searched) != 0 {
-		t.Fatalf("the search build beside the queued deferred build answered %q, %v; want nothing built and ErrIndexBuildDeferred naming INBOXIDX", searched, err)
-	}
-	t.Logf("the deferral: %v", err)
-	if _, _, found := indexValidity(t, database, "search_items_kind_written_at"); found {
-		t.Fatal("search_items_kind_written_at stands after the deferred search build, want no build started")
-	}
-	if err := commit(); err != nil {
-		t.Fatalf("commit H: %v", err)
-	}
-	if err := testwait.Receive(t, "the earlier release's build of ib_d_k", built); err != nil {
-		t.Fatalf("the build of ib_d_k once H committed: %v", err)
-	}
-	if _, err := runner.Exec(ctx, "select pg_advisory_unlock($1)", deferredIndexKey); err != nil {
-		t.Fatalf("free the deferred index key: %v", err)
-	}
-	if searched, err := database.BuildSearchIndexes(ctx); err != nil || !slices.Contains(searched, "search_items_kind_written_at") {
-		t.Fatalf("the search build once the deferred build ended answered %q, %v; want search_items_kind_written_at built", searched, err)
-	}
+	finish := queueABuildUnderKey(t, ctx, database, deferredIndexKey, "ib_d", "create index concurrently ib_d_k on ib_d (k)")
+	requireTheSearchBuildDefers(t, ctx, database, "INBOXIDX")
+	finish()
+	requireTheSearchBuildBuilds(t, ctx, database)
 }
 
 // The drop of an owed index's INVALID leftover reads its state again right before its statement,

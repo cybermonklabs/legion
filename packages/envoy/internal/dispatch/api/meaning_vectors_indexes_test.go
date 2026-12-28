@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -94,5 +96,55 @@ func TestTheMeaningVectorIndexBuildWaitsForAPartialIndexBuild(t *testing.T) {
 	runMeaningVectorIndexPass(ctx, database)
 	if found, valid := meaningVectorGraph(t, database, "MVWAIT"); !found || !valid {
 		t.Fatalf("MVWAIT's graph found %t, valid %t after the pass once S ended; want it valid", found, valid)
+	}
+}
+
+// A pass of the meaning-vector build (runMeaningVectorIndexPass) that finds the build's key held,
+// as another process's meaning-vector build holds it and a search index build does while it builds,
+// builds no graph and writes the held line at INFO, which names both holders, and no failure at
+// ERROR; once the key is free, the next pass builds MVHELD's graph. The control is a pass that
+// passes over the held key and writes no line.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the pass's lines.
+func TestTheMeaningVectorIndexBuildSaysWhoHoldsItsKey(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('MVHELD', 'Held', 'alice')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := pgx.ConnectConfig(ctx, database.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { holder.Close(context.Background()) })
+	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", store.MeaningVectorsIndexLockKeyForTest); err != nil {
+		t.Fatalf("hold the meaning vector index build's key: %v", err)
+	}
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	runMeaningVectorIndexPass(ctx, database)
+	if found, _ := meaningVectorGraph(t, database, "MVHELD"); found {
+		t.Fatal("MVHELD's graph stands after the pass that found the key held; want no build started")
+	}
+	if held := linesOf(records, slog.LevelInfo, meaningVectorIndexBuildHeldLine); len(held) != 1 {
+		t.Fatalf("the pass that found the key held wrote %d held lines at INFO; want 1", len(held))
+	}
+	for _, record := range records.Records() {
+		if record.Level == slog.LevelError {
+			t.Fatalf("the pass that found the key held wrote %q at ERROR; want no failure", record.Message)
+		}
+	}
+	if _, err := holder.Exec(ctx, "select pg_advisory_unlock($1)", store.MeaningVectorsIndexLockKeyForTest); err != nil {
+		t.Fatalf("free the meaning vector index build's key: %v", err)
+	}
+	runMeaningVectorIndexPass(ctx, database)
+	if found, valid := meaningVectorGraph(t, database, "MVHELD"); !found || !valid {
+		t.Fatalf("MVHELD's graph found %t, valid %t after the pass once the key was free; want it valid", found, valid)
 	}
 }

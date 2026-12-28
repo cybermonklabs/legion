@@ -1257,12 +1257,12 @@ The legacy CI reconcile and verify count as started in a process that watches th
 
 A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
-In a process whose roles include `worker`, the owed, search and meaning-vector index builds take their sessions and lock watches from a pool of their own, two connections for each build, and the shared pool's default gives those six up, so the two pools together hold the 51 the shared pool alone holds in any other process.
+In a process whose roles include `worker`, the owed, search and meaning-vector index builds take their sessions and lock watches from a pool of their own, two connections for each build, and `DISPATCH_POOL_SIZE_SHARED` counts those six, whether it is set or left at its default: the shared pool is the size less six, so the two pools together hold the size the shared pool alone holds in any other process, and the size's floor there is 8.
 A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run with `DISPATCH_ROLES=api`, builds the search indexes on the shared pool.
 
 | Pool or listener | Roles | Default connections | Floor | Setting | PostgreSQL `application_name` before prefixing |
 | --- | --- | ---: | ---: | --- | --- |
-| Shared | Every role | 51, or 45 with `worker` | 2 | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
+| Shared | Every role | 51, or 45 with `worker`, beside the background index builds' 6 | 2, or 8 with `worker` | `DISPATCH_POOL_SIZE_SHARED` | The configured name, if any |
 | Health | Every role | 1 | — | — | `dispatch-health` |
 | Health retirement | Every role | 1 | — | — | The `dispatch-health` backend of a failed health connection, still closing beside its replacement |
 | Registry | Every role | 1 | — | — | `dispatch-registry` |

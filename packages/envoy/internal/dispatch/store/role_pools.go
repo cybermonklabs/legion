@@ -94,27 +94,34 @@ func (r PoolRow) checkRoles(set roles.Set) error {
 	return nil
 }
 
-// DefaultFor is the size of the row's pool in a process of the roles that sets no size for it. The
-// lease pool's is the lease callers the roles declare. The shared pool's is sharedPoolSize less
-// IndexBuildConnections where the roles include worker, whose process opens the background index
-// builds' pool beside it, so the two hold together what the shared pool alone holds elsewhere.
+// DefaultFor is the size of the row's setting in a process of the roles that sets none: the lease
+// pool's is the lease callers the roles declare, and every other row's is its Default. Where the
+// roles include worker, the shared pool's setting also counts the background index builds' pool
+// that the process opens beside it (IndexBuildConnections), so its shared pool is the setting less
+// those, set or not, and the two hold together what the shared pool alone holds elsewhere.
 func (r PoolRow) DefaultFor(set roles.Set) int {
-	switch {
-	case r.Field == "leases":
+	if r.Field == "leases" {
 		return LeaseCallersFor(set)
-	case r.Field == "pool" && set.Has(roles.Worker):
-		return workerSharedPoolSize
 	}
 	return r.Default
 }
 
-// FloorFor is the smallest size of the row's pool that a process of the roles accepts: the lease
-// pool's is the lease callers the roles declare, and every other row's is its Floor.
+// FloorFor is the smallest size of the row's setting that a process of the roles accepts: the
+// lease pool's is the lease callers the roles declare, the shared pool's where the roles include
+// worker is its Floor above the background index builds' pool that the setting counts there
+// (DefaultFor), and every other row's is its Floor.
 func (r PoolRow) FloorFor(set roles.Set) int {
 	if r.Field == "leases" {
 		return LeaseCallersFor(set)
 	}
-	return r.Floor
+	return r.Floor + r.indexBuildsShare(set)
+}
+
+func (r PoolRow) indexBuildsShare(set roles.Set) int {
+	if r.Field == "pool" && set.Has(roles.Worker) {
+		return IndexBuildConnections
+	}
+	return 0
 }
 
 func LeaseCallersFor(set roles.Set) int {
@@ -223,7 +230,11 @@ func (s PoolSizes) Refusals(set roles.Set) []*PoolSizeError {
 			continue
 		}
 		if floor := row.FloorFor(set); *size < floor {
-			refused = append(refused, &PoolSizeError{row.Setting, fmt.Errorf("pool %s size %d is below its floor of %d", row.Name, *size, floor)})
+			reason := fmt.Sprintf("pool %s size %d is below its floor of %d", row.Name, *size, floor)
+			if share := row.indexBuildsShare(set); share != 0 {
+				reason += fmt.Sprintf(": a process whose roles include worker takes the %d connections of its background index builds out of the shared pool; raise it to %d or more, or unset it", share, floor)
+			}
+			refused = append(refused, &PoolSizeError{row.Setting, errors.New(reason)})
 		} else if *size > math.MaxInt32 {
 			refused = append(refused, &PoolSizeError{row.Setting, fmt.Errorf("pool %s size %d exceeds the maximum of %d", row.Name, *size, math.MaxInt32)})
 		}
@@ -239,13 +250,13 @@ func (s PoolSizes) effective(set roles.Set) effectivePoolSizes {
 		if set&row.Roles == 0 {
 			continue
 		}
+		size := row.DefaultFor(set)
 		if row.Configurable {
-			if size := *s.field(poolKind(kind)); size != nil {
-				sizes[kind] = *size
-				continue
+			if setting := *s.field(poolKind(kind)); setting != nil {
+				size = *setting
 			}
 		}
-		sizes[kind] = row.DefaultFor(set)
+		sizes[kind] = size - row.indexBuildsShare(set)
 	}
 	return sizes
 }

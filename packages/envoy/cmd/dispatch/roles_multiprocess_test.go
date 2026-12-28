@@ -677,7 +677,7 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 				t.Errorf("worker %s logged %s=%q, want default %d", id, row.LogKey, fields[row.LogKey], **row.Size)
 			}
 		}
-		requireWorkerPoolSizes(t, p, size)
+		requireWorkerPoolSizes(t, p, size-store.IndexBuildConnections)
 		textversionstest.SeedProject(t, database)
 		const issues = size * 2
 		var eventIDs []int64

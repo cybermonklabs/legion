@@ -656,13 +656,11 @@ const migrationKeyName = "the migration key"
 const deferredIndexKey int64 = 0x494e424f58494458
 
 const (
-	KeyPollFirstPause = 50 * time.Millisecond
-	KeyPollMaxPause   = time.Second
+	keyPollFirstPause = 50 * time.Millisecond
+	keyPollMaxPause   = time.Second
 )
 
-var migrationLockBackoff = retry.Backoff{Base: KeyPollFirstPause, Cap: KeyPollMaxPause}
-
-func NextKeyPollPause(pause time.Duration) time.Duration { return migrationLockBackoff.Next(pause) }
+var migrationLockBackoff = retry.Backoff{Base: keyPollFirstPause, Cap: keyPollMaxPause}
 
 func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 	return s.pollSessionKey(ctx, conn, migrationLockKey, migrationLockName)

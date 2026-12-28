@@ -84,7 +84,7 @@ var ErrSearchIndexBuildHeld = errors.New("another session holds the search index
 
 const searchIndexKeyName = "the search index build's advisory lock"
 
-const searchIndexBuildOutlivedLine = "dispatch: the index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock"
+const searchIndexBuildOutlivedLine = "dispatch: the index build runs on past this process's stop; its backend finishes the index and then frees the advisory keys its session holds"
 
 const searchIndexOutlivedBuildFailedLine = "dispatch: the index build that ran on past this process's stop failed, and the index is not valid; the next build builds it again"
 
@@ -187,7 +187,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 	locking := s.locking
 	locking.WatchConn = s.indexBuildWatchConn(conns)
 	var configLiteral string
-	var heldRows, readRows bool
+	var heldRows, readRows, keysTaken bool
 	for _, index := range ranking.needs(indexes) {
 		state, err := searchIndexStateOn(ctx, conn, "search_items", index.Name)
 		if err != nil {
@@ -196,7 +196,13 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		if state == searchIndexValid {
 			continue
 		}
-		if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, meaningVectorsIndexBuildKey, indexRetirementKey, deferredIndexBuildKey); err != nil {
+		if !keysTaken {
+			if err := takeIndexBuildKeys(ctx, conn, meaningVectorsIndexBuildKey, indexRetirementKey); err != nil {
+				return built, err
+			}
+			keysTaken = true
+		}
+		if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, deferredIndexBuildKey); err != nil {
 			return built, err
 		}
 		if err := deferToPartialIndexBuilds(ctx, conn); err != nil {
@@ -298,10 +304,6 @@ func (s *Store) logOutlivedBuildEnd(name, table string, backend uint32, buildErr
 	default:
 		slog.Error(searchIndexOutlivedBuildFailedLine, "index", name, "pid", backend, "error", buildErr)
 	}
-}
-
-func (s *Store) searchIndexWatchConn(ctx context.Context) (*pgx.Conn, func(), error) {
-	return s.indexBuildWatchConn(s.Pool)(ctx)
 }
 
 func (s *Store) indexBuildWatchConn(conns connAcquirer) func(context.Context) (*pgx.Conn, func(), error) {

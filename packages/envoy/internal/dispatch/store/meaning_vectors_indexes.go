@@ -20,7 +20,7 @@ const (
 	meaningVectorsHNSWEFConstruction = 400
 )
 
-var ErrMeaningVectorIndexBuildHeld = errors.New("another process holds the meaning vector index build lock")
+var ErrMeaningVectorIndexBuildHeld = errors.New("another session holds the meaning vector index build lock")
 
 const meaningVectorPartitionAwaitsGraph = `exists (select 1 from pg_inherits h
 		join pg_class c on c.oid = h.inhrelid join pg_namespace n on n.oid = c.relnamespace

@@ -474,7 +474,7 @@ func TestASecondBootReadsTheTableAgainUnderTheKeyTheFirstHeld(t *testing.T) {
 		t.Fatalf("the first boot returned %v before it held its baseline's transaction", err)
 	}
 	openProceed()
-	pause := NextKeyPollPause(0)
+	pause := migrationLockBackoff.Next(0)
 	fake.AwaitArmedAt(t, "the second boot's first pause for the migration key the first boot holds", fake.Now().Add(pause))
 	openRelease()
 	if err := <-firstDone; err != nil {

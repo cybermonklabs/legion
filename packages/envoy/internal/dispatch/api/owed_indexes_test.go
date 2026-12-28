@@ -26,7 +26,7 @@ func markedIndexBuild(index, on string) string {
 	return "-- pgmigrate:non-transactional\ncreate index concurrently if not exists " + index + " on " + on + ";"
 }
 
-func owingStores(t *testing.T, files map[string]string) (earlier, later *store.Store) {
+func owingStores(t *testing.T, files map[string]string, opts ...store.OpenOption) (earlier, later *store.Store) {
 	t.Helper()
 	earlier = storetest.Open(t)
 	fsys := fstest.MapFS{}
@@ -34,7 +34,7 @@ func owingStores(t *testing.T, files map[string]string) (earlier, later *store.S
 		fsys[name] = &fstest.MapFile{Data: []byte(text)}
 	}
 	later, err := store.Open(context.Background(), earlier.Pool.Config().ConnString(),
-		store.WithLargeTableBytes(1), store.WithExtraMigrations(fsys))
+		append([]store.OpenOption{store.WithLargeTableBytes(1), store.WithExtraMigrations(fsys)}, opts...)...)
 	if err != nil {
 		t.Fatalf("open the later build's store: %v", err)
 	}

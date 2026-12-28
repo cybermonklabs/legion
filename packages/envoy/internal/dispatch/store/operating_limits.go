@@ -3,8 +3,8 @@ package store
 import "github.com/sjawhar/envoy/oplimit"
 
 var _ = oplimit.Declare(
-	oplimit.Count("sharedPoolSize", sharedPoolSize, "Default maximum number of connections one Dispatch process whose roles leave out worker opens in the shared Postgres pool that serves requests (DISPATCH_POOL_SIZE_SHARED)."),
-	oplimit.Count("workerSharedPoolSize", workerSharedPoolSize, "Default maximum number of connections one Dispatch process whose roles include worker opens in the shared Postgres pool (DISPATCH_POOL_SIZE_SHARED): sharedPoolSize less IndexBuildConnections, which the process's background index builds take from a pool of their own."),
+	oplimit.Count("sharedPoolSize", sharedPoolSize, "Default of DISPATCH_POOL_SIZE_SHARED whatever a Dispatch process's roles: the most connections the shared Postgres pool that serves requests opens where the roles leave out worker, and that pool and the background index builds' pool open together where they include worker."),
+	oplimit.Count("workerSharedPoolSize", workerSharedPoolSize, "Default maximum number of connections one Dispatch process whose roles include worker opens in the shared Postgres pool: DISPATCH_POOL_SIZE_SHARED at its default, sharedPoolSize, less IndexBuildConnections, which the setting counts there, set or not, and the process's background index builds take from a pool of their own."),
 	oplimit.Count("IndexBuildConnections", IndexBuildConnections, "Number of connections in the pool of a process whose roles include worker that the owed, search and meaning-vector index builds take their sessions and lock watches from, two for each build, unscaled at every test budget."),
 	oplimit.Count("2 * githubGraphQLLanePoolSize", 2*githubGraphQLLanePoolSize, "Combined number of Postgres connections reserved for GitHub GraphQL slots. Bulk and targeted reads have separate pools of equal size."),
 	oplimit.Count("RoomsPoolSize", RoomsPoolSize, "Default maximum number of connections in the pool that loads documents into rooms (DISPATCH_POOL_SIZE_ROOMS)."),

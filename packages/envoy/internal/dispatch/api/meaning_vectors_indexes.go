@@ -26,7 +26,9 @@ func runMeaningVectorIndexPass(ctx context.Context, database *store.Store) {
 	}
 	built, err := database.BuildMeaningVectorIndexes(ctx)
 	switch {
-	case err == nil, ctx.Err() != nil, errors.Is(err, store.ErrMeaningVectorIndexBuildHeld):
+	case err == nil, ctx.Err() != nil:
+	case errors.Is(err, store.ErrMeaningVectorIndexBuildHeld):
+		slog.Info(meaningVectorIndexBuildHeldLine)
 	case errors.Is(err, store.ErrIndexBuildDeferred):
 		slog.Info(meaningVectorIndexBuildDeferredLine, "why", err, "built", built)
 	default:
@@ -34,4 +36,7 @@ func runMeaningVectorIndexPass(ctx context.Context, database *store.Store) {
 	}
 }
 
-const meaningVectorIndexBuildDeferredLine = "dispatch: the meaning vector index build waits for another session's index build; trying again at the next pass"
+const (
+	meaningVectorIndexBuildDeferredLine = "dispatch: the meaning vector index build waits for another session's index build; trying again at the next pass"
+	meaningVectorIndexBuildHeldLine     = "dispatch: another session holds the meaning vector index build's advisory lock (another process's meaning vector index build, or a search index build); trying again at the next pass"
+)

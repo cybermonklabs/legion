@@ -145,8 +145,9 @@ func (p *Pool) textTreeVersions() *ensuredVersions {
 // The ceiling is picked here rather than derived from the task's CPU allotment or read out of
 // the DSN another repository's URL builder writes. The default is 51: 64, less the delivery
 // relay's pool, the GitHub GraphQL lanes' connections and the health retirement allowance, so that
-// ConnectionsPerProcess holds them without growing for them. Where the roles include worker it is
-// 45, less the background index builds' own pool (IndexBuildConnections), for the same reason
+// ConnectionsPerProcess holds them without growing for them. Where the roles include worker, the
+// setting also counts the background index builds' own pool (IndexBuildConnections), for the same
+// reason, so the shared pool there is the setting less those, 45 at the default
 // (PoolRow.DefaultFor). A request takes a connection for each statement in turn. At about 240
 // agent requests a minute, a pool of sixteen runs out of connections and other requests wait
 // seconds for one.
@@ -1001,11 +1002,12 @@ const HNSWFreezeConnections = 1
 // index build (BuildOwedIndexes), the search index build (BuildSearchIndexes) and the
 // meaning-vector index build (BuildMeaningVectorIndexes) each hold two through a build, the session
 // that holds its key and the lock watch that reads what that session waits for, and each takes its
-// session before it takes its key and reads the others', so all three can hold theirs at once. The
-// shared pool's default gives these up in such a process (PoolRow.DefaultFor), and like the HNSW
-// freeze's connection the pool is the same at every test budget. A store whose roles do not
-// include worker opens no such pool: its builds take their session and their lock watch from the
-// shared pool, as the index retirement (RetireIndexes) does in every process.
+// session before it takes its key and reads the others', so all three can hold theirs at once. In
+// such a process the shared pool's setting counts these, set or not, so the shared pool is the
+// setting less these (PoolRow.DefaultFor), and like the HNSW freeze's connection the pool is the
+// same at every test budget. A store whose roles do not include worker opens no such pool: its
+// builds take their session and their lock watch from the shared pool, as the index retirement
+// (RetireIndexes) does in every process.
 const IndexBuildConnections = 6
 
 // HealthRetirementConnections is the health retirement allowance (healthRetirementAllowance) as
@@ -1014,9 +1016,9 @@ const IndexBuildConnections = 6
 const HealthRetirementConnections = healthRetirementAllowance
 
 // ConnectionsPerProcess is the connection budget for a process running all roles at their default
-// sizes, ConnectionsFor of all roles: every pool's size - the shared pool at its default where the
-// roles include worker, the rooms, room-appends, health, lease, outbox, delivery relay, compaction,
-// display-tree-fill and GitHub GraphQL pools, the background index builds' pool
+// sizes, ConnectionsFor of all roles: every pool's size - the shared pool, its setting's default
+// less the background index builds' pool, the rooms, room-appends, health, lease, outbox, delivery
+// relay, compaction, display-tree-fill and GitHub GraphQL pools, the background index builds' pool
 // (IndexBuildConnections), the registry's own pool (processes.Register) and the event horizon's
 // (Horizon) - the one-backend health retirement allowance (healthRetirementAllowance) for a
 // retiring health backend overlapping a replacement, the listener connections it may hold at once
@@ -1079,7 +1081,7 @@ var productionPoolSizes = PoolLimits{
 //     their statement runs on the first; in a worker process those builds take both from their own
 //     pool (IndexBuildConnections). The watch runs independently while a statement runs, and a
 //     holder's diagnosis after a timed-out wait acquires the second only within a bound
-//     (searchIndexWatchConn, indexBuildWatchConn), so two connections serve every caller.
+//     (indexBuildWatchConn), so two connections serve every caller.
 //   - Rooms, 1: a load takes no lock and always finishes (RoomsPoolSize).
 //   - RoomAppends, 1: a batch takes no other connection, and no holder of a document's lock waits
 //     for one of these (roomAppendsPoolSize).
@@ -1139,8 +1141,8 @@ func MinBudget() int { return unscaledConnections + minimumPoolSizes.total() }
 // below the floor its setting accepts (PoolRow.FloorFor), since minimumPoolSizes is what a test
 // process needs to make progress, not what a deployment needs to serve: the outbox at 1 below its
 // 2, and the lease pool at 4 below the lease callers its roles declare, whose callers take turns
-// (LeaseCallers.Complete). The shared pool's minimum is its floor, 2, and the background index
-// builds' pool is never scaled (unscaledConnections).
+// (LeaseCallers.Complete). The shared pool's minimum, 2, is the pool its setting's floor opens in
+// every process, and the background index builds' pool is never scaled (unscaledConnections).
 func ScaledPoolSizes(budget int) (PoolLimits, error) {
 	least := MinBudget()
 	if budget < least {

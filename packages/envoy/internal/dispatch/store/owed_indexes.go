@@ -40,11 +40,13 @@ var ErrOwedIndexBuildHeld = errors.New("another session holds the owed index bui
 // ErrIndexBuildDeferred is what BuildOwedIndexes, BuildSearchIndexes and BuildMeaningVectorIndexes
 // answer, joined to why, where they left an index for a later round: a search or meaning vector
 // index build holds its key, a session holds OwedIndexLockKey (for a search or meaning vector index
-// build, by its read before its first build), another session builds a partial or expression index,
-// by their earlier read or their read right before the build's statement, an index build of the
-// owed index's table is in progress, the drop of its leftover was refused or timed out, an index of
-// its name arrived after the job's earlier read, or the job's read of an index it leaves alone, or
-// the drop of that index's leftover, fails in a way no retry fixes.
+// build, by its read before each build), the index retirement holds its key or a session holds the
+// key under which a process of the release before this one builds the index migrations it defers
+// (for a search index build), another session builds a partial or expression index, by their
+// earlier read or their read right before the build's statement, an index build of the owed
+// index's table is in progress, the drop of its leftover was refused or timed out, an index of its
+// name arrived after the job's earlier read, or the job's read of an index it leaves alone, or the
+// drop of that index's leftover, fails in a way no retry fixes.
 // Their other callers (cmd/dispatch-seed, cmd/dispatch-freeze-test, processestest, storetest) take
 // it as any other failure: in their own databases no other session builds a partial index or holds
 // OwedIndexLockKey.
@@ -174,25 +176,60 @@ var (
 var indexBuildKeysHeldSQL = `select coalesce(array_agg(k order by o), '{}') from unnest($1::bigint[]) with ordinality u(k, o)
 	where ` + advisoryKeyHeldSQL("k")
 
-func deferToIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildKey) error {
+const indexBuildKeysRefusedSQL = `select coalesce(array_agg(k order by o), '{}') from unnest($1::bigint[]) with ordinality u(k, o)
+	where not pg_try_advisory_lock(k)`
+
+func indexBuildKeysMatching(ctx context.Context, conn *pgx.Conn, query string, keys []indexBuildKey) ([]indexBuildKey, error) {
 	values := make([]int64, len(keys))
 	for i, key := range keys {
 		values[i] = key.key
 	}
-	var held []int64
-	if err := conn.QueryRow(ctx, indexBuildKeysHeldSQL, pgx.QueryExecModeExec, values).Scan(&held); err != nil {
-		return fmt.Errorf("read whether a session holds another index build's key: %w", err)
+	var matched []int64
+	if err := conn.QueryRow(ctx, query, pgx.QueryExecModeExec, values).Scan(&matched); err != nil {
+		return nil, err
 	}
-	var reasons []error
+	var found []indexBuildKey
 	for _, key := range keys {
-		if slices.Contains(held, key.key) {
-			reasons = append(reasons, fmt.Errorf("a session holds %s, and this build's last wait would wait for the snapshot of that session's statement", key.name))
+		if slices.Contains(matched, key.key) {
+			found = append(found, key)
 		}
 	}
-	if len(reasons) != 0 {
-		return deferredIndexBuild{reasons: reasons}
+	return found, nil
+}
+
+func heldIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildKey) ([]indexBuildKey, error) {
+	held, err := indexBuildKeysMatching(ctx, conn, indexBuildKeysHeldSQL, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read whether a session holds another index build's key: %w", err)
 	}
-	return nil
+	return held, nil
+}
+
+func deferToIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildKey) error {
+	held, err := heldIndexBuildKeys(ctx, conn, keys...)
+	if err != nil || len(held) == 0 {
+		return err
+	}
+	reasons := make([]error, len(held))
+	for i, key := range held {
+		reasons[i] = fmt.Errorf("a session holds %s, and this build's last wait would wait for the snapshot of that session's statement", key.name)
+	}
+	return deferredIndexBuild{reasons: reasons}
+}
+
+func takeIndexBuildKeys(ctx context.Context, conn *pgx.Conn, keys ...indexBuildKey) error {
+	refused, err := indexBuildKeysMatching(ctx, conn, indexBuildKeysRefusedSQL, keys)
+	if err != nil {
+		return fmt.Errorf("take another index build's key: %w", err)
+	}
+	if len(refused) == 0 {
+		return nil
+	}
+	reasons := make([]error, len(refused))
+	for i, key := range refused {
+		reasons[i] = fmt.Errorf("another session holds %s, which this build takes for as long as it builds, so that no build or drop under it queues a statement this build's last wait would wait for", key.name)
+	}
+	return deferredIndexBuild{reasons: reasons}
 }
 
 var owedIndexOnTable = `left join pg_namespace n on n.nspname = w.schema
@@ -669,9 +706,9 @@ func (state owedIndexState) deferral(index OwedIndex, tableBuildsOnly bool) erro
 	case tableBuildsOnly:
 		return nil
 	case state.searchKey:
-		return owedDeferral{index: name, why: "a search index build holds its key (store.SearchIndexLockKey)"}
+		return owedDeferral{index: name, why: "a session holds " + searchIndexBuildKey.name}
 	case state.vectorKey:
-		return owedDeferral{index: name, why: "a meaning vector index build holds its key (the advisory key MVECIDXB)"}
+		return owedDeferral{index: name, why: "a session holds " + meaningVectorsIndexBuildKey.name}
 	case len(state.partialBuilds) != 0:
 		return owedDeferral{index: name, why: fmt.Sprintf("another session builds a partial or expression index, which this build's last wait would wait for (%s)", strings.Join(state.partialBuilds, "; "))}
 	}
