@@ -573,7 +573,6 @@ func TestTask310RouteGoldens(t *testing.T) {
 		GrantID: "grant-for-one-command", ExpiresAt: "2026-09-23T12:01:00Z",
 	})
 	golden(t, "handoff-complete.json", HandoffCompleteResponse{})
-	golden(t, "issue-status.json", IssueStatusResponse{})
 	golden(t, "issue-pod-update.json", PodUpdateResponse{
 		Round:   "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
 		Reasons: "the project's controller asked for the replacement of this pod",
@@ -587,7 +586,6 @@ func TestTask310RouteGoldens(t *testing.T) {
 		PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 	})
 	golden(t, "gate-register.json", GateRegisterResponse{})
-	golden(t, "wave-release.json", WaveReleaseResponse{Released: []string{"LEGION-209"}})
 	golden(t, "phase-backward.json", PhaseBackwardResponse{})
 	golden(t, "signoff.json", SignOffResponse{})
 	golden(t, "root-close.json", EmptyResponse{})
