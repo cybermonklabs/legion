@@ -111,7 +111,7 @@ func (r *ciRepairs) pull(ctx context.Context) {
 		messages, err := r.client.FetchCI(ctx, bus.ListenerCIRepairsDurable, ciRepairsPull, ciRepairsWait)
 		batch, end := context.WithTimeout(ctx, r.batch)
 		for _, msg := range messages {
-			r.settle(msg, r.fold(batch, msg.Subject, msg.Data))
+			r.settle(msg, batch.Err() == nil && r.fold(batch, msg.Subject, msg.Data))
 		}
 		end()
 		if err != nil {

@@ -1101,7 +1101,7 @@ func main() {
 	var ciLegacyHeld *metrics.Gauge
 	var ciHeldLookups *metrics.Histogram
 	if webhookCfg.GitHub != nil {
-		ciHeldLookups = met.NewHistogram("envoy_ci_held_lookup_seconds", "Seconds a CI answer that names no pull request took to find the records of its commit, by result: level (the listener's copy was up to date), leader (the records were read from the stream's leader) or unanswered (the leader did not answer, which fails the delivery)", []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4})
+		ciHeldLookups = met.NewHistogram("envoy_ci_held_lookup_seconds", "Seconds a CI answer that names no pull request took to find the records of its commit, by result: level (the listener's copy was up to date), leader (the records were read from the stream's leader) or unanswered (the leader did not answer in time)", []float64{0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 4})
 		ciLegacyHeld = met.NewGauge("envoy_ci_legacy_records_held", "CI records a head-gated listener left unsettled that the summary loop's last pass held back")
 	}
 	registerListGauges(met, &v1Deps)

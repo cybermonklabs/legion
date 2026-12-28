@@ -592,8 +592,9 @@ A check that needs the bucket or sign-in asserts `files: true` or `signin: true`
 
 - `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
   failed, every 2 minutes. It asks again for a delivery that fails again, after 2 minutes at first
-  and at most an hour later each time, for 72 hours. Then it gives the delivery up, which it logs at
-  ERROR as `webhook delivery expired undelivered` and counts in
+  and at most an hour later each time, for 72 hours. Then, or once GitHub no longer has the delivery,
+  it gives the delivery up, which it logs at ERROR as `webhook delivery expired undelivered` and
+  counts in
   `envoy_dispatch_webhook_deliveries_expired_total`, labelled `event`.
 - `architecture_import`: the import of the enabled architecture sources, every 5 minutes. While a
   server runs the delivery intake, a pass leaves out a source whose latest sync succeeded within

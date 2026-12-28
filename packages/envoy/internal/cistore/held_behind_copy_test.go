@@ -45,12 +45,28 @@ func connectOwnNATS(t *testing.T) *natsgo.Conn {
 	return conn
 }
 
+func connectWithNoReadLimit(t *testing.T) *natsgo.Conn {
+	t.Helper()
+	_, url := testnats.Start(t)
+	return bustest.Client(t, url, bus.WithBucketReadTimeout(time.Hour)).Connection()
+}
+
 type copyGate struct {
 	ciCache
 	held    sync.RWMutex
 	reached chan string
-	stalled atomic.Bool
+	silence atomic.Pointer[leaderSilence]
 	asked   chan struct{}
+}
+
+type leaderSilence struct {
+	first, last int32
+	questions   atomic.Int32
+}
+
+func (s *leaderSilence) covers() bool {
+	question := s.questions.Add(1)
+	return s.first <= question && (s.last == 0 || question <= s.last)
 }
 
 func (g *copyGate) Apply(entry kvwatch.Entry, read kvwatch.Read) {
@@ -68,7 +84,7 @@ func gateCopy(t *testing.T, s *Store) *copyGate {
 	base := s.watcher.KV()
 	s.watcher.Stop()
 	gate := &copyGate{ciCache: ciCache{s}, reached: make(chan string, 1), asked: make(chan struct{}, 1)}
-	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(base.Legacy(), base.WatchHandle(), askedStreams{base.Streams(), &gate.stalled, gate.asked}), gate)
+	s.watcher = kvwatch.New("cistore", bus.NewKeyValue(base.Legacy(), base.WatchHandle(), askedStreams{base.Streams(), gate}), gate)
 	s.watcher.Start()
 	if err := s.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the gated copy's first read: %v", err)
@@ -103,8 +119,13 @@ func (g *copyGate) awaitUnapplied(t *testing.T, h head) {
 
 func (g *copyGate) unanswered(t *testing.T, fake *clocktest.Fake, write func(context.Context) error) error {
 	t.Helper()
-	g.stalled.Store(true)
-	defer g.stalled.Store(false)
+	return g.during(t, &leaderSilence{first: 1}, fake, write)
+}
+
+func (g *copyGate) during(t *testing.T, silence *leaderSilence, fake *clocktest.Fake, write func(context.Context) error) error {
+	t.Helper()
+	g.silence.Store(silence)
+	defer g.silence.Store(nil)
 	answered := make(chan error, 1)
 	go func() { answered <- write(asking(t.Context())) }()
 	testwait.Receive(t, "the stream's leader to be asked", g.asked)
@@ -120,27 +141,20 @@ func asking(ctx context.Context) context.Context {
 
 type askedStreams struct {
 	jetstream.JetStream
-	stalled *atomic.Bool
-	asked   chan struct{}
+	gate *copyGate
 }
 
 func (a askedStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
-	if ctx.Value(askingKey{}) == nil {
+	silence := a.gate.silence.Load()
+	if ctx.Value(askingKey{}) == nil || silence == nil || !silence.covers() {
 		return a.JetStream.Stream(ctx, name)
 	}
-	said := func() {
-		select {
-		case a.asked <- struct{}{}:
-		default:
-		}
+	select {
+	case a.gate.asked <- struct{}{}:
+	default:
 	}
-	if a.stalled.Load() {
-		said()
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}
-	defer said()
-	return a.JetStream.Stream(ctx, name)
+	<-ctx.Done()
+	return nil, ctx.Err()
 }
 
 const heldSuite = "23001"
@@ -355,7 +369,7 @@ func TestAHeadWhoseRunningCheckComesBeforeTheCopyHoldsItsRecordIsNotSettled(t *t
 func TestAResultWhoseLeaderDoesNotAnswerIsWrittenOntoTheKnownRecordAndRefused(t *testing.T) {
 	t.Parallel()
 	fake := standingFake()
-	s := openStore(t, connectOwnNATS(t), WithClock(fake))
+	s := openStore(t, connectWithNoReadLimit(t), WithClock(fake))
 	gate := gateCopy(t, s)
 	for i, kind := range heldResults(head{}) {
 		h := head{"example-org", "example-repo", fmt.Sprint(3000 + i), fmt.Sprintf("%040x", 0x7300+i)}
@@ -379,6 +393,76 @@ func TestAResultWhoseLeaderDoesNotAnswerIsWrittenOntoTheKnownRecordAndRefused(t 
 				t.Fatalf("the result sent again wrote the record again, revision %d after %d", after, before)
 			}
 		})
+	}
+}
+
+func TestTheTimeForTheLeaderAlsoEndsTheReadOfTheCommitsRecords(t *testing.T) {
+	t.Parallel()
+	fake := standingFake()
+	s := openStore(t, connectWithNoReadLimit(t), WithClock(fake))
+	gate := gateCopy(t, s)
+	h := head{"example-org", "example-repo", "31", fmt.Sprintf("%040x", 0x7401)}
+	release := gate.hold(t)
+	recordBuild(t, s, h)
+	gate.awaitUnapplied(t, h)
+	err := gate.during(t, &leaderSilence{first: 2}, fake, func(ctx context.Context) error {
+		_, err := s.RecordHeld(ctx, heldRun(h.owner, h.repo, h.sha))
+		return err
+	})
+	if err == nil || errors.Is(err, bus.ErrRefused) {
+		t.Fatalf("a leader that named its revision and then fell silent answered %v, want an error that has the delivery sent again", err)
+	}
+	release()
+	awaitRowAtStored(t, s, h)
+}
+
+func TestASilentLeaderIsAnsweredBeforeARecordPastItsBounds(t *testing.T) {
+	t.Parallel()
+	fake := standingFake()
+	s := openStore(t, connectWithNoReadLimit(t), WithClock(fake))
+	gate := gateCopy(t, s)
+	sha := fmt.Sprintf("%040x", 0x7402)
+	full, other := head{"example-org", "example-repo", "32", sha}, head{"example-org", "example-repo", "33", sha}
+	name := func(i int) string { return fmt.Sprintf("%s%04d", strings.Repeat("<", 2044), i) }
+	var refused error
+	for i := 0; i < 200 && refused == nil; i++ {
+		refused = recordCheck(s, full.owner, full.repo, full.number, sha, name(i), strconv.Itoa(1000+i),
+			"https://example-host/runs/"+strconv.Itoa(1000+i), "completed", "success", "2026-12-17T03:00:00Z")
+	}
+	if !errors.Is(refused, bus.ErrTooLarge) {
+		t.Fatalf("filling the record answered %v, want a check past its bound refused with bus.ErrTooLarge", refused)
+	}
+	waitCached(t, s, full.key(), func(st State) bool { return st.Overflowed })
+	recordBuild(t, s, other)
+	awaitRowAtStored(t, s, other)
+	big := heldRun(full.owner, full.repo, sha)
+	big.CheckName, big.CheckRunID = name(900), 4000
+	err := gate.unanswered(t, fake, func(ctx context.Context) error {
+		_, err := s.RecordHeld(ctx, big)
+		return err
+	})
+	if err == nil || errors.Is(err, bus.ErrTooLarge) {
+		t.Fatalf("a silent leader beside a full record answered %v, want the leader's error: the route answers 200 to a full record's", err)
+	}
+	if run := getState(t, s, other.owner, other.repo, other.number, sha).Checks[contracts.CheckNameKey(big.CheckName)]; run.CheckRunID != 4000 {
+		t.Fatalf("the record with room holds %+v, want run 4000", run)
+	}
+}
+
+func TestTheAttemptOfAJobWithNoRecordIsKeptWhereTheLeaderAnswersLate(t *testing.T) {
+	t.Parallel()
+	fake := standingFake()
+	s := openStore(t, connectWithNoReadLimit(t), WithClock(fake))
+	gate := gateCopy(t, s)
+	h := head{"example-org", "example-repo", "34", fmt.Sprintf("%040x", 0x7403)}
+	if err := gate.during(t, &leaderSilence{first: 1, last: 1}, fake, func(ctx context.Context) error {
+		return s.NoteJobAttempt(ctx, contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 100, Attempt: 2})
+	}); err != nil {
+		t.Fatalf("the attempt of a job whose commit has no record answered %v, want none: it is kept for the record", err)
+	}
+	recordBuild(t, s, h)
+	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); st.JobAttempts[100] != 2 {
+		t.Fatalf("the record made later holds the attempts %v, want job 100 in attempt 2", st.JobAttempts)
 	}
 }
 
@@ -695,7 +779,7 @@ func TestDeliveriesThatWaitForTheLeaderLeaveRoomForOneThatNamesItsPullRequest(t 
 	fake := standingFake()
 	s := openStore(t, connectOwnNATS(t), WithClock(fake))
 	gate := gateCopy(t, s)
-	gate.stalled.Store(true)
+	gate.silence.Store(&leaderSilence{first: 1})
 
 	bodies := bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil)
 	handler := webhook.GitHubHandler("s", "@legion", "", &heldRoutePublisher{}, s, bodies)

@@ -18,23 +18,27 @@ type stalledStore struct {
 	failingStore
 	mu       sync.Mutex
 	stalled  bool
+	until    time.Time
 	bound    time.Duration
-	refused  int
+	late     int
 	recorded map[uint64]int
 }
 
 func (s *stalledStore) RecordHeld(ctx context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if !s.stalled {
+	until, bounded := ctx.Deadline()
+	switch {
+	case !s.stalled:
 		s.stalled = true
-		if until, bounded := ctx.Deadline(); bounded {
-			s.bound = time.Until(until)
+		if bounded {
+			s.until, s.bound = until, time.Until(until)
 			<-ctx.Done()
 		}
+	case until.Equal(s.until):
+		s.late++
 	}
 	if err := ctx.Err(); err != nil {
-		s.refused++
 		return nil, err
 	}
 	s.recorded[observation.CheckRunID]++
@@ -42,7 +46,7 @@ func (s *stalledStore) RecordHeld(ctx context.Context, observation contracts.CIO
 }
 
 // A store that holds up the first answer of a batch uses up the batch's time. The answers behind it
-// go back to the stream with it, and each is folded once the stream hands it out again.
+// go back to the stream untried, and each is folded once the stream hands it out again.
 func TestTheRepairAnswersABatchDoesNotReachAreFoldedLater(t *testing.T) {
 	t.Parallel()
 	client := setupTestNATS(t)
@@ -82,8 +86,8 @@ func TestTheRepairAnswersABatchDoesNotReachAreFoldedLater(t *testing.T) {
 	})
 	cancel()
 	testwait.Receive(t, "the loop to end", done)
-	if store.bound <= 0 || store.bound > batch || store.refused != answers {
-		t.Fatalf("the first batch had %v and handed back %d answers, want at most %v and all %d", store.bound, store.refused, batch, answers)
+	if store.bound <= 0 || store.bound > batch || store.late != 0 {
+		t.Fatalf("the first batch had %v and tried %d answers past its end, want at most %v and none", store.bound, store.late, batch)
 	}
 	for id, times := range store.recorded {
 		if times != 1 {

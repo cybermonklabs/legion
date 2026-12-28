@@ -103,21 +103,21 @@ type Progress struct {
 	LastSeq  uint64
 }
 
-// Level asks the stream's leader how far the bucket is, and is whether the copy had applied that much
-// before it asked. A level copy has applied the newest revision of every key the bucket held when the
-// leader answered: a read begins at nothing applied, and gives the keys in the order of their
-// revisions. A copy that only comes to the leader's number after the answer says less: a bucket keeps
-// one revision of a key, so a copy that catches up passes over a key written again meanwhile until it
-// comes to the new revision.
+// Level asks the stream's leader how far the bucket is, and is whether the copy followed the bucket
+// and had applied that much before it asked. A level copy has applied the newest revision of every key
+// the bucket held when the leader answered: a read begins at nothing applied, and gives the keys in
+// the order of their revisions. A copy that only comes to the leader's number after the answer says
+// less: a bucket keeps one revision of a key, so a copy that catches up passes over a key written
+// again meanwhile until it comes to the new revision.
 func (w *Watcher) Level(ctx context.Context) (bool, error) {
 	w.mu.RLock()
-	stream, applied := w.stream, w.applied
+	following, stream, applied := w.following, w.stream, w.applied
 	w.mu.RUnlock()
 	state, err := w.KV().ReadStreamState(ctx)
 	if err != nil {
 		return false, err
 	}
-	return state.FromLeader && state.Created.Equal(stream) && state.LastSeq <= applied, nil
+	return following && state.FromLeader && state.Created.Equal(stream) && state.LastSeq <= applied, nil
 }
 
 func (w *Watcher) WaitCaughtUp(ctx context.Context, bound time.Duration) (Progress, error) {

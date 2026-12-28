@@ -578,7 +578,7 @@ func WithSummaryObserver(observer SummaryObserver) Option {
 // WithHeldLookups observes in lookups each look for the records of a commit that an answer names with
 // no pull request (RecordHeld), by its seconds and by result: level, the copy was up to date and its
 // records were taken; leader, the records were read from the stream's leader; unanswered, the leader
-// did not answer, and the webhook route answers 503.
+// did not answer in time.
 func WithHeldLookups(lookups *metrics.Histogram) Option {
 	return func(o *openOpts) { o.heldLookups = lookups }
 }
@@ -1625,10 +1625,10 @@ const mergeBotRunMarked = "merge bot run marked"
 // record of the commit (kvwatch.Level), and for any other the commit's records are read from the
 // leader. Both take at most heldLeaderWait, 2 s of the 10 s GitHub gives a delivery
 // (https://docs.github.com/en/webhooks/using-webhooks/best-practices-for-using-webhooks#respond-within-10-seconds):
-// the write that follows may take RecordWait. Where the leader does not answer, the observation is
-// written onto the records the copy names and RecordHeld answers the leader's error, which the
-// webhook route answers 503, so the delivery comes again and reaches the records the copy did not
-// name. An observation a record already has changes nothing of it.
+// the write onto each record that follows may take RecordWait. Where the leader does not answer, the
+// observation is written onto the records the copy names and RecordHeld answers the leader's error,
+// which the webhook route answers 503, so the delivery comes again and reaches the records the copy
+// did not name. An observation a record already has changes nothing of it.
 //
 // A record past its bounds refuses the observation (bus.ErrTooLarge), as it refuses every
 // observation it has not seen: that is the record's own outcome, and the write goes on to the

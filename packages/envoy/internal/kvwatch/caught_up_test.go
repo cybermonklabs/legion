@@ -1,9 +1,14 @@
 package kvwatch_test
 
 import (
+	"context"
 	"errors"
 	"math"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -95,6 +100,64 @@ func TestWaitCaughtUpRefusesAStreamReadAnotherCopyAnswered(t *testing.T) {
 			progress, err := w.WaitCaughtUp(testwait.Context(t), 0)
 			if !errors.Is(err, kvwatch.ErrNotFromLeader) || progress.CaughtUp {
 				t.Fatalf("WaitCaughtUp = %+v, %v on a stream read another copy answered; want ErrNotFromLeader and not caught up", progress, err)
+			}
+		})
+	}
+}
+
+type laterStreams struct {
+	jetstream.JetStream
+	later atomic.Pointer[jetstream.JetStream]
+}
+
+func (s *laterStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	if later := s.later.Load(); later != nil {
+		return (*later).Stream(ctx, name)
+	}
+	return s.JetStream.Stream(ctx, name)
+}
+
+func TestACopyIsLevelOnlyWhileItFollowsTheStreamItsLeaderAnswersFor(t *testing.T) {
+	t.Parallel()
+	type row struct {
+		name   string
+		change func(*kvwatch.Watcher, *laterStreams)
+		level  bool
+	}
+	answeredFrom := func(by func(jetstream.JetStream) jetstream.JetStream) func(*kvwatch.Watcher, *laterStreams) {
+		return func(_ *kvwatch.Watcher, streams *laterStreams) {
+			later := by(streams.JetStream)
+			streams.later.Store(&later)
+		}
+	}
+	rows := []row{
+		{"nothing changed", func(*kvwatch.Watcher, *laterStreams) {}, true},
+		{"the copy lost its connection", func(w *kvwatch.Watcher, _ *laterStreams) { w.Disconnected() }, false},
+		{"a bucket made again under the name", answeredFrom(func(js jetstream.JetStream) jetstream.JetStream {
+			return createdAs{JetStream: js, created: time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)}
+		}), false},
+	}
+	for _, answered := range notLeaderAnswers {
+		rows = append(rows, row{answered.name, answeredFrom(func(js jetstream.JetStream) jetstream.JetStream {
+			return answeredBy{JetStream: js, cluster: answered.cluster}
+		}), false})
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, kv := bucket(t, testnats.URL(t))
+			putKeys(t, kv, "one")
+			streams := &laterStreams{JetStream: kv.Streams()}
+			w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), streams), newSeen(), kvwatch.WithStreamProbeInterval(0))
+			t.Cleanup(w.Stop)
+			w.Start()
+			eventually(t, "the first read's completion", w.Following)
+			if level, err := w.Level(testwait.Context(t)); err != nil || !level {
+				t.Fatalf("Level = %t, %v once the copy has read the bucket, want true", level, err)
+			}
+			row.change(w, streams)
+			if level, err := w.Level(testwait.Context(t)); err != nil || level != row.level {
+				t.Fatalf("Level = %t, %v, want %t", level, err, row.level)
 			}
 		})
 	}
