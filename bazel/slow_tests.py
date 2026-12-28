@@ -268,16 +268,15 @@ def found_reports(dirs, bep=None, targets=None):
     return {target: dict(found) for target, found in reports.items() if found}, bare
 
 
+COLLECTOR_DIRS = ("failed-tests", "test-reports")  # the directories ci's collector fills, below its BEP_DIR
+
+
 def collected_by_ci(top):
-    """Whether ci's collector filled the directory: the test-xml-index.json it writes beside the
-    directories it fills (.github/workflows/ci.yaml) names a report in this one. A sibling directory
-    that the index does not name may hold another tree."""
-    try:
-        index = json.loads((top.parent / "test-xml-index.json").read_text())
-    except (OSError, ValueError):
-        return False
-    return isinstance(index, dict) and any(isinstance(path, str) and Path(path).parts[:1] == (top.name,)
-                                           for path in index.values())
+    """Whether ci's collector filled the directory: one of the two it fills (.github/workflows/ci.yaml,
+    `root = dest / ...`), beside the test-xml-index.json it writes there. The index's entries are not
+    read: identical reports share a cache address, so one entry may stand for copies in both. A raw
+    directory beside the index has another name and keeps its own layout."""
+    return top.name in COLLECTOR_DIRS and (top.parent / "test-xml-index.json").is_file()
 
 
 def read_bep(path):
