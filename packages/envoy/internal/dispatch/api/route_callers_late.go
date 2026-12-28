@@ -15,10 +15,14 @@ import (
 
 func (s *server) gateCallerRuleLate(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	facts := callerKindFactsOf(route.Caller.Kind)
+	lateRefuses := facts.lateRefuses
+	if facts.lateRefusesUnlisted {
+		lateRefuses = outsideServiceList(facts.services, lateRefuses)
+	}
 	var gate func(http.HandlerFunc) http.HandlerFunc
 	switch {
-	case facts.lateRefuses != nil:
-		return s.refusingGate(route, facts.lateRefuses, next)
+	case lateRefuses != nil:
+		return s.refusingGate(route, lateRefuses, next)
 	case facts.lateGate != nil:
 		gate = func(next http.HandlerFunc) http.HandlerFunc { return facts.lateGate(s, route, next) }
 	case facts.ownSession && !route.decoded():
