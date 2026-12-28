@@ -70,7 +70,7 @@ func (s *startedSink) Flush() {
 // after the sign-in ended, once the stream returned. Nor does one come while the header is: it would
 // go out with the frame that follows the question, and a client can hold it back by its body's end.
 // The next question comes soon enough to end a going stream within revokedWithin of a revoke, although
-// the process may keep the sign-in for identity.IdentityCacheTTL of it.
+// the process may keep a broker's answer for brokerAnswerHolds of it, longer than it keeps a sign-in.
 //
 // Controls: a stream that asks nothing is open until its run ends; the command run's stream that
 // asks before its frames alone never asks while its run says nothing, and one that asks at each
@@ -79,8 +79,8 @@ func (s *startedSink) Flush() {
 // a read sends them all; one that asks no more once it holds a withdrawal, or before a keepalive,
 // sends that; a command run's that flushes once for all the frames of a read holds the first while it
 // asks for the second; one that flushes its header with its first frame holds the header at its
-// first question; and an answer's or a command run's that asks every six seconds outlives a revoke by
-// more than revokedWithin.
+// first question; and an answer's or a command run's that asks every three seconds outlives a
+// broker token's revoke by more than revokedWithin.
 func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 	t.Parallel()
 	type stream struct {
@@ -230,7 +230,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 			_, served := open(t, s, signIn, func() {})
 			waits.AwaitArmed(t, "the stream's waits, its next question's among them", row.waits)
 			signIn.ended.Store(true)
-			waits.Advance(revokedWithin - identity.IdentityCacheTTL)
+			waits.Advance(revokedWithin - brokerAnswerHolds())
 			testwait.Receive(t, "the stream to end at a question within that time", served)
 		})
 	}
