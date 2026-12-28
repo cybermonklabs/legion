@@ -11,7 +11,14 @@ import {
   writeVarUint,
   writeVarUint8Array,
 } from "lib0/encoding";
+import {
+  compiledSchemaCreatable as creatable,
+  compiledBlockSchema as manifest,
+} from "../../web/src/features/doc/schema";
 import * as wire from "../tools/raw-document-socket";
+import { type RegistryPhase, type RegistryRead, UnknownEvidence } from "./production-read-evidence";
+import { productionReadIssue } from "./production-read-issue";
+import { fixtureRegistryEvidence } from "./production-registry.fixture";
 import { fixtureRoute, fixtureRouteSha256 } from "./production-route.fixture";
 
 const fault = process.env.COMMAND_ONE_FIXTURE;
@@ -91,6 +98,7 @@ const server = Bun.serve({
         sign_in_required: false,
       });
     }
+    if (url.pathname === "/api/v1/schema/blocks") return Response.json(manifest);
     if (url.pathname === "/api/v1/issues" && method === "POST") {
       const { project, title } = (await request.json()) as { project: string; title: string };
       const ordinal = documents.length + 1;
@@ -243,9 +251,17 @@ class FixturePage extends EventEmitter {
     this.doc = doc;
     if (!this.socket) {
       this.socket = Object.assign(new EventEmitter(), {
-        url: () => `${origin}/ws/doc/${doc.id}?delete_count=0&web_capabilities=document-delete`,
+        url: () =>
+          `${origin}/ws/doc/${doc.id}?delete_count=${doc.count}&web_capabilities=document-delete&schema_version=${manifest.version}&schema_creatable=${creatable}`,
       });
       this.emit("websocket", this.socket);
+      events.push({ action: "authenticate", surface: doc.surface });
+      this.socket.emit("framereceived", {
+        payload: frame(doc.id, MessageType.Auth, (encoder) => {
+          writeVarUint(encoder, 2);
+          writeVarString(encoder, "read-write");
+        }),
+      });
     }
   }
   getByRole(role: string) {
@@ -325,6 +341,20 @@ class FixturePage extends EventEmitter {
 const realOS = { ...os };
 mock.module("node:os", () => ({ ...realOS, hostname: () => fixtureRoute.kube.host }));
 mock.module("./production-route-pin", () => ({ productionRouteSha256: fixtureRouteSha256 }));
+mock.module("./production-read", () => ({
+  readRegistryForPhase: async (
+    runId: string,
+    phase: RegistryPhase,
+    served: RegistryRead["served"]
+  ) => {
+    events.push({ action: phase });
+    if (fault === "denied-registry")
+      throw new UnknownEvidence("registry fixture denied the SELECT");
+    const evidence = fixtureRegistryEvidence(runId, origin, productionReadIssue, phase, served);
+    if (fault === "late-registry") evidence.requestedAt = evidence.capturedAt - 60_000;
+    return evidence;
+  },
+}));
 mock.module(import.meta.resolve("@playwright/test"), () => ({
   expect: () => ({
     toContainText: async () => {},
@@ -361,9 +391,9 @@ mock.module(import.meta.resolve("../kept-edits"), () => ({
 mock.module(import.meta.resolve("../tools/raw-document-socket"), () => ({
   ...wire,
   rawDocumentSocket: async (_origin: string, _bearer: string, url: URL) =>
-    url.searchParams.has("schema_version")
-      ? { status: 409, code: "EARLIER_PAGE_REFUSED", sent: false, writeReceipts: [] }
-      : { status: 101, closeCode: 4410, sent: false, writeReceipts: [] },
+    url.searchParams.has("web_capabilities")
+      ? { status: 101, closeCode: 4410, sent: false, writeReceipts: [] }
+      : { status: 409, code: "EARLIER_PAGE_REFUSED", sent: false, writeReceipts: [] },
 }));
 
 // The spec registers its test as soon as it loads, so install the test doubles first.

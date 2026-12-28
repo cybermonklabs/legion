@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { type SpawnSyncReturns, spawnSync } from "node:child_process";
+import { execFileSync, type SpawnSyncReturns, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
@@ -38,6 +38,9 @@ import {
   type UpdateRange,
 } from "./production-read-evidence";
 import { splitPsqlOutput } from "./production-read-fence";
+import { productionReadIssue } from "./production-read-issue";
+import { fixtureRegistryEvidence } from "./production-registry.fixture";
+import { writeS2MergeFixture } from "./production-route.fixture";
 
 const page = "a0000000-0000-4000-8000-000000000001";
 const cli = "b0000000-0000-4000-8000-000000000002";
@@ -688,14 +691,51 @@ for (const [name, change] of [
 
 const stagingCommit = "b".repeat(40);
 const stagingImage = `sha256:${"2".repeat(64)}`;
+const deploymentScenario = run();
+const deploymentOrigin = "https://dispatch.staging.example";
 const stagingFleet = {
-  ...run(),
-  origin: "https://dispatch.staging.example",
+  ...deploymentScenario,
+  origin: deploymentOrigin,
+  documents: deploymentScenario.documents.map((doc) => ({
+    ...doc,
+    registry: [
+      fixtureRegistryEvidence(
+        deploymentScenario.runId,
+        deploymentOrigin,
+        productionReadIssue,
+        `${doc.path}-step-1`,
+        undefined,
+        doc.artifactId
+      ),
+      fixtureRegistryEvidence(
+        deploymentScenario.runId,
+        deploymentOrigin,
+        productionReadIssue,
+        `${doc.path}-step-1-second`,
+        undefined,
+        doc.artifactId
+      ),
+      fixtureRegistryEvidence(
+        deploymentScenario.runId,
+        deploymentOrigin,
+        productionReadIssue,
+        `${doc.path}-step-3`,
+        undefined,
+        doc.artifactId
+      ),
+    ],
+  })) as Scenario["documents"],
   mode: "deployment",
   deployment: {
     releases: {
       s1: { tag: "legion-envoy-v1.0.0", digest: `sha256:${"1".repeat(64)}` },
-      s2: { tag: "legion-envoy-v2.0.0", digest: stagingImage, commit: stagingCommit },
+      s2: {
+        tag: "legion-envoy-v2.0.0",
+        digest: stagingImage,
+        commit: stagingCommit,
+        mergeCommit: stagingCommit,
+      },
+      served: { commit: stagingCommit, digest: stagingImage },
     },
     health: {
       commit: stagingCommit,
@@ -716,15 +756,73 @@ const stagingFleet = {
   },
 } satisfies Scenario;
 
-function decodeStagingFleet(scenario: Scenario, decoderMode = "deployment") {
-  const raw = output(...scenario.documents.flatMap((doc) => rows(doc)));
-  const framed = Buffer.from(framedExport(raw, fixtureFence(scenario)));
-  const saved = JSON.stringify(scenario);
-  const request = requestFor(scenario, digest(saved), "TEST-3");
-  const { outputSlug, requestRef, outputRef } = namesFor(request, 1);
-  const sql = sqlFor(scenario);
+function decodeStagingFleet(
+  scenario: Scenario,
+  decoderMode = "deployment",
+  ancestry?: "descendant" | "ancestor" | "forged-merge"
+) {
   const directory = mkdtempSync(join(tmpdir(), "safe-delete-staging-"));
+  let releaseEnv: NodeJS.ProcessEnv = {};
   try {
+    if (ancestry !== undefined) {
+      const git = (...args: string[]) =>
+        execFileSync("git", args, { cwd: directory, encoding: "utf8", input: "" }).trim();
+      git("init", "--quiet");
+      const tree = git("mktree");
+      const commit = (subject: string, ...parents: string[]) =>
+        git(
+          "-c",
+          "user.name=fixture",
+          "-c",
+          "user.email=fixture@example.invalid",
+          "-c",
+          "commit.gpgsign=false",
+          "commit-tree",
+          tree,
+          ...parents.flatMap((parent) => ["-p", parent]),
+          "-m",
+          subject
+        );
+      const before = commit("before S2");
+      const merge = commit("S2 merge", before);
+      const after = commit("later release", merge);
+      const served = ancestry === "descendant" ? after : before;
+      const recordedMerge = ancestry === "forged-merge" ? before : merge;
+      writeS2MergeFixture(directory, merge);
+      releaseEnv = {
+        PATH: `${directory}:${process.env.PATH ?? ""}`,
+        DISPATCH_CHECK_S2_MERGE_COMMIT: recordedMerge,
+        DISPATCH_CHECK_S1_TAG: stagingFleet.deployment.releases.s1.tag,
+        DISPATCH_CHECK_S1_DIGEST: stagingFleet.deployment.releases.s1.digest,
+        DISPATCH_CHECK_S2_TAG: stagingFleet.deployment.releases.s2.tag,
+        DISPATCH_CHECK_S2_COMMIT: merge,
+        DISPATCH_CHECK_S2_DIGEST: stagingImage,
+        DISPATCH_CHECK_SERVED_COMMIT: served,
+        DISPATCH_CHECK_SERVED_DIGEST: stagingImage,
+      };
+      const { deployment } = stagingFleet;
+      const health = structuredClone(deployment.health);
+      health.commit = health.fleet_commit = served;
+      for (const pod of health.fleet_pods) pod.commit = served;
+      scenario = {
+        ...scenario,
+        deployment: {
+          ...deployment,
+          health,
+          releases: {
+            ...deployment.releases,
+            s2: { ...deployment.releases.s2, mergeCommit: recordedMerge, commit: merge },
+            served: { ...deployment.releases.served, commit: served },
+          },
+        },
+      };
+    }
+    const raw = output(...scenario.documents.flatMap((doc) => rows(doc)));
+    const framed = Buffer.from(framedExport(raw, fixtureFence(scenario)));
+    const saved = JSON.stringify(scenario);
+    const request = requestFor(scenario, digest(saved), "TEST-3");
+    const { outputSlug, requestRef, outputRef } = namesFor(request, 1);
+    const sql = sqlFor(scenario);
     const save = (name: string, content: string | Uint8Array) =>
       writeFileSync(join(directory, name), content, { mode: 0o600 });
     save("scenario.json", saved);
@@ -754,7 +852,13 @@ function decodeStagingFleet(scenario: Scenario, decoderMode = "deployment") {
       process.execPath,
       [fileURLToPath(new URL("./decode-updates.ts", import.meta.url)), "--from-artifact"],
       {
-        env: { ...process.env, DISPATCH_CHECK_DIR: directory, DISPATCH_CHECK_MODE: decoderMode },
+        cwd: ancestry === undefined ? undefined : directory,
+        env: {
+          ...process.env,
+          ...releaseEnv,
+          DISPATCH_CHECK_DIR: directory,
+          DISPATCH_CHECK_MODE: decoderMode,
+        },
         encoding: "utf8",
       }
     );
@@ -776,11 +880,15 @@ function stagingSmoke(flag: "on" | "project:SDCHECK"): Scenario {
         document_delete: flag,
         fleet_pods: health.fleet_pods.map((pod) => ({ ...pod, document_delete: flag })),
       },
-      releases,
+      releases: {
+        s1: releases.s1,
+        s2: { tag: releases.s2.tag, digest: releases.s2.digest, commit: releases.s2.commit },
+      },
       kubernetes: { context: "none", skipped: true },
     },
     documents: source.documents.map((doc, index) => ({
       ...doc,
+      registry: undefined,
       issueKey: `SDCHECK-${index + 1}`,
       storage: "NOT_RUN",
       checks: [
@@ -979,10 +1087,53 @@ test("production refuses the staging record before requesting or decoding the re
   }
 });
 
-test("staging fleet passes when every pod matches the selected S2 release", () => {
-  const decoded = decodeStagingFleet(stagingFleet);
+test("the decoder accepts a later release when every pod serves it", () => {
+  const decoded = decodeStagingFleet(stagingFleet, "deployment", "descendant");
   expect(decoded.status, decoded.stderr).toBe(0);
   expect(decoded.stdout.trim()).toBe("PASS");
+});
+
+test("the decoder rejects a release before the S2 merge even when every pod matches", () => {
+  const decoded = decodeStagingFleet(stagingFleet, "deployment", "ancestor");
+  expect(decoded.status, decoded.stderr).toBe(3);
+  expect(decoded.stderr).toContain("the selected release does not contain the S2 merge");
+});
+
+test("the decoder rejects an earlier fleet recorded with a forged S2 merge", () => {
+  const decoded = decodeStagingFleet(stagingFleet, "deployment", "forged-merge");
+  expect(decoded.status, decoded.stderr).toBe(3);
+  expect(decoded.stderr).toContain("the recorded S2 merge does not match the merged pull request");
+});
+
+test("the scenario rejects a registry artifact with the wrong controller digest", () => {
+  const scenario = structuredClone(stagingFleet);
+  const evidence = scenario.documents[0].registry?.[0];
+  if (evidence === undefined) throw new Error("fixture lacks its first registry receipt");
+  evidence.artifactSha256 =
+    evidence.artifactSha256 === "a".repeat(64) ? "b".repeat(64) : "a".repeat(64);
+  expect(() => readScenario(scenario)).toThrow(
+    "controller artifact does not match its saved digest"
+  );
+});
+
+test("the scenario rejects registry evidence recorded for a different browser document", () => {
+  const scenario = structuredClone(stagingFleet);
+  const socket = scenario.documents[0].registry?.[0].socket;
+  if (socket === undefined) throw new Error("fixture lacks its browser socket");
+  socket.artifactId = scenario.documents[1].artifactId;
+  expect(() => readScenario(scenario)).toThrow("is missing its verified browser socket");
+});
+
+test("the scenario rejects a browser socket opened after its registry read window", () => {
+  const scenario = structuredClone(stagingFleet);
+  const evidence = scenario.documents[0].registry?.[0];
+  const socket = evidence?.socket;
+  if (evidence === undefined || socket === undefined) {
+    throw new Error("fixture lacks its first registry receipt and browser socket");
+  }
+  evidence.requestedAt = socket.observedAt - 15_000;
+  evidence.capturedAt = socket.observedAt - 500;
+  expect(() => readScenario(scenario)).toThrow("registry evidence is too old");
 });
 
 test("production rejects a global flag despite a matching observed fleet", () => {
@@ -1058,20 +1209,20 @@ const badFleetCases: [string, (deployment: StagingDeployment) => void, string][]
   [
     "the release commit is missing",
     ({ releases }) => {
-      Reflect.deleteProperty(releases.s2, "commit");
+      Reflect.deleteProperty(releases.served, "commit");
     },
-    "S2 release commit",
+    "selected release commit",
   ],
   [
     "the release commit is abbreviated",
     ({ releases, health }) => {
       const short = "b".repeat(7);
-      releases.s2.commit = short;
+      releases.served.commit = short;
       health.commit = short;
       health.fleet_commit = short;
       for (const pod of health.fleet_pods) pod.commit = short;
     },
-    "S2 release commit",
+    "selected release commit",
   ],
   [
     "the health roster omits a pod",
