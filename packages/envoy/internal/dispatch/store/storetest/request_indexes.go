@@ -331,12 +331,12 @@ func judgeRequestStatements(ctx context.Context, statements []requestStatement, 
 	}
 	again := func() (string, error) { return resolveOpenTiming(end, bounded, false) }
 	if _, err := createFrom(template, again, func(from string) error {
-		return adminExecUntil(end, bounded, cloneStatement(name, from), nil)
+		return adminExecUntil(end, bounded, cloneStatement(name, from))
 	}); err != nil {
 		return indexReport{}, fmt.Errorf("clone Open's template: %w", err)
 	}
 	defer dropDatabase(name)
-	if err := productionSettings(end, bounded, name, "the request index check's database", nil); err != nil {
+	if err := productionSettings(end, bounded, name, "the request index check's database"); err != nil {
 		return indexReport{}, err
 	}
 	connect, err := testdb.WithConnectEnd(databaseURL(shared.server, name), end, bounded)

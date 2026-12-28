@@ -45,13 +45,13 @@ func relayFrames(rig *privateRig, private *privateProjects) frameJudge {
 }
 
 func limitedMemberFrames(subject string, data []byte) frameVerdict {
-	_, _, frame := privateFrameProjects(payloadSession, bus.SessionMessage{Subject: subject, Data: data})
+	_, _, frame := privateFrameProjects(storedScope(payloadSession, subject, data))
 	return frame.project(data, func(string) bool { return true }, func() bool { return false }, func() bool { return false })
 }
 
 func edgeFrames(projects ...string) frameJudge {
 	return func(subject string, data []byte) frameVerdict {
-		return edgeFrameVerdict(nil, payloadSession, projects, subject, data)
+		return edgeFrameVerdict(nil, projects, storedScope(payloadSession, subject, data))
 	}
 }
 

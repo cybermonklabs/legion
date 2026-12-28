@@ -204,7 +204,7 @@ func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args 
 }
 
 func execDiscoveryWriteAsOwner(ctx context.Context, pool *store.Pool, rule store.OwnerRule, sql string, args ...any) error {
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := duty.BeginFenced(store.WithoutBeforeCommit(ctx), pool, pgx.TxOptions{})
 	if err != nil {
 		return err
 	}

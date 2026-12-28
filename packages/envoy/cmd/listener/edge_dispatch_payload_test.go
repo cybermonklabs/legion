@@ -511,7 +511,7 @@ func TestEdgeProjectsHiddenAttributionWithoutDroppingReadableEvents(t *testing.T
 				projects []string
 				hidden   bool
 			}{{[]string{"PUB"}, true}, {[]string{"PUB", "PRIV"}, false}} {
-				verdict := edgeFrameVerdict(nil, payloadSession, reader.projects, subject, data)
+				verdict := edgeFrameVerdict(nil, reader.projects, storedScope(payloadSession, subject, data))
 				if verdict.action != framePass {
 					t.Fatalf("readable %s was withheld: %+v", kind, verdict)
 				}
@@ -615,7 +615,7 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 			targeted := sent(t, issueEvent("PUB", kind, model.AskFollowerEventPayload{
 				AskID: "readable-ask", SessionID: private.ID, By: private,
 			}), map[string]any{"attempt": 1, "mode": "steer"}, "follower:steer", "")
-			verdict := edgeFrameVerdict(nil, payloadSession, []string{"PUB", "PRIV"}, own, targeted)
+			verdict := edgeFrameVerdict(nil, []string{"PUB", "PRIV"}, storedScope(payloadSession, own, targeted))
 			if verdict.action != frameDrop || verdict.reason != withheldDispatchProjectUnread {
 				t.Fatalf("targeted follower frame was admitted: %+v", verdict)
 			}
@@ -679,7 +679,7 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 										}
 										var verdict frameVerdict
 										if shared {
-											named, unread, frame := privateFrameProjects(payloadSession, bus.SessionMessage{Subject: subject, Data: data})
+											named, unread, frame := privateFrameProjects(storedScope(payloadSession, subject, data))
 											if unread != "" || !slices.Contains(named, "PUB") || frame.event == nil {
 												t.Fatalf("shared follower frame unread: named=%v unread=%s", named, unread)
 											}
@@ -687,7 +687,7 @@ func TestEdgeProjectsApprovalFollowerIdentitiesAndSummaries(t *testing.T) {
 												return project != "PRIV" || authorized
 											}, nil, nil)
 										} else {
-											verdict = edgeFrameVerdict(nil, payloadSession, projects, subject, data)
+											verdict = edgeFrameVerdict(nil, projects, storedScope(payloadSession, subject, data))
 										}
 										if verdict.action != framePass {
 											t.Fatalf("readable follower event withheld: %+v", verdict)
@@ -785,7 +785,7 @@ func TestEdgeProjectsApprovalFollowersCopiedIntoReplies(t *testing.T) {
 		if authorized {
 			projects = append(projects, "PRIV")
 		}
-		verdict := edgeFrameVerdict(nil, payloadSession, projects, subject, data)
+		verdict := edgeFrameVerdict(nil, projects, storedScope(payloadSession, subject, data))
 		if verdict.action != framePass {
 			t.Fatalf("readable approval reply withheld: %+v", verdict)
 		}
