@@ -637,6 +637,52 @@ fn with_nothing_changed_each_path_is_looked_at_once_in_a_run() {
     assert_eq!(engine.looked_again(), 0, "a path was looked at again: {ends:?}");
 }
 
+/// A record holds up to its first note that does not, and nothing after that note decides. `u` ran with its own code as 1, 2
+/// and 3, and each run read files of its own after it asked its code; its code is 4 now. The engine looks at no file of a
+/// record after the code that changed: it looks only at the files of the newest record, which it keeps to compare after the
+/// run. The reason why `u` runs is the same as when it looked at all.
+#[test]
+fn what_a_record_read_after_its_own_code_that_changed_is_not_looked_at() {
+    let scratch = Scratch::new();
+    const FILES: usize = 20;
+    for code in 1..=3 {
+        for file in 0..FILES {
+            scratch.write(&format!("read{code}/{file}"), "same");
+        }
+    }
+    let code = Cell::new(1);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        // The run reads more than this, so its asks are not all.
+        Question::Asks(_) => value(json!(Asks { asks: vec![own("code", "u")], complete: Complete::Unsaid })),
+        Question::Own(..) => found(&code.get().to_string()),
+        _ => yes(asked),
+    };
+    let run = |name: &str| {
+        scratch.write("u.out", &code.get().to_string());
+        let mut asked = vec![got(own("code", "u"), &code.get().to_string())];
+        asked.extend((0..FILES).map(|n| Asked::Alone(file(&format!("read{}/{n}", code.get())))));
+        with_path(done(name, asked), "text", "u.out")
+    };
+    let mut plugin = Closures::new(vec![unit("u")], answer, run);
+    for each in 1..=3 {
+        code.set(each);
+        let ends = scratch.drive(&mut plugin);
+        assert!(matches!(ends["u"], End::Ran(..)), "{ends:?}");
+    }
+    code.set(4);
+    let mut engine = scratch.engine(&mut plugin);
+    engine.share_looks();
+    let verdicts = engine.hold(&[unit("u")]).unwrap();
+    let why = match &verdicts[..] {
+        [Verdict::Run(Why::Changed { question, then, now, .. })] => (question.clone(), then.clone(), now.clone()),
+        other => panic!("{other:?}"),
+    };
+    let text = |text: &str| Answer::Found(text.to_owned());
+    assert_eq!(why, (own("code", "u"), text("3"), text("4")), "the reason is that of the newest record");
+    let looked = engine.paths_looked_at();
+    assert!(looked < 2 * FILES, "{looked} paths were looked at for {FILES} files of the newest record");
+}
+
 /// Contract draft 29: a new stamp with the same content is no change. Another environment that hard-links a file from the
 /// same cache, again and again while the unit is decided, changes the file's change time and nothing else: the unit is
 /// kept. Other bytes put in at the same place make it run, in this run or the next.
