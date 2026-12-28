@@ -2,8 +2,10 @@ package api
 
 import (
 	"context"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,9 +25,10 @@ import (
 // addressed to S, both attempts pending and naming no session.
 //
 // Another session T is refused each first: 403 ACCEPT_FORBIDDEN on the first post's accept, and
-// 403 REPLY_FORBIDDEN on the message and comment replies and error callbacks, leaving each attempt
-// unchanged. Then S's accept is taken (200, accepted by S), S's two replies are taken (201, sent
-// to S with the reply), and S's two error callbacks are taken (200, failed by S with the refusal).
+// 403 REPLY_FORBIDDEN on the message and comment replies and error callbacks, each refused error
+// callback leaving its attempt unchanged. Then S's accept is taken (200, accepted by S), S's two
+// replies are taken (201, sent to S with the reply), and S's two error callbacks are taken (200,
+// failed by S with the refusal).
 func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 	t.Parallel()
 	const addressee, other = "ses_release1_addressee", "ses_release1_other"
@@ -34,7 +37,7 @@ func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 	seed.exec(`alter table comments drop constraint comments_one_owner`)
 	accepted := seed.unpinnedCarriedDirectPost(addressee, "Take this as your turn.")
 	answered := seed.unpinnedCarriedDirectPost(addressee, "Please answer on the message side.")
-	mirrored := seed.unpinnedMirroredMessage(rig.issue, addressee)
+	mirrored := seed.unpinnedMirroredMessage(rig.issue, "session:"+addressee)
 
 	if response := acceptDelivery(t, rig.handler, accepted, 1, other); response.Code != http.StatusForbidden ||
 		responseCode(t, response) != "ACCEPT_FORBIDDEN" {
@@ -93,7 +96,7 @@ func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 
 	const refusal = "No active model."
 	failed := seed.unpinnedCarriedDirectPost(addressee, "Please fail this on the message side.")
-	failedMirror := seed.unpinnedMirroredMessage(rig.issue, addressee)
+	failedMirror := seed.unpinnedMirroredMessage(rig.issue, "session:"+addressee)
 	for _, side := range []struct{ name, path, table, owner, id string }{
 		{"message", "/api/v1/messages/" + failed + "/reply", "message_deliveries", "message_id", failed},
 		{"comment", "/api/v1/comments/" + failedMirror + "/reply", "comment_deliveries", "comment_id", failedMirror},
@@ -122,6 +125,62 @@ func TestAReleaseOneAttemptsAddresseeIsAnsweredOnBothSides(t *testing.T) {
 		}
 		if session, state, failure := attempt(); session != addressee || state != model.DeliveryStateFailed || failure != refusal {
 			t.Errorf("the %s side's attempt after the addressee's error reads session %q state %q error %q, want failed by %s with %q", side.name, session, state, failure, addressee, refusal)
+		}
+	}
+}
+
+// TestTheRolesLiveHolderAnswersAReleaseOneAttempt: an attempt to a role that the later release is
+// to send names no session yet. The session that holds the role may answer it or report an error on
+// it, on the message side and on the comment side. Another session may not, and neither may the
+// holder once it is gone.
+func TestTheRolesLiveHolderAnswersAReleaseOneAttempt(t *testing.T) {
+	t.Parallel()
+	const role, holder, other = "release1-role", "ses_release1_holder", "ses_release1_other"
+	rig := newRoleRouteRepliesPending(t)
+	seed := sweepRig{t: t, database: rig.database}
+	for _, side := range []struct{ name, route, table, owner string }{
+		{"message", "messages", "message_deliveries", "message_id"},
+		{"comment", "comments", "comment_deliveries", "comment_id"},
+	} {
+		for _, answer := range []struct {
+			name, state string
+			input       map[string]any
+			status      int
+		}{
+			{"reply", model.DeliveryStateSent, map[string]any{"body": "Answered by the holder."}, http.StatusCreated},
+			{"error", model.DeliveryStateFailed, map[string]any{"error": "No active model."}, http.StatusOK},
+		} {
+			post, name := seed.unpinnedMirroredMessage(rig.issue, "role:"+role), answer.name+" on the "+side.name+" side"
+			send := func(session string) *httptest.ResponseRecorder {
+				input := maps.Clone(answer.input)
+				input["actor"], input["attempt"] = map[string]any{"kind": "session", "id": session}, 1
+				return bearerRequest(t, rig.handler, http.MethodPost, "/api/v1/"+side.route+"/"+post+"/reply", input)
+			}
+			requireState := func(when, want string) {
+				t.Helper()
+				var state string
+				if err := rig.database.Pool.QueryRow(context.Background(),
+					`select state from `+side.table+` where `+side.owner+` = $1 and attempt = 1`, post).Scan(&state); err != nil {
+					t.Fatalf("read the %s side's attempt: %v", side.name, err)
+				}
+				if state != want {
+					t.Errorf("after %s's %s the attempt is %s, want %s", when, name, state, want)
+				}
+			}
+			for _, refused := range []struct {
+				who, session string
+				live         bool
+			}{{"a holder that is gone", holder, false}, {"another session", other, true}} {
+				rig.listener.claim(role, holder, refused.live)
+				if response := send(refused.session); response.Code != http.StatusForbidden || responseCode(t, response) != "REPLY_FORBIDDEN" {
+					t.Errorf("%s's %s: status=%d body=%s, want 403 REPLY_FORBIDDEN", refused.who, name, response.Code, response.Body.String())
+				}
+				requireState(refused.who, model.DeliveryStatePending)
+			}
+			if response := send(holder); response.Code != answer.status {
+				t.Errorf("the live holder's %s: status=%d body=%s, want %d", name, response.Code, response.Body.String(), answer.status)
+			}
+			requireState("the live holder", answer.state)
 		}
 	}
 }
@@ -156,15 +215,15 @@ func (rig sweepRig) unpinnedCarriedDirectPost(session, body string) string {
 	return post
 }
 
-func (rig sweepRig) unpinnedMirroredMessage(issue, session string) string {
+func (rig sweepRig) unpinnedMirroredMessage(issue, target string) string {
 	rig.t.Helper()
-	target := "session:" + session
+	_, addressee, _ := strings.Cut(target, ":")
 	var message string
 	if err := rig.database.Pool.QueryRow(context.Background(), `
 		insert into messages (issue_key, author, body, target)
 		values ($1, '{"kind":"user","id":"alice"}', 'A message of this build to ' || $2 || '.', $3)
 		returning id::text
-	`, issue, session, target).Scan(&message); err != nil {
+	`, issue, addressee, target).Scan(&message); err != nil {
 		rig.t.Fatalf("write the message of this build: %v", err)
 	}
 	rig.exec(`
@@ -177,7 +236,7 @@ func (rig sweepRig) unpinnedMirroredMessage(issue, session string) string {
 		select 'message', d.message_id, $3, d.attempt, 'issue:' || $2, $4, 'direct', d.delivery,
 		       d.message_id::text || ':' || d.delivery, d.claimed_at, d.created_at
 		from message_deliveries d where d.message_id = $1
-	`, message, issue, target, session)
+	`, message, issue, target, addressee)
 	rig.exec(`insert into comments (id, issue_key, author, body) select id, issue_key, author, body from messages where id = $1`, message)
 	rig.exec(`insert into comment_mentions (comment_id, target, delivery) values ($1, $2, 'steer')`, message, target)
 	rig.exec(`

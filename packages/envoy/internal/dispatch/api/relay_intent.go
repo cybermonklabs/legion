@@ -39,24 +39,24 @@ func (s *server) relayIntent(
 		}
 	}()
 	ctx = store.OnRelayPool(ctx)
+	earlier := deref(intent.LastError)
 	outcome, err := s.tryIntent(ctx, intent, turn, fence, &sendMade)
 	if isUndecodable(err) && !intent.GivesUp() {
 		now, clockErr := s.relayNow(ctx)
-		if clockErr != nil || now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
+		if clockErr != nil || now.Before(intent.DayEnd()) {
 			return outcome, errors.Join(err, clockErr)
 		}
 		intent.PastBound = true
-		ended := intent
-		if deref(ended.LastError) == "" {
-			ended.LastError = new(err.Error())
+		if earlier == "" {
+			intent.LastError = new(err.Error())
 		}
-		outcome, err = s.tryIntent(ctx, ended, turn, fence, &sendMade)
+		outcome, err = s.tryIntent(ctx, intent, turn, fence, &sendMade)
 	}
-	if err == nil || !intent.GivesUp() || !isUndecodable(err) {
+	if !isUndecodable(err) {
 		return outcome, err
 	}
 	failure := err.Error()
-	if earlier := deref(intent.LastError); earlier != "" {
+	if earlier != "" {
 		failure = earlier + "; " + failure
 	}
 	outcome, settleErr := s.endUnreadableIntent(ctx, intent, failure, fence)
@@ -128,7 +128,7 @@ func (s *server) tryIntent(
 	case err != nil:
 		return model.IntentOutcome{}, err
 	}
-	send, outcome := s.prepareDeliveryAudience(ctx, send)
+	prepared, outcome := s.prepareDeliveryAudience(ctx, send)
 	now, err := s.relayNow(ctx)
 	if err != nil {
 		if undoErr := attempt.undoStopped(ctx); undoErr != nil {
@@ -140,7 +140,7 @@ func (s *server) tryIntent(
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, fence)
 	}
 	if outcome.failure == "" {
-		outcome = s.sendResolvedDelivery(ctx, send)
+		outcome = s.sendResolvedDelivery(ctx, prepared)
 	}
 	*sendMade = *sendMade || outcome.sendMade
 	fence.Answered()
@@ -222,7 +222,7 @@ type relayAttemptState struct {
 func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedAt, now time.Time) time.Time {
 	intent.FirstTriedAt = cmp.Or(s.firstTried, intent.FirstTriedAt)
 	bound := intent.RetryDeadline(attemptCreatedAt, now)
-	if day := intent.CreatedAt.Add(model.IntentMaxRetryAge); s.connectedOnly && day.Before(bound) {
+	if day := intent.DayEnd(); s.connectedOnly && day.Before(bound) {
 		return day
 	}
 	return bound

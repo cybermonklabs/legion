@@ -306,15 +306,15 @@ func directPostSession(event map[string]json.RawMessage, delivery json.RawMessag
 	}
 	if !jsonKeysAmong(post, directPostKeys...) || roleframe.JSONText(post["id"]) == "" || roleframe.JSONText(line["comment_id"]) != roleframe.JSONText(post["id"]) ||
 		roleframe.JSONText(post["direct_session_id"]) != session || !jsonNull(post["issue_key"]) || !jsonNull(post["artifact_id"]) ||
-		!jsonNull(post["ask_id"]) || !jsonEmptyText(post["artifact_name"]) || !jsonNullOrText(post["broadcast_id"]) {
+		!jsonNull(post["ask_id"]) || roleframe.JSONText(post["artifact_name"]) != "" || !jsonNullOrText(post["broadcast_id"]) {
 		return "", nil
 	}
-	mentions, listed, err := jsonObjectList(post["mentions"])
-	if err != nil || !listed || len(mentions) != 1 || roleframe.JSONText(mentions[0]["target"]) != target {
+	mentions, err := jsonObjects(post["mentions"])
+	if err != nil || len(mentions) != 1 || roleframe.JSONText(mentions[0]["target"]) != target {
 		return "", err
 	}
-	attempts, listed, err := jsonObjectList(post["deliveries"])
-	if err != nil || !listed {
+	attempts, err := jsonObjects(post["deliveries"])
+	if err != nil {
 		return "", err
 	}
 	for _, attempt := range attempts {
@@ -334,28 +334,20 @@ func jsonNullOrText(raw json.RawMessage) bool {
 	return json.Unmarshal(raw, &text) == nil
 }
 
-func jsonEmptyText(raw json.RawMessage) bool {
-	var text *string
-	return json.Unmarshal(raw, &text) == nil && text != nil && *text == ""
-}
-
-func jsonObjectList(raw json.RawMessage) ([]map[string]json.RawMessage, bool, error) {
-	if raw == nil || jsonNull(raw) {
-		return nil, true, nil
-	}
+func jsonObjects(raw json.RawMessage) ([]map[string]json.RawMessage, error) {
 	var items []json.RawMessage
-	if json.Unmarshal(raw, &items) != nil {
-		return nil, false, nil
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, err
 	}
 	objects := make([]map[string]json.RawMessage, len(items))
 	for index, item := range items {
 		object, err := roleframe.JSONObject(item)
-		if err != nil || object == nil {
-			return nil, false, err
+		if err != nil {
+			return nil, err
 		}
 		objects[index] = object
 	}
-	return objects, true, nil
+	return objects, nil
 }
 
 func jsonKeysAmong(fields map[string]json.RawMessage, keys ...string) bool {

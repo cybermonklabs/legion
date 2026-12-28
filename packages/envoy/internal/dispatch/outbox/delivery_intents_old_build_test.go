@@ -81,7 +81,7 @@ func TestAPendingAttemptAnOldBuildLeftIsFinishedOnce(t *testing.T) {
 
 	_, atRest := rig.runRelay(t, clocktest.New(time.Time{}))
 	keys := map[string]string{
-		comment: model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer"),
+		comment: model.CommentMentionIdempotencyKey(comment, "session:"+session, "steer", 1),
 		message: message + ":steer",
 	}
 	adopted := map[string]model.DeliveryIntent{}
@@ -256,7 +256,7 @@ func TestAnAttemptAnOldBuildLeftIsAdoptedOnceItsClaimLapses(t *testing.T) {
 		return !held
 	})
 	keys := map[string]string{
-		comment: model.CommentMentionIdempotencyKey(comment, target, "steer"),
+		comment: model.CommentMentionIdempotencyKey(comment, target, "steer", 1),
 		message: message + ":steer",
 	}
 	awaitFiring(t, timers, "the pass's own timer to adopt and send both attempts once their claims lapsed",
