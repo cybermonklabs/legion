@@ -26,7 +26,7 @@ synced=$(LC_ALL=C sort -u <<<"$synced")
 began=$(query "${CLICKHOUSE_RESTORED_NATIVE_PORT:?}" "SELECT toString(now64(3, 'UTC'))")
 "$runfiles/${CLICKHOUSE_STATE_TOOL:?}" -restore "$runfiles/${CLICKHOUSE_STATE:?}" -url "http://127.0.0.1:${CLICKHOUSE_RESTORED_HTTP_PORT:?}"
 while read -r table; do
-  query "${CLICKHOUSE_RESTORED_NATIVE_PORT:?}" "ALTER TABLE events.\`$table\` MODIFY SETTING fsync_after_insert = 1, fsync_part_directory = 1"
+  :
 done <<<"$synced"
 path=$(query "$CLICKHOUSE_RESTORED_NATIVE_PORT" "SELECT zookeeper_path FROM system.database_replicas WHERE database = 'events'")
 query "${CLICKHOUSE_JOINING_NATIVE_PORT:?}" "CREATE DATABASE events ENGINE = Replicated('$path', '{shard}', '{replica}')"
