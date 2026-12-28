@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The CI repair's commit status query asks GitHub for its own cost (`rateLimit { cost }`), so
+  the query's receipt is priced from its own answer, in points against the GraphQL window, and
+  no longer reads unpriced.
+time: 2026-12-28T07:21:10Z
+custom:
+  Issue: INFRA-3663

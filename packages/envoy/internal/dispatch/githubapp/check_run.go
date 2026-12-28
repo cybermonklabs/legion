@@ -294,13 +294,16 @@ func (c *Client) ListSuiteCheckRuns(ctx context.Context, token, owner, repo stri
 	})
 }
 
-const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}}`
+const statusContextQuery = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}rateLimit{cost}}`
 
 // StatusContextJSON reads the newest status of the context statusContext at commit sha in one
 // GraphQL request, and answers GitHub's whole GraphQL answer. REST lists a commit's statuses with
-// no filter by context, so one context can sit pages deep there. A query GitHub answered with the
-// requested status while asking for a wait before the next query, as it answers the query that
-// spends the last point, is that answer; the client has recorded the wait for the next query.
+// no filter by context, so one context can sit pages deep there. The query asks for its own cost
+// (rateLimit cost), so the request's receipt is priced from its own answer, not from the change in
+// the installation's observed total, which another caller's queries move too. A query GitHub
+// answered with the requested status while asking for a wait before the next query, as it answers
+// the query that spends the last point, is that answer; the client has recorded the wait for the
+// next query.
 func (c *Client) StatusContextJSON(ctx context.Context, token, owner, repo, sha, statusContext string) ([]byte, int, error) {
 	body, status, _, err := c.GraphQL(ctx, token, statusContextQuery, map[string]any{
 		"owner": owner, "name": repo, "oid": sha, "context": statusContext,

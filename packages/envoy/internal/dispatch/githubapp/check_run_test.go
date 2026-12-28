@@ -363,7 +363,7 @@ func TestARawCIReadGitHubRefusesWithARateLimitIsTheLimit(t *testing.T) {
 	}
 }
 
-const statusContextQueryText = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}}`
+const statusContextQueryText = `query($owner:String!,$name:String!,$oid:GitObjectID!,$context:String!){repository(owner:$owner,name:$name){object(oid:$oid){... on Commit{status{context(name:$context){context state description targetUrl createdAt}}}}}rateLimit{cost}}`
 
 // StatusContextJSON asks for one context of one commit in one GraphQL request, the plan's query
 // with its four variables, and answers GitHub's whole JSON answer and status, a 502 included.

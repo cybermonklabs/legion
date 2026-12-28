@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  A CI repair read whose process stopped mid-read no longer leaves its receipt claimed and unread
+  for the receipt's whole life. The claim commits before the object request goes out, so a
+  Dispatch that stopped between the two, or before it published the answer, left a claim no read
+  ended, and the repair never read that object again. A claim now records when it was taken, and a
+  receipt that inherits a claim inherits that time. Once the read ends, GitHub's answer published,
+  or found unprovable or not of the object, the claim stays, so an object GitHub answers with 404
+  is not read again. A claim whose read did not end is released by the first pass that starts 30
+  minutes or more after the claim was taken, before that pass's reads, under the object's lock, and
+  the repair logs
+  `dispatch ci loss recovery: released a lapsed claim`; its receipt is owed again and its object is
+  read once more. The migration gives each claim that no answer covers the time it runs, so such a
+  claim is read once more 30 minutes after the release rolls out unless its answer arrives first.
+time: 2026-12-28T00:20:17Z
+custom:
+  Issue: INFRA-3663

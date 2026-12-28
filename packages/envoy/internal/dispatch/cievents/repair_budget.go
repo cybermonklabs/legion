@@ -25,7 +25,7 @@ func repairAllowance(w githubrate.Window, own int, now time.Time, interval time.
 	if w.Limit <= 0 || w.Used <= 0 || !w.Reset.After(now) || interval <= 0 {
 		return CIRepairReadsPerPass
 	}
-	headroom := math.Floor(float64(w.Limit-w.Used) - keptShare(w.Limit))
+	headroom := float64(usedCeiling(w.Limit) - w.Used)
 	if headroom <= 0 {
 		return 0
 	}
@@ -37,12 +37,12 @@ func repairAllowance(w githubrate.Window, own int, now time.Time, interval time.
 	return int(min(max(spend, CIRepairReadsPerPass), CIRepairMostReadsPerPass, headroom))
 }
 
-func keptShare(limit int) float64 {
-	return math.Ceil(float64(limit) * CIRepairLimitKept / 100)
+func usedCeiling(limit int) int {
+	return limit/100*CIRepairUsedCeiling + limit%100*CIRepairUsedCeiling/100
 }
 
-func atKeptShare(w githubrate.Window, inFlight int64, now time.Time) bool {
-	return w.Limit > 0 && w.Reset.After(now) && float64(int64(w.Limit-w.Used)-inFlight) <= keptShare(w.Limit)
+func atCeiling(w githubrate.Window, outstanding int64, now time.Time) bool {
+	return w.Limit > 0 && w.Reset.After(now) && int64(w.Used)+outstanding >= int64(usedCeiling(w.Limit))
 }
 
 // unsettledKey names one installation's GitHub rate window: the installation and the window's
@@ -255,7 +255,7 @@ func (r *installationReads) rowsLeft() int {
 
 var (
 	errPastDeadline        = errors.New("the pass's deadline comes before this request's turn")
-	errAtKeptShare         = errors.New("the installation's GitHub budget is down to the share the repair keeps")
+	errAtCeiling           = errors.New("the installation's GitHub window is at the ceiling the repair stops at")
 	errInstallationStopped = errors.New("the installation's reads stopped for this pass")
 )
 
@@ -328,9 +328,9 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 	if guarded {
 		inFlight := r.inFlight(key, 0)
 		if w, ok := r.rateWindow(key.installation, key.resource); ok {
-			if atKeptShare(w, inFlight+r.unsettled.seen(key, w.Used, w.Reset), now) {
+			if atCeiling(w, inFlight+r.unsettled.seen(key, w.Used, w.Reset), now) {
 				r.stopped.Store(true)
-				return nil, errAtKeptShare
+				return nil, errAtCeiling
 			}
 		}
 	}
@@ -415,7 +415,7 @@ func (r *installationReads) deferred(err error) bool {
 		return false
 	case errors.Is(err, errPastDeadline):
 		r.pastDeadline = true
-	case limited, errors.Is(err, errAtKeptShare):
+	case limited, errors.Is(err, errAtCeiling):
 		r.stopped.Store(true)
 	case errors.Is(err, errInstallationStopped), errors.Is(err, githubreads.ErrBudgetSpent), r.ctx.Err() != nil:
 	default:
@@ -458,7 +458,7 @@ func (s *RepairStep) readable(p *repairPass, r *installationReads, repo string) 
 		s.settle(p, r, id)
 	}
 	if w, ok := r.rateWindow(id, githubrate.Core); ok &&
-		atKeptShare(w, r.inFlight(unsettledKey{id, githubrate.Core}, 0)+
+		atCeiling(w, r.inFlight(unsettledKey{id, githubrate.Core}, 0)+
 			r.unsettled.reconcile(unsettledKey{id, githubrate.Core}, w.Used, w.Reset), time.Now()) {
 		r.stopped.Store(true)
 		return 0, true
@@ -561,7 +561,7 @@ func (s *RepairStep) startReads(ctx context.Context, sc *accountScan) (wait func
 					sc.reads.sent.Add(1)
 				}
 				_, limited := githubapp.AsRateLimit(err)
-				halted := limited || errors.Is(err, errPastDeadline) || errors.Is(err, errAtKeptShare) ||
+				halted := limited || errors.Is(err, errPastDeadline) || errors.Is(err, errAtCeiling) ||
 					errors.Is(err, errInstallationStopped)
 				j.retry = halted || errors.Is(err, githubreads.ErrBudgetSpent) || !sent && err != nil && ctx.Err() != nil
 				sc.finish(j)

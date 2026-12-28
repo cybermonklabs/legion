@@ -154,6 +154,70 @@ func TestNativeReceiptClientRetainsAnswersAndAttemptCounts(t *testing.T) {
 	}
 }
 
+// askedCostTransport answers a GraphQL query as GitHub does: with data.rateLimit.cost only when the
+// query asks for rateLimit { cost }.
+type askedCostTransport struct{ cost int64 }
+
+func (f askedCostTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	if !strings.HasSuffix(request.URL.Path, "/graphql") {
+		return http.DefaultTransport.RoundTrip(request)
+	}
+	var sent struct {
+		Query string `json:"query"`
+	}
+	if err := json.NewDecoder(request.Body).Decode(&sent); err != nil {
+		return nil, err
+	}
+	body := `{"data":{"repository":{"object":{"status":{"context":{"context":"ci/marked","state":"SUCCESS",` +
+		`"description":"ok","targetUrl":null,"createdAt":"2026-12-18T10:00:00Z"}}}}`
+	if strings.Contains(strings.Join(strings.Fields(sent.Query), ""), "rateLimit{cost}") {
+		body += `,"rateLimit":{"cost":` + strconv.FormatInt(f.cost, 10) + `}`
+	}
+	body += `}}`
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)),
+		Header: http.Header{"X-Ratelimit-Resource": {"graphql"}}}, nil
+}
+
+// The CI repair's status query is priced from its own answer: it asks for rateLimit { cost }, so its
+// receipt carries the cost GitHub names for that query, which a drain test records against the
+// GraphQL window. The fake names the cost only to a query that asks for it, as GitHub does. The
+// control: the query without rateLimit { cost } leaves its receipt unpriced.
+func TestTheStatusQuerysReceiptIsPricedFromItsOwnAnswer(t *testing.T) {
+	var out logtest.Buffer
+	stream := githubrate.NewReceiptStream(githubrate.ProcessIdentity{Program: "dispatch", Process: "dispatch-0", Instance: "test-instance", Revision: "fixture-revision"},
+		slog.New(slog.NewJSONHandler(&out, nil)), time.Now)
+	counter := githubrate.NewCounter()
+	counter.SetReceiptStream(stream)
+	_, client := startRateGitHub(t, WithRateCounter(counter), WithHTTPClient(&http.Client{Transport: askedCostTransport{cost: 1}}))
+	token, err := client.Token(t.Context(), 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := githubrate.WithCaller(t.Context(), "ci_repair")
+	if _, status, err := client.StatusContextJSON(ctx, token, "acme", "widgets", checkRunCommit, "ci/marked"); err != nil || status != http.StatusOK {
+		t.Fatalf("StatusContextJSON: status %d, %v", status, err)
+	}
+	stream.Close()
+	var start, price githubrate.Receipt
+	for _, line := range logtest.JSONLines(t, out.String()) {
+		encoded, _ := json.Marshal(line)
+		var receipt githubrate.Receipt
+		if err := json.Unmarshal(encoded, &receipt); err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case receipt.Kind == "attempt" && receipt.API == "graphql":
+			start = receipt
+		case receipt.Kind == "price":
+			price = receipt
+		}
+	}
+	if start.Attempt == 0 || price.Attempt != start.Attempt || price.Outcome != "priced" || price.Amount == nil || *price.Amount != 1 {
+		t.Fatalf("the status query's receipts: attempt %+v, price %+v, want the attempt priced at the 1 point its answer names\n%s",
+			start, price, out.String())
+	}
+}
+
 type nativeCheckingBody struct {
 	io.ReadCloser
 	check func()
