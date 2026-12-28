@@ -4,8 +4,8 @@
 # CI tool pins does where it changes what the job's own steps read, or where the script cannot tell.
 #
 # Each case commits one change in a miniature repository and runs the real script there. That
-# repository holds the real setup-bazel action and workflows, so a step that names its row in a form
-# the script does not read fails a case here.
+# repository holds the real setup-bazel action and workflows, so a case fails here when one of their
+# steps gains a call whose row the script cannot find or step_rows does not list.
 #
 # Run from anywhere: .github/scripts/ci-selection-inputs.test.sh
 # CI runs it as the Bazel test //:ci_selection_inputs_test.
@@ -31,7 +31,12 @@ for path in .github/workflows/{ci,main-cache}.yaml .github/actions/setup-bazel/a
   cat "$script_dir/../../$path" > "$work/$path"
 done
 helper=bazel/tools/test-docker.sh
-printf '. .github/scripts/ci-tools.sh\nci_tools_fetch docker "$1"\n' > "$work/$helper"
+cat > "$work/$helper" <<'SH'
+. .github/scripts/ci-tools.sh
+ci_tools_fetch docker "$1"
+tool=compose
+ci_tools_fetch "$tool" "$2"
+SH
 pins=.github/ci-tools.yaml
 cat > "$work/$pins" <<'YAML'
 registry: ghcr.io/example/ci
@@ -40,6 +45,8 @@ tools:
   - name: jj
     digest: aaaa
   - name: docker
+    digest: aaaa
+  - name: compose
     digest: aaaa
 YAML
 step_rows=({bazelisk,bazel,bazel-diff,bazel-remote}{,-aarch64})
@@ -71,6 +78,17 @@ shared_after_pins() {
   shared_since_base
 }
 
+# A new digest of the compose row, where the file has held these lines since before the change.
+shared_with() {
+  local base
+  printf '%s\n' "${@:2}" > "$work/$1"
+  git -C "$work" add -A
+  git -C "$work" commit -q -m "$1"
+  base=$(git -C "$work" rev-parse HEAD)
+  shared_after_pins '/name: compose$/{n;s/a/b/}'
+  git -C "$work" reset -q --hard HEAD^
+}
+
 echo "case: a change to ci.yaml"
 check "names ci.yaml" "$(is "$(shared_after ci.yaml)" .github/workflows/ci.yaml)"
 
@@ -96,14 +114,47 @@ for row in "${step_rows[@]}"; do
 done
 check "the digest of a row that a shared script fetches names the pins" \
   "$(is "$(shared_after_pins '/name: docker$/{n;s/a/b/}')" "$pins")"
-check "a deleted bazel row names the pins" "$(is "$(shared_after_pins '/name: bazel$/,+1d')" "$pins")"
+check "the digest of a row that a shared script names through a variable names the pins" \
+  "$(is "$(shared_after_pins '/name: compose$/{n;s/a/b/}')" "$pins")"
 check "another registry names the pins" "$(is "$(shared_after_pins 's/example/other/')" "$pins")"
 check "a new top-level key names the pins" "$(is "$(shared_after_pins '1i mirror: example.com')" "$pins")"
 
+echo "case: calls whose row the script finds"
+found() {
+  check "$1" "$(is "$(shared_with "$helper" "${@:3}")" "$2")"
+}
+found "a literal in quotes" "$pins" "ci_tools_fetch 'compose' \"\$1\""
+found "a variable in braces" "$pins" 'tool="compose"' 'digest=$(ci_tools_digest "${tool}")'
+found "each literal of a variable" "$pins" 'tool=compose' '[ -z "$1" ] || tool=docker' 'ci_tools_fetch "$tool" "$2"'
+found "a call in a comment names nothing" "" '# ci_tools_fetch reads compose' 'ci_tools_fetch docker "$1"'
+
+echo "case: a call whose row the script cannot find, after one whose row it can"
+lost() {
+  check "$1 selects every target" \
+    "$(is "$(shared_with "$helper" 'ci_tools_fetch docker "$1"' "${@:2}")" "//...")"
+}
+lost "a variable that the script never sets" 'ci_tools_fetch "$tool" "$2"'
+lost "a variable that is also set to no literal" 'tool=docker' '[ -z "$3" ] || tool=$3' 'ci_tools_fetch "$tool" "$2"'
+lost "a variable that a loop also sets" 'tool=docker' 'for tool in compose; do ci_tools_fetch "$tool" "$2"; done'
+lost "a variable that its expansion also sets" '[ -z "$3" ] || tool=docker' ': "${tool:=compose}"' 'ci_tools_fetch "$tool" "$2"'
+lost "a name that is part literal" 'ci_tools_fetch "com$3" "$2"'
+lost "a literal with more after its quotes" 'ci_tools_fetch "docker"$3 "$2"'
+lost "a call without an argument" 'for tool in $(ci_tools_rows); do echo "$tool"; done'
+lost "a row that the pins do not hold" 'ci_tools_fetch podman "$2"'
+
+echo "case: a variable of a step, whose workflow or another step sets it"
+step=.github/actions/setup-bazel/step.yml
+check "in the environment of the step" "$(is "$(shared_with "$step" 'runs:' '  steps:' \
+  '    - env: {tool: compose}' '      run: "[ -z $1 ] || tool=docker; ci_tools_fetch $tool $2"')" "//...")"
+check "in another step" "$(is "$(shared_with "$step" 'runs:' '  steps:' \
+  '    - run: tool=docker' '    - run: ci_tools_fetch $tool $2')" "//...")"
+
 echo "case: tool pins that the script cannot read"
-sed -i 's/fetch docker/fetch "$tool"/' "$work/$helper"
-check "a shared script that names no row selects every target" \
+sed -i 's/ci_tools_/pins_/' "$work/$helper" "$work"/.github/{workflows/{ci,main-cache}.yaml,actions/setup-bazel/action.yml}
+check "steps without a call of the reader select every target" \
   "$(is "$(shared_after_pins 's/# Jujutsu/# jj/')" "//...")"
+git -C "$work" reset -q --hard "$base"
+check "a deleted bazel row selects every target" "$(is "$(shared_after_pins '/name: bazel$/,+1d')" "//...")"
 check "a broken file selects every target" "$(is "$(shared_after_pins 's/^tools:/tools: [/')" "//...")"
 check "a tool without a name selects every target" "$(is "$(shared_after_pins 's/name: jj/id: jj/')" "//...")"
 check "a second row of one name selects every target" \

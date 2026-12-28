@@ -36,6 +36,7 @@ from pathlib import PurePosixPath
 import yaml
 
 CI_TOOLS = '.github/ci-tools.yaml'
+CI_TOOLS_READER = '.github/scripts/ci-tools.sh'
 SHARED_FILES = {
     '.bazelrc',
     '.bazelversion',
@@ -52,7 +53,7 @@ SHARED_FILES = {
     CI_TOOLS,
     '.github/scripts/ci-build-and-test.sh',
     '.github/scripts/ci-selection-inputs.py',
-    '.github/scripts/ci-tools.sh',
+    CI_TOOLS_READER,
     '.github/scripts/main-cache-parts.py',
     'bazel/sh/platform-identity.sh',
     'bazel/tools/test-docker.sh',
@@ -60,9 +61,11 @@ SHARED_FILES = {
 }
 SHARED_DIRECTORIES = ('.github/actions/setup-bazel/',)
 
-# How a shared file loads the reader of CI_TOOLS, and the forms in which it then names a row.
-CI_TOOLS_LOAD = re.compile(r'^\s*(?:\.|source) .*/ci-tools\.sh', re.MULTILINE)
-CI_TOOLS_ROW = re.compile(r"""(?:row=|ci_tools_\w+ )["']?([\w.-]+)""")
+# In a shell script: a call of CI_TOOLS_READER, and a whole word that is a literal or one variable.
+CI_TOOLS_CALL = re.compile(r'\bci_tools_\w+[ \t]*')
+WORD_END = r'(?=[\s;&|<>)`]|$)'
+LITERAL = re.compile(r"""(["']?)([\w.-]+)\1""" + WORD_END)
+VARIABLE = re.compile(r'("?)\$(\{)?(\w+)(?(2)\})\1' + WORD_END)
 
 
 def git(*args):
@@ -259,19 +262,62 @@ def run_under(head):
                    for label in rc_run_under(text)})
 
 
+def shell_scripts(path, text):
+    """The shell scripts in a file, and the variables that a workflow or action sets for them."""
+    suffix = PurePosixPath(path).suffix
+    if suffix in ('', '.sh'):
+        return [text], set()
+    scripts, environment = [], set()
+    nodes = [yaml.safe_load(text)] if suffix in ('.yaml', '.yml') else []
+    for node in nodes:
+        if isinstance(node, list):
+            nodes.extend(node)
+        elif isinstance(node, dict):
+            nodes.extend(node.values())
+            environment.update(node.get('env') or ())
+            if isinstance(node.get('run'), str):
+                scripts.append(node['run'])
+    return scripts, environment
+
+
+def assigned_literals(script, variable):
+    """The literals that a script assigns to a variable; none if it can also hold another value."""
+    literals = set()
+    script = re.sub(rf'\$(?:{variable}\b|\{{{variable}\}})', '', script)
+    # A loop, `read` and `${name:=word}` also set a variable, so any other mention counts as one.
+    for mention in re.finditer(rf'\b{variable}\b(=?)', script):
+        literal = LITERAL.match(script, mention.end())
+        if not mention[1] or not literal:
+            return set()
+        literals.add(literal[2])
+    return literals
+
+
 def ci_tools_step_rows(commit):
-    """The names of the rows that the job's own steps fetch."""
+    """The names of the rows that the job's own steps give CI_TOOLS_READER."""
     names = set()
     paths = git('ls-tree', '-r', '--name-only', commit, '--', *SHARED_FILES, *SHARED_DIRECTORIES)
     for path in paths.decode().splitlines():
-        text = read_config(commit, path)
-        if CI_TOOLS_LOAD.search(text):
-            named = CI_TOOLS_ROW.findall(text)
-            if not named:
-                raise ValueError(f'{path} names no row of {CI_TOOLS} in a form this script reads')
-            names.update(named)
+        if path == CI_TOOLS_READER:
+            continue
+        scripts, environment = shell_scripts(path, read_config(commit, path))
+        for script in scripts:
+            script = re.sub(r'^\s*#.*', '', script, flags=re.MULTILINE)
+            for call in CI_TOOLS_CALL.finditer(script):
+                literal = LITERAL.match(script, call.end())
+                variable = VARIABLE.match(script, call.end())
+                if literal:
+                    named = {literal[2]}
+                elif variable and variable[3] not in environment:
+                    named = assigned_literals(script, variable[3])
+                else:
+                    named = set()
+                if not named:
+                    line = script[call.start():].partition('\n')[0]
+                    raise ValueError(f'{path} has a call whose row this script cannot find: {line}')
+                names |= named
     if not names:
-        raise ValueError(f'no shared file names a row of {CI_TOOLS} in a form this script reads')
+        raise ValueError(f'no shared file has a call of {CI_TOOLS_READER}')
     return names
 
 
@@ -287,6 +333,9 @@ def ci_tools_step_pins(commit, names):
     named = [row.get('name') for row in tools]
     if not all(isinstance(name, str) for name in named) or len(set(named)) != len(named):
         raise ValueError(f'{CI_TOOLS} holds a tool without a name of its own at {commit}')
+    if not names <= set(named):
+        missing = ', '.join(sorted(names - set(named)))
+        raise ValueError(f'{CI_TOOLS} holds no tool {missing} at {commit}, and a step names it')
     # The steps read a value as text, and 2, 2.0 and True differ there though 2 == 2.0.
     return repr((manifest, [row for row in tools if row['name'] in names]))
 
