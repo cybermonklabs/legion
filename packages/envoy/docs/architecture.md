@@ -1205,7 +1205,8 @@ So a registration that tells a notice again leaves in it only the losses that th
 So one loss is told a second time where the host had seen it, its confirmation was lost, and the session's access to that mail then went and came back.
 While the session may read none of a notice's losses the notice is silent, and it comes back under the same key.
 What the session may read is then told by a notice of its own, beside the silent one.
-A frame writes nothing, so it carries a notice only while the session may read all of its losses: the relay checks that in its own copy just before each frame is published, the first time and after a pause (`expiryFrameCarries`).
+A frame writes nothing, so it carries a notice only while the session may read all of its losses: the relay checks that in its own copy just before the frame is published (`expiryFrameCarries`).
+It checks that again before a frame with a key is sent again after a pause; a frame without a key keeps its gap then, unchecked.
 Where the session may not, the notice comes later, with its next registration, and no loss goes untold.
 A registration judges this within 1 s of what is left of its 4.5 s (`knownRecordWriteBound`); where that is too short, it answers without the notice, and the next one judges again (`tellExpiry`).
 It tells the losses that the record names and waits for no search.
@@ -1225,12 +1226,14 @@ The listener logs one INFO line for each new notice, `listener tells a session o
   An answer that fails after it was buffered ends nothing, and the next registration tells the notice again.
   A listener that stops before it has recorded the telling, or cannot record it, tells the notice again too.
 
-The session's entry alone says whether its client confirms (`SessionEntry.ConfirmsGap`), and the relay reads it there.
+The session's entry says whether its client confirms (`SessionEntry.ConfirmsGap`), and the relay reads it there.
 Each registration writes it before any relay can start for the new client, whether the registration's call starts it, the entry's own change or a consumer's create that lands late.
-So a new client's first frame has its key, and an older client that takes the session over ends the repeats.
+So the first frame after a new client's registration has its key where the relay's listener has that entry, and an older client that takes the session over ends the repeats.
+Until its registration is written, a new client counts as one that does not confirm.
+A listener whose copy of the entry is behind sends that frame without the key, and the notice stands: it ends as told only where the entry at the session bucket's leader says that the client does not confirm (`expiryTold`).
+Such a client can be told twice, the first time without the key.
 A role claim's rewrite of the entry keeps it.
 While the session has no entry, no notice ends as told.
-An entry that an earlier build wrote says nothing, which counts as a client that does not confirm.
 In a rolling deploy, a listener of an earlier build keeps what the entry said of the client before, until the session registers with a listener that knows the field.
 
 The room kept for the relay's headers (`bus.RelayFrameHeaderBytes`) holds no key, so a frame with no room for one goes out without its notice: without the key, and with `Envoy-Gap` only where it also carries the edge's repository mark.

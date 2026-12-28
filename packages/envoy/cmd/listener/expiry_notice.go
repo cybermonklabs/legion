@@ -135,7 +135,7 @@ func (m *sessionRelays) expiryTold(ctx context.Context, sessionID string, key se
 	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
 	defer cancel()
 	if err := m.updateExpiry(ctx, sessionID, func(record *session.KnownSession, _ uint64) error {
-		if entry, err := m.sessions.Get(sessionID); err == nil && !entry.ConfirmsGap && record.Expiry != nil {
+		if entry, err := m.sessions.RefreshFromLeader(ctx, sessionID); err == nil && !entry.ConfirmsGap && record.Expiry != nil {
 			record.Expiry.Confirm(key)
 		}
 		return nil
