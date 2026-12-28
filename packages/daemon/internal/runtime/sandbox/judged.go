@@ -19,34 +19,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/fault"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
-
-func (r *Runtime) endJudgedPod(ctx context.Context, s *sandbox, judged *corev1.Pod, names suspensionNames) error {
-	if !ownedBy(judged, s.UID) {
-		if err := r.noPodStands(ctx, s); err != nil {
-			return err
-		}
-		if names != nil {
-			names.meanToEnd(ctx, r, s)
-		}
-		return nil
-	}
-	if names != nil {
-		names.meanToEnd(ctx, r, s)
-	}
-	outcome, err := r.evictWithin(ctx, s.Name, judged.UID)
-	if err != nil {
-		return fmt.Errorf("evict the pod it judged, %s: %w; nothing that ends a pod was sent, and the next try judges the pod again", judged.UID, err)
-	}
-	if outcome != runtime.Evicted {
-		return fmt.Errorf("the pod it judged, %s, is %s, so nothing was evicted and nothing that ends a pod was sent; the next try judges the pod in its place",
-			judged.UID, outcome)
-	}
-	r.log.Info("sandbox runtime: the API server evicted the pod the launch judged, by its UID; the Sandbox write that follows ends no other pod with a launch",
-		"sandbox", s.Name, "uid", s.UID, "pod", judged.UID)
-	return nil
-}
 
 func (r *Runtime) noPodStands(ctx context.Context, s *sandbox) error {
 	reading, cancel := call(ctx)

@@ -1,7 +1,8 @@
 kind: Changed
 body: |-
-  A worker's pod is now replaced by evicting the one pod instance its caller recorded, never
-  by suspending its Sandbox, so a pod the cluster put in its place is never stopped. An
+  A worker's pod that a launch replaces in the same Sandbox is now replaced by evicting the one
+  pod instance its caller recorded, never by suspending its Sandbox, so a pod the cluster put
+  in its place is never stopped. An
   update round records its decision on the Sandbox with the recorded pod's UID and stops
   that pod's roles through their launchers; the next launch writes the template and then
   evicts that UID, which the API server refuses for any other pod. A disruption budget holds

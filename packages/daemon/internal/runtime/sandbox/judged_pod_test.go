@@ -296,6 +296,29 @@ func evictionsSince(g *rig, from int) []types.UID {
 	return named
 }
 
+func suspensionsOf(g *rig, name string) []map[string]string {
+	var sent []map[string]string
+	for _, w := range g.writes() {
+		if w.resource != "sandboxes" || w.verb != "patch" || w.name != name || !modePatchedBody(w.patch, modeSuspended) {
+			continue
+		}
+		var patch struct {
+			Metadata struct {
+				Annotations map[string]*string `json:"annotations"`
+			} `json:"metadata"`
+		}
+		_ = json.Unmarshal([]byte(w.patch), &patch)
+		annotations := map[string]string{}
+		for key, value := range patch.Metadata.Annotations {
+			if value != nil {
+				annotations[key] = *value
+			}
+		}
+		sent = append(sent, annotations)
+	}
+	return sent
+}
+
 func controllerTry(spec runtime.SpawnSpec, generation uint64) runtime.SpawnSpec {
 	next := nextGeneration(spec, generation)
 	next.ResumeSessionFile = controllerSession
@@ -1287,14 +1310,14 @@ func TestAnIssueSandboxIsReplacedOnlyAfterTheEvictionOfItsJudgedPod(t *testing.T
 	t.Parallel()
 	name := SandboxName(workerToken)
 	for label, before := range map[string]func(g *rig) types.UID{
-		"the judged pod is gone when its eviction arrives": func(g *rig) types.UID {
+		"the judged pod is gone when the start reads it before its suspension": func(g *rig) types.UID {
 			g.setHold(true)
 			if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
 				g.t.Errorf("delete pod %s: %v", name, err)
 			}
 			return ""
 		},
-		"the judged pod is replaced when its eviction arrives": func(g *rig) types.UID { return replacePod(g, name) },
+		"the judged pod is replaced when the start reads it before its suspension": func(g *rig) types.UID { return replacePod(g, name) },
 	} {
 		t.Run(label, func(t *testing.T) {
 			t.Parallel()
@@ -1302,23 +1325,28 @@ func TestAnIssueSandboxIsReplacedOnlyAfterTheEvictionOfItsJudgedPod(t *testing.T
 			g := supersededIssue(t, withRequestGates(gates), withFencedSandboxWrites())
 			var mu sync.Mutex
 			var takes []runtime.TakenPod
-			var evictedAtTake []int
+			var endedAtTake []int
 			g.r.launchTakes = func(_ context.Context, taken runtime.TakenPod) error {
 				mu.Lock()
 				defer mu.Unlock()
-				takes, evictedAtTake = append(takes, taken), append(evictedAtTake, len(evictionsOf(g)))
+				takes, endedAtTake = append(takes, taken), append(endedAtTake, len(evictionsOf(g))+len(suspensionsOf(g, name)))
 				return nil
+			}
+			judgedRead := func(q gatedRequest) bool {
+				mu.Lock()
+				defer mu.Unlock()
+				return q.verb == "get" && q.resource == "pods" && q.name == name && len(takes) > 0
 			}
 			var once sync.Once
 			var placed types.UID
 			gates.onBefore(func(q gatedRequest) error {
-				if q.name == name && q.subresource == "eviction" {
+				if judgedRead(q) {
 					once.Do(func() { placed = before(g) })
 				}
 				return nil
 			})
 			gates.onAfter(func(q gatedRequest, _ error) {
-				if q.name == name && q.subresource == "eviction" {
+				if judgedRead(q) {
 					g.hold.Store(false)
 				}
 			})
@@ -1326,11 +1354,11 @@ func TestAnIssueSandboxIsReplacedOnlyAfterTheEvictionOfItsJudgedPod(t *testing.T
 
 			_, err := g.r.Spawn(g.ctx, workerSpec(t))
 			if made := sandboxRemakes(g, name); len(made) > 0 {
-				t.Fatalf("the start wrote %v of the issue's Sandbox though its eviction of the judged pod uid-pod-old found no pod or another (%q); want the Sandbox kept and the next try to judge the pod that stands",
+				t.Fatalf("the start wrote %v of the issue's Sandbox though its read of the judged pod uid-pod-old before its suspension found no pod or another (%q); want the Sandbox kept and the next try to judge the pod that stands",
 					made, placed)
 			}
 			if err == nil {
-				t.Fatal("the start succeeded with no Evicted answer for the pod it judged; want it refused")
+				t.Fatal("the start succeeded though its read before its suspension found no judged pod; want it refused")
 			}
 			if s := g.sandbox(name); s == nil || s.UID != "uid-sandbox-superseded" {
 				t.Fatalf("the issue's Sandbox is %+v, want uid-sandbox-superseded kept", s)
@@ -1340,12 +1368,12 @@ func TestAnIssueSandboxIsReplacedOnlyAfterTheEvictionOfItsJudgedPod(t *testing.T
 					t.Fatalf("the refused try left %s, want pod %s, which replaced the judged one, untouched", podText(pod), placed)
 				}
 			}
-			if evicted := evictionsOf(g); !slices.Equal(evicted, []types.UID{"uid-pod-old"}) {
-				t.Fatalf("the refused try asked to evict %v, want only the judged pod uid-pod-old", evicted)
+			if evicted, suspended := evictionsOf(g), suspensionsOf(g, name); len(evicted) != 0 || len(suspended) != 0 {
+				t.Fatalf("the refused try asked to evict %v and sent suspensions %v, want neither: its read found no judged pod uid-pod-old", evicted, suspended)
 			}
 			mu.Lock()
-			if len(takes) == 0 || takes[0].PodUID != "uid-pod-old" || evictedAtTake[0] != 0 {
-				t.Errorf("the start recorded %+v with %v evictions asked before each, want its act over uid-pod-old recorded before any eviction", takes, evictedAtTake)
+			if len(takes) == 0 || takes[0].PodUID != "uid-pod-old" || endedAtTake[0] != 0 {
+				t.Errorf("the start recorded %+v with %v evictions and suspensions sent before each, want its act over uid-pod-old recorded before any", takes, endedAtTake)
 			}
 			mu.Unlock()
 
@@ -1362,14 +1390,14 @@ func TestAnIssueSandboxIsReplacedOnlyAfterTheEvictionOfItsJudgedPod(t *testing.T
 			if err != nil {
 				t.Fatalf("the next try: %v", err)
 			}
-			if evicted := evictionsOf(g); !slices.Equal(evicted, []types.UID{"uid-pod-old", standing}) {
-				t.Fatalf("the tries asked to evict %v, want uid-pod-old and then %s, which the next try judged", evicted, standing)
+			if evicted, suspended := evictionsOf(g), suspensionsOf(g, name); len(evicted) != 0 || len(suspended) != 1 || suspended[0][displacedAnnotation] != string(standing) {
+				t.Fatalf("the tries asked to evict %v and sent suspensions %v, want no eviction and one suspension that names %s, which the next try judged, as displaced", evicted, suspended, standing)
 			}
 			if made := sandboxRemakes(g, name); !slices.Equal(made, []string{"delete", "create"}) {
 				t.Fatalf("the next try wrote %v of the issue's Sandbox, want it deleted and created", made)
 			}
 			if next.Sandbox.PodUID == string(standing) {
-				t.Fatalf("the next try started in pod %s, which it evicted", standing)
+				t.Fatalf("the next try started in pod %s, which its suspension ended", standing)
 			}
 		})
 	}
@@ -1417,14 +1445,14 @@ func TestAnIssueSandboxIsNotDeletedOverAPodItsStartNeverObserved(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the next try: %v", err)
 	}
-	if evicted := evictionsOf(g); !slices.Equal(evicted, []types.UID{placed}) {
-		t.Fatalf("the next try asked to evict %v, want pod %s, judged and evicted by its UID", evicted, placed)
+	if evicted, suspended := evictionsOf(g), suspensionsOf(g, name); len(evicted) != 0 || len(suspended) != 1 || suspended[0][displacedAnnotation] != string(placed) {
+		t.Fatalf("the next try asked to evict %v and sent suspensions %v, want no eviction and one suspension that names pod %s, which it judged, as displaced", evicted, suspended, placed)
 	}
 	if made := sandboxRemakes(g, name); !slices.Equal(made, []string{"delete", "create"}) {
 		t.Fatalf("the next try wrote %v of the issue's Sandbox, want it deleted and created", made)
 	}
 	if next.Sandbox.PodUID == string(placed) {
-		t.Fatalf("the next try started in pod %s, which it evicted", placed)
+		t.Fatalf("the next try started in pod %s, which its suspension ended", placed)
 	}
 }
 

@@ -553,9 +553,9 @@ func TestAKeptVolumeWhoseInitContainerFailedIsReplaced(t *testing.T) {
 		t.Helper()
 		want := []string{"delete sandbox", "create sandbox", "secrets", "write template", "run", "record addresses"}
 		if before.mode() == modeRunning {
-			first := []string{"evict"}
+			first := []string{"suspend"}
 			if _, marked := before.Annotations[volumeResetAnnotation]; !marked {
-				first = []string{"annotate", "evict"}
+				first = []string{"annotate", "suspend"}
 			}
 			want = append(first, want...)
 		}

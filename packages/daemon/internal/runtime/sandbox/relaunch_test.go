@@ -487,7 +487,7 @@ func TestALaunchReplacesTheIssueSandboxOfTheSupersededDiskShape(t *testing.T) {
 	name := SandboxName(workerToken)
 	g := supersededIssue(t)
 	loc := g.spawn(workerSpec(t))
-	expectSteps(t, steps(t, g.writes(), name), "annotate", "evict", "delete sandbox", "create sandbox", "create secret", "write template", "run", "record addresses")
+	expectSteps(t, steps(t, g.writes(), name), "annotate", "suspend", "delete sandbox", "create sandbox", "create secret", "write template", "run", "record addresses")
 	s := g.sandbox(name)
 	if s == nil || s.UID == "uid-sandbox-superseded" || len(s.Spec.VolumeClaimTemplates) != 0 {
 		t.Fatalf("the issue's Sandbox = %+v, want one this launch created, owning no volume claim template", s)
@@ -954,15 +954,21 @@ func TestALaunchDeletesNoSandboxPutInPlaceOfTheSupersededOneItDecidedOn(t *testi
 	name, claimName := SandboxName(workerToken), IssueClaimName(workerToken)
 	claims := corev1.SchemeGroupVersion.WithResource("persistentvolumeclaims")
 	const inItsPlace = types.UID("uid-sandbox-in-its-place")
-	g := supersededIssue(t)
-	var replaced atomic.Bool
+	var g *rig
+	var armed, replaced atomic.Bool
 	var replaceErr error
-	g.onEviction(func(string, types.UID) {
-		read := g.sandbox(name)
-		if read == nil || !replaced.CompareAndSwap(false, true) {
-			return
+	g = supersededIssue(t, withPodReads(func(_ context.Context, read string) error {
+		if !armed.Load() || read != name {
+			return nil
 		}
-		next := *read
+		s := g.sandbox(name)
+		if s == nil || s.UID != "uid-sandbox-superseded" || s.mode() != modeSuspended || g.pod(name) != nil {
+			return nil
+		}
+		if c := s.condition(conditionSuspended); c == nil || c.Status != metav1.ConditionTrue || c.ObservedGeneration != s.Generation || !replaced.CompareAndSwap(false, true) {
+			return nil
+		}
+		next := *s
 		next.UID, next.ResourceVersion = inItsPlace, nextRigVersion()
 		u, err := encodeSandbox(next)
 		if err == nil {
@@ -976,7 +982,8 @@ func TestALaunchDeletesNoSandboxPutInPlaceOfTheSupersededOneItDecidedOn(t *testi
 		}
 		replaceErr = err
 		g.clearActions()
-	})
+		return nil
+	}))
 	g.dyn.PrependReactor("delete", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
 		object, err := g.dyn.Tracker().Get(sandboxGVR, testNamespace, a.(k8stesting.DeleteAction).GetName())
 		if err != nil || object.(*unstructured.Unstructured).GetUID() != inItsPlace {
@@ -988,9 +995,10 @@ func TestALaunchDeletesNoSandboxPutInPlaceOfTheSupersededOneItDecidedOn(t *testi
 		return false, nil, nil
 	})
 	g.launcher(workerToken)
+	armed.Store(true)
 	err := failedLaunch(t, g, workerSpec(t))
 	if !replaced.Load() || replaceErr != nil {
-		t.Fatalf("the Sandbox replaced under its name once the launch's eviction landed: %t, %v; want it replaced, or this case proves nothing", replaced.Load(), replaceErr)
+		t.Fatalf("the Sandbox replaced under its name once the launch's suspension was confirmed: %t, %v; want it replaced, or this case proves nothing", replaced.Load(), replaceErr)
 	}
 	if err == nil || !strings.Contains(err.Error(), "the Sandbox in its place") {
 		t.Errorf("a launch whose superseded Sandbox was replaced under its name before its delete = %v, want a refusal naming the Sandbox in its place", err)

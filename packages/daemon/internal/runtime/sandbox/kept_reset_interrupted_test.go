@@ -10,7 +10,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/types"
 	k8stesting "k8s.io/client-go/testing"
 )
 
@@ -45,18 +44,16 @@ func TestAKeptVolumeIsResetAfterALaunchThatStoppedBeforeTheReset(t *testing.T) {
 	spec.Generation = 2
 	g.launcher(spec.Claim)
 	if _, err := g.r.Spawn(g.ctx, spec); err == nil || !strings.Contains(err.Error(), "the launch stops at its delete") {
-		t.Fatalf("the first launch = %v, want it stopped after its eviction of the failed pod and before the reset", err)
+		t.Fatalf("the first launch = %v, want it stopped after its suspension over the failed pod and before the reset", err)
 	}
-	if s := g.sandbox(name); s == nil || s.UID != before.UID || s.mode() != modeRunning || s.Annotations[volumeResetAnnotation] == "" {
-		t.Fatalf("after the first launch the issue's Sandbox is %+v, want %s Running, not yet replaced, and carrying the reset mark", s, before.UID)
+	if s := g.sandbox(name); s == nil || s.UID != before.UID || s.mode() != modeSuspended || s.Annotations[volumeResetAnnotation] == "" {
+		t.Fatalf("after the first launch the issue's Sandbox is %+v, want %s Suspended, not yet replaced, and carrying the reset mark", s, before.UID)
 	}
-	if evicted := evictionsOf(g); !slices.Equal(evicted, []types.UID{types.UID(old.Sandbox.PodUID)}) {
-		t.Fatalf("the first launch asked to evict %v, want only the failed pod %s", evicted, old.Sandbox.PodUID)
+	if evicted, suspended := evictionsOf(g), suspensionsOf(g, name); len(evicted) != 0 || len(suspended) != 1 ||
+		!strings.Contains(suspended[0][volumeResetAnnotation], "in pod "+old.Sandbox.PodUID) {
+		t.Fatalf("the first launch asked to evict %v and sent suspensions %v, want no eviction and one suspension over only the failed pod %s", evicted, suspended, old.Sandbox.PodUID)
 	}
-	g.eventually("the pod store to see the pod the controller made after the eviction", func() bool {
-		pod := g.r.storedPod(name)
-		return pod != nil && string(pod.UID) != old.Sandbox.PodUID
-	})
+	g.eventually("the pod store to lose the failed pod once the suspension ended it", func() bool { return g.r.storedPod(name) == nil })
 
 	g.clearActions()
 	spec.Generation = 3
@@ -77,9 +74,9 @@ func TestAKeptVolumeIsResetAfterALaunchThatStoppedBeforeTheReset(t *testing.T) {
 		if before.mode() != modeRunning {
 			t.Fatalf("the issue's Sandbox is %s before the launch, want Running", before.mode())
 		}
-		var marked, stopped atomic.Bool
+		var marked, stopped, restarted atomic.Bool
 		stop := func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
-			if !slices.Contains([]string{"create", "update", "patch", "delete"}, a.GetVerb()) || stopped.Load() {
+			if !slices.Contains([]string{"create", "update", "patch", "delete"}, a.GetVerb()) || restarted.Load() {
 				return false, nil, nil
 			}
 			if !marked.Load() {
@@ -97,14 +94,16 @@ func TestAKeptVolumeIsResetAfterALaunchThatStoppedBeforeTheReset(t *testing.T) {
 		spec := workerSpec(t)
 		spec.Generation = 2
 		g.launcher(spec.Claim)
-		if _, err := g.r.Spawn(g.ctx, spec); err == nil || !stopped.Load() {
+		_, err := g.r.Spawn(g.ctx, spec)
+		restarted.Store(true)
+		if err == nil || !stopped.Load() {
 			t.Fatalf("the first launch = %v (stopped %t), want it stopped at its first write after the reset mark", err, stopped.Load())
 		}
 		if s := g.sandbox(name); s == nil || s.UID != before.UID || s.mode() != modeRunning || s.Annotations[volumeResetAnnotation] == "" {
 			t.Fatalf("after the first launch the issue's Sandbox is %+v, want %s Running, not yet replaced, and carrying the reset mark", s, before.UID)
 		}
 		if pod := g.pod(name); pod == nil || string(pod.UID) != old.Sandbox.PodUID {
-			t.Fatalf("after the first launch the pod is %v, want the failed pod %s untouched: its eviction was the write that stopped", pod, old.Sandbox.PodUID)
+			t.Fatalf("after the first launch the pod is %v, want the failed pod %s untouched: its suspension was the write that stopped", pod, old.Sandbox.PodUID)
 		}
 
 		g.clearActions()

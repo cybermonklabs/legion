@@ -453,11 +453,27 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			}
 			if replacement != "" {
 				if !resumed {
-					if err := r.endJudgedPod(bounded, s, pod, nil); err != nil {
-						return fail("end the pod it judged", err)
+					var standing error
+					if ending != "" {
+						standing = r.recordedPodStands(bounded, pod)
+					} else {
+						standing = r.noPodStands(bounded, s)
+					}
+					if standing != nil {
+						return fail("end the pod it judged", standing)
+					}
+					names := recordedEnd(s, pod)
+					if live {
+						names = displacement{uid: pod.UID, kind: kind, op: carried}
+					}
+					if s, err = r.suspendFenced(bounded, s, pod, holds, names); err != nil {
+						return fail("suspend its sandbox", err)
+					}
+					if old, err = r.awaitPodGone(bounded, s, true); err != nil {
+						return fail("wait out its previous pod", err)
 					}
 				}
-				if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement, resumed); err != nil {
+				if s, err = r.replaceSupersededSandbox(bounded, l, s, replacement, true); err != nil {
 					return fail("replace its sandbox ("+string(replacement)+")", err)
 				}
 				if r.takeLostCreate(l.name) {
@@ -941,7 +957,7 @@ func boundRanOut(parent, bounded context.Context, bound time.Duration, err error
 func relaunchCalls(roles int) int { return relaunchPodCalls + relaunchRoleCalls*roles }
 
 const (
-	relaunchPodCalls     = 41 + cacheEnsureCalls
+	relaunchPodCalls     = 48 + cacheEnsureCalls
 	relaunchRoleCalls    = 9
 	cacheEnsureCalls     = 15
 	launchWriteBackTries = 2
