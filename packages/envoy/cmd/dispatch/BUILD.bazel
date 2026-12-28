@@ -185,6 +185,7 @@ go_library(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/texttreefill",
         "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/logging",
@@ -248,6 +249,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/cmd/github-native-cost",
     "//packages/envoy/githubrate:all_files",
     "//packages/envoy/going:decision_models.json",
+    "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
     "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
@@ -258,6 +260,38 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
 ]
+
+# keep
+_MERGE_BOT_RUNTIME = dict(
+    size = "medium",
+    timeout = "moderate",
+    of = "dispatch_openapi_document_test",
+    data = [
+        "testdata/merge-bot-runtime/jobs.json",
+        ":checkout_builds",
+        "//packages/envoy-client:dispatch_cli_bundle",
+        "//packages/envoy/cmd/merge-bot-check",
+        "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
+        "//packages/envoy/cmd/merge-window",
+    ],
+    deadline = 120,
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
+        "DISPATCH_MERGE_BOT_RUNTIME_BUILDS": "$(rlocationpath :checkout_builds)",
+        "DISPATCH_MERGE_BOT_RUNTIME_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
+        "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
+        "DISPATCH_MERGE_BOT_RUNTIME_WORKER": "$(rlocationpath //packages/envoy/cmd/merge-window)",
+    },
+    shared = True,
+    tags = [
+        "cpu:2",
+        "resources:memory:2900",
+    ],
+    tools = [
+        "bun",
+        "git",
+    ],
+)
 
 # keep
 _DISPATCH_TEST_PARTS = [
@@ -344,6 +378,25 @@ _DISPATCH_TEST_PARTS = [
             shared = True,
         ),
     ),
+    # The parts that read little run this one's binary. bazel/test-inventory.sh has each of them set
+    # this one's env, so it holds one variable, which the merge bot parts set and never read.
+    dict(
+        cases = ["TestOpenAPIDocumentLive"],
+        rule = dict(
+            name = "dispatch_openapi_document_test",
+            size = "small",
+            timeout = "short",
+            of = "dispatch_test",
+            data = [
+                ":dispatch_test_plain",
+                "//packages/contracts:files_schemas_dispatch_openapiany_all",
+            ],
+            deadline = 60,
+            env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
+            gotags = ["bazel"],
+            shared_inner = True,
+        ),
+    ),
     dict(
         cases = [
             "TestAnOlderBuildServesOverANewerStoreSchema",
@@ -353,7 +406,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_checkout_builds_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatch_openapi_document_test",
             data = [
                 ":checkout_builds",
                 ":dispatch_test_plain",
@@ -365,6 +418,7 @@ _DISPATCH_TEST_PARTS = [
                 "DISPATCH_CHECKOUT_BUILDS": "$(rlocationpath :checkout_builds)",
                 "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
             },
+            shared = True,
             tags = [
                 "cpu:2",
                 "resources:memory:4300",
@@ -381,61 +435,12 @@ _DISPATCH_TEST_PARTS = [
         ],
         rule = dict(
             name = "dispatch_merge_bot_runtime_test",
-            size = "medium",
-            of = "dispatch_test",
             case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
-            data = [
-                "testdata/merge-bot-runtime/jobs.json",
-                ":checkout_builds",
-                "//packages/envoy-client:dispatch_cli_bundle",
-                "//packages/envoy/cmd/merge-bot-check",
-                "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
-                "//packages/envoy/cmd/merge-window",
-            ],
-            deadline = 120,
-            env = {
-                "DISPATCH_MERGE_BOT_RUNTIME_BUILDS": "$(rlocationpath :checkout_builds)",
-                "DISPATCH_MERGE_BOT_RUNTIME_CLI": "$(rlocationpath //packages/envoy-client:dispatch_cli_bundle)",
-                "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
-                "DISPATCH_MERGE_BOT_RUNTIME_WORKER": "$(rlocationpath //packages/envoy/cmd/merge-window)",
-            },
-            shared_inner = True,
-            tags = [
-                "cpu:2",
-                "resources:memory:2900",
-            ],
-            tools = [
-                "bun",
-                "git",
-            ],
-        ),
+        ) | _MERGE_BOT_RUNTIME,
     ),
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
-        rule = dict(
-            name = "dispatch_merge_bot_recovery_test",
-            of = "dispatch_merge_bot_runtime_test",
-            shared = True,
-            tools = [
-                "bun",
-                "git",
-            ],
-        ),
-    ),
-    dict(
-        cases = ["TestOpenAPIDocumentLive"],
-        rule = dict(
-            name = "dispatch_openapi_document_test",
-            size = "small",
-            timeout = "short",
-            of = "dispatch_test",
-            data = [
-                ":dispatch_test_plain",
-                "//packages/contracts:files_schemas_dispatch_openapiany_all",
-            ],
-            deadline = 60,
-            env = {"ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY])},
-        ),
+        rule = dict(name = "dispatch_merge_bot_recovery_test") | _MERGE_BOT_RUNTIME,
     ),
     dict(
         cases = ["TestOnlyStartupDeliveryBuildsOrWiresTheCIRepairStep"],
@@ -456,7 +461,7 @@ _DISPATCH_TEST_PARTS = [
             name = name,
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatch_openapi_document_test",
             data = [
                 ":dispatch_test_plain",
                 postgres,
@@ -468,8 +473,8 @@ _DISPATCH_TEST_PARTS = [
                 "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
                 variable: "$(rlocationpath %s)" % postgres,
             },
-            gotags = ["bazel"],
             services = ["postgres"],
+            shared = True,
             tags = tags,
         ),
     )
@@ -612,6 +617,7 @@ go_test(
         "//packages/envoy/internal/dispatch/docs/docstest",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/embedqueue",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
@@ -665,6 +671,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
@@ -675,6 +682,7 @@ go_test(
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/upkeep",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/dispatch/workflowstore",
         "//packages/envoy/internal/dpopproof",
@@ -894,6 +902,7 @@ go_tagged_test(
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
     deadline = 300,
     shard_count = 4,
+    shared_inner = True,
     tag = "memory",
     tags = [
         "cpu:16",
@@ -912,6 +921,7 @@ go_tagged_test(
         ] + (["-test.parallel=8"] if name == "dispatch_full_margin_memory_test" else []),
         case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_full_margin_memory_test.tsv" if name == "dispatch_full_margin_memory_test" else None,
         deadline = 120,
+        shared = True,
     )
     for name, cases in [
         (
@@ -936,7 +946,7 @@ go_test_part(
     ],
     deadline = 60,
     services = ["postgres_large"],
-    shared_inner = True,
+    shared = True,
 )
 
 # keep
@@ -945,7 +955,7 @@ go_test_part(
         name = name,
         size = "small",
         timeout = "short",
-        of = "dispatch_full_margin_memory_other_test",
+        of = "dispatch_memory_test",
         args = [
             "-test.run",
             anchored([case]),
@@ -986,7 +996,6 @@ dispatch_test_parts([
             size = "small",
             timeout = "short",
             of = "dispatch_test",
-            data = _DISPATCH_TEST_DATA,
             deadline = 60,
             env = {
                 "DISPATCH_TEST_LAZY_TEMPLATES": "1",
@@ -997,6 +1006,7 @@ dispatch_test_parts([
                 "nats_event_store",
                 "postgres",
             ],
+            shared = True,
         ) | attrs,
     )
     for name, case, clickhouse, attrs in _EVENT_STORE_PARTS
@@ -1022,6 +1032,10 @@ dispatch_build_inner(
     name = "dispatch_twobuild_inner",
     of = "dispatch_test",
     data = [
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_settings.sql",
+        "//packages/envoy/internal/dispatch/embedqueue:testdata/main_route_coverage_statement.sql",
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
@@ -1122,6 +1136,13 @@ _CURRENT_ENV = {
             }],
             "command": "envoy-dispatch-rank-cutover",
         },
+        {
+            "binaries": [{
+                "flags": [],
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatch-seed)",
+            }],
+            "command": "dispatch-seed",
+        },
     ]),
 }
 
@@ -1129,6 +1150,7 @@ _CURRENT_DATA = [
     ":dispatch_test_current",
     ":dispatch_test_rank_cutover",
     ":dispatch_twobuild_plain",
+    "//packages/envoy/cmd/dispatch-seed",
 ]
 
 _CURRENT_DECLARE = {
@@ -1196,10 +1218,14 @@ dispatch_build_test(
         _CURRENT_ENV,
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES + [
+            "TestADeadMarkOfTheHeadStaysFailedAfterARollback",
+            "TestARollbackToTheReleaseBeforeKeepsEveryItem",
+            "TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce",
             "TestAnAskAnOlderBuildWritesAfterTheFirstReadyIsStatedByTheCandidatesTick",
             "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
             "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
+            "TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource",
             "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
         ]),
     ),
