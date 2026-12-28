@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 	"text/tabwriter"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -184,10 +185,13 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	ctx := t.Context()
 	statements := &statementCounter{}
 	w := newSearchAtCutWorldWith(t, testServerOptions{tracer: statements}, "PHRASEB", "Survey the canal locks", "The lock keeper's log.")
+	mark := func(name string) { t.Logf("phase %s time=%s", name, time.Now().UTC().Format(time.RFC3339Nano)) }
+	mark("world")
 	random := rand.New(rand.NewPCG(phraseBoundSeed, 1))
 	for range phraseBoundFiller {
 		w.comment(t, phraseBoundText(random, phraseBoundFillerChars, phraseBoundNone))
 	}
+	mark("filler")
 	posts := make([]string, 0, phraseBoundChaff+phraseBoundNeedles)
 	holds := map[string]phraseBoundHolds{}
 	needles := map[string]bool{}
@@ -202,20 +206,29 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 		}
 		posts, holds[id], needles[id] = append(posts, id), holding, holding == phraseBoundTogether
 	}
+	mark("posts")
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
+	mark("cut")
 	for range phraseBoundEditsAfter {
 		for _, id := range posts {
 			w.edit(t, "/api/v1/comments/"+id, phraseBoundText(random, phraseBoundChars, holds[id]))
 		}
 	}
-	w.fill(t, cut)
+	mark("edits")
+	w.settle(t)
+	mark("settle")
+	fillTextVersionsPast(t, w.database, cut)
+	mark("fill")
 	if err := testdb.ExecSetupMaintenance(ctx, w.database.Pool, "vacuum analyze"); err != nil {
 		t.Fatalf("vacuum the database: %v", err)
 	}
+	mark("vacuum")
 	settleKeywordTable(t, w.database)
+	mark("settleKeywordTable")
 	phraseBoundCorpus(t, w.database, cut)
 
+	mark("corpus")
 	phrase := `"` + strings.Join(phraseBoundWords[:], " ") + `"`
 	target := "/api/v1/search/results?" + keywords(phrase).Encode()
 	atTheCut, err := asof.Bind(searchAsOfQuery(store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
@@ -223,14 +236,18 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 		t.Fatalf("bind searchAsOfQuery to the cut: %v", err)
 	}
 	sent := phraseKeywordStatement(t, statements, w.handler, target, "", searchKinds(0).statements().keyword, needles)
+	mark("sent")
 	then := phraseKeywordStatement(t, statements, w.handler, withAsOf(t, target, cut), cut.String(), atTheCut, needles)
+	mark("then")
 	present := explaintest.Statement{
 		SQL:  searchQOpener(9, false) + searchQueryBody(searchKeywordLegsSQL, searchFusedSQL, "", searchSeenParam),
 		Args: sent.Args[:searchSeenParam+3],
 	}
 
 	presentLegs, _ := phraseLegBlocks(t, w.database, present)
+	mark("presentLegs")
 	cutLegs, cutPlan := phraseLegBlocks(t, w.database, then)
+	mark("cutLegs")
 	var presentSum, cutSum float64
 	var table strings.Builder
 	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
