@@ -15,7 +15,7 @@
   },
   "scripts": {
     "typecheck": "bun x --no-install tsgo --noEmit",
-    "test": "bun scripts/instrument-builds.ts dist && bun test --timeout 60000",
+    "test": "bun test --timeout 60000",
     "consumer": "vite --config consumer/vite.config.ts"
   },
   "dependencies": {
