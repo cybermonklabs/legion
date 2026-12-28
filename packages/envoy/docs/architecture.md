@@ -762,7 +762,15 @@ A role-holder read that did not answer, within its cap or the 3.5 s budget, is t
 not answer is the one of the holder's session, the 503 of both routes, of a soft
 `POST /v1/roles/set` and of a send Dispatch marks with the role names the role alone, with no
 session id and no `holder_epoch`, and the listener's log line names the holder (`unresolvedHolder`).
-On both routes a
+Once `GET /v1/roles/<role>`, `POST /v1/roles/set` or `POST /v1/roles/set-if-holder` has read the
+claim, each answer of a failure names at most the role, whatever its status, for the same reason,
+and the listener's log line has the session and the cause: where the listener cannot check whether
+the caller may see the holder (`writeHolderUnchecked`), and, with `hideClaimant`, where the claim stands and the claimant's
+credential or scope was not recorded, and where the role's topic was not written on the claimant's
+interest record or not taken back (`store.ClaimantRowError`). The 404 for a lapsed holder and a
+claim's 409 are no such failure: each names the holder, with the claim's `holder_epoch` where it has
+one, to a caller that may see that holder.
+On the publish route and on `GET /v1/roles/<role>` a
 claim record no read can decode (`store.ErrMalformedRoleClaim`: one naming no holder, or JSON that
 is not a claim) is `500 {"error":"envoy: the claim record of role <role> is unreadable: <reason>"}`
 with no `Retry-After` (`writeRoleClaimUnreadable`), recorded `role_claim_unreadable` on a publish:

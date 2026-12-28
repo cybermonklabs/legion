@@ -1608,6 +1608,14 @@ func writePrivateHoldError(w http.ResponseWriter, err error) {
 	writeBusUnavailable(w, err)
 }
 
+func writeHolderUnchecked(w http.ResponseWriter, logger *logging.Logger, role, holder string, err error) {
+	var hidden *edgeHolderHidden
+	if !errors.Is(err, errPrivateProjectsUnknown) && !errors.As(err, &hidden) {
+		err = hideHolder(logger, "listener could not check whether a caller may see a role's holder; its answer names no holder", role, holder, "check whether the caller may see the holder of role "+role, err)
+	}
+	writePrivateHoldError(w, err)
+}
+
 func holderNamed(ctx context.Context, r *http.Request, d *listenerDeps, holderID string) (bool, error) {
 	named, err := edgeScopeOf(r, nil).namesHolderConfirmed(ctx, d.sessions, holderID)
 	if err != nil || !named || holderID == "" {
@@ -2183,7 +2191,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				if standing.HolderSessionID != "" && standing.HolderSessionID != body.SessionID && standing.HolderSessionID != replaced {
 					named, namedErr := holderNamed(ctx, r, d, standing.HolderSessionID)
 					if namedErr != nil {
-						writePrivateHoldError(w, namedErr)
+						writeHolderUnchecked(w, logger, body.Role, standing.HolderSessionID, namedErr)
 					} else if !named {
 						writeJSON(w, http.StatusConflict, roleHeldElsewhere(body.Role))
 					} else {
@@ -2279,7 +2287,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				}
 				withHolderEpoch(answer, stale.HolderEpoch)
 				if named, namedErr := holderNamed(ctx, r, d, stale.Holder); namedErr != nil {
-					writePrivateHoldError(w, namedErr)
+					writeHolderUnchecked(w, logger, stale.Role, stale.Holder, namedErr)
 					return
 				} else if stale.Holder != "" && !named {
 					answer = roleHeldElsewhere(stale.Role)
@@ -2296,13 +2304,18 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				}
 				withHolderEpoch(answer, held.HolderEpoch)
 				if named, namedErr := holderNamed(ctx, r, d, held.Holder); namedErr != nil {
-					writePrivateHoldError(w, namedErr)
+					writeHolderUnchecked(w, logger, held.Role, held.Holder, namedErr)
 					return
 				} else if !named {
 					answer = roleHeldElsewhere(held.Role)
 				}
 				writeJSON(w, http.StatusConflict, answer)
 				return
+			}
+			var claimantRow *store.ClaimantRowError
+			if errors.As(err, &claimantRow) {
+				err = hideClaimant(logger, "listener role claim did not finish: the role's topic was not written on the claimant's interest record, or not taken back; its answer names no session",
+					body.Role, body.SessionID, "write role "+body.Role+"'s claim", err)
 			}
 			if err != nil {
 				writeStoreError(ctx, w, err, listenerwire.FaultStatus)
@@ -2311,7 +2324,8 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			landed = true
 			if brokerToken || !own {
 				if err := d.sessions.ClaimCredentialWithin(ctx, body.SessionID, registration, registeringProjects(r), brokerToken); err != nil {
-					writeStoreError(ctx, w, fmt.Errorf("record the role claimant's credential: %w", err), http.StatusServiceUnavailable)
+					writeStoreError(ctx, w, hideClaimant(logger, "listener role claim landed, but the claimant's credential was not recorded; its answer names no session",
+						body.Role, body.SessionID, "the claim of role "+body.Role+" stands, but the claimant's credential was not recorded", err), http.StatusServiceUnavailable)
 					return
 				}
 			}
@@ -2320,7 +2334,8 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 					return d.sessions.StoredByWriter(ctx, body.SessionID)
 				}
 				if err := d.known.RecordClaimScopeWithin(ctx, body.SessionID, registeringProjects(r), registration, live, sentSeries(d.checkCounters.RecordWrites, "term", "role_claim")); err != nil {
-					writeStoreError(ctx, w, fmt.Errorf("record the role claimant's scope on its known-session record: %w", err), http.StatusServiceUnavailable)
+					writeStoreError(ctx, w, hideClaimant(logger, "listener role claim landed, but the claimant's scope was not recorded on its known-session record; its answer names no session",
+						body.Role, body.SessionID, "the claim of role "+body.Role+" stands, but the claimant's scope was not recorded on its known-session record", err), http.StatusServiceUnavailable)
 					return
 				}
 			}
@@ -2467,7 +2482,7 @@ func roleGetHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if result.State != roles.Unclaimed {
 			hidden, err := d.privateProjects.holdOf(r).hidesHolder(d.sessions, d.known, result.Holder, result.Entry)
 			if err != nil {
-				writePrivateHoldError(w, err)
+				writeHolderUnchecked(w, logger, role, result.Holder, err)
 				return
 			}
 			if hidden {

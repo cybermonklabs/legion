@@ -17,6 +17,15 @@ import (
 
 var ErrRoleClaimContended = errors.New("the role's claim record changed under every try of this claim's write")
 
+// ClaimantRowError is a role claim that wrote no claim because the role's topic was not written on
+// its claimant's interest record, or that could not take that topic back. Its text names the
+// claimant.
+type ClaimantRowError struct{ Err error }
+
+func (e *ClaimantRowError) Error() string { return e.Err.Error() }
+
+func (e *ClaimantRowError) Unwrap() error { return e.Err }
+
 type RoleClaimRequest struct {
 	SessionID         string
 	MachineID         string
@@ -70,7 +79,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 
 	item, err := r.mergeStoredRow(tries, Interest{SessionID: req.SessionID, MachineID: req.MachineID}, []string{roleTopic}, req.Sent)
 	if err != nil {
-		return Interest{}, RoleClaim{}, err
+		return Interest{}, RoleClaim{}, &ClaimantRowError{Err: err}
 	}
 
 	roles := r.roles()
@@ -286,7 +295,7 @@ func (r *Registry) rollBackUnlessHeld(cleanup context.Context, req RoleClaimRequ
 		return nil
 	}
 	if err := r.removeInterestTopics(cleanup, req.SessionID, []string{roleTopic}, req.Sent); err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
-		return err
+		return &ClaimantRowError{Err: err}
 	}
 	r.restoreClaimTopic(cleanup, req, roleTopic)
 	return nil

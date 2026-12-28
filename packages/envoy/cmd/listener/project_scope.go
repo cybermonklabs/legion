@@ -272,6 +272,14 @@ func hideHolder(logger *logging.Logger, line, role, holder, text string, err err
 	return &edgeHolderHidden{text: text, err: err}
 }
 
+func hideClaimant(logger *logging.Logger, line, role, claimant, text string, err error) error {
+	logger.Warn(line, slog.String("role", role), slog.String("session_id", claimant), slog.String("error", err.Error()))
+	if errors.Is(err, bus.ErrTooLarge) {
+		text += ": a stored value would be too large"
+	}
+	return &edgeHolderHidden{text: text, err: err}
+}
+
 type edgeHolderHidden struct {
 	text string
 	err  error

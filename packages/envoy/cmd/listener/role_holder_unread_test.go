@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,8 +11,14 @@ import (
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -70,35 +77,163 @@ func TestAnAnswerWhoseReadOfTheRolesHolderFailedNamesTheRoleAlone(t *testing.T) 
 
 			recorder := pastStalledRead(t, fake, began, holder, row.read, serveOnItsOwn(rig.mux, row.request()), row.name)
 
-			var refusal listenerwire.APIError
-			if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
-				t.Fatalf("decode the answer %s: %v", recorder.Body.String(), err)
-			}
-			if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" {
-				t.Errorf("status %d, Retry-After %q, body %s; want the 503 with Retry-After 1 of a bus that did not answer", recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String())
-			}
-			if want := busUnansweredPrefix + ": read the holder session of role " + role; refusal.Error != want {
-				t.Errorf("the answer says %q, want %q", refusal.Error, want)
-			}
-			if raw := recorder.Body.String(); strings.Contains(raw, holder) || strings.Contains(raw, "holder_epoch") {
-				t.Errorf("the answer %s names %s or an epoch, want neither: the read that tells who holds the role failed", raw, holder)
-			}
-			requireUnreadHolderLogged(t, rig.harness.logs.String()[logged:], role, holder)
+			requireRoleNamedAlone(t, recorder, http.StatusServiceUnavailable, busUnansweredPrefix+": read the holder session of role "+role, holder)
+			requireUnnamedSessionLogged(t, rig.harness.logs.String()[logged:], role, "holder_session_id", holder, context.DeadlineExceeded)
 		})
 	}
 }
 
-func requireUnreadHolderLogged(t *testing.T, logs, role, holder string) {
+func TestAnAnswerWhoseCheckOfTheRolesHolderFailedNamesTheRoleAlone(t *testing.T) {
+	t.Parallel()
+	const holder, caller, role = "ses_unchecked_holder", "ses_unchecked_holder_caller", "unchecked-holder"
+	rig := newPrivateRig(t)
+	token := rig.namedToken(caller, "INFRA")
+	requireStatus(t, rig.subscribe(t, token, caller), http.StatusOK, "the caller's registration")
+	claimRoles(t, rig.deps.registry, holder, role)
+	rig.makePrivate(t, "PRIV")
+	rig.deps.known = nil
+	holderEndsOnceTheClaimIsDecided := func(t *testing.T) {
+		if err := rig.deps.sessions.Put(holder, session.SessionEntry{SelfSubscribed: true, MachineID: "test-machine"}); err != nil {
+			t.Fatalf("register the holder: %v", err)
+		}
+		var reads atomic.Int32
+		swapRegistryRoleHandle(t, rig.deps.registry, func(current bus.KeyValue) bus.KeyValue {
+			return leaderReadsFail(current, func(key string) bool {
+				if key == role && reads.Add(1) == 2 {
+					if ended := rig.callShared(t, http.MethodDelete, "/v1/sessions/"+holder, ""); ended.Code != http.StatusOK {
+						t.Errorf("end the holder's session: %d %s", ended.Code, ended.Body.String())
+					}
+				}
+				return false
+			})
+		})
+	}
+	for _, row := range []struct {
+		name, method, path, body string
+		before                   func(*testing.T)
+	}{
+		{"GET /v1/roles/<role>", http.MethodGet, "/v1/roles/" + role, "", nil},
+		{"POST /v1/roles/set at a revision the claim has left", http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"if_claim_revision":0}`, caller, role), nil},
+		{"POST /v1/roles/set-if-holder", http.MethodPost, "/v1/roles/set-if-holder", fmt.Sprintf(`{"session_id":%q,"role":%q,"if_holder_session_id":%q}`, caller, role, caller), nil},
+		{"a soft POST /v1/roles/set whose holder's session ends once the claim was decided", http.MethodPost, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"soft":true}`, caller, role), holderEndsOnceTheClaimIsDecided},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.before != nil {
+				row.before(t)
+			}
+			logged := len(rig.harness.logs.String())
+			recorder := rig.call(t, row.method, token, row.path, row.body)
+			requireRoleNamedAlone(t, recorder, http.StatusServiceUnavailable, busUnansweredPrefix+": check whether the caller may see the holder of role "+role, holder)
+			requireUnnamedSessionLogged(t, rig.harness.logs.String()[logged:], role, "holder_session_id", holder, session.ErrKnownSessionsUnavailable)
+		})
+	}
+}
+
+type failingUpdates struct {
+	jetstream.KeyValue
+	spared *atomic.Int32
+	err    error
+}
+
+func (kv failingUpdates) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
+	if kv.spared.Add(-1) >= 0 {
+		return kv.KeyValue.Update(ctx, key, value, revision)
+	}
+	return 0, kv.err
+}
+
+func failInterestUpdates(t *testing.T, registry *store.Registry, spared int32, err error) {
+	t.Helper()
+	left := new(atomic.Int32)
+	left.Store(spared)
+	swapRegistryInterestHandle(t, registry, func(current bus.KeyValue) bus.KeyValue {
+		return bus.NewKeyValue(current.Legacy(), failingUpdates{KeyValue: current.WatchHandle(), spared: left, err: err}, current.Streams())
+	})
+}
+
+func TestAnAnswerOfAClaimThatDidNotFinishNamesTheRoleAlone(t *testing.T) {
+	t.Parallel()
+	const former, claimant, role = "ses_unfinished_former", "ses_unfinished_claimant", "unfinished-claim"
+	const landed = "the claim of role " + role + " stands, but the claimant's "
+	const unfinished = "write role " + role + "'s claim"
+	for _, row := range []struct {
+		name   string
+		fail   func(t *testing.T, rig *privateRig, unreadOnceClaimed func(bus.KeyValue) bus.KeyValue)
+		status int
+		text   string
+		cause  error
+	}{
+		{"the claimant's credential", func(t *testing.T, rig *privateRig, unreadOnceClaimed func(bus.KeyValue) bus.KeyValue) {
+			swapSessionHandle(t, rig.deps.consumers, rig.deps.sessions, unreadOnceClaimed)
+		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + landed + "credential was not recorded", natsgo.ErrTimeout},
+		{"the claimant's scope", func(t *testing.T, rig *privateRig, unreadOnceClaimed func(bus.KeyValue) bus.KeyValue) {
+			swapWatcherHandle(t, rig.deps.known, unreadOnceClaimed)
+		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + landed + "scope was not recorded on its known-session record", natsgo.ErrTimeout},
+		{"the role's topic, lost to other writes", func(t *testing.T, rig *privateRig, _ func(bus.KeyValue) bus.KeyValue) {
+			raceInterestWrites(t, rig.deps.registry, 0)
+		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + unfinished, store.ErrInterestTopicsNotMerged},
+		{"the role's topic, too large to store", func(t *testing.T, rig *privateRig, _ func(bus.KeyValue) bus.KeyValue) {
+			failInterestUpdates(t, rig.deps.registry, 0, natsgo.ErrMaxPayload)
+		}, http.StatusRequestEntityTooLarge, unfinished + ": a stored value would be too large", bus.ErrTooLarge},
+		{"the role's topic, not taken back after another claim won", func(t *testing.T, rig *privateRig, _ func(bus.KeyValue) bus.KeyValue) {
+			failInterestUpdates(t, rig.deps.registry, 1, natsgo.ErrTimeout)
+			setRegistryRoleKV(t, rig.deps.registry, racedRoleKV{KeyValue: registryRoleKV(t, rig.deps.registry)})
+		}, http.StatusServiceUnavailable, busUnansweredPrefix + ": " + unfinished, natsgo.ErrTimeout},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			token := rig.namedToken(claimant, "INFRA")
+			requireStatus(t, rig.subscribe(t, token, claimant, infraEvent), http.StatusOK, "the claimant's registration")
+			claimRoles(t, rig.deps.registry, former, role)
+			held, err := rig.deps.registry.RoleClaimFromLeader(t.Context(), role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			row.fail(t, rig, func(current bus.KeyValue) bus.KeyValue {
+				return leaderReadsFail(current, func(key string) bool {
+					claim, err := rig.deps.registry.RoleClaimFromLeader(t.Context(), role)
+					return key == claimant && err == nil && claim.HolderSessionID == claimant
+				})
+			})
+			logged := len(rig.harness.logs.String())
+			recorder := rig.call(t, http.MethodPost, token, "/v1/roles/set", fmt.Sprintf(`{"session_id":%q,"role":%q,"if_claim_revision":%d}`, claimant, role, held.Revision))
+			requireRoleNamedAlone(t, recorder, row.status, row.text, former, claimant, "ses_racer")
+			requireUnnamedSessionLogged(t, rig.harness.logs.String()[logged:], role, "session_id", claimant, row.cause)
+		})
+	}
+}
+
+func requireRoleNamedAlone(t *testing.T, recorder *httptest.ResponseRecorder, status int, text string, sessionIDs ...string) {
+	t.Helper()
+	var refusal listenerwire.APIError
+	if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil {
+		t.Fatalf("decode the answer %s: %v", recorder.Body.String(), err)
+	}
+	retry := ""
+	if status == http.StatusServiceUnavailable {
+		retry = "1"
+	}
+	if recorder.Code != status || recorder.Header().Get("Retry-After") != retry || refusal.Error != text {
+		t.Errorf("status %d, Retry-After %q, error %q; want %d, %q and %q", recorder.Code, recorder.Header().Get("Retry-After"), refusal.Error, status, retry, text)
+	}
+	for _, hidden := range append([]string{"holder_epoch"}, sessionIDs...) {
+		if strings.Contains(recorder.Body.String(), hidden) {
+			t.Errorf("the answer %s holds %s, want the role alone", recorder.Body.String(), hidden)
+		}
+	}
+}
+
+func requireUnnamedSessionLogged(t *testing.T, logs, role, key, sessionID string, cause error) {
 	t.Helper()
 	for line := range strings.Lines(logs) {
-		var record struct {
-			Role   string `json:"role"`
-			Holder string `json:"holder_session_id"`
-			Error  string `json:"error"`
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) != nil || record["role"] != role || record[key] != sessionID {
+			continue
 		}
-		if json.Unmarshal([]byte(line), &record) == nil && record.Role == role && record.Holder == holder && strings.Contains(record.Error, context.DeadlineExceeded.Error()) {
+		if text, _ := record["error"].(string); strings.Contains(text, cause.Error()) {
 			return
 		}
 	}
-	t.Errorf("no log line names role %s, its holder %s and the read's failure, so nobody can tell which session was not read:\n%s", role, holder, logs)
+	t.Errorf("no log line names role %s, the session %s as %s and the failure %q, so nobody can tell which session it was:\n%s", role, sessionID, key, cause, logs)
 }

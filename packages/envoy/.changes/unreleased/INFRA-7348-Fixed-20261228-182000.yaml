@@ -15,6 +15,13 @@ body: |-
   whether the claim stands, and to claim again. The status, the codes and `Retry-After: 1` are the
   same. The sessions and the failure's own text, such as a full stream, are in the listener's log line
   alone.
+  Once `GET /v1/roles/<role>`, `POST /v1/roles/set` or `POST /v1/roles/set-if-holder` has read the
+  claim, each other answer that it failed names at most the role too, whatever its status: when the
+  listener cannot check whether the caller may see the role's holder, when the claim landed but the
+  claimant's credential or scope was not recorded, which now says that the claim stands, and when the
+  role's topic could not be written on the claimant's interest record. The log lines have the session
+  and the cause. The `404` for a lapsed holder and a claim's `409` are no such failure, and still name
+  the holder, with the claim's `holder_epoch` where it has one, to a caller that may see it.
 time: 2026-12-28T18:20:00Z
 custom:
     Issue: INFRA-7348
