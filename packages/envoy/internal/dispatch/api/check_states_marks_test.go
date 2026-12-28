@@ -1070,11 +1070,15 @@ func TestEveryCIRecordWriteMarksTheIssueInLegacyMode(t *testing.T) {
 // write before it (Nats-Last-Sequence), and since reads the writes back as one unbroken chain
 // from the key's revision at the start.
 type committedWrites struct {
-	js   jetstream.JetStream
-	key  string
-	from uint64
-	sub  *natsgo.Subscription
+	js     jetstream.JetStream
+	key    string
+	from   uint64
+	writes chan *natsgo.Msg
 }
+
+// committedWritesHeld is the number of republished writes the channel holds unread. NATS drops a
+// write that finds it full, and the chain then fails the test: a dropped write is never uncounted.
+const committedWritesHeld = 64
 
 func watchCommittedWrites(t *testing.T, conn *natsgo.Conn, key string) *committedWrites {
 	t.Helper()
@@ -1088,7 +1092,8 @@ func watchCommittedWrites(t *testing.T, conn *natsgo.Conn, key string) *committe
 		t.Fatalf("bind the stream of the CI bucket: %v", err)
 	}
 	inbox := natsgo.NewInbox()
-	sub, err := conn.SubscribeSync(inbox)
+	writes := make(chan *natsgo.Msg, committedWritesHeld)
+	sub, err := conn.ChanSubscribe(inbox, writes)
 	if err != nil {
 		t.Fatalf("subscribe to the writes of %s: %v", key, err)
 	}
@@ -1101,7 +1106,7 @@ func watchCommittedWrites(t *testing.T, conn *natsgo.Conn, key string) *committe
 	if _, err := js.UpdateStream(ctx, config); err != nil {
 		t.Fatalf("republish the writes of %s: %v", key, err)
 	}
-	w := &committedWrites{js: js, key: key, sub: sub}
+	w := &committedWrites{js: js, key: key, writes: writes}
 	w.from = w.revision(t)
 	return w
 }
@@ -1122,17 +1127,23 @@ func (w *committedWrites) revision(t *testing.T) uint64 {
 
 // since returns the revisions of the writes committed to the key after watchCommittedWrites,
 // up to the key's revision now, in order. A write whose predecessor is not the write read
-// before it fails the test: a write of the key was not read.
+// before it fails the test: a write of the key was not read. A write that is not republished
+// within testwait.Eventually's bound (a minute, or a second before the test binary's deadline,
+// also under -test.timeout 0) fails the test as well.
 func (w *committedWrites) since(t *testing.T) []uint64 {
 	t.Helper()
 	last := w.revision(t)
 	var writes []uint64
-	ctx := testnats.Context(t)
 	for at := w.from; at < last; {
-		msg, err := w.sub.NextMsgWithContext(ctx)
-		if err != nil {
-			t.Fatalf("read the write of %s after revision %d, up to %d: %v", w.key, at, last, err)
-		}
+		var msg *natsgo.Msg
+		testwait.Eventually(t, fmt.Sprintf("the republished write of %s after revision %d, up to revision %d", w.key, at, last), func() bool {
+			select {
+			case msg = <-w.writes:
+				return true
+			default:
+				return false
+			}
+		})
 		seq, _ := strconv.ParseUint(msg.Header.Get(jetstream.SequenceHeader), 10, 64)
 		if seq <= w.from {
 			continue
