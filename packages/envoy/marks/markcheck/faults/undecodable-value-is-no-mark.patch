@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/marks.go
++++ b/packages/envoy/marks/marks.go
+@@ -62,7 +62,7 @@
+ 		m, err := native.DecodeMark(mark)
+ 		switch {
+ 		case err != nil:
+-			return Unknown, native.Mark{}
++			return Absent, native.Mark{}
+ 		case m.State == native.MarkStateStands:
+ 			return Stands, m
+ 		default:

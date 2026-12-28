@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markcheck/reads.go
++++ b/packages/envoy/marks/markcheck/reads.go
+@@ -254,7 +254,7 @@
+ 	r.mu.Lock()
+ 	defer r.mu.Unlock()
+ 	entry, err := lastList(ctx, r.api, session)
+-	if err != nil || entry.ListID != listID || entry.Ended {
++	if err != nil || entry.Ended {
+ 		return err
+ 	}
+ 	stores, err := present(ctx, r.api)

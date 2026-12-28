@@ -1,0 +1,28 @@
+--- a/packages/envoy/marks/markowner/loop.go
++++ b/packages/envoy/marks/markowner/loop.go
+@@ -598,16 +598,18 @@
+ 	case agent.MarkID != "" && (agent.Mail.Data == nil || agent.Roles.Data == nil):
+ 		reason = native.MarkEndGaveUp
+ 	}
++	if row != nil && agent.IsAtRest() {
++		return nil
++	}
+ 	revision, err := l.keys.End(ctx, look, reason, time.Now())
+-	if err != nil {
+-		return err
+-	}
+-	l.wrote(look.Key.Session, store, revision)
+-	if agent.IsAtRest() {
+-		return nil
++	if err == nil {
++		l.wrote(look.Key.Session, store, revision)
++	}
++	if row == nil {
++		return err
+ 	}
+ 	agent.IsMarkOver = true
+-	return row.Save(ctx, agent, "")
++	return errors.Join(err, row.Save(ctx, agent, ""))
+ }
+ 
+ // starts saves the agent that a look starts. One that was still suspending goes on working, and its mark is ended

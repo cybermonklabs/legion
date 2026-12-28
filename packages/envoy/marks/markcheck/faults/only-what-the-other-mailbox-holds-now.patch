@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markcheck/reads.go
++++ b/packages/envoy/marks/markcheck/reads.go
+@@ -332,7 +332,7 @@
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		if at.Log != stored.TakenAt.Log || at.Number < stored.TakenAt.Number || newest > held.Place {
++		if newest > held.Place {
+ 			unfinished = append(unfinished, former)
+ 		}
+ 	}

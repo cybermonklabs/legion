@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markstore/writes.go
++++ b/packages/envoy/marks/markstore/writes.go
+@@ -84,7 +84,7 @@
+ 		if mark.State == native.MarkStateEnded {
+ 			return kvpublish.UpdateExpiring(ctx, conn, keySubject+key, value, revision, endTTL)
+ 		}
+-		return kvpublish.Update(ctx, conn, keySubject+key, value, revision)
++		return kvpublish.Put(ctx, conn, keySubject+key, value)
+ 	}, nil
+ }
+ 

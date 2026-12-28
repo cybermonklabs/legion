@@ -1,0 +1,15 @@
+--- a/packages/envoy/marks/markowner/loop.go
++++ b/packages/envoy/marks/markowner/loop.go
+@@ -284,6 +284,12 @@
+ 		return errors.Join(err, l.looksAtEach(ctx, native.MarkKindMark, sessions, looks))
+ 	}
+ 	err = l.looksAtEach(ctx, native.MarkKindMark, sessions, func(session string, unanswered *silence) error {
++		if row, agent, err := l.loads(ctx, session); err == nil && agent.State != marks.AgentRunning {
++			agent.MarkStore = ""
++			if err := row.Save(ctx, agent, ""); err != nil {
++				return err
++			}
++		}
+ 		return l.putsRight(ctx, session, unanswered)
+ 	})
+ 	return errors.Join(err, l.completes(ctx, store, complete))

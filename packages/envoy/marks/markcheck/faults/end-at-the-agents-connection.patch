@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markcheck/reads.go
++++ b/packages/envoy/marks/markcheck/reads.go
+@@ -476,7 +476,7 @@
+ func (a *agent) hasReportedBack() bool {
+ 	a.mu.Lock()
+ 	defer a.mu.Unlock()
+-	return !a.isFrozen && a.back >= a.starts
++	return !a.isFrozen
+ }
+ 
+ func (a *agent) frozen() bool {
