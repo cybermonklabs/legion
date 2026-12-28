@@ -106,4 +106,11 @@ func TestARefusedMessageEndsInTheOpen(t *testing.T) {
 	if got := a.handles(); len(got) != 1 || got[0] != "two" {
 		t.Errorf("the holder handles %q", got)
 	}
+	r.sent(r.agent("ses_outside", "CORE").by, "three")
+	if got := a.refuses(a.reads()[0]); got != native.RoleEndResultDone {
+		t.Errorf("a refusal of the message from outside the project hears %s", got)
+	}
+	if got := r.noticesFor("ses_outside", "three"); len(got) != 1 || len(r.stored("notifications.envoy.notice._.ses_outside")) != 1 {
+		t.Errorf("a sender whose token does not name the role's project reads %q, want one notice, of no project", got)
+	}
 }

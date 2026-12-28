@@ -67,6 +67,8 @@ func TestACopyIDNamesOneMessageOfOneCaller(t *testing.T) {
 func TestWhatACopyKeeps(t *testing.T) {
 	outside := message(fromSession)
 	outside.To = rolelease.Role{Project: "_", Name: "reviewer"}
+	stranger := message(fromSession)
+	stranger.Outside = true
 	operatorFor := fromOperator
 	operatorFor.Session = "s7"
 	for _, row := range []struct {
@@ -78,6 +80,7 @@ func TestWhatACopyKeeps(t *testing.T) {
 		{"a session's message", message(fromSession), []string{"ACME"}, "notifications.envoy.notice.ACME.s9"},
 		{"one that names other projects", message(fromSession, "ZED", "CORE", "ZED", "_", "ACME"), []string{"ACME", "CORE", "ZED"}, "notifications.envoy.notice.ACME.s9"},
 		{"one to a role outside every project", outside, []string{}, "notifications.envoy.notice._.s9"},
+		{"one of a session whose token does not name the project", stranger, []string{"ACME"}, "notifications.envoy.notice._.s9"},
 		{"Dispatch's", message(fromDispatch), []string{"ACME"}, "notifications.envoy.kept.expired.legion-acme-acme-12-architect"},
 		{"a daemon's", message(fromDaemon), []string{"ACME"}, "notifications.legion.ACME.reports"},
 		{"an operator's", message(fromOperator), []string{"ACME"}, ""},

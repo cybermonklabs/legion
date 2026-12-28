@@ -2,6 +2,7 @@ kind: Added
 body: |-
   The listener takes a third kind of message on a session's notice lane: the role service's, under the
   id `notice.role.<nonce>`. It tells a sender that its role message was refused or expired.
+  It lies on the lane of the role's project, or of no project where the sender's token does not name that one.
 time: 2026-12-28T13:45:00Z
 custom:
     Issue: INFRA-8535

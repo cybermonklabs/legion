@@ -39,7 +39,7 @@
           "name": "model",
           "module": "packages/envoy",
           "package": "./modelreplay/roleepoch",
-          "run": "^TestTheOneHolderModelHoldsAndEachPlantedFaultBreaksIt$"
+          "run": "^(TestTheOneHolderModelHolds|TestEachPlantedFaultBreaksTheOneHolderModel)$"
         }
       ],
       "faults": [
