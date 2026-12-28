@@ -61,6 +61,27 @@ an unbounded bucket adds nothing), and `stores`, each with its `name`, `kind`, `
 (key-value) or `object`; the last two use their backing stream name, `KV_<bucket>` or `OBJ_<bucket>`.
 Without `--json` it is a usage error.
 
+`StaticUserCensus` of `github.com/sjawhar/envoy/staticcensus` judges the static users of one stack's
+rendered `auth.conf`, and imports nothing of this module, so a caller needs no Pulumi.
+The caller also gives it a family table and the subjects the stack's streams capture.
+It judges each row of the table whose capture overlaps a captured subject, so a wider capture such as
+`notifications.envoy.>` judges a `notifications.envoy.mailbox.>` row.
+It returns each judged row's capture with each static user that can publish on it, as
+`static:<name>`, or `nkey:<public nkey>` where `auth.conf` gives no name, and an error naming each
+one the row does not name a writer.
+Where no row is captured, it returns no row and no error.
+It refuses an empty table, no captured subject and an `auth.conf` it cannot read.
+A user can publish on a subject that its publish allow reaches outside its denies, taken together,
+and on one that an import carries such a publish onto: a service import of its account, onto the
+imported subject and each subject the exporting account's mappings map it to, a stream import another
+account takes from its account, and chains of those.
+A mapping of the user's own account adds nothing, since nats-server checks the allow against the
+subject the mapping gives, and a token holding a placeholder (`$1`, `{{...}}`) widens its subject to
+every subject from that token on.
+A static user whose name `auth.conf` does not give is a writer of no row.
+`ReleasedFamilies` of the same package returns the rows of the release's own family table
+(`natsgrant.ProtectedFamilies`), to pass as that table.
+
 For a token file, list its service identity as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
 To apply from Google Cloud, use `--google-audience <audience>` instead and list the workload's
 service account as `topology/-/*=google:<service account email>`. Use the audience the broker
