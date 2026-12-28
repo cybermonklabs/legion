@@ -5,27 +5,97 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// deliveryInputs is what decides, beside its reader's own rights, what a scoped body may name, where a view can miss the
+// change: nothing logs it, or the log gives it a time outside the view's window. The protection keys on the rows of pull
+// requests, runs and jobs log nothing either, and are not here because no policy reads them.
+type deliveryInputs struct {
+	projects    string
+	members     string
+	unfetchable string
+	sessions    map[string]string
+	heads       map[string]string
+}
+
+// A group is left out for one hidden member, so each member counts, also of a group that the body does not show. The
+// columns are those that decide who sees a session or its title: the others, such as the projects that the session has
+// used, change with its ordinary work.
+const deliveryInputsSQL = `
+	select coalesce((select string_agg(key, ' ' order by key) from projects), ''),
+		coalesce((select string_agg(group_id::text || ' ' || session_id, ' ' order by group_id, session_id) from delivery_session_group_members), ''),
+		coalesce((select string_agg(repo || '#' || number || ' ' || coalesce(issue_key, ''), ' ' order by repo, number)
+			from delivery_pull_requests where unfetchable_at is not null), ''),
+		coalesce((
+			select jsonb_object_agg(named.id, jsonb_build_array(
+				held.project_key, held.person, held.owner, held.parties, titled.project_key, titled.owner, titled.parties)::text)
+			from (select unnest($1::text[]) as id union select session_id from delivery_session_group_members) named
+			left join agent_sessions held on held.id = named.id
+			left join session_titles titled on titled.session_id = named.id), '{}'),
+		coalesce((
+			select jsonb_object_agg(pull.id, coalesce((
+				select string_agg(head.issue_key, ' ' order by head.issue_key) from pull_request_heads head
+				where head.number = split_part(pull.id, '#', 2)::int and lower(head.repo) = lower(split_part(pull.id, '#', 1))), ''))
+			from unnest($2::text[]) as pull(id)), '{}')`
+
+// readDeliveryInputs names a pull request in heads as owner/repo#number.
+func (s *server) readDeliveryInputs(ctx context.Context, sessions, heads []string) (deliveryInputs, error) {
+	var inputs deliveryInputs
+	err := s.deps.Store.Pool.QueryRow(store.WithSystemWork(ctx), deliveryInputsSQL, sessions, heads).
+		Scan(&inputs.projects, &inputs.members, &inputs.unfetchable, &inputs.sessions, &inputs.heads)
+	return inputs, err
+}
+
+func (kept deliveryInputs) sameIn(now deliveryInputs) bool {
+	return kept.projects == now.projects && kept.members == now.members && kept.unfetchable == now.unfetchable &&
+		sameKeysIn(kept.sessions, now.sessions) && sameKeysIn(kept.heads, now.heads)
+}
+
+func sameKeysIn(kept, now map[string]string) bool {
+	for id, keys := range kept {
+		if now[id] != keys {
+			return false
+		}
+	}
+	return true
+}
+
+// keepsDeliveryInputs reports whether the body that ctx reads for is kept and leaves out what its reader may not see.
+func keepsDeliveryInputs(ctx context.Context) bool {
+	_, socket := model.SocketReader(ctx)
+	return socket && viewerHidesRows(ctx)
+}
+
+func (p deliveryPopulation) rowSessions() []string {
+	var sessions []string
+	for _, rows := range [][]delivery.DeliveryPullRequest{p.prs, p.waiting} {
+		for _, row := range rows {
+			sessions = append(sessions, row.Sessions...)
+		}
+	}
+	return sessions
+}
 
 func (s *server) projectDeliveryRows(ctx context.Context, pop *deliveryPopulation) error {
 	viewer, err := s.currentViewer(ctx)
 	if err != nil || viewerSeesEveryRow(viewer) {
 		return err
 	}
-	var issues, sessions []string
+	var issues []string
 	for _, rows := range [][]delivery.DeliveryPullRequest{pop.prs, pop.waiting} {
 		for _, row := range rows {
 			if row.IssueKey != nil {
 				issues = append(issues, *row.IssueKey)
 			}
-			sessions = append(sessions, row.Sessions...)
 		}
 	}
 	hidden, err := hiddenIssueKeys(ctx, s.deps.Store.Pool, issues)
 	if err != nil {
 		return err
 	}
-	visibleSessions, err := s.projectVisibleSessions(ctx, sessions, viewer)
+	visibleSessions, err := s.projectVisibleSessions(ctx, pop.rowSessions(), viewer)
 	if err != nil {
 		return err
 	}
@@ -120,16 +190,22 @@ func (s *server) countVisibleUnfetchablePullRequests(ctx context.Context) (int, 
 	return visible, nil
 }
 
-func (s *server) projectDeliveryCheckRuns(ctx context.Context, repo string, checks delivery.RunsWithJobs) (delivery.RunsWithJobs, error) {
-	if !viewerHidesRows(ctx) {
-		return checks, nil
-	}
+func checkRunPulls(checks delivery.RunsWithJobs) []int32 {
 	var numbers []int32
 	for _, run := range checks.Runs {
 		if run.PRNumber != nil {
 			numbers = append(numbers, int32(*run.PRNumber))
 		}
 	}
+	slices.Sort(numbers)
+	return slices.Compact(numbers)
+}
+
+func (s *server) projectDeliveryCheckRuns(ctx context.Context, repo string, checks delivery.RunsWithJobs) (delivery.RunsWithJobs, error) {
+	if !viewerHidesRows(ctx) {
+		return checks, nil
+	}
+	numbers := checkRunPulls(checks)
 	if len(numbers) == 0 {
 		return checks, nil
 	}

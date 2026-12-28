@@ -200,6 +200,7 @@ type hubGeneration struct {
 	sent    deliveryFreshnessVerdict
 	known   bool
 	heard   int64
+	proveAt time.Time
 }
 
 type hubClock interface {
@@ -235,6 +236,7 @@ type deliveryView struct {
 	readFrom              time.Time
 	body                  *deliveryLiveEncoded
 	bodyEpoch             <-chan struct{}
+	inputs                deliveryInputs
 	seq                   int64
 	wireSeq               int64
 	readingSeq            int64
