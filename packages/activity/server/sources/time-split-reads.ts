@@ -603,24 +603,18 @@ function evalCall(at: number, code: string, python: boolean) {
  * One tool call as an Envoy call or a declared wait. A failed call gives nothing, except an omp
  * `eval` cell, which may have run an Envoy call before it raised: a failed cell cut at 4,000
  * characters reads as any cut cell, and a failed whole cell whose code gives an Envoy call, or an
- * unparsed one, is unparsed. An omp `eval`
- * cell counts only through the `topics` argument of its own `envoy_subscribe(...)` or
- * `envoy_unsubscribe(...)` call, written as literal strings; a topic written elsewhere in the cell
- * gives nothing. A whole cell that names an Envoy call is read only inside a gate, and is unparsed
- * outside it: the cell holds printable ASCII, LF and tab alone; in JavaScript, it holds no `<!--`
- * or `-->` and does not start with `#!` (comment forms of a script); in Python, no line's first
- * non-blank character is `%` or `!` (omp rewrites such a line); in JavaScript, no backslash stands
- * in code outside a string, a comment or a regex (an identifier escape). Inside the gate the code
- * is read without a guess: a comment ends at LF, a call name in a plain string or a
- * comment is text, and a call name is unparsed where the reader cannot tell code from text (in a
- * string's interpolation, from its first `${` or `{` to the string's end; in a JavaScript regex;
- * after a JavaScript slash that may divide or start a regex, which follows `)`, `]`, `}`, a word
- * or a literal, to the cell's end; in a string or a comment that does not close, or a one-quote
- * string or regex that a line end cuts, where a backslash before the line end does not carry a
- * regex on), and where no `envoy_subscribe(` or `envoy_unsubscribe(`
- * call takes it with only spaces or tabs before its `(` (an alias, a callback, `?.(`, `.call(`, a
- * dict value, a line end before the `(`). A `write(...)` to a subscription address, or a `write`
- * with a line end before its `(` in a cell that names one, is unparsed too. `unparsed` names a call
+ * unparsed one, is unparsed. A whole `eval` cell whose text names `envoy_subscribe` or
+ * `envoy_unsubscribe` is unparsed unless its `language` is `py`, and a Python cell that names a
+ * subscription address is unparsed in any form. Any other such cell is read only when it holds
+ * printable ASCII, LF and tab alone and no `%` or `!` (omp rewrites a cell that holds either), so
+ * a non-ASCII name, such as one that NFKC changes into an Envoy name, makes it unparsed. In it, a
+ * `#` comment runs to LF and a call name in a plain string or a comment is text; a call name in a
+ * string's interpolation (from its first `{` to the string's end) or in a string that does not
+ * close is unparsed. A call is `.envoy_subscribe(` or `.envoy_unsubscribe(` with only spaces or
+ * tabs before the `(`, and gives only the literal strings of its `topics` argument; any other
+ * Envoy name in code (a bare name, a definition, an alias, a line end or a comment before the `(`)
+ * makes the cell unparsed. The reader does not follow control flow, so a call in a function that
+ * the cell never calls, or in a branch that does not run, reads as a call. `unparsed` names a call
  * whose topics or time the text does not give. A command of 4,000 characters that is not whole
  * JSON was cut, and may hold a call past the cut: one whose kept text (an eval cell's code, from
  * the partial JSON) names its Envoy call or `declare_wait` is unparsed; an eval cell, or a write
