@@ -13,6 +13,7 @@ HARNESS_CLI_CONFIG_TESTS = [
     "TestHarnessHelpCompletion",
     "TestHarnessToolSecretEnvRefusesAToolEnvName",
     "TestHarnessToolUserRefusesRoot",
+    "TestHarnessToolUserRefusesRootGroup",
     "TestHarnessTreeGolden",
     "TestHeapReleaseFollowsWorkThatNeverGoesQuiet",
     "TestReservedActorRefused",
