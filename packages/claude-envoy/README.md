@@ -1173,9 +1173,9 @@ answer, a session with host records sends such an answer or outcome again until 
 1 s and later once a minute, and other messages still show. If Dispatch refuses it for good, or may
 have stored it but gave no copy, the session gets one row with its text and the command that sends it
 again. If Dispatch has not accepted the session's sign-in for ten minutes, one row says that the
-answer waits and is sent by itself. Neither row starts a turn. A pane with no link to the mod gets a
-queued card instead, which starts a turn in an idle session. A session without host records tries for
-a few seconds and then gets the row, and only for a direct post that is a comment. Every other frame
+answer waits and is sent by itself. Neither row starts a turn. A Legion pane gets a queued card
+instead, which starts a turn in an idle session. A session without host records tries for a few
+seconds and then gets its row or card, and only for a direct post that is a comment. Every other frame
 arrives as the rendered card that names its sender. A person's Send that arrives as a card, its
 Dispatch attempt already spent (the copy Envoy sends again after the session's relay closed), names
 its Dispatch message from the card's delivery, never from its words: the mod stamps that id on the

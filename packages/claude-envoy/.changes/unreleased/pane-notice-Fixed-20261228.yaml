@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In a Legion pane, the notice that Dispatch did not store an answer, or that an answer waits for the
+  session's sign-in, reaches the agent: it is a queued card, which starts a turn in an idle session.
+  Before, an idle Claude Code there never wrote the notice's row, so the agent was told nothing, and in
+  a session with host records the person's message stayed open.
+time: 2026-12-28T22:05:00Z
+custom:
+  Issue: INFRA-8612

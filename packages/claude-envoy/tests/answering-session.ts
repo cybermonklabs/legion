@@ -17,6 +17,7 @@ import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { codexCardNotifier } from "../src/codex/codex-server"
 import { createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
 import {
+  type ChannelNotification,
   type ChannelNotifier,
   type ChannelSessionOptions,
   claudeNotifier,
@@ -256,7 +257,7 @@ export function useAnsweringSessions() {
     const identity = new SessionIdentity(SESSION, "/tmp")
     const nats = new FakeNats()
     const shown: Shown[] = []
-    let isLinked = linked
+    const isLinked = linked
     let asked = 0
     let ran = 0
     let reads = 0
@@ -282,6 +283,7 @@ export function useAnsweringSessions() {
       },
       "session.message": async ({ message }) => {
         const isRow = message.kind === "status"
+        if (isRow && inPane) return { as: "row", uuid: "row-never-written" }
         await show(isRow ? "row" : "turn", message.text)
         return isRow ? { as: "row", uuid: "row-notice" } : { as: "prompt" }
       },
@@ -316,10 +318,12 @@ export function useAnsweringSessions() {
         return undefined
       },
     }
+    const atBridge: ChannelNotification[] = []
     const pane: ChannelNotifier = {
-      notification: async ({ content }) => {
+      notification: async (notification) => {
+        atBridge.push(notification)
         await turnEnd
-        await show("card", content)
+        await show("card", notification.content)
         return "taken"
       },
     }
@@ -327,7 +331,10 @@ export function useAnsweringSessions() {
     const common = {
       configFile,
       connection: nats,
-      notifier: host === "Codex" ? queued : claudeNotifier(claude, undefined, undefined, inPane ? pane : undefined),
+      notifier:
+        host === "Codex"
+          ? queued
+          : claudeNotifier(claude, undefined, undefined, inPane ? pane : undefined),
     }
     const watched =
       (reply: Turns["reply"]): Turns["reply"] =>
@@ -388,6 +395,7 @@ export function useAnsweringSessions() {
     jest.useFakeTimers()
     let relayed = 0
     return {
+      atBridge,
       asked: () => asked,
       end,
       identity,
@@ -412,9 +420,6 @@ export function useAnsweringSessions() {
             .map(({ data }) => new TextDecoder().decode(data))
       },
       shown,
-      unlink: () => {
-        isLinked = false
-      },
     }
   }
 

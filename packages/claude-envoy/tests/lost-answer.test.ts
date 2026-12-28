@@ -401,36 +401,73 @@ test.each([
   },
 )
 
-for (const { linked, as, gets } of [
-  { linked: true, as: "row", gets: "a row, which starts no turn" },
-  { linked: false, as: "card", gets: "a queued card" },
-] as const) {
-  test(`a Claude Code pane with ${linked ? "a" : "no"} link to the mod gets the notice as ${gets}`, async () => {
+for (const linked of [true, false]) {
+  test(`a Claude Code pane with ${linked ? "a" : "no"} link to the mod gets the notice as a queued card, and the message is done`, async () => {
+    const machine = await machineOf("Claude Code")
     const standIn = directReplyStandIn(() => "refused")
-    const { notices, relay } = await start(await machineOf("Claude Code"), standIn, {
-      inPane: true,
-      linked,
-    })
+    const { notices, relay } = await start(machine, standIn, { inPane: true, linked })
 
     const answers = relay(SIDE_QUESTION)
     await passUntil("the relay's done", () => answers().includes("done"))
 
-    expect(notices()).toEqual([{ as, text: expect.stringContaining("did not store") }])
+    expect(notices()).toEqual([{ as: "card", text: expect.stringContaining("did not store") }])
+    expect(await machine.completions()).toEqual(["failed"])
   })
 }
+
+test("the notice of a refused outcome waits at the bridge for the running turn as no person's message, and the outcome is recorded after it", async () => {
+  const machine = await machineOf("Claude Code")
+  const standIn = directReplyStandIn(() => "refused", COMMAND)
+  const openTurn = Promise.withResolvers<void>()
+  const { atBridge, notices, relay } = await start(machine, standIn, {
+    inPane: true,
+    turnEnd: openTurn.promise,
+  })
+
+  const answers = relay(COMMAND_POST)
+  await passUntil("the notice at the bridge", () => atBridge.length > 0)
+  await pass(6 * MINUTE)
+  expect(atBridge.map(({ messageId }) => messageId)).toEqual([undefined])
+  expect(answers()).not.toContain("done")
+  expect(await machine.completions()).toEqual([])
+
+  openTurn.resolve()
+  await passUntil("the relay's done", () => answers().includes("done"))
+  expect(notices()).toEqual([{ as: "card", text: expect.stringContaining("did not store") }])
+  expect(await machine.completions()).toEqual(["failed"])
+})
+
+test("a pane that ends while the notice of a refused outcome waits at the bridge records nothing, and the next session is told", async () => {
+  const machine = await machineOf("Claude Code")
+  const standIn = directReplyStandIn(() => "refused", COMMAND)
+  const ended = await start(machine, standIn, {
+    inPane: true,
+    turnEnd: Promise.withResolvers<void>().promise,
+  })
+  ended.relay(COMMAND_POST)
+  await passUntil("the notice at the bridge", () => ended.atBridge.length > 0)
+  await passThrough("the session's end", ended.end())
+  expect(await machine.completions()).toEqual([])
+
+  jest.useRealTimers()
+  const next = await start(machine, standIn, { inPane: true })
+  const answers = next.relay(COMMAND_POST, 1, 2)
+  await passUntil("the relay's done", () => answers().includes("done"))
+  expect(next.notices()).toEqual([{ as: "card", text: expect.stringContaining("did not store") }])
+  expect(await machine.completions()).toEqual(["failed"])
+})
 
 test("a sign-in notice behind a turn that does not end, on the bridge, holds up no try, and the answer is stored once the sign-in is back", async () => {
   const machine = await machineOf("Claude Code")
   const standIn = directReplyStandIn(() => "not signed in")
   const openTurn = Promise.withResolvers<void>()
-  const { notices, relay, unlink } = await start(machine, standIn, {
+  const { notices, relay } = await start(machine, standIn, {
     inPane: true,
     turnEnd: openTurn.promise,
   })
 
   const answers = relay(SIDE_QUESTION)
   await firstTry(standIn)
-  unlink()
   await pass(14 * MINUTE)
   const before = standIn.tries.length
   await pass(3 * MINUTE)
@@ -571,6 +608,17 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
       expect(session.notices()).toEqual([])
     })
   }
+
+  test("a pane that is linked to the mod gets the notice as a queued card", async () => {
+    const standIn = directReplyStandIn(() => "older build", COMMAND)
+    const { notices, relay } = await start(machineWithoutRecords(), standIn, { inPane: true })
+
+    relay(COMMAND_POST)
+    await throughRouteWaits(standIn, 1)
+    await turnsUntil("the notice", () => notices().length > 0)
+
+    expect(notices()).toEqual([{ as: "card", text: expect.stringContaining("did not store") }])
+  })
 })
 
 const LANDED = new DispatchWriteLandedError(
