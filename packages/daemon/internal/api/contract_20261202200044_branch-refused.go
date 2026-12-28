@@ -7,7 +7,7 @@ package api
 // `row`, the outbox row's id; `write`, `create` or `move`; `kind`, the refusal's kind; `reason`,
 // the row's error as the row kept it; and `at`, when it was refused. A caller below this entry's
 // contract is served every issue without it: this entry's row of `bands` (withoutBranchRefused),
-// which follows the contract the caller states, else its pod's highest. `kind` is no enumerated
+// which follows the contract the caller states. `kind` is no enumerated
 // field: no plugin code reads it (`LEGION_ANSWER_READS`), so a reader takes each member as
 // optional and each word as a string, and a kind a later daemon adds is read rather than refused.
 // The record of a refusal is the table `branch_refusals` of migration
