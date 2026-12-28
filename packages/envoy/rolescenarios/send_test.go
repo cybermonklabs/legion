@@ -17,8 +17,8 @@ func mode(mode string) func(*native.RoleSendRequest) {
 	return func(ask *native.RoleSendRequest) { ask.DeliveryMode = mode }
 }
 
-// Each send gets one outcome, and a retry gets the same one, also when the holder went away or came back
-// in between. The states follow each other on one role.
+// Each send gets one outcome, and a retry gets the same one, also when a holder came or went away in
+// between. The states follow each other on one role.
 func TestEverySendHasOneOutcome(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -32,7 +32,11 @@ func TestEverySendHasOneOutcome(t *testing.T) {
 		stored             bool
 	}
 	ordinary := mode(rolelease.ModeOrdinary)
-	taken := 0
+	type message struct {
+		by *caller
+		id string
+	}
+	taken := map[message]bool{}
 	for _, state := range []struct {
 		what  string
 		enter func()
@@ -45,12 +49,14 @@ func TestEverySendHasOneOutcome(t *testing.T) {
 			{"from outside", rolelease.SendRefused, rolelease.SendNotInProject, stranger, ordinary, false},
 		}},
 		{"an agent runs", func() { a.holds() }, []sends{
+			{"unclaimed", rolelease.SendRefused, rolelease.SendUnclaimed, r.daemon, ordinary, false},
 			{"at work", rolelease.SendDelivered, "", sender, ordinary, true},
 			{"at work", rolelease.SendDelivered, "", r.daemon, ordinary, true},
 			{"at work", rolelease.SendDelivered, "", r.dispatch, ordinary, true},
 			{"now", rolelease.SendDelivered, "", sender, mode(rolelease.ModeConnectedOnly), true},
 		}},
 		{"the agent is away", func() { r.clock.Pass(301 * time.Second) }, []sends{
+			{"at work", rolelease.SendDelivered, "", sender, ordinary, true},
 			{"away", rolelease.SendStored, "", sender, ordinary, true},
 			{"away", rolelease.SendRefused, rolelease.SendHolderLapsed, r.daemon, ordinary, false},
 			{"away, now or never", rolelease.SendRefused, rolelease.SendSessionStopped, sender, mode(rolelease.ModeConnectedOnly), false},
@@ -69,10 +75,10 @@ func TestEverySendHasOneOutcome(t *testing.T) {
 				}
 			}
 			if s.stored {
-				taken++
+				taken[message{s.by, s.id}] = true
 			}
-			if n := r.inMailbox(); n != taken {
-				t.Fatalf("%s: after %q from a %s the mailbox holds %d copies, want %d", state.what, s.id, s.by.kind, n, taken)
+			if n := r.inMailbox(); n != len(taken) {
+				t.Fatalf("%s: after %q from a %s the mailbox holds %d copies, want %d", state.what, s.id, s.by.kind, n, len(taken))
 			}
 		}
 	}
@@ -111,45 +117,49 @@ func TestAFullStoreRefusesInTheOpen(t *testing.T) {
 	}
 }
 
-// The largest message that a sender gets through is one that its holder can read.
+// The largest message that a sender gets through is one that its holder can read. A page holds a text as a
+// JSON string in another one, so its limit comes first for a text of many quotes, and that of the store
+// for any other text.
 func TestTheLargestMessageCanBeRead(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
 	sender, a := r.agent("ses_sender").by, r.agent("ses_a").holds()
-	above := ""
-	fits := func(size int) bool {
-		id, text := fmt.Sprintf("of %d bytes", size), strings.Repeat("x", size)
-		request, err := native.EncodeRoleSendRequest(r.request(sender, reviewer, id, text))
-		if err != nil || int64(len(request)) > r.admin.MaxPayload() {
-			above = "is in no request"
-			return false
+	for what, start := range map[string]string{"the page": strings.Repeat(`"`, 2000), "the store": ""} {
+		above := ""
+		fits := func(size int) bool {
+			id, text := fmt.Sprintf("for %s, %d bytes", what, size), start+strings.Repeat("x", size)
+			request, err := native.EncodeRoleSendRequest(r.request(sender, reviewer, id, text))
+			if err != nil || int64(len(request)) > r.admin.MaxPayload() {
+				above = "is in no request"
+				return false
+			}
+			got := r.send(sender, reviewer, id, text)
+			above = "hears " + got.Outcome + " " + got.Reason
+			return got.Outcome == rolelease.SendDelivered
 		}
-		got := r.send(sender, reviewer, id, text)
-		above = "hears " + got.Outcome + " " + got.Reason
-		return got.Outcome == rolelease.SendDelivered
-	}
-	low, high := 1, int(r.admin.MaxPayload())
-	if !fits(low) || fits(high) {
-		t.Fatal("one byte is refused, or a whole payload of the server is taken")
-	}
-	for high-low > 1 {
-		if middle := (low + high) / 2; fits(middle) {
-			low = middle
-		} else {
-			high = middle
+		low, high := 1, int(r.admin.MaxPayload())
+		if !fits(low) || fits(high) {
+			t.Fatalf("%s takes no short message, or a whole payload of the server", what)
 		}
-	}
-	if fits(high) || above != "hears refused too_large" {
-		t.Errorf("%d bytes are accepted, and one more %s", low, above)
-	}
-	largest := 0
-	for _, c := range a.reads() {
-		largest = max(largest, len(textOf(t, c.Body)))
-		if got := a.receipt(c); got != native.RoleEndResultDone {
-			t.Errorf("its receipt hears %s", got)
+		for high-low > 1 {
+			if middle := (low + high) / 2; fits(middle) {
+				low = middle
+			} else {
+				high = middle
+			}
 		}
-	}
-	if largest != low {
-		t.Errorf("the holder reads at most %d bytes, and %d were accepted", largest, low)
+		if fits(high) || above != "hears refused too_large" {
+			t.Fatalf("%s takes %d bytes, and one more %s", what, low, above)
+		}
+		largest := 0
+		for _, c := range a.reads() {
+			largest = max(largest, len(textOf(t, c.Body)))
+			if got := a.receipt(c); got != native.RoleEndResultDone {
+				t.Errorf("its receipt hears %s", got)
+			}
+		}
+		if largest != len(start)+low {
+			t.Errorf("the holder reads at most %d bytes, and %s took %d", largest, what, len(start)+low)
+		}
 	}
 }

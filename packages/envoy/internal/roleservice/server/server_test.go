@@ -19,15 +19,16 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
+	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/marks"
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatscallout"
 )
@@ -95,12 +96,12 @@ func TestTheServiceIsReadyWhileItIsConnectedAndServesAgainAfterALoss(t *testing.
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url, testnats.ProxyLatency(400*time.Millisecond))
 	proxy.Cut()
-	base, _ := startServer(t, proxy.URL())
+	base, _, _ := runShifts(t, inMemory(proxy.URL(), roleservice.SideListener))
 	awaitReady(t, base, http.StatusServiceUnavailable)
 	code, body := health(t, base, "/healthz")
 	require.Equal(t, http.StatusOK, code)
 	require.Equal(t, listenerwire.HealthDegraded, body.Status)
-	require.Equal(t, "no NATS connection", body.Error)
+	require.NotEmpty(t, body.Error)
 	proxy.Restore()
 	awaitReady(t, base, http.StatusOK)
 	session := newSession(t, url, sender, named("INFRA"))
@@ -115,35 +116,26 @@ func TestTheServiceIsReadyWhileItIsConnectedAndServesAgainAfterALoss(t *testing.
 	require.Equal(t, native.RoleSendOutcomeDelivered, session.send(t, sendOf(t, "publish.after", named("INFRA"), nil)).Outcome)
 }
 
-func startCallout(t *testing.T, entries map[string]string) *testnatscallout.Hub {
+func startCallout(t *testing.T, token string, entries ...string) *testnatscallout.Hub {
 	t.Helper()
 	const account = "system:serviceaccount:example-ns:"
-	var services []string
-	for token, entry := range entries {
-		services = append(services, entry+"="+account+token)
+	for i := range entries {
+		entries[i] += "=" + account + token
 	}
 	issued := time.Now()
-	return testnatscallout.Start(t, strings.Join(services, " "), func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
-		if _, known := entries[raw]; !known {
+	return testnatscallout.Start(t, strings.Join(entries, " "), func(_ context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+		if raw != token {
 			return "", false, time.Time{}, time.Time{}, errors.New("unknown token")
 		}
 		return account + raw, false, issued, issued.Add(time.Hour), nil
 	})
 }
 
-func connectTo(t *testing.T, hub *testnatscallout.Hub, token string) *nats.Conn {
-	t.Helper()
-	conn, err := nats.Connect(hub.URL(), nats.UserInfo(natscred.ServiceUser, token))
-	require.NoError(t, err)
-	t.Cleanup(conn.Close)
-	return conn
-}
-
 func TestASendThatRunsWhileTheNextShiftFollowsIsAnswered(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	dials := make(chan *nats.Conn, 64)
-	shifts := noStores(nil)
+	shifts := inMemory(url, roleservice.SideListener)
 	shifts.Left = leaves(4 * time.Second)
 	shifts.Calls = func() (*nats.Conn, error) {
 		conn, err := nats.Connect(url, nats.NoReconnect())
@@ -211,31 +203,17 @@ func TestADaemonSendsOnlyWhereTheTrustedScopesNameIt(t *testing.T) {
 	require.EqualValues(t, 1, listener.count.Load())
 }
 
-func TestTheServiceServesThroughTheAuthCalloutOnceItsTokenIsThere(t *testing.T) {
+func TestTheServiceSignsInOnceItsTokenIsThereAndNamesTheStoreItMisses(t *testing.T) {
 	t.Parallel()
-	hub := startCallout(t, map[string]string{"service": "role-service/-/*", "listener": "listener/example-hub/*"})
+	hub := startCallout(t, "service", "role-service/-/*", "role-storage/-/*")
 	token := filepath.Join(t.TempDir(), "token")
 	base, _ := startServerAs(t, hub.URL(), token)
 	awaitReady(t, base, http.StatusServiceUnavailable)
 	require.NoError(t, os.WriteFile(token, []byte("service"), 0o600))
-	awaitReady(t, base, http.StatusOK)
-
-	standInOn(t, connectTo(t, hub, "listener"), accepted())
-	scope := named("INFRA")
-	contextID := sessionContext(t, sender, scope)
-	subject, err := native.RoleSendSubject(native.RoleCallerSession, sender, contextID)
-	require.NoError(t, err)
-	prefix, err := native.RoleServiceReplyPrefix(native.RoleCallerSession, sender, contextID)
-	require.NoError(t, err)
-	admin := hub.Admin(t)
-	answers, err := admin.SubscribeSync(prefix + ".a")
-	require.NoError(t, err)
-	require.NoError(t, admin.PublishRequest(subject, prefix+".a", encoded(t, sendOf(t, "publish.callout", scope, nil))))
-	message, err := answers.NextMsgWithContext(testwait.Context(t))
-	require.NoError(t, err)
-	answer, err := native.DecodeRoleSendAnswer(message.Data)
-	require.NoError(t, err, "%v", message.Header)
-	require.Equal(t, native.RoleSendOutcomeDelivered, answer.Outcome, "%+v\n%s", answer, hub.ServerLog())
+	testwait.Until(t, "/readyz to name the store", func() (string, bool) {
+		_, body := health(t, base, "/readyz")
+		return body.Error, strings.Contains(body.Error, "open bucket "+bus.RoleLeasesBucket)
+	})
 }
 
 func TestTheServiceStopsWithNoNATSServer(t *testing.T) {
@@ -248,7 +226,11 @@ func TestTheServiceStopsWithNoNATSServer(t *testing.T) {
 func TestAServiceWithNoTrustedScopesTakesDispatchsSends(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
-	base, _ := startServer(t, url)
+	values, err := ReadSettings([]string{"NATS_URLS=" + url, "NATS_SERVICE_TOKEN_FILE=" + filepath.Join(t.TempDir(), "token")})
+	require.NoError(t, err)
+	shifts := inMemory(url, roleservice.SideListener)
+	shifts.Trusted = values.Trusted
+	base, _, _ := runShifts(t, shifts)
 	awaitReady(t, base, http.StatusOK)
 	newStandIn(t, url, accepted())
 	dispatch := newCaller(t, url, native.RoleCallerDispatch, "dispatch-a", "")
@@ -285,9 +267,12 @@ func TestTheServiceIsNotReadyWhereNATSRefusesItsSubscription(t *testing.T) {
 			}
 			hub, url := testnats.StartConfig(t, config(row.subscribe), []string{"-js"}, false)
 			dials := make(chan *nats.Conn, 64)
-			shifts := noStores(nil)
+			shifts := inMemory(url, roleservice.SideListener)
+			shifts.Stores = func() (*nats.Conn, error) {
+				return nats.Connect(url, testnats.SeedOption(t, seed), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
+			}
 			shifts.Calls = func() (*nats.Conn, error) {
-				conn, err := nats.Connect(url, testnats.SeedOption(t, seed), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
+				conn, err := shifts.Stores()
 				if err == nil {
 					dials <- conn
 				}
@@ -314,7 +299,9 @@ func TestTheServiceAnswersASendThatRunsWhenItIsStopped(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	conn := testnats.Connect(t, url)
-	base, stop, ended := runShifts(t, noStores(conn))
+	shifts := inMemory(url, roleservice.SideListener)
+	shifts.Calls = func() (*nats.Conn, error) { return conn, nil }
+	base, stop, ended := runShifts(t, shifts)
 	awaitReady(t, base, http.StatusOK)
 	held, answer := make(chan struct{}), accepted()
 	release := sync.OnceFunc(func() { close(held) })

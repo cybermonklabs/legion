@@ -28,8 +28,8 @@ func (n losesPushes) Push(ctx context.Context, subject string, body []byte) erro
 	return n.Notices.Push(ctx, subject, body)
 }
 
-// One replica dies in the middle of 1,000 messages, and every second push is lost. The holder reads as the
-// client libraries do: after its last copy when a push comes, and from the start once a minute.
+// One replica dies in the middle of 1,000 messages, and every second push is lost. When a push comes, the
+// holder reads on after its last copy, as the client libraries do.
 func TestARoleMailboxIsReadInOrder(t *testing.T) {
 	t.Parallel()
 	const messages, atWork, atOnce = 1000, 600, 4
@@ -59,8 +59,10 @@ func TestARoleMailboxIsReadInOrder(t *testing.T) {
 
 	var handled []string
 	var order []uint64
+	var last uint64
 	read := func() {
-		for _, c := range a.reads() {
+		for _, c := range a.readsAfter(last) {
+			last = c.Seq
 			if a.receipt(c) == native.RoleEndResultDone {
 				handled, order = append(handled, textOf(t, c.Body)), append(order, c.Seq)
 			}

@@ -26,10 +26,12 @@ func TestAnUnreadMessageEndsInTheOpen(t *testing.T) {
 	r := newRig(t)
 	sender, a := r.agent("ses_sender").by, r.agent("ses_a").holds()
 	r.sent(sender, "one")
+	r.clock.Pass(time.Hour)
+	a.beat()
 	if got := a.release(native.RoleReleaseModeRelease); got != native.RoleEndResultDone {
 		t.Fatalf("a release hears %s", got)
 	}
-	r.clock.Pass(2 * time.Hour)
+	r.clock.Pass(time.Hour)
 	r.sent(sender, "two")
 	dying := r.replica(func(stores roleservice.Stores) roleservice.Stores {
 		stores.Notices = diesBefore{stores.Notices}

@@ -12,7 +12,6 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/roleservice"
-	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/marks"
 )
 
@@ -28,15 +27,20 @@ const (
 // loss of a store is not used after it. So a shift has its own connections, stores and engine, and the next
 // one takes the requests before the hub ends the last one.
 //
+// The first shift waits for its stores. Until then the service takes no request, so each one goes to a replica
+// that stands beside it. A later shift takes the requests also without stores, and answers unavailable.
+//
 // The next shift does a pass before it takes over, since its engine has read no message yet. The last one goes
 // on with its calls and passes until then. The pass is cut in time for the change, and at once if the last shift
 // loses a connection: what it has read stays read, and the passes that follow read the rest.
 //
-// Calls and Stores dial connections that never connect again. Left says how long the hub leaves one, and is an
-// error for a connection on which no role may be served.
+// Calls and Stores dial connections that never connect again. Open opens the stores on the second, and pushes
+// on the first. Left says how long the hub leaves one, and is an error for a connection on which no role may be
+// served.
 type Shifts struct {
 	Calls   func() (*nats.Conn, error)
 	Stores  func() (*nats.Conn, error)
+	Open    func(ctx context.Context, conn, calls *nats.Conn, owners marks.Owners, signals *roleservice.Signals, logger *slog.Logger) (roleservice.Stores, func(), error)
 	Left    func(ctx context.Context, conn *nats.Conn) (time.Duration, error)
 	Trusted TrustedScopes
 	Owners  marks.Owners
@@ -44,7 +48,7 @@ type Shifts struct {
 	Options roleservice.Options
 
 	on       atomic.Pointer[shift]
-	reported string
+	reported atomic.Pointer[string]
 }
 
 type shift struct {
@@ -68,6 +72,9 @@ type shiftStores struct {
 func (s *Shifts) NotReady() string {
 	switch on := s.on.Load(); {
 	case on == nil || on.calls.IsClosed():
+		if why := s.reported.Load(); why != nil {
+			return *why
+		}
 		return "no NATS connection"
 	case on.refused:
 		return "NATS refused a subscription of the service"
@@ -109,7 +116,7 @@ func (s *Shifts) open(ctx context.Context, last *shift) (*shift, error) {
 	next := &shift{calls: calls}
 	err = s.openStores(ctx, next)
 	switch {
-	case err != nil && last.serves():
+	case err != nil && (last == nil || last.serves()):
 		calls.Close()
 		return nil, err
 	case err != nil:
@@ -153,7 +160,7 @@ func (s *Shifts) openStores(ctx context.Context, on *shift) error {
 		engine: roleservice.New(stores, s.Options), conn: conn, closed: conn.StatusChanged(nats.CLOSED),
 		close: func() { end(); conn.Close() }, endPasses: func() {},
 	})
-	s.reported = ""
+	s.reported.Store(nil)
 	return nil
 }
 
@@ -161,7 +168,7 @@ func (s *Shifts) storesOn(ctx context.Context, on *shift, conn *nats.Conn) (role
 	if err := s.follow(ctx, on, conn); err != nil {
 		return roleservice.Stores{}, nil, err
 	}
-	return rolestore.Open(ctx, conn, on.calls, s.Owners, s.Options.Signals, s.Options.Logger)
+	return s.Open(ctx, conn, on.calls, s.Owners, s.Options.Signals, s.Options.Logger)
 }
 
 func (s *Shifts) follow(ctx context.Context, on *shift, conn *nats.Conn) error {
@@ -208,8 +215,9 @@ func (s *Shifts) hold(ctx context.Context, on *shift) {
 }
 
 func (s *Shifts) report(ctx context.Context, err error) {
-	if text := err.Error(); text != s.reported && ctx.Err() == nil {
-		s.reported = text
+	text := err.Error()
+	if last := s.reported.Load(); (last == nil || *last != text) && ctx.Err() == nil {
+		s.reported.Store(&text)
 		s.Options.Logger.ErrorContext(ctx, "the role service cannot serve roles on a new connection", "error", err)
 	}
 }

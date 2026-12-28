@@ -155,6 +155,12 @@ func TestARecordThatCannotBeReadIsNotAbsent(t *testing.T) {
 	}
 }
 
+type result struct {
+	what string
+	took time.Duration
+	err  error
+}
+
 // Without a leader each call ends within its limit, and it works again once there is one. The leader stops
 // last: with another follower still there it could hand its lead to the server that is left, which would
 // lead on until it notices that it is alone.
@@ -203,30 +209,30 @@ func TestAStreamWithoutALeader(t *testing.T) {
 		"list the marks":  func(ctx context.Context) error { _, err := stores.Marks.All(ctx); return err },
 		"judge a project": func(ctx context.Context) error { return public(ctx, stores, "ACME") },
 	}
-	started, ended := time.Now(), make(chan string, len(calls)+len(others))
-	for name, call := range calls {
+	all, ended := maps.Clone(calls), make(chan result, len(calls)+len(others))
+	maps.Copy(all, others)
+	for name, call := range all {
 		go func() {
-			if err := call(testwait.Context(t)); err == nil {
-				t.Errorf("%s: it worked without a leader", name)
-			}
-			ended <- name
+			started := time.Now()
+			err := call(testwait.Context(t))
+			ended <- result{name, time.Since(started), err}
 		}()
 	}
-	for name, call := range others {
-		go func() { _ = call(testwait.Context(t)); ended <- name }()
-	}
-	for range len(calls) + len(others) {
-		testwait.Receive(t, "a call without a leader to end", ended)
-	}
-	if took := time.Since(started); took > 15*time.Second {
-		t.Errorf("without a leader the calls took %s", took)
+	for range all {
+		got := testwait.Receive(t, "a call without a leader to end", ended)
+		if _, fails := calls[got.what]; fails && got.err == nil {
+			t.Errorf("%s: it worked without a leader", got.what)
+		}
+		// A call without an answer returns just after its five seconds, and one more try would end just after six.
+		if got.took > 6*time.Second {
+			t.Errorf("%s: without a leader it took %s", got.what, got.took)
+		}
 	}
 	for _, member := range stopped {
 		r.cluster.Servers[member].Start(t)
 	}
 	r.cluster.AwaitReady(t)
-	maps.Copy(calls, others)
-	for name, call := range calls {
+	for name, call := range all {
 		testwait.Until(t, name+": to work once there is a leader", func() (error, bool) {
 			err := call(testwait.Context(t))
 			return err, err == nil
@@ -254,11 +260,6 @@ func TestAStreamThatStandsStill(t *testing.T) {
 	stores := r.open(t, r.client(t, away.URL()))
 	r.put(t, bus.RoleLeasesBucket, "ACME.reviewer", storetest.Record("held"))
 
-	type result struct {
-		what string
-		took time.Duration
-		err  error
-	}
 	ended := make(chan result, 2)
 	started := time.Now()
 	thaw := r.cluster.FreezeRoutes(t)

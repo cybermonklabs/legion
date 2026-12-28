@@ -344,10 +344,15 @@ func (g agreesWith) Read(ctx context.Context) (roleservice.Groups, error) {
 
 type silent struct{ roleservice.Notices }
 
-func (silent) Push(context.Context, string, []byte) error { return nil }
+func (n silent) Push(ctx context.Context, subject string, body []byte) error {
+	if ofPass(ctx) {
+		return nil
+	}
+	return n.Notices.Push(ctx, subject, body)
+}
 
 func (n silent) Store(ctx context.Context, subject, id string, body []byte) error {
-	if strings.Contains(id, "wake") {
+	if ofPass(ctx) && strings.Contains(id, "wake") {
 		return nil
 	}
 	return n.Notices.Store(ctx, subject, id, body)
@@ -360,6 +365,8 @@ func roleOfKey(key string) (rolelease.Role, bool) {
 	role, err := rolelease.ParseRole(name)
 	return role, isKey && err == nil
 }
+
+func ofPass(ctx context.Context) bool { return ctx.Value(actKey{}).(*act).what == "pass" }
 
 type actKey struct{}
 
@@ -1099,11 +1106,12 @@ func (r *orders) lose() {
 	case "the outcomes":
 		r.world.Outcomes.Lose()
 	case "the mail":
+		for _, subject := range r.world.Mail.Stored() {
+			_, id, _ := rolemailbox.Parse(subject)
+			r.messageOf(string(id)).excused = true
+		}
 		r.world.Mail.Lose()
 		r.serve(func(g *roleservice.Group) { g.RestoredAt = r.world.Now() })
-		for _, m := range r.messages {
-			m.excused = true
-		}
 	case "the presences":
 		r.world.LosePresence()
 	case "the marks":
@@ -1176,12 +1184,12 @@ func (r *orders) close() {
 		sent := len(r.messages)
 		r.until(func() bool { return len(r.messages) > sent && r.messages[sent].settled }, r.send)
 	}
-	clear(r.pushed)
 	for range 3 {
 		r.pass(time.Minute)
+		before := r.pushes
 		r.passOnce(r.passes[r.rng.IntN(2)])
 		r.finish()
-		if r.heardPush(a) {
+		if r.heardPush(a, before) {
 			r.handleAll(a)
 		}
 	}
@@ -1221,9 +1229,10 @@ func (r *orders) sleepsAgain() {
 	}
 }
 
-func (r *orders) heardPush(a *client) bool {
-	pushes := r.world.Pushes()
-	return len(pushes) > 0 && strings.Contains(pushes[len(pushes)-1].Subject, "."+a.by.Session+".")
+func (r *orders) heardPush(a *client, before int) bool {
+	return slices.ContainsFunc(r.world.Pushes()[before:], func(push storetest.Notice) bool {
+		return strings.Contains(push.Subject, "."+a.by.Session+".")
+	})
 }
 
 func (r *orders) until(done func() bool, call func()) {

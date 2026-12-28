@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -194,8 +195,9 @@ func TestAFormerHolderIsRefused(t *testing.T) {
 	}
 }
 
-// While its group is with the listener, the service grants no role, stores no message, says of no holder and
-// hands the send over. Without the small group's record it serves neither group.
+// While its group is with the listener, the service grants no role, stores no message, says of no holder,
+// gives out and ends no mail, and hands the send over. Without the small group's record it serves neither
+// group.
 func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -210,6 +212,18 @@ func TestAGroupOfTheListenerIsLeftAlone(t *testing.T) {
 	}
 	if got := a.triesToAsk(); got.Result != native.LeaseResultUnavailable {
 		t.Errorf("the question who holds it hears %+v", got)
+	}
+	a.epoch = 1
+	if got := a.triesToRead(0); got.Result != native.RoleCatchupResultUnavailable {
+		t.Errorf("a page of its mail hears %+v", got)
+	}
+	given := native.RoleMailCopy{Copy: strings.Repeat("0", 64), Seq: 1}
+	for what, got := range map[string]native.RoleEndAnswer{
+		"receipt": a.triesToConfirm(given), "refusal": a.triesToRefuse(given), "release": a.triesToRelease(native.RoleReleaseModeRelease),
+	} {
+		if got.Result != native.RoleEndResultUnavailable {
+			t.Errorf("the %s of its holder hears %+v", what, got)
+		}
 	}
 	unclaimed, err := native.EncodeRolePassAnswer(native.RolePassAnswer{Status: http.StatusNotFound, Body: []byte(`{"error":"nobody holds it","reason":"unclaimed"}`)})
 	if err != nil {
