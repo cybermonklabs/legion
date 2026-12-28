@@ -80,35 +80,28 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request, fir
 			if s.ids == nil {
 				s.ids = map[string]string{}
 			}
+			start := time.Now()
 			if request.Replay != nil {
-				start := time.Now()
 				if err := s.replay(ctx, request.World, request.Replay, r.shapes[request.World]); err != nil {
 					return fmt.Errorf("request %d (the store writes of the Setup of %s) on the %s: %w", at, request.Mount, which, err)
 				}
-				changed, err := s.changes(ctx, request.World)
+			} else {
+				sent := s.rewrite(request)
+				proof, err := r.prove(sent)
 				if err != nil {
-					return fmt.Errorf("request %d on the %s: %w", at, which, err)
+					return fmt.Errorf("request %d: %w", at, err)
 				}
-				r.cmp.window(which, at, start, time.Now())
-				changes[which] = changed
-				continue
+				start = time.Now()
+				if answers[which], err = s.send(ctx, r.client, sent, proof); err != nil {
+					return fmt.Errorf("request %d (%s as %s) to the %s: %w", at, request.Mount, request.Caller, which, err)
+				}
+				s.learn(request.Answer, answers[which])
 			}
-			sent := s.rewrite(request)
-			proof, err := r.prove(sent)
-			if err != nil {
-				return fmt.Errorf("request %d: %w", at, err)
-			}
-			start := time.Now()
-			answers[which], err = s.send(ctx, r.client, sent, proof)
-			if err != nil {
-				return fmt.Errorf("request %d (%s as %s) to the %s: %w", at, request.Mount, request.Caller, which, err)
-			}
-			s.learn(request.Answer, answers[which])
 			changed, err := s.changes(ctx, request.World)
 			if err != nil {
 				return fmt.Errorf("request %d on the %s: %w", at, which, err)
 			}
-			if request.Writes || len(changed) > 0 {
+			if request.Writes || request.Replay != nil || len(changed) > 0 {
 				for round := 1; ; round++ {
 					if err := s.settle(ctx, r.client, request.World); err != nil {
 						return fmt.Errorf("request %d on the %s: %w", at, which, err)
@@ -143,9 +136,9 @@ func (r *runner) sendAll(ctx context.Context, requests []sidebyside.Request, fir
 			r.log.Changed[written.Table] = true
 		}
 		found := r.cmp.rows(at, r.shapes[request.World], changes[base], changes[head])
+		found = append(found, r.cmp.published(at, published[base], published[head])...)
 		if request.Replay == nil {
 			found = append(r.cmp.answers(at, answers[base], answers[head]), found...)
-			found = append(found, r.cmp.published(at, published[base], published[head])...)
 			if request.Answer != nil && answers[base].Status != request.Answer.Status {
 				r.log.ServedOtherwise = append(r.log.ServedOtherwise, servedOtherwise{Request: at, Route: request.Mount, Caller: request.Caller,
 					Recorded: request.Answer.Status, Served: answers[base].Status})

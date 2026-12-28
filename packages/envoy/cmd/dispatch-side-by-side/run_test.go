@@ -25,9 +25,12 @@ create table events (id bigserial primary key, issue_key text, artifact_id uuid,
 create table digests (note uuid primary key references notes (id), words int not null, recounted boolean not null default false);
 create table untouched (key text primary key);
 create table marks (note uuid not null references notes (id), label text primary key);
+create schema notes_outside;
+create table notes_outside.woken (label text not null);
 create function marks_tag() returns trigger language plpgsql as $$
 begin
 	insert into untouched (key) values (new.label);
+	insert into notes_outside.woken (label) values (new.label);
 	return null;
 end $$;
 create trigger marks_tag after insert on marks for each row execute function marks_tag();
@@ -217,9 +220,10 @@ func sendOn(t *testing.T, sides [2]*sideServers, requests []sidebyside.Request) 
 	return log
 }
 
-// A Setup marks the note an earlier request made, through the store: the recorder's change log
-// holds the mark and the row the mark's trigger wrote. The run writes both on each side, the note
-// named by that side's own id, and the trigger does not write its row a second time.
+// A Setup marks the note an earlier request made, and writes an event, through the store: the
+// recorder's change log holds the mark, the row the mark's trigger wrote, and the event. The run
+// writes the mark and the event on each side, the note named by that side's own id and the event
+// numbered from that side's sequence, and the mark's trigger writes its row once, as on the recorder.
 func TestASetupsStoreWriteIsReplayedOnEachSideWithThatSidesOwnIDs(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -229,9 +233,9 @@ func TestASetupsStoreWriteIsReplayedOnEachSideWithThatSidesOwnIDs(t *testing.T) 
 			Target: "/notes", Body: []byte(`{"body":"hello"}`), Writes: true,
 			Answer: &sidebyside.Answer{Status: http.StatusCreated, Body: []byte(`{"id":"` + recorded + `","made":"2026-12-27T10:00:00Z"}`)}},
 		{World: "notes", Mount: "GET /notes/{id}", Caller: "cookie", Setup: 2, Replay: []sidebyside.Change{
-			{Table: "marks", Op: "INSERT", New: json.RawMessage(`{"note":"` + recorded + `","label":"private"}`)},
-			{Table: "untouched", Op: "INSERT", New: json.RawMessage(`{"key":"private"}`)},
-			{Table: "events", Op: "INSERT", New: json.RawMessage(`{"id":1,"issue_key":"ACME-1","seq":2,"type":"note.marked","payload":{},"created_at":"2026-12-27T10:00:01Z"}`)},
+			{Table: "marks", Op: "INSERT", New: json.RawMessage(`{"note":"` + recorded + `","label":"private"}`), Depth: 1},
+			{Table: "untouched", Op: "INSERT", New: json.RawMessage(`{"key":"private"}`), Depth: 2},
+			{Table: "events", Op: "INSERT", New: json.RawMessage(`{"id":1,"issue_key":"ACME-1","seq":2,"type":"note.marked","payload":{},"created_at":"2026-12-27T10:00:01Z"}`), Depth: 1},
 		}},
 	}
 	sides := [2]*sideServers{startNotes(t, ctx, alike), startNotes(t, ctx, alike)}
@@ -240,18 +244,38 @@ func TestASetupsStoreWriteIsReplayedOnEachSideWithThatSidesOwnIDs(t *testing.T) 
 		t.Fatalf("differences: %+v, want none", log.Differences)
 	}
 	for which, s := range sides {
-		var marked, tagged, events int
+		var marked, tagged, woken, events int
 		if err := s.pools["notes"].QueryRow(ctx, `
 			select (select count(*) from marks join notes on notes.id = marks.note), (select count(*) from untouched where key = 'private'),
-				(select count(distinct id) from events)`).Scan(&marked, &tagged, &events); err != nil {
+				(select count(*) from notes_outside.woken), (select count(distinct id) from events)`).Scan(&marked, &tagged, &woken, &events); err != nil {
 			t.Fatal(err)
 		}
-		if marked != 1 || tagged != 1 || events != 2 {
-			t.Fatalf("the %s holds %d marks of its own note, %d tag rows and %d events, want one, one and two: the replayed event takes the side's next number", side(which), marked, tagged, events)
+		if marked != 1 || tagged != 1 || woken != 1 || events != 2 {
+			t.Fatalf("the %s holds %d marks of its own note, %d tag rows, %d woken rows and %d events, want one, one, one and two: "+
+				"the mark's trigger runs once and the replayed event takes the side's next number", side(which), marked, tagged, woken, events)
 		}
 	}
 	if replayed := newReport(nil, nil, log).Replayed; len(replayed) != 1 || replayed[0].What != "GET /notes/{id}" {
 		t.Fatalf("the report names %+v as replayed, want the drive of GET /notes/{id}", replayed)
+	}
+}
+
+// A replayed note owes a digest, as a served one does; the run settles after the replay too, so the
+// digest is charged to the replay.
+func TestWorkAReplayStartsIsChargedToTheReplay(t *testing.T) {
+	t.Parallel()
+	faulty := alike
+	faulty.digest = func(body string) int { return len(body) + 1 }
+	requests := []sidebyside.Request{
+		{World: "notes", Mount: "GET /notes/{id}", Caller: "cookie", Replay: []sidebyside.Change{
+			{Table: "notes", Op: "INSERT", New: json.RawMessage(`{"id":"5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01","body":"hello","author":"alice"}`), Depth: 1},
+		}},
+		{World: "notes", Mount: "GET /health", Caller: "cookie", Method: http.MethodGet, Target: "/health"},
+	}
+	log := runRequests(t, alike, faulty, requests)
+	want := []difference{{Request: 0, Where: "table digests column words", Row: "note=5b0e1c2a-8f00-4d8e-9a64-0f6a3e7d1c01", Base: "5", Head: "6"}}
+	if !slices.Equal(log.Differences, want) {
+		t.Fatalf("differences: %+v, want %+v", log.Differences, want)
 	}
 }
 

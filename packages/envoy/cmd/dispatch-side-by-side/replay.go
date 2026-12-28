@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -15,83 +14,39 @@ import (
 
 // replay writes the rows a drive's Setup wrote through the recorder's store to this side's clone of
 // world, in the order the recorder logged them, each id an earlier answer taught this side
-// rewritten to its own. A row inserted into a table that numbers its rows from a sequence takes
-// this side's next number, since the side's sequence has not run in step with the recorder's; each
-// later replayed row that names that number, as a foreign key or as the key of an update, names
-// this side's number instead. The log holds the rows the tables' own triggers wrote too, so those
-// triggers are off while the rows are written, the foreign keys still checked, and the change
-// log's own triggers on, so that the rows are compared as the step's changes.
+// rewritten to its own. It writes only the rows a statement wrote itself (depth 1), with the
+// tables' triggers on, so that each trigger writes its rows and wakes its work as on the recorder;
+// the rows the recorder's triggers wrote are left to this side's. A row inserted into a table that
+// numbers its rows from a sequence takes this side's next number, since the side's sequence has not
+// run in step with the recorder's; each later replayed row that names that number, as a foreign key
+// or as the key of an update, names this side's number instead.
 func (s *sideServers) replay(ctx context.Context, world string, rows []sidebyside.Change, shapes map[string]tableShape) error {
 	tx, err := s.pools[world].Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the replay: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	var tables []string
-	for _, row := range rows {
-		if !slices.Contains(tables, row.Table) {
-			tables = append(tables, row.Table)
-		}
-	}
-	held := map[string][]trigger{}
-	columns := map[string]tableColumns{}
-	for _, table := range tables {
-		if held[table], err = userTriggers(ctx, tx, table); err != nil {
-			return err
-		}
-		for _, held := range held[table] {
-			if _, err := tx.Exec(ctx, "alter table "+qualified(table)+" disable trigger "+pgx.Identifier{held.name}.Sanitize()); err != nil {
-				return fmt.Errorf("hold the trigger %s of %s: %w", held.name, table, err)
-			}
-		}
-		if columns[table], err = writableColumns(ctx, tx, table); err != nil {
-			return err
-		}
-	}
 	if s.serials == nil {
 		s.serials = map[string]map[string]string{}
 	}
+	columns := map[string]tableColumns{}
 	for _, row := range rows {
+		if row.Depth != 1 {
+			continue
+		}
+		if _, read := columns[row.Table]; !read {
+			if columns[row.Table], err = writableColumns(ctx, tx, row.Table); err != nil {
+				return err
+			}
+		}
 		if err := s.replayRow(ctx, tx, row, columns[row.Table], shapes[row.Table]); err != nil {
 			return fmt.Errorf("replay a row %s of %s: %w", strings.ToLower(row.Op), row.Table, err)
-		}
-	}
-	for _, table := range tables {
-		for _, held := range held[table] {
-			if held.enabled == "D" {
-				continue
-			}
-			mode := map[string]string{"A": "always ", "R": "replica "}[held.enabled]
-			if _, err := tx.Exec(ctx, "alter table "+qualified(table)+" enable "+mode+"trigger "+pgx.Identifier{held.name}.Sanitize()); err != nil {
-				return fmt.Errorf("let the trigger %s of %s run again: %w", held.name, table, err)
-			}
 		}
 	}
 	return tx.Commit(ctx)
 }
 
-type trigger struct{ name, enabled string }
-
 func qualified(table string) string { return pgx.Identifier{"public", table}.Sanitize() }
-
-func userTriggers(ctx context.Context, tx pgx.Tx, table string) ([]trigger, error) {
-	rows, err := tx.Query(ctx, `
-		select tgname, tgenabled::text from pg_trigger
-		where tgrelid = $1::regclass and not tgisinternal and tgname not like 'zz\_side\_by\_side\_%'
-		order by tgname`, qualified(table))
-	if err != nil {
-		return nil, fmt.Errorf("list the triggers of %s: %w", table, err)
-	}
-	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (trigger, error) {
-		var held trigger
-		err := row.Scan(&held.name, &held.enabled)
-		return held, err
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list the triggers of %s: %w", table, err)
-	}
-	return found, nil
-}
 
 // tableColumns are the columns of a table a row can be written to (not dropped, and not computed),
 // in their order, and the sequence each one that takes its numbers from one does.

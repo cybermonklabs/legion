@@ -206,9 +206,11 @@ type Querier interface {
 }
 
 // changeLog is a table that each row trigger of every table of public writes the table, the
-// operation and the row before and after to, in the writing transaction. A partitioned table's
-// trigger reaches each partition, those made later included. The trigger is enabled always, so a
-// session in replica mode writes the log too. An update that leaves a row as it was writes nothing.
+// operation and the row before and after to, in the writing transaction, with the depth the row
+// was written at: 1 for a row a statement wrote itself, more for one a trigger's statement wrote. A
+// partitioned table's trigger reaches each partition, those made later included. The trigger is
+// enabled always, so a session in replica mode writes the log too. An update that leaves a row as
+// it was writes nothing.
 const changeLog = `
 create schema if not exists side_by_side;
 create table if not exists side_by_side.changes (
@@ -216,20 +218,21 @@ create table if not exists side_by_side.changes (
 	tbl text not null,
 	op text not null,
 	old jsonb,
-	new jsonb
+	new jsonb,
+	depth int not null
 );
 create or replace function side_by_side.log() returns trigger language plpgsql as $$
 begin
 	if tg_level = 'STATEMENT' then
-		insert into side_by_side.changes (tbl, op) values (tg_table_name, tg_op);
+		insert into side_by_side.changes (tbl, op, depth) values (tg_table_name, tg_op, pg_trigger_depth());
 	elsif tg_op = 'INSERT' then
-		insert into side_by_side.changes (tbl, op, new) values (tg_table_name, tg_op, to_jsonb(new));
+		insert into side_by_side.changes (tbl, op, new, depth) values (tg_table_name, tg_op, to_jsonb(new), pg_trigger_depth());
 	elsif tg_op = 'UPDATE' then
 		if to_jsonb(old) is distinct from to_jsonb(new) then
-			insert into side_by_side.changes (tbl, op, old, new) values (tg_table_name, tg_op, to_jsonb(old), to_jsonb(new));
+			insert into side_by_side.changes (tbl, op, old, new, depth) values (tg_table_name, tg_op, to_jsonb(old), to_jsonb(new), pg_trigger_depth());
 		end if;
 	else
-		insert into side_by_side.changes (tbl, op, old) values (tg_table_name, tg_op, to_jsonb(old));
+		insert into side_by_side.changes (tbl, op, old, depth) values (tg_table_name, tg_op, to_jsonb(old), pg_trigger_depth());
 	end if;
 	return null;
 end $$;
@@ -289,6 +292,8 @@ type Change struct {
 	Op    string          `json:"op"`
 	Old   json.RawMessage `json:"old,omitempty"`
 	New   json.RawMessage `json:"new,omitempty"`
+	// Depth is the trigger depth the row was written at: 1 where a statement wrote it itself.
+	Depth int `json:"depth"`
 }
 
 // Next answers the rows of the change log the cursor has not read, in the order they were logged.
@@ -313,7 +318,7 @@ func (c *ChangeCursor) Next(ctx context.Context, q Querier) ([]Change, error) {
 	if err := state.Err(); err != nil {
 		return nil, fmt.Errorf("read the change log's end: %w", err)
 	}
-	rows, err := q.Query(ctx, `select seq, tbl, op, old, new from side_by_side.changes where seq > $1 order by seq`, c.floor)
+	rows, err := q.Query(ctx, `select seq, tbl, op, old, new, depth from side_by_side.changes where seq > $1 order by seq`, c.floor)
 	if err != nil {
 		return nil, fmt.Errorf("read the change log: %w", err)
 	}
@@ -323,7 +328,7 @@ func (c *ChangeCursor) Next(ctx context.Context, q Querier) ([]Change, error) {
 		var seq int64
 		var change Change
 		var old, new []byte
-		if err := rows.Scan(&seq, &change.Table, &change.Op, &old, &new); err != nil {
+		if err := rows.Scan(&seq, &change.Table, &change.Op, &old, &new, &change.Depth); err != nil {
 			return nil, fmt.Errorf("read the change log: %w", err)
 		}
 		change.Old, change.New = old, new
