@@ -31,12 +31,12 @@ type planRig struct {
 	fake *clocktest.Fake
 }
 
-func newPlanRig(t *testing.T) *planRig {
+func newPlanRig(t *testing.T, options ...Option) *planRig {
 	t.Helper()
 	conn, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	fake := clocktest.New(planStart)
-	store := openStore(t, conn, WithClock(fake))
+	store := openStore(t, conn, append([]Option{WithClock(fake)}, options...)...)
 	logs := &logtest.Buffer{}
 	return &planRig{
 		heldRig: &heldRig{t: t, store: store, z: testSummarizer(store, heldDebounce), pub: &recPub{}, logs: logs, logger: logging.NewWithWriter("test", logs)},
@@ -672,4 +672,66 @@ func TestALostSuiteEndIsReadOnTheRunsPlan(t *testing.T) {
 	r.wantNoAsk(unknown, planAt(90*time.Minute)-1, "a millisecond before 2 hours after its check started")
 	r.wantAsk(unknown, planAt(90*time.Minute), "2 hours after its check started")
 	r.wantReasons(unknown, "backstop")
+}
+
+// A head with two jobs in one GitHub Actions suite, whose job B's check_run deliveries GitHub never
+// sent, holds once job A and the suite complete for a suite short of its runs: the suite counts 2
+// and the record holds A alone. It is read once, 2 minutes after the run ended. The read writes B
+// as Dispatch's whole read of the head does, the head is then ready, and the listener asks Dispatch
+// to verify its settlement. A head the read leaves short asks no second read.
+func TestAShortSuiteIsReadOnceAtItsRunsEndAndItsReadLetsTheHeadSettle(t *testing.T) {
+	t.Parallel()
+	r := newPlanRig(t, WithVerify(true))
+	h, left := planHead("70"), planHead("69")
+	for _, x := range []head{h, left} {
+		r.put(actionsCheckRun(x, "a", 9701, "900", "in_progress", "", planTime(0)))
+		r.deliverRun(x, "900", 1, "in_progress", "", planTime(-time.Minute), planTime(0))
+	}
+	r.wantNoAsk(h, planAt(heldAfter), "while job A runs, at the held line")
+	for _, x := range []head{h, left} {
+		r.put(actionsCheckRun(x, "a", 9701, "900", "completed", "success", planTime(20*time.Minute)))
+		r.deliverRun(x, "900", 1, "completed", "success", planTime(-time.Minute), planTime(20*time.Minute))
+		r.put(completedSuite(x, "900", 2, planTime(20*time.Minute)))
+	}
+	r.wantNoAsk(h, planAt(22*time.Minute)-1, "a millisecond before 2 minutes after the run's end")
+	r.wantAsk(h, planAt(22*time.Minute), "2 minutes after the run's end")
+	r.wantAsk(left, planAt(22*time.Minute), "2 minutes after the run's end")
+	writer := dispatchWriter(t, r.conn, WithWriterClock(stampsOn(t, r.fake)))
+	read := contracts.CIHead{Owner: h.owner, Repo: h.repo, Number: h.number, SHA: h.sha}
+	if _, err := writer.RecordHeadRuns(t.Context(), read, []contracts.CIObservation{
+		actionsCheckRun(h, "a", 9701, "900", "completed", "success", planTime(20*time.Minute)),
+		actionsCheckRun(h, "b", 9702, "900", "completed", "success", planTime(5*time.Minute)),
+	}); err != nil {
+		t.Fatalf("write the runs Dispatch's read of %s listed: %v", h.key(), err)
+	}
+	awaitRowAtStored(t, r.store, h)
+	for at := 23 * time.Minute; ; at += time.Minute {
+		r.pass(planAt(at))
+		if _, err := r.store.kv().Get(verifyKey(h.owner, h.repo, h.number, h.sha)); err == nil {
+			break
+		}
+		if at >= time.Hour {
+			t.Fatalf("no verify request of %s by %v after the read wrote job B, want the listener to ask Dispatch to verify the settlement:\n%s", h.key(), at, r.logs.String())
+		}
+	}
+	r.wantNoAsk(left, planAt(3*time.Hour), "an hour past the doubling asks, the read having left the suite short")
+	r.wantReasons(h, "suite_short")
+	r.wantReasons(left, "suite_short")
+}
+
+// A listener that starts again past a due of a covered record's plan, where the bucket holds no read
+// request at or after that due, pending or answered, asks at once: no listener asked across the due.
+func TestAListenerThatStartsAgainPastADueNoRequestFollowedAsksAtOnce(t *testing.T) {
+	t.Parallel()
+	r := newPlanRig(t)
+	h := planHead("68")
+	r.put(actionsCheckRun(h, "ci", 9681, "900", "in_progress", "", planTime(0)))
+	r.deliverRun(h, "900", 1, "in_progress", "", planTime(-time.Minute), planTime(0))
+	r.wantNoAsk(h, planAt(5*time.Minute), "while the job runs")
+	r.deliverRun(h, "900", 1, "completed", "success", planTime(-time.Minute), planTime(10*time.Minute))
+	r.restart()
+	r.wantAsk(h, planAt(13*time.Minute), "the restarted listener, a minute past the run end's due that no listener asked")
+	r.wantNoAsk(h, planAt(33*time.Minute)-1, "a millisecond before 20 minutes after that ask")
+	r.wantAsk(h, planAt(33*time.Minute), "20 minutes after the restart's ask")
+	r.wantReasons(h, "run_ended", "run_ended")
 }
