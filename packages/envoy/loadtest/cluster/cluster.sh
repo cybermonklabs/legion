@@ -362,7 +362,9 @@
 #       (-write-targets-from, -write-targets-to), as tenfold's copy does, so the replay's upload
 #       routes draw file versions made on that day; a copy with no --mix has no write targets;
 #       (4) scale the copy's Dispatch up (one replica), wait until it serves,
-#       then loadgen copy -probe-projects through it and loadgen seed-finish; (5) loadgen copy
+#       then loadgen copy -probe-projects through it and loadgen seed-finish -skip-tree-fill (the
+#       display tree fill may run for hours at a multiple; the run waits for it, --tree-fill-wait
+#       below); (5) loadgen copy
 #       -rank -rank-side copy through it, so copy.json is complete: it ends the copy's build and
 #       records the time the copy is ready, once (copy.json's ready_at). The copy's source is the
 #       restored dump, whose snapshot and build start (the restore's start) the copy reads, or, on
@@ -391,7 +393,7 @@
 #       finds them unmeasured with the span's reason.
 #   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
 #                 --mix-hour day|peak|HH --duration D [--probe both|one]
-#                 [--create-project KEY] [--report-note TEXT]...
+#                 [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D]
 #                 [--schedule FILE [--schedule-start-minute N]]
 #                 [--merges-per-day N [--merge-views N]]
 #                 [--ci-lane serve [--ci-backfill-commit SHA [--ci-backfill-image REF@sha256 --ci-backfill-check FILE]]]
@@ -475,6 +477,18 @@
 #       --report-note TEXT, repeatable, one line each, is kept in state.json (report_notes) and
 #       passed, in order, to loadgen judge-input -report-note, so the report states each as a line
 #       under REPORT.md's header and in report.json's notes; a note decides nothing.
+#       Before the Legion stand-in, the pull request subscribers and the pre-window phase start, the
+#       run waits for the copy's display tree fill to finish, so the window starts warm, as
+#       production's does: every 30 s it reads loadgen tree-fill (the fill at the display tree
+#       version of the build that started last done, through the copy's DSN) and the Dispatch pods'
+#       logs (the fill's finished line, else its rows_left and rows_per_second, which it logs). A
+#       copy whose fill finished returns at once. --tree-fill-wait D, a Go duration, bounds the
+#       wait; by default it is the copy's ready time (copy.json's ready_at) + 24 h, the most a run
+#       may start after it, less --duration and a slack of 1 h (the bound of loadgen background's
+#       count at the window's start, the longest step after the wait) plus --phase-duration with
+#       --background-multiple. At the bound the run starts anyway. The wait writes
+#       <step>/tree-fill-wait.json ({ended: finished|bound|none, waited_seconds, bound_seconds,
+#       rows_left, version}), which state.json keeps as tree_fill_waits.<NAME> and the report gives.
 #       --rollback-after-ddl starts SHA's server on the head-migrated copy after the run, with its own
 #       probe, migrate step, setting and readiness (a failed step stops the run), and reports
 #       whether it serves (its /readyz or /healthz answer, or the refusal it logged). images.json
@@ -752,7 +766,7 @@
 #                     --private-projects KEYS|none [copy's flags] | --reuse-copy copy.json))
 #                  --mix FILE --rate-multiple R --session-multiple S --mix-hour day|peak|HH
 #                  --duration D [--probe both|one] [--mix-change C] [--name tenfold]
-#                  [--create-project KEY] [--report-note TEXT]...
+#                  [--create-project KEY] [--report-note TEXT]... [--tree-fill-wait D]
 #                  [--schedule FILE [--schedule-start-minute N]]
 #                  [--merges-per-day N [--merge-views N]] --embed-sample FILE | --embed-no-record WHY --stub-embed-latency D
 #                  --stub-embed-documents-latency D [--webhook-rates FILE | --webhook-no-record WHY]
@@ -1452,6 +1466,10 @@ READY_PROBE_READYZ=(2 5 2)
 READY_PROBE_HEALTHZ=(5 10 3)
 # shellcheck disable=SC2034 # standins.sh and prewindow.sh read it
 BACKGROUND_SECONDS=3600
+TREE_FILL_POLL_SECONDS=30
+TREE_FILL_SLACK_SECONDS=$BACKGROUND_SECONDS
+TREE_FILL_LOG_SINCE_SECONDS=600
+TREE_FILL_WAIT_FILE=tree-fill-wait.json
 BACKGROUND_BASE_FILE=background-base.json
 WEBHOOKS_FILE=webhooks.json
 ATTRIBUTION_STAGE_ROWS=120
@@ -3657,7 +3675,7 @@ copy_detached() {
 
 seed_finish_script() {
   # shellcheck disable=SC2016 # $f is the runner's sh variable
-  printf '# %s\n%s\n/work/loadgen seed-finish -pg-file "$f" -timeout 15m\n' "$1" "$COPY_DSN_ENV_PREFIX"
+  printf '# %s\n%s\n/work/loadgen seed-finish -pg-file "$f" -timeout 15m -skip-tree-fill\n' "$1" "$COPY_DSN_ENV_PREFIX"
 }
 
 copy_rank_clone_done() {
@@ -5894,7 +5912,7 @@ UP_LAYOUT_FLAGS="layout api-replicas api-cpu api-memory api-pools worker-replica
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
 UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class dispatch-cpu dispatch-memory runner-memory listener-image stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds migrate-deadline file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched attribute-spend"
-REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note"
+REPLAY_MIX_VALUE_FLAGS="mix rate-multiple session-multiple mix-hour create-project duration schedule schedule-start-minute probe fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check report-note tree-fill-wait"
 
 layout_opts() {
   local memory=$1 cpu=${OPT[dispatch-cpu]:-$DISPATCH_CPU_DEFAULT} role f api worker
@@ -6540,6 +6558,10 @@ replay_mix_check_opts() {
   fi
   ci_lane_check_opts "$cmd"
   prewindow_check_opts "$cmd"
+  if [ -n "${OPT[tree-fill-wait]+set}" ]; then
+    go_duration_seconds "${OPT[tree-fill-wait]}" >/dev/null ||
+      die "$cmd: --tree-fill-wait '${OPT[tree-fill-wait]}' is not a Go duration of 0 or more (for example 90m or 2h30m): how long the run waits for the display tree fill before its window"
+  fi
   stub_embed_check_opts "$cmd"
   named_day_check "$cmd" "$mix" embed-sample webhook-rates
 }
@@ -6691,8 +6713,12 @@ cmd_replay_mix() {
   replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
 }
 
-go_duration_positive() {
+go_duration_seconds() {
   local d=${1#+}
+  if [ "$d" = 0 ]; then
+    echo 0
+    return 0
+  fi
   [[ $d =~ ^(([0-9]+(\.[0-9]*)?|\.[0-9]+)(ns|us|µs|μs|ms|s|m|h))+$ ]] || return 1
   awk -v d="$d" 'BEGIN {
     f["ns"] = 1e-9; f["us"] = 1e-6; f["µs"] = 1e-6; f["μs"] = 1e-6; f["ms"] = 1e-3; f["s"] = 1; f["m"] = 60; f["h"] = 3600
@@ -6703,8 +6729,14 @@ go_duration_positive() {
       total += n * f[substr(d, 1, RLENGTH)]
       d = substr(d, RLENGTH + 1)
     }
-    exit !(total > 0 && total <= 9223372036.854775807)
+    if (total > 9223372036.854775807) exit 1
+    printf "%.9f\n", total
   }'
+}
+
+go_duration_positive() {
+  local s
+  s=$(go_duration_seconds "$1") && awk -v s="$s" 'BEGIN { exit !(s > 0) }'
 }
 
 replay_mix_validate_arms() {
@@ -7373,6 +7405,92 @@ replay_images_json() {
     note "replay-mix $name: loadgen fleet-peers failed; the report carries no fleet section"
 }
 
+tree_fill_read() {
+  local script
+  # shellcheck disable=SC2016 # $f is the runner's sh variable, composed from its secretKeyRef env
+  script=$(printf '%s\n/work/loadgen tree-fill -pg-file "$f"\n' "$COPY_DSN_ENV_PREFIX")
+  runner_exec -i sh -c "$script" sh
+}
+
+tree_fill_last_line() {
+  local since=$1 pod
+  while IFS='|' read -r pod _; do
+    [ -z "$pod" ] || kube_read logs "$pod" -c envoy-dispatch --timestamps --since-time="$since" 2>/dev/null |
+      grep -F 'msg="dispatch: display tree fill' || true
+  done < <(replay_dispatch_pods) | sort | tail -n 1
+}
+
+tree_fill_bound() {
+  local name=$1 duration=$2 t0=$3 copy ready ready_s slack=$TREE_FILL_SLACK_SECONDS
+  if [ -n "${OPT[tree-fill-wait]+set}" ]; then
+    TREE_FILL_BOUND=$(go_duration_seconds "${OPT[tree-fill-wait]}") || die "replay-mix $name: --tree-fill-wait '${OPT[tree-fill-wait]}' is not a Go duration"
+    TREE_FILL_BOUND=${TREE_FILL_BOUND%.*}
+    return 0
+  fi
+  copy=$(kube_read exec "$RUNNER_POD" -c runner -- cat "$COPY_DIR/copy.json") ||
+    die "replay-mix $name: reading $COPY_DIR/copy.json in the runner failed, so the wait for the display tree fill has no default bound; give --tree-fill-wait"
+  ready=$(jq -r '.ready_at // empty' <<<"$copy" 2>/dev/null)
+  [ -n "$ready" ] && ready_s=$(date -u -d "$ready" +%s 2>/dev/null) ||
+    die "replay-mix $name: $COPY_DIR/copy.json holds no ready_at time, so the wait for the display tree fill has no default bound (the copy's ready time + 24 h - --duration - the slack); give --tree-fill-wait"
+  [ -z "${OPT[background-multiple]:-}" ] || slack=$((slack + $(duration_seconds "${OPT[phase-duration]}")))
+  TREE_FILL_BOUND=$((ready_s + 86400 - $(duration_seconds "$duration") - slack - t0))
+  ((TREE_FILL_BOUND > 0)) || TREE_FILL_BOUND=0
+  note "replay-mix $name: the wait for the display tree fill is bounded at $TREE_FILL_BOUND s: the copy's ready time $ready + 24 h, less the window's $duration and $slack s for the steps after the wait"
+}
+
+replay_tree_fill_wait() {
+  local name=$1 dir=$2 duration=$3 t0 since answer line ended="" left="" rate="" version="" waited record
+  TREE_FILL_BOUND=""
+  t0=$(now)
+  since=$(date -u -d "@$((t0 - TREE_FILL_LOG_SINCE_SECONDS))" +%Y-%m-%dT%H:%M:%SZ)
+  note "replay-mix $name: waiting for the copy's display tree fill to finish before the window (loadgen tree-fill and the Dispatch pods' logs, every $TREE_FILL_POLL_SECONDS s)"
+  while :; do
+    answer=$(tree_fill_read 2>/dev/null) || {
+      note "replay-mix $name: loadgen tree-fill failed, so this poll reads the fill from the Dispatch pods' logs alone"
+      answer=""
+    }
+    if [ "$(jq -r '.done // false' <<<"$answer" 2>/dev/null)" = true ]; then
+      ended=finished left=0 version=$(jq -r '.version // empty' <<<"$answer")
+      break
+    fi
+    if [ -n "$(jq -r '.unmeasured // empty' <<<"$answer" 2>/dev/null)" ]; then
+      ended=none
+      note "replay-mix $name: no display tree fill to wait for: $(jq -r .unmeasured <<<"$answer")"
+      break
+    fi
+    version=$(jq -r '.version // empty' <<<"$answer" 2>/dev/null) || version=""
+    line=$(tree_fill_last_line "$since")
+    if [[ $line == *'msg="dispatch: display tree fill" '* && $line == *' finished=true'* ]]; then
+      ended=finished left=0
+      break
+    fi
+    [[ ! $line =~ \ rows_left=([0-9]+) ]] || left=${BASH_REMATCH[1]}
+    [[ ! $line =~ \ rows_per_second=([0-9.e+-]+) ]] || rate=${BASH_REMATCH[1]}
+    [ -n "$TREE_FILL_BOUND" ] || tree_fill_bound "$name" "$duration" "$t0"
+    waited=$(($(now) - t0))
+    if ((waited >= TREE_FILL_BOUND)); then
+      ended=bound
+      break
+    fi
+    note "replay-mix $name: the display tree fill${version:+ of version $version} has ${left:-an unknown number of} rows left${rate:+ at $rate rows/s}; waited $waited s of $TREE_FILL_BOUND s"
+    sleep "$TREE_FILL_POLL_SECONDS"
+  done
+  waited=$(($(now) - t0))
+  record=$(jq -nc --arg e "$ended" --argjson w "$waited" --arg b "$TREE_FILL_BOUND" --arg l "$left" --arg v "$version" '
+    def num: if . == "" then null else tonumber end;
+    {ended: $e, waited_seconds: $w, bound_seconds: ($b | num), rows_left: ($l | num), version: ($v | num)}') ||
+    die "replay-mix $name: writing the wait for the display tree fill's record failed"
+  printf '%s\n' "$record" >"$dir/$TREE_FILL_WAIT_FILE" || die "replay-mix $name: writing $dir/$TREE_FILL_WAIT_FILE failed"
+  runner_put "$dir/$TREE_FILL_WAIT_FILE" "/work/steps/$name/$TREE_FILL_WAIT_FILE" ||
+    die "replay-mix $name: putting $TREE_FILL_WAIT_FILE into the runner's step failed"
+  # shellcheck disable=SC2016 # $n and $r are jq's
+  state_set '.tree_fill_waits[$n] = $r' --arg n "$name" --argjson r "$record"
+  case $ended in
+    finished) note "replay-mix $name: the display tree fill is done after $waited s; the window starts warm" ;;
+    bound) note "replay-mix $name: the wait for the display tree fill reached its $TREE_FILL_BOUND s bound with ${left:-an unknown number of} rows left; the run starts anyway" ;;
+  esac
+}
+
 replay_mix_run() {
   local name=$1 mix=$2 rate=$3 sess=$4 hour=$5 duration=$6 probe=$7
   local dir=$RUN_DIR/steps/$name base=${mix##*/}
@@ -7451,6 +7569,7 @@ replay_mix_run() {
   stub_embed_start "$name"
   [ -z "${OPT[fleet]:-}" ] || replay_mix_fleet_up "$name"
   file_store_rewrite "$name"
+  replay_tree_fill_wait "$name" "$dir" "$duration"
   stub_legion_start "$name" "$rate"
   [ -z "$(state '.github_fake // empty | .latency')" ] || replay_pr_subscribers_start "$name"
   [ -z "${OPT[background-multiple]:-}" ] || replay_prewindow "$name" "$base" "$hour"

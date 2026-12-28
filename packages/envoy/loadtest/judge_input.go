@@ -132,7 +132,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	keepOptionalJudgePart(unread, partProbe, &probe, err)
 	effects, err := readStepEffects(step)
 	keepOptionalJudgePart(unread, partEffects, &effects, err)
-	requestLineP95, artifactsLargest, compactionSweep, sentBatches, err := readStepPodLogs(step, ws, we)
+	requestLineP95, artifactsLargest, compactionSweep, sentBatches, treeFill, err := readStepPodLogs(step, ws, we)
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
@@ -193,6 +193,13 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	treeFillWaited, treeFillWaitFound, err := readStepFile[treeFillWait](filepath.Join(step, treeFillWaitFile), "tree fill wait", "the wait's record", true)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
+	if treeFillWaitFound {
+		treeFill.Wait = &treeFillWaited
+	}
 	load := loadFactsOf(meta, sum, mixDoc, ws, we)
 	if load != nil && subscribersFound {
 		load.Subscribers, load.SubscribersReason = prSubscribersHeld(subscribers, we)
@@ -239,6 +246,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		DisturbedPods:         disturbed,
 		FixturePreparation:    readStepFixturePreparation(step),
 		RunnerMemory:          readStepRunnerMemory(step),
+		TreeFill:              treeFill,
 	}
 	j.ResultsMix = mixHolds(sum, keepResults)
 	j.DeployMix = mixHolds(sum, keepDeploys)

@@ -916,7 +916,8 @@ case $verb in
         ;;
       # The copy's record in the runner, which replay-mix reads the copy's multiple and source from:
       # FAKE_COPY_MULTIPLE, 10 unless set, and FAKE_COPY_SOURCE, a dump's copy unless set.
-      "cat /work/copy/copy.json") jq -cn --argjson m "${FAKE_COPY_MULTIPLE:-10}" --arg k "${FAKE_COPY_SOURCE:-dump}" '{schema: 1, multiple: $m, source: {kind: $k}}' ;;
+      "cat /work/copy/copy.json") jq -cn --argjson m "${FAKE_COPY_MULTIPLE:-10}" --arg k "${FAKE_COPY_SOURCE:-dump}" --arg r "${FAKE_COPY_READY_AT:-}" \
+        '{schema: 1, multiple: $m, source: {kind: $k}} + (if $r == "" then {} else {ready_at: $r} end)' ;;
       # loadgen legion-settings in the runner (stub_legion_start), which names the Legion stand-in in
       # each project's setting as a signed-in person: each run recorded in legion-settings-runs; it
       # fails, as a refused setting does, where FAKE_LEGION_SETTINGS_FAIL is set.
@@ -968,6 +969,25 @@ case $verb in
           exit 1
         fi
         exit 0
+        ;;
+      # The wait before a replay's window (replay_tree_fill_wait): loadgen tree-fill reads whether the
+      # copy's display tree fill is done. Each read is recorded in tree-fill-reads. FAKE_DIR/tree-fill
+      # holds the answers in turn, its last repeated; without it the fill of version 10 is done. The
+      # read numbered FAKE_TREE_FILL_LINE_AT appends the fill's finished line to each Dispatch pod's log.
+      *"/work/loadgen tree-fill"*)
+        echo read >>"$FAKE_DIR/tree-fill-reads"
+        reads=$(wc -l <"$FAKE_DIR/tree-fill-reads")
+        if [ "$reads" = "${FAKE_TREE_FILL_LINE_AT:-}" ]; then
+          for p in $(jq -r '.items[].metadata.name' "$FAKE_DIR/pods.role.dispatch.json"); do
+            printf '2027-01-15T09:00:00.000000000Z time=2027-01-15T09:00:00.000Z level=INFO msg="dispatch: display tree fill" version=10 rows=9000 texts=9000 batches=9 finished=true seconds=1800 rested_seconds=1\n' >>"$FAKE_DIR/podlog.$p"
+          done
+        fi
+        if [ -s "$FAKE_DIR/tree-fill" ]; then
+          answers=$(wc -l <"$FAKE_DIR/tree-fill")
+          sed -n "$((reads < answers ? reads : answers))p" "$FAKE_DIR/tree-fill"
+        else
+          echo '{"version":10,"done":true}'
+        fi
         ;;
       # replay-mix: loadgen fleet-peers reads the copy's server_processes for fleet.json. The fake
       # records the call; its script composes the DSN but carries no credential on a command line.
@@ -2750,6 +2770,7 @@ for job in seed seed-refs seed-finish; do
   for want in "${wants[@]}"; do
     [[ "$start " =~ \ $want ]] || fail "loadgen $job is not given '$want': $start"
   done
+  [ "$job" != seed-finish ] || [[ $start != *-skip-tree-fill* ]] || fail "the seed's loadgen seed-finish leaves the display tree fill unwaited: $start"
   for gone in "-token " "-listener-token " "-pg "; do
     [[ "$start " != *" $gone"* ]] || fail "loadgen $job is still given ${gone% } as a value: $start"
   done
@@ -4401,8 +4422,8 @@ grep -qxF 'cluster.sh: copy: multiplying the copy (-multiple 10, private project
 ! grep -q -- '-max-multiple' "$fake/runner-starts" || fail "a run whose claim up sized for no multiple passed -max-multiple"
 grep -qE '/work/loadgen copy -probe-projects .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
   fail "the probe call is not loadgen copy -probe-projects through the copy's Dispatch: $(grep -- /work/loadgen "$fake/runner-starts")"
-grep -qE '/work/loadgen seed-finish -pg-file ' "$fake/runner-starts" ||
-  fail "the seed-finish call is not loadgen seed-finish -pg-file: $(grep -- /work/loadgen "$fake/runner-starts")"
+grep -qE '/work/loadgen seed-finish -pg-file .* -skip-tree-fill' "$fake/runner-starts" ||
+  fail "the seed-finish call is not loadgen seed-finish -pg-file -skip-tree-fill, which leaves the display tree fill to the run's wait: $(grep -- /work/loadgen "$fake/runner-starts")"
 grep -qE '/work/loadgen copy -rank -rank-side copy .* -server http://dispatch.loadtest-test.svc:8766 -out /work/copy' "$fake/runner-starts" ||
   fail "the copy ranking is not loadgen copy -rank -rank-side copy through the copy's Dispatch: $(grep -- /work/loadgen "$fake/runner-starts")"
 grep -qE 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "copy did not scale the copy's Dispatch to 1"
@@ -4713,6 +4734,80 @@ jobs_created() {
   paste -d' ' <(awk '$1 == "create" { print $2, $3 }' "$fake/job-events.log" 2>/dev/null) \
     <(awk '/^---$/ { print (img == "" ? "-" : img); img = ""; next } $1 == "image:" && img == "" { img = $2 }' "$fake/jobs.yaml" 2>/dev/null) |
     awk -v n="$1" -v a="$2" '$1 == n && $2 > a { print $2, $3 }'
+}
+
+part_tree_fill_wait() {
+local cmd bad problems="" rec pod pods
+for cmd in replay-mix tenfold; do
+  for bad in 90 1x '5 m' 1h-2m m; do
+    reset_fake
+    export LOADTEST_CLUSTER_ROOT=$tmp/root-tree-fill-refusals
+    rm -rf -- "$LOADTEST_CLUSTER_ROOT"
+    if [ "$cmd" = replay-mix ]; then
+      run_cluster replay-mix --namespace "$ns" refused --mix "$replay_mix_file" "${embed_args[@]}" \
+        --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m --tree-fill-wait "$bad"
+    else
+      run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" --mix "$replay_mix_file" "${embed_args[@]}" \
+        --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m --tree-fill-wait "$bad"
+    fi
+    { ((RC != 0)) && grep -qF -- "$cmd: --tree-fill-wait '$bad' is not a Go duration" "$tmp/out" &&
+      [ ! -s "$fake/kubectl.log" ] && [ ! -s "$fake/runner-starts" ]; } ||
+      problems+="$cmd --tree-fill-wait '$bad' was not refused by name before any kubectl or runner call: exit $RC: $(tail -n 2 "$tmp/out")"$'\n'
+  done
+done
+[ -z "$problems" ] || fail "${problems%$'\n'}"
+pass "replay-mix and tenfold refuse a --tree-fill-wait that is no Go duration, by name, before any kubectl or runner call"
+
+replay_mix_setup "$tmp/root-tree-fill"
+pods=$(jq -r '.items[].metadata.name' "$fake/pods.role.dispatch.json")
+[ -n "$pods" ] || fail "the fake lists no Dispatch pod whose log the wait reads"
+
+run_cluster replay-mix --namespace "$ns" done1 --mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+((RC == 0)) || fail "replay-mix on a copy whose display tree fill is done exited $RC: $(tail -n 5 "$tmp/out")"
+rec=$run_dir/steps/done1/tree-fill-wait.json
+{ [ "$(jq -c '[.ended, .waited_seconds <= 1, .version, .rows_left]' "$rec")" = '["finished",true,10,0]' ] &&
+  [ "$(wc -l <"$fake/tree-fill-reads")" = 1 ] && cmp -s "$rec" "$fake/runner/work/steps/done1/tree-fill-wait.json" &&
+  [ "$(jq -c .tree_fill_waits.done1 "$run_dir/state.json")" = "$(jq -c . "$rec")" ]; } ||
+  fail "on a copy whose fill is done the wait did not return at its first read, recorded in the step, the runner's step and state.json (record $(cat "$rec" 2>&1), $(wc -l <"$fake/tree-fill-reads") reads, state $(jq -c .tree_fill_waits "$run_dir/state.json"))"
+tree_read_at=$(grep -n '/work/loadgen tree-fill' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
+legion_at=$(grep -n 'stub-legion-done1' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
+[ -n "$tree_read_at" ] && [ -n "$legion_at" ] && ((tree_read_at < legion_at)) ||
+  fail "the wait did not read the fill before the Legion stand-in started (kubectl.log lines ${tree_read_at:-none}, ${legion_at:-none})"
+pass "replay-mix on a copy whose display tree fill is done reads loadgen tree-fill once, before the Legion stand-in, and records the wait as finished in the step, the runner's step and state.json"
+
+rm -f -- "$fake/tree-fill-reads"
+printf '%s\n' '{"version":10,"done":false}' >"$fake/tree-fill"
+for pod in $pods; do
+  printf '%s\n' '2027-01-15T08:59:00.000000000Z time=2027-01-15T08:59:00.000Z level=INFO msg="dispatch: display tree fill progress" version=10 rows=3000 texts=3000 batches=3 seconds=600 rows_per_second=5 rested_seconds=1 rows_left=6000 left_seconds=1200' >"$fake/podlog.$pod"
+done
+FAKE_COPY_READY_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ) FAKE_TREE_FILL_LINE_AT=3 run_cluster replay-mix --namespace "$ns" line1 --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+((RC == 0)) || fail "replay-mix whose fill finishes during the wait exited $RC: $(tail -n 5 "$tmp/out")"
+rec=$run_dir/steps/line1/tree-fill-wait.json
+{ [ "$(jq -c '[.ended, .rows_left, .version, (.bound_seconds | . >= 82730 and . <= 82740)]' "$rec")" = '["finished",0,10,true]' ] &&
+  [ "$(wc -l <"$fake/tree-fill-reads")" = 3 ] && [ "$(grep -c 'has 6000 rows left at 5 rows/s' "$tmp/out")" = 2 ]; } ||
+  fail "the wait did not poll until the fill's finished line appeared in the Dispatch pods' logs at the third read, logging the rows left and rate before it, under the default bound of the copy's ready time + 24 h - 1m - 3600 s (record $(cat "$rec" 2>&1), $(wc -l <"$fake/tree-fill-reads") reads, $(grep -c 'rows left at' "$tmp/out") progress notes)"
+pass "the wait polls every 30 s, logging the fill's rows left and rate from its progress line, until the fill's finished line appears in a Dispatch pod's log, under a default bound of the copy's ready_at + 24 h - --duration - 1 h"
+
+rm -f -- "$fake/tree-fill-reads"
+for pod in $pods; do
+  printf '%s\n' '2027-01-15T08:59:00.000000000Z time=2027-01-15T08:59:00.000Z level=INFO msg="dispatch: display tree fill progress" version=10 rows=3000 texts=3000 batches=3 seconds=600 rows_per_second=5 rested_seconds=1 rows_left=4321 left_seconds=864' >"$fake/podlog.$pod"
+done
+run_cluster replay-mix --namespace "$ns" bound1 --mix "$replay_mix_file" "${embed_args[@]}" --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m --tree-fill-wait 0s
+((RC == 0)) || fail "replay-mix whose wait reaches its bound exited $RC: $(tail -n 5 "$tmp/out")"
+rec=$run_dir/steps/bound1/tree-fill-wait.json
+{ [ "$(jq -c '[.ended, .bound_seconds, .rows_left]' "$rec")" = '["bound",0,4321]' ] &&
+  [ "$(jq -c .tree_fill_waits.bound1.rows_left "$run_dir/state.json")" = 4321 ] &&
+  cmp -s "$rec" "$fake/runner/work/steps/bound1/tree-fill-wait.json" && grep -q '^replay-mix-bound1 ' "$fake/runner-starts"; } ||
+  fail "a wait that reached its bound did not record the rows left in the step, the runner's step and state.json and start the run anyway (record $(cat "$rec" 2>&1), state $(jq -c .tree_fill_waits.bound1 "$run_dir/state.json"))"
+
+rm -f -- "$fake/tree-fill-reads"
+FAKE_COPY_READY_AT=$(date -u -d "@$(($(date +%s) - 86400 + 60 + 3600 - 120))" +%Y-%m-%dT%H:%M:%SZ) run_cluster replay-mix --namespace "$ns" spent1 --mix "$replay_mix_file" "${embed_args[@]}" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour peak --duration 1m
+((RC == 0)) || fail "replay-mix on a copy whose 24 hours are spent exited $RC: $(tail -n 5 "$tmp/out")"
+[ "$(jq -c '[.ended, .bound_seconds, .rows_left]' "$run_dir/steps/spent1/tree-fill-wait.json")" = '["bound",0,4321]' ] ||
+  fail "on a copy whose ready time + 24 h - --duration - 1 h has passed, the wait did not start the run at once with the rows left: $(cat "$run_dir/steps/spent1/tree-fill-wait.json" 2>&1)"
+pass "at its bound (--tree-fill-wait, or a default the copy's 24 hours have spent) the wait starts the run anyway and records the fill's rows left in the step, the runner's step and state.json"
 }
 
 part_replay_mix() {
@@ -5516,8 +5611,8 @@ scale_at=$(grep -n 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" 
 listener_up_before_dispatch 0 ||
   fail "start --reuse-copy on a database outside the pod, whose up started no listener, did not scale the listener to 1 and read ENVOY_NOTIFICATIONS before it scaled Dispatch up (kubectl.log: $(listener_lines 0))"
 grep -q '^reuse-seed-finish sh -c' "$fake/runner-starts" || fail "start --reuse-copy started no runner job reuse-seed-finish: $(grep -oE '^[a-z-]+ sh -c' "$fake/runner-starts")"
-grep -qE '/work/loadgen seed-finish -pg-file ' "$fake/runner-starts" ||
-  fail "start --reuse-copy's reuse-seed-finish is not loadgen seed-finish -pg-file: $(grep -- /work/loadgen "$fake/runner-starts")"
+grep -qE '/work/loadgen seed-finish -pg-file .* -skip-tree-fill' "$fake/runner-starts" ||
+  fail "start --reuse-copy's reuse-seed-finish is not loadgen seed-finish -pg-file -skip-tree-fill: $(grep -- /work/loadgen "$fake/runner-starts")"
 healthz_at=$(grep -n 'http://127.0.0.1:8766/healthz' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
 finish_at=$(grep -n 'sh reuse-seed-finish sh -c' "$fake/kubectl.log" | head -n1 | cut -d: -f1)
 waited_at=$(grep -n 'cat /work/logs/reuse-seed-finish.rc' "$fake/kubectl.log" | tail -n1 | cut -d: -f1)

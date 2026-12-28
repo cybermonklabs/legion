@@ -82,6 +82,7 @@ var loadgenCommands = []struct {
 	{"pg-statements", "Record Postgres statement deltas and lock waits", runPGStatements},
 	{"pg-size", "Record the database size before or after a step", runPGSize},
 	{"background", "Count the owed work of each background loop R20 covers, and raise each re-mark loop at a run's start", runBackground},
+	{"tree-fill", "Print the display tree fill's version and whether it is done on the copy", runTreeFill},
 	{"curves", "Judge steps, plot load curves and find where the series stops passing", runCurves},
 	{"step-check", "Check one step against the spec loop's acceptance criteria", runStepCheck},
 	{"server-latency", "Judge the server's time per route from a step's request lines", runServerLatency},

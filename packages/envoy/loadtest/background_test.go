@@ -653,6 +653,35 @@ func TestBackgroundHoldsTheSweepUnmeasuredWhileItsCursorIsNull(t *testing.T) {
 	}
 }
 
+// TestTheTreeFillIsReadAtTheBuildThatStartedLast: loadgen background's start and end files, and
+// loadgen tree-fill, read the display tree version of the build that started last
+// (text_tree_builds), whether text_tree_rebuild holds that version done, and, at the window's edges,
+// the text_trees rows of that version and no other's. A copy whose server recorded no build reads
+// unmeasured, with the reason.
+func TestTheTreeFillIsReadAtTheBuildThatStartedLast(t *testing.T) {
+	t.Parallel()
+	c := openBackgroundCopy(t)
+	if f, _ := c.run(t, backgroundPhaseEnd, "1"); f.TextTrees == nil || f.TextTrees.Unmeasured == "" || f.TextTrees.Rows != nil {
+		t.Errorf("with no build recorded, the end file's text_trees is %+v, want unmeasured", f.TextTrees)
+	}
+	c.exec(t, `create table public.text_trees_v998 partition of public.text_trees for values from (998) to (999)`)
+	c.exec(t, `create table public.text_trees_v999 partition of public.text_trees for values from (999) to (1000)`)
+	c.exec(t, `insert into text_trees (sum, mode, version, tree) select int4send(g), 0, 998, '\x00' from generate_series(1, 5) g`)
+	c.exec(t, `insert into text_trees (sum, mode, version, tree) select int4send(g), 0, 999, '\x00' from generate_series(1, 3) g`)
+	c.exec(t, `insert into text_tree_builds (build_commit, version, last_started) values
+		('older', 998, now() - interval '1 hour'), ('newer', 999, now()), ('unknown', null, now() + interval '1 hour')`)
+	c.exec(t, `insert into text_tree_rebuild (version, through, done) values (998, now(), true), (999, now(), false)`)
+	if f, _ := c.run(t, backgroundPhaseStart, "1"); f.TextTrees == nil || f.TextTrees.Version != 999 || f.TextTrees.Done ||
+		f.TextTrees.Rows == nil || *f.TextTrees.Rows != 3 || f.TextTrees.Unmeasured != "" {
+		t.Errorf("the start file's text_trees is %+v, want version 999, not done, 3 rows", f.TextTrees)
+	}
+	c.exec(t, `update text_tree_rebuild set done = true where version = 999`)
+	got, err := readTextTreeFill(context.Background(), openBackgroundConn(t, c), false)
+	if err != nil || got.Version != 999 || !got.Done || got.Rows != nil {
+		t.Errorf("loadgen tree-fill's read is %+v, %v, want version 999 done with no row count", got, err)
+	}
+}
+
 // TestBackgroundCountsTheNATSLoopsOnTheCopysNATS: the intakes' owed work is the messages their
 // durable consumers of the notification stream hold unacknowledged, delivered or not, and CI
 // verify's is the verify and read requests the CI bucket holds, as Dispatch's own CI record writer

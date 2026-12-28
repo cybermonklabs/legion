@@ -47,6 +47,85 @@ type backgroundFile struct {
 	Prewindow        *backgroundPrewindow `json:"prewindow,omitempty"`
 	Setup            *backgroundSetup     `json:"setup,omitempty"`
 	Drained          []backgroundDrained  `json:"drained,omitempty"`
+	TextTrees        *textTreeFillState   `json:"text_trees,omitempty"`
+}
+
+type textTreeFillState struct {
+	Version    int    `json:"version,omitempty"`
+	Done       bool   `json:"done"`
+	Rows       *int64 `json:"rows,omitempty"`
+	Unmeasured string `json:"unmeasured,omitempty"`
+}
+
+const textTreeFillQuery = `select b.version, coalesce(r.done, false)
+	  from public.text_tree_builds b left join public.text_tree_rebuild r on r.version = b.version
+	 where b.version is not null order by b.last_started desc limit 1`
+
+func readTextTreeFill(ctx context.Context, conn *pgx.Conn, countRows bool) (*textTreeFillState, error) {
+	var present bool
+	if err := conn.QueryRow(ctx, `select to_regclass('public.text_tree_builds') is not null and to_regclass('public.text_tree_rebuild') is not null`).Scan(&present); err != nil {
+		return nil, fmt.Errorf("display tree fill: look for text_tree_builds and text_tree_rebuild: %w", err)
+	}
+	if !present {
+		return &textTreeFillState{Unmeasured: "the database holds no text_tree_builds or text_tree_rebuild, so the build it runs has no display tree fill"}, nil
+	}
+	s := &textTreeFillState{}
+	err := conn.QueryRow(ctx, textTreeFillQuery).Scan(&s.Version, &s.Done)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &textTreeFillState{Unmeasured: "text_tree_builds holds no build of a known display tree version: no server that records one has started"}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("display tree fill: read the version of the build that started last and its cursor: %w", err)
+	}
+	if countRows {
+		var rows int64
+		if err := conn.QueryRow(ctx, `select count(*) from public.text_trees where version = $1`, s.Version).Scan(&rows); err != nil {
+			return nil, fmt.Errorf("display tree fill: count text_trees of version %d: %w", s.Version, err)
+		}
+		s.Rows = &rows
+	}
+	return s, nil
+}
+
+func runTreeFill(args []string) error {
+	fs := newCommandFlagSet("tree-fill", "", "")
+	var pg, pgFile string
+	var pgGiven argvFlag
+	pgGiven.register(fs, "pg", &pg, pgValueRefusal, "direct Postgres URL of the copy's dispatch database, with no password in it (required, or -pg-file)")
+	fs.StringVar(&pgFile, "pg-file", "", "file holding the -pg value, so no password reaches the command line")
+	fs.Usage = func() {
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen tree-fill (-pg <postgres url> | -pg-file <path>)")
+		_, _ = fmt.Fprintln(fs.Output(), `Prints {"version","done","unmeasured"} on stdout: the display tree version of the build that started last`)
+		_, _ = fmt.Fprintln(fs.Output(), "(text_tree_builds) and whether the display tree fill at that version is done (text_tree_rebuild), or why")
+		_, _ = fmt.Fprintln(fs.Output(), "neither reads. cluster.sh's wait before a window (--tree-fill-wait) polls it.")
+		fs.PrintDefaults()
+	}
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if err := readCredentials(credentialFile{"-pg", "-pg-file", pgFile, &pg}); err != nil {
+		return err
+	}
+	if pg == "" {
+		return errors.New("-pg or -pg-file is required: the copy's dispatch database")
+	}
+	if _, ok := parsePG(pg); !ok {
+		return fmt.Errorf("-pg %s is not a Postgres URL", redactPG(pg))
+	}
+	ctx := context.Background()
+	conn, err := pgx.Connect(ctx, pg)
+	if err != nil {
+		return fmt.Errorf("connect to -pg: %w", err)
+	}
+	defer conn.Close(context.Background())
+	state, err := readTextTreeFill(ctx, conn, false)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(os.Stdout).Encode(state)
 }
 
 type backgroundLoop struct {
@@ -428,6 +507,11 @@ func countBackground(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 	if missing[queue] == "" {
 		var err error
 		if file.Embedding, err = countEmbedding(ctx, conn); err != nil {
+			return backgroundFile{}, err
+		}
+	}
+	if phase == backgroundPhaseStart || phase == backgroundPhaseEnd {
+		if file.TextTrees, err = readTextTreeFill(ctx, conn, true); err != nil {
 			return backgroundFile{}, err
 		}
 	}
