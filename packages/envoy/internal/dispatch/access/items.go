@@ -46,7 +46,7 @@ func MessagePartiesSQL(idExpr string) string {
 }
 
 func MessageClause(alias, viewerParam string) string {
-	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+IssueProjectClause(alias+`.issue_key`, viewerParam)+`
+	return clause("MessageClause", `(case when `+alias+`.issue_key is not null then `+ProjectClause(KeyProjectSQL(alias+`.issue_key`), viewerParam)+`
 		else `+PartyClause(MessagePartiesSQL(alias+`.id::text`), viewerParam)+` end)`)
 }
 
@@ -85,3 +85,10 @@ func BroadcastClause(idExpr, viewerParam string) string {
 func issueProjectSQL(keyExpr string) string {
 	return `(select clause_issue.project_key from issues clause_issue where clause_issue.key = ` + keyExpr + `)`
 }
+
+// KeyProjectSQL is the project of the issue keyExpr names, read from the key with no read of the
+// issue: an issue's key is its project's key, a hyphen and its number, which the trigger
+// issues_key_has_project_prefix holds over every update. It is for a key a foreign key keeps an
+// issue's, such as a comment's issue_key: it answers the prefix of any other text as a project,
+// where IssueProjectClause passes no key that no issue holds.
+func KeyProjectSQL(keyExpr string) string { return `split_part(` + keyExpr + `, '-', 1)` }
