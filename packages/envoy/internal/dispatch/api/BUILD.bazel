@@ -1460,6 +1460,64 @@ go_test_part(
     tags = ["resources:memory:9600"],
 )
 
+go_test_part(
+    name = "api_callers_head_n_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestV2RouteTour",
+            "TestV2RouteTourRefusalsAreListedOnTheirOperations",
+            "TestEveryResolvingIDRouteAnswersTheNotFoundItNames",
+            "TestTheIssueKeyCensusPartsHoldEveryRow",
+            "TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1",
+            "TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart2",
+            "TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart3",
+            "TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4",
+            "TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1",
+            "TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart2",
+            "TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart3",
+            "TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4",
+        ]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 300,
+    shared = True,
+    tags = ["resources:memory:9600"],
+)
+
+go_test_part(
+    name = "api_callers_main_n_test",
+    size = "medium",
+    timeout = "moderate",
+    of = "api_callers_main_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestV2RouteTour",
+            "TestV2RouteTourRefusalsAreListedOnTheirOperations",
+            "TestEveryResolvingIDRouteAnswersTheNotFoundItNames",
+            "TestTheIssueKeyCensusPartsHoldEveryRow",
+            "TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1",
+            "TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart2",
+            "TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart3",
+            "TestEveryPathThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4",
+            "TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart1",
+            "TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart2",
+            "TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart3",
+            "TestEveryBodyThatTakesAnIssueKeyAnswersOneNotYetCreatedWithoutItsLockPart4",
+        ]),
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_test.tsv",
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 300,
+    shared = True,
+    tags = ["resources:memory:9600"],
+)
+
 _API_PART_TAGS = ["resources:memory:2500"]
 
 # keep
