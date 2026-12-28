@@ -241,7 +241,6 @@ func withoutEntryTimeKeys(t *testing.T, body []byte) []byte {
 		issue := issue.(map[string]any)
 		delete(issue, "entryQueuedAt")
 		delete(issue, "entryConfirmedAt")
-		delete(issue, "architectStalls")
 	}
 	encoded, err := json.Marshal(served)
 	if err != nil {
@@ -819,7 +818,6 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 				delete(issue, "phaseEntryRole")
 				delete(issue, "entryQueuedAt")
 				delete(issue, "entryConfirmedAt")
-				delete(issue, "architectStalls")
 				delete(issue, TreeMovedAtField)
 				delete(issue, QuietHoursField)
 				delete(issue, "podHold")

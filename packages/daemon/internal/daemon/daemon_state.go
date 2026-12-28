@@ -132,10 +132,7 @@ type source struct {
 	stateRun        string
 }
 
-type architectStallReader interface {
-	ArchitectStallArms(ctx context.Context, tx pgx.Tx) (map[string][]record.ArchitectStallArm, error)
-	ArchitectStallArmsOf(ctx context.Context, tx pgx.Tx, key string) ([]record.ArchitectStallArm, error)
-}
+type architectStallReader interface{}
 
 func stateSource(cfg config.Config, st *store.Store, records record.Store, startedAt time.Time, s *supervision, p plan,
 	architectStalls architectStallReader, catchUps *catchUpPacing,
@@ -219,18 +216,6 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	}
 	if s.registrations != nil {
 		state = api.WithRegistrations(state, claims, s.registrations())
-	}
-	if s.architectStalls != nil {
-		stalls, err := s.architectStalls.ArchitectStallArms(ctx, tx)
-		if err != nil {
-			return api.State{}, nil, err
-		}
-		for key, arms := range stalls {
-			if view, shown := state.Issues[key]; shown {
-				view.ArchitectStalls = arms
-				state.Issues[key] = view
-			}
-		}
 	}
 	holds, err := s.store.StandingPodHoldsTx(ctx, tx, s.projectToken)
 	if err != nil {
@@ -369,11 +354,6 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	view, shown := state.Issues[key]
 	if !shown {
 		return state, nil, nil
-	}
-	if s.architectStalls != nil && claim.IsTreeRoot(key, view.Tree) {
-		if view.ArchitectStalls, err = s.architectStalls.ArchitectStallArmsOf(ctx, tx, key); err != nil {
-			return api.State{}, nil, err
-		}
 	}
 	hold, standing, err := s.store.StandingPodHoldTx(ctx, tx, s.projectToken, key)
 	if err != nil {

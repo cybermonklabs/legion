@@ -3149,19 +3149,6 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 	if _, err := st.PutClaimAndDelivery(ctx, held, task); err != nil {
 		t.Fatalf("record the tester's claim and the task it holds: %v", err)
 	}
-	turnStarted := time.Date(2026, 11, 12, 7, 0, 0, 0, time.UTC)
-	stepped := turnStarted.Add(30 * time.Minute)
-	if known, err := st.PutClaimStep(ctx, tester, supervise.StepRecord{At: stepped, TurnStartedAt: turnStarted}); err != nil || !known {
-		t.Fatalf("record the step of the tester's claim = %t, %v", known, err)
-	}
-	reported := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
-	reminder := reported.Add(10 * time.Minute)
-	if known, err := st.PutClaimActivity(ctx, tester, held.Generation, claim.SessionActivity{At: reported,
-		BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"async-job"}},
-		Phase:          claim.PhaseActivity{NextReminderAt: &reminder},
-	}); err != nil || !known {
-		t.Fatalf("record the activity of the tester's claim = %t, %v", known, err)
-	}
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ('supervise', 'LEGION-208', '{"op": "bogus", "tree": "LEGION-208", "role": "tester", "generation": 1}', 0, now(), '')`)
@@ -3182,14 +3169,6 @@ func TestRoleClaimsReadsTheClaimsAloneOfTheTokensItIsGiven(t *testing.T) {
 		}
 		if read.UpdateRound != supervise.PodRound("a-pod-uid") {
 			t.Fatalf("the round the tester's claim is in = %q, want the pod round the fixture wrote", read.UpdateRound)
-		}
-		if !read.Step.At.Equal(stepped) || !read.Step.TurnStartedAt.Equal(turnStarted) || !read.Step.LastStep().Equal(stepped) {
-			t.Fatalf("the step record of the tester's claim = %+v, want the step at %s inside the turn begun at %s the fixture wrote",
-				read.Step, stepped, turnStarted)
-		}
-		if !read.ActivityAt.Equal(reported) || !read.ActivityBackground || !read.ActivityNextReminderAt.Equal(reminder) {
-			t.Fatalf("the activity of the tester's claim = %s, background %v, reminder %s, want the report of background work at %s with its reminder due at %s",
-				read.ActivityAt, read.ActivityBackground, read.ActivityNextReminderAt, reported, reminder)
 		}
 		if _, found := claims[merger]; found {
 			t.Fatalf("the answer holds %s, a role the store has no claim of", merger)

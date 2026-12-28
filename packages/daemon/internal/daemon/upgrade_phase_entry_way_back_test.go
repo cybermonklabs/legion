@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -289,10 +288,6 @@ func upgradeRollForwardRetainsTheNewClaimEntry(t *testing.T, st *store.Store, w 
 		t.Fatalf("the claim of %s was given entry %d and served entry %d, want 0 and 0: it serves no token, so the fill counts it as holding none of that entry's work",
 			key, given, served)
 	}
-	if owed, err := w.owesEntryWork(ctx); err != nil || owed {
-		t.Fatalf("the entry sweep gate over the rolled-forward positional tester = %t, %v, want no work to enqueue", owed, err)
-	}
-
 	elsewhere := func() (n int) {
 		t.Helper()
 		if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'supervise'
@@ -302,13 +297,13 @@ func upgradeRollForwardRetainsTheNewClaimEntry(t *testing.T, st *store.Store, w 
 		return n
 	}
 	before := elsewhere()
-	w.applyEntrySweep(pg.Worker(ctx, pg.ClassSupervise), time.Now().Add(time.Hour))
+	applyFactPass(t, pool, key, "roll-forward-pass", w.handlers...)
 	starts := sweptStarts(t, pool, key)
 	if len(starts) != 0 {
-		t.Fatalf("the sweep after the roll-forward sent %s %+v, want no positional start", key, starts)
+		t.Fatalf("the pass after the roll-forward sent %s %+v, want no positional start", key, starts)
 	}
 	if after := elsewhere(); after != before {
-		t.Fatalf("the sweep after the roll-forward wrote %d start rows elsewhere, want none beyond the %d standing: the recovery brought the assignment columns back empty, so the second fill passes over every shape of the first half and each stays level",
+		t.Fatalf("the pass after the roll-forward wrote %d start rows elsewhere, want none beyond the %d standing: the recovery brought the assignment columns back empty, so the second fill passes over every shape of the first half and each stays level",
 			after-before, before)
 	}
 }

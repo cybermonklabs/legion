@@ -11,7 +11,7 @@ import (
 )
 
 // A role an operator or the controller stopped (supervise.RequestStop, Asked) is left queued with its session and its
-// given entry kept, and with no stop row in the outbox. The entry sweep and the admission pass must not send it its
+// given entry kept, and with no stop row in the outbox. A fact's pass and the admission pass must not send it its
 // entry again. The control in each case is the same claim one entry behind: the route sends that one its entry, so the
 // check can fail.
 func TestNativeStopOwedEntryStartsNoStoppedRole(t *testing.T) {
@@ -48,14 +48,14 @@ func TestNativeStopOwedEntryStartsNoStoppedRole(t *testing.T) {
 					admission.engine.UseTaskSynchronize()
 				}
 
-				applyConvergence(t, pool, admission, cases, "entry-sweep", "native-stop-worker-sweep", intake.EntrySweep{})
+				applyConvergence(t, pool, admission, cases, "catch-up", "native-stop-worker-pass", otherIssueFact())
 				assertConverged(t, pool, cases)
 
 				written := startsNow(t, pool, cases)
 				applyConvergence(t, pool, admission, cases, "controller", "native-stop-worker-tick", intake.ControllerTick{})
 				assertNoSecondStart(t, pool, cases, written)
 				if starts := convergeStarts(t, pool, stopped.key); len(starts) != 0 {
-					t.Fatalf("the start rows of the stopped %s = %+v after the sweep and a tick, want none: %s", stopped.key, starts, stopped.why)
+					t.Fatalf("the start rows of the stopped %s = %+v after a fact's pass and a tick, want none: %s", stopped.key, starts, stopped.why)
 				}
 			})
 			t.Run("root architect", func(t *testing.T) {
@@ -73,14 +73,14 @@ func TestNativeStopOwedEntryStartsNoStoppedRole(t *testing.T) {
 					admission.engine.UseTaskSynchronize()
 				}
 
-				applySweep(t, pool, admission, "native-stop-architect-sweep")
+				applyFactPass(t, pool, admission, "native-stop-architect-pass")
 				control := architectSweepStarts(t, pool, owedRoot)
 				if len(control) != 1 || control[0].entry != seededEntry || control[0].task == "" {
-					t.Fatalf("the architect starts of the control %s = %+v, want the one start of entry %d the sweep sends a queued architect one entry behind",
+					t.Fatalf("the architect starts of the control %s = %+v, want the one start of entry %d a fact's pass sends a queued architect one entry behind",
 						owedRoot, control, seededEntry)
 				}
 				if starts := architectSweepStarts(t, pool, stoppedRoot); len(starts) != 0 {
-					t.Fatalf("the architect starts of the stopped %s after the sweep = %+v, want none: the stop left it queued with the entry it was given (workflow.OwedEntry)",
+					t.Fatalf("the architect starts of the stopped %s after a fact's pass = %+v, want none: the stop left it queued with the entry it was given (workflow.OwedEntry)",
 						stoppedRoot, starts)
 				}
 
@@ -92,7 +92,7 @@ func TestNativeStopOwedEntryStartsNoStoppedRole(t *testing.T) {
 						stoppedRoot, starts)
 				}
 				if again := architectSweepStarts(t, pool, owedRoot); len(again) != 1 || again[0] != control[0] {
-					t.Fatalf("the architect starts of the control %s after a tick = %+v, want the one the sweep wrote", owedRoot, again)
+					t.Fatalf("the architect starts of the control %s after a tick = %+v, want the one the fact's pass wrote", owedRoot, again)
 				}
 			})
 		})

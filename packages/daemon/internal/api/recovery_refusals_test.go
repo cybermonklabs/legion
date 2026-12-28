@@ -605,8 +605,7 @@ func workingController(t *testing.T, h *harness) claim.Token {
 
 func deadControllerRefusal(token claim.Token) string {
 	return string(token) + " is stored working over a process that is no longer running, so it runs no " +
-		"Oh My Pi session to compact. The daemon's controller keeper ends a controller stored working only " +
-		"once its turn has been open longer than controller_turn_bound_minutes, so the operator starts it again now: " +
+		"Oh My Pi session to compact. The operator starts it again: " +
 		"`legion claims stop --claim " + string(token) + "`, after which the keeper launches the queued controller"
 }
 

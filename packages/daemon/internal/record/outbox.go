@@ -214,7 +214,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 var validNoticeKinds = []NoticeKind{
 	"phase-finished", "worker-died", "worker-stalled", "held",
 	"pr-merged", "pr-closed-unmerged", "pull-request-missing", "message-refused",
-	"design-approved", "design-changes-requested", "carried-gate-opened", DesignGateOverdueNotice,
+	"design-approved", "design-changes-requested", "carried-gate-opened",
 	"basis-ended", "basis-changes-requested",
 	"child-closed", "child-status", "children-first", "awaiting-children", "child-release-stalled", "child-not-recorded",
 	"catch-up", "checks-red", "review-stuck", "close-refused", VolumeNearFullNotice,
@@ -235,7 +235,6 @@ var validNoticeKinds = []NoticeKind{
 	OwnerStepNotice, VerificationBranchEntryNotice,
 }
 
-const DesignGateOverdueNotice NoticeKind = "design-gate-overdue"
 const RefreshHeldNotice NoticeKind = "refresh-held"
 const VerificationBranchEntryNotice NoticeKind = "verification-branch-entry"
 
@@ -249,7 +248,6 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	ParkedDecisionNotice:           ClassWake,
 	ProjectPausedNotice:            ClassWake,
 	ProjectResumedNotice:           ClassWake,
-	TreeStalledNotice:              ClassWake,
 	PodWaitHeldNotice:              ClassWake,
 	ArchitectStalledNotice:         ClassWake,
 	IntakeGaveUpNotice:             ClassWake,

@@ -350,7 +350,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		admission.now = func() time.Time { return fixedNow }
 
 		fixture := architectWakeRoot(issueKey)
-		fixture.given, fixture.task = fixture.entry-1, false
+		fixture.state, fixture.given, fixture.task = supervise.StateQueued, fixture.entry-1, false
 		seedArchitectWakeRoot(t, pool, fixture)
 		before := movedAt(t, pool, issueKey)
 		if before.IsZero() {
@@ -381,7 +381,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 		}
 
 		now = transitioned.Add(time.Minute)
-		applyMovement(t, pool, admission, engine, "entry-sweep", "entry-sweep-"+issueKey, intake.EntrySweep{})
+		applyMovement(t, pool, admission, engine, "catch-up", "fact-pass-"+issueKey, otherIssueFact())
 		var sent bool
 		for _, row := range effects(t, pool) {
 			if payload, ok := row.payload.(record.SuperviseRequest); ok {

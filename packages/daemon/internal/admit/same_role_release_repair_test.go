@@ -22,7 +22,7 @@ func TestRepairsAndRetryLeaveACancelledSameRoleTaskAlone(t *testing.T) {
 			t.Run(boundary+"/cancelled "+stale, func(t *testing.T) {
 				pool := migratedPool(t)
 				state := supervise.StateIdle
-				if boundary == "boot resumes the claim" {
+				if boundary != "retry after boot" {
 					state = supervise.StateQueued
 				}
 				a, b := twoReviewerSteps(t, pool, state, false)
