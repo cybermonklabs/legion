@@ -16,7 +16,7 @@ import (
 func TestHTTPAnswerRealArtifactVersionUsesSelectedBudget(t *testing.T) {
 	t.Parallel()
 	const whole = 120 * time.Millisecond
-	const download = 250 * time.Millisecond
+	const download = 3 * time.Second
 	logged := &logtest.Buffer{}
 	logger := slog.New(slog.NewTextHandler(logged, nil))
 	handler, database, _ := newTestServer(t, testServerOptions{logger: logger})
@@ -60,11 +60,15 @@ func TestHTTPAnswerRealArtifactVersionUsesSelectedBudget(t *testing.T) {
 			}
 			pace.Stop()
 		}
-		expired := time.NewTimer(download + time.Second)
+		within := whole + time.Second
+		if row.healthy {
+			within = download + time.Second
+		}
+		expired := time.NewTimer(within)
 		select {
 		case <-closed:
 		case <-expired.C:
-			t.Fatalf("%s did not cut the blocked reader", row.path)
+			t.Fatalf("%s did not cut the blocked reader within %s", row.path, within)
 		}
 		expired.Stop()
 		_ = conn.Close()

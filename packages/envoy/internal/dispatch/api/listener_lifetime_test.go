@@ -120,7 +120,7 @@ func TestProductionReadWorkerRefusalDoesNotRunOrKeepObservationBusy(t *testing.T
 	}
 }
 
-func TestBackgroundWaitClosesServerWorkerAdmission(t *testing.T) {
+func TestCloseAfterDrainClosesServerWorkerAdmission(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
 		served := register(http.NewServeMux(), t.Context(), Deps{})
@@ -128,7 +128,7 @@ func TestBackgroundWaitClosesServerWorkerAdmission(t *testing.T) {
 		served.closeAfterDrain()
 		ran := false
 		if served.goReadWorker(func() { ran = true }) {
-			t.Fatal("background wait left production read admission open")
+			t.Fatal("closeAfterDrain left production read admission open")
 		}
 		running := served.runSubscription(t.Context(), func(context.Context) { ran = true })
 		testwait.Receive(t, "the refused subscription's completed lifetime", running.done)
@@ -140,11 +140,14 @@ func TestBackgroundWaitClosesServerWorkerAdmission(t *testing.T) {
 			return gitHubSnippetFile{}, nil
 		})
 		if err == nil {
-			t.Fatal("background wait left shared snippet fetch admission open")
+			t.Fatal("closeAfterDrain left shared snippet fetch admission open")
+		}
+		if served.agentInterrupts.Go(func() { ran = true }) {
+			t.Fatal("closeAfterDrain left agent interrupt admission open")
 		}
 		synctest.Wait()
 		if ran {
-			t.Fatal("a worker admitted after the final background wait ran")
+			t.Fatal("a worker admitted after closeAfterDrain ran")
 		}
 		press := served.readPressTime(t.Context(), time.Now().Add(time.Second))
 		if _, err := press.wait(t.Context()); err == nil {

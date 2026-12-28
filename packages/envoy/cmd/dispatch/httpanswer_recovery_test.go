@@ -77,14 +77,25 @@ func requireRecoveredPanic(t *testing.T, server *httptest.Server, path, encoding
 		t.Fatalf("access rows = %v", rows)
 	}
 	text := logged.String()
-	if strings.Count(text, `msg="dispatch: a handler panicked"`) != 1 || !strings.Contains(text, "stack=") {
-		t.Fatalf("panic diagnostic = %s", text)
-	}
+	requirePanicLine(t, text)
 	if !strings.Contains(string(registry.Text(httpanswer.HandlerPanicsMetric)), `answer="500"} 1`) {
 		t.Fatalf("panic counter = %s", registry.Text(httpanswer.HandlerPanicsMetric))
 	}
 	assertHTTPAnswerHealth(t, server)
 	return text
+}
+
+func requirePanicLine(t *testing.T, logged string) {
+	t.Helper()
+	var lines []string
+	for line := range strings.Lines(logged) {
+		if strings.Contains(line, `msg="dispatch: a handler panicked"`) {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 1 || !strings.Contains(lines[0], "level=ERROR ") || !strings.Contains(lines[0], "stack=") {
+		t.Fatalf("panic diagnostic lines = %q, want one at level=ERROR with its stack", lines)
+	}
 }
 
 func assertHTTPAnswerHealth(t *testing.T, server *httptest.Server) {
@@ -132,8 +143,9 @@ func TestHTTPServerAbortsCommittedPanic(t *testing.T) {
 	if len(rows) != 1 || !strings.Contains(rows[0], "status=202") || !strings.Contains(rows[0], "aborted=true") {
 		t.Fatalf("committed row = %v", rows)
 	}
-	if strings.Count(logged.String(), `msg="dispatch: a handler panicked"`) != 1 || !strings.Contains(string(registry.Text(httpanswer.HandlerPanicsMetric)), `answer="aborted"} 1`) {
-		t.Fatalf("committed diagnostics = %s\n%s", logged.String(), registry.Text(httpanswer.HandlerPanicsMetric))
+	requirePanicLine(t, logged.String())
+	if !strings.Contains(string(registry.Text(httpanswer.HandlerPanicsMetric)), `answer="aborted"} 1`) {
+		t.Fatalf("committed counter = %s", registry.Text(httpanswer.HandlerPanicsMetric))
 	}
 	assertHTTPAnswerHealth(t, server)
 }

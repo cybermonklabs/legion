@@ -105,8 +105,10 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 		}
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	deadline, err := serveUntilStopped(ctx, stop, server, startServing(stop, server, listener), service, database.Pool,
-		arm, func() {}, func() {}, func() {}, noneRunning, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+	deadline, err := serveUntilStopped(ctx, stop, startServing(stop, server, listener), shutdownPlan{
+		server: server, documents: service, pool: database.Pool, armExit: arm, closeAfterDrain: func() {},
+		running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+	})
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
 	}
@@ -557,11 +559,16 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	})
 	go func() {
 		defer close(done)
-		shutdown(clock.Real(), server.Config, documentService, database.Pool, func() {
-			close(entered)
-			<-release
-			background.Wait()
-		}, func() {}, background.CloseAfterDrain, background.Running, func() {}, nil, httpDrainBeforeDocuments, time.Time{}, shutdownProbes(0))
+		shutdown(clock.Real(), shutdownPlan{
+			server: server.Config, documents: documentService, pool: database.Pool,
+			background: []shutdownStep{{"api", func() {
+				close(entered)
+				<-release
+				background.Wait()
+			}}},
+			closeAfterDrain: background.CloseAfterDrain, running: background.Running, deregister: func() {},
+			httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		}, time.Time{})
 	}()
 	testwait.Receive(t, "shutdown to wait for delivery work", entered)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -671,7 +678,11 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, background.CloseAfterDrain, background.Running, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(fake, shutdownPlan{
+			server: server.Config, documents: documentService, pool: database.Pool, background: []shutdownStep{{"api", background.Wait}},
+			closeAfterDrain: background.CloseAfterDrain, running: background.Running, deregister: func() {},
+			outboxStopped: outboxStopped, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		}, exitDeadline)
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the exit deadline", exitDeadline)
 	select {
@@ -711,7 +722,10 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, noneRunning, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(fake, shutdownPlan{
+			server: server.Config, documents: documentService, pool: database.Pool, closeAfterDrain: func() {}, running: noneRunning,
+			deregister: func() {}, outboxStopped: outboxStopped, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		}, exitDeadline)
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the earlier exit deadline", exitDeadline)
 	select {
@@ -849,8 +863,11 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
-		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener), documentService,
-			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, noneRunning, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
+		_, err := serveUntilStopped(ctx, cancel, startServing(cancel, server, listener), shutdownPlan{
+			server: server, documents: documentService, pool: database.Pool, armExit: func(time.Time) {},
+			intakes: &intakeJoin{steps: []shutdownStep{{"delivery_intakes", stopIntakes}}}, closeAfterDrain: func() {},
+			running: noneRunning, deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: shutdownProbes(0),
+		})
 		served <- err
 	}()
 	cancel()
@@ -932,7 +949,7 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	recovered := make(chan any, 1)
 	go func() {
 		defer func() { recovered <- recover() }()
-		defer stopIntakesOnExit(cancel, stopIntakes)
+		defer stopIntakesOnExit(cancel, &intakeJoin{steps: []shutdownStep{{"delivery_intakes", stopIntakes}}})
 		panic(boot)
 	}()
 	if got := testwait.Receive(t, "a panic after the intakes started to get past their deferred stop, which waits for intakes nothing had stopped", recovered); got != boot {
@@ -1102,7 +1119,10 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server, documentService, pool, func() {}, func() {}, func() {}, noneRunning, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
+		shutdown(fake, shutdownPlan{
+			server: server, documents: documentService, pool: pool, closeAfterDrain: func() {}, running: noneRunning,
+			deregister: func() {}, httpDrain: httpDrainBeforeDocuments, probes: probes,
+		}, exitDeadline)
 	}()
 	step := func(what string, at time.Time) {
 		t.Helper()

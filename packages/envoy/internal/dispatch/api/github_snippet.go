@@ -229,8 +229,7 @@ type gitHubSnippetFiles struct {
 	once        sync.Once
 	mu          sync.Mutex
 	running     duty.Work
-	fetches     context.Context
-	stop        context.CancelFunc
+	exit        context.Context
 	files       *bytelru.Cache[string, string]
 	undrawable  *bytelru.Cache[string, string]
 	branches    map[string]gitHubSnippetBranch
@@ -249,16 +248,10 @@ func (c *gitHubSnippetFiles) init() {
 		c.branches = map[string]gitHubSnippetBranch{}
 		c.reads = map[string]*gitHubSnippetRead{}
 		c.generations = map[string]int64{}
-		c.fetches, c.stop = context.WithCancel(githubrate.WithCaller(context.Background(), GitHubCaller))
 		if c.now == nil {
 			c.now = time.Now
 		}
 	})
-}
-
-func (c *gitHubSnippetFiles) cancelFetches() {
-	c.init()
-	c.stop()
 }
 
 func gitHubSnippetFileKey(owner, name, commit, path string) string {
@@ -370,19 +363,19 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 				continue
 			}
 			if f, held, err := load(); held || err != nil {
-				_ = backing.Release(ctx, claim)
+				releaseGitHubSnippetClaim(ctx, backing, claim)
 				return f, err
 			}
 			a, err = backing.Authority(ctx, repository, reader)
 			if err != nil {
-				_ = backing.Release(ctx, claim)
+				releaseGitHubSnippetClaim(ctx, backing, claim)
 				return gitHubSnippetFile{}, err
 			}
 			credential := as
 			if credential.GitHubUserID() == 0 {
 				token, tokenErr := github.RepositoryToken(ctx, owner, name)
 				if tokenErr != nil {
-					_ = backing.Release(ctx, claim)
+					releaseGitHubSnippetClaim(ctx, backing, claim)
 					return gitHubSnippetFile{}, tokenErr
 				}
 				credential = githubapp.InstallationCredential(token)
@@ -415,7 +408,7 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 			}
 			published, err := backing.Publish(ctx, claim, publication)
 			if err != nil {
-				_ = backing.Release(ctx, claim)
+				releaseGitHubSnippetClaim(ctx, backing, claim)
 				return gitHubSnippetFile{}, err
 			}
 			if !published {
@@ -433,6 +426,14 @@ func (c *gitHubSnippetFiles) read(ctx context.Context, github *githubapp.Client,
 			return file, nil
 		}
 	})
+}
+
+const gitHubSnippetReleaseBound = 2 * time.Second
+
+func releaseGitHubSnippetClaim(ctx context.Context, backing store.GitHubSnippets, claim store.GitHubReadClaim) {
+	releasing, cancel := context.WithTimeout(context.WithoutCancel(ctx), gitHubSnippetReleaseBound)
+	defer cancel()
+	_ = backing.Release(releasing, claim)
 }
 
 func (c *gitHubSnippetFiles) keepBranch(key string, answer gitHubSnippetBranch) {
@@ -473,8 +474,10 @@ func (c *gitHubSnippetFiles) shared(
 		read = &gitHubSnippetRead{done: make(chan struct{})}
 		c.reads[key] = read
 		if !c.running.Go(func() {
-			readCtx, cancel := context.WithTimeout(c.fetches, store.GitHubSnippetReadTimeout)
+			readCtx, cancel := context.WithTimeout(githubrate.WithCaller(context.WithoutCancel(ctx), GitHubCaller), store.GitHubSnippetReadTimeout)
 			defer cancel()
+			stopAtExit := onContextEnd(c.exit, cancel)
+			defer stopAtExit()
 			file, err := fetch(readCtx)
 			c.mu.Lock()
 			keep(file, err)

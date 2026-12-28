@@ -855,8 +855,7 @@ func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, a
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
 	reads := make([]ciHeadRead, len(heads))
-	var running duty.Work
-	group, groupCtx := running.Group(ctx, ciHeadReadConcurrency)
+	group, groupCtx := duty.NewGroup(ctx, ciHeadReadConcurrency)
 	for index, head := range heads {
 		if !ordinaryHeads[ciHeadKeyOf(head.Repo, head.HeadSHA)] {
 			continue

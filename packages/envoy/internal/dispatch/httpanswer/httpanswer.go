@@ -156,6 +156,7 @@ type writer struct {
 	options     *Options
 	observation accesslog.AnswerObservation
 	body        requestBody
+	readBounded bool
 	kind        Kind
 	status      int
 	due         time.Time
@@ -163,19 +164,21 @@ type writer struct {
 	end         time.Time
 	err         error
 	hijacked    net.Conn
-	sent        bool
 	held        *[accesslog.BufferBeforeChunkingSize]byte
 	heldLen     int
 }
 
 type requestBody struct {
 	io.ReadCloser
-	touched bool
+	ended bool
 }
 
 func (b *requestBody) Read(p []byte) (int, error) {
-	b.touched = true
-	return b.ReadCloser.Read(p)
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.ended = true
+	}
+	return n, err
 }
 
 func (w *writer) finish(r *http.Request, recovered any, panics *metrics.Counter) {
@@ -192,8 +195,26 @@ func (w *writer) finish(r *http.Request, recovered any, panics *metrics.Counter)
 	}
 	if w.hijacked != nil {
 		_ = w.hijacked.Close()
+	} else {
+		w.boundBodyRead(w.options.Clock.Now())
 	}
 	panic(http.ErrAbortHandler)
+}
+
+func (w *writer) boundBodyRead(at time.Time) {
+	if w.body.ReadCloser != nil && !w.body.ended {
+		_ = http.NewResponseController(w.ResponseWriter).SetReadDeadline(at)
+	}
+}
+
+// SetReadDeadline passes an inner layer's read deadline on to the connection. Until that layer
+// lifts it, the boundary leaves the body's read to it at commitment.
+func (w *writer) SetReadDeadline(at time.Time) error {
+	err := http.NewResponseController(w.ResponseWriter).SetReadDeadline(at)
+	if err == nil {
+		w.readBounded = !at.IsZero()
+	}
+	return err
 }
 
 func (w *writer) answerPanic(r *http.Request, recovered any, panics *metrics.Counter) bool {
@@ -201,6 +222,7 @@ func (w *writer) answerPanic(r *http.Request, recovered any, panics *metrics.Cou
 	if recovered == http.ErrAbortHandler {
 		return false
 	}
+	w.observation.Panicked = true
 	answered := w.observation.Status == 0
 	label := "aborted"
 	if answered {
@@ -217,12 +239,28 @@ func (w *writer) answerInternal() {
 	w.status, w.heldLen = 0, 0
 	w.setKind(Whole)
 	header := w.Header()
+	closing := asksToClose(header)
 	clear(header)
+	if closing {
+		header.Set("Connection", "close")
+	}
 	header.Set("Content-Type", "application/json")
 	header.Set("X-Content-Type-Options", "nosniff")
 	header.Set("Content-Length", strconv.Itoa(len(internalBody)))
 	w.WriteHeader(http.StatusInternalServerError)
-	_, _ = io.WriteString(w, internalBody)
+	written, _ := io.WriteString(w, internalBody)
+	w.observation.FixedBody = int64(written)
+}
+
+func asksToClose(header http.Header) bool {
+	for _, value := range header.Values("Connection") {
+		for token := range strings.SplitSeq(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "close") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (w *writer) flushLast(head bool) {
@@ -318,23 +356,21 @@ func (w *writer) WriteHeader(status int) {
 		w.observation.CommittedAt = w.options.Clock.Now()
 	}
 	if w.prepare() == nil {
-		w.sent = status == http.StatusSwitchingProtocols
 		w.ResponseWriter.WriteHeader(status)
 	}
 }
 
 func (w *writer) commit() error {
-	if w.sent || w.status < http.StatusOK {
+	if w.observation.Status != 0 || w.status < http.StatusOK {
 		return nil
 	}
-	w.sent = true
 	w.observation.Status = w.status
 	w.observation.CommittedAt = w.options.Clock.Now()
 	if err := w.prepare(); err != nil {
 		return err
 	}
-	if w.body.ReadCloser != nil && !w.body.touched {
-		_ = http.NewResponseController(w.ResponseWriter).SetReadDeadline(w.due)
+	if !w.readBounded {
+		w.boundBodyRead(w.due)
 	}
 	w.ResponseWriter.WriteHeader(w.status)
 	if w.heldLen == 0 {
@@ -353,7 +389,7 @@ func (w *writer) releaseHeld() {
 }
 
 func (w *writer) setLength(head bool) {
-	if w.sent || !bodyAllowed(w.status) || (head && w.heldLen == 0) {
+	if w.observation.Status != 0 || !bodyAllowed(w.status) || (head && w.heldLen == 0) {
 		return
 	}
 	header := w.Header()
@@ -379,7 +415,7 @@ func (w *writer) Write(body []byte) (int, error) {
 	if w.err != nil {
 		return 0, w.err
 	}
-	if !w.sent && bodyAllowed(w.status) && w.heldLen+len(body) <= accesslog.BufferBeforeChunkingSize {
+	if w.observation.Status == 0 && bodyAllowed(w.status) && w.heldLen+len(body) <= accesslog.BufferBeforeChunkingSize {
 		if w.held == nil {
 			w.held = heldBodies.Get().(*[accesslog.BufferBeforeChunkingSize]byte)
 		}
@@ -405,11 +441,22 @@ func (w *writer) write(body []byte) (int, error) {
 		n, err := w.ResponseWriter.Write(part)
 		written += n
 		w.failed(err)
+		if err == nil && w.kind == Download {
+			err = w.clearDeadline()
+		}
 		if err != nil || len(part) == len(body) {
 			return written, err
 		}
 		body = body[n:]
 	}
+}
+
+func (w *writer) clearDeadline() error {
+	if err := w.setDeadline(time.Time{}); err != nil {
+		w.failed(err)
+		return err
+	}
+	return nil
 }
 
 func (w *writer) FlushError() error {
@@ -426,14 +473,17 @@ func (w *writer) FlushError() error {
 	if !errors.Is(err, http.ErrNotSupported) {
 		w.failed(err)
 	}
-	if err == nil && w.kind == EventStream {
-		w.frame = time.Time{}
-		if err := w.setDeadline(time.Time{}); err != nil {
-			w.failed(err)
-			return err
-		}
+	if err != nil {
+		return err
 	}
-	return err
+	switch w.kind {
+	case EventStream:
+		w.frame = time.Time{}
+		return w.clearDeadline()
+	case Download:
+		return w.clearDeadline()
+	}
+	return nil
 }
 
 func (w *writer) Flush() { _ = w.FlushError() }

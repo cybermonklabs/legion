@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -32,6 +33,11 @@ func startConnAgeServer(t *testing.T, clock *clocktest.Fake) *httptest.Server {
 
 func getOnConn(t *testing.T, client *http.Client, url string, header http.Header) (resp *http.Response, reused bool) {
 	t.Helper()
+	return requestOnConn(t, client, url, header, http.StatusOK)
+}
+
+func requestOnConn(t *testing.T, client *http.Client, url string, header http.Header, status int) (resp *http.Response, reused bool) {
+	t.Helper()
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused }}
 	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodGet, url, nil)
 	if err != nil {
@@ -48,8 +54,8 @@ func getOnConn(t *testing.T, client *http.Client, url string, header http.Header
 	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
 		t.Fatal(err)
 	}
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	if resp.StatusCode != status {
+		t.Fatalf("status = %d, want %d", resp.StatusCode, status)
 	}
 	return resp, reused
 }
@@ -124,6 +130,41 @@ func TestMaxConnAgeClosesAnAgedConnectionAfterARejectedUpgrade(t *testing.T) {
 	next, reused := getOnConn(t, client, server.URL, nil)
 	if reused {
 		t.Fatal("request after an aged rejected upgrade reused the connection")
+	}
+	if next.Close {
+		t.Fatal("response on the new connection carried Connection: close")
+	}
+}
+
+func TestMaxConnAgeClosesAnAgedConnectionAfterARecoveredPanic(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Now())
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/panic" {
+			panic("a handler on an aged connection panicked")
+		}
+		_, _ = io.WriteString(w, "ok")
+	})
+	server := httptest.NewUnstartedServer(nil)
+	server.Config = newHTTPServer(handler, nil, httpanswer.Options{Clock: clock, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	server.Start()
+	t.Cleanup(server.Close)
+	client := server.Client()
+
+	getOnConn(t, client, server.URL, nil)
+	clock.Advance(maxConnAge)
+
+	recovered, reused := requestOnConn(t, client, server.URL+"/panic", nil, http.StatusInternalServerError)
+	if !reused {
+		t.Fatal("the panicking request opened a new connection; want it on the aged one")
+	}
+	if !recovered.Close {
+		t.Fatal("the fixed 500 recovered on a connection maxConnAge old did not carry Connection: close")
+	}
+
+	next, reused := getOnConn(t, client, server.URL, nil)
+	if reused {
+		t.Fatal("request after a recovered panic on an aged connection reused it")
 	}
 	if next.Close {
 		t.Fatal("response on the new connection carried Connection: close")
