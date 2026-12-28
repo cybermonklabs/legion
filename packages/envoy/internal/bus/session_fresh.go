@@ -370,8 +370,8 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 	return sel.Info, nil
 }
 
-// freshRestartAtFloor is RestartAtFloor in the fresh mode, and with dropRequests
-// RestartAtFloorDroppingRequests. A current the restart may keep (recreateBeforeKeep and
+// freshRestartAtFloor is RestartAtFloor in the fresh mode, and for each other value of drops the
+// variant of it that gives that value. A current the restart may keep (recreateBeforeKeep and
 // keepAtFloor, on the info Names read) is kept as keepAtFloor keeps it; any other is replaced by a
 // fresh consumer at the sequence after its floor, which Names saves before anything is deleted, and
 // the predecessor is deleted only after the replacement is published, its waiting pull requests with
@@ -403,7 +403,7 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // the one its start names, and is an UnconfirmedCreateError otherwise. A candidate the server
 // already held names no stream, so the restart that adopts it is always one, whether or not it
 // could give the consumer its filter, and the next restart keeps the consumer.
-func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
+func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, drops restartDrops) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -425,7 +425,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return s.publishedOnItsStream(ctx, sel, result, filters, nil)
 		}
 		name, info := sel.Record.Current, sel.Info
-		cause := s.recreateBeforeKeep(info, filters, dropRequests)
+		cause := s.recreateBeforeKeep(info, filters, drops)
 		if cause == "" {
 			start, why, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 			if errors.Is(err, errConsumerMadeAgain) {
