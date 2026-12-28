@@ -476,8 +476,7 @@ func storeUnansweredFact(ctx context.Context, db refs.Execer, fact MissingFact, 
 			on conflict (repo, commit_sha, merge_sha) do update set unread_reason = excluded.unread_reason,
 				failure = excluded.failure, failed_by = excluded.failed_by, failed_at = excluded.failed_at,
 				refusal = excluded.refusal
-			where commit_holds_unread.unread_reason <> 'read_refused' or excluded.unread_reason = 'read_refused'
-				or ` + holdsRefusalStale
+			where commit_holds_unread.unread_reason <> 'read_refused' or excluded.unread_reason = 'read_refused'`
 		args = append(args, fact.Commit, fact.Merge, string(reason), failure, failedBy, refused)
 	case FactPullRequest:
 		statement = `
