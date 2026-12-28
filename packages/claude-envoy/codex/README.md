@@ -46,6 +46,8 @@ npx --package @sjawhar/codex-envoy dispatch login --device --person <address>
 The SessionStart answers hook leaves messages marked `targeted: true` out of its reference list
 until this session has taken them, including on resume before their frames arrive.
 During a turn, PostToolUse records a take only after its hook output has flushed to Codex.
+Only the root's PostToolUse takes from the inbox: one where Codex names no `agent_id` and the thread ID in the `transcript_path` rollout file name is the `session_id`.
+A spawned sub-agent, the inline `/review` delegate and a hosted worker (from Codex source analysis; no run has tested one), which Codex runs with the root's `session_id` but their own rollouts, take nothing; so does a call with no transcript path. Their messages wait for the root's next tool call or the turn-end sweep.
 The inbox's `taken/` rename is only a reservation.
 Idle deliveries and the turn-end sweep use `codex queue`; its successful return means stored,
 not consumed.

@@ -1602,7 +1602,7 @@ await takeInbox(inbox, "hook", undefined, async (name) => {
       }
       const hook = Bun.spawn([process.execPath, hookEntry], {
         cwd: workspace, env: environment, stdin: new TextEncoder().encode(JSON.stringify({
-          session_id: threadId, turn_id: earlierTurn, hook_event_name: "PostToolUse", tool_name: "Bash",
+          session_id: threadId, turn_id: earlierTurn, transcript_path: transcript, hook_event_name: "PostToolUse", tool_name: "Bash",
         })), stdout: "pipe", stderr: "pipe",
       })
       const [code, output, errors] = await settled("the real hook to take the unresolved handoff", Promise.all([
