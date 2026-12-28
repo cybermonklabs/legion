@@ -13,6 +13,7 @@ import {
   experimentSchema,
 } from "../../../../server/surfaces/experiment/contract";
 import {
+  type Coverage,
   type Selection,
   selectionParams,
   sessionCutCoverageSources,
@@ -145,6 +146,17 @@ function ToolTable({
   );
 }
 
+function SessionCoverage({ coverage }: { coverage: readonly Coverage[] }) {
+  if (coverage.length === 0) return null;
+  return (
+    <ul className="mt-3 grid gap-1 text-sm" aria-label="Session coverage">
+      {coverage.map(({ source, host, detail }) => (
+        <li key={JSON.stringify([source, host, detail])}>{detail ?? source}</li>
+      ))}
+    </ul>
+  );
+}
+
 function ExperimentPage({ experiment }: { experiment: Experiment }) {
   const { delivered, graded, total, roles, receipt } = experiment;
   const sessionCoverage = receipt.coverage.filter(({ source }) =>
@@ -210,13 +222,7 @@ function ExperimentPage({ experiment }: { experiment: Experiment }) {
             }
           />
         </dl>
-        {sessionCoverage.length > 0 && (
-          <ul className="mt-3 grid gap-1 text-sm" aria-label="Session coverage">
-            {sessionCoverage.map(({ source, detail }) => (
-              <li key={JSON.stringify([source, detail])}>{detail}</li>
-            ))}
-          </ul>
-        )}
+        <SessionCoverage coverage={sessionCoverage} />
       </section>
 
       <section className={panel} aria-labelledby="experiment-roles">
@@ -495,16 +501,27 @@ function ExperimentChooser({
         Loading experiments…
       </p>
     );
+  const { experiments, receipt } = query.data;
+  const unknownSessionCoverage = receipt.coverage.filter(
+    ({ source, state }) => state === "unknown" && sessionCutCoverageSources.includes(source)
+  );
   return (
     <section className={`@container ${panel}`} aria-labelledby="experiment-choose">
       <h3 id="experiment-choose" className={heading}>
         Choose an experiment
       </h3>
-      {query.data.experiments.length === 0 ? (
-        <p className={textSecondaryOnSurface}>No experiment has sessions in this window.</p>
+      {experiments.length === 0 ? (
+        <>
+          <p className={textSecondaryOnSurface}>
+            {unknownSessionCoverage.length > 0
+              ? "Experiment membership is unknown in this window."
+              : "No experiment has sessions in this window."}
+          </p>
+          <SessionCoverage coverage={unknownSessionCoverage} />
+        </>
       ) : (
         <ul className="grid gap-1">
-          {query.data.experiments.map((experiment) => (
+          {experiments.map((experiment) => (
             <li key={experiment.id} className="flex items-center gap-3">
               <button
                 type="button"

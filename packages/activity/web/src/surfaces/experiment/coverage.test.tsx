@@ -1,9 +1,14 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { Experiment } from "../../../../server/surfaces/experiment/contract";
+import type { Experiment, ExperimentList } from "../../../../server/surfaces/experiment/contract";
 import type { Selection } from "../../../../shared/contract";
-import experimentSurface from "./index";
+import { registerDom } from "../../../test/dom";
+import type { SurfaceProps } from "../../surface";
+
+const { fireEvent, render, within } = await registerDom("http://activity.test/experiment");
+// React DOM must load after the test DOM and its timers are registered.
+const { default: experimentSurface } = await import("./index");
 
 const window = { from: "2025-01-01T00:00:00.000Z", to: "2025-01-01T01:00:00.000Z" };
 const selection: Selection = { scope: { kind: "experiments", ids: ["trial-a"] }, window };
@@ -118,4 +123,99 @@ test("the Experiment summary names the unknown host and does not report zero ses
   expect(markup).toContain(detail);
   expect(markup).not.toContain("0 sessions");
   expect(page(emptyPage)).not.toContain("Session count unknown");
+});
+
+const chooserSelection: Selection = { scope: { kind: "all" }, window };
+const emptyList: ExperimentList = {
+  receipt: { ...emptyPage.receipt, scope: chooserSelection.scope, label: "All projects" },
+  experiments: [],
+};
+const emptyMessage = "No experiment has sessions in this window.";
+
+async function chooser(
+  data: ExperimentList,
+  setSelection: SurfaceProps["setSelection"] = () => {}
+) {
+  const fetchSpy = spyOn(globalThis, "fetch").mockResolvedValue(Response.json(data));
+  try {
+    const view = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <experimentSurface.Component
+          selection={chooserSelection}
+          setSelection={setSelection}
+          onWindowRead={() => {}}
+          queryParameters={new URLSearchParams()}
+          setQueryParameters={() => {}}
+          ask={() => {}}
+        />
+      </QueryClientProvider>
+    );
+    const region = await view.findByRole("region", { name: "Choose an experiment" });
+    const request = fetchSpy.mock.calls[0]?.[0];
+    const url = new URL(String(request), "http://activity.test");
+    expect(url.pathname).toBe("/api/experiment/list");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ ...window, scope: "all" });
+    return within(region);
+  } finally {
+    fetchSpy.mockRestore();
+  }
+}
+
+test("the Experiment chooser reports unknown membership when no choices can be confirmed", async () => {
+  const detail =
+    "On experiment-host, the store has only later session rows for 1 session named by a committed batch, so its span at the cut is unknown: session-a.";
+  const view = await chooser({
+    ...emptyList,
+    receipt: {
+      ...emptyList.receipt,
+      coverage: [
+        ...emptyList.receipt.coverage,
+        {
+          source: "sessions unknown at the cut",
+          host: null,
+          through: null,
+          state: "unknown",
+          detail,
+        },
+      ],
+    },
+  });
+  expect(view.queryByText(emptyMessage)?.textContent).toBeUndefined();
+  expect(view.getByText(/experiment membership is unknown/i)).toBeDefined();
+  expect(view.getByText(detail)).toBeDefined();
+});
+
+test("the Experiment chooser reports no sessions for a complete empty list", async () => {
+  const view = await chooser(emptyList);
+  expect(view.getByText(emptyMessage)).toBeDefined();
+});
+
+test("the Experiment chooser can report an empty list when legacy trials are not configured", async () => {
+  const view = await chooser({
+    ...emptyList,
+    receipt: {
+      ...emptyList.receipt,
+      coverage: [
+        ...emptyList.receipt.coverage,
+        {
+          source: "legacy trial membership",
+          host: null,
+          through: null,
+          state: "unknown",
+          detail: "Legacy trials are not configured for this service.",
+        },
+      ],
+    },
+  });
+  expect(view.getByText(emptyMessage)).toBeDefined();
+});
+
+test("the Experiment chooser selects trial-a without changing the window", async () => {
+  const selections: Selection[] = [];
+  const view = await chooser(
+    { ...emptyList, experiments: [{ id: "trial-a", sessions: 1, repository: false }] },
+    (chosen) => selections.push(chosen)
+  );
+  fireEvent.click(view.getByRole("button", { name: "trial-a" }));
+  expect(selections).toEqual([selection]);
 });
