@@ -29,6 +29,41 @@ const neighbourTupleOnlyReason = "tuples with no statement of that operation; ca
 type neighbourTableWrites struct {
 	first, second time.Time
 	byOp          map[string]map[string]int64
+	rows          map[string]int64
+}
+
+// neighbourDrainMost is how much of a table an hour's deletes may take beyond its inserts.
+const neighbourDrainMost = 0.05
+
+// keepRows moves the deletes that would empty a table to the database's largest one. The pair's hour is
+// another than the replayed, so the two operations' totals, each shared out by the pair's counts, part
+// a table whose rows production deletes and writes again from its inserts.
+func (tw *neighbourTableWrites) keepRows(inserts *neighbourWriteOp, deletes *neighbourWriteOp) {
+	total := deletes.Tuples.sum()
+	if total == 0 || len(deletes.Tables) == 0 {
+		return
+	}
+	inserted := map[string]float64{}
+	if inserts != nil {
+		for _, t := range inserts.Tables {
+			inserted[t.Table] = t.Share * inserts.Tuples.sum()
+		}
+	}
+	largest, over := 0, 0.0
+	for i := range deletes.Tables {
+		if tw.rows[deletes.Tables[i].Table] > tw.rows[deletes.Tables[largest].Table] {
+			largest = i
+		}
+	}
+	for i := range deletes.Tables {
+		t := &deletes.Tables[i]
+		most := inserted[t.Table] + neighbourDrainMost*float64(tw.rows[t.Table])
+		if excess := t.Share*total - most; i != largest && excess > 0 {
+			t.Share -= excess / total
+			over += excess
+		}
+	}
+	deletes.Tables[largest].Share += over / total
 }
 
 func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *neighbourTableWrites, missing string) (*neighbourWrites, []string) {
@@ -56,6 +91,15 @@ func neighbourWritesOf(f neighbourHourFigures, db string, multiple float64, tw *
 				gaps = append(gaps, fmt.Sprintf("%s: the catalog snapshot pair counts no table's %s between its snapshots, so its %g statements at the multiple run on no table",
 					w.op, w.column, op.Statements.sum()))
 			}
+		}
+		if tw != nil && w.op == "DELETE" {
+			var inserts *neighbourWriteOp
+			for i := range out.Operations {
+				if out.Operations[i].Operation == "INSERT" {
+					inserts = &out.Operations[i]
+				}
+			}
+			tw.keepRows(inserts, &op)
 		}
 		for i, tuples := range neighbourTupleOnlyTuples(op) {
 			for m, n := range tuples {

@@ -356,13 +356,15 @@ create table attested (id bigint primary key, issue text not null references iss
 
 func TestTheNeighbourSeedGivesRowsProductionsWidthAndIssues(t *testing.T) {
 	const tables = `create table issues (key text primary key, generation bigint not null, body text not null);
-create table plans (issue text not null, generation bigint not null, version integer not null, primary key (issue, generation, version));
+create table issue_plans (issue text not null, generation bigint not null, version integer not null, primary key (issue, generation, version));
 create table holds (issue text not null, generation bigint not null, primary key (issue, generation));
-create table starts (id bigint primary key, issue text not null, kind text not null, task text not null, record jsonb, expires_at timestamptz not null);
+create table starts (id bigint primary key, issue text not null, kind text not null, task text not null, record jsonb, expires_at timestamptz not null, wait jsonb, active boolean not null);
 create index starts_kind on starts (kind);
+create index starts_wait on starts ((wait ->> 'id')) where (wait is not null);
+create table logs (id bigint primary key, note text not null, spare text not null);
 create table beats (id bigint primary key, task text not null);
 create table tasks (issue text not null, generation bigint not null, version integer not null, task text not null, primary key (issue, generation, task),
-  foreign key (issue, generation, version) references plans (issue, generation, version));
+  foreign key (issue, generation, version) references issue_plans (issue, generation, version));
 create table notes (id bigint primary key, body text, decision jsonb, record jsonb, reason text not null);`
 	admin := shapeTestAdmin(t)
 	ctx := context.Background()
@@ -371,10 +373,14 @@ create table notes (id bigint primary key, body text, decision jsonb, record jso
 		return neighbourRelation{Name: name, Kind: "table", Bytes: bytes, Rows: rows, Churn: churn}
 	}
 	profile := neighbourProfile{Multiple: 1, Databases: []neighbourDatabase{{Name: name, Schema: neighbourSchemaDaemon, Distribution: neighbourDefaultDistribution,
-		SizeSource: neighbourSizeMeasured, Relations: []neighbourRelation{table("issues", 256<<10, 300, 200), table("plans", 128<<10, 900, 0),
-			table("holds", 64<<10, 450, 0), table("starts", 4<<20, 600, 4), table("beats", 4<<20, 600, 3000), table("tasks", 256<<10, 330, 0), table("notes", 3<<20, 3000, 1)},
+		SizeSource: neighbourSizeMeasured, Relations: []neighbourRelation{table("issues", 256<<10, 300, 200), table("issue_plans", 128<<10, 900, 0),
+			table("holds", 64<<10, 450, 0), table("starts", 4<<20, 600, 4), table("beats", 4<<20, 600, 3000), table("tasks", 256<<10, 330, 0), table("notes", 3<<20, 3000, 1), table("logs", 2<<20, 600, 1),
+			{Name: "starts_wait", Kind: "index", Bytes: 8192}},
 		Statements: []neighbourStatement{{Hash: "1", Origin: neighbourSourceOwn,
-			Text: "select id, issue, kind, task from starts where issue = any($1) and kind = $2"}}}}}
+			Text: "select id, issue, kind, task from starts where issue = any($1) and kind = $2"},
+			{Hash: "2", Origin: neighbourSourceOwn, MeanBlocks: 300, MeanRows: 600, Text: "select id, note from logs"},
+			{Hash: "3", Origin: neighbourSourceOwn, MeanBlocks: 900, MeanRows: 200,
+				Text: "select i.key from issues i where i.project = $1 and exists ( select $2 from plan_tasks t where t.issue = i.key)"}}}}}
 	dropNeighbourTestDatabases(t, admin, profile)
 	record, err := seedNeighbours(ctx, neighbourSeedOptions{dsn: admin, profile: profile, batchRows: 2000,
 		schema: neighbourSchemaFile{Databases: map[string]string{name: neighbourSchemaDaemon},
@@ -394,18 +400,23 @@ create table notes (id bigint primary key, body text, decision jsonb, record jso
 	}
 	defer conn.Close(ctx)
 	for query, want := range map[string]int64{
-		"select count(*) from plans join issues on key = issue and issues.generation = plans.generation":                                            900,
-		"select count(*) from holds join issues on key = issue":                                                                                     450,
-		"select count(*) - (select count(*) from issues) from holds join issues on key = issue and issues.generation = holds.generation":            0,
-		"select count(*) from starts join issues on key = issue where expires_at > now()":                                                           600,
-		"select count(*) from starts where octet_length(kind) > 100 or pg_column_size(record) > 100":                                                0,
-		"select count(*) from beats where octet_length(task) > 100":                                                                                 0,
-		"select (sum(octet_length(task)) > 3 * (1 << 20))::int from starts":                                                                         1,
-		"select (pg_table_size('starts') between 0.95 * 4 * (1 << 20) and 1.1 * 4 * (1 << 20))::int":                                                1,
-		"select count(distinct issue) - (select count(*) from issues) from tasks":                                                                   0,
-		"select count(*) - (select count(*) from issues) from tasks t where t.version = (select max(version) from plans p where p.issue = t.issue)": 0,
-		"select (pg_table_size('notes') between 0.95 * 3 * (1 << 20) and 1.15 * 3 * (1 << 20))::int":                                                1,
-		"select (pg_relation_size('beats') > 3 * (1 << 20) and pg_table_size('beats') < 5 * (1 << 20))::int":                                        1,
+		"select count(*) from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation":                            900,
+		"select count(*) from holds join issues on key = issue":                                                                          450,
+		"select count(*) - (select count(*) from issues) from holds join issues on key = issue and issues.generation = holds.generation": 0,
+		"select count(*) from starts join issues on key = issue where expires_at > now()":                                                600,
+		"select count(*) from starts where octet_length(kind) > 100 or pg_column_size(record) > 100":                                     0,
+		"select count(*) from beats where octet_length(task) > 100":                                                                      0,
+		"select (sum(octet_length(task)) > 3 * (1 << 20))::int from starts":                                                              1,
+		"select (pg_table_size('starts') between 0.95 * 4 * (1 << 20) and 1.1 * 4 * (1 << 20))::int":                                     1,
+		"select count(distinct issue) from issue_plans":                                                                                  200,
+		"select count(distinct issue) from tasks":                                                                                        200,
+		"select count(*) from (select kind from starts group by kind having bool_and(active) or not bool_or(active)) of_one":             0,
+		"select (count(wait) between 1 and 6)::int from starts":                                                                          1,
+		"select count(*) from logs where octet_length(note) > 100":                                                                       0,
+		"select (sum(octet_length(spare)) > 1.5 * (1 << 20))::int from logs":                                                             1,
+		"select count(*) from tasks t where t.version = (select max(version) from issue_plans p where p.issue = t.issue)":                200,
+		"select (pg_table_size('notes') between 0.95 * 3 * (1 << 20) and 1.15 * 3 * (1 << 20))::int":                                     1,
+		"select (pg_relation_size('beats') > 3 * (1 << 20) and pg_table_size('beats') < 5 * (1 << 20))::int":                             1,
 	} {
 		var got int64
 		if err := conn.QueryRow(ctx, query).Scan(&got); err != nil {

@@ -313,7 +313,7 @@ func TestTheCatalogPairGivesTheNewerSizesAndEachTablesWritesBetweenItsSnapshots(
 		return pair
 	}
 	pair := pairOf(newer, older)
-	want := []neighbourRelation{{Name: "entries", Kind: "table", Bytes: 40960, Rows: 37}, {Name: "acct.postings", Kind: "table", Bytes: 0},
+	want := []neighbourRelation{{Name: "entries", Kind: "table", Bytes: 40960, Rows: 37, Churn: 8.0 / 37}, {Name: "acct.postings", Kind: "table", Bytes: 0},
 		{Name: "acct.postings_2026", Kind: "table", Bytes: 81920, Rows: 150}, {Name: "acct.balances", Kind: "table", Bytes: 4096}, {Name: "added", Kind: "table", Bytes: 8192, Rows: 7},
 		{Name: "entries_pkey", Kind: "index", Bytes: 16384}, {Name: "acct.postings_2026_idx", Kind: "index", Bytes: 24576}}
 	if got := pair.relations("ledger"); !slices.Equal(got, want) {

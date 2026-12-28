@@ -72,7 +72,10 @@ type neighbourCallBlocks struct {
 	OfProduction     float64 `json:"of_production"`
 	LeftOutWorkShare float64 `json:"left_out_work_share"`
 	Within           bool    `json:"within"`
-	NotJudged        string  `json:"not_judged,omitempty"`
+	// Drift is OfProduction in the hour's last 15 minutes over that in its first: a load that empties
+	// or fills its tables as it runs reads less or more of them for the same calls.
+	Drift     float64 `json:"last_of_first_quarter,omitempty"`
+	NotJudged string  `json:"not_judged,omitempty"`
 	// AllPerCall is the run's mean over every statement it sent, its writes too, as pg_stat_statements
 	// counts production's.
 	AllPerCall float64              `json:"all_statements_per_call,omitempty"`
@@ -108,6 +111,7 @@ func (b neighbourCallBlocks) outside() bool { return !b.Within && b.NotJudged ==
 func neighbourCallBlocksOf(d neighbourDatabaseRun) *neighbourCallBlocks {
 	var b neighbourCallBlocks
 	var run, production, ran, leftOut float64
+	var quarterRun, quarterProduction [2]float64
 	reads := false
 	for _, s := range d.Statements {
 		if s.Origin == neighbourOriginWrites {
@@ -130,6 +134,15 @@ func neighbourCallBlocksOf(d neighbourDatabaseRun) *neighbourCallBlocks {
 		b.Calls += sent
 		run += float64(sent) * s.ServerMeanBlocks
 		production += float64(sent) * s.ProductionBlocks
+		if s.ServerBlocks == nil {
+			continue
+		}
+		for m := range 15 {
+			for i, at := range []int{m, 45 + m} {
+				quarterRun[i] += s.ServerBlocks[at]
+				quarterProduction[i] += s.ServerCalls[at] * s.ProductionBlocks
+			}
+		}
 	}
 	if !reads {
 		return nil
@@ -141,6 +154,7 @@ func neighbourCallBlocksOf(d neighbourDatabaseRun) *neighbourCallBlocks {
 	b.Run, b.Production, b.LeftOutWorkShare = run/float64(b.Calls), production/float64(b.Calls), ratio(leftOut, ran)
 	b.OfProduction = b.Run / b.Production
 	b.Within = math.Abs(b.OfProduction-1) <= neighbourBlockTolerance
+	b.Drift = ratio(ratio(quarterRun[1], quarterProduction[1]), ratio(quarterRun[0], quarterProduction[0]))
 	return &b
 }
 

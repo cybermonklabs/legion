@@ -248,14 +248,10 @@ func seedNeighbourDatabase(ctx context.Context, opt neighbourSeedOptions, admin 
 	}
 	out.Migrations = len(set.Migrations)
 	opt.logger.Printf("%s: %d migrations of %s applied in %s", name, len(set.Migrations), set.Name, time.Since(started).Round(time.Millisecond))
-	var texts []string
-	for _, s := range d.Statements {
-		texts = append(texts, s.Text)
-	}
 	if _, err := conn.Exec(ctx, "set enable_nestloop = off"); err != nil {
 		return out, err
 	}
-	fill := &neighbourFill{conn: conn, db: d, statements: texts, batchRows: opt.batchRows, logger: opt.logger, versionTable: set.VersionTable}
+	fill := &neighbourFill{conn: conn, db: d, statements: d.Statements, batchRows: opt.batchRows, logger: opt.logger, versionTable: set.VersionTable}
 	out.Tables, out.Indexes, out.NoLoad, err = fill.run(ctx)
 	if err != nil {
 		return out, err

@@ -64,7 +64,7 @@ func TestTheServerMinutesAreEachStatementsIncreaseByShape(t *testing.T) {
 	if s.ServerCalls == nil || s.ServerCalls[0] != 40 || s.ServerMeanMs[0] != 2 || s.ServerCalls[1] != 60 || s.ServerMeanMs[1] != 3 || s.ServerCalls[2] != 0 {
 		t.Errorf("the server minutes are %v calls at %v ms, want 40 at 2 ms, then 60 at 3 ms, then none", s.ServerCalls, s.ServerMeanMs)
 	}
-	if s.ServerMeanBlocks != 5 {
+	if s.ServerMeanBlocks != 5 || s.ServerBlocks == nil || s.ServerBlocks[0]+s.ServerBlocks[1] != 500 || s.ServerBlocks[1] == 0 {
 		t.Errorf("a call touches %g blocks over the window, want the 500 of its 100 calls: 5", s.ServerMeanBlocks)
 	}
 	serverMinutes(dbs, readings, 40)

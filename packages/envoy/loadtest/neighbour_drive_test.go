@@ -403,3 +403,19 @@ func TestTheNeighbourDriveRefusesAWarmUpMinimumPastItsBound(t *testing.T) {
 		t.Errorf("a warm-up of 20 to 30 minutes was refused by its flags: %v", err)
 	}
 }
+
+// Production deletes a plan's steps and writes them again, and the pair's hour is another than the
+// replayed: shared out by the pair's counts, 240 of an hour's 1,000 deletes would take a table of 100
+// rows that 50 inserts fill. The largest table takes what the others cannot lose.
+func TestAnHoursDeletesLeaveATableItsRows(t *testing.T) {
+	tw := &neighbourTableWrites{rows: map[string]int64{"events": 1_000_000, "steps": 100, "slots": 1000}}
+	inserts := neighbourWriteOp{Tuples: neighbourMinutes{0: 500}, Tables: []neighbourTableShare{{Table: "events", Share: 0.9}, {Table: "steps", Share: 0.1}}}
+	deletes := neighbourWriteOp{Tuples: neighbourMinutes{0: 1000}, Tables: []neighbourTableShare{{Table: "events", Share: 0.72}, {Table: "slots", Share: 0.04}, {Table: "steps", Share: 0.24}}}
+	tw.keepRows(&inserts, &deletes)
+	want := map[string]float64{"events": 0.905, "slots": 0.04, "steps": 0.055}
+	for _, table := range deletes.Tables {
+		if !nearRel(table.Share, want[table.Table]) {
+			t.Errorf("%s takes %g of the deletes, want %g", table.Table, table.Share, want[table.Table])
+		}
+	}
+}

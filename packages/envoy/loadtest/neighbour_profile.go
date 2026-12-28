@@ -9,6 +9,7 @@ import (
 	"maps"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -482,7 +483,7 @@ type neighbourStored struct {
 	fetch                                       storedFetch
 	cpu, blocks                                 []storedSeries
 	aggExec, aggIO, aggLock, aggCalls, aggBlock []storedSeries
-	qCalls, qExec, qIO, qLock, qBlock           []storedSeries
+	qCalls, qExec, qIO, qLock, qBlock, qRow     []storedSeries
 	transactions, statements, fetched           []storedSeries
 	tuplesProcessed                             []storedSeries
 }
@@ -509,6 +510,11 @@ func readNeighbourStored(dir string) (neighbourStored, error) {
 			return s, err
 		}
 	}
+	if _, err := os.Stat(filepath.Join(dir, neighbourSeriesQueryRows+".jsonl")); err == nil {
+		if s.qRow, err = readStoredSeries(dir, neighbourSeriesQueryRows); err != nil {
+			return s, err
+		}
+	}
 	return s, nil
 }
 
@@ -521,7 +527,7 @@ type neighbourHourFigures struct {
 	fetched                        map[string]neighbourMinutes
 	byOperation, tuplesByOperation map[string]map[string]neighbourMinutes
 	qCalls, qExec, qIO, qLock      map[string]map[string]neighbourMinutes
-	qBlocks                        map[string]map[string]neighbourMinutes
+	qBlocks, qRows                 map[string]map[string]neighbourMinutes
 	replayed                       map[string]bool
 	cpuSeen, execSeen, blkSeen     [60]bool
 }
@@ -564,6 +570,7 @@ func (s neighbourStored) figuresAt(hourStart time.Time) neighbourHourFigures {
 	f.qIO, _ = storedByDatabase(s.qIO, hourStart, "query_hash")
 	f.qLock, _ = storedByDatabase(s.qLock, hourStart, "query_hash")
 	f.qBlocks, _ = storedByDatabase(s.qBlock, hourStart, "query_hash")
+	f.qRows, _ = storedByDatabase(s.qRow, hourStart, "query_hash")
 	f.replayed = map[string]bool{}
 	for _, series := range [][]storedSeries{s.transactions, s.statements} {
 		for _, one := range series {
@@ -908,7 +915,7 @@ func neighbourMixSchedule(f neighbourHourFigures, db, mixDB string, hashes []str
 	for _, hash := range hashes {
 		calls, exec := f.qCalls[mixDB][hash], f.qExec[mixDB][hash]
 		s := neighbourStatement{Hash: hash, Text: texts[[2]string{mixDB, hash}], Origin: origin, BaseCalls: calls, MeanExecMs: ratio(exec.sum()/1e3, calls.sum()),
-			MeanBlocks: ratio(f.qBlocks[mixDB][hash].sum(), calls.sum())}
+			MeanBlocks: ratio(f.qBlocks[mixDB][hash].sum(), calls.sum()), MeanRows: ratio(f.qRows[mixDB][hash].sum(), calls.sum())}
 		var sched neighbourMinutes
 		for m := range sched {
 			if sparse(m) {

@@ -98,7 +98,7 @@ func renderNeighbourCalibration(md *markdown, f neighbourCPUFile) {
 	}
 
 	md.line("\nEach database's blocks for each call of its reads, ours and production's, each statement weighted in both by the calls this run sent of it; the last column is the share of the work of its reads whose blocks are not known, which both leave out.\n")
-	md.header("Database", "Blocks a call", "Production's", "Of production's", "Work left out", fmt.Sprintf("All its block accesses, of %g times production's", f.Multiple))
+	md.header("Database", "Blocks a call", "Production's", "Of production's", "Its last 15 minutes of its first", "Work left out", fmt.Sprintf("All its block accesses, of %g times production's", f.Multiple))
 	var notJudged []string
 	for _, d := range f.Databases {
 		b := d.CallBlocks
@@ -119,7 +119,11 @@ func renderNeighbourCalibration(md *markdown, f neighbourCPUFile) {
 			accesses += d.Disk[m] + d.BufferCache[m]
 			target += d.DiskTarget[m] + d.BufferCacheTarget[m]
 		}
-		md.row(d.Name, fmt.Sprintf("%.1f", b.Run), fmt.Sprintf("%.1f", b.Production), of, neighbourPercent(b.LeftOutWorkShare), fmt.Sprintf("%.3f", ratio(accesses, target)))
+		drift := "-"
+		if b.Drift > 0 {
+			drift = fmt.Sprintf("%.3f", b.Drift)
+		}
+		md.row(d.Name, fmt.Sprintf("%.1f", b.Run), fmt.Sprintf("%.1f", b.Production), of, drift, neighbourPercent(b.LeftOutWorkShare), fmt.Sprintf("%.3f", ratio(accesses, target)))
 	}
 	for _, line := range notJudged {
 		md.line("\n%s", mdCell(line))

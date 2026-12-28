@@ -32,6 +32,13 @@ const (
 	// neighbourWideChurn is the churn under which a table's size is the width of its rows: tables of
 	// few updates hold the same bytes a row in every daemon's database, whatever their updates.
 	neighbourWideChurn = 100
+	// neighbourWideBlocks is the least a returned row costs whose width is read: the width's own index
+	// and its page. A statement of fewer blocks a row reads none of it.
+	neighbourWideBlocks = 2
+	// neighbourRareBytes is the bytes a table's row takes of an index on a column's rows that are not
+	// null under which few rows have the column, and neighbourRareRows is how many rows hold one that does.
+	neighbourRareBytes = 32
+	neighbourRareRows  = 200
 )
 
 type fillTable struct {
@@ -72,6 +79,7 @@ type fillColumn struct {
 	unique    bool
 	indexed   bool
 	wide      bool
+	rare      bool
 	values    []string
 	floor     *int64
 	null      bool
@@ -91,6 +99,15 @@ type fillFK struct {
 	// perIssue is the parent's column that names an issue, where the rows that refer to it go to each
 	// issue's latest row first, as an issue's work belongs to its latest plan.
 	perIssue string
+	// among is how many of the parent's rows are referred to, where not all are.
+	among int64
+}
+
+func (fk fillFK) rows() int64 {
+	if fk.among > 0 {
+		return min(fk.among, fk.parent.rows)
+	}
+	return fk.parent.rows
 }
 
 type fillCheck struct {
@@ -134,7 +151,7 @@ type neighbourIndexReport struct {
 type neighbourFill struct {
 	conn         *pgx.Conn
 	db           neighbourDatabase
-	statements   []string
+	statements   []neighbourStatement
 	batchRows    int64
 	logger       *log.Logger
 	types        map[uint32]fillType
@@ -232,7 +249,7 @@ func (f *neighbourFill) leastRows(tables []*fillTable) {
 		}
 		word := regexp.MustCompile(`\b` + regexp.QuoteMeta(t.name) + `\b`)
 		for _, s := range f.statements {
-			if word.MatchString(s) {
+			if word.MatchString(s.Text) {
 				t.least, t.leastReason = neighbourLeastRows, "the sizes hold none of it, and a statement reads it"
 				break
 			}
@@ -407,7 +424,7 @@ func (f *neighbourFill) readTables(ctx context.Context) ([]*fillTable, error) {
 		return nil, err
 	}
 	if f.db.Schema == neighbourSchemaDaemon {
-		daemonKeys(tables)
+		f.daemonKeys(tables)
 	}
 	for _, t := range tables {
 		for _, c := range t.cols {
@@ -439,15 +456,28 @@ func (f *neighbourFill) attNums(ctx context.Context, oids []uint32) (map[uint32]
 }
 
 func (f *neighbourFill) readIndexes(ctx context.Context, oids []uint32, byOID map[uint32]*fillTable) error {
-	rows, err := f.conn.Query(ctx, `select indrelid, indisunique, pg_get_indexdef(indexrelid) from pg_index where indrelid = any($1)`, oids)
+	rows, err := f.conn.Query(ctx, `select i.indrelid, i.indisunique, c.relname, pg_get_indexdef(i.indexrelid) from pg_index i join pg_class c on c.oid = i.indexrelid where i.indrelid = any($1)`, oids)
 	if err != nil {
 		return fmt.Errorf("list the indexes: %w", err)
 	}
 	var rel uint32
 	var unique bool
-	var def string
-	_, err = pgx.ForEachRow(rows, []any{&rel, &unique, &def}, func() error {
+	var name, def string
+	bytes, live := map[string]int64{}, map[string]int64{}
+	for _, r := range f.db.Relations {
+		if r.Kind == "index" {
+			bytes[r.Name] = r.Bytes
+		} else {
+			live[r.Name] = r.Rows
+		}
+	}
+	_, err = pgx.ForEachRow(rows, []any{&rel, &unique, &name, &def}, func() error {
 		t := byOID[rel]
+		if m := indexNotNull.FindStringSubmatch(def); m != nil && t.schema == "public" && bytes[name] > 0 && bytes[name] < neighbourRareBytes*live[t.name] {
+			if c := t.col(m[1]); c != nil {
+				c.rare = true
+			}
+		}
 		_, keys, _ := strings.Cut(def, " USING ")
 		for _, c := range t.cols {
 			if regexp.MustCompile(`\b` + regexp.QuoteMeta(c.name) + `\b`).MatchString(keys) {
@@ -549,7 +579,7 @@ var timeAhead = regexp.MustCompile(`(^|_)(expires|expiry|until|deadline)(_|$)`)
 
 // daemonKeys has each row that names an issue name one of issues, at its generation, where the schema
 // holds no foreign key that says so: a statement that joins the two finds no row otherwise.
-func daemonKeys(tables []*fillTable) {
+func (f *neighbourFill) daemonKeys(tables []*fillTable) {
 	i := slices.IndexFunc(tables, func(t *fillTable) bool { return t.schema == "public" && t.name == "issues" })
 	if i < 0 || tables[i].col("key") == nil {
 		return
@@ -564,6 +594,9 @@ func daemonKeys(tables []*fillTable) {
 		if at < 0 {
 			at = len(t.fks)
 			t.fks = append(t.fks, fillFK{cols: []string{daemonIssue}, parent: issues, parentCols: []string{"key"}})
+		}
+		if t.name == "issue_plans" {
+			t.fks[at].among = f.plannedIssues()
 		}
 		for i := range t.fks {
 			if fk := &t.fks[i]; fk.parent != issues && fk.parent != t {
@@ -584,14 +617,32 @@ func daemonKeys(tables []*fillTable) {
 	}
 }
 
+var readsPlannedIssues = regexp.MustCompile(`from issues (\w+) where \w+\.project = \$\d+ and exists \( ?select \S+ from plan_tasks`)
+
+// plannedIssues is how many issues have a plan whose tasks run, 0 for not known: as many as production's
+// statement for them returns. An issue older than plans has none.
+func (f *neighbourFill) plannedIssues() int64 {
+	for _, s := range f.statements {
+		if s.Origin == neighbourSourceOwn && s.MeanRows >= 1 && readsPlannedIssues.MatchString(strings.Join(strings.Fields(s.Text), " ")) {
+			return int64(math.Round(s.MeanRows))
+		}
+	}
+	return 0
+}
+
 // markWide marks the columns that hold the width of t's rows: text that no index, key or check reads
 // and no statement compares, and of it what the statements that read t name, where they name any.
 func (f *neighbourFill) markWide(t *fillTable) int64 {
 	table := regexp.MustCompile(`\b` + regexp.QuoteMeta(t.name) + `\b`)
-	var reads []string
+	var reads, narrow []string
 	for _, s := range f.statements {
-		if table.MatchString(s) {
-			reads = append(reads, s)
+		switch {
+		case !table.MatchString(s.Text):
+		case s.Origin == neighbourSourceOwn && s.MeanBlocks > 0 && s.MeanBlocks < neighbourWideBlocks*s.MeanRows:
+			narrow = append(narrow, s.Text)
+			fallthrough
+		default:
+			reads = append(reads, s.Text)
 		}
 	}
 	var all, named []*fillColumn
@@ -605,11 +656,12 @@ func (f *neighbourFill) markWide(t *fillTable) int64 {
 		}
 		word := `\b` + regexp.QuoteMeta(c.name) + `\b`
 		compared := regexp.MustCompile(word + `\s*(=|<|>|!=|in\b|is\b|like\b)`)
-		if slices.ContainsFunc(reads, compared.MatchString) {
+		readBy := regexp.MustCompile(word)
+		if slices.ContainsFunc(reads, compared.MatchString) || slices.ContainsFunc(narrow, readBy.MatchString) {
 			continue
 		}
 		all = append(all, c)
-		if slices.ContainsFunc(reads, regexp.MustCompile(word).MatchString) {
+		if slices.ContainsFunc(reads, readBy.MatchString) {
 			named = append(named, c)
 		}
 	}
@@ -639,6 +691,7 @@ var (
 	checkEqualPattern = regexp.MustCompile(`^CHECK \(+\(?"?(\w+)"?\)?(?:::[\w ]+)? = ('(?:[^']|'')*')(?:::[\w ]+)?\)+$`)
 	checkFloorPattern = regexp.MustCompile(`^CHECK \(+"?(\w+)"? (>=|>) \(?'?(-?\d+)'?(?:::\w+)?\)?\)+$`)
 	checkLiteral      = regexp.MustCompile(`'((?:[^']|'')*)'`)
+	indexNotNull      = regexp.MustCompile(` WHERE \("?(\w+)"? IS NOT NULL\)$`)
 )
 
 func applyCheck(c *fillColumn, def string) {
@@ -782,7 +835,7 @@ func (f *neighbourFill) insertSQL(t *fillTable) (string, string, string) {
 				issue, cols, strings.Join(pcols, " desc, "), fk.parent.ident, alias, fk.parent.rows)
 		}
 		return fmt.Sprintf("join (select row_number() over () as j, %s from %s) as %s on %s.j = ((g * %d) %% %d) + 1",
-			strings.Join(pcols, ", "), fk.parent.ident, alias, alias, t.cols[i%len(t.cols)].prime, fk.parent.rows)
+			strings.Join(pcols, ", "), fk.parent.ident, alias, alias, t.cols[i%len(t.cols)].prime, fk.rows())
 	})
 	sql += " limit $3::int8"
 	if t.skip {
@@ -844,7 +897,11 @@ func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias 
 				if c.turn > 0 {
 					x = fmt.Sprintf("((g - 1) / %d)", c.turn)
 				} else if !c.unique {
+					// The rows of one value of any other column hold both true and false.
 					x = fmt.Sprintf("((g * %d) %% %d)", c.prime, t.k)
+					if f.resolved(c.typOID).name == "bool" {
+						x = fmt.Sprintf("((g * %d) / 7)", c.prime)
+					}
 				}
 				expr, ok = f.valueExpr(t, c, x)
 				if ok && c.wide && t.pad > 0 {
@@ -860,7 +917,11 @@ func (f *neighbourFill) rowsSQL(t *fillTable, join func(i int, fk fillFK, alias 
 			continue
 		}
 		if !c.notNull {
-			expr = fmt.Sprintf("case when %s then null else %s end", nullRows(c.prime), expr)
+			null := nullRows(c.prime)
+			if c.rare {
+				null = fmt.Sprintf("g %% %d <> 0", neighbourRareRows)
+			}
+			expr = fmt.Sprintf("case when %s then null else %s end", null, expr)
 		}
 		cols = append(cols, ident)
 		inner = append(inner, expr+" as "+ident)

@@ -88,6 +88,10 @@ func TestACallsParametersOnOneTableComeFromOneRow(t *testing.T) {
 			t.Fatalf("one call drew project %s and issue %s, of two rows", project, issue)
 		}
 	}
+	list := neighbourDraw{params: []neighbourParam{{Kind: paramColumn, Table: "claims", Column: "issue", Array: true}}, pools: d.pools, list: len(pool.rows)}
+	if values := list.args(r)[0].([]string); len(slices.Compact(slices.Sorted(slices.Values(values)))) != len(pool.rows) {
+		t.Errorf("a list as long as its pool names %d of its %d rows, want each once: a statement reads a row named twice once", len(slices.Compact(slices.Sorted(slices.Values(values)))), len(pool.rows))
+	}
 	skewed := pool
 	skewed.skewed(1)
 	d.pools["claims"] = skewed

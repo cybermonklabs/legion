@@ -70,8 +70,12 @@ A database the snapshot names as not readable takes a set of no migration, which
 The exception is a repository-backed database sized from a dry run's seed sizes (`size_source: seed`): it takes its repository's migrations and `neighbour-seed` fills it to those sizes, without clearing its hold.
 `neighbour-seed` gives each table production's live rows, the newer snapshot's inserts less its deletes, and its measured size: where those rows alone do not reach it, the rest is dead space spread among them, as production's updates leave it, and a table whose key takes no more rows reaches it the same way.
 A table that took fewer than 100 updates and deletes for each of its rows holds its size in wide rows instead: its long text columns, those the statements read where they name any.
+A column read by a statement whose mean call touches fewer than two blocks for each row it returns is not one of them, since such a statement cannot fetch a wide value.
 In a daemon's database a row that names an issue names one of `issues`, at that issue's generation, and a row that refers to an issue's plan refers to its latest.
+Plans belong to as many of its issues as production's statement for the issues with a running task returns (`mean_rows`).
+A column whose index on its rows that are not null takes under 32 bytes for each row of the table is null in all but one of 200.
 Times that a name such as `expires_at` says lie ahead do lie ahead.
+The writes' deletes take at most 5% of a table's rows beyond its inserts, and the rest go to the database's largest table: the snapshot pair's hour shares out the replayed hour's totals, and would otherwise empty a table whose rows production deletes and writes again.
 Before the load starts, `neighbour-drive` explains each statement and records the blocks it touches (`probed_mean_blocks`) beside production's.
 Its databases run with `vacuum_truncate` off, since an autovacuum would cut the dead space that ends a table.
 A table takes its rows without the checks and foreign keys that no row the fill makes meets, each named in `neighbour-seed.json` (`dropped_constraints`, `gaps`): a constraint adds next to nothing to a statement's work, and an empty table would take all of it away.
@@ -84,6 +88,7 @@ A database's factor is (1.05 × T − W) / (C − W), and at least 0: T is its C
 T, C and W are taken over the same minutes: the trial's from the first one from which on every minute reads at most 1% of the neighbour databases' blocks from disk, all of them together, since production's single databases read far more than that from disk in some minutes.
 Fewer than 5 such minutes stop the calibration before its hour, and so does a database whose blocks for each call are over 25% from production's or not known.
 A database's blocks for each call are those of its reads that ran, ours (`server_mean_blocks`) and production's (`production_mean_blocks`), each statement weighted in both by the calls the run sent of it, so that they compare what a call reads and not the mix.
+The post sets that share in the hour's last 15 minutes over its first 15 beside it (`last_of_first_quarter`), which leaves 1 where the load fills or empties its tables.
 A database that runs another's statements is not judged by them, since production's records hold what they touch in the lender alone: the post says so beside its total of block accesses.
 Above 5% of the neighbours' work, such databases together are judged as every other.
 `neighbour-profile -stat-blocks` takes production's mean blocks a call of such a database, from its `pg_stat_statements`, and the post sets the run's mean over every statement beside it.

@@ -329,6 +329,18 @@ func TestNeighbourCPUJudgesADatabasesBlocksForEachCall(t *testing.T) {
 			t.Errorf("%s: %+v, want 400 calls at %g of production's 80 blocks, within %t, a quarter of the reads' work left out", c.what, b, c.ofProduction, c.within)
 		}
 	}
+	var calls, blocks neighbourMinutes
+	for m := range 60 {
+		calls[m], blocks[m] = 10, 1000
+		if m >= 45 {
+			blocks[m] = 500
+		}
+	}
+	drained := read(600, 1, 87.5, 100, &calls)
+	drained.ServerBlocks = &blocks
+	if b := neighbourCallBlocksOf(neighbourDatabaseRun{Statements: []neighbourStatementRun{drained}}); b == nil || !b.Within || b.Drift != 0.5 {
+		t.Errorf("an hour whose calls touch half as much in its last 15 minutes as in its first gives %+v, want its mean within and that half said", b)
+	}
 	if b := neighbourCallBlocksOf(neighbourDatabaseRun{Statements: append(unknown, write)}); b == nil || b.Within || b.Calls != 0 || b.LeftOutWorkShare != 1 {
 		t.Errorf("a database whose every read's blocks are unknown on a side gives %+v, want it not held, with all of the work left out", b)
 	}
@@ -523,7 +535,7 @@ func TestNeighbourCPUPostsTheComparisonBesideProductionsFigures(t *testing.T) {
 		{"each source's share of the work", md, "| own | 60.0% | broker, legion_infra |"},
 		{"the daemons' judged minutes, their starts and their CPU there", md,
 			"| daemons | 1.008 (holds) | 0: 2026-12-22T16:00:00Z (replayed 2026-11-30T22:00:00Z) | 1.000 (holds) | 7: 2026-12-22T16:07:00Z (replayed 2026-11-30T22:07:00Z) | 1.333 (misses) | 0.000 |"},
-		{"legion_infra's blocks for each call", md, "| legion_infra | 130.0 | 100.0 | 1.300 (misses) | 0.0% |"},
+		{"legion_infra's blocks for each call", md, "| legion_infra | 130.0 | 100.0 | 1.300 (misses) | - | 0.0% |"},
 		{"the minutes the factors come from", md, "minutes 3 to 9"},
 		{"the ruling on legion_infra's factor", md, "dispatch://EX-1/comment/7"},
 		{"the mix's source and why", section, "its own statements hold 0.737 of its work"},

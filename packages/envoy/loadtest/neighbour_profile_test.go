@@ -154,6 +154,11 @@ func writeNeighbourTestSeries(t *testing.T, mutate func(f *storedTestFixture)) s
 			blocks = everyMinute(400).with(0, 4).with(4, 6)
 		}
 		f.insights(neighbourSeriesQueryBlocks, db, labels, blocks)
+		rows := calls
+		for m := range rows {
+			rows[m] *= 3
+		}
+		f.insights(neighbourSeriesQueryRows, db, labels, rows)
 	}
 	query("broker", "b1", everyMinute(50), everyMinute(0.6e6))
 	query("legion_infra", "s1", everyMinute(200).with(0, 4).with(2, 6), everyMinute(1e6).with(0, 4).with(0.02e6, 6))
@@ -300,8 +305,8 @@ func TestTheNeighbourProfileScalesEachMixToItsDatabasesWork(t *testing.T) {
 	if !p.Hour.Equal(storedTestHour) || p.Multiple != 10 || len(p.Groups) != 2 {
 		t.Fatalf("the profile is of %s at %g with %d groups, want 22:00 at 10 with two", p.Hour, p.Multiple, len(p.Groups))
 	}
-	if s := profileStatement(t, profileDatabase(t, p, "legion_infra"), "s1"); !nearRel(s.MeanBlocks, 2) {
-		t.Errorf("s1 touches %g blocks a call, want 2", s.MeanBlocks)
+	if s := profileStatement(t, profileDatabase(t, p, "legion_infra"), "s1"); !nearRel(s.MeanBlocks, 2) || !nearRel(s.MeanRows, 3) {
+		t.Errorf("s1 touches %g blocks and returns %g rows a call, want 2 and 3", s.MeanBlocks, s.MeanRows)
 	}
 	broker, daemons := p.Groups[0], p.Groups[1]
 	for _, c := range []struct {

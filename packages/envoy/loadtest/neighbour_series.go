@@ -27,6 +27,7 @@ const (
 	neighbourSeriesQueryIO     = "perquery-io_time"
 	neighbourSeriesQueryLock   = "perquery-lock_time"
 	neighbourSeriesQueryBlocks = "perquery-shared_blk_access_count"
+	neighbourSeriesQueryRows   = "perquery-row_count"
 
 	neighbourSeriesTransactions    = "database-transaction_count"
 	neighbourSeriesStatements      = "database-statements_executed_count"

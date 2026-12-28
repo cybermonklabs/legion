@@ -641,8 +641,9 @@ func (p *catalogSnapshotPair) tableWrites(db string) (*neighbourTableWrites, str
 	for _, r := range older.Relations {
 		before[[2]string{r.Schema, r.Name}] = r
 	}
-	tw := &neighbourTableWrites{first: p.older.snapshot.Started, second: p.newer.snapshot.Started, byOp: map[string]map[string]int64{}}
+	tw := &neighbourTableWrites{first: p.older.snapshot.Started, second: p.newer.snapshot.Started, byOp: map[string]map[string]int64{}, rows: map[string]int64{}}
 	for _, r := range newer.Relations {
+		tw.rows[catalogRelationName(r.Schema, r.Name)] = max(0, *r.Inserts-*r.Deletes)
 		was, held := before[[2]string{r.Schema, r.Name}]
 		for _, c := range neighbourWriteOperations {
 			d := *r.counter(c.op)

@@ -283,7 +283,15 @@ func (d neighbourDraw) args(r *mrand.Rand) []any {
 			}
 			if p.Array {
 				vals := make([]any, d.list)
+				var each []int
+				if len(pool.cum) == 0 && d.list <= len(pool.rows) {
+					each = r.Perm(len(pool.rows))
+				}
 				for j := range vals {
+					if each != nil {
+						vals[j] = pool.rows[each[j]][at]
+						continue
+					}
 					vals[j] = d.row(r, pool)[at]
 				}
 				out[i] = neighbourArrayOf(vals)
