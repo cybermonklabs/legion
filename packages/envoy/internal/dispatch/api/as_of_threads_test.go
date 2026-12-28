@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type asOfThreadWorld struct {
@@ -1457,4 +1458,43 @@ func TestOpenAsksAtACutLeaveOutAQuestionBeforeItsIssue(t *testing.T) {
 				read.when, listed, open.Count, open.OpenedSince, read.want, read.openedSince)
 		}
 	}
+}
+
+// TestPastReadsLeaveOutAQuestionBeforeItsDocument: a document created after the cut does not exist there. No list of open
+// questions at that cut holds the question on it, and each keeps the question on a document from before the cut. The
+// questions name their person and are listed by session: without its document a question has no project and no default person.
+func TestPastReadsLeaveOutAQuestionBeforeItsDocument(t *testing.T) {
+	t.Parallel()
+	const project = "ASOD"
+	world, takeCut := newAsOfThreadWorld(t, project)
+	ask := func(name string) (document, id string) {
+		t.Helper()
+		document = createProjectDocument(t, world.handler, project, name, "# "+name+"\n").ID
+		return document, decodeBody[model.Ask](t, asOfSessionWrite(t, world.handler, http.MethodPost, "/api/v1/artifacts/"+document+"/asks", map[string]any{"question": "Which way?", "asked_of": "alice"})).ID
+	}
+	_, kept := ask("Runbook")
+	later, early := ask("Handbook")
+	cut := takeCut()
+	seedExec(t, world.served.deps.System, "date the document after the cut", `update artifacts set created_at = clock_timestamp() where id = $1`, later)
+
+	requireLists := func(state string) {
+		t.Helper()
+		for _, target := range []string{"/api/v1/inbox", "/api/v2/me/inbox", "/api/v1/asks/open?author_session=" + asOfAgentSession} {
+			for _, read := range []struct {
+				target string
+				early  bool
+			}{{target, true}, {withAsOf(t, target, cut), false}} {
+				response := dispatchRequest(t, world.handler, http.MethodGet, read.target, nil, "alice")
+				requireTaken(t, "GET "+read.target, response, http.StatusOK)
+				body := response.Body.String()
+				if !strings.Contains(body, kept) || strings.Contains(body, early) != read.early {
+					t.Errorf("%s, GET %s lists the question on the older document %t and the one before its document %t, want true and %t",
+						state, read.target, strings.Contains(body, kept), strings.Contains(body, early), read.early)
+				}
+			}
+		}
+	}
+	requireLists("as released")
+	storetest.TurnRowSecurityOn(t, world.served.deps.System)
+	requireLists("with row security on")
 }
