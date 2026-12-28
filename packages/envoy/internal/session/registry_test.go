@@ -582,6 +582,7 @@ func openRegistryForInstanceDelete(t *testing.T) *SessionRegistry {
 	t.Helper()
 	reg := givenUpRegistry(t, setupNATS(t))
 	cacheReady(t, "the session cache's first read to end", reg)
+	waitFollowing(t, reg)
 	return reg
 }
 
@@ -616,6 +617,7 @@ func TestSessionRegistry_RewatchRestartsStoppedWatcher(t *testing.T) {
 	client := setupNATS(t)
 	registry := givenUpRegistry(t, client)
 	cacheReady(t, "the session cache's first read to end", registry)
+	waitFollowing(t, registry)
 
 	url := client.Conn.ConnectedUrl()
 	client.Close()
@@ -661,6 +663,7 @@ func TestSessionRegistryWatcherEvictsMalformedValue(t *testing.T) {
 	client := setupNATS(t)
 	reg := givenUpRegistry(t, client, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	cacheReady(t, "the session cache's first read to end", reg)
+	waitFollowing(t, reg)
 
 	const sessionID = "ses_malformed"
 	if err := reg.Put(sessionID, SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}); err != nil {
@@ -748,6 +751,40 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 	}
 	if history.failed.Load() == 0 {
 		t.Fatal("the injected history failure never reached Delete's read of the key's history; the row says nothing about a history read that failed")
+	}
+
+	sessionCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
+	if _, err := reg.Get(sessionID); err == nil {
+		t.Fatal("Get returned a session restored by a stale watcher update")
+	}
+}
+
+// A delete whose read of the key's history answers takes the row out by the marker that it read. The
+// watcher is held, since its own delivery of the marker would take the row out too. A history read
+// that gives up on a stalled machine leaves the same answer: the delete then takes the row out itself.
+func TestSessionRegistryDeleteWhoseHistoryAnswersSuppressesStaleWatcherUpdate(t *testing.T) {
+	t.Parallel()
+	reg := givenUpRegistry(t, setupNATS(t))
+	waitFollowing(t, reg)
+
+	const sessionID = "ses_delete_answered"
+	item := SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}
+	if err := reg.Put(sessionID, item); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	kv := reg.watch().KV()
+	entry, err := kv.Get(sessionID)
+	if err != nil {
+		t.Fatalf("Get seeded entry: %v", err)
+	}
+	held := &holdingCache{Cache: sessionCache{reg}}
+	rebuildWatcher(t, reg, kv, held)
+	held.holdApply(t, sessionID)
+	if err := reg.Delete(context.Background(), sessionID); err != nil {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := reg.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("Get after the delete = %v, want no session", err)
 	}
 
 	sessionCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})

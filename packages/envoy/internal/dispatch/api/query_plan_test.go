@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -193,4 +196,107 @@ func assertPlanAvoidsSequentialRelation(t *testing.T, ctx context.Context, tx qu
 	if explaintest.SeqScansRelation(t, plans[0].Plan, relation) {
 		t.Fatalf("query plan sequentially scans %s; want an index scan:\n%s", relation, planJSON)
 	}
+}
+
+func projectDocumentsRig(t *testing.T) *crossRankRig {
+	t.Helper()
+	r := newCrossRankRig(t, nil)
+	issue := createInteractionIssue(t, r.h, "CORE", "Documents of its own", "# Spec\n\nThe project's own documents.\n")
+	createTestProject(t, r.h, "MISC")
+	for _, name := range []string{"notes.md", "design.md", "plan.md"} {
+		createProjectDocument(t, r.h, "CORE", name, "# "+name+"\n\nIts text.\n")
+	}
+	deleted := createProjectDocument(t, r.h, "CORE", "old.md", "# Old\n\nDeleted.\n")
+	seedExec(t, r.db, "the project's deleted document", `
+		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+		values ($1, now(), '{"kind":"user","id":"alice"}', 1)
+		on conflict (artifact_id) do update set deleted_at = excluded.deleted_at, deleted_by = excluded.deleted_by`, deleted.ID)
+	createIssueDocument(t, r.h, issue.Key, "notes.md", "# Notes\n\nThe issue's own.\n")
+	createProjectDocument(t, r.h, "MISC", "notes.md", "# Notes\n\nAnother project's.\n")
+	seedExec(t, r.db, "the conversations' files", `
+		insert into artifacts (session_id, slug, name, kind, created_by) values
+			('01a1058e-f14f', 'notes-md', 'notes.md', 'file', '{"kind":"user","id":"alice"}'),
+			('7c2d90b1-a3e5', 'design-md', 'design.md', 'file', '{"kind":"user","id":"alice"}')`)
+	return r
+}
+
+// The reads of a project's own documents name `session_id is null` because the planner reads a
+// partial index only where the statement's own conditions prove its predicate. The condition leaves
+// out no row, since artifacts_one_owner holds every artifact with a project to a null session.
+func TestTheProjectDocumentLookupReadsItsIndexAndAnswersAsWithoutItsSessionCondition(t *testing.T) {
+	t.Parallel()
+	r := projectDocumentsRig(t)
+	ctx := context.Background()
+	const target = "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&limit=20"
+	if response := <-r.send(ctx, target, http.MethodGet, target, nil); response.Code != http.StatusOK {
+		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
+	}
+	keys := explaintest.NewIndexKeys(r.db.Pool)
+	connection, err := r.db.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the generic plans: %v", err)
+	}
+	defer connection.Release()
+	for _, read := range []struct {
+		name      string
+		statement crossRankStatement
+		rows      int
+	}{
+		{"the lookup by file name", crossRankStatement{SQL: projectDocumentReferencesSQL, Args: []any{"CORE"}}, 4},
+		{"the list's total", projectListStatement(t, r, target, "select count(*) from artifacts"), 1},
+		{"the list's page", projectListStatement(t, r, target, "limit $2 offset $3"), 4},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			const index = "artifacts_project_documents"
+			statement, arguments := read.statement.SQL, read.statement.Args
+			keys.RequireIndexKeyed(t, planWithoutSeqScans(t, r.db, statement, arguments...), index, read.name, explaintest.CondRequired)
+			literals := make([]string, len(arguments))
+			for position, argument := range arguments {
+				literals[position] = fmt.Sprintf("'%v'", argument)
+			}
+			keys.RequireIndexKeyed(t, explaintest.GenericPlan(t, ctx, connection, "project_documents", statement,
+				[]string{"text", "bigint", "bigint"}[:len(arguments)], literals, "set local enable_seqscan = off"),
+				index, read.name+" under the generic plan", explaintest.CondRequired)
+
+			without := strings.Replace(statement, " and session_id is null", "", 1)
+			if without == statement {
+				t.Fatalf("%s names no `and session_id is null`:\n%s", read.name, statement)
+			}
+			unproved := planWithoutSeqScans(t, r.db, without, arguments...)
+			explaintest.RequireControlFails(t, read.name, "without its session condition", "a read of the index from one that cannot read it", unproved,
+				func(tb testing.TB) { keys.RequireIndexKeyed(tb, unproved, index, read.name, explaintest.CondRequired) })
+			answered, before := statementRows(t, r.db, statement, arguments...), statementRows(t, r.db, without, arguments...)
+			if len(before) != read.rows || !slices.Equal(answered, before) {
+				t.Errorf("%s answers\n%s\nwhere without its session condition it answers\n%s\nwant the same %d rows from both",
+					read.name, strings.Join(answered, "\n"), strings.Join(before, "\n"), read.rows)
+			}
+		})
+	}
+}
+
+func projectListStatement(t *testing.T, r *crossRankRig, request, marker string) crossRankStatement {
+	t.Helper()
+	for _, statement := range r.trace.of(request) {
+		if strings.Contains(statement.SQL, marker) {
+			return statement
+		}
+	}
+	t.Fatalf("GET %s sent no statement that holds %q: %v", request, marker, r.trace.of(request))
+	return crossRankStatement{}
+}
+
+func statementRows(t *testing.T, database *store.Store, statement string, arguments ...any) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), statement, arguments...)
+	if err != nil {
+		t.Fatalf("run the statement: %v", err)
+	}
+	answered, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+		values, err := row.Values()
+		return fmt.Sprint(values), err
+	})
+	if err != nil {
+		t.Fatalf("read the statement's rows: %v", err)
+	}
+	return answered
 }

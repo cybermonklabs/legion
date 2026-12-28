@@ -543,6 +543,7 @@ test("a work row's chevron expands the issue's children in place, dimming those 
     ).toBe("chevron-down");
     expect(pane.getIssue).toHaveBeenCalledWith("CORE-2", {
       artifacts: "documents",
+      referenced_by_count: "none",
       versions: "latest",
     });
     const placements = within(children)

@@ -134,9 +134,10 @@ export const issueQuery = (
     queryKey: full ? ["issue", key, "full"] : ["issue", key],
     queryFn: (context): Promise<IssueDetails> => {
       if (key === undefined) throw new Error("An issue read needs the issue's key.");
-      const projection = full
-        ? undefined
-        : ({ artifacts: "documents", versions: "latest" } as const);
+      const projection: Parameters<typeof api.getIssue>[1] = {
+        ...(full ? {} : { artifacts: "documents", versions: "latest" }),
+        referenced_by_count: "none",
+      };
       return cancelable
         ? api.getIssue(key, projection, context.signal)
         : api.getIssue(key, projection);
