@@ -2552,7 +2552,10 @@ this assumes it has no per-subject limit, which would remove older messages mid-
 passed-over notice writes no row, so nothing is kept again and no comment is written.
 It records each other notice in `outbox_role_copy_expiries`, keyed by the event, the role and
 the attempt, which is the outbox's own next attempt for that pair (the notice's own attempt is
-logged), so a repeated notice reopens the event's delivery to that role once. It then keeps the
+logged), so a repeated notice reopens the event's delivery to that role once. A notice writes no row
+either where an earlier expiry of the event under the same dedupe key is settled `forwarded` or
+`skipped`: the role is owed the event no more, and the notice is of a keep that the stream stored while
+its answer to the outbox was lost. It then keeps the
 event again under the next attempt (`bus.KeptAttemptMsgID`), or forwards it to the session that
 holds the role by then (`keepExpiredCopiesAgain`); nothing else of the event is sent again. It
 builds that copy from the event's own row, as the first copy was built, under the dedupe key and
