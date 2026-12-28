@@ -113,6 +113,7 @@ go_test(
         "delivery_point_facts_test.go",
         "dispatch_form_test.go",
         "dispatch_subjects_test.go",
+        "event_ids_restore_test.go",
         "event_share_nats_test.go",
         "expects_reply_never_false_test.go",
         "fallback_delete_test.go",

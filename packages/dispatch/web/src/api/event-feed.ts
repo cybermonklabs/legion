@@ -174,7 +174,7 @@ export function useEventFeed({
       since: () => (cursor === null ? null : cursor.toString()),
       onStart: (since, afterGap, replayComplete) => {
         const resumed = cursor !== null;
-        if (cursor === null) {
+        if (cursor === null || !replayComplete) {
           cursor = eventPosition(since);
         }
         const missedReplay = !replayComplete && (resumed || afterGap);

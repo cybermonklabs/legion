@@ -310,6 +310,18 @@ resources. Keep `deletionProtection` enabled outside deliberate teardown-and-reb
 deleting the Cloud SQL instance deletes its backups. A teardown therefore takes an `up` with
 `deletionProtection: false` before `destroy`.
 
+### Restoring the database
+
+Stop every Dispatch process before restoring the database.
+Restore it, then start Dispatch on a build that raises event ids at start.
+Each start raises the event sequence to the database's clock in milliseconds when it stands more than sixty seconds behind, above every lost event id, so NATS and readers do not treat new events as duplicates.
+No id repeats after a restore as long as Dispatch draws at most 500 ids in any one second, rolled-back draws included, and never 60,000 while one raise runs; at least three minutes lie between the last start before the backup and the start after the restore; more than a second lies between the last start of all and that start; a start counts from the moment its raise reads the database's clock, after its migrations, and that clock does not go back; and the first process that writes after the restore runs this build.
+A first start with the sequence ahead of its clock is outside this limit.
+If you do not know when the last start raised its ids, start Dispatch three minutes or more after the last process of Dispatch stopped.
+A start whose raise fails writes no event and exits: a raise waits at most 30 seconds for another one, and all of it ends within 45 seconds.
+Kubernetes starts a server pod again. The `migrateStep` Job has a limited number of retries, so read its log if it gives up on `raise event ids`.
+The same rule applies to repeated restores, including another restore of the same backup.
+
 ### Checking migration versions before an image update
 
 The `migrateStep` Job is part of `pulumi up`; the command below is a separate, read-only check.
