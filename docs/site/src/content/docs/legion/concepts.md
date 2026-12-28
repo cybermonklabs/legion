@@ -800,9 +800,9 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 `when` is after the merge, which the owning architect adds before its acceptance.
 Legion keeps no second list.
 When merged work awaits verification, the controller can pause verification with `backlog` or
-`icebox`. The pause ends the issue's agent sessions and keeps the agreed checks. Setting the issue to
-`todo`, or moving it to any other status of the workflow, resumes verification; that other status
-stands.
+`icebox`. The pause ends the issue's agent sessions and keeps the agreed checks. A person's `todo`
+on the issue resumes verification, and so does the controller's `todo` on a child; a move to any
+other status of the workflow leaves verification paused.
 A session with a claim in the tree can change the Dispatch status within the workflow while
 verification stays paused.
 The daemon asks Dispatch for verified close when the checks pass or when the architect calls
@@ -817,7 +817,8 @@ For a closed child, Legion tells only the architect of the parent that owns the 
 The controller gets no copy and no alert.
 
 **New work on a closed issue.**
-A `todo` on a closed issue runs its tree again as a new generation, from its architect.
+A `todo` on a closed root runs its tree again as a new generation, from its architect, whether or not its work merged, unless Dispatch closed the root as verified.
+There a person's `todo`, also one after `backlog` or `icebox`, starts one [next change](#the-next-change) of the root.
 For a verified root, Legion applies the verified close and any retained failures or retractions before it acts on Dispatch's authorized reopen.
 The architect plans new work from the defects and requests Dispatch records.
 
@@ -968,9 +969,9 @@ Closing a root yourself
 from the Dispatch dashboard lingers the tree at once, children and all: your decision outranks
 that order. What a stop keeps is the conversation and whatever was pushed to the issue's branch: a
 workspace lives as long as the pod it was provisioned in, and the next pod provisions it again
-from that branch. Setting a done root back to `todo` starts one next change of it where its work
-merged, and runs its tree again as a new generation, from its architect, only where a person
-confirmed that its work never merged ([the close](#the-close)).
+from that branch. Setting a done root back to `todo` yourself starts one next change of it where
+Dispatch closed it as verified, and otherwise runs its tree again as a new generation, from its
+architect, whether or not its work merged ([the close](#the-close)).
 
 ## The retro after a close
 
@@ -1057,9 +1058,10 @@ architect that owns the issue reads it on the claim, and the controller reads it
 beside it.
 
 A restart, the root set to `backlog` and then to `todo` by a person or an operator, runs the whole
-tree over as a new generation where its work never
-merged, which is the move for a tree that must start from its architect. Where its work merged, the
-same pair starts one next change of the root ([the close](#the-close)).
+tree over as a new generation, whether or not its work merged, which is the move for a tree that
+must start from its architect. The exceptions are a root that Dispatch closed as verified, where a
+person's same pair starts one next change of it, and a root whose verification the controller
+paused, where a person's same pair resumes that verification ([the close](#the-close)).
 
 **The Dispatch claim of a session the daemon leaves behind.** A fresh session leaves the claim's
 old session behind, and so does a retry or any other start of the claim in a new session. The

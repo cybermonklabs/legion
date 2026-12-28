@@ -1223,7 +1223,15 @@ func NeedsRetainedListing(stored *record.Issue, summary intake.DispatchIssue) bo
 		return false
 	}
 	return stored.Status != summary.Status || stored.RepoChange != nil ||
-		summary.HandedOver && stored.Readmittable() || summary.RepositoryRead != nil || summary.RepositoryRefusal != ""
+		summary.HandedOver && stored.Readmittable() || summary.RepositoryRead != nil || summary.RepositoryRefusal != "" ||
+		listingMovesTodoChild(*stored, summary)
+}
+
+func listingMovesTodoChild(stored record.Issue, summary intake.DispatchIssue) bool {
+	if summary.Status != "todo" || summary.TodoMove() == 0 || stored.StoppedBy != "" || claim.IsTreeRoot(stored.Key, stored.Tree) {
+		return false
+	}
+	return stored.StrandedTodo() && stored.TodoMoveSeq == 0 || summary.HandedOver && !(stored.Status == "todo" && stored.HandedOver)
 }
 
 func (a *Admission) reconcileRetainedListings(ctx context.Context, tx pgx.Tx, listings map[string]heldSummary) ([]rankInput, error) {
@@ -1343,6 +1351,10 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		a.logUnprovenReadmission(ctx, *stored, summary)
 		return nil
 	}
+	if stored.StoppedBy != "" && !record.OutOfWorkflow(summary.Status) {
+		o.Status, o.HandedOver, o.Seq = stored.Status, stored.HandedOver, stored.LastDispatchSeq
+		return a.recordObservation(ctx, tx, *stored, o)
+	}
 	orphan, err := a.orphan(ctx, tx, *stored, summary.Status, handed)
 	if err != nil {
 		return err
@@ -1456,7 +1468,7 @@ func (a *Admission) unrecordedSummaryStale(ctx context.Context, tx pgx.Tx, summa
 }
 
 func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored record.Issue, observation intake.DispatchIssue) error {
-	if stored.Outdates(record.EventSeq, observation.Seq) {
+	if stored.Outdates(record.EventSeq, observation.Seq) && !workflow.DispatchResumeAtListedSeq(ctx, stored.Key, observation.Seq) {
 		return nil
 	}
 	if a.engine.TaskRootStatusWaitsForHistory(stored, observation) {
@@ -1578,12 +1590,20 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 			return err
 		}
 	}
+	if stored.DispatchStatus != "todo" || stored.TodoMoveSeq <= 0 {
+		// The write's own event, or a log that proves an earlier move where Dispatch already showed
+		// todo and the write committed nothing, re-admits the child; the issue reconcile reads that log.
+		a.logOnCommit(ctx, "admission hand-over left unproven: the record proves no move back to todo; the issue reconcile reads its Dispatch event log",
+			"issue", fact.Issue, "tree", fact.Tree, "recorded", stored.LastDispatchSeq)
+		a.engine.RereadOnCommit(ctx, fact.Issue)
+		return nil
+	}
 	pg.OnCommit(ctx, func() {
 		a.log.Info("admission hand-over", "issue", fact.Issue, "tree", fact.Tree, "linger", fact.Generation, "via", "outbox")
 	})
 	o := observed{
 		Title: stored.Title, Parent: deref(stored.Parent), Rank: stored.Rank, Priority: stored.Priority, Resolved: stored.Resolved, Ancestry: stored.Ancestry, Seq: stored.LastDispatchSeq,
-		ReadmittedSeq: stored.LastDispatchSeq,
+		ReadmittedSeq: stored.TodoMoveSeq, TodoMove: stored.TodoMoveSeq,
 	}
 	return a.readmitHanded(ctx, tx, *stored, o)
 }
@@ -1710,6 +1730,9 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	if err := a.engine.WriteIssue(ctx, tx, written); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
 	}
+	if err := a.carryOpenDefects(ctx, tx, stored.Key, stored.Generation); err != nil {
+		return err
+	}
 	if err := a.engine.EndOpenRetro(ctx, tx, stored, record.RetroEndTodo); err != nil {
 		return fmt.Errorf("end the open retro of re-admitted %s: %w", stored.Key, err)
 	}
@@ -1798,6 +1821,23 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		return err
 	}
 	return a.engine.ClearTreeGeneration(ctx, tx, stored.Tree, oldGeneration, a.now())
+}
+
+func (a *Admission) carryOpenDefects(ctx context.Context, tx pgx.Tx, key string, generation uint64) error {
+	open, err := a.store.OpenDefects(ctx, tx, key)
+	if err != nil {
+		return fmt.Errorf("read the open defects of re-admitted %s: %w", key, err)
+	}
+	ids := make([]int64, 0, len(open))
+	for _, defect := range open {
+		if defect.Kind == record.DefectKindRequest || defect.Kind == record.DefectKindDefect {
+			ids = append(ids, defect.ID)
+		}
+	}
+	if err := a.store.CarryDefects(ctx, tx, key, generation, "", ids); err != nil {
+		return fmt.Errorf("carry the open requests and defects of re-admitted %s to generation %d: %w", key, generation, err)
+	}
+	return nil
 }
 
 func (a *Admission) carriedGate(ctx context.Context, tx pgx.Tx, key string, gate record.DesignGate) (*record.DesignGate, error) {
@@ -3288,7 +3328,7 @@ func (a *Admission) returnOwedMembers(ctx context.Context, tx pgx.Tx, root recor
 	if err := a.startMidPhaseMembers(ctx, tx, root, issues, owedRows, carriedSlot, now); err != nil {
 		return err
 	}
-	if err := a.reenterStrandedChildren(ctx, tx, root, issues); err != nil {
+	if err := a.rereadStrandedChildren(ctx, tx, root, issues); err != nil {
 		return err
 	}
 	if !root.MembersOwed {
@@ -3948,7 +3988,13 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 	return finished, nil
 }
 
-func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, candidate record.Issue, issues []record.Issue) error {
+const strandedChildRereadLine = "admission: a tree's return re-enters no stranded child on the move its record stored; the issue reconcile reads its Dispatch event log for the move that opened its current todo"
+
+// rereadStrandedChildren re-enters no child the tree left at done with status todo on the move its
+// record holds: the child can have left todo and come back in events the daemon missed, and only its
+// Dispatch event log tells. Its issue reconcile reads that log, and the listing re-enters a child
+// whose record proves no move (TodoMoveSeq 0) on the move the log proves.
+func (a *Admission) rereadStrandedChildren(ctx context.Context, tx pgx.Tx, candidate record.Issue, issues []record.Issue) error {
 	for _, child := range issues {
 		if child.Key == candidate.Key || child.Tree != candidate.Tree {
 			continue
@@ -3956,9 +4002,11 @@ func (a *Admission) reenterStrandedChildren(ctx context.Context, tx pgx.Tx, cand
 		if child.Status != "todo" || child.Phase != phase.Done || child.StoppedBy != "" {
 			continue
 		}
-		if err := a.engine.ReenterChild(ctx, tx, child, workflow.RecordedFact(child)); err != nil {
-			return fmt.Errorf("re-enter stranded child %s: %w", child.Key, err)
+		if err := a.store.ForgetTodoMove(ctx, tx, child.Key); err != nil {
+			return fmt.Errorf("leave stranded child %s to its issue reconcile: %w", child.Key, err)
 		}
+		a.logOnCommit(ctx, strandedChildRereadLine, "issue", child.Key, "tree", candidate.Tree, "recorded", child.LastDispatchSeq, "stored", child.TodoMoveSeq)
+		a.engine.RereadOnCommit(ctx, child.Key)
 	}
 	return nil
 }

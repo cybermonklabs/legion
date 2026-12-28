@@ -181,7 +181,10 @@ When its last check closes, the issue's ordinary close removes any remaining pod
   an earlier one does not queue it. An approval that Legion applies after the issue's status
   changed again (it reached Legion late, or the operator replayed it) does not queue the issue
   either: set it to `todo`. The tree starts over as a new generation, from its architect, whether
-  or not its work merged; Legion reads no merge from GitHub to decide it. The `todo` resumes that
+  or not its work merged; Legion reads no merge from GitHub to decide it. The exceptions are a root
+  that Dispatch closed as verified, where your `todo`, also one after `backlog` or `icebox`, starts
+  one [next change](/legion/legion/concepts/#the-next-change) of it, and a root whose verification
+  the controller paused, where your `todo` resumes that verification (below). The `todo` resumes that
   issue only: each issue the stop reached beneath it waits for its own `todo`.
 - **To close it without a change**, tell the architect at the design gate that no change is needed;
   it closes the issue with that reason. You can also close the issue yourself from the dashboard.
@@ -195,8 +198,8 @@ gets the reason.
 An authorized status change stands, including while the issue is in `verifying`. Moving a running
 issue to `done`, `backlog`, `icebox` or `triage` stops its workflow. The controller can pause
 verification with `backlog` or `icebox` without discarding the agreed checks. Move the issue to
-`todo`, or to another status in the workflow, to resume the same verification with that Dispatch
-status.
+`todo` to resume the same verification; the controller's own `todo` resumes it only on a child. A
+move to another status in the workflow leaves verification paused.
 
 ## What each status means
 

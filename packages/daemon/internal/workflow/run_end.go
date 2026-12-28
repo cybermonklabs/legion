@@ -31,6 +31,8 @@ type factRuns struct {
 	slotStarts          []string
 	backward            map[string]string
 	taskPullObservation string
+	listedResumeIssue   string
+	listedResumeSeq     int64
 }
 
 type afterStart struct {
@@ -88,6 +90,11 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 func DispatchParentChangedInFact(ctx context.Context) bool {
 	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
 	return runs != nil && runs.parentChanged
+}
+
+func DispatchResumeAtListedSeq(ctx context.Context, key string, seq int64) bool {
+	runs, _ := ctx.Value(factRunsKey{}).(*factRuns)
+	return runs != nil && seq > 0 && runs.listedResumeIssue == key && runs.listedResumeSeq == seq
 }
 
 func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {

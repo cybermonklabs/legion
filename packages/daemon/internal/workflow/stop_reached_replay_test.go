@@ -242,6 +242,27 @@ func TestAStopFromAnotherProjectAppliesOnceAcrossReplay(t *testing.T) {
 		r.stands("after a stop of the second source made after its resume, older than the first source's", replayOther,
 			map[string]int{replaySource: 1, replayOther: 1}, map[string]int64{replaySource: 5, replayOther: 4})
 	})
+	t.Run("a held recipient Dispatch now shows done takes no receipt of a later stop", func(t *testing.T) {
+		t.Parallel()
+		r := newReplayRig(t)
+		r.mustDeliver(3)
+		r.applied("after the first stop", true, 1, 3)
+		mirrorChild(t, r.pool, replayMember, xprojRoot, record.DoneStatus, r.seq+1)
+		var rows []record.DispatchIssueRow
+		seedRecord(t, r.pool, func(tx pgx.Tx) error {
+			var err error
+			rows, err = record.NewStore().DispatchIssuesOf(t.Context(), tx, []string{replayMember})
+			return err
+		})
+		if got := issueRecord(t, r.pool, replayMember); got.StoppedBy != replaySource || len(rows) != 1 || rows[0].Status != record.DoneStatus ||
+			rows[0].Seq <= got.LastDispatchSeq {
+			t.Fatalf("premise: %s stopped by %q at %d, mirror rows %+v; want the mark of %s kept and a newer mirror row at done",
+				replayMember, got.StoppedBy, got.LastDispatchSeq, rows, replaySource)
+		}
+		r.mustDeliverBy(replayOther, 4)
+		r.stands("after another source's stop of the recipient Dispatch now shows done", replaySource,
+			map[string]int{replaySource: 1, replayOther: 0}, map[string]int64{replaySource: 3})
+	})
 	t.Run("a stop with no source sequence", func(t *testing.T) {
 		t.Parallel()
 		r := newReplayRig(t)
@@ -338,18 +359,28 @@ func (r *replayRig) ends(key string) int {
 	return len(superviseRowsOf(r.t, r.pool, key, "end_session"))
 }
 
-func TestAStopFromAnotherProjectWalksBeneathARecipientItDoesNotStop(t *testing.T) {
+// Dispatch sends its own notice of a stop to every open descendant of the stopped issue (TREE option
+// B), so a received stop walks beneath no recipient it does not leave: one this project does not
+// record, or one another stop holds. A walk there would stop, on a replay, work opened beneath since
+// the stop. Each open issue beneath is stopped by its own notice, once.
+func TestAStopFromAnotherProjectWalksBeneathNoRecipientItDoesNotLeave(t *testing.T) {
 	t.Parallel()
 	t.Run("a recipient this project does not record", func(t *testing.T) {
 		t.Parallel()
 		r := newBeneathRig(t, false)
 		r.mustDeliverTo(beneathRecipient, replaySource, 3)
-		released := r.holds("after the stop of the unrecorded issue above it", beneathRoot, replaySource, 0, true)
+		r.holds("after the stop of the unrecorded issue above it", beneathRoot, "", 0, false)
 		r.holds("after the stop of the unrecorded issue above it", beneathClosed, "", 0, false)
+		r.fenceAnswered()
 
+		r.mustDeliverTo(beneathRoot, replaySource, 3)
+		released := r.holds("after its own notice of the same stop", beneathRoot, replaySource, 0, true)
 		r.resumeRoot(beneathRoot, beneathClosed)
+		ends := r.ends(beneathRoot)
 		r.mustDeliverTo(beneathRecipient, replaySource, 3)
-		r.holds("after its own todo and the stop's replay under another delivery", beneathRoot, "", released, false)
+		r.mustDeliverTo(beneathRoot, replaySource, 3)
+		r.holds("after its own todo and the replay of both notices", beneathRoot, "", released, false)
+		r.noNewEnds("after its own todo and the replay of both notices", beneathRoot, ends)
 	})
 	t.Run("a recipient another stop holds", func(t *testing.T) {
 		t.Parallel()
@@ -359,20 +390,26 @@ func TestAStopFromAnotherProjectWalksBeneathARecipientItDoesNotStop(t *testing.T
 		root := r.holds("after the first stop", beneathRoot, replaySource, 0, true)
 		r.resumeRoot(beneathRoot, beneathClosed)
 
+		ends := r.ends(beneathRoot)
 		r.mustDeliverTo(beneathRecipient, replayOther, 4)
-		root = r.holds("after a second project's stop", beneathRoot, replayOther, root, true)
-		r.holds("after a second project's stop", beneathRecipient, replaySource, recipient, false)
-		r.holds("after a second project's stop", beneathClosed, "", 0, false)
+		r.holds("after a second project's stop of the held recipient", beneathRoot, "", root, false)
+		r.noNewEnds("after a second project's stop of the held recipient", beneathRoot, ends)
+		r.holds("after a second project's stop of the held recipient", beneathRecipient, replaySource, recipient, false)
+		r.holds("after a second project's stop of the held recipient", beneathClosed, "", 0, false)
 
+		r.mustDeliverTo(beneathRoot, replayOther, 4)
+		root = r.holds("after its own notice of the second stop", beneathRoot, replayOther, root, true)
 		r.resumeRoot(beneathRoot, beneathClosed)
 		r.mustDeliverTo(beneathRecipient, replayOther, 4)
+		r.mustDeliverTo(beneathRoot, replayOther, 4)
 		r.holds("after its own todo and the second stop's replay", beneathRoot, "", root, false)
 	})
 	t.Run("recipient becomes recorded before replay", func(t *testing.T) {
 		t.Parallel()
 		r := newBeneathRig(t, false)
 		r.mustDeliverTo(beneathRecipient, replaySource, 3)
-		released := r.holds("after the stop of the unrecorded issue above it", beneathRoot, replaySource, 0, true)
+		r.mustDeliverTo(beneathRoot, replaySource, 3)
+		released := r.holds("after its own notice of the stop", beneathRoot, replaySource, 0, true)
 		r.resumeRoot(beneathRoot, beneathClosed)
 		liveRootOf(t, r.pool, beneathRecipient, 0)
 		ends := r.ends(beneathRoot)
@@ -383,8 +420,8 @@ func TestAStopFromAnotherProjectWalksBeneathARecipientItDoesNotStop(t *testing.T
 	t.Run("a stop with no source sequence that names an unrecorded issue", func(t *testing.T) {
 		t.Parallel()
 		r := newBeneathRig(t, false)
-		if err := r.deliverTo(beneathRecipient, replaySource, 0); err == nil {
-			t.Fatalf("the stop of %s with no source sequence was applied without an error, want it refused", beneathRecipient)
+		if err := r.deliverTo(beneathRecipient, replaySource, 0); err != nil {
+			t.Fatalf("the stop of %s with no source sequence = %v, want it taken as a stop of nothing here", beneathRecipient, err)
 		}
 		r.holds("after a stop with no source sequence", beneathRoot, "", 0, false)
 		r.fenceAnswered()

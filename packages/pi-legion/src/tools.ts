@@ -953,10 +953,10 @@ export function createLegionTool(deps: {
         "  - `released` lists children Legion accepted. `started` lists those that started during the call. `held` lists only those waiting on blockers. " +
         "Read the record if `released` names a child that neither `started` nor `held` lists.\n" +
         "- `rerun_child (issue)`: Return a child below you in your tree to `todo` after it leaves the workflow. " +
-        "A merged child starts a next change if Legion has its merge base and head. Register a plan for that change or let it use default steps. " +
-        "An unclosed child removed from the workflow, or one a person confirmed never merged, restarts with its newest plan or default steps. " +
+        "The child restarts in your tree as a new generation, whether or not its work merged; Legion reads no merge to decide it. " +
+        "It restarts with its newest plan or default steps. " +
         "Legion can retain an earlier plan if the restart would otherwise omit recorded work. " +
-        "Otherwise, Legion waits for the merge read before starting work. A child in another project or one still in the workflow cannot be rerun. " +
+        "A child in another project or one still in the workflow cannot be rerun. " +
         "On `ISSUE_CHANGED`, read the child and decide again if a different write changed it or is still in progress. " +
         "If Legion has not taken a Dispatch status change, wait until it does before deciding again.\n" +
         "- If a release or rerun reports that a write may have landed, read the child's status and decide again. It may already be `todo`.\n" +

@@ -41,6 +41,10 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		e.NeedsTaskRootReopen(*issue) && fact.Status != record.DoneStatus && !intake.TaskRootReopened(ctx, fact.Key, fact.Seq) {
 		return intake.Result{}, nil
 	}
+	listedMove := fact
+	listedMove.StatusChanged = fact.StatusChanged || fact.StatusMoveSeq == fact.Seq
+	listedResume := !e.taskSynchronize && fact.Seq == issue.LastDispatchSeq && issue.DispatchStatus == fact.Status &&
+		authorizedStoppedTodo(*issue, listedMove) && record.FirstDispatchEventAt(ctx, fact.Key, fact.Seq)
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
 		previousParent := ""
 		if issue.Parent != nil {
@@ -63,7 +67,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
-	if issue.Outdates(record.EventSeq, fact.Seq) {
+	if issue.Outdates(record.EventSeq, fact.Seq) && !listedResume {
 		return intake.Result{}, nil
 	}
 	if !fact.DaemonActor && !fact.ResolvedOnly {
@@ -126,7 +130,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	resumed := false
 	if issue.StoppedBy != "" {
-		if !e.taskSynchronize && authorizedStoppedTodo(*issue, fact) {
+		if listedResume || !e.taskSynchronize && authorizedStoppedTodo(*issue, fact) {
 			if _, err := e.store.ResumeStopped(ctx, tx, issue.Key); err != nil {
 				return intake.Result{}, err
 			}
@@ -153,7 +157,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		return intake.Result{}, nil
 	}
-	if !resumed && fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !(parkedVerificationRoot(*issue) && personMovesToTodo(*issue, fact)) {
+	// An authorized move back to todo is a move though the record already shows todo, as a todo kept
+	// while the issue was held leaves it, or an own write the record missed. On the native route the
+	// custody write cleared the stop on this same move (TodoMoveClearsStop): a child re-enters on it,
+	// and a root is left to admission, which re-admits it on that move. Kept status would record the
+	// move's sequence, and admission would read the fact as outdated.
+	moveBack := TodoMoveClearsStop(*issue, fact) || parkedVerificationRoot(*issue) && personMovesToTodo(*issue, fact)
+	if !resumed && fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !moveBack {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	if staleOwnEcho(fact) {
@@ -166,6 +176,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, err
 	}
 	if record.OutOfWorkflow(fact.Status) {
+		if fact.Status != record.DoneStatus && ClosedHere(*issue) {
+			// A park of an issue whose run ended at its close reopens it outside the workflow: no run
+			// remains for a stop to hold, and a mark would change how it can resume. It stays done here
+			// and records only Dispatch's status, so a later stop that reaches it while Dispatch shows it
+			// open marks it then. Each open issue beneath takes its own notice of this park.
+			return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+		}
 		ownClose := fact.Status == record.DoneStatus && fact.DaemonActor
 		drop := e.store.DropStatusWrites
 		if ownClose {
@@ -213,6 +230,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	}
 	if fact.Status == "todo" && !claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return intake.Result{}, e.ReenterChild(ctx, tx, *issue, fact)
+	}
+	if listedResume && resumed {
+		runs, err := factRunsOf(ctx)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		runs.listedResumeIssue, runs.listedResumeSeq = issue.Key, fact.Seq
 	}
 	return intake.Result{}, nil
 }
@@ -306,14 +330,23 @@ func controllerStatusWrite(fact intake.DispatchIssue) bool {
 	return fact.ControllerMove() || fact.ControllerStatusMove
 }
 
-// authorizedStoppedTodo is a todo that clears a stop: a person's own move, the daemon's own move a
-// person asked for (the approval write the outbox matched to the person's current approval of the
-// root's primary spec), or the controller's move of a child. The status-move clause is the same for
-// each, so a person's edit that only carries an earlier move's status and sequence stays refused.
-func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
-	return issue.StoppedBy != "" && fact.Status == "todo" && !fact.Observed && fact.OutdatedBy == 0 && !staleOwnEcho(fact) &&
+// TodoMoveClearsStop is an authorized move of issue back to todo: the issue's own status change to
+// todo, or the daemon's own write that proves that move, by a person, by the daemon for a person who
+// asked (the approval write the outbox matched to the person's current approval of the root's
+// primary spec), or by the controller for a child. A retitle, label or other edit while at todo is
+// none. The native custody write clears a stop only on such a move, and the workflow re-enters a
+// child on it though the record already shows todo, so a stop the custody write clears re-enters.
+func TodoMoveClearsStop(issue record.Issue, fact intake.DispatchIssue) bool {
+	return fact.Status == "todo" && !fact.Observed && fact.OutdatedBy == 0 && !staleOwnEcho(fact) &&
 		(fact.StatusChanged || statusMoved(&issue, fact)) &&
 		(fact.DispatchUser() != "" || fact.PersonAskedOwnStatus() || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
+}
+
+// authorizedStoppedTodo is a todo that clears a stop: an authorized move back to todo of a stopped
+// issue. The status-move clause is the same for each mover, so a person's edit that only carries an
+// earlier move's status and sequence stays refused.
+func authorizedStoppedTodo(issue record.Issue, fact intake.DispatchIssue) bool {
+	return issue.StoppedBy != "" && TodoMoveClearsStop(issue, fact)
 }
 
 // StoppedTodoEvent identifies a decoded Dispatch event of a stopped issue that resumes it when its
@@ -503,4 +536,10 @@ func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue recor
 	}
 	e.logOnCommit(ctx, "workflow: rejected stale hand-over event", "issue", issue.Key, "tree", handover.Tree, "linger", handover.Generation)
 	return true, nil
+}
+
+// ClosedHere says whether this daemon records the issue closed with its run ended: done, at done,
+// and not a root whose tree still lingers.
+func ClosedHere(issue record.Issue) bool {
+	return issue.Phase == phase.Done && issue.Status == record.DoneStatus && !issue.Lingers()
 }

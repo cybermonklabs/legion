@@ -2497,7 +2497,8 @@ decide again, and run the command with the new `last_seq`. An issue of another D
 refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is written.
 
 A root in `icebox` stops its tree: its agents stop and the slots its issues held go to the next issues in line.
-`todo` admits a labelled root in `icebox` again: as one next change of it where its work merged, and as a new generation that starts from its architect where its work never merged ([The close](/legion/legion/concepts/#the-close)).
+`todo` admits a labelled root in `icebox` again as a new generation that starts from its architect, whether or not its work merged.
+The exceptions are a root that Dispatch closed as verified, where a person's `todo` starts one next change of it, and a root whose verification the controller paused, where a person's `todo` resumes that verification ([The close](/legion/legion/concepts/#the-close)).
 
 ## Confirm the release of a pod no reader can read
 

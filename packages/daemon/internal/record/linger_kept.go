@@ -2,6 +2,7 @@ package record
 
 import (
 	"context"
+	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -46,4 +47,30 @@ func LingerCheckWorkers(ctx context.Context, store Store, tx pgx.Tx, issue Issue
 		}
 	}
 	return workers, nil
+}
+
+func SpareThroughLinger(ctx context.Context, tx pgx.Tx, root Issue, keys []string) error {
+	for _, key := range keys {
+		if _, err := tx.Exec(ctx, `insert into linger_spared (issue, root, generation) values ($1, $2, $3) on conflict do nothing`,
+			key, root.Key, int64(root.Generation)); err != nil {
+			return fmt.Errorf("keep %s running through the linger of %s at generation %d: %w", key, root.Key, root.Generation, err)
+		}
+	}
+	return nil
+}
+
+func SparedThroughLinger(ctx context.Context, tx pgx.Tx, root Issue) (map[string]bool, error) {
+	rows, err := tx.Query(ctx, `select issue from linger_spared where root = $1 and generation = $2`, root.Key, int64(root.Generation))
+	if err != nil {
+		return nil, fmt.Errorf("read the members the linger of %s at generation %d leaves running: %w", root.Key, root.Generation, err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the members the linger of %s at generation %d leaves running: %w", root.Key, root.Generation, err)
+	}
+	spared := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		spared[key] = true
+	}
+	return spared, nil
 }

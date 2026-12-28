@@ -251,6 +251,15 @@ test("the Legion tool tells a planner how to link subordinate plan tasks before 
   );
 });
 
+test("the Legion tool tells an architect that a rerun child restarts whether or not its work merged", () => {
+  const { description } = toolFor(claimSession("architect"));
+  expect(description).toContain(
+    "The child restarts in your tree as a new generation, whether or not its work merged; Legion reads no merge to decide it."
+  );
+  expect(description).not.toContain("merge read");
+  expect(description).not.toContain("never merged");
+});
+
 test("the schema exposed to Oh My Pi includes the phase operation fields", () => {
   const schema = z.toJSONSchema(toolFor(claimSession("implementer")).parameters as z.ZodType);
   const fields = Object.keys(schema.properties ?? {});

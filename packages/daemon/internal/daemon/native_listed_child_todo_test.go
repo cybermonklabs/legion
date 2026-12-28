@@ -37,7 +37,11 @@ func newListedTodoRig(t *testing.T, mover dispatch.Actor, fields map[string]any)
 		Parent: &parent, Phase: phase.Done, Generation: 1, Status: "backlog", DispatchStatus: "in_progress", Rank: "B",
 		LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 	seedCatchUp(t, w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		_, err := records.MarkStopped(ctx, tx, []string{writeChild}, writeRoot)
+		if _, err := records.MarkStopped(ctx, tx, []string{writeChild}, writeRoot); err != nil {
+			return err
+		}
+		// The child applied its log through 1, its notice of writeRoot's stop, which holds it there.
+		_, err := records.HoldStopSeq(ctx, tx, writeChild, writeRoot, 1)
 		return err
 	})
 	w.engine.UseTaskSynchronize()

@@ -190,14 +190,27 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 	return nil
 }
 
+// ForgetTodoMove leaves the issue's current todo with no proven move (todo_move_seq 0), which the
+// upsert's greatest() cannot do while the issue stays at todo, so its next listing reads that move
+// from the issue's Dispatch event log.
+func (s *Postgres) ForgetTodoMove(ctx context.Context, tx pgx.Tx, key string) error {
+	tag, err := tx.Exec(ctx, "update issues set todo_move_seq = 0 where key = $1 and todo_move_seq <> 0", key)
+	if err != nil {
+		return fmt.Errorf("forget the move back to todo of %s: %w", key, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 // MarkStopped records which issue stopped each target that has no stop source yet.
 func (s *Postgres) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error) {
 	return writeIssueStopSource(ctx, tx, keys, "", by)
 }
 
-// ResumeStopped clears the stop of the explicitly resumed issue.
+// ResumeStopped clears the stop of the explicitly resumed issue, and with it the sequence of the
+// event that held it (HoldStopSeq).
 func (s *Postgres) ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]string, error) {
-	tag, err := tx.Exec(ctx, `update issues set stopped_by = '' where key = $1 and stopped_by <> ''`, key)
+	tag, err := tx.Exec(ctx, `update issues set stopped_by = '', stop_seq = 0 where key = $1 and stopped_by <> ''`, key)
 	if err != nil {
 		return nil, fmt.Errorf("clear the stop source of %s: %w", key, err)
 	}
@@ -208,8 +221,24 @@ func (s *Postgres) ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]
 	return []string{key}, nil
 }
 
+// HoldStopSeq records seq, the sequence in key's own Dispatch event log of the stop event of by that
+// holds key, while by holds it: by's own stop event where key is by, else key's own issue.stopped
+// notice of by's stop. It never lowers the sequence it holds. A todo of key clears the hold only
+// when it is later than that event (record.Issue.TodoClearsHold).
+func (s *Postgres) HoldStopSeq(ctx context.Context, tx pgx.Tx, key, by string, seq int64) (bool, error) {
+	if seq <= 0 {
+		return false, fmt.Errorf("record the stop of %s by %s: the event carries no sequence of %s's own log", key, by, key)
+	}
+	tag, err := tx.Exec(ctx, `update issues set stop_seq = $3 where key = $1 and stopped_by = $2 and stop_seq < $3`, key, by, seq)
+	if err != nil {
+		return false, fmt.Errorf("record the stop of %s by %s at its own %d: %w", key, by, seq, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return tag.RowsAffected() != 0, nil
+}
+
 func writeIssueStopSource(ctx context.Context, tx pgx.Tx, keys []string, previous, source string) ([]string, error) {
-	rows, err := tx.Query(ctx, `update issues set stopped_by = $3
+	rows, err := tx.Query(ctx, `update issues set stopped_by = $3, stop_seq = 0
 		where key = any($1::text[]) and stopped_by = $2 returning key`, keys, previous, source)
 	if err != nil {
 		return nil, fmt.Errorf("change the stop source of %d issues from %q to %q: %w", len(keys), previous, source, err)

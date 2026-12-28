@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -216,6 +217,48 @@ func withTestIDs(payload map[string]string, repo string, number int) map[string]
 		filled["pull_request_id"] = strconv.FormatInt(testPullRequestID(repo, number), 10)
 	}
 	return filled
+}
+
+// recordTestRepositoryIDs records the fixtures' GitHub id of each of repos (testRepositoryID) for
+// every project that names it, as its default repository or as an issue's own, the way the
+// production repository read records it (recordProjectRepositoryIDs). Call it after the projects
+// and issues that name the repository are stored.
+func recordTestRepositoryIDs(t *testing.T, ctx context.Context, pool *store.Pool, repos ...string) {
+	t.Helper()
+	for _, repo := range repos {
+		if err := recordProjectRepositoryIDs(ctx, pool, repo, testRepositoryID(repo)); err != nil {
+			t.Fatalf("record the GitHub id of %s: %v", repo, err)
+		}
+	}
+}
+
+// withTestHeadIDs gives head the fixtures' GitHub ids of its pull request where it names none
+// (testRepositoryID, testPullRequestID): every production writer of a head row has them from
+// GitHub's read or the listener's envelope. An id the head names stays its own.
+func withTestHeadIDs(head PullRequestHead) PullRequestHead {
+	if head.PullRepositoryID == 0 {
+		head.PullRepositoryID = testRepositoryID(head.Repo)
+	}
+	if head.PullRequestID == 0 {
+		head.PullRequestID = testPullRequestID(head.Repo, head.Number)
+	}
+	return head
+}
+
+// withTestFactIDs gives facts the fixtures' GitHub ids of the pull request where they name none,
+// as GitHub's read and the listener's envelope give them (payloadFacts, envelopePullIdentity). The
+// pull's own id needs its number (facts.pull); the repository's needs only facts.Repo.
+func withTestFactIDs(facts attributionFacts) attributionFacts {
+	if facts.Repo == "" {
+		return facts
+	}
+	if facts.ids.repositoryID == 0 {
+		facts.ids.repositoryID = testRepositoryID(facts.Repo)
+	}
+	if facts.ids.pullID == 0 && facts.pull.Number > 0 {
+		facts.ids.pullID = testPullRequestID(cmp.Or(facts.pull.Repo, facts.Repo), facts.pull.Number)
+	}
+	return facts
 }
 
 func seedDeliveryProject(t *testing.T, ctx context.Context, pool *store.Pool) {

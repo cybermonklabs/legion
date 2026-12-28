@@ -3,6 +3,8 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -27,6 +29,12 @@ type nativeStopBoard struct {
 func (b *nativeStopBoard) IssueEvent(_ context.Context, _ string, id int64) (json.RawMessage, bool, error) {
 	raw, found := b.events[id]
 	return raw, found, nil
+}
+
+// EventsPage serves the events stored on issue after `after` in sequence order, as Dispatch does, so
+// the issue worker's read of a history it missed runs here as in production.
+func (b *nativeStopBoard) EventsPage(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
+	return storedEventsPage(issue, after, slices.Collect(maps.Values(b.events)))
 }
 
 func (b *nativeStopBoard) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
@@ -113,7 +121,11 @@ func TestTheNativeRouteClearsAStopOnlyForTheCurrentPrimarySpecApproval(t *testin
 			if !tc.writes {
 				seq++
 			}
+			// The board is the root's Dispatch log: the person's own backlog at 2 that holds it, and the
+			// daemon's todo. The issue worker reads the backlog's sequence from it (the generic stop above
+			// records none), and the todo after it clears the stop.
 			board := &nativeStopBoard{events: map[int64]json.RawMessage{
+				1002:       nativeStatusMove(key, 2, dispatch.Actor{Kind: "user", ID: person}, "backlog", nil),
 				1000 + seq: nativeStatusMove(key, seq, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, "todo", nil),
 			}}
 			queue := nativeStopQueue(t, pool, records, board)
