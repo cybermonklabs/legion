@@ -174,12 +174,11 @@ func (c baseConn) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, e
 	if err != nil {
 		return nil, err
 	}
-	fence, _ := ctx.Value(fenceStepKey{}).(BeforeCommit)
-	steps := beforeCommitOf(ctx)
-	if !poolguard.Tracked(ctx) && fence == nil && steps == nil {
+	beforeCommit := beforeCommitOf(ctx)
+	if !poolguard.Tracked(ctx) && beforeCommit == nil {
 		return tx, nil
 	}
-	return &trackedTx{Tx: tx, release: poolguard.Hold(ctx), fence: fence, steps: steps}, nil
+	return &trackedTx{Tx: tx, release: poolguard.Hold(ctx), beforeCommit: beforeCommit}, nil
 }
 
 func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
@@ -2045,8 +2044,7 @@ func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, erro
 // (WithFenceStep), the request-write steps (WithBeforeRequestWriteCommit), and the ordinary steps
 // (WithBeforeCommit), the keyed layer's commit mark among them. A ReadSnapshot takes none of them.
 // After an error no COMMIT is sent and no later step runs, and Commit returns the error wrapped in
-// a *BeforeCommitError. A caller that set a call with WithStepRefused is handed the error first,
-// before the rollback.
+// a *BeforeCommitError.
 type BeforeCommit func(ctx context.Context, tx pgx.Tx) error
 
 // BeforeCommitError is the failure of a transaction's BeforeCommit step: the transaction rolled
@@ -2065,12 +2063,13 @@ func (e *BeforeCommitError) Unwrap() error { return e.Err }
 type beforeCommitKey struct{}
 type beforeRequestWriteCommitKey struct{}
 
-// beforeCommitOf is the step BeginTx installs on a transaction opened under ctx: its request-write
-// steps, in installation order, then its ordinary steps, in installation order.
+// beforeCommitOf is the step BeginTx installs on a transaction opened under ctx: the Legion fence's
+// (WithFenceStep), then its request-write steps, in installation order, then its ordinary steps, in
+// installation order.
 func beforeCommitOf(ctx context.Context) BeforeCommit {
 	ordinary, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
 	requestWrite, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
-	return chainBeforeCommit(requestWrite, ordinary)
+	return chainBeforeCommit(FenceStepOf(ctx), chainBeforeCommit(requestWrite, ordinary))
 }
 
 func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
@@ -2135,27 +2134,22 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(WithoutRequestWriteCommit(ctx), beforeCommitKey{}, BeforeCommit(nil))
 }
 
+// trackedTx clears the caller's mark however the transaction ends, and takes the caller's
+// BeforeCommit step before it commits. Callers commit and then run a deferred rollback; the
+// release absorbs that second call. Either part may be absent: a context the pool does not track
+// has no mark, and one with no step commits as it is.
 type trackedTx struct {
 	pgx.Tx
-	release func()
-	fence   BeforeCommit
-	steps   BeforeCommit
+	release      func()
+	beforeCommit BeforeCommit
 }
 
 func (t *trackedTx) Commit(ctx context.Context) error {
 	defer t.end()
-	if (t.fence != nil || t.steps != nil) && t.Tx.Conn().PgConn().TxStatus() == 'T' {
-		for _, step := range [...]BeforeCommit{t.fence, t.steps} {
-			if step == nil {
-				continue
-			}
-			if err := step(ctx, t.Tx); err != nil {
-				if refused, _ := ctx.Value(stepRefusedKey{}).(func(error)); refused != nil {
-					refused(err)
-				}
-				_ = t.Tx.Rollback(ctx)
-				return &BeforeCommitError{Err: err}
-			}
+	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
+		if err := t.beforeCommit(ctx, t.Tx); err != nil {
+			_ = t.Tx.Rollback(ctx)
+			return &BeforeCommitError{Err: err}
 		}
 	}
 	return t.Tx.Commit(ctx)
