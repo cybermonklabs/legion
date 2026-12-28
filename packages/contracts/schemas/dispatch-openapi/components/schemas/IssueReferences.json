@@ -1,5 +1,8 @@
 {
   "properties": {
+    "graph": {
+      "$ref": "#/components/schemas/IssueReferenceGraphRead"
+    },
     "linked_from": {
       "items": {
         "$ref": "#/components/schemas/ReferenceLink"
