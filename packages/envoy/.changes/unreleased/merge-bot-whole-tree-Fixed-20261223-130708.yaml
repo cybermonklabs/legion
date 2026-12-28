@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  The merge bot uses the paths named by a failed whole-tree test instead of
-  blaming unrelated changes. It leaves out failures an existing run on the
-  exact base already shows, and records the base runs with the staging push.
-time: 2026-12-23T13:07:08Z
-custom:
-  Issue: INFRA-7964
