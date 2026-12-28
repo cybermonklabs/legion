@@ -228,7 +228,6 @@ func (w *authWire) admitted(t *testing.T, nc *nats.Conn) *jwt.UserClaims {
 	return user
 }
 
-// login is the hub's request for nc and the user the service answered it with.
 func (w *authWire) login(t *testing.T, nc *nats.Conn) (*jwt.AuthorizationRequestClaims, *jwt.UserClaims) {
 	t.Helper()
 	serverID := nc.ConnectedServerId()

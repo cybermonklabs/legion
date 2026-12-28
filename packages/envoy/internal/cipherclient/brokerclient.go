@@ -601,7 +601,9 @@ func (c *Client) tradeHeld(ctx context.Context) (*Token, error) {
 	case ctx.Err() == nil:
 		if held := c.held.Load(); held != nil && held.PathProblem == PathTryAgain {
 			later := *held
-			later.renewsAt = c.now().Add(PathAskEvery)
+			if later.renewsAt = c.now().Add(PathAskEvery); later.renewsAt.After(later.Expiry) {
+				later.renewsAt = later.Expiry
+			}
 			c.held.Store(&later)
 		}
 	}

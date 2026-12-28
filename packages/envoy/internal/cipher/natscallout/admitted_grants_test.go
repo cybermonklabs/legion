@@ -61,8 +61,6 @@ type admittedGrant struct {
 	grant natsgrant.Permissions
 }
 
-// everyAdmittedGrant is each grant this service admits for every kind with a grant at the hub
-// (hubServiceKinds), the operator's under each phase of the hold row, and a session's.
 func everyAdmittedGrant(t *testing.T) []admittedGrant {
 	t.Helper()
 	var admitted []admittedGrant

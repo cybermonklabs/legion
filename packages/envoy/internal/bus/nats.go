@@ -102,6 +102,7 @@ type connectOpts struct {
 	closedHook                  func()
 	closeSettleBound            time.Duration
 	credential                  nats.Option
+	notConnected                func(error)
 	clock                       clock.Clock
 	dialClock                   clock.Clock
 	reconnectWait               time.Duration
@@ -351,6 +352,7 @@ type Client struct {
 	name                        string
 	logger                      *slog.Logger
 	connectionSettings          nats.Option
+	notConnected                func(error)
 	dialer                      *socks5Dialer
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
@@ -510,7 +512,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 	settings := opts.connectionSettings(credential)
 	lines := newCallbackLines(opts.logger, name)
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{}, opts.reconnectErrClock)
+		return connectWithContext(context.Background(), lines, name, dialled, allOf(settings, first), dialer, opts.dialClock, connectCallbacks{notConnected: opts.notConnected}, opts.reconnectErrClock)
 	}
 	if opts.background {
 		return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, dial, nil, nil)
@@ -605,6 +607,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		urls:                        urls,
 		name:                        connectionName(opts.name),
 		connectionSettings:          settings,
+		notConnected:                opts.notConnected,
 		dialer:                      dialer,
 		publishAcknowledgementClock: opts.publishAcknowledgementClock,
 		reconnectErrClock:           opts.reconnectErrClock,

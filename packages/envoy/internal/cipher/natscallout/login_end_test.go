@@ -4,16 +4,25 @@ package natscallout
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/nats-io/jwt/v2"
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -132,6 +141,93 @@ func TestALoginNeedsTimeLeftAfterTheHubsRequest(t *testing.T) {
 	}
 }
 
+// TestTheServiceTakesAHubRequestThatNamesNoTime runs a server without a callout: one that has it denies
+// every client the request that the test sends.
+func TestTheServiceTakesAHubRequestThatNamesNoTime(t *testing.T) {
+	t.Parallel()
+	now := time.Now().Truncate(time.Second)
+	keys := testnats.NewCalloutKeys(t)
+	seed, key := testnats.User(t)
+	_, url := testnats.StartConfig(t, testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: keys.ServicePublic, Publish: []string{authReplies}, Subscribe: []string{authSubject}},
+		testnats.StaticUser{NKey: key, Publish: []string{authSubject}, Subscribe: []string{authReplies}},
+	), nil, false)
+	grant, err := natsgrant.Session("ses_a")
+	require.NoError(t, err)
+	startService(t, url, keys, Deps{Now: func() time.Time { return now }}, func(context.Context, Deps, []config.NATSService, Request) (Decision, error) {
+		return Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(10 * time.Minute)}, nil
+	})
+	hub, err := testnats.ConnectSeed(t, url, seed)
+	require.NoError(t, err)
+	defer hub.Close()
+	const answers = "$SYS._INBOX.example"
+	replies, err := hub.SubscribeSync(answers)
+	require.NoError(t, err)
+
+	user, err := nkeys.CreateUser()
+	require.NoError(t, err)
+	server, err := nkeys.CreateServer()
+	require.NoError(t, err)
+	curve, err := nkeys.CreateCurveKeys()
+	require.NoError(t, err)
+	public := func(key nkeys.KeyPair) string {
+		name, err := key.PublicKey()
+		require.NoError(t, err)
+		return name
+	}
+	for name, timed := range map[string]bool{"with its time": true, "without its time": false} {
+		t.Run(name, func(t *testing.T) {
+			claims := jwt.NewAuthorizationRequestClaims(public(user))
+			claims.UserNkey = public(user)
+			claims.Server.ID = public(server)
+			claims.Audience = "nats-authorization-request"
+			claims.Expires = now.Add(time.Hour).Unix()
+			encoded, err := claims.Encode(server)
+			require.NoError(t, err)
+			if !timed {
+				encoded = withoutItsTime(t, encoded, server)
+			}
+			decoded, err := jwt.DecodeAuthorizationRequestClaims(encoded)
+			require.NoError(t, err)
+			require.Equal(t, timed, decoded.IssuedAt > 0, "the control: the request names a time")
+			sealed, err := curve.Seal([]byte(encoded), keys.XKeyPublic)
+			require.NoError(t, err)
+			require.NoError(t, hub.PublishMsg(&nats.Msg{Subject: authSubject, Reply: answers, Data: sealed, Header: nats.Header{serverXKeyHeader: {public(curve)}}}))
+			reply, err := replies.NextMsgWithContext(testwait.Context(t))
+			require.NoError(t, err)
+			opened, err := curve.Open(reply.Data, keys.XKeyPublic)
+			require.NoError(t, err)
+			answer, err := jwt.DecodeAuthorizationResponseClaims(string(opened))
+			require.NoError(t, err)
+			require.Empty(t, answer.Error)
+			admitted, err := jwt.DecodeUserClaims(answer.Jwt)
+			require.NoError(t, err)
+			ends := time.Unix(decoded.IssuedAt, 0).Add(10 * time.Minute)
+			if !timed {
+				ends = now.Add(8 * time.Minute)
+			}
+			require.Equal(t, ends.Unix(), admitted.Expires)
+		})
+	}
+}
+
+func withoutItsTime(t *testing.T, encoded string, issuer nkeys.KeyPair) string {
+	t.Helper()
+	header, rest, _ := strings.Cut(encoded, ".")
+	body, _, _ := strings.Cut(rest, ".")
+	raw, err := base64.RawURLEncoding.DecodeString(body)
+	require.NoError(t, err)
+	var claims map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(raw, &claims))
+	delete(claims, "iat")
+	raw, err = json.Marshal(claims)
+	require.NoError(t, err)
+	signed := header + "." + base64.RawURLEncoding.EncodeToString(raw)
+	signature, err := issuer.Sign([]byte(signed))
+	require.NoError(t, err)
+	return signed + "." + base64.RawURLEncoding.EncodeToString(signature)
+}
+
 // The reserve is zero here: the old path's logins end one login's life after the change.
 func TestALoginJudgedByThePathBeforeAChangeEndsInTime(t *testing.T) {
 	t.Parallel()
@@ -172,8 +268,6 @@ func TestALoginJudgedByThePathBeforeAChangeEndsInTime(t *testing.T) {
 	}
 }
 
-// The server counts the seconds to a login's end from a time that it rounds down, so it can end the
-// login one second late by its own rule.
 const serverEndsWithin = 2 * time.Second
 
 //nolint:paralleltest // it writes sessionLife, and it holds the server to a second on the wall clock.
@@ -181,7 +275,13 @@ func TestTheServerEndsALoginOnTheOldPathInTime(t *testing.T) {
 	deployed := sessionLife
 	sessionLife = 3 * time.Second
 	t.Cleanup(func() { sessionLife = deployed })
-	for _, row := range []struct {
+	dsn := storetest.URL(t)
+	parsed, err := url.Parse(dsn)
+	require.True(t, err == nil, "the test database's URL does not parse")
+	paths := sessionpath.Store{Pool: openPool(t, dsn), Schema: parsed.Query().Get("search_path")}
+	offered := sessionpath.Rules{Offer: sessionpath.Offered}
+	programs := []sessionpath.Path{sessionpath.Legacy, sessionpath.Native}
+	for i, row := range []struct {
 		name  string
 		moved time.Duration
 	}{
@@ -192,18 +292,29 @@ func TestTheServerEndsALoginOnTheOldPathInTime(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			keys := testnats.NewCalloutKeys(t)
 			wire := newAuthWire(t, keys)
-			server, url := testnats.StartWithCalloutServer(t, keys, wire.static)
-			wire.listen(t, url)
+			server, hub := testnats.StartWithCalloutServer(t, keys, wire.static)
+			wire.listen(t, hub)
 			moved := func() time.Time { return time.Now().Add(row.moved) }
-			s := newSession(t, "ses_a", time.Hour)
-			startService(t, url, keys, Deps{Introspect: introspector(s), Now: moved, Paths: onPath(sessionpath.Legacy)}, Decide)
+			s := newSession(t, fmt.Sprintf("ses_%d", i), time.Hour)
+			told, err := paths.Tell(t.Context(), offered, sessionpath.TokenRequest{Session: s.id,
+				Holder: sessionpath.HolderOf(s.answer.Person, s.answer.Service), Programs: programs})
+			require.NoError(t, err)
+			s.answer.Path = oauthwire.SessionPath{Path: string(told.Path), Problem: string(told.Problem), Programs: []string{"legacy", "native"}}
+			startService(t, hub, keys, Deps{Introspect: introspector(s), Now: moved,
+				Paths: func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error) {
+					return paths.Admit(ctx, offered, login)
+				}}, Decide)
 
-			nc := connectSessionAt(t, url, s, moved)
-			fromPathEnds := time.Now().Add(3 * time.Second)
+			nc := connectSessionAt(t, hub, s, moved)
+			changed, refused, err := paths.Change(t.Context(), offered, sessionpath.ChangeRequest{Session: s.id, Transfer: fmt.Sprintf("%032x", i),
+				From: string(sessionpath.Legacy), To: string(sessionpath.Native), By: "example-operator", Operator: true})
+			require.NoError(t, err)
+			require.Nil(t, refused, "the move of the connected session")
+			fromPathEnds := changed.Change.FromPathEnds.Add(sessionLife - deployed)
 			cid, err := nc.GetClientID()
 			require.NoError(t, err)
 			ends := time.Unix(wire.admitted(t, nc).Expires, 0)
-			require.False(t, ends.After(fromPathEnds), "the login names its end at %s, after from_path_ends at %s", ends, fromPathEnds)
+			require.False(t, ends.After(fromPathEnds), "the login names its end at %s, after from_path_ends, which with this test's login is %s", ends, fromPathEnds)
 
 			ended := testwait.Until(t, "the server to end the login", func() (*natsserver.ConnInfo, bool) {
 				for _, connection := range server.Connections(t) {
@@ -215,6 +326,7 @@ func TestTheServerEndsALoginOnTheOldPathInTime(t *testing.T) {
 			})
 			require.Equal(t, "Authentication Expired", ended.Reason)
 			require.WithinRange(t, *ended.Stop, ends, ends.Add(serverEndsWithin), "the server ended the login away from the end that it names")
+			require.False(t, ended.Stop.After(fromPathEnds), "the server ended the login on the old path at %s, after from_path_ends, which with this test's login is %s", ended.Stop, fromPathEnds)
 		})
 	}
 }

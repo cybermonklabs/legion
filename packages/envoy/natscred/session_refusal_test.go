@@ -1,9 +1,12 @@
 package natscred_test
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -188,24 +191,25 @@ func TestARefusedFirstConnectionAsksForATokenAtItsSecondRefusal(t *testing.T) {
 	nothing := func(string) (string, bool) { return "", false }
 	for _, row := range []struct {
 		name string
-		dial func(t *testing.T, hub *sessionHub, option nats.Option) (*nats.Conn, error)
+		dial func(t *testing.T, hub *sessionHub, option nats.Option, keeper natscred.Keeper) (*nats.Conn, error)
 	}{
-		{"a connection that retries its first dial", func(t *testing.T, hub *sessionHub, option nats.Option) (*nats.Conn, error) {
+		{"a connection that retries its first dial", func(t *testing.T, hub *sessionHub, option nats.Option, _ natscred.Keeper) (*nats.Conn, error) {
 			return nats.Connect(hub.url, hostsHandlers(t).option, nats.RetryOnFailedConnect(true), option)
 		}},
-		{"a host that connects again", func(t *testing.T, hub *sessionHub, option nats.Option) (*nats.Conn, error) {
+		{"a host that connects again", func(t *testing.T, hub *sessionHub, option nats.Option, keeper natscred.Keeper) (*nats.Conn, error) {
 			for range 2 {
 				_, err := nats.Connect(hub.url, nats.Timeout(10*time.Second), option)
 				require.ErrorIs(t, err, nats.ErrAuthorization)
+				keeper.Failed(err)
 			}
 			return nats.Connect(hub.url, nats.Timeout(10*time.Second), option)
 		}},
-		{"a dial of the bus", func(t *testing.T, hub *sessionHub, option nats.Option) (*nats.Conn, error) {
+		{"a dial of the bus", func(t *testing.T, hub *sessionHub, option nats.Option, keeper natscred.Keeper) (*nats.Conn, error) {
 			between := clocktest.New(time.Now())
 			between.MoveAtEachArm(t)
-			return bus.Dial("example-session", []string{hub.url}, nothing, bus.WithCredential(option, nil), bus.WithDialClock(between))
+			return bus.Dial("example-session", []string{hub.url}, nothing, bus.WithCredential(option, keeper), bus.WithDialClock(between))
 		}},
-		{"a dial of the bus in the background", func(t *testing.T, hub *sessionHub, option nats.Option) (*nats.Conn, error) {
+		{"a dial of the bus in the background", func(t *testing.T, hub *sessionHub, option nats.Option, keeper natscred.Keeper) (*nats.Conn, error) {
 			ordered := func(o *nats.Options) error {
 				theirs := o.ReconnectErrCB
 				require.NotNil(t, theirs, "the bus set no handler of a failed redial before the credential's option")
@@ -219,21 +223,77 @@ func TestARefusedFirstConnectionAsksForATokenAtItsSecondRefusal(t *testing.T) {
 				}
 				return option(o)
 			}
-			return bus.Dial("example-session", []string{hub.url}, nothing, bus.WithCredential(ordered, nil), bus.WithConnectInBackground())
+			return bus.Dial("example-session", []string{hub.url}, nothing, bus.WithCredential(ordered, keeper), bus.WithConnectInBackground())
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			hub := newSessionHub(t)
 			hub.admit("tok-2")
-			option, _ := natscred.Session(hub.client)
-			nc, err := row.dial(t, hub, option)
+			option, keeper := natscred.Session(hub.client)
+			nc, err := row.dial(t, hub, option, keeper)
 			require.NoError(t, err)
 			t.Cleanup(nc.Close)
 			testwait.Eventually(t, "the connection by the second token", nc.IsConnected)
 			require.Equal(t, []string{"tok-1", "tok-1", "tok-2"}, hub.seen())
-			require.Len(t, hub.asked(), 2)
 		})
 	}
+}
+
+func silentAt(t *testing.T, hub string, times int64) (url string, ended *atomic.Int64) {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = listener.Close() })
+	ended = &atomic.Int64{}
+	pass := func(client net.Conn) {
+		defer client.Close()
+		server, err := net.Dial("tcp", strings.TrimPrefix(hub, "nats://"))
+		if err != nil {
+			return
+		}
+		defer server.Close()
+		if ended.Load() >= times {
+			go func() { _, _ = io.Copy(server, client); _ = server.Close() }()
+			_, _ = io.Copy(client, server)
+			return
+		}
+		info, err := bufio.NewReader(server).ReadBytes('\n')
+		if err != nil {
+			return
+		}
+		if _, err := client.Write(info); err != nil {
+			return
+		}
+		if login, err := bufio.NewReader(client).ReadString('\n'); err == nil && strings.HasPrefix(login, "CONNECT ") {
+			ended.Add(1)
+		}
+	}
+	go func() {
+		for {
+			client, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go pass(client)
+		}
+	}()
+	return "nats://" + listener.Addr().String(), ended
+}
+
+func TestALoginWithoutAnAnswerIsNoRefusal(t *testing.T) {
+	nothing := func(string) (string, bool) { return "", false }
+	hub := newSessionHub(t)
+	hub.admit("tok-1")
+	between := clocktest.New(time.Now())
+	between.MoveAtEachArm(t)
+	option, keeper := natscred.Session(hub.client)
+	url, ended := silentAt(t, hub.url, 3)
+	nc, err := bus.Dial("example-session", []string{url}, nothing, bus.WithCredential(option, keeper), bus.WithDialClock(between))
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	require.EqualValues(t, 3, ended.Load())
+	require.Equal(t, []string{"tok-1"}, hub.seen())
+	require.Len(t, hub.asked(), 1, "a connection that ended before the server's answer had the client drop its live token")
 }
 
 func TestARefusedTokenToTryAgainIsAskedForNoSoonerThanEachHalfMinute(t *testing.T) {

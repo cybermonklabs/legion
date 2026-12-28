@@ -3,11 +3,11 @@
 # must fail: TestAnAdmissionEndsTheNamingOfReplacedSessions
 --- a/packages/envoy/natscred/session.go
 +++ b/packages/envoy/natscred/session.go
-@@ -133,7 +133,6 @@
+@@ -129,7 +129,6 @@
  	c.mu.Lock()
  	c.refusals = sessionRefusals{}
  	c.mu.Unlock()
 -	c.admitted()
  }
  
- func (c *sessionCredential) failed(err error) {
+ func (c *sessionCredential) Failed(err error) {

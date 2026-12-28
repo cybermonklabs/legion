@@ -78,7 +78,6 @@ go_library(
         "//packages/envoy/internal/holdrecord",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/ratelimit",
-        "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natsholdwire",
         "@com_authelia_provider_oauth2//:oauth2",
