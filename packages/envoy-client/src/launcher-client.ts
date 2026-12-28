@@ -745,10 +745,14 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
   });
   const watchers = new Set<ConversationWatcher>();
   let abortHandler: (() => void) | undefined;
+  let destroyed = false;
 
   function teardownAll(): void {
-    for (const w of watchers) w.stop();
+    if (destroyed) return;
+    destroyed = true;
+    const active = [...watchers];
     watchers.clear();
+    for (const w of active) w.stop();
     if (abortHandler !== undefined && options.signal !== undefined) {
       options.signal.removeEventListener("abort", abortHandler);
       abortHandler = undefined;
@@ -757,6 +761,7 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
   }
 
   if (options.signal?.aborted) {
+    destroyed = true;
     socket.destroy();
   } else {
     socket.connect();
@@ -775,6 +780,7 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
       blocks: readonly AcpContentBlock[],
       existing?: LauncherExistingMessage
     ): Promise<LauncherDeliveryOutcome> {
+      if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
       const { promise, resolve, reject } = Promise.withResolvers<LauncherDeliveryOutcome>();
       const delivery = new TurnDelivery({
         socket,
@@ -809,6 +815,7 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
       onState: (state: ConversationState) => void,
       after?: string
     ): ConversationWatcher {
+      if (destroyed) throw new Error("launcher client destroyed");
       const w = new ConversationWatcher({
         socket,
         after,
@@ -816,23 +823,32 @@ export function createLauncherClient(options: LauncherClientOptions): LauncherCl
         onError: options.onError ?? (() => {}),
         signal: options.signal,
       });
+      const protoStop = w.stop.bind(w);
+      w.stop = () => {
+        watchers.delete(w);
+        protoStop();
+      };
       watchers.add(w);
       return w;
     },
 
     stop(conversation: string, turn: string): Promise<StopAnswer> {
+      if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
       return requestStop(socket, conversation, turn, options.signal);
     },
 
     agent(): Promise<LauncherAgentIdentity> {
+      if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
       return requestAgent(socket);
     },
 
     startTask(): Promise<StartTaskAnswer> {
+      if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
       return requestStartTask(socket);
     },
 
     declareWait(key: string): Promise<DeclareWaitAnswer> {
+      if (destroyed) return Promise.reject(new Error("launcher client destroyed"));
       return requestDeclareWait(socket, key);
     },
 
