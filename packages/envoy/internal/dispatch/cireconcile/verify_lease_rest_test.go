@@ -284,12 +284,14 @@ func (w slowThenFailedStop) RetireVerify(context.Context, contracts.CIVerifyRequ
 
 type slowAfterStamp struct {
 	Writer
+	t    *testing.T
 	slow *slowThenDropped
 }
 
 func (w slowAfterStamp) MarkVerified(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
 	stamped, err := w.Writer.MarkVerified(ctx, head, revision, stream)
 	_ = w.slow.fail()
+	testwait.Receive(w.t, "the end of the answer's budget", ctx.Done())
 	return stamped, err
 }
 
@@ -370,12 +372,12 @@ func TestAVerifyPassThatFailsAtLeastAsOftenAsGitHubAnswersRestsAnIntervalAfterIt
 				return slowThenFailedDelete{Writer: writer, slow: slow}, err
 			}
 		}},
-		{name: "the request an earlier answer left runs out of time before its delete", stamped: 1, arrange: func(_ *testing.T, s *verifySim) {
+		{name: "the request an earlier answer left runs out of time before its delete", stamped: 1, arrange: func(t *testing.T, s *verifySim) {
 			r := s.processes[0]
 			opened, slow := r.Open, &slowThenDropped{bound: s.clock.Fake, delay: verifyRequestTimeout + time.Second}
 			r.Open = func() (Writer, error) {
 				writer, err := opened()
-				return slowAfterStamp{Writer: writer, slow: slow}, err
+				return slowAfterStamp{Writer: writer, t: t, slow: slow}, err
 			}
 		}},
 		{name: "one read hangs beside one answer and the request an earlier answer left", hung: 1, answered: 1, stamped: 1},
