@@ -49,7 +49,8 @@ func NewestMatched(js natsgo.JetStreamContext, stream, durable string, opts ...n
 
 // AwaitConsumed waits until durable has acknowledged every message stream holds on its subjects
 // when the wait first reads them, and holds no message unacknowledged. A failed read is read again
-// until the test's give-up; a durable that filters for every subject fails the test at once.
+// until the test's give-up; a durable that filters for every subject fails the test at once. It
+// reads js on the caller's goroutine.
 func AwaitConsumed(t testing.TB, js natsgo.JetStreamContext, stream, durable, what string) {
 	t.Helper()
 	ctx := natsgo.Context(testwait.Context(t))

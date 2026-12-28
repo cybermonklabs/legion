@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
-	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,7 +31,7 @@ func newestMatchedOn(t *testing.T, storage natsgo.StorageType) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -99,7 +97,7 @@ func TestAwaitConsumedReadsAgainAfterAFailedReadUntilEveryMessageIsAcknowledged(
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -120,13 +118,16 @@ func TestAwaitConsumedReadsAgainAfterAFailedReadUntilEveryMessageIsAcknowledged(
 	if err != nil {
 		t.Fatalf("bind to the durable: %v", err)
 	}
-	fetch := natsgo.Context(testwait.Context(t))
+	fetch := testwait.Context(t)
 	go func() {
-		<-reads.read
-		acked <- fetchAndAck(sub, fetch, 2)
+		select {
+		case <-reads.read:
+			acked <- fetchAndAck(sub, natsgo.Context(fetch), 2)
+		case <-fetch.Done():
+		}
 	}()
 	testnats.AwaitConsumed(t, reads, "S", "d", "the durable to acknowledge a.1 and a.2")
-	if !reads.failed.Load() {
+	if !reads.failed {
 		t.Fatal("the wait never read the durable through the reader whose first read fails")
 	}
 	if last := reads.last; last == nil || last.AckFloor.Stream != 2 || last.NumAckPending != 0 {
@@ -134,22 +135,20 @@ func TestAwaitConsumedReadsAgainAfterAFailedReadUntilEveryMessageIsAcknowledged(
 	}
 	if !reads.fetchEnded {
 		if err := testwait.Receive(t, "the fetch and acks of a.1 and a.2 to end", acked); err != nil {
-			t.Errorf("%s: %v", fetchAndAckFailed, err)
+			t.Error(err)
 		}
 	}
 }
-
-const fetchAndAckFailed = "fetch and acknowledge a.1 and a.2"
 
 func fetchAndAck(sub *natsgo.Subscription, ctx natsgo.ContextOpt, n int) error {
 	for taken := 0; taken < n; {
 		messages, err := sub.Fetch(n-taken, ctx)
 		if err != nil {
-			return fmt.Errorf("fetched %d of %d messages: %w", taken, n, err)
+			return fmt.Errorf("fetch and acknowledge %d messages: fetched %d: %w", n, taken, err)
 		}
 		for _, message := range messages {
 			if err := message.AckSync(ctx); err != nil {
-				return fmt.Errorf("acknowledge %s: %w", message.Subject, err)
+				return fmt.Errorf("fetch and acknowledge %d messages: acknowledge %s: %w", n, message.Subject, err)
 			}
 		}
 		taken += len(messages)
@@ -167,7 +166,7 @@ func TestAwaitConsumedFailsAtOnceOnADurableThatFiltersForEverySubject(t *testing
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
@@ -214,14 +213,17 @@ func (r fatalRecorder) Deadline() (time.Time, bool) {
 	return testwait.DeadlineGivingUpAt(r.giveUp), true
 }
 
+// The acks start only once the wait's first ack check has read the durable unacknowledged (the
+// second read that succeeds; the first is NewestMatched's), so a wait that accepted its first
+// reading would end on a read with nothing acknowledged.
 type firstReadFails struct {
 	natsgo.JetStreamContext
 	t          testing.TB
 	fetched    <-chan error
 	fetchEnded bool
-	failed     atomic.Bool
+	failed     bool
+	succeeded  int
 	read       chan struct{}
-	readOnce   sync.Once
 	last       *natsgo.ConsumerInfo
 }
 
@@ -231,18 +233,21 @@ func (r *firstReadFails) ConsumerInfo(stream, durable string, opts ...natsgo.JSO
 		case err := <-r.fetched:
 			r.fetchEnded = true
 			if err != nil {
-				r.t.Fatalf("%s: %v", fetchAndAckFailed, err)
+				r.t.Fatal(err)
 			}
 		default:
 		}
 	}
-	if r.failed.CompareAndSwap(false, true) {
+	if !r.failed {
+		r.failed = true
 		return nil, errors.New("the first read of the durable fails")
 	}
 	info, err := r.JetStreamContext.ConsumerInfo(stream, durable, opts...)
 	if err == nil {
 		r.last = info
-		r.readOnce.Do(func() { close(r.read) })
+		if r.succeeded++; r.succeeded == 2 {
+			close(r.read)
+		}
 	}
 	return info, err
 }
