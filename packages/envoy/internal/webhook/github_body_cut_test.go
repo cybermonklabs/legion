@@ -446,3 +446,18 @@ func TestABodyCopyTooLargeGoesAsTheMarkerAndTheOwnEnvelopesKeepTheCutBody(t *tes
 		}
 	}
 }
+
+func TestCaptureCtxBodyCopies(t *testing.T) {
+	for _, delivery := range cutDeliveries(t) {
+		t.Run(delivery.name, func(t *testing.T) {
+			publisher := &mockPublisher{}
+			own, copy, _ := cutPublished(t, publisher, publisher, delivery.event, delivery.body)
+			for _, item := range append(own, copy) {
+				if item.GithubEvent != delivery.event || item.GithubBodyOmitted != nil || !json.Valid([]byte(item.GithubBody)) {
+					t.Fatalf("%s did not publish a JSON body for %s", item.Topic, delivery.event)
+				}
+				t.Logf("CTX_BODY\t%s\t%s\t%s\t%s\t%s", delivery.name, item.GithubEvent, item.Topic, item.Payload, item.GithubBody)
+			}
+		})
+	}
+}
