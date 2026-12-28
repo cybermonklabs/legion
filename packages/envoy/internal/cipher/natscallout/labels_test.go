@@ -144,11 +144,11 @@ func signInsOfEachKind(t testing.TB) (map[string]*session, []labelledRight) {
 			answer.Records.Credential, answer.Records.SignIn = "google-machine-2", "Sign-In-Row-1"
 		}, [][2]string{{"credential", "google-machine-2"}, {"signin", "Sign-In-Row-1"}, {"person", "other.person@example.com"}}},
 		{"a pod with a registered session", func(answer *oauthwire.Introspection) {
-			answer.Person, answer.Records.Registration = "pod.person@example.com", "0f7c1c0e-POD/Example-Registrar"
-		}, [][2]string{{"registration", "0f7c1c0e-POD/Example-Registrar"}, {"person", "pod.person@example.com"}}},
+			answer.Person, answer.Records.Registration = "pod.person@example.com", `["pod","0f7c1c0e-POD","Example-Session"]`
+		}, [][2]string{{"registration", `["pod","0f7c1c0e-POD","Example-Session"]`}, {"person", "pod.person@example.com"}}},
 		{"a pane", func(answer *oauthwire.Introspection) {
-			answer.Person, answer.Records.Registration = "pane.person@example.com", "Example-Machine/7"
-		}, [][2]string{{"registration", "Example-Machine/7"}, {"person", "pane.person@example.com"}}},
+			answer.Person, answer.Records.Registration = "pane.person@example.com", `["pane","Example-Machine","Example-Pane"]`
+		}, [][2]string{{"registration", `["pane","Example-Machine","Example-Pane"]`}, {"person", "pane.person@example.com"}}},
 		{"an actor", func(answer *oauthwire.Introspection) {
 			answer.Person, answer.ActorUID, answer.Owner = "actor.person@example.com", "actor-uid-1", "example-owner"
 			answer.Records.Binding = "Binding-1"

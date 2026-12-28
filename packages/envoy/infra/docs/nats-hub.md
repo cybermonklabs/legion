@@ -598,8 +598,9 @@ A `place` is the broker's own count of the session's changes, so no clock is com
 
 **The connections' labels.** Each connection of a session, a service or the ClickHouse reader carries
 labels in its user's tags, `envoy-<kind>:<32 hex digits>`, one for each record behind its right:
-`token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod` and `path`. The
-digits are a keyed hash of the record's id. The key is the broker's database's own
+`token`, `credential`, `signin`, `registration`, `binding`, `person`, `service`, `pod` and `path`. A
+`registration` is one session's own, also where several sessions share a pod or a machine. The digits
+are a keyed hash of the record's id. The key is the broker's database's own
 (`connection_label_key`), so a label tells an outsider nothing and differs from stack to stack.
 
 ## The hub's listener

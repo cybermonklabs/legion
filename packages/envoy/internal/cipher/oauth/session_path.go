@@ -2,6 +2,7 @@ package oauth
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/url"
 	"slices"
@@ -191,4 +192,11 @@ func (p *Provider) pathProblem(answer oauthwire.Introspection) sessionpath.Probl
 		return sessionpath.NotMoved
 	}
 	return ""
+}
+
+// registrationRecord spells the id of session's registration for the pod or the pane's machine that
+// holder names: the primary key of its row, as a JSON list, so no two registrations are spelled alike.
+func registrationRecord(kind, holder, session string) string {
+	record, _ := json.Marshal([]string{kind, holder, session})
+	return string(record)
 }

@@ -450,7 +450,7 @@ func TestATokenOfAnotherBuildIntrospects(t *testing.T) {
 	}{
 		{"a later broker's", `jsonb_set(jsonb_set(request, '{session,extra,example_later_claim}', '{"example": true}'), '{session,extra,envoy_path}', '"example-later-path"')`,
 			oauthwire.SessionPath{Path: "example-later-path", Programs: []string{"native"}},
-			oauthwire.TokenRecords{Request: request, Registration: "pod-uid-1/" + registrar}},
+			oauthwire.TokenRecords{Request: request, Registration: `["pod","pod-uid-1","implementer-g1"]`}},
 		{"an earlier broker's", `request #- '{session,extra,envoy_path}' #- '{session,extra,envoy_paths}' #- '{session,extra,session_registration}'`,
 			oauthwire.SessionPath{}, oauthwire.TokenRecords{Request: request}},
 	} {
@@ -496,7 +496,7 @@ func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 			f.registers(t, account, "Pod-UID-1", "implementer-g1")
 			token := exchanged(t, f, f.podPathForm(t, "Pod-UID-1", "implementer-g1", nil), newKey(t))
 			return f, token, oauthwire.TokenRecords{
-				Registration: f.idOf(t, `select pod_uid || '/' || registrar from oauth_pod_sessions where session = 'implementer-g1'`)}
+				Registration: f.idOf(t, `select '["pod","' || pod_uid || '","' || session || '"]' from oauth_pod_sessions where session = 'implementer-g1'`)}
 		}},
 		{"a pod whose entry fixes its session", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(*oauth.Config) {})
@@ -513,7 +513,7 @@ func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 			}
 			token := exchanged(t, f, exchangeForm(machine, oauthwire.SubjectTokenTypePaneSession, "pane-1"), pane)
 			return f, token, oauthwire.TokenRecords{
-				Registration: f.idOf(t, `select machine || '/' || generation from oauth_pane_sessions where session = 'pane-1'`)}
+				Registration: f.idOf(t, `select '["pane","' || machine || '","' || session || '"]' from oauth_pane_sessions where session = 'pane-1'`)}
 		}},
 		{"a person on a machine", func(t *testing.T) (*signInFixture, string, oauthwire.TokenRecords) {
 			f := newNarrowingFixture(t, func(c *oauth.Config) { c.Exchange.PersonSignIns = realSignIns(t) })
@@ -570,6 +570,43 @@ func TestEachSignInNamesTheRecordsBehindIt(t *testing.T) {
 			answer, err := f.provider.IntrospectAs(t.Context(), token, testReader)
 			if err != nil || !answer.Active || answer.Records != want {
 				t.Errorf("the token's answer = active %t with the records %+v, %v; want the live token's, %+v", answer.Active, answer.Records, err, want)
+			}
+		})
+	}
+}
+
+func TestSessionsThatShareAPodOrAMachineNameTheirOwnRegistrations(t *testing.T) {
+	t.Parallel()
+	machine := kubernetes.Principal(daemonAccount)
+	for _, row := range []struct {
+		name     string
+		sessions [2]string
+		mint     func(t *testing.T, f *signInFixture, session string) string
+	}{
+		{"two sessions of one pod", [2]string{"implementer-g1", "reviewer-g1"}, func(t *testing.T, f *signInFixture, session string) string {
+			f.registers(t, account, "pod-uid-1", session)
+			return f.exchanged(t, f.podPathForm(t, "pod-uid-1", session, nil), newKey(t))
+		}},
+		{"two panes of one machine", [2]string{"pane-1", "pane-2"}, func(t *testing.T, f *signInFixture, session string) string {
+			pane := newKey(t)
+			if _, err := f.provider.RegisterPaneSession(t.Context(), machine, session, thumbprint(t, pane), 7); err != nil {
+				t.Fatalf("register the pane %s: %v", session, err)
+			}
+			return f.exchanged(t, exchangeForm(machine, oauthwire.SubjectTokenTypePaneSession, session), pane)
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newNarrowingFixture(t, func(*oauth.Config) {})
+			var registrations [2]string
+			for i, session := range row.sessions {
+				answer, err := f.provider.IntrospectAs(t.Context(), row.mint(t, f, session), testReader)
+				if err != nil || !answer.Active || answer.Records.Registration == "" {
+					t.Fatalf("the token of %s names the records %+v, active %t, %v; want a live token that names its registration", session, answer.Records, answer.Active, err)
+				}
+				registrations[i] = answer.Records.Registration
+			}
+			if registrations[0] == registrations[1] {
+				t.Errorf("%s and %s name one registration, %s: a cut by its label after one of them is released ends the other too", row.sessions[0], row.sessions[1], registrations[0])
 			}
 		})
 	}

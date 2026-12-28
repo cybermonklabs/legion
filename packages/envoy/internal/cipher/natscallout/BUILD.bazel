@@ -112,6 +112,7 @@ go_test(
         "report_test.go",
         "room_grant_test.go",
         "scrape_test.go",
+        "session_move_test.go",
         "session_path_test.go",
         "stepdown_test.go",
         "storm_test.go",
