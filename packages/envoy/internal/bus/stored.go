@@ -181,39 +181,6 @@ func (c *Client) StoredSubjects(ctx context.Context, filter string) ([]string, u
 	return slices.Collect(maps.Keys(info.State.Subjects)), info.State.LastSeq, nil
 }
 
-// StoredSessionSubjects is each subject under filters that the stream holds a message on, by the
-// session whose own it is: a per-session form, or an agent subject under a project. A subject that
-// is no session's is in no list. The sequence is the lowest that the lists were read at, so a
-// session's subject that they leave out held no message at or below it.
-func (c *Client) StoredSessionSubjects(ctx context.Context, filters ...string) (map[string][]string, uint64, error) {
-	last := uint64(math.MaxUint64)
-	own := map[string][]string{}
-	for _, filter := range filters {
-		subjects, at, err := c.StoredSubjects(ctx, filter)
-		if err != nil {
-			return nil, 0, fmt.Errorf("list the subjects under %s: %w", filter, err)
-		}
-		last = min(last, at)
-		for _, subject := range subjects {
-			if session, ok := sessionOfOwnSubject(subject); ok {
-				own[session] = append(own[session], subject)
-			}
-		}
-	}
-	return own, last, nil
-}
-
-func sessionOfOwnSubject(subject string) (string, bool) {
-	if form, ok := contracts.PerSessionFormOf(subject); ok {
-		return form.Session, true
-	}
-	if !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
-		return "", false
-	}
-	agent, ok := contracts.LegacyTwin(subject)
-	return strings.TrimPrefix(agent, contracts.AgentTopicPrefix), ok
-}
-
 type filteredStreamInfo struct {
 	Total *int `json:"total"`
 	State struct {

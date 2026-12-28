@@ -171,10 +171,10 @@ func TestASweepsListHoldsTheMailOfEachForm(t *testing.T) {
 	}
 }
 
-// TestASweepWhoseFormListFailsReadsEachForm holds a sweep whose list of Dispatch's lane the server
+// TestASweepWhoseFormListFailsListsEachFormerHoldersForms holds a sweep whose list of Dispatch's lane the server
 // refuses, or answers with fewer subjects than it holds there: the sweep still takes the message on
 // the former holder's form.
-func TestASweepWhoseFormListFailsReadsEachForm(t *testing.T) {
+func TestASweepWhoseFormListFailsListsEachFormerHoldersForms(t *testing.T) {
 	t.Parallel()
 	list := `"subjects_filter":"` + native.DispatchAgentPrefix + `\u003e"`
 	for _, row := range []struct{ name, from, to, says string }{
@@ -243,8 +243,8 @@ func TestATakeoverStartsNoLaterThanTheEndBeforeItsReads(t *testing.T) {
 }
 
 // TestATakeoverReadsAFormerHoldersFormsByFullName holds each read of a takeover to one subject's
-// name, on a stream of so many subjects that the server answers a wildcard read from the middle of
-// the log by reading each block up to the next match, and stores nothing meanwhile.
+// name: on a stream of 65,536 subjects or more, nats-server answers a wildcard read from the middle
+// of the log by reading each block up to the next match, and stores nothing meanwhile.
 func TestATakeoverReadsAFormerHoldersFormsByFullName(t *testing.T) {
 	t.Parallel()
 	reads, harness := unreadableHarness(t)
@@ -312,7 +312,6 @@ func TestATakeoverReadsAFormerHoldersFormsByFullName(t *testing.T) {
 		}
 		holders[row.name] = h
 	}
-	testnats.FillSubjectSpace(t, js, contracts.LegacyAgentSubject("ses_filler_"))
 	_, last, err := harness.client.StreamIDAndLastSequence(testwait.Context(t))
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +329,7 @@ func TestATakeoverReadsAFormerHoldersFormsByFullName(t *testing.T) {
 			before := len(reads.Reads())
 			row.run(t, holders[row.name])
 			for _, asked := range reads.Reads()[before:] {
-				underForm := slices.ContainsFunc(formLanes, func(lane string) bool { return strings.HasPrefix(asked.Subject, lane) })
+				underForm := slices.ContainsFunc(formLanes[:], func(lane string) bool { return strings.HasPrefix(asked.Subject, lane) })
 				if underForm && asked.Kind != bustest.LastRead && strings.ContainsAny(asked.Subject, "*>") {
 					t.Errorf("a read from the middle of the log names no one subject: %+v", asked)
 				}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func takenSubjects(session string) []string {
@@ -21,7 +22,7 @@ func takenSubjects(session string) []string {
 	})
 }
 
-var formLanes = contracts.PerSessionFormPrefixes()
+var formLanes = [...]string{native.DispatchAgentPrefix, native.GithubMergeStatePrefix, native.BrokerWakePrefix, native.NoticePrefix}
 
 type formMail struct {
 	last  uint64
@@ -43,11 +44,20 @@ func listSessionMail(ctx context.Context, client *bus.Client, session string) (*
 }
 
 func listMail(ctx context.Context, client *bus.Client, filters []string) (*formMail, error) {
-	forms, last, err := client.StoredSessionSubjects(ctx, filters...)
-	if err != nil {
-		return nil, err
+	mail := &formMail{last: math.MaxUint64, forms: map[string][]string{}}
+	for _, filter := range filters {
+		subjects, last, err := client.StoredSubjects(ctx, filter)
+		if err != nil {
+			return nil, fmt.Errorf("list the subjects under %s: %w", filter, err)
+		}
+		mail.last = min(mail.last, last)
+		for _, subject := range subjects {
+			if form, ok := contracts.PerSessionFormOf(subject); ok {
+				mail.forms[form.Session] = append(mail.forms[form.Session], subject)
+			}
+		}
 	}
-	return &formMail{last: last, forms: forms}, nil
+	return mail, nil
 }
 
 func (m *formMail) subjects(session string) []string {

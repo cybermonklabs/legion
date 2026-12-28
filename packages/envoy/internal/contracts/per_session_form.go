@@ -49,15 +49,6 @@ var perSessionForms = []perSessionFormRule{
 	}},
 }
 
-// PerSessionFormPrefixes is the prefix of each of the four per-session forms.
-func PerSessionFormPrefixes() []string {
-	prefixes := make([]string, 0, len(perSessionForms))
-	for _, form := range perSessionForms {
-		prefixes = append(prefixes, form.prefix)
-	}
-	return prefixes
-}
-
 // PerSessionFormOf reports which of the four per-session forms subject is and the session it
 // names. It reports false for every other subject, including one under a form's prefix that is
 // not well formed.

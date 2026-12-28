@@ -6,13 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -23,7 +23,6 @@ const (
 
 const (
 	reaperAgeWarning     = "session reaper could not settle the session bucket's maximum age"
-	reaperListWarning    = "session reaper could not list the subjects that hold a message under a project or a per-session form, so its counts leave them out"
 	reaperDeleteWarning  = "session reaper kept a record it could not delete"
 	reaperDeletedWarning = "session reaper deleted the record of a session that reached the gone horizon with no clean stop"
 )
@@ -83,10 +82,8 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 	if len(candidates) == 0 {
 		return 0
 	}
-	round, err := reaper.storedRound(ctx)
-	if err != nil {
-		r.logger().Warn(reaperListWarning, slog.String("error", err.Error()))
-	}
+	stream := reaper.streamState(ctx)
+	readsEnd := reaper.clock.Now().Add(reapStoredReadBudget)
 	reaped := 0
 	for _, candidate := range candidates {
 		deleted, err := r.deleteGone(ctx, candidate, func(judged goneCandidate) error {
@@ -104,7 +101,7 @@ func (r *SessionRegistry) ReapSessions(ctx context.Context, reaper SessionReaper
 		}
 		reaped++
 		reaper.deleteConsumer(ctx, candidate.sessionID)
-		stored, bounded := reaper.storedAfterLastSeen(ctx, candidate.sessionID, candidate.lastSeen, round)
+		stored, bounded := reaper.storedAfterLastSeen(ctx, candidate.sessionID, candidate.lastSeen, stream, readsEnd)
 		reaper.Reaped.Inc()
 		reaper.StoredAfterLastSeen.Add(int64(stored))
 		r.logger().Warn(reaperDeletedWarning,
@@ -219,78 +216,29 @@ func (reaper SessionReaper) streamState(ctx context.Context) nats.StreamState {
 	return info.State
 }
 
-type storedRound struct {
-	stream   nats.StreamState
-	readsEnd time.Time
-	own      map[string][]string
-	unlisted bool
-}
-
-func (reaper SessionReaper) storedRound(ctx context.Context) (storedRound, error) {
-	round := storedRound{stream: reaper.streamState(ctx), readsEnd: reaper.clock.Now().Add(reapStoredReadBudget)}
-	if round.stream.LastSeq == 0 {
-		return round, nil
-	}
-	filters := []string{contracts.AgentTopicPrefix + "*.*"}
-	for _, prefix := range contracts.PerSessionFormPrefixes() {
-		filters = append(filters, prefix+">")
-	}
-	listCtx, cancel := reaper.clock.WithDeadline(ctx, round.readsEnd)
-	defer cancel()
-	shown, release := envoyclock.WithShownDeadline(listCtx)
-	defer release()
-	own, _, err := reaper.Client.StoredSessionSubjects(shown, filters...)
-	round.own, round.unlisted = own, err != nil
-	return round, err
-}
-
-func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, round storedRound) (count int, bounded bool) {
-	if round.stream.LastSeq == 0 || lastSeen <= 0 {
+func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID string, lastSeen int64, stream nats.StreamState, readsEnd time.Time) (count int, bounded bool) {
+	if reaper.Client == nil || stream.LastSeq == 0 || lastSeen <= 0 {
 		return 0, false
 	}
 	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, sessionID)
-	for _, subject := range append([]string{contracts.LegacyAgentSubject(sessionID)}, round.own[sessionID]...) {
-		stored, partial := reaper.storedOnAfter(ctx, subject, time.UnixMilli(lastSeen), round)
-		count += stored
-		if partial {
+	for _, own := range bus.SessionOwnSubjects(sessionID) {
+		walk := &storedWalk{reaper: reaper, after: time.UnixMilli(lastSeen), last: stream.LastSeq, readsEnd: readsEnd}
+		complete := walk.countOwn(ctx, own)
+		count += walk.counted
+		if !complete {
 			return count, true
 		}
-	}
-	return count, round.unlisted
-}
-
-func (reaper SessionReaper) storedOnAfter(ctx context.Context, subject string, after time.Time, round storedRound) (count int, bounded bool) {
-	walk := &storedWalk{reaper: reaper, subject: subject, after: after, first: round.stream.FirstSeq, readsEnd: round.readsEnd}
-	newest, outcome := walk.newest(ctx)
-	if outcome != storedFound {
-		return 0, outcome == storedStopped
-	}
-	if !newest.Time.After(after) {
-		return 0, false
-	}
-	walk.last = min(newest.Sequence, round.stream.LastSeq)
-	first, outcome := walk.firstAfter(ctx)
-	if outcome != storedFound {
-		return 0, outcome != storedNone
-	}
-	for seq := first; seq <= walk.last; {
-		stored, outcome := walk.next(ctx, seq)
-		if outcome != storedFound {
-			return count, outcome == storedStopped
-		}
-		count++
-		seq = stored.Sequence + 1
 	}
 	return count, false
 }
 
 type storedWalk struct {
-	reaper      SessionReaper
-	subject     string
-	after       time.Time
-	first, last uint64
-	readsEnd    time.Time
-	reads       int
+	reaper   SessionReaper
+	after    time.Time
+	last     uint64
+	readsEnd time.Time
+	reads    int
+	counted  int
 }
 
 type storedOutcome uint8
@@ -301,78 +249,73 @@ const (
 	storedStopped
 )
 
-func (w *storedWalk) newest(ctx context.Context) (bus.StoredMessage, storedOutcome) {
-	return w.ask(ctx, w.reaper.Client.LastStoredMessage)
+func (w *storedWalk) countOwn(ctx context.Context, own string) (complete bool) {
+	if !strings.ContainsAny(own, "*>") {
+		return w.count(ctx, own)
+	}
+	if _, outcome := w.newest(ctx, own); outcome != storedFound {
+		return outcome != storedStopped
+	}
+	subjects, outcome := storedRead(ctx, w, func(ctx context.Context) ([]string, error) {
+		subjects, _, err := w.reaper.Client.StoredSubjects(ctx, own)
+		return subjects, err
+	})
+	for _, subject := range subjects {
+		if !w.count(ctx, subject) {
+			return false
+		}
+	}
+	return outcome != storedStopped
 }
 
-func (w *storedWalk) next(ctx context.Context, seq uint64) (bus.StoredMessage, storedOutcome) {
-	if w.reads >= reapStoredMessageCap {
-		return bus.StoredMessage{}, storedStopped
+func (w *storedWalk) newest(ctx context.Context, own string) (uint64, storedOutcome) {
+	newest, outcome := storedRead(ctx, w, func(ctx context.Context) (bus.StoredMessage, error) {
+		return w.reaper.Client.LastStoredMessage(ctx, own)
+	})
+	if outcome == storedFound && !newest.Time.After(w.after) {
+		return 0, storedNone
+	}
+	return newest.Sequence, outcome
+}
+
+func (w *storedWalk) count(ctx context.Context, subject string) (complete bool) {
+	newest, outcome := w.newest(ctx, subject)
+	if outcome != storedFound {
+		return outcome != storedStopped
+	}
+	end := min(newest, w.last)
+	stored, outcome := storedRead(ctx, w, func(ctx context.Context) (bus.StoredMessage, error) {
+		return w.reaper.Client.FirstStoredMessageSince(ctx, subject, w.after.Add(time.Nanosecond))
+	})
+	for outcome == storedFound && stored.Sequence <= end {
+		w.counted++
+		if stored.Sequence == end {
+			break
+		}
+		next := stored.Sequence + 1
+		stored, outcome = storedRead(ctx, w, func(ctx context.Context) (bus.StoredMessage, error) {
+			return w.reaper.Client.NextStoredMessage(ctx, subject, next)
+		})
+	}
+	return outcome != storedStopped
+}
+
+func storedRead[T any](ctx context.Context, w *storedWalk, read func(ctx context.Context) (T, error)) (T, storedOutcome) {
+	var none T
+	if w.reads >= reapStoredMessageCap || w.reaper.clock.Now().After(w.readsEnd) || ctx.Err() != nil {
+		return none, storedStopped
 	}
 	w.reads++
-	stored, outcome := w.ask(ctx, func(ctx context.Context, subject string) (bus.StoredMessage, error) {
-		return w.reaper.Client.NextStoredMessage(ctx, subject, seq)
-	})
-	if outcome == storedFound && stored.Sequence > w.last {
-		return bus.StoredMessage{}, storedNone
-	}
-	return stored, outcome
-}
-
-func (w *storedWalk) ask(ctx context.Context, read func(ctx context.Context, subject string) (bus.StoredMessage, error)) (bus.StoredMessage, storedOutcome) {
-	if w.reaper.clock.Now().After(w.readsEnd) || ctx.Err() != nil {
-		return bus.StoredMessage{}, storedStopped
-	}
 	readCtx, cancel := w.reaper.clock.WithDeadline(ctx, w.readsEnd)
 	defer cancel()
 	shown, release := envoyclock.WithShownDeadline(readCtx)
 	defer release()
-	switch stored, err := read(shown, w.subject); {
+	switch answer, err := read(shown); {
 	case errors.Is(err, nats.ErrMsgNotFound):
-		return bus.StoredMessage{}, storedNone
+		return none, storedNone
 	case err != nil:
-		return bus.StoredMessage{}, storedStopped
+		return none, storedStopped
 	default:
-		return stored, storedFound
+		return answer, storedFound
 	}
-}
-
-func (w *storedWalk) firstAfter(ctx context.Context) (uint64, storedOutcome) {
-	lo, stride := w.first, uint64(1)
-	var hi uint64
-	for hi == 0 {
-		if lo > w.last {
-			return lo, storedFound
-		}
-		seq := w.last
-		if gap := w.last - lo; stride-1 < gap {
-			seq = lo + stride - 1
-		}
-		stored, outcome := w.next(ctx, seq)
-		switch {
-		case outcome == storedStopped:
-			return 0, storedStopped
-		case outcome == storedNone || stored.Time.After(w.after):
-			if seq == lo {
-				return lo, storedFound
-			}
-			hi = seq
-		default:
-			lo = stored.Sequence + 1
-			stride *= 2
-		}
-	}
-	for lo < hi {
-		mid := lo + (hi-lo)/2
-		stored, outcome := w.next(ctx, mid)
-		switch {
-		case outcome == storedStopped:
-			return 0, storedStopped
-		case outcome == storedNone || stored.Time.After(w.after):
-			hi = mid
-		default:
-			lo = stored.Sequence + 1
-		}
-	}
-	return lo, storedFound
 }
