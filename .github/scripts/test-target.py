@@ -33,6 +33,7 @@ TEST_STATUSES = {
     "TOOL_HALTED_BEFORE_TESTING",
 }
 STRATEGIES = {"linux-sandbox", "processwrapper-sandbox", "worker", "local", "remote"}
+BAZEL_STEP_OUTCOMES = {"success", "failure", "cancelled", "skipped"}
 
 
 def write_json(path, value):
@@ -83,6 +84,7 @@ def prepare(args):
         "labels": labels, "request_id": args.request_id, "evidence": args.evidence,
         "requires_bazel_log_size": True,
         "requires_bazel_invocation": True,
+        "requires_bazel_step_outcome": True,
     })
     (args.output / "labels.txt").write_text("".join(label + "\n" for label in labels))
 
@@ -203,6 +205,7 @@ def run(args):
     for name in (
         "bazel-prerequisite-error", "bazel-exit-code", "bazel-log-size", "bazel.log",
         "command.json", "bep.json", "testlogs-path", "bazel-run-id", "bazel-result.json", "proof.json",
+        "replay-proof.json",
         "go-producers-query.jsonl", "go-producers-cquery-command.json",
         "go-producers-cquery.jsonl", "go-producers.json",
     ):
@@ -574,7 +577,7 @@ def retain_diagnostic(output, logs, label, source, destination, identity, item=N
     }
 
 
-def retain_bound_diagnostics(output, logs, labels, results, errors):
+def retain_bound_diagnostics(output, logs, labels, results, errors, *, reuse=False):
     retained = []
     pending = {}
     for label in labels:
@@ -622,7 +625,7 @@ def retain_bound_diagnostics(output, logs, labels, results, errors):
             if key in result_identity:
                 identity[key] = result_identity[key]
         try:
-            retained.append(retain_diagnostic(output, logs, label, source, destination, identity, item))
+            retained.append(retain_diagnostic(output, logs, label, source, destination, identity, item, reuse=reuse))
         except (OSError, ValueError) as error:
             errors.append(f"{label}: cannot retain diagnostic {source}: {error}")
     return retained
@@ -915,6 +918,18 @@ def report_source(logs, label, item, name):
     return source
 
 
+def attempt_report_path(target_logs, name, run, shard, attempt, runs, shards, latest):
+    directories = []
+    if shards > 1:
+        directories.append(f"shard_{shard}_of_{shards}")
+    if runs > 1:
+        directories.append(f"run_{run}_of_{runs}")
+    directory = target_logs / "_".join(directories)
+    if attempt != latest:
+        return directory / "test_attempts" / f"attempt_{attempt}{Path(name).suffix}"
+    return directory / name
+
+
 def file_sha256(path):
     with open_regular_file(path) as report:
         return hashlib.file_digest(report, "sha256").hexdigest()
@@ -979,25 +994,25 @@ def spawn_xml_digests(stream):
             path = file.get(1, b"")
             if isinstance(path, bytes) and path.endswith(b"/test.xml"):
                 digest = dict(proto_fields(file.get(2, b""))).get(1, b"")
-                if isinstance(digest, bytes) and re.fullmatch(rb"[0-9a-f]{64}", digest):
-                    files[entry.get(1)] = (path, digest.decode("ascii"))
+                valid = isinstance(digest, bytes) and re.fullmatch(rb"[0-9a-f]{64}", digest)
+                files[entry.get(1)] = (path, digest.decode("ascii") if valid else None)
         if 7 in entry:
             fields = list(proto_fields(entry[7]))
             spawn = dict(fields)
-            if spawn.get(8) != b"TestRunner" or spawn.get(9, 0) or spawn.get(10):
+            if spawn.get(8) != b"TestRunner":
                 continue
             for number, value in fields:
                 if number == 6:
                     output = dict(proto_fields(value)).get(5)
                     if output is not None and output in files:
                         path, digest = files[output]
-                        digests.setdefault((spawn.get(7), path), set()).add(digest)
+                        key = (spawn.get(7), path)
+                        # Bazel can reuse the original file ID after a test rewrites this path.
+                        digests[key] = None if key in digests or spawn.get(9, 0) or spawn.get(10) else digest
     invocation_id = invocation.get(4)
     if not isinstance(invocation_id, bytes) or not BAZEL_INVOCATION.fullmatch(invocation_id.decode("ascii")):
         raise ValueError("invalid Bazel execution log invocation ID")
-    return invocation_id.decode("ascii"), {
-        key: next(iter(values)) for key, values in digests.items() if len(values) == 1
-    }
+    return invocation_id.decode("ascii"), {key: digest for key, digest in digests.items() if digest is not None}
 
 
 def read_execution_log(path):
@@ -1048,6 +1063,27 @@ def capture_bazel_result(output, request, status, spawn_log, execution_root):
     return {"invocation": invocation, "console_sha256": file_sha256(output / "bazel.log"), "reports": digests}
 
 
+def archived_step_outcome(output, request):
+    try:
+        with open_regular_file(output / "proof.json") as stream:
+            proof = json.load(stream)
+    except FileNotFoundError:
+        proof = {}
+    if not isinstance(proof, dict):
+        raise ValueError("archived proof must be an object")
+    if "bazel_step_outcome" not in proof:
+        return None, not request.get("requires_bazel_step_outcome")
+    if any(proof.get(key) != request.get(key) for key in ("workflow_sha", "tested_sha", "request_id", "labels", "evidence")):
+        raise ValueError("archived proof belongs to a different request")
+    outcome = proof["bazel_step_outcome"]
+    raw_outcome = proof.get("bazel_step_outcome_raw", outcome)
+    if raw_outcome is not None and not isinstance(raw_outcome, str):
+        raise ValueError("archived Bazel step outcome must be text or null")
+    if outcome != (raw_outcome if raw_outcome in BAZEL_STEP_OUTCOMES else None):
+        raise ValueError("archived Bazel step outcome is inconsistent")
+    return raw_outcome, False
+
+
 def collect(args):
     request = request_at(args.output)
     errors = []
@@ -1091,10 +1127,15 @@ def collect(args):
                 execution_errors.append(f"Bazel client was interrupted (signal {-exit_code})")
     except (OSError, ValueError) as error:
         execution_errors.append(f"missing Bazel command result: {error}")
-    step_outcome = args.bazel_step_outcome
-    if step_outcome not in {"success", "failure", "cancelled", "skipped"}:
-        step_outcome = None
-    successful_step = args.replay or step_outcome == "success"
+    raw_outcome = args.bazel_step_outcome
+    legacy_replay = False
+    if args.replay:
+        try:
+            raw_outcome, legacy_replay = archived_step_outcome(args.output, request)
+        except (OSError, ValueError) as error:
+            execution_errors.append(f"invalid archived Bazel step outcome: {error}")
+    step_outcome = raw_outcome if raw_outcome in BAZEL_STEP_OUTCOMES else None
+    successful_step = legacy_replay or step_outcome == "success"
     if not successful_step:
         execution_errors.append(f"GitHub Bazel step outcome: {step_outcome or 'unknown'}")
     observed_failure = step_outcome in {"failure", "cancelled"} and exit_code is not None and exit_code > 0
@@ -1233,6 +1274,12 @@ def collect(args):
         if summary.get("totalNumCached", 0) > 0:
             execution_errors.append(f"{label}: summary counts a result that was reused, not executed")
         package, target = label[2:].split(":")
+        runs = summary.get("runCount", 1)
+        shards = max(1, summary.get("shardCount", 0))
+        latest = {}
+        for identity, _ in attempts:
+            coordinate = (identity.get("run"), identity.get("shard"))
+            latest[coordinate] = max(latest.get(coordinate, 0), identity.get("attempt", 0))
         seen = set()
         for identity, result in attempts:
             if summary_configuration and identity.get("configuration", {}).get("id") != summary_configuration:
@@ -1264,9 +1311,15 @@ def collect(args):
             for name in ("test.log", "test.xml"):
                 try:
                     item = outputs.get(name, {})
+                    expected = (
+                        attempt_report_path(logs / package / target, name, *numbers, runs, shards, latest[run_number, shard])
+                        if logs is not None else None
+                    )
+                    if name == "test.xml" and expected is not None:
+                        unverified_xml.add(expected)
                     source = report_source(logs, label, item, name)
-                    if name == "test.xml":
-                        unverified_xml.add(source)
+                    if source != expected:
+                        raise ValueError(f"{name} does not match its Bazel attempt path")
                     destination.mkdir(parents=True, exist_ok=True)
                     report = destination / name
                     shutil.copyfile(source, report)
@@ -1322,8 +1375,6 @@ def collect(args):
                     }))
                 except (OSError, ValueError, ET.ParseError) as error:
                     errors.append(f"{label} run/shard/attempt {numbers}: {error}")
-        runs = summary.get("runCount", 1)
-        shards = max(1, summary.get("shardCount", 0))
         coordinates = {}
         for run, shard, attempt in seen:
             count, highest = coordinates.get((run, shard), (0, 0))
@@ -1344,6 +1395,7 @@ def collect(args):
     errors = execution_errors + errors
     diagnostics = retain_bound_diagnostics(
         args.output, logs, request["labels"], diagnostic_results, diagnostic_errors,
+        reuse=args.replay,
     )
     unverified = retain_unverified_reports(
         args.output, logs, request["labels"], errors, diagnostic_errors,
@@ -1356,11 +1408,13 @@ def collect(args):
                 record.update(certification)
                 counts[label] = counts.get(label, 0) + certification["cases"]
     certification_status = "refused" if errors else "accepted"
-    write_json(args.output / "proof.json", {
+    proof_path = args.output / ("replay-proof.json" if args.replay else "proof.json")
+    write_json(proof_path, {
         "workflow_sha": request["workflow_sha"], "tested_sha": request["tested_sha"],
         "request_id": request["request_id"], "labels": request["labels"],
         "evidence": request["evidence"], "termination": termination, "exit_code": exit_code,
         "bazel_step_outcome": step_outcome,
+        "bazel_step_outcome_raw": raw_outcome, "replay": args.replay,
         "execution_status": execution_status, "certification_status": certification_status,
         "xml_skips": xml_skips,
         "cases": counts, "report_evidence": evidence, "unverified_reports": unverified, "errors": errors,
@@ -1397,7 +1451,7 @@ def main():
         command.add_argument("--tested-checkout", type=Path, required=True)
     outcome = commands.choices["collect"].add_mutually_exclusive_group()
     outcome.add_argument("--bazel-step-outcome", help="outcome of the GitHub Actions step that ran Bazel")
-    outcome.add_argument("--replay", action="store_true", help="replay saved evidence without a GitHub step outcome")
+    outcome.add_argument("--replay", action="store_true", help="replay saved evidence into replay-proof.json")
     commands.add_parser("cache")
     for command in commands.choices.values():
         command.add_argument("--output", type=lambda value: Path(value).resolve(), required=True)

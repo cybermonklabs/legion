@@ -23,7 +23,7 @@ INVOCATION = "cf60ae62-efd5-4b93-9468-e58237ec4a44"
 EARLIER_INVOCATION = "af38744a-7361-4349-b24b-34b5ed036284"
 
 
-def compact_xml_fixture(xml, invocation):
+def compact_xml_fixture(xml, invocation, *, retried=False):
     def message(field, data):
         if len(data) >= 128:
             raise ValueError("compact fixture needs a one-byte message length")
@@ -33,11 +33,14 @@ def compact_xml_fixture(xml, invocation):
         payload = prefix + message(field, data)
         return bytes([len(payload)]) + payload
 
+    output = message(6, b"\x28\x01") + message(7, LABEL.encode()) + message(8, b"TestRunner")
+    failed_attempt = entry(7, output + b"\x48\x01") if retried else b""
     return b"".join((
         entry(2, message(1, b"SHA-256") + message(4, invocation.encode())),
         entry(3, message(1, b"testlogs/example/proof_test/test.xml") +
               message(2, message(1, hashlib.sha256(xml.encode()).hexdigest().encode())), prefix=b"\x08\x01"),
-        entry(7, message(6, b"\x28\x01") + message(7, LABEL.encode()) + message(8, b"TestRunner")),
+        failed_attempt,
+        entry(7, output),
     ))
 
 
@@ -237,6 +240,7 @@ class TestTargetSharedCache(unittest.TestCase):
             request = json.loads(request_path.read_text())
             request.pop("requires_bazel_log_size", None)
             request.pop("requires_bazel_invocation", None)
+            request.pop("requires_bazel_step_outcome", None)
             request_path.write_text(json.dumps(request))
         else:
             log = self.output / "bazel.log"
@@ -279,13 +283,18 @@ class TestTargetSharedCache(unittest.TestCase):
                 self.prepare()
                 self.write_test_result(xml=xml, exit_code=command_status, cached=cached, include_result=has_result)
                 result = self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
-                                           succeeds=accepted)
+                                           succeeds=accepted, bazel_step_outcome="failure" if command_status == 3 else "success")
                 proof = json.loads((self.output / "proof.json").read_text())
                 self.assertEqual(proof.get("execution_status"), execution)
                 self.assertEqual(proof.get("certification_status"), "accepted" if accepted else "refused")
                 self.assertEqual(proof["cases"], {LABEL: count} if count is not None else {})
                 if failure:
                     self.assertIn(failure, result.stderr)
+                if command_status == 3:
+                    self.assertIn("status=FAILED", result.stdout)
+                    self.assertEqual(proof["bazel_step_outcome"], "failure")
+                    retained, = (row for row in proof["unverified_reports"] if row["report"].endswith("/test.xml"))
+                    self.assertEqual((self.output / retained["report"]).read_text(), xml)
                 if xml == skipped:
                     row, = proof["xml_skips"]
                     self.assertEqual(row["label"], LABEL)
@@ -391,21 +400,115 @@ class TestTargetSharedCache(unittest.TestCase):
         xml = '<testsuite tests="1"><testcase name="TestAssertion"/></testsuite>'
         self.write_test_result(xml=xml)
         command = ("collect", "--tested-checkout", self.tested, "--output", self.output)
-        for outcome in ("failure", "cancelled", "skipped", "", None):
+        proof_path = self.output / "proof.json"
+        replay_path = self.output / "replay-proof.json"
+        for outcome in ("failure", "cancelled", "skipped", "", "Success", None):
             with self.subTest(outcome=outcome):
                 result = self.command_line(*command, bazel_step_outcome=outcome, succeeds=False)
-                proof = json.loads((self.output / "proof.json").read_text())
+                original = proof_path.read_bytes()
+                proof = json.loads(original)
                 self.assertEqual(proof["exit_code"], 0)
                 self.assertEqual(proof["execution_status"], "unverified")
                 self.assertEqual(proof["certification_status"], "refused")
                 self.assertEqual(proof["cases"], {})
+                self.assertEqual(proof["bazel_step_outcome_raw"], outcome)
                 self.assertNotIn("status=PASSED", result.stdout)
                 row, = (row for row in proof["unverified_reports"] if row["report"].endswith("/test.xml"))
                 self.assertEqual((self.output / row["report"]).read_text(), xml)
+                result = self.command_line(*command, "--replay", bazel_step_outcome=None, succeeds=False)
+                self.assertNotIn("status=PASSED", result.stdout)
+                saved = json.loads(replay_path.read_text())
+                self.assertEqual(saved["certification_status"], "refused")
+                self.assertEqual(saved["bazel_step_outcome"], proof["bazel_step_outcome"])
+                self.assertEqual(saved["bazel_step_outcome_raw"], outcome)
+                self.assertEqual(saved["unverified_reports"], proof["unverified_reports"])
+                self.assertTrue(saved["replay"])
+                self.assertEqual(proof_path.read_bytes(), original)
         self.command_line(*command, bazel_step_outcome="success")
+        original = proof_path.read_bytes()
         self.command_line(*command, "--replay", bazel_step_outcome=None)
-        proof = json.loads((self.output / "proof.json").read_text())
-        self.assertEqual(proof["cases"], {LABEL: 1})
+        saved = json.loads(replay_path.read_text())
+        self.assertEqual(saved["cases"], {LABEL: 1})
+        self.assertEqual(saved["bazel_step_outcome"], "success")
+        self.assertTrue(saved["replay"])
+        self.assertEqual(proof_path.read_bytes(), original)
+
+    def test_replay_requires_recorded_outcome_for_new_evidence(self):
+        fixtures = self.root
+        native = '<testsuite tests="1"><testcase name="TestAssertion"/></testsuite>'
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                self.root = fixtures / str(legacy)
+                self.output = self.root / "evidence"
+                self.prepare()
+                self.write_test_result(xml=native, legacy=legacy)
+                self.command_line("collect", "--tested-checkout", self.tested, "--output", self.output,
+                                  "--replay", bazel_step_outcome=None, succeeds=legacy)
+                self.assertFalse((self.output / "proof.json").exists())
+                replay = json.loads((self.output / "replay-proof.json").read_text())
+                self.assertEqual(replay["cases"], {LABEL: 1} if legacy else {})
+                self.assertEqual(replay["certification_status"], "accepted" if legacy else "refused")
+                self.assertTrue(replay["replay"])
+
+    def test_collect_requires_xml_from_the_declared_shard(self):
+        self.prepare()
+        native = '<testsuite tests="1"><testcase name="TestAssertion"/></testsuite>'
+        self.write_test_result(xml=native)
+        target_logs = self.root / "testlogs/example/proof_test"
+        bep = self.output / "bep.json"
+        events = [json.loads(line) for line in bep.read_text().splitlines()]
+        first, = (event for event in events if "testResult" in event)
+        second = json.loads(json.dumps(first))
+        second["id"]["testResult"]["shard"] = 2
+        completed, = (event for event in events if "completed" in event)
+        completed["children"].append(second["id"])
+        summary, = (event["testSummary"] for event in events if "testSummary" in event)
+        summary.update(shardCount=2, totalRunCount=2)
+        paths = []
+        for shard, result in enumerate((first, second), 1):
+            directory = target_logs / f"shard_{shard}_of_2"
+            directory.mkdir()
+            for item in result["testResult"]["testActionOutput"]:
+                path = directory / item["name"]
+                shutil.copyfile(target_logs / item["name"], path)
+                item["uri"] = path.as_uri()
+                if item["name"] == "test.xml":
+                    paths.append(path)
+        events.insert(-1, second)
+        receipt_path = self.output / "bazel-result.json"
+        receipt = json.loads(receipt_path.read_text())
+        for path in paths:
+            receipt["reports"][path.as_uri()] = hashlib.sha256(path.read_bytes()).hexdigest()
+        receipt_path.write_text(json.dumps(receipt))
+        bep.write_text("".join(json.dumps(event) + "\n" for event in events))
+        args = ("collect", "--tested-checkout", self.tested, "--output", self.output)
+        self.command_line(*args)
+        proof_path = self.output / "proof.json"
+        self.assertEqual(json.loads(proof_path.read_text())["cases"], {LABEL: 2})
+
+        skipped = '<testsuite skipped="1"><testcase name="TestNeedsSetup"><skipped/></testcase></testsuite>'
+        paths[1].write_text(skipped)
+        receipt["reports"][paths[1].as_uri()] = hashlib.sha256(skipped.encode()).hexdigest()
+        receipt_path.write_text(json.dumps(receipt))
+        for item in second["testResult"]["testActionOutput"]:
+            if item["name"] == "test.xml":
+                item["uri"] = paths[0].as_uri()
+        bep.write_text("".join(json.dumps(event) + "\n" for event in events))
+        result = self.command_line(*args, succeeds=False)
+        self.assertIn("test.xml does not match its Bazel attempt path", result.stderr)
+        proof = json.loads(proof_path.read_text())
+        self.assertEqual(proof["certification_status"], "refused")
+        self.assertEqual(proof["cases"], {})
+        row, = proof["xml_skips"]
+        self.assertEqual((row["shard"], row["evidence"]), (2, "UNVERIFIED"))
+        self.assertEqual((self.output / row["report"]).read_text(), skipped)
+
+    def test_compact_log_does_not_certify_a_reused_retry_output(self):
+        xml = '<testsuite><testcase name="TestFirstAttempt"/></testsuite>'
+        compact = compact_xml_fixture(xml, INVOCATION, retried=True)
+        invocation, digests = TEST_TARGET.spawn_xml_digests(io.BytesIO(compact))
+        self.assertEqual(invocation, INVOCATION)
+        self.assertEqual(digests, {})
 
     def test_collect_requires_current_invocation_and_recognized_strategy(self):
         fixtures = self.root
