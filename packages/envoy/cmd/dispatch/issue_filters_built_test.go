@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -368,14 +369,19 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 			login  string
 			member bool
 		}{{corpus.Member, true}, {corpus.Outsider, false}} {
+			answers := map[string]builtIssuePage{}
 			read := func(path string) builtIssuePage {
 				t.Helper()
+				if all, sent := answers[path]; sent {
+					return all
+				}
 				var all builtIssuePage
 				for offset := 0; ; offset += 250 {
 					paged := path + "&limit=250&offset=" + strconv.Itoa(offset)
 					page := builtPage(t, paged+" as "+reader.login, process.send(t, http.MethodGet, paged, "", asUser(reader.login)))
 					all.Items = append(all.Items, page.Items...)
 					if len(page.Items) < 250 {
+						answers[path] = all
 						return all
 					}
 				}
@@ -586,6 +592,9 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 			}
 			return set
 		}
+		var running sync.WaitGroup
+		defer running.Wait()
+		slots := make(chan struct{}, 4)
 		for _, reader := range []struct {
 			login  string
 			member bool
@@ -596,57 +605,63 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 				t.Fatalf("%s reads the projects %v, want %s and %s for the member alone", reader.login, readable, corpus.PublicProject, corpus.PrivateProject)
 			}
 			for _, f := range filters {
-				for _, route := range []struct{ path, project string }{
-					{"/api/v2/issues", ""}, {project, corpus.PublicProject}, {"/api/v2/projects/" + corpus.PrivateProject + "/issues", corpus.PrivateProject},
-				} {
-					what := route.path + "?" + f.query + " as " + reader.login
-					if route.project == corpus.PrivateProject && !reader.member {
-						if answer := process.send(t, http.MethodGet, route.path+"?"+f.query, "", asUser(reader.login)); answer.status != http.StatusNotFound {
-							t.Errorf("%s: %s, want 404", what, answer)
-						}
-						continue
-					}
-					scope := readable
-					if route.project != "" {
-						scope = []string{route.project}
-					}
-					want := keysOf(t, `with typed as (select $1::text[], $2::text, $3::text[])
-						select i.key from issues i where i.project_key = any($4::text[]) and `+f.keeps,
-						readable, reader.login, []string{claimant}, scope)
-					got, total := map[string]bool{}, -1
-					for offset := 0; total < 0 || offset < total; offset += 50 {
-						page := builtPage(t, what, process.send(t, http.MethodGet, route.path+"?"+f.query+"&limit=50&offset="+strconv.Itoa(offset), "", asUser(reader.login)))
-						if page.Total == nil {
-							t.Fatalf("%s at offset %d answered no total", what, offset)
-						}
-						total = *page.Total
-						for _, key := range page.keys() {
-							if got[key] {
-								t.Errorf("%s answered %s twice", what, key)
+				slots <- struct{}{}
+				running.Go(func() {
+					defer func() { <-slots }()
+					t.Run(f.name+" as "+reader.login, func(t *testing.T) {
+						for _, route := range []struct{ path, project string }{
+							{"/api/v2/issues", ""}, {project, corpus.PublicProject}, {"/api/v2/projects/" + corpus.PrivateProject + "/issues", corpus.PrivateProject},
+						} {
+							what := route.path + "?" + f.query + " as " + reader.login
+							if route.project == corpus.PrivateProject && !reader.member {
+								if answer := process.send(t, http.MethodGet, route.path+"?"+f.query, "", asUser(reader.login)); answer.status != http.StatusNotFound {
+									t.Errorf("%s: %s, want 404", what, answer)
+								}
+								continue
 							}
-							got[key] = true
-						}
-						if len(page.Items) == 0 {
-							break
-						}
-					}
-					if total != len(want) || !maps.Equal(got, want) {
-						only := func(a, b map[string]bool) []string {
-							var keys []string
-							for key := range a {
-								if !b[key] {
-									keys = append(keys, key)
+							scope := readable
+							if route.project != "" {
+								scope = []string{route.project}
+							}
+							want := keysOf(t, `with typed as (select $1::text[], $2::text, $3::text[])
+							select i.key from issues i where i.project_key = any($4::text[]) and `+f.keeps,
+								readable, reader.login, []string{claimant}, scope)
+							got, total := map[string]bool{}, -1
+							for offset := 0; total < 0 || offset < total; offset += 50 {
+								page := builtPage(t, what, process.send(t, http.MethodGet, route.path+"?"+f.query+"&limit=50&offset="+strconv.Itoa(offset), "", asUser(reader.login)))
+								if page.Total == nil {
+									t.Fatalf("%s at offset %d answered no total", what, offset)
+								}
+								total = *page.Total
+								for _, key := range page.keys() {
+									if got[key] {
+										t.Errorf("%s answered %s twice", what, key)
+									}
+									got[key] = true
+								}
+								if len(page.Items) == 0 {
+									break
 								}
 							}
-							slices.Sort(keys)
-							return keys[:min(len(keys), 10)]
+							if total != len(want) || !maps.Equal(got, want) {
+								only := func(a, b map[string]bool) []string {
+									var keys []string
+									for key := range a {
+										if !b[key] {
+											keys = append(keys, key)
+										}
+									}
+									slices.Sort(keys)
+									return keys[:min(len(keys), 10)]
+								}
+								t.Errorf("%s: %d items, total %d, want SQL's %d; extra %v, missing %v", what, len(got), total, len(want), only(got, want), only(want, got))
+							}
+							if reader.member && route.project != corpus.PublicProject && !got[privateRoot.Key] {
+								t.Errorf("%s did not answer %s, the root of %s that the filter keeps", what, privateRoot.Key, corpus.PrivateProject)
+							}
 						}
-						t.Errorf("%s: %d items, total %d, want SQL's %d; extra %v, missing %v", what, len(got), total, len(want), only(got, want), only(want, got))
-					}
-					if reader.member && route.project != corpus.PublicProject && !got[privateRoot.Key] {
-						t.Errorf("%s did not answer %s, the root of %s that the filter keeps", what, privateRoot.Key, corpus.PrivateProject)
-					}
-				}
+					})
+				})
 			}
 			roots := builtPage(t, "roots", process.send(t, http.MethodGet, "/api/v2/issues?roots=true&limit=250&key="+corpus.VisibleChild+"&key="+corpus.BelowHiddenLink, "", asUser(reader.login))).keys()
 			if outsider := !reader.member; slices.Contains(roots, corpus.VisibleChild) != outsider || slices.Contains(roots, corpus.BelowHiddenLink) != outsider {
