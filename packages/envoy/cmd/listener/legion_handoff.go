@@ -276,21 +276,21 @@ func (h *legionHandoff) answeringAgent(ctx context.Context, target legionHandoff
 	return &agent, answers, err
 }
 
-func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, state session.State, hold *privateHold) bool {
+func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, state session.State, hold *privateHold) (agent *legionagents.Entry, handsOff bool) {
 	target := legionHandoffTarget{session: sessionID, hold: hold}
 	if notGone(state) || !h.mayHandOff(target) {
-		return false
+		return nil, false
 	}
-	_, answers, err := h.answeringAgent(ctx, target)
+	agent, answers, err := h.answeringAgent(ctx, target)
 	if errors.Is(err, errHiddenAgent) || errors.Is(err, errPrivateProjectsUnknown) {
-		return false
+		return nil, false
 	}
 	if err != nil {
 		h.logger.Warn("listener could not read the legion agent registry for a session lookup's handoff; answering it false",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return false
+		return agent, false
 	}
-	return answers
+	return agent, answers
 }
 
 func (h *legionHandoff) roleAnswers(ctx context.Context, role string) bool {

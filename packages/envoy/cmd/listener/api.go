@@ -39,6 +39,7 @@ type streamInfoLookup interface {
 func refuseHiddenSend(w http.ResponseWriter, record *requestRecord, targetSession string, err error) {
 	switch {
 	case errors.Is(err, errHiddenAgent):
+		record.charge.woke()
 		record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 	case errors.Is(err, errPrivateProjectsUnknown):
 		refusal := privateProjectsUnknownRefusal()
@@ -62,12 +63,6 @@ func noLiveSession(sessions *session.SessionRegistry, sessionID string, entry se
 	if refusal.LastSeen == 0 {
 		refusal.Error += "; this listener does not know when it last registered"
 	}
-	return refusal
-}
-
-func noLiveSessionLookup(ctx context.Context, d *listenerDeps, hold *privateHold, sessionID string, entry session.SessionEntry, state session.State) listenerwire.NoLiveSessionRefusal {
-	refusal := noLiveSession(d.sessions, sessionID, entry, state)
-	refusal.Handoff = d.handoff.handsOffSession(ctx, sessionID, state, hold)
 	return refusal
 }
 
@@ -690,6 +685,31 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
 		}
+		var known session.KnownSession
+		var recorded bool
+		var hidden bool
+		var hideErr error
+		hold := d.privateProjects.holdOf(r)
+		switch {
+		case err == nil:
+			hidden, hideErr = hold.hidesScope(entryScope(target))
+		case errors.Is(err, nats.ErrKeyNotFound):
+			known, recorded = d.known.Get(recipientSession)
+			hidden, hideErr = hold.hidesStopped(d.known, recipientSession, target, false)
+			if aliasTarget && hideErr == nil && hold.blindTo(d.known, recipientSession, target) {
+				hideErr = errPrivateProjectsUnknown
+			}
+		}
+		if hidden {
+			hideErr = errHiddenAgent
+		}
+		if hideErr != nil {
+			if aliasTarget {
+				charge.forgive()
+			}
+			refuseHiddenSend(w, record, targetSession, hideErr)
+			return
+		}
 		if aliasTarget && errors.Is(err, nats.ErrKeyNotFound) {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
@@ -704,24 +724,6 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 				return
 			}
-		}
-		var known session.KnownSession
-		var recorded bool
-		var hidden bool
-		var hideErr error
-		switch hold := d.privateProjects.holdOf(r); {
-		case err == nil:
-			hidden, hideErr = hold.hidesScope(entryScope(target))
-		case errors.Is(err, nats.ErrKeyNotFound):
-			known, recorded = d.known.Get(targetSession)
-			hidden, hideErr = hold.hidesStopped(d.known, targetSession, target, false)
-		}
-		if hidden {
-			hideErr = errHiddenAgent
-		}
-		if hideErr != nil {
-			refuseHiddenSend(w, record, targetSession, hideErr)
-			return
 		}
 		wakeKey := bus.MsgIDKey(item)
 		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
@@ -744,7 +746,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			handed, duplicate, handoffErr := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 				session: targetSession, stampSender: true,
 				optedOut: optedOutOfHandoff(body) || request.ConnectedOnly, read: &entryRead,
-				hold: d.privateProjects.holdOf(r),
+				hold: hold,
 			}, record, sender, &item)
 			if errors.Is(handoffErr, errHiddenAgent) || errors.Is(handoffErr, errPrivateProjectsUnknown) {
 				refuseHiddenSend(w, record, targetSession, handoffErr)
@@ -771,6 +773,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					record.refuseBusUnavailable(w, refusal)
 					return
 				}
+			}
+			if entryRead.entry == nil && hold.blindTo(d.known, targetSession, target) {
+				refuseHiddenSend(w, record, targetSession, errPrivateProjectsUnknown)
+				return
 			}
 			wakeOwed = true
 			if !recorded {
@@ -1458,6 +1464,7 @@ const sessionRegistrationView = "registration"
 func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *http.Request, d *listenerDeps, sessionID string) {
 	entry, err := bucketSessionEntry(ctx, d.clk(), d.sessions, sessionID, sendRequestBound(roleHolderReadTimeout))
 	hidden, hideErr := edgeScopeOf(r, nil).hidesConfirmed(ctx, d.sessions, sessionID, entry, err)
+	hold := d.privateProjects.holdOf(r)
 	switch {
 	case errors.Is(err, bus.ErrRefused):
 		writeBusUnavailable(w, err)
@@ -1466,11 +1473,18 @@ func writeSessionRegistration(ctx context.Context, w http.ResponseWriter, r *htt
 	case hidden:
 		writeJSON(w, http.StatusNotFound, unknownSession(sessionID))
 	case errors.Is(err, nats.ErrKeyNotFound):
+		if hidden, err := hold.hidesStopped(d.known, sessionID, entry, false); writeHiddenPrivateSession(w, sessionID, hidden, err) {
+			return
+		}
+		if hold.blindTo(d.known, sessionID, entry) {
+			privateProjectsUnknownRefusal().write(w)
+			return
+		}
 		writeJSON(w, http.StatusNotFound, noLiveSession(d.sessions, sessionID, entry, session.Gone))
 	case err != nil:
 		writeBusUnavailable(w, err)
 	default:
-		if hidden, err := d.privateProjects.holdOf(r).hidesScope(entryScope(entry)); writeHiddenPrivateSession(w, sessionID, hidden, err) {
+		if hidden, err := hold.hidesScope(entryScope(entry)); writeHiddenPrivateSession(w, sessionID, hidden, err) {
 			return
 		}
 		writeJSON(w, http.StatusOK, listenerwire.SessionRegistration{
@@ -1676,7 +1690,14 @@ func sessionEntryHandler(d *listenerDeps) http.HandlerFunc {
 			if writeUnshownSession(ctx, w, scope, d.sessions, sessionID, entry) {
 				return
 			}
-			writeJSON(w, http.StatusNotFound, noLiveSessionLookup(ctx, d, hold, sessionID, entry, state))
+			agent, handsOff := d.handoff.handsOffSession(ctx, sessionID, state, hold)
+			if agent == nil && hold.blindTo(d.known, sessionID, entry) {
+				privateProjectsUnknownRefusal().write(w)
+				return
+			}
+			refusal := noLiveSession(d.sessions, sessionID, entry, state)
+			refusal.Handoff = handsOff
+			writeJSON(w, http.StatusNotFound, refusal)
 		case err != nil:
 			writeBusUnavailable(w, err)
 		default:

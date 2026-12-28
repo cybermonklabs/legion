@@ -293,7 +293,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 			}
 			ctx, cancel := legionAgentReadContext(r)
 			defer cancel()
-			scope := edgeScopeOf(r, nil)
+			scope, hold := edgeScopeOf(r, nil), d.privateProjects.holdOf(r)
 			entry, err := registry.Entry(ctx, sessionID)
 			if err == nil || errors.Is(err, legionagents.ErrMalformedRecord) {
 				read := err
@@ -301,7 +301,7 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 					err = confErr
 				} else if !shown {
 					err = legionagents.ErrNotFound
-				} else if refusal := d.privateProjects.holdOf(r).agentRefusal(entry); errors.Is(refusal, errHiddenAgent) {
+				} else if refusal := hold.agentRefusal(entry); errors.Is(refusal, errHiddenAgent) {
 					err = legionagents.ErrNotFound
 				} else if refusal != nil {
 					privateProjectsUnknownRefusal().write(w)
@@ -312,6 +312,10 @@ func legionAgentSessionHandler(d *listenerDeps, logger *logging.Logger) http.Han
 				}
 			}
 			if errors.Is(err, legionagents.ErrNotFound) {
+				if hold.blind() {
+					privateProjectsUnknownRefusal().write(w)
+					return
+				}
 				writeJSONError(w, http.StatusNotFound, "unknown legion agent "+sessionID)
 				return
 			}

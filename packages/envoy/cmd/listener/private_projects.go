@@ -630,6 +630,23 @@ func stoppedScopes(known *session.KnownSessions, sessionID string, entry session
 	return nil, false, nil
 }
 
+func (h *privateHold) blind() bool {
+	if h == nil {
+		return false
+	}
+	_, readable := h.source.current()
+	return !readable
+}
+
+func (h *privateHold) blindTo(known *session.KnownSessions, sessionID string, entry session.SessionEntry) bool {
+	if !h.blind() {
+		return false
+	}
+	record, recorded := known.Get(sessionID)
+	_, held, err := stoppedScopes(known, sessionID, entry, record, recorded)
+	return err == nil && !held
+}
+
 func (h *privateHold) mayHide() bool {
 	if h == nil {
 		return false

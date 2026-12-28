@@ -662,8 +662,9 @@ line's reason is `rate_limited`.
 
 A counted message costs its sender one where the route stores it, may have stored it or reports
 a wake for it, whatever it answers (`senderCharge`). So a send to a target with no entry costs
-one once the route reports its wake. A message the route hands to a stopped Legion agent's daemon
-(`handOffToLegion`) reports no wake and costs what the hand-off's own publish stored, by the rule a
+one once the route reports its wake, and so does a send to a target the private rule hides, which
+gets the same answer and reports no wake (`refuseHiddenSend`). A message the route hands to a
+stopped Legion agent's daemon (`handOffToLegion`) reports no wake and costs what the hand-off's own publish stored, by the rule a
 send's publish is charged by (`senderCharge.published`): one for a new copy, one for a publish
 that may have stored one, nothing for a repeat the stream already held under the hand-off's
 message id, and nothing for a hand-off refused before anything was sent because the deployed

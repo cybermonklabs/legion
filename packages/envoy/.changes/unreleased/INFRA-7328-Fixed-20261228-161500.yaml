@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The listener answers a session of a private project that the caller's token does not name as it answers a
+  missing one in three more cases. A send to such a session counts toward the sender's limit as one to a
+  missing session does. `GET /v1/registry/{session_id}?view=registration` no longer says when such a session
+  that stopped was last seen. While the listener cannot tell which projects are private, a session or a Legion
+  agent that it does not find gets the same `503 private_projects_unknown` on `GET /v1/registry/{session_id}`,
+  `GET /v1/legion/agents/sessions/{session_id}` and `POST /v1/messages/send`.
+time: 2026-12-28T16:15:00Z
+custom:
+  Issue: INFRA-7328

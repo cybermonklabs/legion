@@ -1582,7 +1582,9 @@ from the stored copy if the first send landed, with `duplicate: true`, and costs
 first send stored nothing, the retry stores the first copy and costs one. A message the listener
 refuses before any store or wake report
 costs nothing, such as a `400`, a `403`, a `413` or a `503` before the listener sent anything,
-one while it waits for NATS to reconnect among them. A repeat that the listener recognises costs
+one while it waits for NATS to reconnect among them. A send to a session that the sender's token
+may not see costs one, though it reports no wake, since a send to a session that no listener knows
+costs one and gets the same `404`. A repeat that the listener recognises costs
 nothing too: one the stream answers as a `duplicate`, a repeat of a role message kept for the
 role's next holder, and a repeat of a role forward the route made in the last 10 minutes. So does
 an echo, a role message from the session that holds the role. So does a role message whose keep

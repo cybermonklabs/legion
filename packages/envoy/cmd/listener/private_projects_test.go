@@ -446,6 +446,14 @@ func TestARegistrationReleasesTheRoleAndDropsTheTopicsOfAProjectMadePrivate(t *t
 	}
 }
 
+func requireNoList(t *testing.T, answer *httptest.ResponseRecorder, asked string) {
+	t.Helper()
+	requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, privateProjectsUnknown, asked)
+	if after := answer.Header().Get("Retry-After"); after != "1" {
+		t.Errorf("%s: Retry-After %q, want 1", asked, after)
+	}
+}
+
 func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t *testing.T) {
 	t.Parallel()
 	var offset atomic.Int64
@@ -463,8 +471,13 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 			rig := newPrivateRigWith(t, row.options)
 			token := rig.namedToken(privIntruder, "INFRA")
 			requireStatus(t, rig.subscribe(t, token, privIntruder), http.StatusOK, "the INFRA session's registration")
-			rig.placeElsewhere(t, privOwner, "PRIV")
-			withLegionAgent(t, rig.deps, legionAgentEntry("ses_infra_agent", "INFRA-3", "architect"))
+			const infraAgent, privAgent = "ses_infra_agent", "ses_priv_agent"
+			const infraStopped, privStopped = "ses_infra_stopped", "ses_priv_stopped"
+			privChild := taskSubagentOf(privOwner)
+			rig.placeElsewhereFollowing(t, privOwner, []string{"PRIV"}, contracts.LegacyAgentSubject(privChild))
+			putLegionAgent(t, withLegionAgent(t, rig.deps, legionAgentEntry(infraAgent, "INFRA-3", "architect")), legionAgentEntry(privAgent, "PRIV-7", "architect"))
+			registerScoped(t, rig.deps.known, "named:INFRA:fleet@example.com", []string{"INFRA"}, infraStopped)
+			registerScoped(t, rig.deps.known, "named:PRIV:fleet@example.com", []string{"PRIV"}, privStopped)
 			row.blind()
 			t.Cleanup(func() { offset.Store(0) })
 			for name, answer := range map[string]*httptest.ResponseRecorder{
@@ -479,10 +492,27 @@ func TestTheListenerActsForNoUnnamedProjectWhileItCannotReadThePrivateProjects(t
 				"the agents of an issue of PRIV":       rig.call(t, http.MethodGet, token, "/v1/legion/agents?issue=PRIV-7", ""),
 				"the agents of a role of PRIV":         rig.call(t, http.MethodGet, token, "/v1/legion/agents/roles/"+privRole, ""),
 			} {
-				requireEdgeRefusal(t, answer, http.StatusServiceUnavailable, privateProjectsUnknown, name)
-				if answer.Header().Get("Retry-After") != "1" {
-					t.Errorf("%s: Retry-After %q, want 1", name, answer.Header().Get("Retry-After"))
+				requireNoList(t, answer, name)
+			}
+			for _, target := range []string{privOwner, privStopped, privAgent, "ses_no_such_session"} {
+				requireNoList(t, rig.sendTo(t, token, target), "a send to "+target)
+				requireNoList(t, rig.sendTo(t, token, taskSubagentOf(target)), "a send to a task subagent of "+target)
+				for _, query := range []string{"", "?include=stopped", "?view=registration"} {
+					requireNoList(t, rig.call(t, http.MethodGet, token, "/v1/registry/"+target+query, ""), "a lookup of "+target+query)
 				}
+			}
+			for _, agent := range []string{privAgent, "ses_no_such_session"} {
+				requireNoList(t, rig.call(t, http.MethodGet, token, "/v1/legion/agents/sessions/"+agent, ""), "a read of the agent "+agent)
+			}
+			requireStatus(t, rig.sendTo(t, token, infraAgent), http.StatusOK, "a send to INFRA's own stopped agent")
+			requireStatus(t, rig.sendTo(t, token, infraStopped), http.StatusOK, "a send to INFRA's own stopped session")
+			requireStatus(t, rig.sendTo(t, token, taskSubagentOf(infraStopped)), http.StatusNotFound, "a send to a task subagent of INFRA's own stopped session")
+			requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/legion/agents/sessions/"+infraAgent, ""), http.StatusOK, "a read of INFRA's own agent")
+			if own := rig.call(t, http.MethodGet, token, "/v1/registry/"+infraAgent, ""); own.Code != http.StatusNotFound || !strings.Contains(own.Body.String(), `"handoff":true`) {
+				t.Errorf("a lookup of INFRA's own stopped agent answers %d %s, want 404 with handoff true", own.Code, own.Body.String())
+			}
+			for query, status := range map[string]int{"": http.StatusNotFound, "?include=stopped": http.StatusOK, "?view=registration": http.StatusNotFound} {
+				requireStatus(t, rig.call(t, http.MethodGet, token, "/v1/registry/"+infraStopped+query, ""), status, "a lookup of INFRA's own stopped session"+query)
 			}
 			requireStatus(t, rig.claimAs(t, token, privIntruder, "legion-infra-infra-3-architect"), http.StatusOK, "a claim of INFRA's own role")
 			requireStatus(t, rig.claimAs(t, token, privIntruder, "lead-reviewer"), http.StatusOK, "a claim of a role of no project")
@@ -520,13 +550,17 @@ func TestAPrivateProjectsSessionsRolesAndTopicsAreHiddenFromATokenThatDoesNotNam
 		if entry != http.StatusNotFound || registration != http.StatusNotFound {
 			t.Errorf("the INFRA token's reads of PRIV's session answer %d and %d, want 404 and 404", entry, registration)
 		}
-		for _, view := range []string{"", "?view=registration"} {
-			hidden := rig.call(t, http.MethodGet, intruder, "/v1/registry/"+privOwner+view, "")
-			never := rig.call(t, http.MethodGet, intruder, "/v1/registry/ses_no_such_session"+view, "")
-			if want := strings.ReplaceAll(never.Body.String(), "ses_no_such_session", privOwner); hidden.Body.String() != want {
-				t.Errorf("GET /v1/registry/%s%s answers %s, want the answer of a session no listener has heard of, %s", privOwner, view, hidden.Body.String(), want)
+		requireUnheard := func(when string) {
+			t.Helper()
+			for _, view := range []string{"", "?view=registration"} {
+				hidden := rig.call(t, http.MethodGet, intruder, "/v1/registry/"+privOwner+view, "")
+				never := rig.call(t, http.MethodGet, intruder, "/v1/registry/ses_no_such_session"+view, "")
+				if want := strings.ReplaceAll(never.Body.String(), "ses_no_such_session", privOwner); hidden.Code != never.Code || hidden.Body.String() != want {
+					t.Errorf("%s, GET /v1/registry/%s%s answers %d %s, want the answer of a session no listener has heard of, %d %s", when, privOwner, view, hidden.Code, hidden.Body.String(), never.Code, want)
+				}
 			}
 		}
+		requireUnheard("while it runs")
 		row, shown := rows[service]
 		if !shown || slices.Contains(row.Roles, privRole) || slices.Contains(row.Topics, privTopic) {
 			t.Errorf("the INFRA token's list shows the service session as %+v (shown %t), want it without PRIV's role and topic", row, shown)
@@ -536,6 +570,12 @@ func TestAPrivateProjectsSessionsRolesAndTopicsAreHiddenFromATokenThatDoesNotNam
 		if err := json.Unmarshal(read.Body.Bytes(), &info); err != nil || read.Code != http.StatusOK || slices.Contains(info.Roles, privRole) || slices.Contains(info.Topics, privTopic) {
 			t.Errorf("the INFRA token's read of the service session answers %d %s, want 200 without PRIV's role and topic", read.Code, read.Body.String())
 		}
+		stopSession(t, rig.mux, privOwner, "")
+		testwait.Eventually(t, "the registry's copy of PRIV's session to end", func() bool {
+			_, err := rig.deps.sessions.Get(privOwner)
+			return errors.Is(err, natsgo.ErrKeyNotFound)
+		})
+		requireUnheard("once it stopped")
 	})
 	for _, control := range []struct {
 		name    string
