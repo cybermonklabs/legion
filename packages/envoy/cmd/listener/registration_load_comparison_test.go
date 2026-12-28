@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	nats "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -1535,7 +1536,7 @@ func TestStreamRecreationGuards(t *testing.T) {
 	}
 	t.Logf("original stream: id=%s", originalStreamID)
 
-	t.Run("initialFloor rejected after stream recreation", func(t *testing.T) {
+	t.Run("initialFloor rejected after stream recreation: pre-registration messages stay undelivered", func(t *testing.T) {
 		const sessionID = "ses_recreate_floor"
 		const topic = "notifications.dispatch.issue.RECREATE_FLOOR.>"
 
@@ -1575,7 +1576,6 @@ func TestStreamRecreationGuards(t *testing.T) {
 		if err := client.JS().DeleteStream(bus.Stream); err != nil {
 			t.Fatalf("delete stream: %v", err)
 		}
-		// ConnectOwningStream creates the stream on connect; reconnect to recreate it.
 		client2, err := bus.ConnectOwningStream([]string{url}, heldClient(t, bus.WithReplicas(1))...)
 		if err != nil {
 			t.Fatalf("reconnect to recreate stream: %v", err)
@@ -1591,7 +1591,20 @@ func TestStreamRecreationGuards(t *testing.T) {
 		}
 		t.Logf("new stream: id=%s (was %s)", newStreamID, originalStreamID)
 
-		// The session entry still has ConsumerStreamID from the old stream.
+		// Publish a message on the new stream BEFORE re-registration. This
+		// message is at the same sequence range as the old stream. Without
+		// the guard, initialFloor would use ConsumerStart=1 from the old
+		// stream, and this pre-registration message would be delivered from
+		// a different stream context.
+		preRegPub, err := client2.JS().Publish(subject, []byte("pre-registration-on-new-stream"))
+		if err != nil {
+			t.Fatalf("publish pre-registration: %v", err)
+		}
+		if preRegPub.Sequence != originalStart {
+			t.Logf("pre-registration seq %d != originalStart %d; the range differs, but the guard still protects",
+				preRegPub.Sequence, originalStart)
+		}
+
 		// Re-register through a rig that uses the new client.
 		rig2 := newSessionConsumerRigOn(t, client2, url)
 		rec = httptest.NewRecorder()
@@ -1600,8 +1613,7 @@ func TestStreamRecreationGuards(t *testing.T) {
 			t.Fatalf("re-register after stream recreation: %d %s", rec.Code, rec.Body.String())
 		}
 
-		// Read the entry after re-registration. The guard should have rejected
-		// the old ConsumerStreamID and updated the entry with the new one.
+		// Read the entry after re-registration.
 		newEntry, err := rig2.deps.sessions.Get(sessionID)
 		if err != nil {
 			t.Fatalf("read new entry: %v", err)
@@ -1610,15 +1622,13 @@ func TestStreamRecreationGuards(t *testing.T) {
 			t.Errorf("entry.ConsumerStreamID=%q after re-register, want new stream %q", newEntry.ConsumerStreamID, newStreamID)
 		}
 
-		// Publish AFTER re-registration. The guard rejected the old stream's
-		// floor and started at the tip, so only messages published after
-		// registration are delivered.
-		newPub, err := client2.JS().Publish(subject, []byte("new-stream-message"))
+		// Publish AFTER re-registration. This message should be delivered.
+		postRegPub, err := client2.JS().Publish(subject, []byte("post-registration-on-new-stream"))
 		if err != nil {
-			t.Fatalf("publish on new stream: %v", err)
+			t.Fatalf("publish post-registration: %v", err)
 		}
 
-		// Pull messages from the new consumer.
+		// Pull messages from the guarded consumer.
 		pull, err := rig2.consumers.Pull(ctx, sessionID, "s-"+sessionID)
 		if err != nil {
 			t.Fatalf("pull: %v", err)
@@ -1636,12 +1646,60 @@ func TestStreamRecreationGuards(t *testing.T) {
 		}
 		pull.Stop()
 
-		if _, ok := seen[newPub.Sequence]; !ok {
-			t.Errorf("post-registration message (seq=%d) not delivered on recreated stream", newPub.Sequence)
+		// Guard active: post-registration message delivered.
+		if _, ok := seen[postRegPub.Sequence]; !ok {
+			t.Errorf("post-registration message (seq=%d) not delivered on recreated stream", postRegPub.Sequence)
+		}
+		// Guard active: pre-registration message NOT delivered (the guard
+		// rejected the old floor, consumer started at the tip).
+		if data, ok := seen[preRegPub.Sequence]; ok {
+			t.Errorf("pre-registration message (seq=%d) was delivered with guard active; data=%q", preRegPub.Sequence, data)
 		}
 
-		t.Logf("recreated stream: original_start=%d new_stream=%s new_pub=%d received=%d",
-			originalStart, newStreamID, newPub.Sequence, len(seen))
+		// --- Negative control: prove the guard is what stops it ---
+		// Create a consumer manually at the old ConsumerStart (simulating
+		// no stream-identity guard). This consumer starts at seq 1, which
+		// on the recreated stream delivers the pre-registration message.
+		bypassConsumer := "s-" + sessionID + "-bypass"
+		if err := client2.JS().DeleteConsumer(bus.Stream, "s-"+sessionID); err != nil {
+			t.Logf("cleanup guarded consumer: %v", err)
+		}
+		_, err = client2.JS().AddConsumer(bus.Stream, &nats.ConsumerConfig{
+			Durable:       bypassConsumer,
+			FilterSubject: subject,
+			AckPolicy:     nats.AckExplicitPolicy,
+			DeliverPolicy: nats.DeliverByStartSequencePolicy,
+			OptStartSeq:   originalStart, // the old stream's ConsumerStart
+		})
+		if err != nil {
+			t.Fatalf("create bypass consumer at old floor: %v", err)
+		}
+		defer func() { _ = client2.JS().DeleteConsumer(bus.Stream, bypassConsumer) }()
+
+		bypassPull, err := rig2.consumers.Pull(ctx, sessionID, bypassConsumer)
+		if err != nil {
+			t.Fatalf("pull bypass: %v", err)
+		}
+		bypassCtx, bypassCancel := context.WithTimeout(ctx, 3*time.Second)
+		defer bypassCancel()
+		bypassSeen := map[uint64]string{}
+		for {
+			msg, err := bypassPull.Next(bypassCtx)
+			if err != nil {
+				break
+			}
+			bypassSeen[msg.StreamSeq] = string(msg.Data)
+			_ = msg.Ack()
+		}
+		bypassPull.Stop()
+
+		// Without the guard: the pre-registration message IS delivered.
+		if _, ok := bypassSeen[preRegPub.Sequence]; !ok {
+			t.Errorf("negative control: pre-registration message (seq=%d) NOT delivered when guard bypassed; the guard has nothing to protect against", preRegPub.Sequence)
+		}
+
+		t.Logf("recreated stream: original_start=%d new_stream=%s pre_reg_seq=%d post_reg_seq=%d guarded_received=%d bypass_received=%d",
+			originalStart, newStreamID, preRegPub.Sequence, postRegPub.Sequence, len(seen), len(bypassSeen))
 	})
 
 	t.Run("legacy empty ConsumerStreamID after stream recreation", func(t *testing.T) {
