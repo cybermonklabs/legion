@@ -126,22 +126,19 @@ func (g *Guard) Restrict(ctx context.Context, tx pgx.Tx) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := holdsLock(ctx, tx); err != nil {
-		return err
-	}
-	return nil
+	return holdsLock(ctx, tx, "ExclusiveLock")
 }
 
-func holdsLock(ctx context.Context, tx pgx.Tx) error {
+func holdsLock(ctx context.Context, tx pgx.Tx, mode string) error {
 	var held bool
 	if err := tx.QueryRow(ctx, `
 		select exists (
 			select 1 from pg_catalog.pg_locks
 			where pid = pg_backend_pid() and locktype = 'advisory'
 				and classid = hashtext('dispatch-privacy-answer')::oid
-				and objid = 0 and objsubid = 2 and mode = 'ExclusiveLock' and granted
+				and objid = 0 and objsubid = 2 and mode = $1 and granted
 		)
-	`).Scan(&held); err != nil {
+	`, mode).Scan(&held); err != nil {
 		return fmt.Errorf("confirm the privacy answer transaction still holds its lock: %w", err)
 	}
 	if !held {
@@ -150,9 +147,10 @@ func holdsLock(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-// Check refreshes the stored answer without waiting for a restrictive transaction's lock. Where the database does not
-// answer, an open answer that the hub holds keeps the sockets open, as it keeps a listener delivering: the first
-// restriction stores its own answer before its wait.
+// Check refreshes the stored answer without waiting for a restrictive transaction's lock. It shares that lock with the
+// checks of other processes, so that none of them loses its round to another. Where the database does not answer, an
+// open answer that the hub holds keeps the sockets open, as it keeps a listener delivering: the first restriction stores
+// its own answer before its wait.
 func (g *Guard) Check(ctx context.Context, db *store.Store) error {
 	unanswered, unstored := g.checkDatabase(ctx, db)
 	if unanswered == nil {
@@ -184,7 +182,7 @@ func (g *Guard) checkDatabase(ctx context.Context, db *store.Store) (unanswered,
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var locked bool
-	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock(`+lockKey+`)`).Scan(&locked); err != nil {
+	if err := tx.QueryRow(ctx, `select pg_try_advisory_xact_lock_shared(`+lockKey+`)`).Scan(&locked); err != nil {
 		return fmt.Errorf("try the privacy answer lock: %w", err), nil
 	}
 	if !locked {
@@ -200,7 +198,7 @@ func (g *Guard) checkDatabase(ctx context.Context, db *store.Store) (unanswered,
 		g.endOpen()
 		return nil, g.write(ctx, envoybus.PrivacyAnswerRestricted, nil)
 	}
-	if err := holdsLock(ctx, tx); err != nil {
+	if err := holdsLock(ctx, tx, "ShareLock"); err != nil {
 		return err, nil
 	}
 	// Restrict takes this same lock before its wait, so the mark needs nothing of the hub: a missing bucket or an
@@ -209,7 +207,11 @@ func (g *Guard) checkDatabase(ctx context.Context, db *store.Store) (unanswered,
 	if unread != nil {
 		return nil, unread
 	}
-	return nil, g.write(ctx, envoybus.PrivacyAnswerOpen, &revision)
+	// A refused write leaves a newer answer in place: that of a check beside this one, or a restricted one.
+	if err := g.write(ctx, envoybus.PrivacyAnswerOpen, &revision); !envoybus.PrivacyAnswerMoved(err) {
+		return nil, err
+	}
+	return nil, nil
 }
 
 func (g *Guard) storedOpen(ctx context.Context) (bool, error) {

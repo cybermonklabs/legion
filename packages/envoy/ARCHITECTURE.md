@@ -225,6 +225,7 @@ The three share one module, which pins their dependency versions, and one image;
   Every restricting write takes one transaction lock before other locks and stores `restricted` anew, and the first one waits 35 seconds before it changes the database.
   Later code that starts closing a project uses that same guard.
   An enabled restricting route must outlive the caller's request, the 30-second shutdown grace and the API's five-second transaction bound; none may end its write before the guard finishes.
+  The reconcilers of several processes share that lock with each other and never with a restricting write.
   A reconciler opens the answer only under that lock, after reading its revision and the database on the lock's own connection in a new snapshot, and only over the unchanged revision.
   The reconciler never waits for the lock at startup or during a periodic check.
   Use reports and item checks retain separate bounded service capacity.

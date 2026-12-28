@@ -57,6 +57,11 @@ func newGuardRig(t *testing.T) *guardRig {
 	return &guardRig{db: db, client: client, url: uri, server: server, js: js, kv: kv, fake: fake, guard: Guard{Client: client, Clock: clocktest.TimeoutsAtGiveUp(t, fake)}}
 }
 
+func (r *guardRig) anotherServer(t *testing.T) *Guard {
+	t.Helper()
+	return &Guard{Client: connectPrivacyAnswer(t, r.url, ""), Clock: clocktest.TimeoutsAtGiveUp(t, r.fake)}
+}
+
 func connectPrivacyAnswer(t *testing.T, uri, seed string) *envoybus.PrivacyAnswer {
 	t.Helper()
 	client, err := envoybus.ConnectPrivacyAnswer(t.Name(), []string{uri}, testnats.SeedOnly(seed))
@@ -99,8 +104,8 @@ func TestTwoRestrictionsEachPublishAndOnlyTheFirstWaitsAcrossDispatchProcesses(t
 	firstRevision := answerOf(t, r.client, bus.PrivacyAnswerRestricted)
 	require.Greater(t, firstRevision, opened)
 
-	other := connectPrivacyAnswer(t, r.url, "")
-	otherGuard := Guard{Client: other, Clock: clocktest.TimeoutsAtGiveUp(t, r.fake)}
+	otherGuard := r.anotherServer(t)
+	other := otherGuard.Client
 	second := beginGuardTx(t, r.db)
 	secondDone := runGuardCall(func() error { return otherGuard.Restrict(t.Context(), second) })
 	if err, early := storetest.WaitForQueuedBehindBackend(t, r.db, first.Conn().PgConn().PID(), second.Conn().PgConn().PID(), secondDone); early {
@@ -192,7 +197,80 @@ func TestOpenCheckCASCannotReplaceLaterRestrictedWrite(t *testing.T) {
 		require.NoError(t, err)
 	})
 	checked := &store.Store{Pool: storetest.Traced(t, r.db.Pool, gate, nil)}
-	require.Error(t, r.guard.Check(t.Context(), checked))
+	require.NoError(t, r.guard.Check(t.Context(), checked))
+	answerOf(t, r.client, bus.PrivacyAnswerRestricted)
+}
+
+// checkHeldUnderItsLock starts a check of guard and holds it once it has its lock and has read the answer's revision. It
+// answers the backend that holds the lock.
+func checkHeldUnderItsLock(t *testing.T, db *store.Store, guard *Guard, release <-chan struct{}) (pid uint32, done <-chan error) {
+	t.Helper()
+	gate := storetest.NewStatementGate()
+	reached := make(chan uint32, 1)
+	gate.Arm(func(data pgx.TraceQueryStartData) bool {
+		return strings.Contains(data.SQL, "pg_catalog.pg_locks")
+	}, func(ctx context.Context, conn *pgx.Conn) {
+		reached <- conn.PgConn().PID()
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	})
+	held := &store.Store{Pool: storetest.Traced(t, db.Pool, gate, nil)}
+	done = runGuardCall(func() error { return guard.Check(t.Context(), held) })
+	return testwait.Receive(t, "the check to hold its lock", reached), done
+}
+
+func TestTwoChecksAtOnceLeaveOpenStored(t *testing.T) {
+	r := newGuardRig(t)
+	require.NoError(t, r.guard.Check(t.Context(), r.db))
+	stored := answerOf(t, r.client, bus.PrivacyAnswerOpen)
+	release := make(chan struct{})
+	var checks []<-chan error
+	servers := []*Guard{r.anotherServer(t), r.anotherServer(t)}
+	for _, server := range servers {
+		_, done := checkHeldUnderItsLock(t, r.db, server, release)
+		checks = append(checks, done)
+	}
+	close(release)
+	for i, done := range checks {
+		require.NoError(t, testwait.Receive(t, "both checks to end", done))
+		require.True(t, servers[i].HeldOpen())
+	}
+	require.Equal(t, stored+1, answerOf(t, r.client, bus.PrivacyAnswerOpen), "the check that stores second leaves the first one's answer")
+}
+
+func TestARestrictionOutlastsTheAnswersOfChecksThatShareTheirLock(t *testing.T) {
+	r := newGuardRig(t)
+	began := r.fake.Now()
+	first, second := r.anotherServer(t), r.anotherServer(t)
+	release := make(chan struct{})
+	holder, checked := checkHeldUnderItsLock(t, r.db, first, release)
+	require.NoError(t, second.Check(t.Context(), r.db))
+	require.True(t, second.HeldOpen(), "a check beside another one opens its own answer")
+
+	tx := beginGuardTx(t, r.db)
+	restricted := runGuardCall(func() error { return r.guard.Restrict(t.Context(), tx) })
+	if err, early := storetest.WaitForQueuedBehindBackend(t, r.db, holder, tx.Conn().PgConn().PID(), restricted); early {
+		t.Fatalf("the restriction passed a check that holds the lock: %v", err)
+	}
+	r.fake.Advance(RefreshEvery)
+	require.NoError(t, second.Check(t.Context(), r.db), "a check behind the waiting restriction")
+	close(release)
+	require.NoError(t, testwait.Receive(t, "the held check to end", checked))
+	r.fake.AwaitArmedAt(t, "the restriction to wait", r.fake.Now().Add(RestrictWait))
+	for range int(RestrictWait / RefreshEvery) {
+		for _, server := range []*Guard{first, second} {
+			require.NoError(t, server.Check(t.Context(), r.db))
+			require.Equal(t, r.fake.Now().Sub(began) < ListenerLifetime, server.HeldOpen(), "no check renews its answer once a restriction asks for the lock")
+		}
+		r.fake.Advance(RefreshEvery)
+	}
+	require.NoError(t, testwait.Receive(t, "the restriction to finish its wait", restricted))
+	for _, server := range []*Guard{first, second} {
+		require.NoError(t, server.Check(t.Context(), r.db))
+		require.False(t, server.HeldOpen(), "the restriction may commit now, so no server may still hold the answer open")
+	}
 	answerOf(t, r.client, bus.PrivacyAnswerRestricted)
 }
 
@@ -300,7 +378,7 @@ func TestNoSocketKeepsAnOpenAnswerWhenARestrictionCommits(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			r := newGuardRig(t)
 			require.NoError(t, r.guard.Check(t.Context(), r.db), "store the open answer")
-			sockets := Guard{Client: connectPrivacyAnswer(t, r.url, ""), Clock: clocktest.TimeoutsAtGiveUp(t, r.fake)}
+			sockets := r.anotherServer(t)
 			reads := r.db
 			if !row.hasDatabase {
 				reads = unansweringStore(t, r.db)

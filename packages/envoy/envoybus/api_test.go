@@ -22,7 +22,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"ConnectPrivacyAnswer", "ConnectSessionAccess", "ParseDispatchPostEventID",
 		"PrivacyAnswer", "PrivacyAnswer.Close", "PrivacyAnswer.Connected", "PrivacyAnswer.Read", "PrivacyAnswer.Write",
 		"PrivacyAnswerAbsent", "PrivacyAnswerEntry", "PrivacyAnswerEntry.Kind", "PrivacyAnswerEntry.Revision", "PrivacyAnswerEntry.Value",
-		"PrivacyAnswerKind", "PrivacyAnswerMarker", "PrivacyAnswerOpen", "PrivacyAnswerPut", "PrivacyAnswerRestricted", "PrivacyAnswerServerWritten",
+		"PrivacyAnswerKind", "PrivacyAnswerMarker", "PrivacyAnswerMoved", "PrivacyAnswerOpen", "PrivacyAnswerPut", "PrivacyAnswerRestricted", "PrivacyAnswerServerWritten",
 		"PrivateProjects", "PrivateProjects.Close", "PrivateProjects.Connected", "PrivateProjects.Sync",
 		"PrivateProjectsSync", "PrivateProjectsSync.Deleted", "PrivateProjectsSync.Put",
 		"QueueBound", "QueueBound.Bytes", "QueueBound.Messages",

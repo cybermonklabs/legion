@@ -633,6 +633,18 @@ func TestAnOpenSocketReadsNothingOfItsOwnWhileNothingIsPrivate(t *testing.T) {
 			}
 		})
 	})
+	t.Run("live, while the check of another server keeps its lock", func(t *testing.T) {
+		t.Parallel()
+		testAnOpenLiveSocketReadsNoViewer(t, func(t *testing.T, fake *clocktest.Fake) (*privacyanswer.Guard, func(*store.Store) *store.Store) {
+			server, uri := testnats.Start(t)
+			createPrivacyAnswerBucket(t, uri)
+			other := privacyAnswerOn(t, server, clocktest.New(fake.Now()))
+			return privacyAnswerOn(t, server, fake), func(database *store.Store) *store.Store {
+				holdPrivacyCheckUnderItsLock(t, other, database)
+				return database
+			}
+		})
+	})
 	t.Run("document", testAnOpenDocumentSocketReadsItsRoomAtTheOpenPace)
 	for _, notice := range []struct {
 		name string
@@ -907,6 +919,28 @@ func TestAnOpenSocketStaysWhileOnlyTheMessageServerAnswers(t *testing.T) {
 }
 
 func keepStore(database *store.Store) *store.Store { return database }
+
+// holdPrivacyCheckUnderItsLock leaves a check of guard in progress, with its lock, until the test ends.
+func holdPrivacyCheckUnderItsLock(t *testing.T, guard *privacyanswer.Guard, database *store.Store) {
+	t.Helper()
+	gate := storetest.NewStatementGate()
+	reached, release, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	gate.Arm(func(query pgx.TraceQueryStartData) bool {
+		return strings.Contains(query.SQL, "pg_catalog.pg_locks")
+	}, func(context.Context, *pgx.Conn) {
+		close(reached)
+		<-release
+	})
+	held := tracePublicSocketStore(t, database, gate)
+	go func() { done <- guard.Check(context.WithoutCancel(t.Context()), held) }()
+	testcleanup.Add(t, func() {
+		close(release)
+		if err := testwait.Receive(t, "the other server's check to end", done); err != nil {
+			t.Errorf("the other server's check, whose answer a newer one has replaced: %v", err)
+		}
+	})
+	testwait.Receive(t, "the other server's check to hold its lock", reached)
+}
 
 // testAnOpenLiveSocketReadsNoViewer checks the answer at each tick, as Guard.Run does, for a minute. From the first tick
 // on, the checks read the store that lose answers.

@@ -59,3 +59,6 @@ func (p *PrivacyAnswer) Read(ctx context.Context) (PrivacyAnswerEntry, error) {
 func (p *PrivacyAnswer) Write(ctx context.Context, value string, previous *uint64) (uint64, error) {
 	return bus.WritePrivacyAnswer(ctx, p.client, value, previous)
 }
+
+// PrivacyAnswerMoved reports whether err is Write's refusal of a value because the answer had left its previous revision.
+func PrivacyAnswerMoved(err error) bool { return bus.IsCASConflict(err) }
