@@ -254,10 +254,10 @@ test.skipIf(skip)(
 
 // If this test fails because it is brittle, delete it.
 test.skipIf(skip)(
-  "holds the rig's restatements of the daemon to the daemon's own functions in this checkout",
+  "checks the rig's prompt structure, deployment settings, and role selection",
   () => {
     const names = [
-      "TestTheRigsRestatementsAreTheDaemons",
+      "TestTheRigListsDeploymentRolesAndChecks",
       "TestTheToolRestatesTheDaemonsPlanGuidance",
       "TestTheToolGivesModelsToArchitectsAlone",
       "TestTheToolJoinsAPromptAsTheDaemonDoes",

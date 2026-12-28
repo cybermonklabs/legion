@@ -628,8 +628,11 @@ test.skipIf(skip)(
       session.turns.some((turn) => {
         const messages = JSON.stringify(turn.request.body.messages ?? []);
         const system = JSON.stringify(turn.request.body.system ?? null);
+        const tools = turn.request.body.tools;
         return (
           messages.includes("Reply with done.") &&
+          Array.isArray(tools) &&
+          tools.length > 0 &&
           !messages.includes(START_MESSAGE_JSON) &&
           !system.includes(CONTROLLER_ARGS[1])
         );

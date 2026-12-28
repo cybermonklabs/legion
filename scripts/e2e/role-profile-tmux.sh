@@ -6,7 +6,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 test_name=TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive
 
-controls='hidden-skill skill-without-reference legion-role-file-omitted legion-tester-launch-omitted wrong-composition unread-role-file role-file-first guidance-in-generic-prompt replace-keeps-role-text replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills'
+controls='hidden-skill skill-without-reference legion-role-file-omitted legion-tester-launch-omitted wrong-composition unread-role-file role-file-first precedence-reversed guidance-in-generic-prompt replace-keeps-role-text replace-drops-the-shared-parts replace-drops-the-architect-operations-part overlay-differs unread-controller-skills unfiltered-community-skills'
 control=''
 expected_failure=''
 while [ $# -gt 0 ]; do
@@ -23,7 +23,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 case $control in
-  '') ;;
+  '' | precedence-reversed) ;;
   hidden-skill) expected_failure=rebuilt-the-reviewer-loads-the-structure-audit-through-its-own-tool ;;
   unfiltered-community-skills) expected_failure=rebuilt-each-role-lists-its-selected-skills ;;
   wrong-composition) expected_failure=rebuilt-each-prompt-is-the-selected-composition ;;
@@ -205,9 +205,12 @@ set +e
 )
 status=$?
 set -e
-if [ -z "$control" ]; then
+if [ -z "$expected_failure" ]; then
   [ "$status" -eq 0 ] || fail "the driver's run failed (status $status); every FAIL line is in $evidence/proof.log"
   note "every check of the driver held; report.json, each request and each leg's daemon log are in $evidence"
+  if [ "$control" = precedence-reversed ]; then
+    note "the reversed instruction kept its place in the prompt. Judge its precedence in the captured requests in $evidence/report.json"
+  fi
 else
   failed=$(grep -o '^FAIL [^:]*' "$evidence/proof.log" 2>/dev/null | cut -c6- | tr '\n' ' ' || true)
   [ "$status" -ne 0 ] || fail "the negative control $control passed; it must fail $expected_failure"
