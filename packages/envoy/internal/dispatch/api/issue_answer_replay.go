@@ -119,6 +119,7 @@ func readsEveryIssue(ctx context.Context, q store.Queryer, viewer model.Viewer, 
 	}
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
+	defer authTimeOf(ctx).span()()
 	var readable int
 	err := q.QueryRow(ctx, `select count(*) from issues i
 		where i.key = any($1::text[]) and `+access.ProjectClause("i.project_key", "$2"),

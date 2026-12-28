@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
@@ -179,6 +180,11 @@ func (w *watchedAnswer) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
+func (w *watchedAnswer) writeJSON(status int, body any) {
+	w.begin()
+	WriteJSON(w.ResponseWriter, status, body)
+}
+
 func (w *watchedAnswer) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func (g *gateReads) watched(by string, handler http.HandlerFunc) http.HandlerFunc {
@@ -322,6 +328,7 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 	const (
 		person                          = "bob"
 		approver, delegated, controller = "an-approve-only-token", "a-delegated-token", "controller"
+		unseen                          = "a-token-for-a-project-its-person-does-not-see"
 	)
 	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		listed := `[]`
@@ -339,12 +346,22 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 	scoped := liveNamedToken(caller.jkt)
 	scoped.Projects = []string{brokerTestProject}
 	rig.broker.Says(scopedToken, scoped)
+	ofHidden := liveNamedToken(caller.jkt)
+	ofHidden.Person, ofHidden.Projects = person, []string{privateTestProject}
+	rig.broker.Says(unseen, ofHidden)
 	rig.broker.Says(approver, approveOnlyAnswer(caller.jkt))
 	rig.broker.SaysRaw(delegated, strings.ReplaceAll(delegationWireAnswer(t, caller.jkt, "s1"), "ACME", brokerTestProject))
 
 	own := seedCheckResult(t, rig, seedProject(t, rig, brokerTestProject, "Open"))
-	hidden := seedProject(t, rig, privateTestProject, "Hidden")
+	hidden := seedCheckResult(t, rig, seedProject(t, rig, privateTestProject, "Hidden"))
 	seedExec(t, rig.database, "one project made private", `update projects set owner = 'alice', visibility = 'private' where key = $1`, hidden.key)
+	if err := delivery.UpsertPullRequestHead(t.Context(), rig.database.Pool, nil, delivery.PullRequestHead{
+		Repo: "acme/widgets", Number: 7, HeadSHA: headCommit, HeadRef: "legion/" + hidden.issue, BaseRef: "main", State: "merged",
+		IssueKey: &hidden.issue, AttributionSource: "title", AttributionComplete: true, Title: hidden.issue + ": a change",
+		URL: "https://github.com/acme/widgets/pull/7",
+	}); err != nil {
+		t.Fatalf("store the merged pull request of %s: %v", hidden.issue, err)
+	}
 	seedPeople(t, rig.database, person)
 	seedExec(t, rig.database, "the sessions' projects marked filled", `insert into session_projects_filled default values on conflict do nothing`)
 	seedExec(t, rig.database, "a session of the project the person sees", `insert into session_projects (session_id, project_key) values ('ses-seen', $1)`, own.key)
@@ -426,13 +443,25 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 		}},
 		{"a person's create under a parent, behind a blocker", "api.seenIssueKeys", http.StatusCreated, asPerson(http.MethodPost, "/api/v1/issues", child("By a person"))},
 		{"a credential's create under a parent, behind a blocker", "api.readCreateParent", http.StatusCreated, by(scopedToken, http.MethodPost, "/api/v1/issues", child("By a credential"))},
+		{"a person's create, sent again with its key", "api.readsEveryIssue", http.StatusCreated, func() *httptest.ResponseRecorder {
+			var response *httptest.ResponseRecorder
+			for range 2 {
+				again := newDispatchRequest(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": own.key, "title": "Sent twice"}, person)
+				again.Header.Set(contracts.IdempotencyKeyHeader, "a-create-sent-twice")
+				response = httptest.NewRecorder()
+				rig.handler.ServeHTTP(response, again)
+			}
+			return response
+		}},
 		{"a credential's create in its project", "api.projectVisibility", http.StatusCreated, by(scopedToken, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": own.key, "title": "Alone", "force": true})},
 		{"a person's read of the coverage of an issue with children", "api.seenDescendants", http.StatusOK, asPerson(http.MethodGet, "/api/v1/issues/"+parent+"/coverage", nil)},
 		{"a credential's change of a blocker", "api.readDependencyKeys", http.StatusOK, by(scopedToken, http.MethodPatch, issue, map[string]any{"parent": parent})},
+		{"a person's comment, whose answer names who it reaches", "api.(*server).seenWriteEvents", http.StatusCreated, asPerson(http.MethodPost, issue+"/comments", map[string]any{"body": "Who reads this?"})},
 		{"a credential's comment on an issue", "api.issueProject", http.StatusCreated, by(scopedToken, http.MethodPost, issue+"/comments", map[string]any{"body": "Seen."})},
 		{"a credential's change of an issue's status", "api.issueProject", http.StatusOK, by(scopedToken, http.MethodPost, issue+"/status-change", map[string]any{"status": "todo"})},
 		{"a credential's result of a check", "api.issueProject", http.StatusOK, by(scopedToken, http.MethodPost, issue+"/results/dry-run", resultBody("k1", "pass", headCommit, nil))},
+		{"a credential's close of a merged issue that its person does not see", "api.listedIssueProject", http.StatusConflict, by(unseen, http.MethodPost, "/api/v1/issues/"+hidden.issue+"/status-change", map[string]any{"status": "done"})},
 		{"a credential's retraction of a result", "api.issueProject", http.StatusCreated, by(scopedToken, http.MethodPost, "/api/v1/results/"+own.result+"/retract", map[string]any{"reason": "It read another commit."})},
 		{"a credential's read of a head's checks", "api.(*server).getCIVerification", http.StatusNotFound, by(scopedToken, http.MethodGet, ciVerificationPath("v1", own.issue, ciVerificationHead()), nil)},
 		{"an approve-only token's answer to an ask", "api.(*server).askKind", http.StatusForbidden, func() *httptest.ResponseRecorder {
@@ -463,6 +492,7 @@ func twoProjectGateRows(t *testing.T, gates *gateReads) []gateRow {
 		{"a daemon's read of a run's report", "api.(*server).readRunReport", http.StatusNotFound, by("daemon-"+own.key, http.MethodGet, "/api/v2/issues/"+own.issue+"/runs/"+uuid.NewString()+"/report", nil)},
 		{"a person's search for related work, an issue left out", "api.(*server).requireProjectIssue", http.StatusOK, asPerson(http.MethodPost, "/api/v1/projects/"+own.key+"/related",
 			map[string]any{"title": "The parent", "exclude_issue": own.issue, "keywords_only": true})},
+		{"a person's read of the children of an issue", "api.issueTreeRoot", http.StatusOK, asPerson(http.MethodGet, "/api/v2/issues/"+parent+"/tree?kind=issue", nil)},
 		{"a person's read of the children of an issue, behind blockers", "api.visibleTreeBlockers", http.StatusOK, asPerson(http.MethodGet, "/api/v2/issues/"+parent+"/tree?kind=issue", nil)},
 		{"a person's order of issues to deliver", "deliveryrank.loadAcross", http.StatusOK, asPerson(http.MethodPost, "/api/v2/delivery-rank", map[string]any{"issues": []string{own.issue}})},
 		{"a write on a node no issue holds", "api.findWrittenNode", http.StatusNotFound, inside(newDispatchRequest(t, http.MethodGet, "/", nil, person), func(ctx context.Context) error {
