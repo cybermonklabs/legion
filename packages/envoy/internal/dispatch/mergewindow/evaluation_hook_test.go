@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-// evaluationSeen is one call of Evaluator.OnEvaluation as the hook below records it, with how many
-// check runs the fake GitHub had taken when it was called.
 type evaluationSeen struct {
 	repo         string
 	snapshot     mergewindow.Snapshot
@@ -19,14 +17,6 @@ type evaluationSeen struct {
 	postedBefore int
 }
 
-// TestTheEvaluationHookSeesTheJudgedEvaluationBeforeThePosts: with both pull requests of the pair
-// approved, a pass that judges the pair's repository calls a set OnEvaluation once, with the
-// repository, the snapshot it judged (both pull requests) and that snapshot's evaluation (P held by
-// Q, and Q alone admitted), before the pass posts any check run; and a pass whose hook is unset
-// posts exactly what it posts with one. A hook called after the publication fails the first row
-// (the fake GitHub already holds the pair's runs), a hook not called fails it too, a hook handed
-// another evaluation fails it on P's verdict, and a call of the hook with no nil check panics in
-// the second row.
 func TestTheEvaluationHookSeesTheJudgedEvaluationBeforeThePosts(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)

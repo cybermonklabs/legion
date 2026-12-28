@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// inlineSummaries is inlineSummary of each block in doc that holds inline content, in document
-// order, so a reading in a table cell shows as one in a paragraph does.
 func inlineSummaries(doc *Node) string {
 	if doc == nil {
 		return "nothing"
@@ -21,14 +19,6 @@ func inlineSummaries(doc *Node) string {
 	return strings.Join(summaries, " || ")
 }
 
-// An email autolink - a GFM literal address or a CommonMark `<address>` - is a link to the
-// address's mailto: URL, as the browser editor's engine reads it, so Go's reading of a document
-// holding one is the engine's. Each row is markdown holding an email autolink in a context that
-// could change where it is read: a paragraph, angle brackets, a table cell, the inside of a mark,
-// parentheses, uppercase letters, and a local part with punctuation before a trailing dot. Go's
-// reading equals the engine's, every link in it goes to "mailto:" and its own text, and the
-// rendering writes each address as a link to its mailto: URL, which reads back, in Go and in the
-// engine alike, as the markdown's reading.
 func TestAnEmailAutolinkIsAMailLinkInGoAndTheEngine(t *testing.T) {
 	t.Parallel()
 	rows := []string{
@@ -72,8 +62,6 @@ func TestAnEmailAutolinkIsAMailLinkInGoAndTheEngine(t *testing.T) {
 		if len(addresses) == 0 {
 			t.Errorf("%q: Go reads no link: %s", markdown, inlineSummaries(doc))
 		}
-		// The label carries the address's other marks, so the rendering is checked for the
-		// destination; the reading back below checks the label.
 		for _, address := range addresses {
 			if want := "](mailto:" + address + ")"; !strings.Contains(rendering, want) {
 				t.Errorf("%q: Render = %q, which does not link to %q", markdown, rendering, "mailto:"+address)
@@ -92,19 +80,6 @@ func TestAnEmailAutolinkIsAMailLinkInGoAndTheEngine(t *testing.T) {
 	}
 }
 
-// Go reads an email in each of these shapes as the browser editor's engine reads it, whole tree
-// for whole tree, and keeps it through a write: the rendering of Go's reading reads back as that
-// reading in Go and in the engine. The shapes are where an address could start or end otherwise:
-// after a scheme, a `;`, a `^`, a `_`, a quote, a letter outside ASCII, a character reference or an
-// escape; at a `www.` opening the local part, at a `'` or `!` in the local part, in a domain
-// ending in a digit or an underscore, and inside or after a mark - read from the engine's
-// tokenizer or from its transform over the decoded text.
-//
-// The transform splits each text of the `.@y.zz` rows at an email, in a paragraph and in each
-// block that holds one, and searches each text once, so the text beside the email is not searched
-// again as a text of its own. Written as an explicit link, the email ends the text before it and
-// begins the one after it, and both readers link an address that text opens with alone (`.@y.zz`),
-// so the writer writes the email as its address there (runSpelling.bareEmails).
 func TestEmailReadingsAgreeWithTheEngine(t *testing.T) {
 	t.Parallel()
 	markdowns := []string{

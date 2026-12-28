@@ -8,11 +8,6 @@ import (
 	"time"
 )
 
-// A limit is legal in its signal's range and nowhere else: the idle share above 0 and at most 1, the
-// provider's headroom above 0 and at most 10, the merge queue's hours above 0 and at most 168, and a
-// whole number from 1 to 1,000,000 for the kills and the approvals. The top of a range is legal, 0
-// and the number past the top are not, and no signal reads a number that is not finite. The
-// provider's refusals are no signal, so no limit of them is legal, however whole.
 func TestALimitIsLegalOnlyInItsSignalsRange(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -68,16 +63,10 @@ func TestALimitIsLegalOnlyInItsSignalsRange(t *testing.T) {
 	}
 }
 
-// waitsAre says whether got and want are the same waits, each by its two moments.
 func waitsAre(got, want []Wait) bool {
 	return slices.EqualFunc(got, want, func(a, b Wait) bool { return a.Added.Equal(b.Added) && a.Left.Equal(b.Left) })
 }
 
-// The merge queue pairs each pull request's entries and exits in the order of their moments: an
-// entry of a pull request standing in the queue and an exit of one that is not change nothing, a
-// drop and a re-add of one pull request are two waits, an event id counts once, two repositories
-// give one number two pull requests, and the waits come out by the moment each began. Where the
-// events are given in time order, applying them one at a time makes the same waits.
 func TestTheMergeQueuePairsEntriesAndExitsAsTheRecordedWaitsAre(t *testing.T) {
 	t.Parallel()
 	enter := func(id int64, repo string, pull int, at time.Time) QueueEvent {
@@ -134,8 +123,6 @@ func TestTheMergeQueuePairsEntriesAndExitsAsTheRecordedWaitsAre(t *testing.T) {
 	}
 }
 
-// An event changes the merge queue only where it makes or ends a wait: a duplicate id, an entry of a
-// pull request that stands and an exit of one that does not change nothing.
 func TestApplyingAQueueEventSaysWhetherItChangedTheQueue(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
@@ -163,12 +150,6 @@ func TestApplyingAQueueEventSaysWhetherItChangedTheQueue(t *testing.T) {
 	}
 }
 
-// NextAsk turns one ask by its events as Dispatch's contract and the daemon's reading do: an ask
-// opens waiting on a person, a payload state of open reopens one waiting on a person, answered and
-// resolved close it, an edit that moves an approval request to a newer version leaves it with its
-// agent while any other edit does not, handed_back and an agent's comment leave it with the person
-// or the agent, asked_of is kept where an event names none and cleared by null, and a comment on no
-// known ask, or one that names neither, changes nothing.
 func TestAnAskTurnsWithEachEvent(t *testing.T) {
 	t.Parallel()
 	const ask, issue = "ask-1", "ACME-1"
@@ -231,10 +212,6 @@ func TestAnAskTurnsWithEachEvent(t *testing.T) {
 	}
 }
 
-// The approvals state counts the asks open whose turn is a person's and whom they wait on is the
-// project's default assignee: an ask waits on its asked_of person, else its issue's assignee, else
-// the default assignee, and each event is applied as it comes: an issue's assignee, the project's
-// default assignee, and an ask's own events move who is counted.
 func TestTheApprovalStateCountsTheAsksThatWaitOnTheDefaultAssignee(t *testing.T) {
 	t.Parallel()
 	var s ApprovalState

@@ -8,14 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Every connection of the display tree fill's pool (Pool.TextTrees) runs under
-// TextTreeStatementTimeout, which Postgres holds each of the fill's statements to, while the shared
-// pool, which the requests' reads and stores of trees run on, keeps the database's default of no
-// timeout. Both of the fill pool's connections are held at once, so each one is read and not the
-// same one twice. The shared pool is read after that, while they are held, so a timeout that
-// opening or using the fill's pool leaked beyond it is seen: on a connection the shared pool hands
-// out, and on one opened then from the shared pool's configuration, as each new connection of it
-// is opened.
 func TestEveryConnectionOfTheDisplayTreeFillsPoolBoundsItsStatements(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -12,11 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The steps of the listener's forced-order rows that name the consumer naming mode, swapped for the
-// fixed build's own to run the race regressions at the build before this one.
-
-// forcedListenerClient is the listener's client in the fresh mode on urls, the stream at replicas
-// copies, over a selection bucket conn makes as the operator's create-bucket does.
 func forcedListenerClient(t *testing.T, urls []string, conn *natsgo.Conn, replicas int) *bus.Client {
 	t.Helper()
 	if _, err := consumernames.CreateSessionBucket(testwait.Context(t), conn, bus.ConnRequester{Conn: conn}, replicas, consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
@@ -30,8 +25,6 @@ func forcedListenerClient(t *testing.T, urls []string, conn *natsgo.Conn, replic
 	return client
 }
 
-// forcedDurableName is the physical name of the listener's durable named durable now: its record's
-// current.
 func forcedDurableName(t *testing.T, client *bus.Client, durable string) string {
 	t.Helper()
 	record, _, err := client.SelectionStore().Read(testwait.Context(t), consumernames.DurableKey(durable))

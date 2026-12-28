@@ -15,25 +15,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// postWriteEventTypes are event types a write of a comment or a message appends, including
-// receipts a reader of the feed may leave out along with the posts.
 var postWriteEventTypes = []string{
 	"comment.created", "comment.edited", "comment.deleted", "comment.answered",
 	"message.created", "message.edited", "message.deleted", "message.answered", "message.accepted",
 	"message.withdrawn",
 }
 
-// pagedEvent is the part of an event a feed answers that these tests compare: which event it is,
-// its place in its owner's sequence and its type.
 type pagedEvent struct {
 	ID   int64  `json:"id"`
 	Seq  int    `json:"seq"`
 	Type string `json:"type"`
 }
 
-// appendFeedEvents appends one event of each of types, in that order, to the owner that owner
-// names (its IssueKey or its ArtifactID), as the broker appends every event, and answers them as
-// appended. No payload names a post, so a read passes each through as stored.
 func appendFeedEvents(t *testing.T, database *store.Store, owner model.Event, types ...string) []model.Event {
 	t.Helper()
 	ctx := context.Background()
@@ -61,7 +54,6 @@ func appendFeedEvents(t *testing.T, database *store.Store, owner model.Event, ty
 	return appended
 }
 
-// readFeed is the page GET target answers alice, which must be a 200.
 func readFeed(t *testing.T, handler http.Handler, target string) []pagedEvent {
 	t.Helper()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
@@ -71,14 +63,12 @@ func readFeed(t *testing.T, handler http.Handler, target string) []pagedEvent {
 	return decodeBody[[]pagedEvent](t, response)
 }
 
-// withoutTypes is page less its events of types, in the order page holds them.
 func withoutTypes(page []pagedEvent, types ...string) []pagedEvent {
 	return slices.DeleteFunc(slices.Clone(page), func(event pagedEvent) bool {
 		return slices.Contains(types, event.Type)
 	})
 }
 
-// pagedEventsOf is each appended event as a feed answers it.
 func pagedEventsOf(appended ...model.Event) []pagedEvent {
 	page := make([]pagedEvent, len(appended))
 	for index, event := range appended {
@@ -87,9 +77,6 @@ func pagedEventsOf(appended ...model.Event) []pagedEvent {
 	return page
 }
 
-// Each type exclude_types names is gone from the issue's feed, whether it names one, two or
-// every post and receipt type in the fixture. Every other event stays where it was.
-// A blank exclude_types is no filter: the answer is the whole feed's, byte for byte.
 func TestTheEventFeedLeavesOutEachExcludedTypeAndKeepsTheRestInOrder(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -134,10 +121,6 @@ func TestTheEventFeedLeavesOutEachExcludedTypeAndKeepsTheRestInOrder(t *testing.
 	}
 }
 
-// The filter is in the statement, before its limit counts the page: ten excluded events newer
-// than the three kept ones leave a page of five holding all three, where a filter after the read
-// would answer none of them. after, before, order and ids keep their positions and their order
-// over the events that are left.
 func TestTheEventFeedExcludesTypesBeforeItCountsThePage(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -155,7 +138,6 @@ func TestTheEventFeedExcludesTypesBeforeItCountsThePage(t *testing.T) {
 	first, second, third := seeded[0], seeded[2], seeded[4]
 	newest := seeded[len(seeded)-1]
 
-	// The control: unfiltered, the newest five events are all comments.
 	for _, event := range readFeed(t, handler, feed+"?order=desc&limit=5") {
 		if event.Type != "comment.created" {
 			t.Fatalf("the newest five events hold %+v; this case needs five comments above the kept events", event)
@@ -186,8 +168,6 @@ func TestTheEventFeedExcludesTypesBeforeItCountsThePage(t *testing.T) {
 	}
 }
 
-// A document's feed is paged by the same options: exclude_types leaves its types out of the page,
-// before the limit counts it, as it does on an issue's feed.
 func TestADocumentsEventFeedLeavesOutTheExcludedTypes(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -215,11 +195,8 @@ func TestADocumentsEventFeedLeavesOutTheExcludedTypes(t *testing.T) {
 	}
 }
 
-// Both feeds refuse an exclude_types that names a type Dispatch does not write, holds an empty
-// item in the list or names more than 50, with 400 INVALID_QUERY; 50 known types are read.
 func TestBothEventFeedsRefuseABadExcludeTypes(t *testing.T) {
 	t.Parallel()
-	// parseEventExcludeTypes finds a type by binary search, which needs the list sorted.
 	if !slices.IsSorted(contracts.DispatchEventTypes) {
 		t.Fatalf("contracts.DispatchEventTypes is not sorted: %v", contracts.DispatchEventTypes)
 	}
@@ -257,10 +234,6 @@ func TestBothEventFeedsRefuseABadExcludeTypes(t *testing.T) {
 	}
 }
 
-// Both feeds read an exclude_types naming access_group.changed, the event each write of an access
-// group appends (access.PutGroup, access.DeleteGroup): contracts.DispatchEventTypes lists it, as it
-// lists every type Dispatch writes (the code rule eventtypes, internal/lint/eventtypes). A group's
-// event names no owner, so no feed holds one, and the page is the whole feed.
 func TestBothEventFeedsExcludeAnAccessGroupChange(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -283,10 +256,6 @@ func TestBothEventFeedsExcludeAnAccessGroupChange(t *testing.T) {
 	}
 }
 
-// The feed's validator covers exclude_types: a filtered page and the whole feed, or two different
-// sets of types, never share an ETag, and a reader holding one is answered the other whole, never
-// the bytes kept for it. Every spelling of one set, in any order and with repeats, is one page
-// under one ETag, which a reader holding it is answered 304 for.
 func TestTheEventFeedsETagCoversItsExcludedTypes(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

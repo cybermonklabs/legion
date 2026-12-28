@@ -31,9 +31,6 @@ func (c *visibilityTestClock) Sleep(ctx context.Context, wait time.Duration) err
 	return ctx.Err()
 }
 
-// Kept answers in $XDG_STATE_HOME hold public answers alone, and kept private or internal answers
-// live in the role's own state volume. Neither store trusts a link, a directory or file accessible
-// to group or others, or an entry of the wrong kind or time.
 func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 	t.Parallel()
 	const slug = "invented-org/invented-repo"
@@ -72,9 +69,6 @@ func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		// The link's target is a private directory of this user holding a public entry, so the
-		// link alone makes the entry untrusted. Every t.TempDir is made 0777 less the umask, and one
-		// that others can read would be refused for its mode whatever the link.
 		"symlinked directory": func(t *testing.T, path, dir string) {
 			target := t.TempDir()
 			if err := os.Chmod(target, 0o700); err != nil {
@@ -112,8 +106,6 @@ func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
-		// A FIFO where the guard's state directory or its entry should be is no state: the read
-		// refuses it at once, where an open that waits for a writer would hang every push.
 		"fifo in place of the directory": func(t *testing.T, _, dir string) {
 			if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 				t.Fatal(err)
@@ -232,10 +224,6 @@ func TestKeptVisibilityRejectsUntrustedEntries(t *testing.T) {
 	}
 }
 
-// A private or internal visibility answer is kept in the role's own state volume for 2 minutes
-// from the read GitHub answered, never extended by a hit, never honoured past the bound or from
-// the future, never honoured from $XDG_STATE_HOME, never written through an untrusted directory or
-// entry, never written when no writable role volume exists, and bypassed by FreshVisibility.
 func TestVisibilityKeepsAPrivateAnswerForItsBound(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 11, 27, 12, 0, 0, 123456789, time.UTC)
@@ -319,7 +307,6 @@ func TestVisibilityKeepsAPrivateAnswerForItsBound(t *testing.T) {
 		if err != nil || dirInfo.Mode().Perm() != 0o700 {
 			t.Errorf("dir mode = %v, %v; want 0700", dirInfo, err)
 		}
-		// Private entry is written under RoleState and nowhere under XDG_STATE_HOME.
 		if entries, err := os.ReadDir(state); err != nil || len(entries) != 0 {
 			t.Errorf("XDG_STATE_HOME entries = %v, %v; want nothing written there", entries, err)
 		}
@@ -927,9 +914,6 @@ func TestVisibilityKeepsAPrivateAnswerForItsBound(t *testing.T) {
 	})
 }
 
-// boundPastAWait is a test's bound with room for the guard's wait for a near reset of at most
-// rateLimitWaitBound and the reads after it, which the guard waits only where the caller's bound
-// leaves (waitFits). The test clock's wait itself takes no time.
 func boundPastAWait(t *testing.T) context.Context {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), rateLimitWaitBound+lsRemoteBound+time.Minute)
@@ -937,8 +921,6 @@ func boundPastAWait(t *testing.T) context.Context {
 	return ctx
 }
 
-// A rate limit reset close enough to the call's bound is waited out once, then the visibility is
-// read again rather than treating an unchecked call as safe.
 func TestVisibilityRetriesRateLimitAtNearReset(t *testing.T) {
 	t.Parallel()
 	clock := &visibilityTestClock{now: time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)}
@@ -967,19 +949,10 @@ func TestVisibilityRetriesRateLimitAtNearReset(t *testing.T) {
 	}
 }
 
-// A near reset whose retried read is still refused for the spent limit is not waited out again:
-// the guard reads the visibility through GraphQL, and only where GraphQL's own limit is spent
-// through git's ls-remote. The call waits once, makes the REST read twice and the GraphQL read
-// once. GraphQL's answer stands, as does ls-remote's, and where ls-remote cannot answer either,
-// the refusal names the reset of the retried read, the latest GitHub gave, rather than the one
-// already waited out.
 func TestVisibilityReadsWithoutRESTWhenTheRetryIsStillLimited(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name string
-		// graphql is what the stand-in gh's GraphQL read does, given the file it records its call
-		// in; git is what the stand-in git does after it records its call, gitRuns how many times
-		// it runs, and want the answer of the call, empty where the call is refused.
+		name    string
 		graphql func(record string) string
 		git     string
 		gitRuns int
@@ -1046,21 +1019,13 @@ func TestVisibilityReadsWithoutRESTWhenTheRetryIsStillLimited(t *testing.T) {
 	}
 }
 
-// A core-limit reset beyond the two-minute limit is not waited for, nor is one already past, nor a
-// core limit GitHub gave no reset for. The guard reads the visibility through GraphQL instead,
-// once, and here GraphQL's own limit is spent too, so through git's ls-remote, once
-// (TestVisibilityWithoutRESTDecidesThePush). Where that read cannot answer either, the call is
-// refused at once and tells the role when the installation's limit resets, or that GitHub gave no
-// reset, instead of waiting through a call it cannot clear. A secondary limit never goes to
-// GraphQL (TestVisibilityReadsASecondaryRateLimitWithLsRemote).
 func TestVisibilityRefusesRateLimitBeyondTheWaitBound(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 14, 5, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name    string
 		limited *rateLimitError
-		// says is what the refusal says of the reset.
-		says string
+		says    string
 	}{
 		{
 			name:    "a reset ten minutes away",
@@ -1116,18 +1081,11 @@ func TestVisibilityRefusesRateLimitBeyondTheWaitBound(t *testing.T) {
 	}
 }
 
-// A guard whose environment names no XDG_STATE_HOME keeps its answers under the home's own state
-// directory, `$HOME/.local/state` (xdgstate.StateHome), rather than keeping none: a tmux pane
-// inherits the operator's environment, which need name no state home, and a guard that kept
-// nothing there would read every destination's visibility from GitHub again on every write. A
-// relative XDG_STATE_HOME is read as unset, as the XDG base directory specification has it, so it
-// keeps them there too rather than beside the directory the guard was started in.
 func TestTheVisibilityCacheFallsBackToHomeLocalState(t *testing.T) {
 	t.Parallel()
 	const slug = "invented-org/invented-repo"
 	for _, tc := range []struct {
-		name string
-		// state is the XDG_STATE_HOME the guard's environment names, none where it is "".
+		name  string
 		state string
 	}{
 		{name: "no XDG_STATE_HOME"},
@@ -1142,7 +1100,6 @@ func TestTheVisibilityCacheFallsBackToHomeLocalState(t *testing.T) {
 				env = append(env, "XDG_STATE_HOME="+tc.state)
 			}
 			var reads int
-			// A role state of the guard's own: the tests beside it keep answers in roleStateBase.
 			guard := New(Options{Env: env, RoleState: t.TempDir(), Visibility: func(context.Context, string) (Visibility, error) {
 				reads++
 				return Public, nil

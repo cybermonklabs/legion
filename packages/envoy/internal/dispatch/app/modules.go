@@ -13,9 +13,6 @@ type Module struct {
 	Bindings func(api.Deps) []api.Route
 }
 
-// modules is the server's one list of modules, one line each: api first while it holds rows,
-// v1legacy second, then every other module in sorted order. A new module adds its line here, and a
-// new route adds none.
 var modules = []Module{
 	{Name: "api", Bindings: api.Bindings},
 	{Name: "v1legacy", Bindings: api.V1LegacyBindings},

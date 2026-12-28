@@ -18,11 +18,8 @@ export function EmptyState({
   action?: ReactNode;
   elementTiming?: string;
   label: string;
-  /** The marks a page finds the message by: the Inbox's `data-inbox-empty`. */
   marks?: Readonly<Record<`data-${string}`, string>>;
   message: string;
-  /** `-1` where a page hands the keyboard's focus to the message: the Inbox does, when the
-   *  reader's action leaves no item in the list. */
   tabIndex?: -1;
 }): ReactNode {
   const focusRing =

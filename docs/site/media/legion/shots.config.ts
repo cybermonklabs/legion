@@ -1,9 +1,3 @@
-// The Legion section's screenshots: one example issue's journey through Legion, as Dispatch shows
-// it, written to `docs/site/public/media/legion/<id>.png` and embedded as
-// `![<alt>](/legion/media/legion/<id>.png)`. The seed files the walkthrough's two example issues and
-// hands the first to Legion; each shot's `prepare` then makes the next move the Legion daemon, its
-// agents or the human makes (`journey.ts`), so the shots follow the issue in order, then the
-// controller's daily report, which takes the project's next key.
 import type { Page } from "@playwright/test";
 
 import { expect } from "../harness";
@@ -32,15 +26,10 @@ import {
 } from "./journey";
 
 interface LegionJourney extends Tracked {
-  /** The approval ask the architect opens, once it has. */
   approval?: string;
-  /** The project's daily report issue, once the controller has posted to it. */
   report?: string;
 }
 
-/** Files both of the walkthrough's issues, with the requirements each one's spec marks, so the
- *  daily report issue the controller creates takes a key no video shows, and hands the first one
- *  over. */
 async function seed(): Promise<LegionJourney> {
   await seedProject(["SHOP-1"]);
   const issue = await file(SAVED_CART);
@@ -55,21 +44,13 @@ async function seed(): Promise<LegionJourney> {
 }
 
 const conversation = (journey: LegionJourney) => `/issues/${journey.key}/conversation`;
-/** The issue's event history: what the Conversation leaves out now that it lists conversations. */
 const activity = (journey: LegionJourney) => `/issues/${journey.key}/activity`;
 const turns = (page: Page) => page.getByRole("list", { name: "Conversation turns" });
-/** Waits for the issue's own title in the header. An `h1` on an issue page is not the title alone:
- *  the shell shows a loading skeleton `h1` before the issue arrives, and a rendered document whose
- *  text opens on a top-level heading puts that heading on the page as a second one. Naming the
- *  title and scoping to the header picks the heading the page is identified by, and waits for its
- *  text rather than for whichever `h1` renders first. */
 async function titled(page: Page, title: string): Promise<void> {
   await expect(
     page.getByTestId("issue-header").getByRole("heading", { level: 1, name: title })
   ).toBeVisible();
 }
-/** The Conversation opens scrolled to what is new since the viewer's last read; this brings the
- *  issue's header, with its status, back to the top of the screen above the newest turns. */
 async function headerOnTop(page: Page): Promise<void> {
   await page.getByTestId("issue-header").evaluate((header) => header.scrollIntoView());
   await expect(page.getByTestId("issue-header")).toBeInViewport({ ratio: 1 });
@@ -89,7 +70,6 @@ async function pullRequestInDetails(page: Page): Promise<void> {
 const legion: ShotSet<LegionJourney> = {
   set: "legion",
   seed,
-  // The issues have no comment threads on their specs, so the margin says so.
   allowEmpty: ["Margin review empty state"],
   shots: [
     {
@@ -144,8 +124,6 @@ const legion: ShotSet<LegionJourney> = {
     {
       id: "spec-approval",
       alt: "The architect's request to approve the spec, selected in the Inbox's reading column: Approve and Request changes at the head of the column, and the version it asks about below them.",
-      // The column shows the selected question, and an approval request has no card in the
-      // list: `?item=` selects its row (`buildInboxPath`), as a link to it would.
       route: (journey) => {
         if (journey.approval === undefined) throw new Error("the spec approval was not requested");
         return `/?item=${journey.approval}`;

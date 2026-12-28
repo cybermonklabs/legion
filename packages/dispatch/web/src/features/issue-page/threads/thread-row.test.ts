@@ -4,11 +4,8 @@ import type { Actor } from "../../../api/types";
 import { fixtureRecord as record } from "./thread-fixtures";
 import { threadRow } from "./thread-row";
 
-// The pages the server answered at the stack base (fixtures/README.md), on the project whose
-// Legion daemon replied in the reader's remark.
 const PROJECT = "PDFD720CB";
 
-/** The page's name of an author stands here as the session's title, else the actor's id. */
 const names = {
   author: (actor: Actor) => actor.origin?.session_title ?? actor.id,
   project: PROJECT,
@@ -25,7 +22,6 @@ test("a row names its record's kind in the page's words", () => {
 
 test("a message whose root targets an agent names that agent: a role by its token, a session as the row names its author", () => {
   expect(threadRow(record("2dc5b959"), names).kind).toBe("Message to planner");
-  // The thread between agents targets the planner's session, which replied in it.
   expect(threadRow(record("a92a5f53"), names).kind).toBe("Message to Planner (threads)");
 });
 
@@ -44,7 +40,6 @@ test("a row names each author of its record once, in the order of their first wr
     "Legion daemon · PDFD720CB",
   ]);
   expect(threadRow(record("2dc5b959"), names).people).toEqual(["alice", "Planner (threads)"]);
-  // The planner asked, the reader answered, then each replied.
   expect(threadRow(record("59ab65ed"), names).people).toEqual(["Planner (threads)", "alice"]);
 });
 

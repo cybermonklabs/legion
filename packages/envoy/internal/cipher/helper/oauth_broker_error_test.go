@@ -1,4 +1,3 @@
-// packages/envoy/internal/cipher/helper/oauth_broker_error_test.go
 //go:build linux
 
 package helper
@@ -16,14 +15,6 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 )
 
-// TestAnOAuthRefusalSettlesAsTheBrokersRefusalWhereverItsWordsPrint: oauthBrokerError makes a
-// BrokerError of the broker's OAuth answer, its code and words, exactly where the redactor prints
-// that answer's words whole, so a refusal settles as the known refusal it is. That holds alone, in a
-// call, and under a caller's %w, whose own words the redactor drops but whose answer it still
-// prints. Beside an address that carries a credential, and for an answer with an error_uri, it is
-// still the broker's refusal: a BrokerError of its status alone, with no code and no word of the
-// description, since those are the text the redactor withheld, so a 4xx still settles as a refusal
-// and not as an unknown outcome.
 func TestAnOAuthRefusalSettlesAsTheBrokersRefusalWhereverItsWordsPrint(t *testing.T) {
 	t.Parallel()
 	const (
@@ -38,11 +29,9 @@ func TestAnOAuthRefusalSettlesAsTheBrokersRefusalWhereverItsWordsPrint(t *testin
 		return &url.Error{Op: "Post", URL: base + "/v1/oauth/device_authorization", Err: cause}
 	}
 	for _, row := range []struct {
-		name string
-		base string
-		err  error
-		// known is whether the answer settles as a BrokerError of LOGIN_PENDING; otherwise it
-		// settles as a BrokerError of its status alone.
+		name  string
+		base  string
+		err   error
 		known bool
 	}{
 		{"the answer, clean", clean, pending(), true},

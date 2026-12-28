@@ -45,7 +45,6 @@ func Bindings(deps Deps) []Route { return registryRoutes(deps, moduleAPI) }
 // V1LegacyBindings is the routes module v1legacy serves: the frozen /api/v1 route files.
 func V1LegacyBindings(deps Deps) []Route { return registryRoutes(deps, moduleV1Legacy) }
 
-// registryRoutes is the routes of module's registry in the table a server built with deps mounts.
 func registryRoutes(deps Deps, module string) []Route {
 	served := &server{deps: deps}
 	defaults := served.registries().of(module).defaults
@@ -58,11 +57,6 @@ func registryRoutes(deps Deps, module string) []Route {
 	return routes
 }
 
-// policy is the Policy the mounted route holds, with the results scope, the approve-only admission
-// (ApproveOnly, ApproveApprovalAsks) as applyApprovePolicy stamped them and the delegation grant
-// (Delegation, DelegationState) as applyDelegationPolicy stamped it. The approve list's states stay
-// on the mounted route (ApproveStates): a declaration's ApproveState is its own entry of that list,
-// which a mounted route does not hold.
 func (route apiRoute) policy() Policy {
 	policy := route.routeRow.policy()
 	policy.ResultsScope = route.ResultsScope
@@ -71,7 +65,6 @@ func (route apiRoute) policy() Policy {
 	return policy
 }
 
-// composedRoutes is the routes the composition composed, or table where nothing composed them.
 func composedRoutes(composed []Route, table []apiRoute) []apiRoute {
 	if composed == nil {
 		return table

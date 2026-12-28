@@ -1,0 +1,17 @@
+# nats-step-prefix-widened: the step tag's prefix is envoy-, a prefix of the private-projects tag, which then reads as a step tag naming no step.
+# package: ./natslayout/
+# must fail: TestTheStepComesFromTheServerTags/only-private-projects
+# must fail: TestTheStepComesFromTheServerTags/containment-beside-private-projects
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheRequestsTagsChooseThePlacement/private-projects-beside-first-hold
+--- a/packages/envoy/natslayout/step.go
++++ b/packages/envoy/natslayout/step.go
+@@ -34,7 +34,7 @@
+ // server's tags into each authorization request it sends the auth service, lowercased, so the
+ // prefix and every step's name are lowercase. It is no prefix of the private-projects tag
+ // (natsgrant.PrivateProjectsServerTag), so that tag is never read as a step's.
+-const StepTagPrefix = "envoy-layout-"
++const StepTagPrefix = "envoy-"
+ 
+ // StepTag is the server tag that names step, and "" for StepNone, which carries no tag.
+ func StepTag(step Step) string {

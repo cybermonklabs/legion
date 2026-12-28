@@ -194,13 +194,13 @@ A gate on a non-reference set can also skip the prompt if the set has no publish
 A scratch gate with neither a published prompt nor a stored sample reports `n/a over 0 pairs`.
 Both exceptions require `--no-judge`, the set header's model and prompt name, and no `--judgments` file.
 `--judgments` always needs the prompt to check the file's prompt hash.
-When judging is on, they also check the gateway URL and key.
+When judging is on, they also check the gateway URL and token file.
 `--judge-workers` must be at least 1, including with `--no-judge`.
 
 To grade missing pairs, set the gateway URL with `--gateway-url` or `ANTHROPIC_BASE_URL`.
-Use `agent-secrets` to lend the key to that command alone.
-The command reads the key from `LEGION_GATEWAY_KEY_INFRA` by default.
-To use a different environment variable, pass its name to `--gateway-key-env`.
+The command sends the pod's projected token from `/var/run/operator/token` to the gateway as its bearer and reads the file again for each call.
+To read the token from a different file, pass its path to `--gateway-token-file`.
+The command needs no key, so it needs no `agent-secrets`.
 With `--no-judge`, the command scores known grades without calls to the gateway or writes of judgments.
 Without access to the prompt, `--no-judge` requires the set header's model and prompt name.
 This flag does not stop writes of answers or gate records.
@@ -421,7 +421,7 @@ python3 scripts/search-measure/copy_run.py check-log --log "$RAW_LOG"
 
 Without `--session`, the command uses `PI_SESSION_ID`, then `DISPATCH_SESSION_ID`.
 The command uses `--manager-kubeconfig` for the server dry run and to create, read, and delete the Job on the build manager.
-The `theorem.dev/cluster` annotation on the pod template pins the Job to the worker in the profile's `cluster` field.
+The command sets the pod template annotation named by the profile's `placement_annotation_key` to its `cluster` value.
 The command waits while the Job is suspended in the build manager's queue.
 If a manager read keeps failing, the command waits about a minute across retries, then refuses with the read and kubectl's last error line.
 Before reading pods or logs, it checks that the manager's assigned worker matches both the profile and this pod's worker name from the metadata server.
@@ -437,14 +437,18 @@ The Job logs each build's `/healthz` status, commits, and schema version in a `h
 
 ### Profile
 
-Keep the deployment's JSON profile outside this repository.
+Use an operator-controlled JSON profile. Keep it outside this repository.
 `copy_run_profile.schema.json` defines all required keys.
-`testdata/copy_run_profile.example.json` shows their shape with neutral values.
+The command refuses duplicate keys in the profile.
+[`copy_run_profile.example.json`](copy_run_profile.example.json) is a complete example with neutral values.
 Use `--profile FILE` for a local copy or `--profile-artifact ISSUE/SLUG@vNUMBER` for a specific Dispatch version.
 The run record includes the local file's path and SHA-256, or the artifact reference and version.
 
-- `namespace`, `service_account`, `job_name_prefix`, and the digest-pinned `image` identify the Job and its image.
+- `namespace`, `job_name_prefix`, and the digest-pinned `image` identify the Job and its image.
 - `cluster` names the worker that holds the evaluation account. Use a Kubernetes name of at most 63 characters.
+- `placement_annotation_key` must match the build manager's configured pod-template annotation key exactly.
+  Use lowercase ASCII and a name of at most 63 characters, with an optional DNS subdomain prefix of at most 253 characters followed by `/`.
+  The key must differ from `session_title_annotation`.
 - `class_selector_key`, `classes.long`, `classes.long_ondemand`, `runtime_class`, and `storage_class` select the nodes, runtime, and scratch disk.
 - `labels` and `pod_labels` are string maps for the Job and pod template.
   A value of `{session}` becomes the caller's session ID.
@@ -458,8 +462,9 @@ The run record includes the local file's path and SHA-256, or the artifact refer
   A relative path starts under `/var/run/secrets/azure/tokens`.
 - `cloud_logging_project` locates logs when the pod is gone.
 
-A run on the export or one that calls a model service uses the evaluation account.
-A seeded run without a model service uses `build-no-identity`.
+A run on the export or one that calls a model service uses `service_account`.
+A seeded run without model access, or a probe without model access, uses `no_identity_service_account`.
+The operator must configure that account without credential grants. It must differ from `service_account`.
 An Azure build receives a projected token.
 The command never uses the `default` account or creates a Secret or ConfigMap.
 
@@ -492,7 +497,8 @@ For runs with a set, the command runs the scorer's judge check before it contact
 It uses the sample's second judge if present, or the scorer's default second judge otherwise.
 The two judges must be from different model families, and neither family may match a model under test.
 The set's issue must contain the judge prompt document.
-Set `ANTHROPIC_BASE_URL` and the gateway key variable that `quality_judge.DEFAULT_KEY_ENV` names in the environment where you run the command.
+Set `ANTHROPIC_BASE_URL` in the environment where you run the command.
+The judge check reads the pod's projected token from `/var/run/operator/token`.
 
 The command uploads each build's answers to the set's issue under the run-unique names in the run record.
 A gate or dry run also saves the answers it compares as `answers-gate-<change-key>-<side>-<mode>.jsonl.gz`.
@@ -510,6 +516,9 @@ Set `production_model` for builds with production's model.
 These builds run first, with the `main` commit first among them.
 Other builds run in groups by embedder identity and embedded text version, in order of first appearance.
 A marked build embeds the whole database again.
+Before reading coverage for a build that has the counts loop (migration `20261124011834`), the Job waits for that server's log to report `coverage counts recounted`, or `coverage counts filled` for an older build with that loop.
+A build from before the counts loop answers coverage from live rows and is read at once.
+Restores and vector rewrites disable triggers and empty the counts, so a report read before that first count ends can look complete while holding too few items.
 Each `scripts` entry requires a repository-relative `path`.
 Optional fields are a string array `args`, a boolean `starts_server`, and an object `files`.
 The command checks the script in the commit of its own build.
@@ -546,9 +555,10 @@ The default is `0`, so two builds can share the first upstream.
 
 A seeded source can select its seed binary with `seed_commit` (`main`, `head`, or a 40-hex SHA).
 Omit it to seed with the tool commit.
+Before serving any build on a seeded database (including `round_trip.prepare_vectors`), the Job refuses a seed whose `schema_migrations` lacks a retired-fill creating migration that a build under test holds; omit `seed_commit` or use `head`, `main`, or a commit that holds those migrations.
 `"plan_check": true` migrates the empty database first, counts the rows of every table, runs the seed binary's `--plan` with no database, and counts again, then seeds; the Job frames the plan and both counts (`cp-seed-plan`).
 It needs a seed binary that has `--plan`, which the tool commit has.
-Add `"round_trip": {}` to dump the seed's 27 tables and restore them before serving the builds.
+Add `"round_trip": {}` to dump the seed's tables that `packages/envoy/scripts/corpus-copy-tables.txt` lists, an optional one only where the seed's schema has it, and restore them before serving the builds.
 The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
 The following options apply only inside a seeded source's `round_trip` object:
 
@@ -567,7 +577,7 @@ The command refuses invalid profiles and specs, missing substitution values, a d
 The command reads `record_issue` and `rates_issue` directly and refuses a missing issue, because Dispatch returns an empty artifact list for it.
 It refuses a missing script and names its build commit.
 A build with `DISPATCH_DEV_SIGNIN=1` cannot run a script marked `starts_server`.
-An export run cannot use `build-no-identity`, use the dev embedder, or set test settings.
+An export run cannot use the dev embedder or set test settings.
 Only a probe can override the deadline.
 The command refuses Bedrock, including a build that leaves the embedder unset without selecting the dev embedder.
 

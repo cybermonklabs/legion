@@ -3,6 +3,7 @@ package record
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -10,47 +11,57 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A reader in a transaction judges whether an architect holds its role by the claim the store
-// records (ArchitectRuns), since it has no machine to ask: a claim that failed or retired, and an
-// issue with no claim at all, hold no role; an idle release's suspension keeps the role, since the
-// next wake resumes the same session with its phase and its task, while an operator's or the
-// workflow's suspension does not; a claim that is coming up or at work holds it. The read covers
-// the issues of the tree it is given and no other, so the architect of an issue outside it holds
-// no role for this walk, whatever its claim says.
 func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	root := "LEGION-1"
 	cases := []struct {
-		name  string
-		issue string
-		state supervise.ClaimState
-		by    supervise.SuspendSource
-		holds bool
+		name        string
+		issue       string
+		state       supervise.ClaimState
+		session     string
+		start, news bool
+		released    bool
+		holds       bool
 	}{
-		{name: "a failed claim", issue: "LEGION-2", state: supervise.StateFailed},
-		{name: "a retired claim", issue: "LEGION-3", state: supervise.StateRetired},
+		{name: "a failed claim", issue: "LEGION-2", state: supervise.StateFailed, session: "ses-2"},
 		{name: "no claim", issue: "LEGION-4"},
-		{name: "a claim the idle release suspended", issue: "LEGION-5", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, holds: true},
-		{name: "a claim an operator suspended", issue: "LEGION-6", state: supervise.StateSuspended, by: supervise.SuspendedByOperator},
-		{name: "a claim the workflow suspended", issue: "LEGION-7", state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
-		{name: "a working claim", issue: "LEGION-8", state: supervise.StateWorking, holds: true},
-		{name: "a ready claim", issue: "LEGION-9", state: supervise.StateReady, holds: true},
+		{name: "a claim whose session ended", issue: "LEGION-7", state: supervise.StateQueued, session: "ses-7"},
+		{name: "a claim whose session ended, a start of it queued", issue: "LEGION-11", state: supervise.StateQueued, session: "ses-11", start: true, holds: true},
+		{name: "a claim whose session ended, a start for news alone queued", issue: "LEGION-12", state: supervise.StateQueued, session: "ses-12", news: true},
+		{name: "a queued claim that never launched", issue: "LEGION-13", state: supervise.StateQueued, holds: true},
+		{name: "a claim the project release stopped", issue: "LEGION-14", state: supervise.StateQueued, session: "ses-14", released: true, holds: true},
+		{name: "a working claim", issue: "LEGION-8", state: supervise.StateWorking, session: "ses-8", holds: true},
+		{name: "a ready claim", issue: "LEGION-9", state: supervise.StateReady, session: "ses-9", holds: true},
 		{name: "a launching claim", issue: "LEGION-10", state: supervise.StateLaunching, holds: true},
 	}
-	tree := map[string]Issue{root: {Key: root, Tree: root}}
+	tree := map[string]Issue{root: {Key: root, Tree: root, Generation: 1}}
 	for _, tc := range cases {
-		tree[tc.issue] = Issue{Key: tc.issue, Tree: root, Parent: &root}
+		tree[tc.issue] = Issue{Key: tc.issue, Tree: root, Parent: &root, Generation: 1}
+		if tc.start || tc.news {
+			start := SuperviseRequest{Op: "start", Tree: root, Role: claim.RoleArchitect, Generation: 1, Task: "plan it"}
+			if tc.news {
+				start.Task, start.News = "", true
+			}
+			row, err := NewOutboxRow(tc.issue, start, time.Now().UTC())
+			must(t, err)
+			inTx(t, st, func(tx pgx.Tx) { must(t, records.Enqueue(ctx, tx, row)) })
+		}
 		if tc.state == "" {
 			continue
 		}
-		must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken(t, tc.issue), Project: "legion", Tree: root,
-			Issue: tc.issue, Role: claim.RoleArchitect, Generation: 1, State: tc.state, SuspendedBy: tc.by}))
+		c := supervise.Claim{Token: architectToken(t, tc.issue), Project: "legion", Tree: root, Issue: tc.issue, Role: claim.RoleArchitect, Generation: 1,
+			State: tc.state, Session: tc.session, ProjectReleaseStopped: tc.released}
+		if tc.session != "" {
+			c.SessionFile = "/sessions/" + tc.session + ".jsonl"
+		}
+		must(t, claimWritten(st.PutClaim(ctx, c)))
 	}
 	outside := "LEGION-50"
-	must(t, st.PutClaim(ctx, supervise.Claim{Token: architectToken(t, outside), Project: "legion", Tree: outside,
-		Issue: outside, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateWorking}))
+	must(t, claimWritten(st.PutClaim(ctx, supervise.Claim{Token: architectToken(t, outside), Project: "legion", Tree: outside,
+		Issue: outside, Role: claim.RoleArchitect, Generation: 1, State: supervise.StateWorking})))
 
 	inTx(t, st, func(tx pgx.Tx) {
 		runs, err := ArchitectRuns(ctx, records, tx, "legion", tree)
@@ -59,7 +70,7 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 		}
 		for _, tc := range cases {
 			if got := runs(architectToken(t, tc.issue)); got != tc.holds {
-				t.Errorf("%s (%s by %q) holds its role = %t, want %t", tc.name, tc.state, tc.by, got, tc.holds)
+				t.Errorf("%s (%s, session %q) holds its role = %t, want %t", tc.name, tc.state, tc.session, got, tc.holds)
 			}
 		}
 		if runs(architectToken(t, outside)) {
@@ -68,11 +79,8 @@ func TestAnArchitectHoldsItsRoleInATransactionByTheClaimTheStoreRecords(t *testi
 	})
 }
 
-// An issue whose key makes no claim token has no architect and owns nothing (TreeByKey), so the
-// owner walk that starts at it ends at the tree root, from the issue or from its parent: not at
-// its own key, which names no claim, and not at the architect above it, though that one holds its
-// role.
 func TestAWalkFromAnIssueWhoseKeyMakesNoClaimTokenEndsAtTheTreeRoot(t *testing.T) {
+	t.Parallel()
 	root, parent, keyless := "LEGION-1", "LEGION-2", "legion-3"
 	start := Issue{Key: keyless, Tree: root, Parent: &parent}
 	tree := TreeByKey([]Issue{{Key: root, Tree: root}, {Key: parent, Tree: root, Parent: &root}, start})
@@ -87,7 +95,6 @@ func TestAWalkFromAnIssueWhoseKeyMakesNoClaimTokenEndsAtTheTreeRoot(t *testing.T
 	}
 }
 
-// architectToken is the claim token of issue's architect in project legion.
 func architectToken(t *testing.T, issue string) claim.Token {
 	t.Helper()
 	token, err := claim.NewToken("legion", issue, claim.RoleArchitect)

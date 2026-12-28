@@ -10,12 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// A document version's author is proven only when every write merged into it was. The author map
-// is keyed by kind and id, so a session that claimed one write and proved another is one author,
-// and that author is not proven, whichever write came first, whether the first sat in the
-// process's memory or was read back from the pending authors by a process started after it. A
-// session that proved both writes stays proven across the same restart, so the mark is kept where
-// it is earned and not merely dropped.
 func TestAnAuthorIsProvenOnlyWhenEveryWriteMergedIntoItWas(t *testing.T) {
 	t.Parallel()
 	claimed := model.Actor{Kind: "session", ID: "judge-session"}
@@ -34,7 +28,7 @@ func TestAnAuthorIsProvenOnlyWhenEveryWriteMergedIntoItWas(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
-			service.settle = time.Hour // no settlement lists the first write before the second
+			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 			settleCurrentGeneration(t, service, artifactID)
 			writeThroughLedger(t, service, artifactID, tc.first, "The first write.\n", withoutVersion)
@@ -53,10 +47,6 @@ func TestAnAuthorIsProvenOnlyWhenEveryWriteMergedIntoItWas(t *testing.T) {
 	}
 }
 
-// The pending authors keep an author proven only when every row of it is: rows of one author at
-// two updates read back as one author, proven only when both are, in either order; and a row
-// written again at the same update keeps the mark only when both writes carried it, so a claimed
-// write is never lifted to proven by the proven one that rewrites its row, nor the other way.
 func TestThePendingAuthorsKeepAnAuthorProvenOnlyWhenEveryRowIs(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)

@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
 )
 
-// history is a repository whose main (U) and branch (H) both changed line 2 of f.txt from their
-// merge base, with a file of their own each, so a merge of the two conflicts on f.txt alone.
 type history struct {
 	dir, base, head, upstream string
 }
@@ -45,10 +43,10 @@ func refusalOf(t *testing.T, err error, kind string) *refuse.Refusal {
 }
 
 func TestGitAdapter(t *testing.T) {
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	ctx := testrepo.Context(context.Background())
 
 	t.Run("detects git and starts from a clean tree", func(t *testing.T) {
+		t.Parallel()
 		h := gitHistory(t)
 		co, err := vcs.Detect(ctx, filepath.Join(h.dir))
 		if err != nil {
@@ -70,6 +68,7 @@ func TestGitAdapter(t *testing.T) {
 	})
 
 	t.Run("refuses a modified tracked file with an ASCII path literal", func(t *testing.T) {
+		t.Parallel()
 		const changed = "dir/name with café.txt"
 		h := gitHistoryAt(t, changed)
 		testrepo.Write(t, h.dir, map[string]string{changed: "changed\n"})
@@ -82,6 +81,7 @@ func TestGitAdapter(t *testing.T) {
 	})
 
 	t.Run("refuses an untracked file with an ASCII path literal", func(t *testing.T) {
+		t.Parallel()
 		h := gitHistory(t)
 		const changed = "dir/name with café.txt"
 		testrepo.Write(t, h.dir, map[string]string{changed: "changed\n"})
@@ -94,6 +94,7 @@ func TestGitAdapter(t *testing.T) {
 	})
 
 	t.Run("refuses a renamed tracked file with both ASCII path literals", func(t *testing.T) {
+		t.Parallel()
 		const oldName = "dir/old name café.txt"
 		const newName = "dir/new name café.txt"
 		h := gitHistoryAt(t, oldName)
@@ -109,6 +110,7 @@ func TestGitAdapter(t *testing.T) {
 	})
 
 	t.Run("refuses a merge in progress", func(t *testing.T) {
+		t.Parallel()
 		h := gitHistory(t)
 		if err := os.WriteFile(filepath.Join(h.dir, ".git", "MERGE_HEAD"), []byte(h.upstream+"\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -122,6 +124,7 @@ func TestGitAdapter(t *testing.T) {
 
 	for _, state := range []string{"rebase-merge", "rebase-apply", "REBASE_HEAD"} {
 		t.Run("refuses a rebase in progress shown by "+state, func(t *testing.T) {
+			t.Parallel()
 			h := gitHistory(t)
 			if state == "REBASE_HEAD" {
 				testrepo.Git(t, h.dir, "update-ref", "REBASE_HEAD", h.head)
@@ -137,6 +140,7 @@ func TestGitAdapter(t *testing.T) {
 	}
 
 	t.Run("a real rebase stopped on a clean tree is refused", func(t *testing.T) {
+		t.Parallel()
 		h := gitHistory(t)
 		if _, err := testrepo.Try(h.dir, "git", "-c", "sequence.editor=true", "rebase", "-i", "--exec", "false", h.base); err == nil {
 			t.Fatal("the rebase did not stop")
@@ -169,6 +173,7 @@ func TestGitAdapter(t *testing.T) {
 	})
 
 	t.Run("WriteClean commits the merge with parents H then U", func(t *testing.T) {
+		t.Parallel()
 		h := gitHistory(t)
 		co, _ := vcs.Detect(ctx, h.dir)
 		m := cleanMerge(t, h)
@@ -188,6 +193,7 @@ func TestGitAdapter(t *testing.T) {
 	})
 
 	t.Run("WriteClean with noCommit leaves the merge staged", func(t *testing.T) {
+		t.Parallel()
 		h := gitHistory(t)
 		co, _ := vcs.Detect(ctx, h.dir)
 		m := cleanMerge(t, h)
@@ -211,6 +217,7 @@ func TestGitAdapter(t *testing.T) {
 	})
 
 	t.Run("WriteConflict maps merge-tree target and branch stages to Git's theirs and ours stages", func(t *testing.T) {
+		t.Parallel()
 		h := gitHistory(t)
 		co, _ := vcs.Detect(ctx, h.dir)
 		c := conflictOf(t, co, h)
@@ -247,6 +254,7 @@ func TestGitAdapter(t *testing.T) {
 	})
 
 	t.Run("WriteConflict rejects invalid stages before changing checkout state", func(t *testing.T) {
+		t.Parallel()
 		for _, stage := range []int{0, 4} {
 			h := gitHistory(t)
 			co, _ := vcs.Detect(ctx, h.dir)
@@ -281,6 +289,7 @@ func TestGitAdapter(t *testing.T) {
 	})
 
 	t.Run("writes ASCII path literals to the merge message", func(t *testing.T) {
+		t.Parallel()
 		const conflicted = "dir/conflict name café.txt"
 		h := gitHistoryAt(t, conflicted)
 		co, _ := vcs.Detect(ctx, h.dir)
@@ -295,6 +304,7 @@ func TestGitAdapter(t *testing.T) {
 	})
 
 	t.Run("WriteTree puts a tree in the index and work tree, uncommitted", func(t *testing.T) {
+		t.Parallel()
 		h := gitHistory(t)
 		co, _ := vcs.Detect(ctx, h.dir)
 		tree := testrepo.Git(t, h.dir, "rev-parse", h.upstream+"^{tree}")

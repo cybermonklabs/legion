@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The test rows of the pull-requests entry (contract_20261204221307_pull-requests.go,
-// dispatch://INFRA-5910). The entry adds no route and no answer: it adds each issue's
-// `pullRequests` and its `closeWait.pullRequests`, which the populated state golden does not carry
-// until internal/daemon's seed holds a set. So the entry adds one state body that carries every key
-// of both and every word of `pullRequests`' `state` and `mergeState` (states), which the records of
-// the state and of the issue record are taken from, and writes `pullRequests` on one issue of
-// narrowingState (carry), so its band finds something to take there and writes its own line.
 func init() {
 	registerEntryTestRows(entryTestRows{
 		entry:  pullRequestsContract,
@@ -27,15 +20,8 @@ func init() {
 	})
 }
 
-// pullRequestsAt is the instant the entry's state body was written at.
 var pullRequestsAt = time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC)
 
-// pullRequestsState is the state body this entry adds to the shape gate's bodies. PULLS-1 has one
-// task, a, and a set of eight pull requests: pull request i takes value i of the merge states and
-// value i of the three states of a recorded pull request, so `pullRequests` carries every word of
-// both fields; the even ones are on a's branch, the first of them a's own with the reviewer's
-// decision, and the odd ones are linked in another repository, each with a decision of its own.
-// PULLS-2 waits in verifying, its close held by one linked pull request for each word of `hold`.
 func pullRequestsState() State {
 	states := []record.PullRequestState{record.PullRequestOpen, record.PullRequestMerged, record.PullRequestClosed}
 	set := make([]SetPullRequestView, len(mergeStateWords))
@@ -73,8 +59,6 @@ func pullRequestsState() State {
 	}
 }
 
-// withPullRequests is state with its first issue in key order holding the set of PULLS-1, written
-// on a copy of its issues, so the state it was given is left as it was.
 func withPullRequests(state State) State {
 	issues := maps.Clone(state.Issues)
 	keys := slices.Sorted(maps.Keys(issues))

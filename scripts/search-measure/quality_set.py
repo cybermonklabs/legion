@@ -25,7 +25,7 @@ _QUESTION_RULE = '''text.endswith('?') or re.match(r"PATTERN", text, re.I)'''
 _ISSUE = r"[A-Z][A-Z0-9]*-[0-9]+"
 _UUID = r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}"
 _ITEM_KEY = re.compile(rf"issue:{_ISSUE}|(?:doc|comment|message|ask):{_UUID}", re.I)
-# A document slug can be scoped to a project instead of an issue.
+
 _DOC_SLUG = re.compile(rf"docslug:(?:{_ISSUE}|[A-Z][A-Z0-9]*)/[^/\s]+", re.I)
 _HEADER_FIELDS = ("version", "judge_model", "judge_prompt", "grades", "held_out_rule", "pool", "class_rule")
 _QUERY_FIELDS = {
@@ -33,9 +33,9 @@ _QUERY_FIELDS = {
     "caller": str, "held_out": bool, "unreadable": list, "pool": dict,
 }
 _PART_FIELDS = {"a": {"host": str, "opened": list}, "b": {"named": list}, "c": {"opened": list}}
-# From version 3 a row records when its query was asked and where it was read from, and the
-# header the hash of the judge prompt its pool was graded with: the 12-digit JudgePrompt.hash
-# (quality_judge.py) that each of its stored judgments carries.
+
+
+
 _ASKED_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?Z")
 _PROMPT_HASH = re.compile(r"[0-9a-f]{12}")
 _GZIP_ERRORS = (OSError, EOFError, zlib.error)
@@ -157,7 +157,7 @@ class Query:
 class QuerySet:
     meta: dict
     queries: list[Query]
-    # select_half sets these: the half these queries are, and the IDs of the validated set's other queries.
+
     half: str = "all"
     excluded_query_ids: frozenset[str] = field(default_factory=frozenset, repr=False)
 

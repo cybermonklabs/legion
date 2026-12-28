@@ -9,52 +9,10 @@ import (
 	"time"
 )
 
-// overScheduleLimit is the set-aside rule's threshold: a step is set aside when, in any second
-// of its measured window, the generator sent more requests, or more event writes, than that
-// second's schedule held by more than this share of it - and also, whatever its seconds, when a
-// kind it was to send recorded nothing scheduled (judgePacing, paceTargets). It is a tenth, the
-// architect's threshold (dispatch://INFRA-592, 2026-11-15), because a tenth lies far from both of
-// the things it tells apart. A generator that keeps to its schedule sends in each second what the
-// schedule put there, give or take the few arrivals sent a moment late across a second's edge. A
-// generator the box stalled sends, once it runs again, every arrival it owes at once (openLoop:
-// sleepUntil returns at once for a time already past), so the second after a stall holds the
-// seconds it missed: in the failing 10x step /proc/net/snmp counted 700 to 3,540 new connections
-// a second against a schedule of 640. Such a step did not deliver the load it claims, and its
-// connection failures measure the test bed rather than Dispatch.
 const overScheduleLimit = 0.10
 
-// minJudgedSchedule is the smallest schedule a second is judged against. Below ten arrivals one
-// arrival sent a moment late, across the edge into the next second, puts that second more than a
-// tenth over its schedule (a second scheduled 4 that sends 5 is 25% over), so the ratio of so
-// small a second measures where an arrival fell against the clock and not a burst; a second
-// scheduled 0 or 1 has no ratio worth the name at all. So a second whose schedule holds fewer
-// than ten is judged as if it held ten: one or two arrivals across its edge never break the rule,
-// while a burst into it still does once it sends more than 11, which is the backlog of a stall
-// and no edge effect. At ten, one arrival across the edge is a tenth over, which is not more than
-// a tenth.
 const minJudgedSchedule = 10
 
-// lateTolerance is how late an arrival may be sent and still count in the second its schedule put
-// it in; an arrival sent later than that counts in the second it was sent. It is 100 ms, the
-// architect's decision (dispatch://INFRA-592, open-items.md, 2026-11-15), because it lies far
-// above the lateness of a generator on time and far below that of a stalled one. A generator on
-// time sends each arrival a few milliseconds after its time (sleepUntil's wake-up and its
-// goroutine's turn), and at a rate drop those milliseconds carry the faster second's last arrivals
-// into the slower second after it: counted in the second each was sent, the tester's recovery step
-// read 60 sent against 57 scheduled in its drop second, and 1x:60s,10x:60s,1x:60s at a constant
-// 5 ms lateness was set aside in 18 of 400 seeds, at 12 ms in 241. A generator the box stalled is
-// seconds late, and the second it catches up in holds 5.5 to 18 times its schedule. So 100 ms
-// moves the rate edge's carry-over back to the second it belongs to, and leaves a stalled
-// generator's burst in the second it lands in - all but the newest 100 ms of its backlog, which
-// is sent within the tolerance and counts back in the seconds its schedule put it in (record).
-// So a stall shorter than about 200 ms is seldom set aside. What a stall moves into the second it
-// ends in is the arrivals it held up for more than 100 ms that the schedule put in an earlier
-// second: at most the stall's length less 100 ms of arrivals, which at a steady rate passes the
-// rule's tenth of a second's schedule (100 ms of arrivals) only once the stall passes 200 ms, and
-// then only when it crosses a second's start. That costs the rule nothing it is for: a generator
-// on time is milliseconds late, a stall under 200 ms still sends every arrival it held up within
-// a fifth of a second of its time, and a stall that takes from a step the load it claims is
-// seconds long, as the failing 10x step's were.
 const lateTolerance = 100 * time.Millisecond
 
 const (
@@ -66,14 +24,6 @@ type secondCount struct {
 	scheduled, sent int
 }
 
-// pacer counts one generator's arrivals per second of the step, by when the schedule put each one
-// (scheduled) and by when the generator let it go (sent), the warm-up's seconds counted from the
-// step's start and the window's from the window's start. An arrival counts as sent in its
-// scheduled second unless it was sent more than lateTolerance after its time, and then in the
-// second it was sent; such an arrival sent at or after the window's end is counted in afterWindow.
-// warmupLatest and windowLatest are the largest lateness of the arrivals the warm-up's schedule
-// and the window's held. A pacer belongs to the one goroutine that walks its generator's schedule,
-// and is read once that goroutine has returned, so it takes no lock.
 type pacer struct {
 	start, winStart, winEnd    time.Time
 	warmup, window             []secondCount
@@ -163,8 +113,6 @@ type arrivalsFile struct {
 	EventsWarmupMaxLatenessMs   *float64        `json:"events_warmup_max_lateness_ms"`
 }
 
-// arrivalsOf sums the pacers of each kind into arrivals.json. Every pacer of a step has the
-// step's start and window, so their seconds line up.
 func arrivalsOf(requests, events []*pacer) arrivalsFile {
 	var f arrivalsFile
 	add := func(pacers []*pacer, kind string) {
@@ -260,18 +208,10 @@ type overSecond struct {
 	Over      float64 `json:"over"`
 }
 
-// paceTargets are the kinds a step was to send, those whose target is above zero. The rule
-// judges a kind by what its pacer recorded, so a kind the step was to send whose pacer recorded
-// nothing scheduled, in the warm-up or the window, never reached the rule: a generator that does
-// not feed its pacer would otherwise read as on time with empty counts.
 type paceTargets struct {
 	requests, events bool
 }
 
-// judgePacing reads arrivals.json's counts into summary.json's pacing, and set_aside when a
-// second of the window broke the rule or a kind of targets recorded nothing scheduled, which the
-// rule then refuses to judge (nil otherwise). The warm-up is recorded and not judged: nothing in
-// it is measured.
 func judgePacing(f arrivalsFile, targets paceTargets) (pacingSummary, *setAsideSummary) {
 	sum := pacingSummary{OverScheduleLimit: overScheduleLimit, MinJudgedSchedule: minJudgedSchedule,
 		LateToleranceMs: float64(lateTolerance) / float64(time.Millisecond)}
@@ -312,7 +252,6 @@ func judgePacing(f arrivalsFile, targets paceTargets) (pacingSummary, *setAsideS
 	}
 	var why []string
 	if len(over) > 0 {
-		// The seconds in order, a second's requests before its events ("requests" > "events").
 		slices.SortStableFunc(over, func(a, b overSecond) int {
 			return cmp.Or(cmp.Compare(a.Second, b.Second), strings.Compare(b.Kind, a.Kind))
 		})
@@ -398,8 +337,6 @@ const setAsideMark = "(set aside)"
 
 const setAsideWord = "set aside"
 
-// setAsideNote is TABLES.md's first lines when a step is set aside: each such step, why, and what
-// set aside means, so it is the first thing a reader of the tables sees.
 func setAsideNote(md *markdown, steps []stepData) {
 	var aside []string
 	for _, s := range steps {

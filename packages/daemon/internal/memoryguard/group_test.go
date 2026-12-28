@@ -11,20 +11,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// holdInGroup starts a shell in a process group of its own that holds 32 MiB of anonymous memory
-// and, where sleeper is set, a sleep it started beside it in that group, and returns once the
-// memory is held and the sleep has run its exec: before the exec the forked child shares the
-// shell's pages, and copy-on-write pages read as Anonymous in both processes, so a read then would
-// count the 32 MiB twice.
 func holdInGroup(t *testing.T, sleeper bool) *exec.Cmd {
 	t.Helper()
 	ready := filepath.Join(t.TempDir(), "ready")
-	script := `held=$(head -c 33554432 /dev/zero | tr '\0' x); : > "$0"; sleep 60`
+	script := `held=$(head -c 33554432 /dev/zero | tr '\0' x); : > "$0"; read -r unused`
 	if sleeper {
 		script = `held=$(head -c 33554432 /dev/zero | tr '\0' x); sleep 60 & echo "$!" > "$0"; wait`
 	}
 	holder := exec.Command("sh", "-c", script, ready)
 	holder.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if !sleeper {
+		if _, err := holder.StdinPipe(); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := holder.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -50,12 +50,6 @@ func holdInGroup(t *testing.T, sleeper bool) *exec.Cmd {
 	return holder
 }
 
-// TestGroupReaderReadsTheGroupAlone: the reader sums the members of one process group, a child
-// of the leader included, by the guard's size of each, and counts no process of another group. A
-// shell holding 32 MiB in a group of its own, with a sleep beside it, reads 32 to 64 MiB over
-// two processes while a second such shell holds 32 MiB in a group of its own: a read that
-// counted that one too would read over 64 MiB. A second read reads the same, so the reader keeps
-// nothing of one read in the next, and the other group reads its own 32 MiB.
 func TestGroupReaderReadsTheGroupAlone(t *testing.T) {
 	if _, err := os.Stat("/proc/self/smaps"); err != nil {
 		t.Skipf("no /proc/self/smaps: %v", err)
@@ -74,13 +68,11 @@ func TestGroupReaderReadsTheGroupAlone(t *testing.T) {
 			t.Fatalf("the %s read of the group read %d bytes over %d processes, want 32 to 64 MiB over the shell and its sleep alone", pass, size, processes)
 		}
 	}
-	if size, processes, err := r.Read(other.Process.Pid); err != nil || size < 32<<20 || size >= 64<<20 || processes == 0 {
-		t.Fatalf("the other group read %d bytes over %d processes (%v), want 32 to 64 MiB over its own processes", size, processes, err)
+	if size, processes, err := r.Read(other.Process.Pid); err != nil || size < 32<<20 || size >= 64<<20 || processes != 1 {
+		t.Fatalf("the other group read %d bytes over %d processes (%v), want 32 to 64 MiB over its shell alone", size, processes, err)
 	}
 }
 
-// TestStatGroup: the process group is the third field after the command name's last `)`, whatever
-// that name holds.
 func TestStatGroup(t *testing.T) {
 	for _, tc := range []struct {
 		stat  string

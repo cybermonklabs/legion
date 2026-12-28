@@ -1,0 +1,16 @@
+kind: Changed
+body: >-
+  The Legion agent registry takes a project controller's entry: no issue, the role `controller`
+  and the token `legion-<legion_project>-controller`, read by its session and by that token
+  (`GET /v1/legion/agents/roles/<role_token>`) and under no issue. An entry with the controller's
+  role on an issue, or with an issue role and no issue, is still refused `400`. No message for a
+  controller is handed off to a daemon, and a role lookup of a controller's token still reads no
+  answering flag. A Legion daemon's own secrets-broker token now writes the registry entries and
+  the answering record of its own project, and is refused `403` for any other project's and `400`
+  for an entry of its own project that names another project's issue; every other session's broker
+  token is still refused every registry write. The registry also takes the entry of a numbered agent
+  of a role, whose token ends `<role>-<n>` for n from 2 as the daemon names a role's further agents,
+  under the role it is an agent of.
+time: 2026-12-19T03:33:53Z
+custom:
+    Issue: INFRA-6630

@@ -73,7 +73,6 @@ interface Attempt {
   answer(response: Response): void;
 }
 
-/** Records each multipart request before giving the test its answer. */
 function uploadRoute() {
   const attempts: Attempt[] = [];
   async function record(request: Request) {
@@ -92,7 +91,10 @@ function uploadRoute() {
   }
   answerRequests(
     http.post("/api/v1/issues/CORE-1/artifacts", ({ request }) => record(request)),
-    http.post("/api/v1/projects/CORE/artifacts", ({ request }) => record(request))
+    http.post("/api/v1/projects/CORE/artifacts", ({ request }) => record(request)),
+    http.get("/api/v1/request-keys/:key/received", () =>
+      HttpResponse.json({ length: 0, received: 0 })
+    )
   );
   return {
     attempts,
@@ -315,6 +317,7 @@ test.each([
       const picture = pending(file);
       fake.receive([{ file, picture }]);
       const first = await route.at(0);
+      expect(first.key).toBeString();
       if (expired) {
         jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
         await respond(first, refusal("try again", 503));
@@ -325,6 +328,11 @@ test.each([
         );
         await tick(FIRST_BACKOFF_MS);
       } else {
+        answerRequests(
+          http.get(`/api/v1/request-keys/${first.key}/received`, () =>
+            refusal("not receiving", 404, "KEY_NOT_RECEIVING")
+          )
+        );
         await stopTheLateWrite(view.queryClient);
       }
       expect(screen.getByRole("alert")).toHaveTextContent(
@@ -334,7 +342,6 @@ test.each([
       const sent = route.attempts.length;
       await userOnFakeClock().click(screen.getByRole("button", { name: "Retry" }));
       const again = await route.at(sent);
-      expect(first.key).toBeString();
       if (expired) expect(again.key).not.toBe(first.key);
       else expect(again.key).toBe(first.key);
       expect(again).toMatchObject({ bytes: first.bytes, name: first.name });
@@ -346,7 +353,6 @@ test.each([
       view.unmount();
     }
   } finally {
-    // Give any held first attempt its answer after the client stopped listening to it.
     for (const attempt of route.attempts) attempt.answer(refusal("try again", 503));
     fake.dispose();
     realClock();

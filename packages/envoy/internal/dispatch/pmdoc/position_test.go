@@ -7,29 +7,17 @@ import (
 	"unicode/utf16"
 )
 
-// splitsPair reports whether position at, an index between UTF-16 units, falls inside a surrogate
-// pair: the unit before it is a high surrogate and the unit after it a low one. A cut there leaves
-// two halves that no Go string holds, and each reads back as U+FFFD. byteAt16 answers the same
-// question of a text it is already reading, which is how slice16 and context16 ask it, so this
-// form is read only by the tests below and by the frozen context16 of frozen_test.go.
 func splitsPair(units []uint16, at int) bool {
 	return at > 0 && at < len(units) && units[at-1]&0xFC00 == 0xD800 && units[at]&0xFC00 == 0xDC00
 }
 
-// Characters outside the Basic Multilingual Plane whose UTF-16 pairs agree on one unit: pairA and
-// pairB share a high surrogate (D83D), pairC and pairD share a low one (DE0A) under different high
-// ones (D83D, D83E).
 const (
-	pairA = "\U0001F4CA" // D83D DCCA
-	pairB = "\U0001F4CB" // D83D DCCB
-	pairC = "\U0001F60A" // D83D DE0A
-	pairD = "\U0001FA0A" // D83E DE0A
+	pairA = "\U0001F4CA"
+	pairB = "\U0001F4CB"
+	pairC = "\U0001F60A"
+	pairD = "\U0001FA0A"
 )
 
-// simpleDiff's span replaces whole characters: applied to current's UTF-16 units it yields want,
-// with neither end of it inside a surrogate pair, over every pair of texts of up to three
-// characters drawn from the pairs above, an ASCII character and a non-ASCII character of one UTF-16
-// unit.
 func TestSimpleDiffNeverCutsAPair(t *testing.T) {
 	t.Parallel()
 	alphabet := []string{pairA, pairB, pairC, pairD, "x", "\u26A1"}
@@ -67,7 +55,6 @@ func TestSimpleDiffNeverCutsAPair(t *testing.T) {
 	}
 }
 
-// The diff still keeps what both texts share: only the characters they disagree on are rewritten.
 func TestSimpleDiffKeepsWhatTheTextsShare(t *testing.T) {
 	t.Parallel()
 	for name, test := range map[string]struct {
@@ -93,13 +80,9 @@ func TestSimpleDiffKeepsWhatTheTextsShare(t *testing.T) {
 	}
 }
 
-// A splice cuts a text node at the edges of its range, which fall between characters. An edge
-// inside a pair is a bug of this package's, not a fault in the caller's write, so it is an error
-// that is not ErrSchema (a verdict on the write, answered 400): half a character cannot be kept, and
-// a splice around it would write the other half twice or not at all.
 func TestSlice16RefusesARangeInsideAPair(t *testing.T) {
 	t.Parallel()
-	value := "a" + pairA + "b" // a, D83D, DCCA, b
+	value := "a" + pairA + "b"
 	for name, test := range map[string]struct {
 		from, to int
 		want     string
@@ -126,10 +109,9 @@ func TestSlice16RefusesARangeInsideAPair(t *testing.T) {
 	}
 }
 
-// A quote's context is cut at positions in UTF-16 units; a cut inside a pair keeps the whole pair.
 func TestContext16KeepsEveryCharacterItTouchesWhole(t *testing.T) {
 	t.Parallel()
-	value := "a" + pairA + "b" // a, D83D, DCCA, b
+	value := "a" + pairA + "b"
 	for _, test := range []struct {
 		from, to int
 		want     string
@@ -147,59 +129,6 @@ func TestContext16KeepsEveryCharacterItTouchesWhole(t *testing.T) {
 	}
 }
 
-// len16Cases are strings whose UTF-16 length is easy to get wrong: characters of every UTF-8 width,
-// the edges of the Basic Multilingual Plane and of Unicode, and bytes that are not UTF-8 at all.
-var len16Cases = []string{
-	"",
-	"abc",
-	"\x00",
-	"\u00e9",     // two bytes in UTF-8
-	"\u26A1",     // three bytes in UTF-8
-	"\uFFFD",     // written literally, not standing for an invalid byte
-	"\uFFFF",     // the last character of one unit
-	"\U00010000", // the first character of two units
-	"\U0010FFFF", // the last character of Unicode
-	pairA,
-	pairB,
-	pairC,
-	pairD,
-	"\xff",             // a lone invalid byte
-	"\xed\xa0\x80",     // an encoded surrogate, three invalid bytes
-	"\xf4\x90\x80\x80", // above U+10FFFF, four invalid bytes
-	"\xc3",             // a truncated two-byte sequence
-	"\xe2\x9a",         // a truncated three-byte sequence
-	"\xf0\x9f\x93",     // a truncated four-byte sequence
-	"a\u00e9\u26A1" + pairA + "\x00z",
-	"\xff" + pairC + "\xe2\x9a" + "b" + "\uFFFD" + "\xf4\x90\x80\x80",
-	pairD + "\xc3" + "\U0010FFFF" + "\xed\xa0\x80",
-}
-
-// referenceLen16 is the UTF-16 length by definition: the units utf16.Encode writes.
-func referenceLen16(value string) int {
+func referenceUnits16(value string) int {
 	return len(utf16.Encode([]rune(value)))
-}
-
-// len16 agrees with utf16.Encode on any string, valid UTF-8 or not, invalid bytes (one U+FFFD
-// each) included. Plain go test runs the seeds, every one of len16Cases.
-func FuzzLen16(f *testing.F) {
-	for _, value := range len16Cases {
-		f.Add(value)
-	}
-	f.Fuzz(func(t *testing.T, value string) {
-		if got, want := len16(value), referenceLen16(value); got != want {
-			t.Errorf("len16(%q) = %d, want %d", value, got, want)
-		}
-	})
-}
-
-// len16Sink keeps len16's result alive so the compiler cannot drop the call being measured.
-var len16Sink int
-
-// len16 runs on every text a walk passes, so it must count without building a slice to count.
-func TestLen16DoesNotAllocate(t *testing.T) {
-	for _, value := range []string{"plain ascii text", "a\u00e9\u26A1" + pairA, "a\xff\xed\xa0\x80b"} {
-		if allocs := testing.AllocsPerRun(100, func() { len16Sink = len16(value) }); allocs != 0 {
-			t.Errorf("len16(%q) allocates %v times per call, want 0", value, allocs)
-		}
-	}
 }

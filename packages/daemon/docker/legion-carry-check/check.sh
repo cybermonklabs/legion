@@ -1,6 +1,4 @@
 #!/bin/sh
-# Exercise the carry shipped on PATH, not just its presence. The fixture follows the move
-# authoring protocol: commit each map, apply it, then commit only the generated tree.
 set -eu
 
 fail() {
@@ -8,7 +6,6 @@ fail() {
     exit 1
 }
 
-# A local acceptance run may name its freshly built binary. The image sets no override.
 expected=${LEGION_CARRY_CHECK_BINARY:-/opt/legion/bin/legion-carry}
 found=$(command -v legion-carry) || fail 'legion-carry is not on PATH'
 [ "$found" = "$expected" ] || fail "command -v legion-carry is $found, expected $expected"
@@ -54,7 +51,6 @@ cat > "$split_dir/manifest.json" <<EOF
   "writes": ["shared.md", "entries"]
 }
 EOF
-# The splitter stays in the shell fixture so no Go source enters the daemon's module.
 cat > "$split_dir/split.go" <<'GO'
 package main
 
@@ -166,8 +162,6 @@ cmp -s "$scratch/expected-text" renamed.txt || fail 'branch edit is missing or c
 [ ! -e old.txt ] && [ ! -L old.txt ] || fail 'old.txt remains after its rename'
 printf 'legion-carry-check: branch edits match at entries/edited and renamed.txt; old.txt is absent\n'
 
-# file_split keeps a skeleton at the shared path. It, the unedited entry, and the maps must
-# match main exactly; the two edited files above are the only permitted differences.
 git diff --exit-code --no-ext-diff main HEAD -- . ':!entries/edited' ':!renamed.txt' ||
     fail 'a path other than the two branch edits differs from main'
 [ -z "$(git status --porcelain)" ] || fail 'carry left a dirty worktree or untracked files'

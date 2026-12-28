@@ -13,7 +13,7 @@ def main(argv=None):
     parser.add_argument("--variable", required=True, help="the environment variable that names the file")
     args = parser.parse_args(argv)
 
-    # Each message names only the variable, so neither the path nor the file's text reaches the log.
+
     path = os.environ.get(args.variable)
     if not path:
         print(f"{args.variable} is unset or empty", file=sys.stderr)

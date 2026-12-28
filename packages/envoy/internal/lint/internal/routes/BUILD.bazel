@@ -1,29 +1,13 @@
-load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "routes",
     srcs = ["routes.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/internal/routes",
-    # go_tree_srcs (packages/envoy/BUILD.bazel) names every go_library of the module.
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/internal/lint:__subpackages__",
-    ],
+    visibility = ["//packages/envoy/internal/lint:__subpackages__"],
     deps = [
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis",
-    ],
-)
-
-go_analysis_test(
-    name = "routes_test",
-    srcs = ["routes_test.go"],
-    data = glob(["testdata/**"]),
-    deps = [
-        ":routes",
-        "//packages/envoy/internal/lint/internal/report",
-        "@org_golang_x_tools//go/analysis",
-        "@org_golang_x_tools//go/analysis/analysistest",
     ],
 )

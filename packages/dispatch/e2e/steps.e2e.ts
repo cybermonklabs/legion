@@ -1,33 +1,42 @@
 /** @stack real the attempt is the server's count of the daemon's writes, and a start written twice
  *  keeps the server's first */
-import { createIssue, createProject, putStep } from "./api";
+import { readFileSync } from "node:fs";
+
+import { createIssue, createIssueArtifact, createProject, putStep } from "./api";
+import { putPlan } from "./issue-page-m";
 import { expect, test } from "./test";
 
-// An issue's Steps tab reads the step records Legion's daemon wrote of it: each run of each step
-// of each task, with the attempt the server counts, and a run that has not ended read as running.
-// The records go through the route the daemon writes with, as the session `legion-daemon:LEG`.
-// The review's run is written whole, its start and its end in one write, with the model its role
-// was set to and the two models that answered it. It is then written again with only a start at
-// another moment, which the record does not take: the run keeps its first start, its failed end
-// and its models. The implementer's runs name no answers, so the tab does not know their counts.
-
 const at = (time: string) => `2026-11-16T${time}:00Z`;
+const planCorpus = readFileSync(
+  new URL(
+    "../../envoy/internal/dispatch/pmdoc/testdata/corpus/requirements-tasks-and-checks.md",
+    import.meta.url
+  ),
+  "utf8"
+);
 
 // SLOW(>=2s): four writes of three runs through the daemon's route, two issues' tabs read, and one
-// screenshot of the table scrolled to its last columns, which the review of the tab reads.
-test("the Steps tab lists each run of an issue's steps, a running run as running", async ({
+test("Plan opens only the addressed task and lists each run of its steps @phone", async ({
   page,
 }, testInfo) => {
   await createProject({ key: "LEG", name: "Legion" });
   const issue = await createIssue({ project: "LEG", title: "Records its steps" });
   const never = await createIssue({ project: "LEG", title: "Never ran in Legion" });
+  await createIssueArtifact(issue.key, {
+    name: "plan.md",
+    content: planCorpus.replaceAll("CORE-1", issue.key),
+  });
+  await putPlan(issue.key, [
+    { id: "t1", needs: [], steps: ["implementer"] },
+    { id: "t2", needs: ["t1"], steps: ["planner", "implementer", "tester", "reviewer"] },
+  ]);
   const identity = (role: string, step: number, type: string) => ({
     agent: `legion-leg-${issue.key.toLowerCase()}-${role}`,
     generation: 1,
     kind: "step" as const,
     role,
     step,
-    task: "default",
+    task: "t2",
     type,
   });
   const implementer = identity("implementer", 2, "implementation");
@@ -54,26 +63,33 @@ test("the Steps tab lists each run of an issue's steps, a running run as running
     set_model: "openai/gpt-6.1-sol",
     started_at: at("10:00"),
   });
-  // A second start of the same run at another moment, which no daemon write carries (its start
-  // and its end write one moment, and its only second start is a retry of the same body): the
-  // record keeps the start it holds.
   await putStep(issue.key, review, { ...reviewer, started_at: at("10:01") });
   await putStep(issue.key, crypto.randomUUID(), { ...implementer, started_at: at("10:31") });
 
-  await page.goto(`/issues/${issue.key}/steps`);
-  await expect(page.getByRole("tab", { name: "Steps" })).toHaveAttribute("aria-selected", "true");
-  const table = page.getByRole("table", { name: "Steps of task default" });
+  await page.goto(`/issues/${issue.key}/plan`);
+  const plan = page.getByRole("tabpanel", { name: "Plan" });
+  const task = plan.locator('[data-plan-task="t2"]');
+  const docs = plan.locator('[data-plan-task="t1"]');
+  await expect(task).toContainText("Sort the drawn asks by urgency");
+  await expect(docs).toContainText("Read the issue's open asks");
+  await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
+  await expect(task.getByRole("table")).toBeHidden();
+  const disclosure = task.getByText("Steps and runs", { exact: true });
+  await disclosure.evaluate((element) => element.scrollIntoView({ block: "end" }));
+  await disclosure.click();
+  await expect(task.getByRole("list", { name: "Planned steps of task t2" })).toContainText(
+    "4 reviewer failed"
+  );
+  const table = task.getByRole("table", { name: "Steps of task t2" });
   const rows = table.locator("tbody tr");
   await expect(rows).toHaveCount(3);
+  await expect(rows.first().getByRole("cell").first()).toBeInViewport({ ratio: 1 });
   await expect(rows.nth(0)).toContainText("implementer");
   await expect(rows.nth(0)).toContainText("anthropic/claude-opus-5");
   await expect(rows.nth(1).getByRole("cell").nth(8)).toHaveText("failed, returned to step 2");
   await expect(rows.nth(1).locator("time").first()).toHaveAttribute("datetime", at("10:00"));
-  // The second run of the implementation step: its attempt is the server's count, and it runs.
   await expect(rows.nth(2).getByRole("cell").nth(5)).toHaveText("2");
   await expect(rows.nth(2).getByRole("cell").nth(8)).toHaveText("running");
-  // Set model and Answered by follow Result. The review names both, the implementer's ended run
-  // names neither, and the run that has not ended has no answers yet.
   await expect(rows.nth(1).getByRole("cell").nth(9)).toHaveText("openai/gpt-6.1-sol");
   await expect(rows.nth(1).getByRole("cell").nth(10)).toHaveText(
     "openai/gpt-6.1-sol=41(93%),anthropic/claude-opus-5=3(7%)"
@@ -81,20 +97,45 @@ test("the Steps tab lists each run of an issue's steps, a running run as running
   await expect(rows.nth(0).getByRole("cell").nth(9)).toHaveText("—");
   await expect(rows.nth(0).getByRole("cell").nth(10)).toHaveText("unknown");
   await expect(rows.nth(2).getByRole("cell").nth(10)).toHaveText("running");
-  // Beside the margin the table is wider than its card, which scrolls it. The shot is of the card
-  // scrolled to its end, so it shows Result, Set model and Answered by whole.
-  await table.evaluate((element) => {
-    const box = element.parentElement;
-    if (box !== null) box.scrollLeft = box.scrollWidth;
-  });
-  await expect(rows.nth(1).getByRole("cell").nth(10)).toBeInViewport({ ratio: 1 });
+  const answeredBy = rows.nth(1).getByRole("cell").nth(10);
+  await answeredBy.scrollIntoViewIfNeeded();
+  await expect(answeredBy).toBeInViewport({ ratio: 1 });
   await page.screenshot({
     fullPage: true,
-    path: testInfo.outputPath("steps-tab-answered-by.png"),
+    path: testInfo.outputPath("plan-task-runs.png"),
   });
 
-  await page.goto(`/issues/${never.key}/steps`);
-  await expect(page.getByRole("region", { name: "Steps empty state" })).toHaveText(
-    "No step of this issue has run in Legion."
+  await page.goto(`/issues/${issue.key}/steps?task=t2`);
+  await expect(page.getByRole("tab", { name: "Plan", selected: true })).toBeVisible();
+  await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
+  await expect(task.getByText("Steps and runs", { exact: true })).toBeInViewport();
+  await expect(docs.locator("details")).not.toHaveAttribute("open", "");
+  await expect(page).toHaveURL(/\/plan\?task=t2$/);
+
+  const otherRuns = plan.getByText("Other task runs", { exact: true });
+  const otherEmpty = plan.getByRole("region", { name: "Other task runs empty state" });
+  await otherRuns.click();
+  await expect(otherEmpty).toHaveText("No runs for tasks without a Plan card.");
+  await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
+
+  let historyUnavailable = true;
+  await page.route(`**/api/v1/issues/${issue.key}/steps`, (route) =>
+    historyUnavailable
+      ? route.fulfill({
+          status: 503,
+          json: { code: "UNAVAILABLE", error: "history unavailable" },
+        })
+      : route.fallback()
   );
+  await page.goto(`/issues/${issue.key}/steps?task=old-task`);
+  await expect(page).toHaveURL(/\/plan\?task=old-task$/);
+  const failure = plan.getByRole("alert").filter({ hasText: "history unavailable" });
+  await expect(failure).toBeVisible();
+  historyUnavailable = false;
+  await failure.getByRole("button", { name: "Retry" }).click();
+  await expect(failure).toHaveCount(0);
+  await expect(otherEmpty).toHaveText("No runs for tasks without a Plan card.");
+
+  await page.goto(`/issues/${never.key}/steps`);
+  await expect(otherEmpty).toHaveText("No runs for tasks without a Plan card.");
 });

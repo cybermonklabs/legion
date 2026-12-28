@@ -10,6 +10,7 @@ go_library(
 
 go_test(
     name = "envconf_test",
+    size = "small",  # keep
     srcs = ["envconf_test.go"],
     deps = [
         ":envconf",

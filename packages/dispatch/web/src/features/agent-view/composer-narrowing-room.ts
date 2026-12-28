@@ -6,11 +6,45 @@ export interface ComposerNarrowingRoom {
   readonly release: () => void;
 }
 
-/** Reserves the split's rendered draft height before its columns go. Without this room,
- *  unwrapping the draft gives the following transcript more viewport and moves its offset. */
-export function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
+interface HeldHeight {
+  readonly box: HTMLElement;
+  readonly priority: string;
+  readonly value: string;
+}
+
+function holdBesideTranscript(pane: HTMLElement): readonly HeldHeight[] {
+  const boxes: HTMLElement[] = [];
+  for (
+    let kept = pane.querySelector<HTMLElement>("[data-live-thread]");
+    kept !== null && kept !== pane;
+    kept = kept.parentElement
+  ) {
+    for (const box of kept.parentElement?.children ?? []) {
+      if (box !== kept && box instanceof HTMLElement) boxes.push(box);
+    }
+  }
+  const measured = boxes.map((box) => ({ box, height: box.getBoundingClientRect().height }));
+  return measured.map(({ box, height }) => {
+    const held = {
+      box,
+      priority: box.style.getPropertyPriority("min-height"),
+      value: box.style.getPropertyValue("min-height"),
+    };
+    box.style.setProperty("min-height", `${height}px`);
+    return held;
+  });
+}
+
+function letGo(held: readonly HeldHeight[]): void {
+  for (const { box, priority, value } of held) {
+    if (value === "") box.style.removeProperty("min-height");
+    else box.style.setProperty("min-height", value, priority);
+  }
+}
+
+function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | null {
   const input = pane.querySelector<HTMLTextAreaElement>("textarea[data-agent-message]");
-  if (input === null || input.value === "") return null;
+  if (input === null) return null;
   const height = input.getBoundingClientRect().height;
   if (height <= 0) return null;
   const width = window.innerWidth;
@@ -22,14 +56,14 @@ export function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | 
   let released = false;
   let listening: AbortController | undefined;
   let frame = 0;
-  const pointers = new Set<number>();
+  const chrome = holdBesideTranscript(pane);
   const stop = () => {
+    if (!released) letGo(chrome);
     released = true;
     listening?.abort();
     listening = undefined;
     cancelAnimationFrame(frame);
     frame = 0;
-    pointers.clear();
   };
   const floor = new HeldFloor({
     watchedElements: (box) => new Set<Element>([box, pane]),
@@ -59,13 +93,11 @@ export function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | 
     stop();
     floor.release();
   };
-  // A pointer's focus precedes its click. Keep the controls in place until activation finishes,
-  // including a second pointer press that starts before the first click's frame runs.
-  const afterClick = () => {
+  const afterPress = () => {
     if (frame !== 0) return;
     frame = requestAnimationFrame(() => {
       frame = 0;
-      if (pointers.size === 0) release();
+      release();
     });
   };
   floor.hold(input, height);
@@ -78,50 +110,57 @@ export function reserveComposerRoom(pane: HTMLElement): ComposerNarrowingRoom | 
         return;
       }
       listening = new AbortController();
-      const options = { capture: true, signal: listening.signal };
-      for (const type of ["beforeinput", "input", "paste", "drop", "submit"] as const) {
+      const { signal } = listening;
+      const options = { capture: true, signal };
+      for (const type of [
+        "beforeinput",
+        "input",
+        "paste",
+        "drop",
+        "submit",
+        "wheel",
+        "keydown",
+      ] as const) {
         document.addEventListener(type, release, options);
       }
-      document.addEventListener(
-        "keydown",
-        () => {
-          if (pointers.size === 0) release();
-          else afterClick();
-        },
-        options
-      );
+      for (const type of [
+        "pointerup",
+        "pointercancel",
+        "click",
+        "auxclick",
+        "contextmenu",
+      ] as const) {
+        document.addEventListener(type, afterPress, options);
+      }
       document.addEventListener(
         "pointerdown",
-        (event) => {
-          pointers.add(event.pointerId);
+        () => {
           cancelAnimationFrame(frame);
           frame = 0;
         },
         options
       );
-      document.addEventListener("pointerup", (event) => pointers.delete(event.pointerId), options);
       document.addEventListener(
-        "pointercancel",
-        (event) => {
-          pointers.delete(event.pointerId);
-          afterClick();
+        "visibilitychange",
+        () => {
+          if (document.visibilityState === "hidden") release();
         },
         options
       );
-      document.addEventListener("click", afterClick, options);
-      visual?.addEventListener("resize", () => floor.check(), { signal: listening.signal });
+      window.addEventListener(
+        "blur",
+        (event) => {
+          if (!(event.target instanceof Node)) release();
+        },
+        { signal }
+      );
+      visual?.addEventListener("resize", () => floor.check(), { signal });
       floor.watch();
       floor.check();
     },
   };
 }
 
-/** The room the pane area's measure leaves for its retained left composer, from the room it held
- *  (`room`). A changed width too narrow for two panes (`narrow`) while the right pane is drawn is
- *  a narrowing that will take that pane away, so the left pane's room is reserved anew. A width
- *  that fits two panes while the right pane is still drawn means React never committed the
- *  narrowing a held room was reserved for, as when the area narrows and widens again before that
- *  commit, so the room is let go: no commit would ever release it. Any other measure keeps it. */
 export function measuredComposerRoom(
   room: ComposerNarrowingRoom | null,
   area: HTMLElement,

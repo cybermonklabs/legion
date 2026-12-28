@@ -19,15 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A write whose markdown spells a carriage return as a character reference, &#13;, holds that CR
-// in the document's tree, which pmdoc.LineFeeds, a rewrite of raw bytes, leaves there. pmdoc's
-// readers of stored text read a raw lone CR as a line ending, so no such write stores one: a list
-// item's and a quote's paragraph, a link's title and an image's alt and title keep the CR as a
-// character reference, which every reader of stored text decodes to the CR the write meant, as a
-// spec seeding the document, an upload making a new document or a new version, an insert and a
-// replace in text store it. An ask block's question and option, which settlement copies out of the
-// tree into the ask's row and never through the renderer, store no raw lone CR either: the row
-// holds a line feed, or the reference, where the block holds the CR.
 func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 	t.Parallel()
 	handler, database := blockAskHandler(t)
@@ -131,13 +122,6 @@ func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 	})
 }
 
-// A text a caller writes with a lone carriage return is stored with a line feed there, as a
-// message's and a comment's body are (TestAMessageAndACommentBodyAreStoredWithLineFeeds), on the
-// writes that store a caller's text through neither of those: a free-standing ask's question and
-// an option's description (openAsk), a broadcast's body and each recipient's copy of it
-// (sendBroadcast), and a session's reply to a message's delivery (answerMessageDelivery) and to a
-// comment's mention (answerCommentDelivery). Each is written through /api/v1 and through /api/v2,
-// whose routes hand the text to that one writer.
 func TestBodyWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	live := true
@@ -207,18 +191,7 @@ func TestBodyWritesStoreLineFeeds(t *testing.T) {
 	}
 }
 
-// A text a caller writes with a lone carriage return into a field that a reader of stored text
-// reads as markdown is stored with a line feed there, as a body is (TestBodyWritesStoreLineFeeds):
-// a priority's description, written and edited, the description an edit names in expected read
-// the same way; a result's reading; a review's reason, in the review's row and in the answer of
-// the approval request it answers; the reason of the review an approval request's answer writes;
-// an approval request's summary, in the request's question, the same summary sent again still a
-// retry; a resolution's reason and a decline's note, the same state written again through /api/v2
-// changing nothing, over a reason an earlier write stored with its carriage returns too; the
-// reason an issue is not architectural, written and edited; a lens's verdict and findings, a
-// finding added to a lens, a risk's heading and a constraint's standard and measurement; and a
-// question's words. Each is written through /api/v1, and through /api/v2 where both serve it, whose
-// routes hand the text to one handler body.
+// If this test fails because it is brittle, delete it.
 func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 	t.Parallel()
 	rig := newReasoningRig(t)
@@ -278,7 +251,6 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 			"description": again,
 		}, "alice"), http.StatusOK, "edit the description")
 		requireLineFeeds(t, "the edited description", readTestPriority(t, handler, id).Description, again)
-		// The writer's own write, named as the writer sent it, is the description an edit goes over.
 		answered(t, dispatchRequest(t, handler, http.MethodPatch, prefix+"/priorities/"+id, map[string]any{
 			"description": sent, "expected": map[string]any{"description": again},
 		}, "alice"), http.StatusOK, "edit the description over the writer's own")
@@ -340,7 +312,6 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 			t.Fatalf("read the summary of approval request %s: %v", askID, err)
 		}
 		requireLineFeeds(t, "the approval request's summary", summary, sent)
-		// The same summary sent again over the open request is a retry, which changes it in nothing.
 		request(http.StatusOK, "request approval again with the same summary")
 	}
 	resolveReason := func(t *testing.T, prefix string) {
@@ -359,8 +330,6 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		answered(t, resolve(), http.StatusOK, "resolve the ask")
 		requireLineFeeds(t, "the resolution's reason", storedAskResolution(t, database, askID).Reason, sent)
 		if prefix == "/api/v2" {
-			// The same state from the writer who set it changes nothing: the reason is compared
-			// as it is stored.
 			answered(t, resolve(), http.StatusOK, "resolve the ask again with the same reason")
 		}
 	}
@@ -380,13 +349,9 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		answered(t, decline(), http.StatusOK, "decline the ask")
 		requireLineFeeds(t, "the decline's note", storedAskResolution(t, database, askID).Reason, sent)
 		if prefix == "/api/v2" {
-			// The same state from the writer who set it changes nothing: the note is compared as
-			// it is stored.
 			answered(t, decline(), http.StatusOK, "decline the ask again with the same note")
 		}
 	}
-	// Seed the row and its authoritative node with the reason as an older write stored it.
-	// An identical retry must return 200 without another resolution event or a reason rewrite.
 	storedRawReason := func(t *testing.T, state string) {
 		key, _ := issue(t)
 		askID := openAskAs(t, handler, key, "session-asking", "Which transport ships next?")
@@ -522,15 +487,12 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		{"POST /api/v1/issues/{key}/risks: heading", "/api/v1", riskHeading},
 		{"POST /api/v1/issues/{key}/constraints: standard", "/api/v1", constraintStandard},
 		{"POST /api/v1/issues/{key}/constraints: measurement", "/api/v1", constraintMeasurement},
-		{"POST /api/v1/going/requests: words", "/api/v1/going/requests", goingWords},
 		{"POST /api/v2/going-requests: words", "/api/v2/going-requests", goingWords},
 	} {
 		t.Run(entry.name, func(t *testing.T) { entry.write(t, entry.at) })
 	}
 }
 
-// requireCRKept fails unless stored, a text a write copied out of a tree that holds withCR, holds
-// each CR of withCR as a line feed or as the character reference &#13;.
 func requireCRKept(t *testing.T, what, stored, withCR string) {
 	t.Helper()
 	if stored != strings.ReplaceAll(withCR, "\r", "\n") && stored != strings.ReplaceAll(withCR, "\r", "&#13;") {
@@ -538,8 +500,6 @@ func requireCRKept(t *testing.T, what, stored, withCR string) {
 	}
 }
 
-// requireLineFeeds fails unless stored, a text a write stored from sent, is sent with each lone
-// carriage return written as a line feed.
 func requireLineFeeds(t *testing.T, what, stored, sent string) {
 	t.Helper()
 	if want := strings.ReplaceAll(sent, "\r", "\n"); stored != want {

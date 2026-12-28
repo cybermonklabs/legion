@@ -4,10 +4,6 @@ import (
 	"testing"
 )
 
-// TestGithubPayloadPushCarriesGitHubsPushTime: a push's payload carries repository.pushed_at, the
-// time GitHub gives the push, as RFC 3339 in UTC, which the merge window's decision journal takes
-// as the time of a push to the default branch. GitHub sends it as Unix seconds in a push event and
-// as RFC 3339 text elsewhere; a push with none carries no key.
 func TestGithubPayloadPushCarriesGitHubsPushTime(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

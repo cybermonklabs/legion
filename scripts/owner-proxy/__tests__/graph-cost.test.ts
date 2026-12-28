@@ -25,7 +25,6 @@ function point(end: string, mean: number, count: number): MetricPoint {
   return { start: new Date(Date.parse(end) - 60_000).toISOString(), end, mean, count };
 }
 
-/** Points of the day, of the day before, and one that ends on the boundary, so belongs before. */
 const POINTS = [
   point("2026-12-08T12:00:00Z", 3, 2),
   point("2026-12-09T00:00:00Z", 1, 1),
@@ -80,7 +79,6 @@ test("the cost line divides the day's cost by the items acted on", async () => {
       "2026-12-10T00:00:00.000Z",
     ],
   ]);
-  // Control: the day before has its own points and its own item, so another figure.
   expect(await costLine(PROJECT, "2026-12-08", m.get, dated(EVENTS))).toBe(
     "graph_items cost per acted-on item: $7.00 (7.00 over 1 items, 2026-12-08)"
   );
@@ -108,7 +106,6 @@ test("a day with no item acted on reads n/a", async () => {
 test("an outcome with no date on the day makes the count a floor and the figure a ceiling", async () => {
   const events = async (): Promise<RecordOutcomes> => ({
     events: EVENTS,
-    // questions/a.md is counted already; questions/e.md is one more record; the 8th is another day.
     undated: [
       noDate("questions/a.md", "2026-12-09T05:00:00Z"),
       noDate("questions/e.md", "2026-12-09T07:00:00Z"),
@@ -125,7 +122,6 @@ test("an outcome with no date on the day makes the count a floor and the figure 
   expect(await costLine(PROJECT, DAY, metrics(POINTS).get, only)).toBe(
     "graph_items cost per acted-on item: UNKNOWN (0 dated items acted on, but 1 record had an outcome that day with no date; $8.00, 2026-12-09)"
   );
-  // Control: an outcome with no date on another day leaves the line as it was.
   const other = async (): Promise<RecordOutcomes> => ({
     events: EVENTS,
     undated: [noDate("questions/f.md", "2026-12-08T07:00:00Z")],
@@ -141,7 +137,6 @@ test("an unreadable series reads UNKNOWN", async () => {
     throw new Unreadable(why);
   };
   const line = await costLine(PROJECT, DAY, get, never);
-  // The series, its project and why its read failed, in words of the line's own.
   expect(line).toStartWith(`${COST_LINE} UNKNOWN (`);
   expect(line).toContain("ctx-agent-cost-usd");
   expect(line).toContain(PROJECT);
@@ -154,7 +149,6 @@ test("items acted on that cannot be read make the line UNKNOWN, never n/a", asyn
     throw new Unreadable(why);
   };
   const line = await costLine(PROJECT, DAY, metrics(POINTS).get, unreadable);
-  // The day and why its items' read failed, in words of the line's own.
   expect(line).toStartWith(`${COST_LINE} UNKNOWN (`);
   expect(line).toContain(DAY);
   expect(line).toContain(why);
@@ -172,7 +166,6 @@ test("graph.metrics_project absent reads off", async () => {
 test("actedOn counts distinct paths by the UTC day of each event", () => {
   expect(actedOn(EVENTS, DAY)).toBe(2);
   expect(actedOn(EVENTS, "2026-12-08")).toBe(1);
-  // 23:30 at UTC-5 is 04:30 the next UTC day.
   expect(actedOn([event("questions/d.md", "2026-12-09T23:30:00-05:00")], "2026-12-10")).toBe(1);
   expect(actedOn([event("questions/d.md", "2026-12-09T23:30:00-05:00")], DAY)).toBe(0);
 });
@@ -278,7 +271,6 @@ test("the reader asks the project the config names", async () => {
   expect(first.searchParams.get("interval.endTime")).toBe("2026-12-10T00:00:00Z");
   expect(api.asked[0]?.headers.get("authorization")).toBe("Bearer token-1");
   expect(new URL(api.asked[1]?.url as string).searchParams.get("pageToken")).toBe("page-2");
-  // A distribution's count arrives as text, and a mean of zero is left out of the answer.
   expect(read.points).toEqual([
     { start: "2026-12-09T06:00:00.000Z", end: "2026-12-09T06:01:00Z", mean: 1.5, count: 4 },
     { start: "2026-12-09T18:00:00.000Z", end: "2026-12-09T18:01:00Z", mean: 0, count: 2 },
@@ -361,7 +353,6 @@ test("the token comes from the metadata server where it answers, else from gclou
   expect(await monitoringToken(noServer, gcloud)).toBe("gcloud-token");
   expect(ran).toEqual([["gcloud", "auth", "print-access-token"]]);
 
-  // A metadata server that answers with no token, as on a machine with no account attached.
   const noAccount = answering([404, { error: "not found" }]);
   expect(await monitoringToken(noAccount.fetch, gcloud)).toBe("gcloud-token");
 });

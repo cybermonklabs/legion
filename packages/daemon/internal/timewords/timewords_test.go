@@ -5,8 +5,6 @@ import (
 	"time"
 )
 
-// Each bound the daemon's sentences name reads as a person says it, and the unit is the largest
-// one the bound is a whole number of, an hour reading as 60 minutes.
 func TestWordsSaysADurationAsASentenceDoes(t *testing.T) {
 	for d, want := range map[time.Duration]string{
 		5 * time.Minute:  "5 minutes",

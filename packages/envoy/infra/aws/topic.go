@@ -8,10 +8,6 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// alarmTopicEncryption refuses an alarmTopicEncryption other than key or none, and one beside
-// alarmTopicArn, whose topic the operator encrypts. Otherwise it reports whether the component
-// makes its alarm topic encrypted under a key it makes: it makes the topic when alarmTopicArn is
-// unset, and encrypts it unless the input is none.
 func alarmTopicEncryption(encryption string, topicArnGiven bool) (bool, error) {
 	if encryption != "" && encryption != "key" && encryption != "none" {
 		return false, core.InputErrorf("alarmTopicEncryption", "alarmTopicEncryption must be key or none")
@@ -22,30 +18,19 @@ func alarmTopicEncryption(encryption string, topicArnGiven bool) (bool, error) {
 	return !topicArnGiven && encryption != "none", nil
 }
 
-// alarmTopicSettings are what a component's alarm topic, made when the consumer names none, is made
-// from: the component's name and tags, and the key the topic is encrypted under, nil for none.
 type alarmTopicSettings struct {
 	name string
 	tags pulumi.StringMap
 	key  *alarmTopicKey
 }
 
-// alarmTopicKey is what the key a made alarm topic is encrypted under is made from: the IDs its
-// policy names (the account, the region and the administrators), the identities that may read its
-// metadata and their statement's Sid, and how the component keeps its keys.
 type alarmTopicKey struct {
-	ids                 pulumi.AnyOutput // brokerIDs
+	ids                 pulumi.AnyOutput
 	metadataReaders     []string
 	metadataSid         string
 	protect, disposable bool
 }
 
-// resolveAlarmTopic returns the ARN of the topic the consumer names, or, when it names none,
-// registers <name>-alarms, an SNS topic with no subscription for a component's alarms to page and
-// clear on, and returns its ARN; the consumer subscribes to it to receive them. With a key, the
-// topic is encrypted under <name>-alarms-key, which it makes and whose policy lets the account's
-// CloudWatch alarms publish (alarmTopicKeyPolicy): CloudWatch cannot publish to a topic under the
-// AWS-managed alias/aws/sns key, whose policy no one can change.
 func resolveAlarmTopic(ctx *pulumi.Context, arn pulumi.StringInput, t alarmTopicSettings,
 	child []pulumi.ResourceOption,
 ) (pulumi.StringOutput, error) {
@@ -75,14 +60,6 @@ func resolveAlarmTopic(ctx *pulumi.Context, arn pulumi.StringInput, t alarmTopic
 	return topic.Arn, nil
 }
 
-// alarmTopicKeyPolicy is the alarm topic key's policy: the administrators hold kms:*; CloudWatch,
-// for an alarm of the account, generates data keys and decrypts, the two actions publishing to an
-// encrypted topic takes (https://docs.aws.amazon.com/sns/latest/dg/sns-key-management.html); the
-// metadata readers read the key's metadata under metadataSid; every other request that carries a
-// principal ARN is denied every use and change, so only an administrator publishes to the topic by
-// hand. CloudWatch's own requests carry a principal ARN too, so the deny leaves out the requests
-// whose aws:PrincipalServiceName is CloudWatch's: without that, the sandbox refused every alarm's
-// publish ("CloudWatch Alarms does not have authorization to access the SNS topic encryption key").
 func alarmTopicKeyPolicy(id brokerIDs, policyID string, metadataReaders []string, metadataSid string) string {
 	const cloudWatch = "cloudwatch.amazonaws.com"
 	grant := core.Object{

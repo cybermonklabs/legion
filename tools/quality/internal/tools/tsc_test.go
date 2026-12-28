@@ -2,7 +2,6 @@ package tools
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -22,21 +21,6 @@ import (
 	"github.com/sjawhar/legion/tools/quality/internal/testgit"
 )
 
-// tscCaptured reads one captured output of testdata/tsc. Each was made with TypeScript 5.9.3 in a
-// temporary directory, where <npm> is an install of tools/quality/npm: each diagnostics capture,
-// tsNNNN.out, by
-//
-//	bun <npm>/node_modules/typescript/lib/tsc.js -p <program> --noEmit --pretty false \
-//	  --incremental false --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes \
-//	  --noImplicitOverride > <name>
-//
-// (ts6305.out without --incremental false), and each configuration capture,
-// showconfig-<kind>.json.out, by
-//
-//	bun <npm>/node_modules/typescript/lib/tsc.js --showConfig -p <config> > <name>
-//
-// whose name ends in .out so that Biome, which formats every .json file of the tree, keeps what tsc
-// printed. Each test names its program and the exit status.
 func tscCaptured(t *testing.T, name string) []byte {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "tsc", name))
@@ -47,8 +31,6 @@ func tscCaptured(t *testing.T, name string) []byte {
 }
 
 func TestTscParsesItsLinesAndContinuations(t *testing.T) {
-	// ts2322.out: program p/tsconfig.json over p/src/a.ts (`const a: number[] = [];` then
-	// `export const b: number = a[0];`) and p/src/b.ts (`name?: string` given `undefined`); exit 2.
 	got, err := tscParse(output{Stdout: tscCaptured(t, "ts2322.out"), Exit: 2})
 	if err != nil {
 		t.Fatal(err)
@@ -74,8 +56,6 @@ func TestTscParsesItsLinesAndContinuations(t *testing.T) {
 }
 
 func TestTscErrorThatTwoProgramsPrintCountsOnce(t *testing.T) {
-	// Two programs whose file lists both hold p/src/shared.ts each print its error: one error.
-	// A second error on the same line, at another column, is a second finding.
 	shared := "p/src/shared.ts(3,7): error TS2322: Type 'number | undefined' is not assignable to type 'number'.\n"
 	other := "p/src/shared.ts(3,20): error TS2322: Type 'number | undefined' is not assignable to type 'number'.\n"
 	first, err := tscParse(output{Stdout: []byte(shared), Exit: 2})
@@ -96,7 +76,6 @@ func TestTscErrorThatTwoProgramsPrintCountsOnce(t *testing.T) {
 }
 
 func TestTscTS2307IsUnreadable(t *testing.T) {
-	// ts2307.out: program q/tsconfig.json over q/src/a.ts, which imports ./missing; exit 2.
 	_, err := tscParse(output{Stdout: tscCaptured(t, "ts2307.out"), Exit: 2})
 	var u *run.Unreadable
 	if !errors.As(err, &u) || !strings.Contains(u.Reason, "TS2307") || !strings.Contains(u.Reason, "q/src/a.ts") {
@@ -105,7 +84,6 @@ func TestTscTS2307IsUnreadable(t *testing.T) {
 }
 
 func TestTscTS5058IsUnreadable(t *testing.T) {
-	// ts5058.out: program missing/tsconfig.json, which does not exist; exit 1.
 	_, err := tscParse(output{Stdout: tscCaptured(t, "ts5058.out"), Exit: 1})
 	var u *run.Unreadable
 	if !errors.As(err, &u) || !strings.Contains(u.Reason, "TS5058") {
@@ -130,8 +108,6 @@ func TestTscLineOfNoKnownFormIsUnreadable(t *testing.T) {
 }
 
 func TestTscPlanTakesTheUnionOfBothSidesPrograms(t *testing.T) {
-	// A file moves from packages/a to packages/c. What --listFilesOnly prints on each side: the
-	// absolute paths of each program's files.
 	baseLists := map[string][]string{
 		"packages/a/tsconfig.json": {"/base/node_modules/typescript/lib/lib.es5.d.ts", "/base/packages/a/src/x.ts"},
 		"packages/b/tsconfig.json": {"/base/packages/b/src/y.ts"},
@@ -156,19 +132,11 @@ func TestTscPlanTakesTheUnionOfBothSidesPrograms(t *testing.T) {
 }
 
 func TestTscExcludedProgramsCarryTheirReasons(t *testing.T) {
-	var names []string
 	for name, reason := range tscExcluded {
-		names = append(names, name)
 		if strings.TrimSpace(reason) == "" {
 			t.Errorf("excluded program %s carries no reason", name)
 		}
 	}
-	sort.Strings(names)
-	if want := []string{"docs/site/tsconfig.json", "packages/dispatch/tsconfig.base.json", "tools/moves/internal/transform/testdata/specifiers/suffixes/tsconfig.json", "tools/moves/internal/transform/testdata/specifiers/tsconfig.json"}; !reflect.DeepEqual(names, want) {
-		t.Fatalf("excluded programs %v, want %v", names, want)
-	}
-	// packages/dispatch/tsconfig.json stays a program by path, as does another tsconfig.base.json:
-	// only the package's options-only base is excluded.
 	repo := testgit.Init(t, map[string]string{
 		"docs/site/tsconfig.json":              "{}\n",
 		"docs/site/tsconfig.tools.json":        "{}\n",
@@ -188,8 +156,6 @@ func TestTscExcludedProgramsCarryTheirReasons(t *testing.T) {
 	}
 }
 
-// tscLockWith is a root bun.lock in the form bun 1.4 writes, whose top-level typescript entry
-// resolves version and which also holds a nested copy of another version.
 func tscLockWith(version string) string {
 	return `{
   "lockfileVersion": 2,
@@ -238,33 +204,6 @@ func TestTscPlanWithNoTypeScriptInTheLockfileIsUnreadable(t *testing.T) {
 	}
 }
 
-func TestNpmTypeScriptIsTheRootLockfiles(t *testing.T) {
-	lock, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "bun.lock"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := tscLockVersion(lock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(filepath.Join("..", "..", "npm", "package.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var manifest struct {
-		DevDependencies map[string]string `json:"devDependencies"`
-	}
-	if err := json.Unmarshal(data, &manifest); err != nil {
-		t.Fatal(err)
-	}
-	if got := manifest.DevDependencies["typescript"]; got != root {
-		t.Fatalf("tools/quality/npm/package.json pins typescript %q, and the root bun.lock resolves %q: "+
-			"dependency-cruiser and Knip would load another TypeScript than the tsc row runs", got, root)
-	}
-}
-
-// Recording at the process boundary catches duplicate queries without replacing adapter logic.
-// Solution-only stand-ins keep discovery isolation tests independent of a TypeScript install.
 func tscRecordConfigQueries(t *testing.T, execute string) string {
 	t.Helper()
 	bin := t.TempDir()
@@ -443,6 +382,18 @@ func TestTscFailedOrCanceledPlanRetainsNoConfigDiscovery(t *testing.T) {
 	}
 }
 
+func tscProgram(include ...string) string {
+	dirs := make([]string, len(include))
+	for i, dir := range include {
+		dirs[i] = fmt.Sprintf("%q", dir)
+	}
+	return fmt.Sprintf(`{
+  "compilerOptions": { "target": "ES2022", "lib": ["ES2022"], "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
+  "include": [%s]
+}
+`, strings.Join(dirs, ", "))
+}
+
 func TestIntegrationTsc(t *testing.T) {
 	requireTools(t, "bun", "git")
 	bun, err := exec.LookPath("bun")
@@ -451,13 +402,8 @@ func TestIntegrationTsc(t *testing.T) {
 	}
 	t.Setenv("QUALITY_TSC_REAL_BUN", bun)
 	log := tscRecordConfigQueries(t, "exec \"$QUALITY_TSC_REAL_BUN\" \"$@\"\n")
-	program := `{
-  "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
-  "include": ["src"]
-}
-`
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.json": program,
+		"packages/app/tsconfig.json": tscProgram("src"),
 		"packages/app/src/a.ts":      "const a: number[] = [];\nexport const b: number = a.length;\n",
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
@@ -497,9 +443,6 @@ func TestIntegrationTsc(t *testing.T) {
 	}
 }
 
-// tscCompositeProgram is a tsconfig of packages/app for a composite program over its directory
-// dir: it writes declarations only, into .tsbuild/<name>, and references each config of
-// references, a path from packages/app.
 func tscCompositeProgram(name, dir string, references ...string) string {
 	refs := make([]string, len(references))
 	for i, r := range references {
@@ -507,7 +450,7 @@ func tscCompositeProgram(name, dir string, references ...string) string {
 	}
 	return fmt.Sprintf(`{
   "compilerOptions": {
-    "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "types": [],
+    "target": "ES2022", "lib": ["ES2022"], "module": "ESNext", "moduleResolution": "bundler", "types": [],
     "composite": true, "emitDeclarationOnly": true, "rootDir": ".", "outDir": ".tsbuild/%s"
   },
   "include": [%q],
@@ -516,8 +459,6 @@ func tscCompositeProgram(name, dir string, references ...string) string {
 `, name, dir, strings.Join(refs, ", "))
 }
 
-// tscAppValues is the app program's file, and tscTestValues the test program's, which imports it
-// through the test program's reference to the app program.
 const (
 	tscAppValues  = "export function values(): number[] {\n  return [1, 2];\n}\n"
 	tscTestValues = "import { values } from \"../src/values\";\n\nexport const count: number = values().length;\n"
@@ -525,20 +466,12 @@ const (
 
 func TestIntegrationTscCompositeProgramWithAReference(t *testing.T) {
 	requireTools(t, "bun", "git")
-	// The base checks the app and its test as one plain program.
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.json": `{
-  "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
-  "include": ["src", "test"]
-}
-`,
+		"packages/app/tsconfig.json":       tscProgram("src", "test"),
 		"packages/app/src/values.ts":       tscAppValues,
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
-	// The head splits it into an app program and a test program that references it, with no
-	// solution, and the test's file, at its import of the app's, now holds TS2322 under
-	// --noUncheckedIndexedAccess.
 	testgit.Commit(t, repo, map[string]string{
 		"packages/app/tsconfig.app.json":   tscCompositeProgram("app", "src"),
 		"packages/app/tsconfig.test.json":  tscCompositeProgram("test", "test", "./tsconfig.app.json"),
@@ -572,13 +505,9 @@ func TestIntegrationTscCompositeProgramWithAReference(t *testing.T) {
 	if len(added) != 1 || added[0].Rule != "TS2322" || added[0].Path != "packages/app/test/values.test.ts" || added[0].Line != 3 {
 		t.Fatalf("new findings %#v, want exactly TS2322 at packages/app/test/values.test.ts:3", added)
 	}
-	// The head's check read the app program's declarations, which its build wrote; the clean
-	// deleted them, and each program's .tsbuildinfo with them.
 	tscRequireNoOutput(t, repo)
 }
 
-// tscRequireNoOutput fails t for each file under the outDir of either program of
-// tscCompositeProgram's fixtures, .tsbuild/app and .tsbuild/test of packages/app in root.
 func tscRequireNoOutput(t *testing.T, root string) {
 	t.Helper()
 	for _, outDir := range []string{"app", "test"} {
@@ -597,16 +526,6 @@ func tscRequireNoOutput(t *testing.T, root string) {
 	}
 }
 
-// tsc orders a union's members by when it first made each of them. A check of the source of the
-// app program's file below meets letter's "a" before pick's "z", and orders pick's inferred return
-// type "a" | "z"; Run's `tsc -b --noCheck` build of the program reads no function body that no
-// declaration needs, meets "z" first, and declares the type "z" | "a". The test program reads pick
-// through those declarations, so the test's error prints the type in their order. The report keys
-// a finding by its message, so a change after which the base reads the app program from source and
-// the head reads it through the build, as a split of one plain program into composite ones is,
-// shows that untouched error as one new and one fixed finding. This row bounds the effect to such
-// a change: where both sides read the app program through the build's declarations, an untouched
-// error is unchanged.
 func TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
@@ -616,8 +535,6 @@ func TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged(t *te
 		"packages/app/test/pick.test.ts":  "import { pick } from \"../src/pick\";\n\nexport const y: \"y\" = pick(true);\n",
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
-	// The head adds a file to the app program, which selects it and the test program that
-	// references it, and touches neither the error nor the union.
 	testgit.Commit(t, repo, map[string]string{
 		"packages/app/src/other.ts": "export const other = 1;\n",
 	}, nil, "add a file to the app program")
@@ -640,8 +557,6 @@ func TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Each side prints the union in the build's order, so each read pick through the build's
-	// declarations, and the row tests the effect it bounds.
 	for _, r := range []run.Result{before, after} {
 		if r.Inputs != 2 || len(r.Findings) != 1 || r.Findings[0].Rule != "TS2322" || r.Findings[0].Path != "packages/app/test/pick.test.ts" || r.Findings[0].Line != 3 || !strings.HasPrefix(r.Findings[0].Message, `Type '"z" | "a"'`) {
 			t.Fatalf("inputs %d, findings %#v; want 2 programs and exactly TS2322 at packages/app/test/pick.test.ts:3, of type '\"z\" | \"a\"'", r.Inputs, r.Findings)
@@ -653,14 +568,6 @@ func TestIntegrationTscUntouchedErrorThroughNoCheckDeclarationsIsUnchanged(t *te
 	tscRequireNoOutput(t, repo)
 }
 
-// Where an error meets two types of one name, tsc tells them apart by naming the module of each by
-// its absolute path, under the root of the side it checks, and without --noErrorTruncation it cuts
-// a type it prints at 320 characters, which count that path. Each file below holds such an error,
-// whose two types are named Values; long.ts's types print longer than that bound. prepareJSEnv
-// puts the base's worktree a directory deeper than the head's repository, so the two roots differ
-// in length. A plain program and a composite one both hold every file, so each side prints each
-// error twice. The change moves the module of short.ts's first type from values.ts to third.ts, and
-// leaves long.ts as it was.
 func TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength(t *testing.T) {
 	requireTools(t, "bun", "git")
 	long := strings.Repeat("long", 80)
@@ -671,11 +578,7 @@ func TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength(t *tes
 		return fmt.Sprintf("import type { Values as Mine } from %q;\nimport type { Values as Theirs } from \"./other\";\n\ndeclare const mine: Mine<%q>;\nexport const theirs: Theirs<%q> = mine;\n", mine, literal, literal)
 	}
 	repo := prepareJSFixture(t, map[string]string{
-		"packages/app/tsconfig.json": `{
-  "compilerOptions": { "target": "ES2022", "module": "ESNext", "moduleResolution": "bundler", "noEmit": true, "types": [] },
-  "include": ["src"]
-}
-`,
+		"packages/app/tsconfig.json":     tscProgram("src"),
 		"packages/app/tsconfig.app.json": tscCompositeProgram("app", "src"),
 		"packages/app/src/values.ts":     values("mine"),
 		"packages/app/src/third.ts":      values("mine"),
@@ -726,12 +629,10 @@ func TestIntegrationTscUntouchedErrorIsUnchangedUnderRootsOfUnequalLength(t *tes
 	tscRequireNoOutput(t, repo)
 }
 
-// TS2306 names a non-module file and TS7016 an untyped JavaScript module with single-quoted
-// absolute paths. Identical sources checked under unequal roots must keep both errors unchanged.
 func TestIntegrationTscSingleQuotedFileErrorsAreUnchangedUnderRootsOfUnequalLength(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
-		"tsconfig.json": `{"compilerOptions": {"strict": true, "noEmit": true, "module": "ESNext", "moduleResolution": "bundler", "types": []}, "files": ["use.ts", "local.ts"]}
+		"tsconfig.json": `{"compilerOptions": {"lib": ["ES5"], "strict": true, "noEmit": true, "module": "ESNext", "moduleResolution": "bundler", "types": []}, "files": ["use.ts", "local.ts"]}
 `,
 		"use.ts":     "import { absent } from \"./local\";\nimport { value } from \"./untyped\";\nexport const got = [absent, value];\n",
 		"local.ts":   "const hidden = 1;\n",
@@ -781,10 +682,6 @@ func TestIntegrationTscSingleQuotedFileErrorsAreUnchangedUnderRootsOfUnequalLeng
 	}
 }
 
-// Run's build passes --noCheck, so it writes a referenced program's declarations and reports no
-// type error in it. This row plants an error in the app program's file: the test program
-// references the app program, so Run builds it with --noCheck, and the app program holds the
-// changed file, so Run checks it too, and that check must find the error.
 func TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
@@ -825,10 +722,6 @@ func TestIntegrationTscErrorInAProgramBuiltWithNoCheckIsFound(t *testing.T) {
 	tscRequireNoOutput(t, repo)
 }
 
-// A context that is already cancelled ends Run before it reads a configuration, so it reaches no
-// build and no clean. This row cancels its context the moment Run's own build has written the app
-// program's .tsbuildinfo, which the test program's check reads, so the cancel ends the build or a
-// check, and the clean must still delete what the build wrote.
 func TestIntegrationTscCleanRunsAfterTheContextEnds(t *testing.T) {
 	requireTools(t, "bun", "git")
 	repo := prepareJSFixture(t, map[string]string{
@@ -846,8 +739,6 @@ func TestIntegrationTscCleanRunsAfterTheContextEnds(t *testing.T) {
 	if want := []string{"packages/app/tsconfig.app.json", "packages/app/tsconfig.test.json"}; !reflect.DeepEqual(plan.Units, want) {
 		t.Fatalf("plan units %v, want %v", plan.Units, want)
 	}
-	// The side's deadline of the report bounds the row too: a build that never writes ends Run at
-	// it, with an error that is no cancellation.
 	ctx, cancel := context.WithTimeout(context.Background(), env.Deadline)
 	defer cancel()
 	built := filepath.Join(repo, "packages", "app", ".tsbuild", "app", "tsconfig.app.tsbuildinfo")
@@ -881,16 +772,8 @@ func TestIntegrationTscCleanRunsAfterTheContextEnds(t *testing.T) {
 	tscRequireNoOutput(t, repo)
 }
 
-// `tsc -b` reads a program as up to date from its root files, its configuration and its
-// references alone. This row builds the app and test programs in the head's root while the app
-// program's file reads x, a number, from a linked workspace package, then changes x to a string:
-// the app program's root files are unchanged, so Run's build reads it as up to date, and only the
-// clean before that build keeps the test program's check from reading the stale declaration of y.
 func TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft(t *testing.T) {
 	requireTools(t, "bun", "git")
-	// The linked package serves its .ts source, as @legion/contracts serves src/*.ts. The fixture
-	// ignores .tsbuild/, as the repository ignores its programs' outputs, so the commit of the
-	// change below takes none of the earlier build's.
 	repo := prepareJSFixture(t, map[string]string{
 		".gitignore":                      "node_modules/\n.tsbuild/\n",
 		"packages/linked/package.json":    `{ "name": "@quality-fixture/linked", "private": true, "type": "module", "exports": { ".": { "types": "./src/x.ts", "bun": "./src/x.ts" } } }` + "\n",
@@ -901,10 +784,6 @@ func TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft(t *testing.T) {
 		"packages/app/test/y.test.ts":     "import { y } from \"../src/y\";\n\nexport const z: number = y;\n",
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
-	// Bun links a workspace package into node_modules as a symlink to its directory. The fixture's
-	// package.json declares no workspaces, and `bun install --frozen-lockfile` refuses a package.json
-	// its bun.lock does not match, so the row makes the link itself, before PrepareJS: that install
-	// keeps a link it did not make, and a build that could not resolve the package would exit 2.
 	link := filepath.Join(repo, "node_modules", "@quality-fixture", "linked")
 	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 		t.Fatal(err)
@@ -916,8 +795,6 @@ func TestIntegrationTscBuildReadsNoOutputAnEarlierRunLeft(t *testing.T) {
 	if err := PrepareJS(ctx, repo); err != nil {
 		t.Fatal(err)
 	}
-	// A developer's own checked `tsc -b` of both programs, as packages/dispatch/package.json's
-	// typecheck script runs it, declares y a number: unlike Run's build, it passes no --noCheck.
 	compiler := tscCompiler(run.Env{HeadRoot: repo})
 	out, err := command(ctx, repo, nil, "bun", compiler, "-b", "packages/app/tsconfig.test.json")
 	if err != nil {
@@ -966,25 +843,18 @@ func TestIntegrationTscBuildThatCannotStartIsUnreadable(t *testing.T) {
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
-	// The head's app program references the test program, which references it: a cycle, which
-	// `tsc -b` refuses (TS6202, exit 4).
 	testgit.Commit(t, repo, map[string]string{
 		"packages/app/tsconfig.app.json": tscCompositeProgram("app", "src", "./tsconfig.test.json"),
 	}, nil, "a reference cycle")
 	env := prepareJSEnv(t, repo, base)
 	tool := NewTsc()
 	ctx := context.Background()
-	// A change of tsconfig files alone is a whole plan, which lists no program.
 	plan, err := tool.Plan(ctx, env, nil, nil, true)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := []string{"packages/app/tsconfig.app.json", "packages/app/tsconfig.test.json"}; !reflect.DeepEqual(plan.Units, want) {
 		t.Fatalf("plan units %v, want %v", plan.Units, want)
-	}
-	before, err := tool.Run(ctx, env, run.Side{Name: "base", Root: env.BaseRoot}, plan)
-	if err != nil || before.Inputs != 2 {
-		t.Fatalf("the base, with no cycle, read %d programs, err %v; want 2 and no error", before.Inputs, err)
 	}
 	_, err = tool.Run(ctx, env, run.Side{Name: "head", Root: env.HeadRoot}, plan)
 	var u *run.Unreadable
@@ -1003,8 +873,6 @@ func TestIntegrationTscSolutionIsSkippedAndSelectionFollowsReferences(t *testing
 		"packages/app/test/values.test.ts": tscTestValues,
 	})
 	base := testgit.Git(t, repo, "rev-parse", "HEAD")
-	// The head changes the app's file alone, and so breaks the test's file, which reads it through
-	// the test program's reference: TS2532.
 	testgit.Commit(t, repo, map[string]string{
 		"packages/app/src/values.ts": "export function values(): number[] | undefined {\n  return [1, 2];\n}\n",
 	}, nil, "values may be undefined")

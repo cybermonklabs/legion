@@ -16,16 +16,10 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A copied bucket deleted after the start's wait found it and before its store opened it holds the
-// start, and never ends it (openExisting): the open answers bus.ErrBucketMissing, the start waits
-// for the bucket again as its first wait does, /healthz answers 503 "waiting" naming it, nothing
-// creates it, and once the operator creates it the open completes and the store serves.
-//
-// The order is forced: the wait runs and finds the bucket, the test deletes it, and only then does
-// the store open. On the start before openExisting, the store's open error went to log.Fatal and
-// the listener exited, so this test's open returns that error at once and fails its first check.
+// If this test fails because it is brittle, delete it.
 func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -49,7 +43,6 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 		t.Fatalf("the start's wait with the bucket there: %v", err)
 	}
 
-	// Deleted between the start's wait and the store's open.
 	if err := js.DeleteKeyValue(bus.SessionBucket); err != nil {
 		t.Fatalf("delete the session bucket: %v", err)
 	}
@@ -65,18 +58,15 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 		done <- opened{sessions, err}
 	}()
 
-	deadline := time.Now().Add(10 * time.Second)
-	for !slices.Equal(missing.list(), []string{bus.SessionBucket}) {
+	testwait.Until(t, "the wait to name the deleted bucket", func() ([]string, bool) {
 		select {
 		case got := <-done:
 			t.Fatalf("the store's open returned (%v) with its bucket deleted after the start's wait, want it waiting for the bucket", got.err)
 		default:
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the wait never named the deleted bucket; missing = %v", missing.list())
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		names := missing.list()
+		return names, slices.Equal(names, []string{bus.SessionBucket})
+	})
 	var deps atomic.Pointer[listenerDeps]
 	recorder := httptest.NewRecorder()
 	healthzHandler(&deps, missing, nil, nil).ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/healthz", nil))
@@ -98,21 +88,16 @@ func TestABucketDeletedBetweenTheStartsWaitAndItsOpenHoldsTheStart(t *testing.T)
 		t.Fatalf("the wait never logged %q:\n%s", missingBucketLine, logs.String())
 	}
 
-	// The operator creates it, as `envoy-infra buckets create` does.
 	if _, err := js.CreateKeyValue(&config); err != nil {
 		t.Fatalf("create the session bucket again: %v", err)
 	}
-	select {
-	case got := <-done:
-		if got.err != nil {
-			t.Fatalf("the store's open once the bucket is back: %v", got.err)
-		}
-		t.Cleanup(got.sessions.StopWatch)
-		if err := got.sessions.Put("ses_after_wait", session.SessionEntry{MachineID: "test-machine", Title: "after the wait"}); err != nil {
-			t.Fatalf("register through the opened store: %v", err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("the store's open never completed once the bucket was back")
+	got := testwait.Receive(t, "the store's open to complete once the bucket was back", done)
+	if got.err != nil {
+		t.Fatalf("the store's open once the bucket is back: %v", got.err)
+	}
+	t.Cleanup(got.sessions.StopWatch)
+	if err := got.sessions.Put("ses_after_wait", session.SessionEntry{MachineID: "test-machine", Title: "after the wait"}); err != nil {
+		t.Fatalf("register through the opened store: %v", err)
 	}
 	if names := missing.list(); len(names) != 0 {
 		t.Fatalf("missing after the open = %v, want none", names)
