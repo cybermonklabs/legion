@@ -1,0 +1,59 @@
+name: Scratch count of the steps that stopped runs ran
+
+on:
+  push:
+    branches: [scratch/infra-6469-step-kinds]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  count:
+    runs-on: ubuntu-24.04
+    cache-mode: none
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: .github
+      - name: Fetch the traces
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for pair in 161693805120:18049602023 161700652848:18049987890 161718757191:18051719224 \
+            161732326782:18053289029 161735515699:18055536957 161739007735:18056865883; do
+            mkdir -p "$RUNNER_TEMP/traces/${pair%%:*}"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/${pair##*:}/zip" > "$RUNNER_TEMP/part.zip"
+            unzip -q -o "$RUNNER_TEMP/part.zip" cache-access.jsonl -d "$RUNNER_TEMP/traces/${pair%%:*}"
+          done
+      - name: Read each step's stored result, with uploads off
+        env:
+          LEGION_CACHE_R2_ENDPOINT: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          LEGION_CACHE_R2_BUCKET: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          BAZEL_REMOTE_S3_ACCESS_KEY_ID: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          BAZEL_REMOTE_S3_SECRET_ACCESS_KEY: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          source .github/scripts/ci-tools.sh
+          ci_tools_fetch bazel-remote "$RUNNER_TEMP/bazel-remote-bin"
+          chmod +x "$RUNNER_TEMP/bazel-remote-bin"
+          "$RUNNER_TEMP/bazel-remote-bin" --dir="$RUNNER_TEMP/bazel-remote" --max_size=10 --storage_mode=zstd \
+            --grpc_address=127.0.0.1:9092 --http_address=127.0.0.1:9093 --num_uploaders=0 \
+            --disable_http_ac_validation --access_log_level=none \
+            --s3.auth_method=access_key --s3.region=auto --s3.bucket="$LEGION_CACHE_R2_BUCKET" \
+            --s3.endpoint="$LEGION_CACHE_R2_ENDPOINT" > "$RUNNER_TEMP/bazel-remote.log" 2>&1 &
+          for _ in $(seq 100); do
+            if (exec 3<>/dev/tcp/127.0.0.1/9093) 2>/dev/null; then break; fi
+            sleep 0.2
+          done
+          python3 .github/scratch-step-kinds.py "$RUNNER_TEMP/traces" "$RUNNER_TEMP/kinds"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: step-kinds
+          path: ${{ runner.temp }}/kinds/
+          retention-days: 14
