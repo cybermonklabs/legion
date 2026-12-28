@@ -38,8 +38,8 @@ structure Compiled where
   settle : IO Unit := pure ()
   /-- Waits until the clock of the file system has moved past the last change of its files (`waitForClock`). -/
   wait : IO Unit := pure ()
-  /-- What was below it (`Below.deep`), where Lean lost track of what the compile read of its imports: it then needs all of
-  that to be the same. -/
+  /-- What was below it (`Below.deep`), where Lean lost track of what the compile read of its imports, or Lake takes no answer
+  from their records (`Project.doubt?`): it then needs all of that to be the same. -/
   below? : Option Digest := none
   /-- What may be missing from the questions, each a sentence. -/
   missing : Array String := #[]
@@ -69,12 +69,12 @@ def waitForClock (dir : FilePath) (files : Array FilePath) : IO Unit := do
   discard <| (IO.FS.removeFile clock).toBaseIO
 
 /-- Whether a flag of a trace says only that Lean lost track of which data of the imports the compile read. Its result is
-good while every byte below it is the same: then `lake build` leaves such a module alone too. The other flags are of what
-no import holds: `recorderHeap` of the machine's memory, for example, and `incrLoaded` of files that an earlier process
-read. -/
+good while every byte below it is the same: then `lake build` leaves such a module alone too. With `sealed` it read what the
+imports stored by a function of Lean's own that writes nothing down. The other flags are of what no import holds:
+`recorderHeap` of the machine's memory, for example, and `incrLoaded` of files that an earlier process read. -/
 def lostImports : TraceFlag → Bool
-  | .heartbeats | .serverImports | .treeIncomplete | .io => true
-  | .sealed | .runtime | .recorderHeap | .incrLoaded => false
+  | .heartbeats | .serverImports | .treeIncomplete | .io | .sealed => true
+  | .runtime | .recorderHeap | .incrLoaded => false
 
 /-- Whether `path`, however it is spelled, goes through a directory in which the kernel says what is there: it can be
 something else for each process. -/
@@ -175,14 +175,16 @@ def readsOf (p : Project) (file : FilePath) (setup : ModuleSetup) (stage setupFi
 
 /-- What the compile with the inputs `spec` asked, from its trace `qtrace` and its read record `reads`, and what may be
 missing there. -/
-def Project.asked (p : Project) (spec : CompileSpec) (answerer : Answerer) (below : Below) (stage qtrace reads setupFile : FilePath) :
+def Project.asked (p : Project) (spec : CompileSpec) (answerer : Answerer) (below : Below) (doubt? : Option Reason)
+    (stage qtrace reads setupFile : FilePath) :
     IO Compiled := do
   let trace ← ofExcept "its question trace" (Trace.decode? (← IO.FS.readBinFile qtrace))
   let mut missing := #[]
   -- the reads that no question stands for, as Lake's decision refuses them (`candidateFailure`, `searchFreeRefusal?`)
   let strict ← mayBeStrict spec
-  for (flag, detail) in trace.flags do
-    unless lostImports flag || flag == .sealed && clockOnly strict trace.sealedReaders do
+  let flags := trace.flags.filter fun (flag, _) => !(flag == .sealed && clockOnly strict trace.sealedReaders)
+  for (flag, detail) in flags do
+    unless lostImports flag do
       missing := missing.push s!"{flag.label}: {detail}"
   unless trace.searchFree do missing := missing.push "it could load an import through the search path"
   unless trace.runtimeDigest.map hexOfBytes == spec.runtimeDigest.map (·.hex) do
@@ -199,7 +201,7 @@ def Project.asked (p : Project) (spec : CompileSpec) (answerer : Answerer) (belo
   let questions ← trace.questions.mapM fun (q, saw) => return (q, ← more.beside own q saw)
   return {
     questions, used, inParts, missing := missing ++ unread
-    below? := if trace.flags.any (lostImports ·.1) then some below.deep else none }
+    below? := if doubt?.isSome || flags.any (lostImports ·.1) then some below.deep else none }
 
 /-- Compiles `m`, whose imports are settled. -/
 def Project.compile (p : Project) (m : Name) : IO Compiled := do
@@ -233,7 +235,7 @@ def Project.compile (p : Project) (m : Name) : IO Compiled := do
     return {failed? := some ("; ".intercalate errors.toList), ms := (← IO.monoMsNow) - start}
   let changed := (← p.readSource mod).sha256 != s.sha256
   let asked : Compiled ← match known? with
-    | some (answerer, below) => p.asked spec answerer below stage (staged mod.qtraceFile) reads mod.setupFile
+    | some (answerer, below) => p.asked spec answerer below (← p.doubt? s below) stage (staged mod.qtraceFile) reads mod.setupFile
     | none => pure {missing := p.otherToolchain?.toArray}
   -- the messages, as Lake keeps them, since who keeps a module shows them again
   let logFile := mod.leanLibPath "log.json"

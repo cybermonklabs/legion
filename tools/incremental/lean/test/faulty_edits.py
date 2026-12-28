@@ -24,7 +24,7 @@ from run_edits import HERE, Builds, built, errors, has, replace_tree, verdict
 
 # in `planted.lean` this one is no fault
 WITHOUT = "late"
-FAULTS = ["order", "flags", "empty", "loaded", "still", "stale"]
+FAULTS = ["order", "flags", "empty", "loaded", "still", "blind", "stale"]
 # The kinds that the garden's modules ask, of which the answer for all can change, but three. In each edit that changes one of
 # those, another answer changes too, so that a wrong one alone leaves nothing wrong:
 # - `scope`: what an open namespace adds reaches a compile through the state of its extension, for which `inst` and `whole` ask;

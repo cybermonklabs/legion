@@ -229,7 +229,7 @@ def main():
         ran, done, took = builds.with_engine(trees["engine"])
         print(f"base, engine: {len(ran)} ran, exit {done.returncode}, {took:.0f} s", flush=True)
         if done.returncode:
-            sys.exit(done.stdout[-2000:] + done.stderr[-2000:])
+            sys.exit("\n".join(line for line in (done.stdout + done.stderr).splitlines() if not re.match(r"(ran|kept) ", line)))
         lake_cache = work / "lake-cache"
         ran, done, took = builds.with_lake(trees["lake"], lake_cache)
         print(f"base, lake: {len(ran)} compiled, exit {done.returncode}, {took:.0f} s", flush=True)

@@ -57,6 +57,8 @@ Where they differ, the record is called incomplete and is never used.
 Where a command runs out of heartbeats, Lean no longer says what of the imports counted.
 Such a module itself asks `below M`: every byte of what is below it.
 It is then kept as long as nothing there changed, which is when `lake build` leaves it alone.
+The same goes for a module whose compile called a function of the Lean library that reads what the imports stored and writes nothing down, and for each module that imports such a one.
+Lake takes no answers for these either.
 
 ## Where a compile writes
 

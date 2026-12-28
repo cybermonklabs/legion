@@ -13,7 +13,7 @@ import LeanPlug.Compile
   others (`LeanPlug.givesMore`), it rests on `below M` too.
 - `records`: which records the project has (`LeanPlug.Records.digest`).
 - `below M`: every byte below `M` (`LeanPlug.Below.deep`). A module also asks this where Lean lost track of what it read of its
-  imports (`LeanPlug.lostImports`).
+  imports (`LeanPlug.lostImports`), or Lake takes no answer from their records (`LeanPlug.Project.doubt?`).
 
 The answer for all to a question of Lake's kinds is `LeanPlug.Records.free`. It rests on `records`.
 -/
@@ -118,6 +118,8 @@ structure Backend where
   sources : Name → IO (Array String)
   /-- What is below a module, or why it may not be kept. -/
   below : Name → IO (Except String Below)
+  /-- Whether a module may be kept only while all of that is the same. -/
+  doubted : Name → Below → IO Bool := fun _ _ => pure false
   /-- What a module sees, or why it may not be kept. -/
   sees : Name → IO (Except String Sight)
   /-- What answers for a module, with its imports, or why it may not be kept. -/
@@ -205,7 +207,10 @@ def Server.answer (s : Server) : Ask → IO Json
   | .asks m =>
     return Json.mkObj [("value", Json.mkObj [("asks", .arr (← s.known (s.backend.asks m))),
       ("complete", .str "what Lean asks of a module's imports is known only once it has compiled")])]
-  | .mayKeep m => return match ← s.known (s.backend.below m) with | .ok _ => .str "yes" | .error _ => .null
+  | .mayKeep m => s.known do
+    let .ok b ← s.backend.below m | return .null
+    -- another text than the one that its record has makes a module run
+    return .str (if ← s.backend.doubted m b then "while nothing below it changes" else "yes")
   | .compile m => return ((← s.known (s.backend.identity m)).map Json.str).getD .null
   | .sees m => do
     let .ok sight ← s.seeing (s.backend.sees m) | return .null
@@ -433,7 +438,8 @@ def Project.backend (p : Project) : Backend := {
   places := p.places
   identity := fun m => return some (compileIdentity (p.inputs (← p.current m))).hex
   sources := fun m => return #[p.name (← p.current m).module.leanFile]
-  below := fun m => return (← p.mayKeep (← p.current m)).mapError (·.render)
+  below := fun m => return (← p.beneath (← p.current m)).mapError (·.render)
+  doubted := fun m below => return (← p.doubt? (← p.current m) below).isSome
   sees := fun m => return (← p.seen (← p.current m)).map (·.sight) |>.mapError (·.render)
   answerer := fun m => return (← p.answerer (← p.current m)).map (fun (spec, a) => (a, spec.imports)) |>.mapError (·.render) }
 
@@ -447,7 +453,7 @@ def serve (backend : Backend) (view : Sight → Digest := standpoint)
     ended := ← Std.Mutex.new #[]
     decided := ← IO.mkRef (#[], #[]) }
   s.say <| Json.mkObj [("plugin", Json.mkObj [("speaks", 3), ("name", .str "lean"),
-    ("version", .str s!"14, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
+    ("version", .str s!"15, questions {Trace.version}, records {Contrib.version}"), ("takes", 64), ("numbers", .bool true),
     ("askers", .bool true), ("places", Json.mkObj (backend.places.toList.map fun (name, at_) => (name, .str at_)))])]
   -- the questions that the engine gave numbers. There can be millions, and they grow in place only while no other thread can
   -- reach them, so they are not in `s`

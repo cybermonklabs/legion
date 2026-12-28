@@ -52,7 +52,11 @@ def main (args : List String) : IO UInt32 := do
   | "deaf" => deafTo ["resolve", "const"]
   | "stale" => serve backend (digest := return .absent)
   | "still" => serve {backend with below := fun m => return (← backend.below m).map fun b => {b with graph := .absent}}
-  | "blind" => serve {backend with below := fun m => return (← backend.below m).map fun b => {b with deep := .absent}}
+  | "blind" => serve {backend with
+      below := fun m => return (← backend.below m).map fun b => {b with deep := .absent}
+      run := fun m => do
+        let c ← backend.run m
+        return {c with below? := c.below?.map fun _ => .absent}}
   | "trusting" => serve {backend with otherLean? := pure none}
   | "runtime" => serve {project with runtimeDigest := Lake.Sha256.ofHex? ("".pushn 'a' 64)}.backend
   | "late" => serve {backend with run := fun m => return writesLate (← backend.run m)}

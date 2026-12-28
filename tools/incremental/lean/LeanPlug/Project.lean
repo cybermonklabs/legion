@@ -192,6 +192,13 @@ def Project.readRecord (p : Project) (m : Name) : IO Unit := do
   | .error _ => p.records.put m none
   unless (← p.records.held.get)[m]?.map (·.hex) == before do p.graph.changed m
 
+/-- Whether `m` opens (`import all`) a module of the toolchain that can read what others stored and write nothing down. Then no
+record of `m` says what it read, or what it hands on to who imports it. The Lake that this is built on keeps such a module;
+later ones do not (`seal-breach`). -/
+def opens? (m : Name) (imports : Array Import) : Option Reason :=
+  (imports.find? fun i => i.importAll && Lean.sealedDataModules.contains i.module).map fun i =>
+    {rule := .sealedClosure, provider? := m, detail := s!"{m} opens {i.module}, which can read past the records"}
+
 /-- A project module as its importers rest on it. Its `.olean` is not hashed here: the engine puts every output of a
 module in its place, with the bytes of its record, before it asks about a module that needs it. -/
 def Project.node? (p : Project) (m : Name) : IO (Option Node) := do
@@ -205,7 +212,8 @@ def Project.node? (p : Project) (m : Name) : IO (Option Node) := do
   let spec := {p.anySpec with contribDigests := ({} : NameMap Lake.Sha256).insert m held.loaded.sha256}
   return some {
     isModule := c.isModule, imports := c.imports, content := held.hex
-    forStrict? := ← p.check spec one true, forOthers? := ← p.check spec one false }
+    forStrict? := opens? m c.imports <|> (← p.check spec one true)
+    forOthers? := opens? m c.imports <|> (← p.check spec one false) }
 
 /-- Why `lake build` does something else with `import i` than this plug-in, if it does. -/
 def Project.importFault? (p : Project) (i : Name) : Option String :=
@@ -311,8 +319,8 @@ def Project.refused? (p : Project) (s : Source) : IO (Option Reason) := do
   if p.runtimeDigest.isNone then return some {rule := .uncacheable .runtime, detail := "a mapping of the runtime was not matched"}
   p.tool.refusal.get
 
-/-- Why `s` may not be kept, whatever its record says, or all that is below it. -/
-def Project.mayKeep (p : Project) (s : Source) : IO (Except Reason Below) := do
+/-- All that is below `s`, or why it does not compile here. -/
+def Project.beneath (p : Project) (s : Source) : IO (Except Reason Below) := do
   if let .error (file, why) := p.admission then return .error {rule := .toolchainUnverified, detail := s!"{file}: {why}"}
   if let some r ← p.refused? s then return .error r
   let (_, inServer) := level s
@@ -320,13 +328,17 @@ def Project.mayKeep (p : Project) (s : Source) : IO (Except Reason Below) := do
   let own := ({} : Enc).str "leanplug" |>.str "graph" |>.digest p.toolchain |>.bool s.isModule |>.bool inServer
     |>.bool (UsagePlan.importsAtServerLevel s.isModule m.leanOptions (m.weakLeanArgs ++ m.leanArgs))
   let below ← p.graph.imported p.nodes own s.imports
-  match below.refusal? (← mayBeStrict (p.inputs s)) with
-  | some r => return .error r
-  | none => return .ok below
+  if let some m := below.without? then return .error {rule := .binding, provider? := m, detail := s!"{m} has no record"}
+  return .ok below
+
+/-- Why Lake takes no answer for `s` from the records below it: a compile there read past them, for example. It then compiles
+`s` as soon as a byte there is another one, and so does this plug-in. -/
+def Project.doubt? (p : Project) (s : Source) (below : Below) : IO (Option Reason) := do
+  return opens? s.module.name s.imports <|> below.refusal? (← mayBeStrict (p.inputs s))
 
 /-- What changes whenever what `s` sees does, or what the modules that it sees give. -/
 def Project.key (p : Project) (s : Source) : IO (Except Reason Digest) := do
-  return (← p.mayKeep s).map fun below => ((({} : Enc).str s.sha256.hex).digest below.deep).finish
+  return (← p.beneath s).map fun below => ((({} : Enc).str s.sha256.hex).digest below.deep).finish
 
 /-- The modules of the project as their importers follow them, from their records. -/
 def Project.headers (p : Project) : IO (Name → Option Header) := do
@@ -378,7 +390,7 @@ def Project.toCompile (p : Project) (s : Source) : IO (Except Reason (CompileSpe
     return .ok ({p.inputs s with setup.importArts := arts, setup.importArtsComplete := false}, none)
   match ← p.answerer s with
   | .error r => return .error r
-  | .ok (spec, answerer) => return (← p.mayKeep s).map fun below => (spec, some (answerer, below))
+  | .ok (spec, answerer) => return (← p.beneath s).map fun below => (spec, some (answerer, below))
 
 /-- Loads the project in the current directory, and admits its toolchain, once. `cache` is where the toolchain's index
 and its verification are kept between runs. -/

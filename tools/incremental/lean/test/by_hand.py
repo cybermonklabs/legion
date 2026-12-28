@@ -474,6 +474,9 @@ def main():
         # a source that somebody is writing
         ("no-text", "", {"Garden/Basic.lean": b"\xff".decode(errors="surrogateescape")}, "Garden.Basic", "can't be read"),
         ("needs-nothing", 'needs = ["paper"]\n\n' + needs("nowhere.txt"), {}, "Garden.Basic", "nowhere.txt, which is not there"),
+        # it can read what Lean stores, past all records
+        ("opened", "", {"Garden/Basic.lean": "module\n\nimport all Lean.Environment\n\n"}, "Garden.Basic", None),
+        # the last one: what follows goes on with it
         ("needs-file", 'needs = ["paper"]\n\n' + needs("notes.txt"), {}, "Garden.Basic", None),
     ]
     beside = pathlib.Path(options.work) / "tools"
@@ -511,6 +514,10 @@ def main():
             before = lean.one({"may_keep": unit})
             (project / "notes.txt").unlink()
             check(f"{name}: may be kept only while the file is there", (before, lean.one({"may_keep": unit})) == ("yes", None))
+        if name == "opened":
+            text = lean.one({"may_keep": unit})
+            check(f"{name}: may be kept only while nothing below it changes", text == "while nothing below it changes", text)
+            check(f"{name}: so it asks for all that is below it", own("below", unit) in [one[0] for one in ran["asked"] if isinstance(one, list)], ran["asked"])
         lean.process.stdin.close()
         lean.process.wait()
         if name == "package-beside":

@@ -27,7 +27,8 @@ def remove(path):
 
 
 TARGETS = 'defaultTargets = ["Garden"]\n'
-ROOTS = 'roots = ["Garden", "Garden.Veil.Top"]\n'  # the end of the file: what comes after it is of no other library
+# the end of the file: what comes after it is of no other library
+ROOTS = 'roots = ["Garden", "Garden.Veil.Top", "Garden.Raw.Strings", "Garden.Raw.Sort", "Garden.Raw.Occurs", "Garden.Raw.Above", "Garden.Raw.Quiet", "Garden.Raw.Inlined", "Garden.Late.Place", "Garden.Late.Empty"]\n'
 BODY = [replace("Garden/Num.lean", "def double (n : Nat) : Nat := n + n", "def double (n : Nat) : Nat := 2 * n")]
 BROKEN = [replace("Garden/Num.lean", "def triple (n : Nat) : Nat := n + double n", "def triple (n : Nat) : Nat := n + double n + 1")]
 other_directory = replace("lakefile.toml", TARGETS, TARGETS + 'buildDir = ".lake/out"\n')
@@ -235,6 +236,22 @@ EDITS = {
         [replace("Garden/Veil/Inner.lean", "inner : Nat := 0\n", "inner : Nat := 0\n\npublic def Garden.Veil.other : Nat := 0\n")],
     ),
     "private-body": ("the body of a definition in such a module", [replace("Garden/Veil/Inner.lean", "inner : Nat := 0\n", "inner : Nat := 0 + 0\n")]),
+    "raw-unused": (
+        "a theorem that nobody uses appears below code that the Lean library has compiled copies of",
+        [replace("Garden/Raw/Plot.lean", "theorem Garden.Raw.plot", "theorem Garden.Raw.unused : 2 + 2 = 4 := rfl\n\ntheorem Garden.Raw.plot")],
+    ),
+    "raw-entries": (
+        "a simp rule that nobody uses appears in a module, and others count what the module stored, past all records",
+        [replace("Garden/Raw/Plot.lean", "theorem Garden.Raw.plot", "@[simp] theorem Garden.Raw.rule (n : Nat) : n + 0 = n := rfl\n\ntheorem Garden.Raw.plot")],
+    ),
+    "raw-inlined": (
+        "a theorem becomes a simp rule, and another module counts what this one stored, by code that opens the Lean library and is inlined",
+        [replace("Garden/Raw/Leaf.lean", "public theorem", "@[simp] public theorem")],
+    ),
+    "late": (
+        "one module more comes along, and another stores at which place it finds a third, by such code that the compiler inlines late",
+        [replace("Garden/Late/Before.lean", "module\n", "module\n\npublic import Garden.Late.Empty\n")],
+    ),
     "broken": ("a theorem that no longer holds", BROKEN),
     "odd-name": (
         "a new module whose name is no plain word",

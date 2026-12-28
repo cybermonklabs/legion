@@ -10,7 +10,7 @@ each build is found from its direct imports alone, and from what was found for e
   as `standpoint` holds it, since Lake's walk (`Closure.ofSetup`) reads nothing else, but for the records of the modules that
   give more than Lake answers (`givesMore`).
 - `deep`: the same with the content of every record. While it is the same, a closure that was made is still good.
-- why nobody who loads it may be kept, by Lake's own check of each record (`checkClosure`).
+- why Lake takes no answer from the records for anybody who loads it, by its own check of each record (`checkClosure`).
 
 **When a module is looked at.** It is looked at when a module above it is asked about first. The engine asks about a
 module only when all that it needs is settled, so what is below it changes no more. Where it does change all the same
@@ -27,7 +27,7 @@ structure Node where
   imports : Array Import
   /-- The SHA-256 of its record. -/
   content : String
-  /-- Why nobody who loads it may be kept: nobody who may be strict (`mayBeStrict`), and nobody else. -/
+  /-- Why Lake takes no answer for who loads it: who may be strict (`mayBeStrict`), and who may not. -/
   forStrict? : Option Reason := none
   forOthers? : Option Reason := none
 
@@ -35,6 +35,8 @@ structure Node where
 structure Below where
   graph : Digest
   deep : Digest
+  /-- The module there that has no record. -/
+  without? : Option Name := none
   forStrict? : Option Reason := none
   forOthers? : Option Reason := none
 
@@ -67,28 +69,28 @@ mutual
 /-- These imports, in their order, with all that is below them. `own` is what else decides how they are read. -/
 partial def Graph.imported (g : Graph) (nodes : Nodes) (own : Enc) (imports : Array Import) : IO Below := do
   let mut rows := Array.emptyWithCapacity imports.size
+  let mut without? := none
   let mut forStrict? := none
   let mut forOthers? := none
   for i in imports do
     if ← nodes.inProject i.module then
       let b ← g.below nodes i.module
       rows := rows.push (i, some b)
+      without? := without? <|> b.without?
       forStrict? := forStrict? <|> b.forStrict?
       forOthers? := forOthers? <|> b.forOthers?
     else rows := rows.push (i, none)
   let digest (part : Below → Digest) : Digest :=
     (own.varray rows fun e (i, b?) =>
       e.name i.module |>.bool i.importAll |>.bool i.isExported |>.bool i.isMeta |>.opt (b?.map part) Enc.digest).finish
-  return {graph := digest (·.graph), deep := digest (·.deep), forStrict?, forOthers?}
+  return {graph := digest (·.graph), deep := digest (·.deep), without?, forStrict?, forOthers?}
 
 /-- The project module `m` with all that is below it. -/
 partial def Graph.below (g : Graph) (nodes : Nodes) (m : Name) : IO Below := do
   if let some b := (← g.found.get)[m]? then return b
   let node? ← nodes.node? m
   g.used.modify (·.insert m)
-  let some n := node?
-    | let why : Reason := {rule := .binding, provider? := m, detail := s!"{m} has no record"}
-      return {graph := .absent, deep := .absent, forStrict? := why, forOthers? := why}
+  let some n := node? | return {graph := .absent, deep := .absent, without? := m}
   let b ← g.imported nodes (({} : Enc).str "leanplug" |>.str "below" |>.bool n.isModule) n.imports
   let b := {b with
     deep := ((({} : Enc).str n.content).digest b.deep).finish
