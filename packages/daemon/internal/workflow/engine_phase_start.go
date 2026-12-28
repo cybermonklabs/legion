@@ -14,8 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// followsSignOff takes the sign-off a move into merging follows. A sign-off is kept per task, so an
+// issue with no plan task (noPlanScope) has none to take, as scopePullRequest reads it.
 func (e *Engine) followsSignOff(ctx context.Context, tx pgx.Tx, s TaskScope, to phase.Phase) (record.SignOffTaken, error) {
-	if to != phase.Merging {
+	if to != phase.Merging || s.taskID == (record.TaskID{}) {
 		return record.SignOffTaken{}, nil
 	}
 	place, ok := s.walk.PlaceOf(phase.Accepting)
