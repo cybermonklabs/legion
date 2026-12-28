@@ -18,20 +18,26 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
   Each can be lost alone, all can be lost together, and so can fan-out's store with the mailbox.
   The log can also come back from an older backup.
   The servers can lose the last write of a store under the same identity, and tell nobody.
+  The key then has the value from before that write.
   Fan-out can also get no answer from the store of marks for a time, as while it has no leader.
 
 - **Steps:** each read that decides and each write is a step of its own, except those that "What it leaves out" names.
   A write names the revision that its process read, and the store refuses it once the key has changed.
 
+- **The owner's looks:** the owner asks for one key at a time, and any server can answer.
+  So a look brings the key's value, an older one, or nothing.
+  What the owner's reader brings is judged like a look, and what it does not bring says nothing.
+  The owner judges each value by the agent's record alone, and remembers no key.
+
 ## What is searched whole, and what by chance
 
 - **Whole:** [`suspended_marks_small.qnt`](suspended_marks_small.qnt), at the deep depth.
-  It has session `a`, two suspends, both processes of its owner, one message and one loss of the store of marks.
-  The owner's processes can pause between any two steps, and the services act in one step each.
+  It has session `a`, any number of suspends, both processes of its owner, one message and one loss: of the store of marks, or, without a word, of the last mark in it.
+  The owner's processes can pause before each of their writes, and the services act in one step each.
   A soft claim is asked for in every state, and each of its reads sees that state.
   The second process takes over within any act of the first, and from then on the first only goes on with that act.
   TLC visits every state that these steps reach, and takes states as one that differ only in what no later step reads.
-  That merging takes one thing for granted: a revision is compared only with the present one of its key, never with another as higher or lower.
+  That merging takes one thing for granted: ids and revisions are compared only for being the same, never as higher or lower.
 
 - **By chance:** everything else.
   A search takes random orders of steps from the start states in `SCENES`.
@@ -64,7 +70,7 @@ The whole search looks at that state in every state that it visits, and a search
 
 - **A mark that the servers lost without a word.**
   A soft claim can take the role until the owner's next pass, or until the owner starts.
-  Such a loss also gives the lost mark's number out again.
+  Such a loss also brings the mark before it back, which an older process of the owner may be about to end, and gives the lost mark's number out again.
   Where an older process of the owner was about to end the lost mark, its end can take the new mark away.
   A soft claim can take the role then until the owner has started the agent again.
   The model names the sessions of both cases in `quiet`, until their next mark.
@@ -108,6 +114,10 @@ The third case that the design accepts, a loss of the role service's leases toge
 - A role message counts as sent when the role has its holder.
   A message that waited in the mailbox of a role before the agent took the role is a new message for the agent.
 
+- The owner looks a second time at an answer that is missing or older than the one in its record before it starts the agent for it.
+  The model starts the agent at once, which allows more orders.
+  In the same way it starts the agent when the store refuses to take a missing mark again for the first time, not the second.
+
 - The store of marks has room.
   A full one refuses a mark, and its agent stays awake, or an end, which is tried again.
 
@@ -132,8 +142,9 @@ The third case that the design accepts, a loss of the role service's leases toge
   They count like missing ones.
 
 - A value that a server cannot read.
-  A reader stops there, so the owner takes every key that did not come for unknown and freezes no agent, and fan-out compares with the leader's list of keys.
-  The tests of `packages/envoy/marks/markstore` show the second against a real server.
+  For the owner it is a look that brings nothing and a write that is refused, which the model has.
+  Fan-out compares with the leader's list of keys.
+  The tests of `packages/envoy/marks/markstore` show both against a real server.
 
 ## Faults
 

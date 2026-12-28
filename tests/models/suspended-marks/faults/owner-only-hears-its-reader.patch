@@ -1,0 +1,12 @@
+The owner acts on what its reader brings, and asks for no key itself.
+--- a/tests/models/suspended-marks/suspended_marks.qnt
++++ b/tests/models/suspended-marks/suspended_marks.qnt
+@@ -658,7 +658,7 @@
+     startAgent(seen, p)
+   }
+   // In each pass the owner asks for the key itself, and not only for what its reader brings.
+-  pure def passLook(x: World, p: str, key: str): World = ownerLook(x, p, key)
++  pure def passLook(x: World, p: str, key: str): World = deliver(x, p, key)
+   pure def agentPass(x: World, s: str): World = handle(through(signIn(x, s), "sign"), s)
+   pure def round(x: World): World =
+     SESSIONS.fold(ownerPass(ownerPass(rolesPass(slicePass(copyAll(x))), "P"), "S"), (y, s) => agentPass(y, s))

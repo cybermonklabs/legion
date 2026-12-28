@@ -1,12 +1,11 @@
 The owner writes a lost mark again for a suspended agent alone, not for one that it is starting.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -238,7 +238,7 @@
-   }
-   pure def remark(x: World, p: str): World = {
-     val s = sessionOf(p)
--    if (not(owns(x, p)) or not(isAway(x, s)) or x.views.get(p).mark.st != "missing" or
-+    if (not(owns(x, p)) or x.records.get(s).st != "suspended" or x.views.get(p).mark.st != "missing" or
-         x.complete.get(s).store != x.ids.get("marks")) x
-     else begin(x, p, { ...IDLE, kind: "recover", s: s })
-   }
+@@ -219,6 +219,7 @@
+       else if (r.st == "suspending")
+         go(setRecord({ ...x, nextId: x.nextId + 1 }, op.s, { ...r, id: x.nextId + 1, mail: NO_ANSWER, roles: NO_ANSWER }), p,
+           { ...op, id: x.nextId + 1, gen: r.gen, verdict: "first" })
++      else if (r.st != "suspended") afterMark(x, p, op)
+       else go(x, p, { ...op, was: r.id, gen: r.gen, verdict: "again" })
+     } else if (op.at == 2) {
+       val isReached = op.n == x.ids.get("marks")
