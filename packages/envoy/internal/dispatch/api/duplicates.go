@@ -255,7 +255,7 @@ func (s *server) readDuplicateCandidates(
 			return nil, err
 		}
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return nil, err
 	}

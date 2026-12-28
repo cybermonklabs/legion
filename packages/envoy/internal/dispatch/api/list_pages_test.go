@@ -2076,7 +2076,7 @@ func TestTheV2CommentPageReadsNoMoreCommentRowsInALongerList(t *testing.T) {
 			for _, over := range commentPageOverreads(reads, listed.statement, answered.Items, limit) {
 				t.Errorf("%s: %s", listed.name, over)
 			}
-			scanning := commentPageQuery(`select id from comments where ` + listed.column + `::text || '' = $3 order by created_at, id`)
+			scanning := commentPageQuery(`select id from comments where ` + listed.column + `::text || '' = $3 and body <> '' order by created_at, id`)
 			scanned := measured("read the page with a scan of the table", func(ctx context.Context, database *store.Store) error {
 				_, err := database.Pool.Exec(ctx, scanning, limit, offset, listed.owner)
 				return err

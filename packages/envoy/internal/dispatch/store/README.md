@@ -720,9 +720,9 @@ An unresolved reply-read UUID is still a synchronization identity.
 Reply publication guards that UUID too, so publication and a read or deletion of a surviving read cannot both settle while missing each other's source changes.
 Old-view ancestry rebuilding reuses the result for a resolved component, including cycles and missing ends; every cycle keeps its least UUID as representative.
 
-A connection keeps the four temporary tables of a transaction's debt for its life, and no commit empties them: the first use in a transaction does (`kept_values_begin`), so nothing may read them before it.
+A connection makes the four temporary tables of a transaction's debt at its first write that owes a value, and keeps them for its life.
+No commit empties them: the first use in a transaction does (`kept_values_begin`), so nothing may read them before it.
 Nothing may touch them between a write's begin and its owner's lock, since that gives the transaction its id and the readers of events wait for the oldest id.
-So the pool makes them ahead, in a transaction of its own, before the first transaction that `Pool.Begin` or `Pool.BeginTx` opens to write on a connection (`setUpForWrites`).
 The debt and its flags roll back with savepoints.
 Explicit immediate constraints settle each statement's debt; a later arbitrary SQL statement can still require a whole-transaction retry after a native conflict.
 

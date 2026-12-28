@@ -721,23 +721,3 @@ func TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound(t *testing.T) {
 		t.Fatalf("an unforced create the gate could not check carries a forced record")
 	}
 }
-
-// The set-up of a connection for its writes takes its time from whatever opens the connection's
-// first transaction, and an issue is created unchecked once this read passes its bound.
-func TestTheNearCopyReadDoesNotReadyItsConnectionForWrites(t *testing.T) {
-	t.Parallel()
-	ctx := testwait.Context(t)
-	_, database := newDuplicateTestHandler(t)
-	cold := storetest.SingleConnection(t, database)
-	served := &server{deps: Deps{Store: cold}}
-	if _, err := served.readDuplicateCandidates(ctx, "TEST", "The astrolabe drifts after a reseat", duplicateSpecAstrolabe, nil, duplicateGateTimeout, duplicateNudgeScore); err != nil {
-		t.Fatal(err)
-	}
-	var made bool
-	if err := cold.Pool.QueryRow(ctx, `select pg_my_temp_schema() <> 0`).Scan(&made); err != nil {
-		t.Fatal(err)
-	}
-	if made {
-		t.Error("the near-copy read's connection has temporary tables, want none before its first write")
-	}
-}

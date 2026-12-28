@@ -37,7 +37,7 @@ func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey st
 }
 
 func (s *server) inJITOffRead(ctx context.Context, tag string, read func(tx pgx.Tx) error) error {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	tx, err := s.begin(ctx)
 	if err != nil {
 		return err
 	}

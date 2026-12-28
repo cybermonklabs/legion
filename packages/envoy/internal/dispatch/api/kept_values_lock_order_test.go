@@ -279,7 +279,7 @@ func TestAListMarkBesideAnotherIssuesSettlementBothCommit(t *testing.T) {
 			}
 
 			first := beginRowTx(t, database)
-			if err := writes[0](ctx, first); err != nil {
+			if err := later[0](ctx, first); err != nil {
 				t.Fatal(err)
 			}
 			if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
