@@ -29,11 +29,18 @@ const githubCommitCap = 10_000
 
 var errCommitListIncomplete = errors.New("the pull request's commits do not add up to its whole history")
 
+// errHistoryCountsDisagree marks an incomplete history whose counts disagree: GitHub's count of
+// the pull request's commits against the list, the comparison or a remembered history
+// (commitListIncompleteError's Counted). A list that does not end at the pull request's head, or
+// belongs to another base, is incomplete too, but no count bounded it.
+var errHistoryCountsDisagree = errors.New("the history's counts disagree")
+
 type commitListIncompleteError struct {
 	Number     int
 	Want, Got  int
 	Base, Head string
 	Final      bool
+	Counted    bool
 	Reason     string
 }
 
@@ -45,7 +52,12 @@ func (e *commitListIncompleteError) Error() string {
 		e.Number, e.Base, e.Head, e.Reason, e.Want, e.Got)
 }
 
-func (e *commitListIncompleteError) Unwrap() error { return errCommitListIncomplete }
+func (e *commitListIncompleteError) Unwrap() []error {
+	if e.Counted {
+		return []error{errCommitListIncomplete, errHistoryCountsDisagree}
+	}
+	return []error{errCommitListIncomplete}
+}
 
 func historyRefusedForGood(err error) bool {
 	var incomplete *commitListIncompleteError
@@ -54,13 +66,15 @@ func historyRefusedForGood(err error) bool {
 
 // historyCutAtBound reports whether err says a history read stopped at a bound before it saw the
 // whole history: GitHub's count cap (errHistoryAtCap), the read's page limit (errHistoryTooLong),
-// counts that do not add up (errCommitListIncomplete), or the read's own deadline
-// (WithHistoryDeadline's historyStoppedError). A read that failed (GitHub's 5xx, a refused or
-// broken call) is no such cut.
+// counts that do not add up (errHistoryCountsDisagree, of the pull request's count against what
+// the read found, and githubapp.ErrCompareCountsDisagree, of the comparison's own pages), or the
+// read's own deadline (WithHistoryDeadline's historyStoppedError). A read that failed (GitHub's
+// 5xx, a refused or broken call) is no such cut, and neither is a list that does not end at the
+// pull request's head or belongs to another base: no count bounded those.
 func historyCutAtBound(err error) bool {
 	var stopped *historyStoppedError
-	return errors.Is(err, errHistoryAtCap) || errors.Is(err, errHistoryTooLong) || errors.Is(err, errCommitListIncomplete) ||
-		errors.As(err, &stopped)
+	return errors.Is(err, errHistoryAtCap) || errors.Is(err, errHistoryTooLong) || errors.Is(err, errHistoryCountsDisagree) ||
+		errors.Is(err, githubapp.ErrCompareCountsDisagree) || errors.As(err, &stopped)
 }
 
 type pullHistory struct {
@@ -361,6 +375,9 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	incomplete := func(got int, reason string) error {
 		return &commitListIncompleteError{Number: number, Want: want, Got: got, Base: pull.base, Head: pull.head, Final: !pull.open, Reason: reason}
 	}
+	miscounted := func(got int, reason string) error {
+		return &commitListIncompleteError{Number: number, Want: want, Got: got, Base: pull.base, Head: pull.head, Final: !pull.open, Counted: true, Reason: reason}
+	}
 	if pull.commits == nil && !short {
 		return nil, calls, incomplete(len(list), "GitHub's answer for the pull request names no count of its commits")
 	}
@@ -375,7 +392,7 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 	}
 	if remembered, held := options.memo.at(repoFull, pull.base, pull.head); held {
 		if want >= 0 && want != len(remembered) {
-			return nil, calls, incomplete(len(remembered), "the remembered history counts another number of commits")
+			return nil, calls, miscounted(len(remembered), "the remembered history counts another number of commits")
 		}
 		return remembered, calls, nil
 	}
@@ -401,7 +418,7 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 					number, base, pull.head, total, githubCommitCap, errHistoryAtCap)
 			}
 			if want >= 0 && total != want {
-				return incomplete(total, "the comparison counts another number of commits")
+				return miscounted(total, "the comparison counts another number of commits")
 			}
 			firstLeft = pagesLeft
 			if options.reserve != nil {
@@ -445,7 +462,7 @@ func historyCountError(number int, options historyOptions, got int) error {
 	}
 	if got >= 0 && want != got {
 		return &commitListIncompleteError{Number: number, Want: want, Got: got, Base: options.base, Head: options.head,
-			Final: !options.pull.open, Reason: "the supplied count contradicts the whole history"}
+			Final: !options.pull.open, Counted: true, Reason: "the supplied count contradicts the whole history"}
 	}
 	return nil
 }

@@ -3414,8 +3414,12 @@ func RepositoryUnreadable(err error) bool {
 // readCommitPulls asks GitHub for the rows, and StoreCommitPulls writes them.
 // It answers how many rows it wrote and whether any pull request
 // it saw has sha as its head (atHead). A repository the App cannot read writes nothing and comes
-// back as the App's own error, which each caller logs at Info and carries on from (api/results.go's
-// readThroughPullRequests): the answer about that result stands as its stored rows leave it.
+// back as the App's own error, which each caller stores (FactReads.Resolve, and api/results.go's
+// readThroughPullRequests, by RefusalOf): the answer about that result stands as its stored rows
+// leave it. GitHub's 404 for page 1 of the listing costs one more read, of the repository
+// (confirmCommitAbsent), which tells a commit GitHub does not have (commit_not_found) from a
+// repository the App cannot see (repository_unreadable); a 404 for a later page is an incomplete
+// listing (githubapp.ErrCommitPullsIncomplete), a failed read and no refusal, and costs none.
 //
 // An attribution that fails part-way leaves the rows attributed before it written, as it always
 // has, and answers its error. A write that fails stops the store and answers its error; by then
@@ -3427,10 +3431,12 @@ func RepositoryUnreadable(err error) bool {
 // (WithHistoryDeadline, WithGitHubDeadline). A pull request whose history the read stopped at a
 // bound before it saw it whole (GitHub's count cap, the read's page limit, counts that do not add
 // up, the history deadline: historyCutAtBound) makes the whole answer a cut: it writes no row, of
-// that pull request or of any other, and answers that history's failure, so that no reader takes a
-// cut for a whole answer, and its caller leaves the commit's pull requests unread for the repair.
-// A history read that failed (GitHub's 5xx) is no cut: its row is written incomplete, as it always
-// was.
+// that pull request or of any other, so that no reader takes a cut for a whole answer, and its
+// caller leaves the commit's pull requests unread for the repair. The cut answers the read's own
+// error where the read failed too (a lookup or a rate limit of another pull request that
+// readCommitPulls answers beside its rows), and else that history's failure. A history read that
+// failed (GitHub's 5xx), or a list that does not end at the pull request's head, is no cut: its row
+// is written incomplete, as it always was.
 //
 // broker is the caller's own event broker, which a row this read re-attributes records its move
 // through (UpsertPullRequestHead); a caller that holds none hands over nil and the move is

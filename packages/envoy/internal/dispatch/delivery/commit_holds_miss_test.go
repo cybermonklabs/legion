@@ -339,6 +339,9 @@ func TestAMissPastItsShareSendsNothing(t *testing.T) {
 	}
 }
 
+// A miss GitHub answers 403 stores no answer of the pair, since GitHub proved nothing about it, and
+// stores GitHub's refusal in commit_holds_unread (repository_unreadable), so the next read names it
+// and sends nothing.
 func TestAMissOfAnUnreadableRepositoryStoresNoNo(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -354,11 +357,95 @@ func TestAMissOfAnUnreadableRepositoryStoresNoNo(t *testing.T) {
 	if answer, found := storedPair(t, ctx, pool, commit, merge); found {
 		t.Fatalf("a miss of a repository the App cannot read stored %v", answer)
 	}
-	if count := unreadPairs(t, ctx, pool, missRepo, commit, merge); count != 0 {
-		t.Fatalf("commit_holds_unread holds %d rows of the pair, want none", count)
+	pair := MissingFact{Kind: FactHolds, Repo: missRepo, Commit: commit, Merge: merge}
+	if refusal := refusalIfStored(t, ctx, pool, pair); refusal != string(RefusedRepositoryUnreadable) {
+		t.Fatalf("commit_holds_unread holds the refusal %q of the pair, want %s", refusal, RefusedRepositoryUnreadable)
 	}
 	if got := github.compares.Load(); got != 1 {
 		t.Fatalf("GitHub was asked %d compares, want one", got)
+	}
+}
+
+// A compare GitHub answers 404 is read once more as the repository, and that read takes a permit of
+// the share as each send does. Where the share refuses it, the miss proved nothing: it answers the
+// share's refusal (ErrComparisonShareSpent), stores no refusal and no answer, and sends nothing more.
+func TestAMissWhoseRepositoryReadThePermitRefusesStoresNothing(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	github := newMissGitHub(t)
+	var probes atomic.Int32
+	github.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		probes.Add(1)
+		mustEncode(t, w, map[string]any{"full_name": missRepo, "default_branch": "main"})
+	})
+	misses := newCommitHoldMisses(pool, github.client(), clocktest.New(missStart))
+	const commit, merge = "9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a", "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b"
+	answered := missAsync(ctx, misses, commit, merge)
+	held := github.compareBefore(t, "the miss's compare", answered)
+	for send := 0; ; send++ {
+		if err := misses.Permit(ctx); err != nil {
+			break
+		}
+		if send > ResultsComparisonSendsPerHour {
+			t.Fatalf("the share admitted %d sends past the compare, want at most its hour's %d", send, ResultsComparisonSendsPerHour)
+		}
+	}
+	held.answers(compareAnswer{http.StatusNotFound, `{"message":"Not Found"}`})
+	got := testwait.Receive(t, "the miss's answer", answered)
+	var spent *AllowanceSpentError
+	if got.answer != HoldUnknown || !errors.Is(got.err, ErrComparisonShareSpent) || !errors.As(got.err, &spent) {
+		t.Fatalf("a miss whose read of the repository the share refused answered %v, %v; want %v wrapping the share's refusal",
+			got.answer, got.err, ErrComparisonShareSpent)
+	}
+	if answer, found := storedPair(t, ctx, pool, commit, merge); found {
+		t.Fatalf("a refused miss stored %v", answer)
+	}
+	if count := unreadPairs(t, ctx, pool, missRepo, commit, merge); count != 0 {
+		t.Fatalf("commit_holds_unread holds %d rows of the pair, want none: a refused permit proves nothing", count)
+	}
+	if got := probes.Load(); got != 0 {
+		t.Fatalf("GitHub was sent %d reads of the repository, want none past the share", got)
+	}
+}
+
+// A miss takes the pair's hold after its caller looked for a stored refusal. Another read can store
+// GitHub's refusal of the pair in between (an overlapping GET whose hold lapsed), so under the hold
+// the miss reads commit_holds_unread again: it names the stored refusal, sends GitHub nothing, and
+// releases the hold.
+func TestAMissNamesARefusalStoredBeforeItTookTheHold(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	github := newMissGitHub(t)
+	misses := newCommitHoldMisses(pool, github.client(), clocktest.New(missStart))
+	const commit, merge = "9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c", "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d"
+	pair := MissingFact{Kind: FactHolds, Repo: missRepo, Commit: commit, Merge: merge}
+	cause := "GitHub answered 403 for " + missRepo
+	if err := storeUnansweredFact(WithReadID(ctx, "an-overlapping-get"), pool, pair, ReadRefused, "an-overlapping-get", &cause, RefusedRepositoryUnreadable); err != nil {
+		t.Fatalf("store the other read's refusal of the pair: %v", err)
+	}
+	answered := missAsync(ctx, misses, commit, merge)
+	got := testwait.Until(t, "the miss's answer, or its compare", func() (missResult, bool) {
+		select {
+		case held := <-github.arrived:
+			held.answers(compareBehind)
+			t.Fatalf("a miss of a pair whose refusal is stored sent GitHub its compare")
+		case got := <-answered:
+			return got, true
+		default:
+		}
+		return missResult{}, false
+	})
+	if got.answer != HoldUnknown || got.err == nil || !strings.Contains(got.err.Error(), string(RefusedRepositoryUnreadable)) {
+		t.Fatalf("the miss answered %v, %v; want the stored refusal, %s", got.answer, got.err, RefusedRepositoryUnreadable)
+	}
+	if sent := github.sent.Load(); sent != 0 {
+		t.Fatalf("GitHub was sent %d requests, want none", sent)
+	}
+	if refusal := refusalIfStored(t, ctx, pool, pair); refusal != string(RefusedRepositoryUnreadable) {
+		t.Fatalf("commit_holds_unread holds the refusal %q of the pair, want the other read's %s", refusal, RefusedRepositoryUnreadable)
+	}
+	if token, _, err := duty.HoldToken(ctx, pool, missHoldName(commit, merge)); token != "" || err != nil {
+		t.Fatalf("the pair's hold = %q, %v after the miss named a stored refusal; want it released", token, err)
 	}
 }
 

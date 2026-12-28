@@ -253,20 +253,26 @@ var _ = declareRoute(routeDecl{
 		"comparison accounts for each independently possible newest merge, and an uncertain after_merge " +
 		"selection retains the known branch to rule out commits it does not carry, unless discovery " +
 		"failed in that result's repository. A read that names a commit (?at=) takes each stored credit as it stands.\n\n" +
-		"Except for the legacy CI path below, a read at the present time reads Dispatch's store alone, but for one GitHub read: where a branch " +
+		"Except for the legacy CI path below, a read at the present time reads Dispatch's store alone, but for one GitHub read and the " +
+		"repository read that can follow it: where a branch " +
 		"check needs whether a commit holds a merge, two fixed commits, and the store holds no answer and no " +
 		"writer's unread row of the pair, the read asks GitHub's compare of the two, once across every Dispatch " +
-		"process: requests that miss the same pair at once wait on one read. It stores GitHub's answer in " +
+		"process: requests that miss the same pair at once wait on one read. Where GitHub answers that compare 404, " +
+		"which it answers both for a commit it does not have and for a repository the App cannot see, the same read " +
+		"sends one more request, GET /repos/{owner}/{repo}, whose answer tells the two apart; the access log counts " +
+		"it as github_repository_probes and not as github_comparison_calls. It stores GitHub's answer in " +
 		"commit_holds for good, deleting the pair's commit_holds_unread row, claims the pair in duty_holds and " +
 		"spends github_send_allowances, and writes no other fact. The share of those reads is " +
 		routeDescriptionNumbers.Sprintf("%d", delivery.ResultsComparisonSendsPerHour) + " REST sends in any " +
 		"hour across the App and every Dispatch process, token requests, pages and retries included. With the " +
 		"secrets broker's repository tokens in place of an App key, the share counts one send for each grant " +
-		"request to the broker and none of the broker's own GitHub sends. A read the share refuses places the " +
-		"commit unknown for comparison_budget_spent and sends nothing; one GitHub answers 403 places it " +
-		"unknown for repository_unreadable, and one it answers 404, or 422 for no commit found, for " +
-		"commit_not_found; one GitHub answers 5xx, or past the read's GitHub deadline, places " +
-		"it unknown for read_failed and stores nothing. The request's cause line, dispatch: a results read " +
+		"request to the broker and none of the broker's own GitHub sends. A read the share refuses, its compare or " +
+		"the repository read after it, places the commit unknown for comparison_budget_spent and stores nothing; " +
+		"one GitHub answers 403 places it unknown for repository_unreadable; one it answers 404 places it unknown " +
+		"for commit_not_found where GitHub answers the repository read, and for repository_unreadable where it " +
+		"answers that read 403 or 404; one it answers 422 for no commit found places it unknown for " +
+		"commit_not_found; one GitHub answers 5xx, or past the read's GitHub deadline, and one whose repository " +
+		"read fails so, places it unknown for read_failed and stores nothing. The request's cause line, dispatch: a results read " +
 		"could not learn a fact its answer rests on, joined to the request by log_id, names each fact an " +
 		"answer could not learn: a writer's read stored unread as earlier_log_id, with its failure, or the " +
 		"bound it passed. A read queues no repair for these facts: the writers store them.\n\n" +

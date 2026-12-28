@@ -27,7 +27,10 @@ type historyPull struct {
 	title, body   string
 	baseRef, base string
 	compareTotal  int
-	commits       []historyCommit
+	// laterTotal, where it is not 0, is the total_commits the comparison's pages after page 1
+	// count, and lastPageShift adds commits to its last page (above 0) or drops them (below 0).
+	laterTotal, lastPageShift int
+	commits                   []historyCommit
 }
 
 type historyCommit struct {
@@ -85,7 +88,18 @@ const comparePerPage = 250
 
 func (p *historyPull) comparison(page int) ([]byte, bool) {
 	from, to := min((page-1)*comparePerPage, len(p.commits)), min(page*comparePerPage, len(p.commits))
-	encoded, err := json.Marshal(map[string]any{"status": "ahead", "total_commits": max(len(p.commits), p.compareTotal), "commits": historyEntries(p.commits[from:to])})
+	entries := historyEntries(p.commits[from:to])
+	if to == len(p.commits) {
+		for extra := range max(p.lastPageShift, 0) {
+			entries = append(entries, historyEntries([]historyCommit{{sha: fmt.Sprintf("e%03x%036x", p.number, extra), message: "A step no count holds"}})...)
+		}
+		entries = entries[:max(len(entries)+min(p.lastPageShift, 0), 0)]
+	}
+	total := max(len(p.commits), p.compareTotal)
+	if page > 1 && p.laterTotal != 0 {
+		total = p.laterTotal
+	}
+	encoded, err := json.Marshal(map[string]any{"status": "ahead", "total_commits": total, "commits": entries})
 	if err != nil {
 		panic(err)
 	}
@@ -398,21 +412,25 @@ func TestARecordedResultsReadThroughStoresNothingWithACappedHistory(t *testing.T
 func TestACommitPullsRepairLeavesCutHistoryUnread(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
-		name         string
-		count        int
-		compareTotal int
-		wantCompare  int
-		cause        string
+		name                      string
+		count                     int
+		compareTotal              int
+		laterTotal, lastPageShift int
+		wantCompare               int
+		cause                     string
 	}{
 		{name: "GitHub count cap", count: 10_000, cause: "cap of 10000"},
 		{name: "comparison page limit", count: 300, compareTotal: 10_001, wantCompare: 1, cause: "within 40 pages"},
 		{name: "open pull request with inconsistent counts", count: 300, compareTotal: 301, wantCompare: 1, cause: "comparison counts another number"},
+		{name: "a later comparison page that counts another total", count: 300, laterTotal: 301, wantCompare: 2, cause: "counts 301 commits on page 2, and counted 300 on page 1"},
+		{name: "comparison pages that hold more commits than the total", count: 300, lastPageShift: 1, wantCompare: 2, cause: "lists 301 commits of the 300"},
+		{name: "comparison pages that hold fewer commits than the total", count: 300, lastPageShift: -1, wantCompare: 2, cause: "ended with 299 of the 300"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newHistoryRig(t, fixtureAppPEM(t), "CUT", nil)
 			pull := longHistory(62, unheadedCommit, scenario.count, trailerAt(10, rig.issue))
-			pull.compareTotal = scenario.compareTotal
+			pull.compareTotal, pull.laterTotal, pull.lastPageShift = scenario.compareTotal, scenario.laterTotal, scenario.lastPageShift
 			rig.histories.add(pull)
 			rig.histories.name(unheadedCommit, 62)
 

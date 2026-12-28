@@ -71,20 +71,26 @@ type CommitHoldMisses struct {
 //     another caller has taken the hold over since;
 //   - a live hold of a pending attempt: it waits on that attempt, and looks again 200 ms later;
 //   - no hold, a lapsed one, or the failure of an attempt it never waited on: it takes the hold
-//     with an attempt of its own, reads commit_holds again, and asks GitHub.
+//     with an attempt of its own and reads commit_holds again. Under that hold it reads
+//     commit_holds_unread again too: a refusal of the pair stored there and not stale
+//     (StoredHoldsUnread), which another read stored after its caller looked, answers as a
+//     *HeldRefusalError, sends nothing and releases the hold. Else it asks GitHub
+//     (ReadCommitHolds: the compare, and after a compare's 404 one read of the repository).
 //
 // The attempt's read carries ctx's values, among them its caller kind, its GitHub deadline and its
-// access-log line, where each send also counts as a comparison call
-// (accesslog.WithComparisonCalls). It runs on past its own caller's end, to that deadline, so the
+// access-log line, where each send of the compare also counts as a comparison call
+// (accesslog.WithComparisonCalls) and each send of the repository's read as a repository probe
+// (accesslog.WithRepositoryProbes). It runs on past its own caller's end, to that deadline, so the
 // requests that wait on it still get its answer. An answer is inserted into commit_holds, and the
-// hold released. A refused permit answers ErrComparisonShareSpent, sends nothing and releases
-// the hold. GitHub's refusal of the pair (a 403, no installation, or the compare's 404 or 422 "No
-// commit found") is stored in commit_holds_unread as a writer's refusal of the pair is
-// (FactReads.Resolve), under ctx's read id or else its access-log line, so a later read names it
-// and sends nothing until it is stale (StoredHoldsUnread). Every failure, a refusal included,
-// stores nothing in commit_holds: the attempt writes its failure into commit_hold_attempts,
-// deleting there each outcome older than ten minutes in the same statement, records
-// failed:<id>:<kind> as the hold's token, and lapses the hold.
+// hold released. A refused permit, of the compare or of the repository's read, answers
+// ErrComparisonShareSpent, stores nothing and releases the hold. GitHub's refusal of the pair (a
+// 403, no installation, or the compare's 404 or 422 "No commit found", named as RefusalOf names
+// it) is stored in commit_holds_unread as a writer's refusal of the pair is (FactReads.Resolve),
+// under ctx's read id or else its access-log line, so a later read names it and sends nothing until
+// it is stale (StoredHoldsUnread). Every failure, a refusal included, stores nothing in
+// commit_holds: the attempt writes its failure into commit_hold_attempts, deleting there each
+// outcome older than ten minutes in the same statement, records failed:<id>:<kind> as the hold's
+// token, and lapses the hold.
 func (m *CommitHoldMisses) Answer(ctx context.Context, repo, commit, merge string) (HoldAnswer, error) {
 	call, done := GitHubCall(ctx)
 	answer, err := m.answer(ctx, call, repo, commit, merge)
@@ -148,6 +154,13 @@ type missAnswer struct {
 }
 
 func (m *CommitHoldMisses) read(ctx context.Context, hold *duty.Hold, attempt uuid.UUID, repo, commit, merge string) missAnswer {
+	if refused, err := storedPairRefusal(ctx, m.Pool, MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}); err != nil || refused.Refusal != "" {
+		m.ended(ctx, attempt, repo, commit, merge, hold.Release(ctx))
+		if err != nil {
+			return missAnswer{answer: HoldUnknown, err: err}
+		}
+		return missAnswer{answer: HoldUnknown, err: &HeldRefusalError{Read: refused}}
+	}
 	asked := githubapp.WithRESTRequestPermit(accesslog.WithComparisonCalls(ctx), m.Permit)
 	answer, err := ReadCommitHolds(asked, m.Pool, m.GitHub, repo, commit, merge, m.waits().Now())
 	var spent *AllowanceSpentError
@@ -227,6 +240,18 @@ func attemptKind(err error) string {
 		return attemptRepositoryUnreadable
 	}
 	return attemptReadFailed
+}
+
+// HeldRefusalError is a missing merge-hold pair Answer read no GitHub answer for: under the pair's
+// hold it found GitHub's refusal of the pair stored in commit_holds_unread and not stale
+// (StoredHoldsUnread), which another read stored after its caller looked, so it answers Read, that
+// refusal, and sends nothing.
+type HeldRefusalError struct {
+	Read EarlierRead
+}
+
+func (e *HeldRefusalError) Error() string {
+	return fmt.Sprintf("GitHub refused the pair before (%s, by %s): %s", e.Read.Refusal, e.Read.By, e.Read.Cause)
 }
 
 type attemptFailure struct {

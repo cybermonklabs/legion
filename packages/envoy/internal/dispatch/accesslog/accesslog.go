@@ -32,7 +32,9 @@
 // carries none. github_history_calls, the calls of them sent under HistoryCaller, follows
 // github_calls on the line of a request that sent one, and is left out of every other; so does
 // github_comparison_calls, the calls of them sent for a results read's missing comparison
-// (WithComparisonCalls), which follows both.
+// (WithComparisonCalls), which follows both, and github_repository_probes, the reads of a
+// repository sent to tell GitHub's 404 for a commit from its 404 for the repository
+// (WithRepositoryProbes), which follows those.
 // A request whose work asked for its log id (LogID) carries it as log_id among the optional fields.
 // docs/site/src/content/docs/dispatch/server/access-log.md says which other lines carry it.
 // The priorities production check (packages/dispatch/e2e/acceptance/priorities-production.sh)
@@ -215,7 +217,8 @@ func (rec *recorder) log() *slog.Logger {
 // session list, as roster_wait_ms (api's readRouteRoster), and its requests to GitHub, as
 // github_calls, those of them sent under HistoryCaller, a pull request's history read's calls
 // for its history, as github_history_calls, and those of them sent for a results read's missing
-// comparison (WithComparisonCalls), as github_comparison_calls (GitHubTransport). They add
+// comparison (WithComparisonCalls), as github_comparison_calls, and its repository probes
+// (WithRepositoryProbes), as github_repository_probes (GitHubTransport). They add
 // through the request's context (TimingOf), so work run on another context - the server's
 // lifetime, a background worker's, a context Detached masks - adds nothing to the line. That
 // work is the listener fetch behind roster_wait_ms and its write of the stored copy (api's
@@ -227,13 +230,14 @@ func (rec *recorder) log() *slog.Logger {
 // The time is the real clock's, whatever clock elapsed_ms is read on (HandlerOn), and each sum
 // is kept in nanoseconds and cut to milliseconds once, when the line is written.
 type Timing struct {
-	database        atomic.Int64
-	statements      atomic.Int64
-	poolWait        atomic.Int64
-	rosterWait      atomic.Int64
-	githubCalls     atomic.Int64
-	historyCalls    atomic.Int64
-	comparisonCalls atomic.Int64
+	database         atomic.Int64
+	statements       atomic.Int64
+	poolWait         atomic.Int64
+	rosterWait       atomic.Int64
+	githubCalls      atomic.Int64
+	historyCalls     atomic.Int64
+	comparisonCalls  atomic.Int64
+	repositoryProbes atomic.Int64
 }
 
 // TimingOf is the Timing of the request whose line ctx carries, or nil for a context that carries
@@ -283,7 +287,8 @@ func CountGitHubCalls(ctx context.Context) (context.Context, *atomic.Int64) {
 // GitHubTransport is base, http.DefaultTransport where base is nil, adding each request it hands
 // to base to the github_calls of the request whose line the request's context carries (TimingOf),
 // whatever GitHub answers. Requests tagged with HistoryCaller also add to github_history_calls;
-// requests marked by WithComparisonCalls also add to github_comparison_calls. The App's client
+// requests marked by WithRepositoryProbes add to github_repository_probes, and requests marked by
+// WithComparisonCalls and not by it to github_comparison_calls. The App's client
 // (githubapp.New) sends its REST and GraphQL calls, installation lookups, token mints and the
 // web app's GitHub reads (/api/github/rest/) through it. The account link's client (githuboauth.New)
 // sends its code exchange, refresh, /user read and revocation through it. A cached answer and a
@@ -312,6 +317,19 @@ func WithComparisonCalls(ctx context.Context) context.Context {
 	return context.WithValue(ctx, comparisonCallsKey{}, true)
 }
 
+type repositoryProbesKey struct{}
+
+// WithRepositoryProbes is ctx with each request it sends through GitHubTransport counted as a
+// repository probe: the read of a repository (`GET /repos/{owner}/{repo}`, with any token request
+// it makes) that tells GitHub's 404 for a commit in a repository the App can read from its 404 for
+// a repository the App cannot see (delivery's confirmCommitAbsent). The line of the request ctx
+// carries counts it as github_repository_probes, beside github_calls, which counts it too, and not
+// as github_comparison_calls, though the read it follows may be a comparison call: so a results
+// read's github_comparison_calls and github_repository_probes add up to its non-CI github_calls.
+func WithRepositoryProbes(ctx context.Context) context.Context {
+	return context.WithValue(ctx, repositoryProbesKey{}, true)
+}
+
 type gitHubTransport struct {
 	base http.RoundTripper
 }
@@ -330,7 +348,12 @@ func (t gitHubTransport) RoundTrip(request *http.Request) (*http.Response, error
 		if timing != nil && githubrate.CallerOf(ctx) == HistoryCaller {
 			timing.historyCalls.Add(1)
 		}
-		if compared, _ := ctx.Value(comparisonCallsKey{}).(bool); timing != nil && compared {
+		probe, _ := ctx.Value(repositoryProbesKey{}).(bool)
+		compared, _ := ctx.Value(comparisonCallsKey{}).(bool)
+		switch {
+		case timing != nil && probe:
+			timing.repositoryProbes.Add(1)
+		case timing != nil && compared:
 			timing.comparisonCalls.Add(1)
 		}
 	}
@@ -1176,6 +1199,8 @@ const (
 
 	fieldGitHubComparisonCalls = "github_comparison_calls"
 
+	fieldGitHubRepositoryProbes = "github_repository_probes"
+
 	fieldReadShape = "read_shape"
 
 	fieldCredential = "credential"
@@ -1293,6 +1318,9 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	if compared := rec.timing.comparisonCalls.Load(); compared > 0 {
 		attrs = append(attrs, fieldGitHubComparisonCalls, compared)
+	}
+	if probes := rec.timing.repositoryProbes.Load(); probes > 0 {
+		attrs = append(attrs, fieldGitHubRepositoryProbes, probes)
 	}
 	if readShape != "" {
 		attrs = append(attrs, fieldReadShape, readShape)

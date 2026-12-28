@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"net/http"
@@ -12,12 +13,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -548,7 +551,10 @@ func TestResolveStoresARefusalAndNoUnreadRow(t *testing.T) {
 // branch does not exist (the pull request's 404, or no branch of the name), or a commit is not in
 // the repository (a compare's or a commit's pull requests' 404). GitHub answers that 404 for a
 // repository the App cannot see too, so it is the commit's only where GitHub answers a read of the
-// repository itself; where GitHub refuses that read too, the App cannot read the repository.
+// repository itself; where GitHub refuses that read too, the App cannot read the repository. The
+// fake answers the repository's read on every row, 200 where GitHub can read the repository and
+// 404 where it cannot, and counts it: each 404 of a commit sends that read once, and no other row
+// sends it.
 func TestResolveStoresWhatEachRefusalProves(t *testing.T) {
 	t.Parallel()
 	const (
@@ -569,20 +575,21 @@ func TestResolveStoresWhatEachRefusalProves(t *testing.T) {
 		status    int
 		readable  bool
 		want      string
+		probes    int32
 	}{
-		{"a commit's pull requests answered 403", pulls, false, "/repos/acme/widgets/commits/" + commit + "/pulls", http.StatusForbidden, true, "repository_unreadable"},
-		{"a commit's pull requests answered 404 in a repository GitHub answers", pulls, false, "/repos/acme/widgets/commits/" + commit + "/pulls", http.StatusNotFound, true, "commit_not_found"},
-		{"a commit's pull requests answered 404 in a repository GitHub refuses too", pulls, false, "/repos/acme/widgets/commits/" + commit + "/pulls", http.StatusNotFound, false, "repository_unreadable"},
-		{"a pull request answered 404", pull, false, "/repos/acme/widgets/pulls/91", http.StatusNotFound, true, "pull_request_or_branch_not_found"},
-		{"a pull request answered 403", pull, false, "/repos/acme/widgets/pulls/91", http.StatusForbidden, true, "repository_unreadable"},
-		{"a branch GitHub does not have", onBranch, false, "/repos/acme/widgets/git/ref/heads/main", http.StatusNotFound, true, "pull_request_or_branch_not_found"},
-		{"an on-branch compare answered 404 in a repository GitHub answers", onBranch, true, "/repos/acme/widgets/compare/" + tip + "..." + commit, http.StatusNotFound, true, "commit_not_found"},
-		{"an on-branch compare answered 404 in a repository GitHub refuses too", onBranch, true, "/repos/acme/widgets/compare/" + tip + "..." + commit, http.StatusNotFound, false, "repository_unreadable"},
-		{"an on-branch compare answered 403", onBranch, true, "/repos/acme/widgets/compare/" + tip + "..." + commit, http.StatusForbidden, true, "repository_unreadable"},
-		{"a merge-hold compare answered 404 in a repository GitHub answers", holds, false, "/repos/acme/widgets/compare/" + commit + "..." + merge, http.StatusNotFound, true, "commit_not_found"},
-		{"a merge-hold compare answered 404 in a repository GitHub refuses too", holds, false, "/repos/acme/widgets/compare/" + commit + "..." + merge, http.StatusNotFound, false, "repository_unreadable"},
-		{"a merge-hold compare answered 403", holds, false, "/repos/acme/widgets/compare/" + commit + "..." + merge, http.StatusForbidden, true, "repository_unreadable"},
-		{"a merge-hold read of a repository with no installation", holds, false, "", 0, false, "repository_unreadable"},
+		{"a commit's pull requests answered 403", pulls, false, "/repos/acme/widgets/commits/" + commit + "/pulls", http.StatusForbidden, true, "repository_unreadable", 0},
+		{"a commit's pull requests answered 404 in a repository GitHub answers", pulls, false, "/repos/acme/widgets/commits/" + commit + "/pulls", http.StatusNotFound, true, "commit_not_found", 1},
+		{"a commit's pull requests answered 404 in a repository GitHub refuses too", pulls, false, "/repos/acme/widgets/commits/" + commit + "/pulls", http.StatusNotFound, false, "repository_unreadable", 1},
+		{"a pull request answered 404", pull, false, "/repos/acme/widgets/pulls/91", http.StatusNotFound, true, "pull_request_or_branch_not_found", 0},
+		{"a pull request answered 403", pull, false, "/repos/acme/widgets/pulls/91", http.StatusForbidden, true, "repository_unreadable", 0},
+		{"a branch GitHub does not have", onBranch, false, "/repos/acme/widgets/git/ref/heads/main", http.StatusNotFound, true, "pull_request_or_branch_not_found", 0},
+		{"an on-branch compare answered 404 in a repository GitHub answers", onBranch, true, "/repos/acme/widgets/compare/" + tip + "..." + commit, http.StatusNotFound, true, "commit_not_found", 1},
+		{"an on-branch compare answered 404 in a repository GitHub refuses too", onBranch, true, "/repos/acme/widgets/compare/" + tip + "..." + commit, http.StatusNotFound, false, "repository_unreadable", 1},
+		{"an on-branch compare answered 403", onBranch, true, "/repos/acme/widgets/compare/" + tip + "..." + commit, http.StatusForbidden, true, "repository_unreadable", 0},
+		{"a merge-hold compare answered 404 in a repository GitHub answers", holds, false, "/repos/acme/widgets/compare/" + commit + "..." + merge, http.StatusNotFound, true, "commit_not_found", 1},
+		{"a merge-hold compare answered 404 in a repository GitHub refuses too", holds, false, "/repos/acme/widgets/compare/" + commit + "..." + merge, http.StatusNotFound, false, "repository_unreadable", 1},
+		{"a merge-hold compare answered 403", holds, false, "/repos/acme/widgets/compare/" + commit + "..." + merge, http.StatusForbidden, true, "repository_unreadable", 0},
+		{"a merge-hold read of a repository with no installation", holds, false, "", 0, false, "repository_unreadable", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -591,11 +598,16 @@ func TestResolveStoresWhatEachRefusalProves(t *testing.T) {
 				mustRecordTip(t, ctx, pool, repo, "main", tip, time.Now())
 			}
 			fake := newFakeGitHub(t)
-			if tc.readable {
-				fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
-					mustEncode(t, w, map[string]any{"full_name": repo, "default_branch": "main"})
-				})
-			}
+			var probes atomic.Int32
+			fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+				probes.Add(1)
+				if !tc.readable {
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+					return
+				}
+				mustEncode(t, w, map[string]any{"full_name": repo, "default_branch": "main"})
+			})
 			if tc.path == "" {
 				fake.answerInstallation(repo, http.StatusNotFound)
 			} else {
@@ -610,8 +622,184 @@ func TestResolveStoresWhatEachRefusalProves(t *testing.T) {
 			if got := storedRefusal(t, ctx, pool, tc.fact); got != tc.want {
 				t.Errorf("the stored refusal of %s = %q, want %q", tc.fact, got, tc.want)
 			}
+			if got := probes.Load(); got != tc.probes {
+				t.Errorf("resolve %s read the repository %d times, want %d", tc.fact, got, tc.probes)
+			}
 		})
 	}
+}
+
+// A 404 for a commit is the commit's or the repository's only by what GitHub answers the read of
+// the repository after it. A read of the repository that fails otherwise proves neither: a 5xx, a
+// rate limit, or a send the send allowance's permit refuses. Resolve then stores no refusal, of the
+// fact or of the repository, and answers the read's own failure, so a refused permit stays its
+// caller's stop (ErrSendAllowanceSpent) and sends nothing.
+func TestARepositoryReadThatFailsAfterA404ProvesNoRefusal(t *testing.T) {
+	t.Parallel()
+	const (
+		repo   = "acme/widgets"
+		commit = "9696969696969696969696969696969696969696"
+		merge  = "9797979797979797979797979797979797979797"
+	)
+	pulls := MissingFact{Kind: FactCommitPulls, Repo: repo, Commit: commit}
+	holds := MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}
+	pullsPath := "/repos/acme/widgets/commits/" + commit + "/pulls"
+	comparePath := "/repos/acme/widgets/compare/" + commit + "..." + merge
+	serverError := func(w http.ResponseWriter) {
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"message":"Server Error"}`))
+	}
+	rateLimited := func(w http.ResponseWriter) {
+		w.Header().Set("X-Ratelimit-Remaining", "0")
+		w.Header().Set("X-Ratelimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"message":"API rate limit exceeded for installation ID 1."}`))
+	}
+	for _, tc := range []struct {
+		name  string
+		fact  MissingFact
+		path  string
+		probe func(http.ResponseWriter)
+	}{
+		{"a merge-hold compare's 404, then a 500 for the repository", holds, comparePath, serverError},
+		{"a merge-hold compare's 404, then a rate limit for the repository", holds, comparePath, rateLimited},
+		{"a merge-hold compare's 404, then a permit refused for the repository", holds, comparePath, nil},
+		{"a commit's pull requests' 404, then a 500 for the repository", pulls, pullsPath, serverError},
+		{"a commit's pull requests' 404, then a permit refused for the repository", pulls, pullsPath, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			fake := newFakeGitHub(t)
+			var answered atomic.Bool
+			var probes atomic.Int32
+			fake.handle("GET "+tc.path, func(w http.ResponseWriter, _ *http.Request) {
+				answered.Store(true)
+				http.Error(w, "Not Found", http.StatusNotFound)
+			})
+			fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+				probes.Add(1)
+				if tc.probe == nil {
+					t.Errorf("the read of %s was sent past a refused permit", repo)
+					serverError(w)
+					return
+				}
+				tc.probe(w)
+			})
+			spent := tc.probe == nil
+			permit := func(context.Context) error {
+				if spent && answered.Load() {
+					return &AllowanceSpentError{Name: "the test's share", FreeAt: time.Now().Add(time.Hour)}
+				}
+				return nil
+			}
+			reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+			err := reads.Resolve(githubapp.WithRESTRequestPermit(WithReadID(ctx, "repair-96"), permit), tc.fact)
+			if err == nil || errors.Is(err, ErrFactRefused) {
+				t.Fatalf("resolve %s: %v, want a failed read that is no refusal", tc.fact, err)
+			}
+			if kind, refused := RefusalOf(err); refused {
+				t.Errorf("resolve %s: %v, which names the refusal %s; want none, since the read of the repository proved nothing", tc.fact, err, kind)
+			}
+			if spent && !errors.Is(err, ErrSendAllowanceSpent) {
+				t.Errorf("resolve %s: %v, want the share's refusal (ErrSendAllowanceSpent)", tc.fact, err)
+			}
+			if got := refusalIfStored(t, ctx, pool, tc.fact); got != "" {
+				t.Errorf("the home of %s stores the refusal %q, want none", tc.fact, got)
+			}
+			if cause := repositoryRefusedCause(t, ctx, pool, repo); cause != "" {
+				t.Errorf("%s is recorded refused (%q), want not", repo, cause)
+			}
+			want := int32(1)
+			if spent {
+				want = 0
+			}
+			if got := probes.Load(); got != want {
+				t.Errorf("resolve %s read the repository %d times, want %d", tc.fact, got, want)
+			}
+		})
+	}
+}
+
+// GitHub's 404 for page 2 or later of a commit's pull requests follows page 1's answer for the
+// commit, so it proves nothing about the commit or the repository: the listing is incomplete.
+// Resolve stores no refusal and sends no read of the repository.
+func TestA404OnALaterPageOfACommitsPullRequestsIsNoRefusal(t *testing.T) {
+	t.Parallel()
+	const (
+		repo   = "acme/widgets"
+		commit = "9898989898989898989898989898989898989898"
+	)
+	fact := MissingFact{Kind: FactCommitPulls, Repo: repo, Commit: commit}
+	pool, ctx := deliveryTestPool(t)
+	fake := newFakeGitHub(t)
+	var pages, probes atomic.Int32
+	fake.handle("GET /repos/acme/widgets/commits/"+commit+"/pulls", func(w http.ResponseWriter, r *http.Request) {
+		pages.Add(1)
+		if r.URL.Query().Get("page") == "2" {
+			http.Error(w, "Not Found", http.StatusNotFound)
+			return
+		}
+		githubtest.LinkNextPage(w, r, 2)
+		_, _ = w.Write([]byte(`[]`))
+	})
+	fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		probes.Add(1)
+		mustEncode(t, w, map[string]any{"full_name": repo, "default_branch": "main"})
+	})
+	reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+	err := reads.Resolve(WithReadID(ctx, "repair-98"), fact)
+	if err == nil || errors.Is(err, ErrFactRefused) {
+		t.Fatalf("resolve %s: %v, want a failed read that is no refusal", fact, err)
+	}
+	if got := pages.Load(); got != 2 {
+		t.Errorf("resolve %s asked %d pages, want 2", fact, got)
+	}
+	if !strings.Contains(err.Error(), "page 2") {
+		t.Errorf("resolve %s: %v, want the page GitHub answered 404 for named", fact, err)
+	}
+	if got := refusalIfStored(t, ctx, pool, fact); got != "" {
+		t.Errorf("the home of %s stores the refusal %q, want none", fact, got)
+	}
+	if got := probes.Load(); got != 0 {
+		t.Errorf("resolve %s read the repository %d times, want none", fact, got)
+	}
+}
+
+// refusalIfStored is the refusal fact's home stores, or "" where it stores no refusal.
+func refusalIfStored(t *testing.T, ctx context.Context, pool *store.Pool, fact MissingFact) string {
+	t.Helper()
+	var query string
+	args := []any{fact.Repo}
+	switch fact.Kind {
+	case FactCommitPulls:
+		query, args = `select refusal from commit_pull_coverage where repo = lower($1) and sha = $2 and unread_reason = 'read_refused'`, append(args, fact.Commit)
+	case FactHolds:
+		query, args = `select refusal from commit_holds_unread where repo = lower($1) and commit_sha = $2 and merge_sha = $3 and unread_reason = 'read_refused'`, append(args, fact.Commit, fact.Merge)
+	default:
+		t.Fatalf("no home of %s is read here", fact)
+	}
+	var refusal *string
+	if err := pool.QueryRow(ctx, query, args...).Scan(&refusal); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ""
+		}
+		t.Fatalf("read the stored refusal of %s: %v", fact, err)
+	}
+	return cmp.Or(valueOf(refusal), "a refusal of no kind")
+}
+
+// repositoryRefusedCause is the refusal repository_default_branches records of repo, or "".
+func repositoryRefusedCause(t *testing.T, ctx context.Context, pool *store.Pool, repo string) string {
+	t.Helper()
+	var cause *string
+	if err := pool.QueryRow(ctx, `select refused_cause from repository_default_branches where repo = lower($1)`, repo).Scan(&cause); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ""
+		}
+		t.Fatalf("read whether %s is recorded refused: %v", repo, err)
+	}
+	return valueOf(cause)
 }
 
 func storedRefusal(t *testing.T, ctx context.Context, pool *store.Pool, fact MissingFact) string {
