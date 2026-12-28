@@ -1,0 +1,36 @@
+package githubrate
+
+import "net/http"
+
+// BodyReading is the refusal rule's reading of one of GitHub's answers whose body its caller read
+// before it asked (ReadBody). Class is the refusal's class (RefusalClass: primary, secondary,
+// unclassified), empty for an answer that refused nothing or refused for no rate. Gap is whether
+// the body the rule needed was not read whole. NonRate is the kind of a refusal of no rate
+// (NonRateUnauthorized for a 401, the kind of a 403's non-rate message: NonRatePermission and the
+// rest), empty for any other answer, a rate refusal among them.
+type BodyReading struct {
+	Class   string
+	Gap     bool
+	NonRate string
+}
+
+// ReadBody reads one of GitHub's answers by the refusal rule ReadAnswer keeps, for a caller that
+// read the body before it asked: body holds the body's first bytes, all of them when whole. It is
+// the reading LogRefusal writes its lines from for the same answer, so a caller that decides by it
+// (whether to retry, how to count the attempt) decides as the census counts: a 429 is always a
+// refusal; a 403 is one unless its body's message is one of GitHub's non-rate messages, whatever
+// its headers say; its class is primary for X-RateLimit-Remaining 0, else secondary for any
+// Retry-After, else the limit its body's documented rate message names, else unclassified. A 403's
+// or a 429's body not whole, past the inspection limit or not GitHub's envelope is read from the
+// headers alone, and the reading names a gap. A 401, and a 403 of a non-rate message, refuse for no
+// rate: the reading names their kind (NonRate), no class and no gap. Any other answer, a 422 or a
+// 5xx among them, refused nothing: the reading names neither. The rule reads the bytes where they
+// lie (snapshotBody), so the reading is whole when ReadBody returns, and it starts no goroutine.
+func ReadBody(status int, header http.Header, body []byte, whole bool) BodyReading {
+	var reading BodyReading
+	response := &http.Response{StatusCode: status, Header: header, Body: snapshotBody(body, whole)}
+	readRefusal(response, false, func(result ruleReading) {
+		reading = BodyReading{Class: result.kind.RefusalClass(), Gap: !result.inspected, NonRate: result.nonRate}
+	})
+	return reading
+}

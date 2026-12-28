@@ -36,8 +36,10 @@ body: |-
   request id and arrival moment, in Dispatch and the broker alike, a scope token's check's 401 and
   the App relay's 401 of a token it signs again among them; it is never `github_quota_refusal`, so
   no count of rate refusals counts it. `broker_mint_attempts_total` names the App (`app`) of a
-  GitHub App mint, and serves that App's `rate_limited` attempts at 0 from its first mint. The
-  airlock's call line
+  GitHub App mint, serves that App's `rate_limited` attempts at 0 from its first mint, and counts
+  an attempt GitHub answers 401, 403 or 429 by the same rule: a refusal of no rate is `refused`,
+  never `rate_limited`, and is not retried, whatever its `X-RateLimit-Remaining` or `Retry-After`
+  say; a 422, which the rule does not read, keeps the broker's own reading. The airlock's call line
   `airlock proxy: a call to a bound host` names `class` by the same rule for a call to GitHub's
   API, to `uploads.github.com` and to `github.com`, and `inspection_gap` where the body was not
   read whole; a 403's or a 429's body of git's smart HTTP on github.com is read as text, where a

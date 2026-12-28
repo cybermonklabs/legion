@@ -1,0 +1,77 @@
+package githubrate
+
+import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/logtest"
+)
+
+// TestReadBodyReadsAnAnswerAsLogRefusalWritesIt holds ReadBody to the refusal rule for a body its
+// caller read before it asked: a primary and a secondary 403 and a 429 that names nothing are rate
+// refusals of their class; a 403 of a non-rate message is a refusal of no rate, of its kind, with
+// X-RateLimit-Remaining 0 or a Retry-After as without; a 401 is one of kind unauthorized whatever
+// its body; a 403's body cut off is read from its headers alone and names a gap; a 404, a 422
+// naming a wait and a 200 refused nothing. Each reading names what LogRefusal writes for the same
+// answer: the class of its github_quota_refusal line, the kind of its github_quota_non_rate_refusal
+// line, and its github_quota_inspection_gap line.
+func TestReadBodyReadsAnAnswerAsLogRefusalWritesIt(t *testing.T) {
+	t.Parallel()
+	const (
+		primary    = `{"message":"API rate limit exceeded for installation ID 7.","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api"}`
+		secondary  = `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`
+		permission = `{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest"}`
+	)
+	spent := http.Header{"X-Ratelimit-Remaining": {"0"}}
+	waits := http.Header{"Retry-After": {"60"}, "X-Ratelimit-Remaining": {"4000"}}
+	for _, row := range []struct {
+		name   string
+		status int
+		header http.Header
+		body   string
+		whole  bool
+		want   BodyReading
+	}{
+		{"a primary 403", http.StatusForbidden, spent, primary, true, BodyReading{Class: "primary"}},
+		{"a secondary 403", http.StatusForbidden, waits, secondary, true, BodyReading{Class: "secondary"}},
+		{"a 429 that names nothing", http.StatusTooManyRequests, http.Header{}, `{"message":"no"}`, true, BodyReading{Class: "unclassified"}},
+		{"a permission 403 with none remaining", http.StatusForbidden, spent, permission, true, BodyReading{NonRate: NonRatePermission}},
+		{"a permission 403 naming a wait", http.StatusForbidden, waits, permission, true, BodyReading{NonRate: NonRatePermission}},
+		{"a 401 with none remaining", http.StatusUnauthorized, spent, `{"message":"Bad credentials"}`, true, BodyReading{NonRate: NonRateUnauthorized}},
+		{"a permission 403 cut off, with none remaining", http.StatusForbidden, spent, permission[:20], false, BodyReading{Class: "primary", Gap: true}},
+		{"a permission 403 cut off, with no rate header", http.StatusForbidden, http.Header{}, permission[:20], false, BodyReading{Class: "unclassified", Gap: true}},
+		{"a 404 with none remaining", http.StatusNotFound, spent, `{"message":"Not Found"}`, true, BodyReading{}},
+		{"a 422 naming a wait with none remaining", http.StatusUnprocessableEntity,
+			http.Header{"Retry-After": {"60"}, "X-Ratelimit-Remaining": {"0"}}, `{"message":"Validation Failed"}`, true, BodyReading{}},
+		{"a 200 with none remaining", http.StatusOK, spent, `{"token":"t"}`, true, BodyReading{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			got := ReadBody(row.status, row.header, []byte(row.body), row.whole)
+			if got != row.want {
+				t.Errorf("ReadBody(%d, %v, %q, %t) = %+v; want %+v", row.status, row.header, row.body, row.whole, got, row.want)
+			}
+			var logged bytes.Buffer
+			LogRefusal(slog.New(slog.NewJSONHandler(&logged, nil)), "7", "", "/app/installations/7/access_tokens", row.status, row.header,
+				[]byte(row.body), row.whole, time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC))
+			var written BodyReading
+			for _, line := range logtest.JSONLines(t, logged.String()) {
+				switch line["msg"] {
+				case QuotaRefusalMsg:
+					written.Class = fmt.Sprint(line["class"])
+				case QuotaNonRateRefusalMsg:
+					written.NonRate = fmt.Sprint(line["kind"])
+				case QuotaInspectionGapMsg:
+					written.Gap = true
+				}
+			}
+			if got != written {
+				t.Errorf("ReadBody reads %+v, and LogRefusal writes the lines of %+v for the same answer:\n%s", got, written, logged.String())
+			}
+		})
+	}
+}
