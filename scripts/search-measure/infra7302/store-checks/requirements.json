@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "verification": "verification-v66.md lines 19 and 23",
+  "tests": {
+    "store": {
+      "TestTheWordIndexTakesItsNewDefinitionUnderItsOwnName": {
+        "parts": "cb-index-swap (1), (3)",
+        "subtests": ["from_gin_(search)", "production's_indexes,_bm25_under_text_config=english", "a_new_index_built_and_never_swapped", "a_new_index_left_not_valid"]
+      },
+      "TestMeaningGraphNeedIsCountTimesBytesWithMargin": {"parts": "cb-graph-build (1), sized settings", "subtests": []},
+      "TestMeaningGraphSchedulerKeepsItsBudgets": {
+        "parts": "cb-graph-build (1)",
+        "subtests": ["graphs_waiting_behind_a_long_partial_build", "the_largest_graph_that_fits_starts_first", "a_build_that_only_waits_frees_its_CPU_and_keeps_its_memory_and_its_partition"]
+      },
+      "TestOnlyGraphBuildsGetSizedMemoryOrWorkers": {"parts": "cb-graph-build (2)", "subtests": []}
+    },
+    "pgmigrate": {
+      "TestALockingPinsItsTimeoutOnTheMigration": {"parts": "cb-graph-build (3), kept migration trigger", "subtests": ["concurrent_build"]},
+      "TestOnlyGraphBuildsGetSizedMemoryOrWorkers": {"parts": "cb-graph-build (3), shipped refusal", "subtests": []}
+    }
+  },
+  "controls": [
+    {"id": "index-a", "part": "cb-index-swap (1), control (a)", "package": "store", "patch": "index-a.patch", "test": "TestTheWordIndexTakesItsNewDefinitionUnderItsOwnName", "assertion": "search_index_swap_test[.]go:[0-9]+: .*MissingSearchIndexes answered [01]+; want none missing"},
+    {"id": "index-b", "part": "cb-index-swap (1), control (b)", "package": "store", "patch": "index-b.patch", "test": "TestTheWordIndexTakesItsNewDefinitionUnderItsOwnName", "assertion": "search_index_swap_test[.]go:[0-9]+: after the build over gin [(]search[)]: SearchIndexesReady answered false, want true"},
+    {"id": "index-d", "part": "cb-index-swap (3), control (d)", "package": "store", "patch": "index-d.patch", "test": "TestTheWordIndexTakesItsNewDefinitionUnderItsOwnName", "assertion": "search_index_swap_test[.]go:[0-9]+: the build that finds the temporary index valid returned .*Outcome:built.*want one index with outcome .swap_finished."},
+    {"id": "graph-a", "part": "cb-graph-build (1), control (a)", "package": "store", "patch": "graph-a.patch", "test": "TestMeaningGraphSchedulerKeepsItsBudgets", "assertion": "meaning_vectors_graph_build_test[.]go:[0-9]+: .* MB with its own, past the budget of [0-9]+ MB"},
+    {"id": "graph-b", "part": "cb-graph-build (1), control (b)", "package": "store", "patch": "graph-b.patch", "test": "TestMeaningGraphSchedulerKeepsItsBudgets", "assertion": "meaning_vectors_graph_build_test[.]go:[0-9]+: .* CPUs of builds in their build phase, [0-9]+ with its own, past the budget of 2"},
+    {"id": "graph-c", "part": "cb-graph-build (2), control (c)", "package": "store", "patch": "serial-workers-two.patch", "test": "TestOnlyGraphBuildsGetSizedMemoryOrWorkers", "assertion": "meaning_vectors_graph_budget_test[.]go:[0-9]+: BuildSearchIndexes built .*search index build ran with 2 parallel maintenance workers"},
+    {"id": "graph-d", "part": "cb-graph-build (3), control (d)", "package": "pgmigrate", "patch": "serial-workers-two.patch", "test": "TestALockingPinsItsTimeoutOnTheMigration", "assertion": "lock_test[.]go:[0-9]+: ExecNonTransactional: .*build ran with 2 parallel maintenance workers"},
+    {"id": "graph-e", "part": "cb-graph-build (3), control (e)", "package": "pgmigrate", "patch": "graph-e.patch", "test": "TestOnlyGraphBuildsGetSizedMemoryOrWorkers", "assertion": "index_session_test[.]go:[0-9]+: a bm25 build with memory: ExecIndexBuildOutlivingCancel = .*want ErrBuildSettingsRefused naming things_bm25_memory"},
+    {"id": "graph-f", "part": "cb-graph-build (2), control (f)", "package": "store", "patch": "graph-f.patch", "test": "TestOnlyGraphBuildsGetSizedMemoryOrWorkers", "assertion": "meaning_vectors_graph_budget_test[.]go:[0-9]+: .*graph build ran under maintenance_work_mem .*want [0-9]+ bytes and [0-9]+ workers"},
+    {"id": "graph-g", "part": "cb-graph-build (2), control (g)", "package": "store", "patch": "graph-g.patch", "test": "TestOnlyGraphBuildsGetSizedMemoryOrWorkers", "assertion": "meaning_vectors_graph_budget_test[.]go:[0-9]+: .*graph builds still in progress need [0-9]+ bytes with this build, past the budget of [0-9]+"}
+  ]
+}
