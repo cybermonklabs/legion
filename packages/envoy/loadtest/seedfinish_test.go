@@ -94,3 +94,24 @@ func TestSeedFinishEndsWithTheCommitTimeTrigger(t *testing.T) {
 		t.Errorf("seed-finish ended without its last step, the commit-time trigger (%v)", err)
 	}
 }
+
+func TestSeedFinishRunsWithoutTheRolesStatementTimeout(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	if _, err := db.Pool.Exec(t.Context(), `
+		create function refuse_a_bounded_delete() returns trigger language plpgsql as $$
+		begin
+			if current_setting('statement_timeout') <> '0' then
+				raise exception 'the delete runs under statement_timeout %', current_setting('statement_timeout');
+			end if;
+			return null;
+		end $$;
+		create trigger refuse_a_bounded_delete before delete on public.request_keys
+			for each statement execute function refuse_a_bounded_delete()`); err != nil {
+		t.Fatalf("make the delete of the seed's idempotency keys read its bound: %v", err)
+	}
+	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
+	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "1ms"}); err != nil {
+		t.Errorf("seed-finish kept the role's statement_timeout on the seed's idempotency keys: %v", err)
+	}
+}
