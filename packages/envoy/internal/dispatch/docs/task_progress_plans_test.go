@@ -429,7 +429,8 @@ func TestTheStepThatOwesTheStampsOfAnotherRuleReadsThemThroughTheirIndex(t *test
 	}
 	tracer := &loopTracer{}
 	service, _ := taskProgressService(t, storetest.Reopened(t, database, func(config *pgxpool.Config) { config.ConnConfig.Tracer = tracer }))
-	service.taskProgressTest = &taskProgressTest{oweBatch: batch}
+	bounds := publishBoundsOff(testwait.UntilGiveUp(t))
+	service.taskProgressTest = &taskProgressTest{bounds: bounds, oweBatch: batch}
 	if !service.oweOtherRules(context.WithValue(ctx, loopMark{}, true)) {
 		t.Fatal("the step that owes the stamps of another rule failed")
 	}
@@ -437,7 +438,7 @@ func TestTheStepThatOwesTheStampsOfAnotherRuleReadsThemThroughTheirIndex(t *test
 	if err := database.Pool.QueryRow(ctx, `select count(distinct issue_key) from task_progress_owed`).Scan(&owed); err != nil || owed != 600 {
 		t.Fatalf("after the step %d issues are owed (%v), want the 600 a stamp of another rule vouches for", owed, err)
 	}
-	control := tracerControl(&taskProgressLimits)
+	control := tracerControl(bounds)
 	var pages []loopStatement
 	for _, statement := range tracer.statements() {
 		if !control[statement.sql] {
