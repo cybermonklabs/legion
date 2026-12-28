@@ -526,13 +526,14 @@ func TestTaskProgressRunsNoRoundAfterItsBootRound(t *testing.T) {
 		conn.Release()
 	}
 
+	bounds := publishBoundsOff(testwait.UntilGiveUp(t))
 	synctest.Test(t, func(t *testing.T) {
 		fake := clocktest.New(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
 		_, logger := testLogger(slog.LevelInfo)
 		service := New(Deps{Store: traced, Events: events.NewBroker(), Settle: time.Hour, Logger: logger, TestHooks: true, Clock: fake})
 		testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
 		var waited, armed bool
-		service.taskProgressTest = &taskProgressTest{bounds: publishBoundsOff(taskProgressLimits.transaction), waiting: func(_ time.Time, ok bool) {
+		service.taskProgressTest = &taskProgressTest{bounds: bounds, waiting: func(_ time.Time, ok bool) {
 			if state, _ := service.ReadTaskProgressWorker(); state.Rounds == 0 {
 				return
 			}
@@ -875,7 +876,7 @@ func TestTaskProgressDiscardsACountForAChangedVersion(t *testing.T) {
 	var mu sync.Mutex
 	var publishes []taskProgressTransaction
 	service.taskProgressTest = &taskProgressTest{
-		bounds:  publishBoundsOff(taskProgressLimits.transaction),
+		bounds:  publishBoundsOff(testwait.UntilGiveUp(t)),
 		inCount: func(context.Context, []string) { count.park(0) },
 		afterTransaction: func(record taskProgressTransaction) {
 			if record.phase == "publish" {
