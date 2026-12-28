@@ -359,7 +359,9 @@ export async function typedOffline(
 export async function removeDocumentRow(id: string): Promise<void> {
   if (!/^[0-9a-f-]{36}$/u.test(id)) throw new Error(`${id} is not a document id`);
   const removed = await sql(`
-    with versions as (delete from artifact_versions where artifact_id = '${id}'),
+    with versions as (delete from artifact_versions where artifact_id = '${id}' returning id),
+         forms as (delete from artifact_version_forms f using versions where f.version_id = versions.id),
+         owed as (delete from artifact_version_pass_owed where artifact_id = '${id}'),
          updates as (delete from doc_updates where artifact_id = '${id}'),
          snapshots as (delete from doc_snapshots where artifact_id = '${id}'),
          checkpoints as (delete from doc_checkpoints where artifact_id = '${id}'),
