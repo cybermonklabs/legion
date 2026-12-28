@@ -86,8 +86,7 @@ grant: at this release Dispatch does not read a `public` token's list, so such a
 wherever a token that names no project may. A read entry, of `BROKER_EXCHANGE_READ_ACCOUNTS`, gives
 the pod's token a service and a fixed session instead, and no person and no project: the token holds
 the OAuth scope `read` alone.
-Dispatch serves the token on the GET routes it classes as reads and on caller-introspection routes, currently `GET /api/v2/openapi`.
-Other routes refuse it with `403 READ_ONLY_TOKEN`.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says by what rule a route of Dispatch serves a read-only token and how the others refuse it.
 The Envoy listener refuses it with `401`, and the NATS auth service refuses a connection that presents it as `not_a_session`
 ([Operate](/legion/broker/operate/#what-to-run)). That token reads every read of Dispatch that
 needs no OAuth scope, for every project: each issue, closed and iceboxed ones included, with its
@@ -180,8 +179,10 @@ No live-pod lookup, guessed account or issuer, or session-name claim fills that 
 
 ### Read-only trades
 
-Any platform-identity trade but a job entry's may also ask for the OAuth scope `read` (`scope=read`),
-whatever its subject.
+A platform-identity trade may also ask for the OAuth scope `read` (`scope=read`), but for the trade
+of a job, a result or a deploy entry, of the actor-pilot account, for the approve placeholder and with `approve=true` or
+`launcher_credential=true`.
+A trade of a Dispatch sign-in's token may not, since that token keeps the scopes its person approved.
 Registered-session delegation accepts no `scope` field.
 Read-only trades include a pod's token under any other entry, an account entry that names no person
 among them, whose read token names its account as the service, a workflow run's token, a
@@ -189,14 +190,11 @@ machine's Google identity, a person's sign-in and a machine login. A job entry's
 for `read` is refused `invalid_request`: a job's token is minted whole, with no OAuth scope. The token keeps the session, the person or the service, and
 the projects that the same trade would have named, and it writes nothing. Its project scope is
 the narrowed word of the one it would have had: `read-named`, `read-person` or `read-none`. It
-holds `read`, and `person` beside it when it acts for a person, never `approve` and never
+holds `read`, and `person` beside it when its project scope is `read-person` and it acts for a person, never `approve` and never
 `legion-status`, so a Legion daemon's read token writes none of the daemon's records either. The trade may
 also name a cut (`as_of`), the past time the token reads at: an RFC 3339 time no later than the
 trade.
-Dispatch answers a token with a cut as of its cut on each `/api/v1` route that answers `as_of`.
-`GET /api/v1/whoami` and `GET /api/v2/me` name the cut, and caller-introspection routes answer with no cut.
-Every other read and `GET /ws/live` refuse the token with `403 AS_OF_TOKEN_NOT_SERVED`.
-No `/api/v2` route answers `as_of`.
+The [HTTP API reference](/legion/dispatch/reference/api/#the-scopes-a-route-or-field-value-needs) says how Dispatch answers a token with a cut.
 A trade that asks for no scope gets the token it always got (`packages/envoy/internal/cipher/oauth/exchange.go`, `decide`).
 
 A read trade makes, moves and extends no launcher credential, and its answer names none. A
@@ -1150,11 +1148,24 @@ So a revoke of a read profile's grant withholds its write sibling too.
 A login alias, `{"name": "OWNER_SLACK_LOGIN", "source": "SLACK_LOGIN", "loginAlias": true}`, gives a
 person's own `slack-login` or `google-login` secret a second name. The alias takes its source's
 value, owner, tier, `requesters` and `max-grant`, so a session gets the same answer under both
-names, and the source stays served by its own name. The profiles file is refused when an alias
-names no other `source`, or writes `tier`, `requesters`, `maxGrant`, `github`, `google`, `proxy` or
-`allow`, an empty or `null` value included. The alias is refused `profile-block-mismatch` when its
-source is of another type, no person owns it, it carries a `proxy` or `proxy-narrowed` tag, or
-another profile holds the source's name or is served in its place.
+names, and the source stays served by its own name. With `"replacesSource": true` the alias takes
+its source's name instead: the source is no longer served by its own name, only by the names of its
+aliases. A request of the old name is refused with HTTP 403 `SERVED_ONLY_AS_PROFILES`, whose
+message names the profiles of the source that are served, to ask for, or says that the load
+refuses each of them, and a grant of the old name releases nothing. When the load leaves the
+source no profile, as once a GitHub App of its only alias's name is stored, the old name answers
+HTTP 400 `UNKNOWN_SECRET`, as an unknown name does. The old name stays unserved while the load
+refuses the alias, unless a profile of that name holds it: that profile serves the name, and the
+alias is refused. The release still reads the source's stored value and mints under the source's
+name, so a Slack login keeps its one refresh chain. This renames a login for every caller without
+moving its stored secret: stage the alias without the flag, move the callers, then set it. Setting
+the flag is an edit of the alias's entry, so it ends the alias's grants once, as any edit of a
+profile does; the owner's next request is decided as before. The profiles file is refused when an
+alias names no other `source`, or writes `tier`, `requesters`, `maxGrant`, `github`, `google`,
+`proxy` or `allow`, an empty or `null` value included, and when a profile that is no alias writes
+`replacesSource`. The alias is refused `profile-block-mismatch` when its source is of another type,
+no person owns it, it carries a `proxy` or `proxy-narrowed` tag, another profile holds the source's
+name, or a profile of another name that is no alias uses the source.
 
 The policy's **version** is the SHA-256 of every served secret's name, owner, tier, source, max
 grant, `requesters` list, `scopes` list, `admin` mark, project and project channels, and of the
@@ -1449,8 +1460,18 @@ roster drops the person the pod acts for nobody until the roster lists them agai
 named for the pod's UID, `pod/<UID>`, never for its name, which whoever creates the pod chooses: no
 other pod, of any person, holds that session, though every person's pod of the namespace runs as
 one account. Its grants are bound to the UID, so a replacement pod is a new session and asks the
-person again for each human-tier secret. A token of another cluster, or one bound to no pod, is no
-person's.
+person again for each human-tier secret. The exception is a pod whose cluster proves the session it
+runs: in a namespace `BROKER_PERSON_POD_ATTESTED_AFTER` names, a pod created after that namespace's
+cutoff, whose one controller is a live Sandbox on which the session watch recorded an Oh My Pi
+session id (`agent-session/recorded-omp-session`), enrolls under that session id, and its grants
+follow its person, as the person's own session's grants do. So a session the person moved from a
+dev box into a pod, and a replacement pod of the same Sandbox, take the live grants the session
+holds, with no second approval. The pod states no session itself. The broker reads the record when
+the pod enrolls, waits for the cluster where it cannot read the Sandbox (`503 CLUSTER_UNAVAILABLE`),
+and never renames an enrollment, so a pod that enrolled before the watch recorded its Sandbox keeps
+its `pod/<UID>` name until a new enrollment of it is made. A dev box session naming that session
+takes nothing from a pod of it whose enrollment is still live. A token of another cluster, or one
+bound to no pod, is no person's.
 
 Such a pod is its person's own session in the table above. The person's agent-tier secrets are
 granted to it at once, the person's human-tier secrets go to the person for approval, and another
@@ -2019,7 +2040,8 @@ The session name, with the principal beside it, is what decides which enrollment
 The principal is what the enrolling box proved, never anything its launcher states: the person, for
 a box of theirs and for their sign-in on a machine; the fleet's Google account, for a machine's own
 session; for a pod, the service account its projected token proved, paired with the account the
-token login that enrolled it proved
+token login that enrolled it proved; for a person's pod, that account, its pod's UID and its person,
+or its person alone where its cluster proves the session it runs
 (`packages/envoy/internal/cipher/enroll/enroll.go`, `carryPrincipal`).
 A pod's grants follow that pair because the pods of several daemons can run as one account, and each
 daemon logs in as an account of its own: a pod one daemon enrolled under another daemon's session
@@ -2028,8 +2050,10 @@ carries nothing.
 The broker records which principal holds a name, on the row the token exchange binds every token's
 name in, so the name is one principal's whichever of the two claimed it first; a pod's name is held
 under its service account alone. A listed pod's own token exchange claims the name under that same
-account; a person's pod's claims it under its person, and the two never meet, because its
-enrollment's name is its `pod/<UID>` name, which the exchange refuses a trade.
+account; a person's pod's claims it under its person. A person's pod named for its UID never meets
+that claim, because its `pod/<UID>` name is one the exchange refuses a trade; a person's pod whose
+cluster proves the session it runs holds that session's name under its person, the principal its
+own trades claim the name under.
 An enrollment that names no session belongs to no principal at all.
 
 Enrolling the same session name again under the same principal takes what every earlier enrollment
