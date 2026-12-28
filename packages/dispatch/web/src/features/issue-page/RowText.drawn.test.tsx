@@ -1,4 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { ID_AMBIGUOUS } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -6,8 +7,10 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { ApiError, api } from "../../api/client";
+import type { GraphReferences } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   NOTHING_PUBLISHED,
@@ -261,6 +264,8 @@ const CITING_GONE = "dispatch://CORE-1/spec#b-r9";
 
 const CITING_ISSUE = "dispatch://CORE-9";
 
+const CITING_SHORT = "dispatch://CORE-1/spec#b-2a7f1c90";
+
 test("a row draws no address while the page reads its names, and keeps one that names nothing", async () => {
   const text = `Shapes ${CITING} and ${CITING_GONE}.`;
   const page = (published: PublishedReferences, row?: ReactNode) => (
@@ -311,6 +316,63 @@ test("a row draws an issue's key while it reads the issue itself, and the addres
     getIssueSummary.mockRestore();
   }
 });
+
+test.each<[string, string, () => Promise<GraphReferences>]>([
+  [
+    "a short id that names nothing",
+    CITING_SHORT,
+    () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such block" })),
+  ],
+  [
+    "a short id that names two blocks",
+    CITING_SHORT,
+    () => Promise.reject(new ApiError(409, { code: ID_AMBIGUOUS, error: "names 2 items" })),
+  ],
+  [
+    "a block with no words",
+    CITING,
+    () =>
+      Promise.resolve({
+        edges: [],
+        node: graphNode({
+          block_id: "r1",
+          document: "dispatch://CORE-1/spec",
+          id: "CORE-1/spec#r1",
+          issue_key: "CORE-1",
+          kind: "block",
+          ref: CITING,
+          text: "",
+        }),
+      }),
+  ],
+])(
+  "a row that reads %s itself draws its kind, then the address",
+  async (_name, address, answer) => {
+    const asked = Promise.withResolvers<void>();
+    const getReferences = spyOn(api, "getReferences").mockImplementation(() =>
+      asked.promise.then(answer)
+    );
+    const text = `Shapes ${address}.`;
+    const drawn = renderRowText(
+      <RowText
+        markdown={text}
+        source={{ document: null, id: "comment-1", issue: "CORE-1", kind: "comment" }}
+        tabStops
+        tree={displayTree(text)}
+      />
+    );
+    const words = () => drawn.view.container.querySelector(".dispatch-markdown")?.textContent;
+    try {
+      await waitFor(() => expect(getReferences).toHaveBeenCalled());
+      await waitFor(() => expect(words()).toBe(`Shapes ${PRESET_NAMES.spec}.`));
+      asked.resolve();
+      await waitFor(() => expect(words()).toBe(`Shapes ${address}.`));
+    } finally {
+      drawn.unmount();
+      getReferences.mockRestore();
+    }
+  }
+);
 
 test("a large row refreshed with a new equal-content tree stays complete without pending slices", async () => {
   const paragraphs = Array.from({ length: 520 }, (_, index) => `Paragraph ${index + 1}.`);
