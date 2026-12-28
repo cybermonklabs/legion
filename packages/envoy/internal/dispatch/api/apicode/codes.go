@@ -464,8 +464,8 @@ var (
 	NearCopyCheckIDInput     = both("NEAR_COPY_CHECK_ID_INPUT", http.StatusBadRequest)
 	NearCopyCheckNotFound    = both("NEAR_COPY_CHECK_NOT_FOUND", http.StatusNotFound)
 	NeedsInput               = both("NEEDS_INPUT", http.StatusBadRequest)
-	// NegativeControlRequired is the 400 returned by a result write or dry run only for a
-	// before_merge pass whose negative_control is absent, empty or whitespace alone.
+	// NegativeControlRequired is the 400 returned by a result write or dry run for a pass, of a
+	// check of any when, whose negative_control is absent, empty or whitespace alone.
 	NegativeControlRequired = both("NEGATIVE_CONTROL_REQUIRED", http.StatusBadRequest)
 	NotAnIssueMessage       = both("NOT_AN_ISSUE_MESSAGE", http.StatusConflict)
 	NotAnswerer             = both("NOT_ANSWERER", http.StatusForbidden)
@@ -611,17 +611,11 @@ var (
 	RouteChanged             = both("ROUTE_CHANGED", http.StatusConflict)
 	RouteInvalid             = both("ROUTE_INVALID", http.StatusBadRequest)
 	SearchCoverageFoldBehind = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
-	SearchCoverageNotFilled  = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy               = both("SEARCH_BUSY", http.StatusServiceUnavailable)
-	// SearchItemsNotFilled refuses a search of the present before its search statements when
-	// searchItemsReady finds the search_items fill unfinished or its record missing. The search
-	// reads around indexes still being built (prepareSearchOfThePresent). A search at a past
-	// time reads none of this table and is never refused with it.
-	SearchItemsNotFilled = both("SEARCH_ITEMS_NOT_FILLED", http.StatusServiceUnavailable)
-	SearchTimeout        = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
-	SessionIDInput       = both("SESSION_ID_INPUT", http.StatusBadRequest)
-	SessionRequired      = both("SESSION_REQUIRED", http.StatusBadRequest)
+	SearchTimeout            = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
+	SessionIDInput           = both("SESSION_ID_INPUT", http.StatusBadRequest)
+	SessionRequired          = both("SESSION_REQUIRED", http.StatusBadRequest)
 	// SessionScope refuses a caller whose credential proved one session a write addressed to
 	// another session's own rows.
 	SessionScope    = both("SESSION_SCOPE", http.StatusForbidden)
@@ -1012,6 +1006,11 @@ var (
 	// unexpired: none was made for it, it expired, or it was consumed already, once being all a
 	// reservation serves.
 	SessionMoveNotFound = v2Only("SESSION_MOVE_NOT_FOUND", http.StatusNotFound)
+
+	RunReportInput     = v2Only("RUN_REPORT_INPUT", http.StatusBadRequest)
+	RunReportForbidden = v2Only("RUN_REPORT_FORBIDDEN", http.StatusForbidden)
+	RunReportMissing   = v2Only("RUN_REPORT_NOT_FOUND", http.StatusNotFound)
+	RunReportConflict  = v2Only("RUN_REPORT_CONFLICT", http.StatusConflict)
 
 	RunNeedsPersonCredential = v2Only("RUN_NEEDS_PERSON_CREDENTIAL", http.StatusForbidden)
 	RunModeUnknown           = v2Only("RUN_MODE_UNKNOWN", http.StatusBadRequest)

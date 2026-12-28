@@ -30,6 +30,9 @@ GitHub's REST stand-in, which answers the repository and its branches from that 
 the Dispatch stand-in of the live proofs, with Dispatch's `ask.opened` of a person's question on the task published on the stream the daemon consumes;
 and a model stand-in, which scripts the implementer's acts with its own `bash` tool: a `jj commit` it does not push, a `jj git push` of the issue's branch, and a read of which commits its workspace holds.
 
+The script gives that container a route to the pods' addresses through the kind node.
+After the image upgrade the daemon reads the repository cache's `/healthz` at its pod's address before it replaces that pod, and a round opens only once the cache is ready.
+
 Before starting the listener, the driver provisions its NATS server through the server's loopback address with this checkout's `fixturebuckets` (`packages/envoy/internal/testnats/cmd/fixturebuckets`).
 The script builds that static binary beside the listener and passes their directory through `LEGION_E2E_PREBUILT_ENVOY`, so provisioning needs no Go compiler or source tree in the driver container.
 
@@ -38,7 +41,7 @@ Where an act must follow the driver's read, the stand-in holds that answer open,
 It holds the turn that pushes work 1 open after the push, so the second round's bound replaces the pod while that turn runs.
 
 The proof starts from `LEGION_E2E_IMAGE` or [the worker image of the checkout's commit](./lib/kind-sandbox.md#libkind-sandboxsh).
-If neither is available, dispatch `release.yaml` on a non-main ref at that commit and wait for its test image publisher.
+If neither is available, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
 The image the run upgrades to is built from it with one label more (`docker build`) and loaded into the kind node (`kind load docker-image`).
 kind's load runs `ctr images import --all-platforms --digests` on the node, which names the image by its tag and by `import-<date>@<digest>` alone, so the `upgrade-image` step reads the digest the node's tag names (`ctr images ls`), tags it there as `docker.io/library/legion-e2e-upgrade@<digest>`, the reference the driver pins, and waits up to 30 s for the node's CRI to resolve that reference, so a pod's start finds it on the node with no registry pull.
 
@@ -50,17 +53,17 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 |`the-task-holds-unpushed-work-and-an-open-person-request`|the implementer committed work 1 and origin does not hold it; the daemon's record of the person's question is open on the person's turn; the task runs in one pod of the first image; the claim's session is recorded|
 |`part1-the-daemon-and-worker-image-upgrade-drains-the-pod`|the daemon stops and boots again on the second image while the implementer is still in its first turn; the pod keeps running on the first image and no update round opens|
 |`part1-the-task-stays-in-its-pod-on-the-first-image`|for three minutes after the first turn ends, the task stays in the same pod on the first image, its implementer is neither queued nor failed and keeps its session, origin does not hold work 1, and no round opens|
-|`part2-the-plan-names-a-slot-the-pod-was-built-without`|the driver gives version 2 of the plan, which changes waiting task `b` to `implementer:followup` and adds task `c`, which needs `a` and `b`, with the step `reviewer`; the daemon names `b`'s agent `implementer-2`, a slot the pod was built without, and opens an update round over the pod|
+|`part2-the-plan-names-a-slot-the-pod-was-built-without`|the driver gives version 2 of the plan, in which waiting task `b` needs nothing and has the step `implementer:followup`, and which adds task `c`, which needs `a` and `b`, with the steps `implementer` and `reviewer`; the daemon names `b`'s agent `implementer-2`, a slot the pod was built without, so `b`'s start waits for the pod, and the daemon opens an update round over the pod|
 |`part2-the-first-round-keeps-the-pod-with-unpushed-work`|the round's read finds work 1 and keeps the pod: the round ends with no replacement, the keep names the pod and the work, the pod is the same pod 15 s later, and origin does not hold work 1|
-|`part2-the-role-pushes-the-work-in-a-later-turn`|a turn that opened after the keep pushes work 1, and origin's issue branch holds it; the stand-in keeps that turn open|
+|`part2-the-role-pushes-the-work-in-a-later-turn`|a turn that opened after the keep pushes work 1, and origin's issue branch holds it; the stand-in lets that turn act only once the driver has checked the keep, and keeps it open after the push|
 |`part2-a-second-round-replaces-the-pod`|a second round opens over the pod and, at its bound, replaces it with a pod of the second image alone, built with the slot `implementer-2`, while the push's turn still runs|
 |`part2-the-task-resumes-in-its-session-with-its-work`|the implementer's first turn in the replacement pod, which the task the replacement cut off opens when the daemon sends it again, carries its session's turns, the daemon lists the same session, and the pod's workspace holds work 1; the task and the question are kept|
 |`no-controller-took-a-turn`|the project's controller sent no model request and was never launched|
 
 The driver gives version 2 as `register_plan` does once it has read the document (`nameSecondImplementer`): it runs the plan's checks (`plan.Refusals`) and gives the workflow `intake.PlanGiven` under the route's own id, with version 1 as the plan in force the route read.
-The workflow takes it because it changes only waiting task `b`, adds waiting task `c` and keeps running task `a`, its step and its agent; its naming of agents keeps `a`'s implementer, gives the key `followup` the agent `implementer-2`, and gives `c`'s reviewer the name `reviewer` that `b`'s reviewer had (`record.NameAgents`).
-Task `c`'s reviewer attests the work of `a` and `b`; in version 1, `b`'s reviewer attests `a`'s work.
-The plan's agents include those of waiting tasks, so the pod lacks a slot while `b` cannot start yet; the drift, the rounds, their reads, the keep, the replacement and the resume are the daemon's own.
+The workflow takes it because it changes only waiting task `b`, adds waiting task `c` and keeps running task `a`, its step and its agent; its naming of agents keeps `a`'s implementer, gives the key `followup` the agent `implementer-2`, and gives `c`'s implementer the name `implementer-3` and its reviewer the name `reviewer` that `b`'s reviewer had (`record.NameAgents`).
+Task `c`'s reviewer attests `c`'s own work, which joins that of `a` and `b`; in version 1, `b`'s reviewer attests `a`'s work.
+Task `b` can start at once, and its start waits because the pod lacks its slot; the wait, the rounds, their reads, the keep, the replacement and the resume are the daemon's own.
 Where no turn of the implementer opens on its own where the driver waits for one (the resume after the second round), the driver delivers a task through the operator's API and `report.json` records it as a person's act.
 
 Each control runs the driver again on the same cluster with `LEGION_E2E_UPGRADE_CONTROL` set, and passes only where the driver fails at its step:
