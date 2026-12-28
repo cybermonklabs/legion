@@ -6,7 +6,7 @@
  * Refuses without codex-envoy, naming it.
  */
 import { spawn } from "node:child_process"
-import { accessSync, existsSync, readFileSync, readdirSync } from "node:fs"
+import { accessSync, existsSync, readFileSync, readdirSync, watchFile, unwatchFile } from "node:fs"
 import { readdir } from "node:fs/promises"
 import { homedir } from "node:os"
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from "node:path"
@@ -23,7 +23,7 @@ import {
   sessionConfigFile,
   sessionDispatchUrl,
 } from "@legion/envoy-client/session-settings"
-import { HOST_ABI_POINTER_FILENAME, HostAbiClient, HostAbiError } from "@legion/host-abi"
+import { HOST_ABI_POINTER_FILENAME, HostAbiClient, HostAbiConnection, HostAbiError } from "@legion/host-abi"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
@@ -635,6 +635,85 @@ async function serve(): Promise<void> {
 
   process.stdin.once("end", () => process.exit(0))
   await server.connect(new StdioServerTransport())
+
+  // Subscribe to host-abi person-turn events.  Dispatch owns the person-
+  // turn policy: it decides whether to accept each turn, not just whether
+  // it is alive.
+  //
+  // The thread identity comes from the marker file (LEGION_CODEX_THREAD_FILE)
+  // for managed agents, or from CODEX_THREAD_ID for ordinary sessions.
+  // The Go daemon writes the marker AFTER thread/start, so the dispatch
+  // plugin watches the file instead of polling with a bounded timeout.
+  //
+  // On session teardown, the connection closes and the host-abi server
+  // sees SUBSCRIBER_DISCONNECTED.
+  let _eventConn: HostAbiConnection | undefined
+  const activeConversations = new Set<string>()
+
+  const connectAndSubscribe = async (threadId: string): Promise<void> => {
+    try {
+      const conn = await abiClient.connect(threadId)
+      conn.onEvent(async (event) => {
+        const data = event.data
+        // Validate the event addresses this thread.
+        if (data.session !== undefined && data.session !== threadId) {
+          return { id: event.id, accepted: false, result: "wrong session" }
+        }
+        if (data.type === "person-turn") {
+          // Track the conversation for this turn.
+          if (typeof data.conversation === "string") {
+            activeConversations.add(data.conversation)
+          }
+          // Accept: Dispatch is running and willing to handle this turn.
+          return { id: event.id, accepted: true }
+        }
+        // Unknown event type: refuse.
+        return { id: event.id, accepted: false, result: `unknown event type: ${data.type}` }
+      })
+      await conn.subscribe()
+      _eventConn = conn
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err)
+      process.stderr.write(`codex-dispatch: host-abi event subscription failed: ${msg}\n`)
+    }
+  }
+
+  const markerFile = process.env["LEGION_CODEX_THREAD_FILE"]
+  const threadEnv = process.env["CODEX_THREAD_ID"]
+
+  if (markerFile !== undefined) {
+    // Managed agent: try reading the marker now; if absent, watch for it.
+    const tryReadMarker = (): string | undefined => {
+      try {
+        const raw = readFileSync(markerFile, "utf8")
+        const parsed = JSON.parse(raw) as { threadId?: string }
+        if (typeof parsed.threadId === "string") return parsed.threadId
+      } catch {
+        // Not yet written or unreadable.
+      }
+      return undefined
+    }
+    const threadId = tryReadMarker()
+    if (threadId !== undefined) {
+      await connectAndSubscribe(threadId)
+    } else {
+      // Watch the marker file.  When the Go daemon writes it, connect
+      // and stop watching.  This replaces the bounded 5x200ms retry.
+      watchFile(markerFile, { interval: 100 }, () => {
+        const id = tryReadMarker()
+        if (id !== undefined) {
+          unwatchFile(markerFile)
+          void connectAndSubscribe(id)
+        }
+      })
+    }
+  } else if (threadEnv !== undefined) {
+    // Ordinary session: the thread identity is in the environment.
+    await connectAndSubscribe(threadEnv)
+  }
+  // If neither marker nor CODEX_THREAD_ID is set, no subscription.
+  // The dispatch plugin still serves the dispatch tool but does not
+  // receive person-turn events through host-abi.
 
   // Keep alive until stdin closes
   const { promise } = Promise.withResolvers<void>()

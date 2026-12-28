@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process"
 import { unwatchFile, watchFile } from "node:fs"
-import { rm } from "node:fs/promises"
+import { mkdir, rm } from "node:fs/promises"
 import { homedir } from "node:os"
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
@@ -160,6 +160,12 @@ import { threadIdShape } from "./codex-thread-id"
 import { callSharedCodexTool, serveSharedCodexTools } from "./codex-tool-link"
 import { findTranscript, latestTurnCwd, type TranscriptFollower } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
+import {
+  startHostAbiServer,
+  HostAbiDeliveryError,
+  type HostAbiServer,
+  type HostAbiEventData,
+} from "@legion/host-abi"
 
 const CODEX_INSTRUCTIONS =
   "Use Envoy tools to message sessions, subscribe to events or manage role claims. " +
@@ -812,6 +818,7 @@ async function serveCodex(): Promise<void> {
 
   const stop = (): void => void beginStop()
   process.stdin.once("end", stop)
+  let abiServer: HostAbiServer | undefined
 
   try {
     await server.connect(new StdioServerTransport())
@@ -853,14 +860,32 @@ async function serveCodex(): Promise<void> {
       )
     }, OWNER_RECHECK_MS)
     recheck.unref?.()
+    // Start the host-abi server for dispatch and other plugin processes.
+    // The pointer file goes into the envoy plugin data directory, where
+    // the dispatch plugin's sibling walk discovers it.  The socket
+    // directory is stable per codex process.
+    const envoyDataDir = pluginDataDirectory(process.env, "codex")
+    if (envoyDataDir !== undefined) {
+      const socketDir = join(stateDirectory, "host-abi", String(codexPid))
+      await mkdir(socketDir, { recursive: true, mode: 0o700 })
+      await mkdir(envoyDataDir, { recursive: true, mode: 0o700 })
+      abiServer = await startHostAbiServer({
+        hostPid: codexPid,
+        socketDir,
+        pointerFile: join(envoyDataDir, "host-abi.pointer"),
+      })
+    }
+    const optionsWithAbi = abiServer !== undefined
+      ? { ...options, hostAbiServer: abiServer }
+      : options
     const shared = await within(sharedness)
     if (shared === undefined) return
     if (shared) {
-      await runSharedCodexOwner(serversDirectory, owning, options, stopping.signal)
+      await runSharedCodexOwner(serversDirectory, owning, optionsWithAbi, stopping.signal)
     } else {
       const record = await waitForRecord(recordFile, codexStarted, stopping.signal, endedNow)
       if (record === undefined) return
-      legacy = startCodexThreadRuntime(record, options, {
+      legacy = startCodexThreadRuntime(record, optionsWithAbi, {
         recordFile,
         endedNow,
         started: codexStarted,
@@ -876,6 +901,7 @@ async function serveCodex(): Promise<void> {
     process.stdin.off("end", stop)
     if (self !== undefined) await unregisterServer(serversDirectory, self).catch(() => undefined)
     await server.close().catch(() => undefined)
+    await abiServer?.stop().catch(() => undefined)
   }
 }
 
@@ -1101,6 +1127,7 @@ interface CodexRuntimeOptions {
   readonly podSession?: string | undefined
   readonly podRefusal?: string | undefined
   readonly warn: (text: string) => void
+  readonly hostAbiServer?: HostAbiServer | undefined
 }
 
 interface CodexThreadRuntime {
@@ -1116,7 +1143,7 @@ async function runSharedCodexOwner(
   signal: AbortSignal,
   standbyFor?: string,
 ): Promise<void> {
-  const { stateDirectory, codexPid, podSession, warn } = options
+  const { stateDirectory, codexPid, warn } = options
   const started = processStarted(codexPid)
   if (started === undefined || (standbyFor !== undefined && started !== standbyFor)) {
     warn(`the start of codex process ${codexPid} cannot be read; its threads cannot register`)
@@ -1264,20 +1291,11 @@ async function runSharedCodexOwner(
         const ready = state.live
           .entries()
           .filter(([thread]) => !threads.has(thread) && backoff.mayStart(thread))
-        const preferred = state.liveRegistrations[0]?.record.session_id
-        // A managed agent (one the launcher started) runs one thread:
-        // the contract says one socket per agent, so a second runtime
-        // would open a second conversation subscription on the same
-        // socket.  podSession is the pod identity; launcherSocketPath
-        // covers a managed agent that the launcher started without a
-        // pod identity (the contract does not require one).
-        const managed = podSession !== undefined || launcherSocketPath() !== undefined
-        const candidates = !managed
-            ? ready
-            : threads.size !== 0
-              ? []
-              : ready.filter(([thread]) => preferred === undefined || thread === preferred).take(1)
-        for (const [thread, record] of candidates) {
+        // All threads get runtimes regardless of managed/unmanaged.
+        // The launcher socket gate lives inside startCodexThreadRuntime
+        // (gated on managedSession === bound.session_id), not here.
+        // Each runtime registers with Envoy and host-abi independently.
+        for (const [thread, record] of ready) {
           const startedAt = performance.now()
           const runtime = startCodexThreadRuntime(record, options)
           const slot = { generation: record.generation, runtime }
@@ -1398,9 +1416,34 @@ export async function cleanEndedSharedRegistrations(
   )
 }
 
+/**
+ * Decide whether this specific thread should read the launcher socket.
+ *
+ * All threads get runtimes (Envoy session, host-abi registration).
+ * But the launcher socket must be read by exactly one thread: the
+ * root identified by the thread marker (LEGION_CODEX_THREAD_FILE).
+ *
+ * When managedSession matches bound.session_id, this is the root and
+ * it reads the launcher.  When the marker hasn't been written yet
+ * (managedSession is undefined), no thread reads the launcher -- they
+ * all run their normal Envoy/host-abi registrations while waiting for
+ * the Go daemon to write the marker.
+ *
+ * When there is no launcher (person at a terminal), no thread reads
+ * the launcher; delivery goes through the filesystem inbox.
+ */
+export function isLauncherReader(
+  managedSession: string | undefined,
+  boundSessionId: string,
+  launcherSocket: string | undefined,
+): boolean {
+  if (launcherSocket === undefined) return false
+  return managedSession !== undefined && managedSession === boundSessionId
+}
+
 function startCodexThreadRuntime(
   bound: CodexSessionRecord,
-  { stateDirectory, codexPid, configFile, build, podSession, warn }: CodexRuntimeOptions,
+  { stateDirectory, codexPid, configFile, build, podSession, warn, hostAbiServer }: CodexRuntimeOptions,
   legacy?: {
     recordFile: string
     endedNow: (thread: string) => Promise<boolean>
@@ -1799,15 +1842,15 @@ function startCodexThreadRuntime(
     delivery = codexDelivery
     let deliver = codexDelivery.deliver
 
-    // When a launcher socket is available, create a launcher delivery
-    // that sends turns through the launcher protocol instead of the
-    // filesystem inbox.  The contract says one socket per agent; the
-    // conversation subscription on it is the authoritative source for
-    // the current conversation.  The outer thread loop (line 1269)
-    // limits candidates to one when managed is true, so only one
-    // runtime reads the socket.
+    // When a launcher socket is available AND this thread is the root
+    // (marker match), create a launcher delivery that sends turns
+    // through the launcher protocol instead of the filesystem inbox.
+    // The contract says one socket per agent; the conversation
+    // subscription on it is the authoritative source for the current
+    // conversation.  Helpers run normal Envoy runtimes but do NOT
+    // read the launcher -- only the root does.
     const launcherSocket = launcherSocketPath()
-    if (launcherSocket !== undefined) {
+    if (launcherSocket !== undefined && isLauncherReader(managedSession, bound.session_id, launcherSocket)) {
       const ld = createLauncherTurnDelivery({
         socketPath: launcherSocket,
         sessionId: runningSession(),
@@ -1828,6 +1871,74 @@ function startCodexThreadRuntime(
         // stopped: launcher keeps the message for the next turn.
         // closing: agent is being ended; Envoy keeps the message.
         // Neither calls turnStarted.
+      }
+    }
+
+    // When the host-abi server is running, register this thread and
+    // deliver person-turn events to the dispatch plugin.  Dispatch owns
+    // the person-turn policy; a refusal from Dispatch means the envoy
+    // side does NOT proceed to base delivery -- the message is unsettled
+    // (the delivery promise rejects so the consumer can retry).
+    //
+    // Three failure cases, treated distinctly:
+    //   NO_SUBSCRIBER      -- dispatch was never connected (standalone
+    //                         absence).  Proceed to base delivery.
+    //   SUBSCRIBER_DISCONNECTED -- dispatch was once connected but the
+    //                         connection was lost.  Throw so the consumer
+    //                         retries when the subscriber reconnects.
+    //   accepted=false      -- dispatch refused the turn (busy, etc.).
+    //                         Throw so the consumer retries.
+    if (hostAbiServer !== undefined) {
+      hostAbiServer.register({
+        session: runningSession(),
+        major: 1,
+        capabilities: ["person-turn"],
+      })
+      const baseDeliver = deliver
+      deliver = async (item, deliveryKey?) => {
+        if (item.dispatchMessageId !== undefined) {
+          const eventData: HostAbiEventData = {
+            type: "person-turn",
+            messageId: item.dispatchMessageId,
+            content: item.content,
+            session: runningSession(),
+            conversation: following,
+          }
+          try {
+            const disposition = await hostAbiServer.deliver(
+              runningSession(),
+              item.dispatchMessageId,
+              eventData,
+            )
+            if (!disposition.accepted) {
+              // Dispatch refused: do not settle; let the consumer retry.
+              throw new Error(
+                `dispatch refused person-turn ${item.dispatchMessageId}: ${String(disposition.result)}`,
+              )
+            }
+            // Dispatch accepted: proceed to base delivery.
+            await baseDeliver(item, deliveryKey)
+            return
+          } catch (err: unknown) {
+            if (err instanceof HostAbiDeliveryError) {
+              if (err.code === "NO_SUBSCRIBER") {
+                // Standalone absence: dispatch not running.  Proceed.
+                await baseDeliver(item, deliveryKey)
+                return
+              }
+              if (err.code === "SUBSCRIBER_DISCONNECTED") {
+                // Lost subscriber: throw so the consumer retries when
+                // the dispatch plugin reconnects.
+                throw new Error(
+                  `dispatch subscriber lost for person-turn ${item.dispatchMessageId}`,
+                )
+              }
+            }
+            // Unknown error: propagate so the consumer retries.
+            throw err
+          }
+        }
+        await baseDeliver(item, deliveryKey)
       }
     }
     if (recordEnded) codexDelivery.sessionEnded()
@@ -2054,6 +2165,15 @@ function startCodexThreadRuntime(
       follower?.stop()
       stream?.stop()
       stopNatsKeeper()
+      // Unregister from host-abi so the dispatch plugin sees a clean
+      // disconnect rather than a stale subscription.
+      if (hostAbiServer !== undefined) {
+        try {
+          hostAbiServer.unregister(runningSession())
+        } catch {
+          // Best-effort: session teardown should not fail on this.
+        }
+      }
       const settled = await Promise.allSettled([
         delivery?.stop(),
         session?.shutdown(retainRegistration),
