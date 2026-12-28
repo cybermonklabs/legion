@@ -446,7 +446,7 @@ export function sessionStartList(turn: ModelTurn): string | undefined {
 const ResponsesInput = z.array(z.record(z.string(), z.unknown()));
 
 function messagesOf(input: unknown): unknown[] {
-  return ResponsesInput.parse(input).flatMap((item) => {
+  return ResponsesInput.parse(input).flatMap((item): unknown[] => {
     switch (item.type) {
       case "message":
         return [{ role: item.role, content: [{ type: "text", text: messageText(item) }] }];
