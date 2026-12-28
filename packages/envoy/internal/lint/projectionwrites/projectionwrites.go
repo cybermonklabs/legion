@@ -153,7 +153,6 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"loadtest/copy_multiply.go", "main.restoreOwedQueues"}, Verb: "insert into", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/copy_private_ids.go", "main.*copyPrivateIDs.rewriteRows"}, Verb: "update", Table: "quoteIdent(t.name)"},
 	{Function: Function{"loadtest/copy_private_ids.go", "main.dropOldKeyRows"}, Verb: "delete from", Table: "quoteIdent(table)"},
-	{Function: Function{"loadtest/copy_private_ids.go", "main.writeCopyGroupWords"}, Verb: "insert into", Table: "copyGroupWordsTable"},
 	{Function: Function{"loadtest/copy_private_text.go", "main.scrubPrivateValueTuples"}, Verb: "update", Table: "quoteIdent(table)"},
 	{Function: Function{"loadtest/copy_private_text.go", "main.scrubPrivateNodeAttributes"}, Verb: "update", Table: "quoteIdent(nodes)"},
 	{Function: Function{"loadtest/copy_private_text.go", "main.blankUnnamedRepoValues"}, Verb: "update", Table: "quoteIdent(table)"},

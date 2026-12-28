@@ -724,10 +724,7 @@ var copyOriginTexts = map[string]map[string]string{
 	"comment_deliveries": {"error": "loadtest_copy.xtitle", "resolve_error": "loadtest_copy.xtitle"},
 }
 
-const (
-	copyDeliveryEventTypes = `('message.delivery', 'comment.delivery')`
-	copyGroupWordsTable    = "loadtest_group_words"
-)
+const copyDeliveryEventTypes = `('message.delivery', 'comment.delivery')`
 
 type copyGroupName struct {
 	ID     string
@@ -748,10 +745,10 @@ func writeCopyGroupWords(ctx context.Context, tx pgx.Tx) error {
 	for i, g := range groups {
 		ids[i] = g.ID
 	}
-	if _, err := tx.Exec(ctx, `create temporary table `+copyGroupWordsTable+` (id uuid primary key, word text not null) on commit drop`); err != nil {
+	if _, err := tx.Exec(ctx, `create temporary table loadtest_group_words (id uuid primary key, word text not null) on commit drop`); err != nil {
 		return fmt.Errorf("make the delivery session groups' words: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `insert into `+copyGroupWordsTable+` select * from unnest($1::uuid[], $2::text[])`, ids, copyGroupWords(groups)); err != nil {
+	if _, err := tx.Exec(ctx, `insert into loadtest_group_words select * from unnest($1::uuid[], $2::text[])`, ids, copyGroupWords(groups)); err != nil {
 		return fmt.Errorf("write the delivery session groups' words: %w", err)
 	}
 	return nil
