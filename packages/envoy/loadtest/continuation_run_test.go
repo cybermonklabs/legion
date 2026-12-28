@@ -347,9 +347,9 @@ func scriptDefinitions(t *testing.T, path string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	definitions, _, found := strings.Cut(string(source), "# ---- main ")
+	definitions, _, found := strings.Cut(string(source), "\nmode=${1:-}\n")
 	if !found {
-		t.Fatalf("%s holds no line # ---- main to end its definitions", path)
+		t.Fatalf("%s holds no line mode=${1:-} to end its definitions", path)
 	}
 	return definitions
 }
