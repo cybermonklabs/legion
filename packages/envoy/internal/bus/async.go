@@ -19,14 +19,25 @@ import (
 const publishAcknowledgementTimeout = 5 * time.Second
 
 // ErrUnavailable is wrapped by the outcome of a window's send that NATS did not take because of
-// the connection rather than the envelope: the client had no connection within the publish window,
-// the window's connection had been lost or had reconnected since its first send (so the window
-// sent nothing), or the connection was lost or reconnected after the envelope was sent and before
-// NATS answered it, so whether it landed is unknown. NATS giving no answer on a connection that
-// stayed current is ErrNotAcknowledged instead. Sending it again is safe: a JetStream publish and
-// a Request under a MsgId are stored once by the stream, and the receiver of a Request drops a
-// repeat by its dedupe key.
+// the connection rather than the envelope: the client pinned no connection within the send's wait
+// (the error says so), the window's read of its connection's state drew no answer within the
+// window, as when nats.go holds the connection's lock behind a local backlog (the error says so
+// and also matches ErrReconnecting), the window's connection had been lost or had reconnected since
+// its first send (so the window sent nothing), or the connection was lost or reconnected after the
+// envelope was sent and before NATS answered it, so whether it landed is unknown. Only the last two
+// read "NATS is unreachable". NATS giving no answer on a connection that stayed current is
+// ErrNotAcknowledged instead. Sending it again is safe: a JetStream publish and a Request under a
+// MsgId are stored once by the stream, and the receiver of a Request drops a repeat by its dedupe
+// key.
 var ErrUnavailable = errors.New("NATS is unreachable")
+
+type unavailableSend struct {
+	seen  string
+	cause error
+}
+
+func (e unavailableSend) Error() string   { return "bus: " + e.seen + ": " + e.cause.Error() }
+func (e unavailableSend) Unwrap() []error { return []error{ErrUnavailable, e.cause} }
 
 // ErrNotAcknowledged is wrapped by the outcome of a window's send that did not get a JetStream
 // acknowledgement on a current connection: the acknowledgement timed out, no responders
@@ -240,7 +251,7 @@ func (w *window) pinFirst(wait time.Duration) error {
 		}
 	})
 	if err != nil {
-		return fmt.Errorf("bus: %w: %w", ErrUnavailable, err)
+		return unavailableSend{seen: fmt.Sprintf("no connection was pinned within %s", wait), cause: err}
 	}
 	w.pinning.Lock()
 	defer w.pinning.Unlock()
@@ -549,7 +560,8 @@ func (w *window) observeToSend(deadline time.Time) (connState, error) {
 		return connState{}, err
 	}
 	if !answered {
-		return connState{}, reconnectingSend{refusal: fmt.Errorf("bus: %w: %w", ErrUnavailable, ctx.Err())}
+		unread := unavailableSend{seen: "the read of NATS's connection state drew no answer within the window", cause: ctx.Err()}
+		return connState{}, reconnectingSend{refusal: unread, seen: unread.seen + ": " + ctx.Err().Error()}
 	}
 	return before, nil
 }

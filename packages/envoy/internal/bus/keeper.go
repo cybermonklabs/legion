@@ -173,12 +173,12 @@ func (c *Client) keepBuckets(ctx context.Context, js nats.JetStreamContext, buck
 			c.log().Info("envoy nats keeper's grant now covers a bucket the server refused it", slog.String("name", c.name), slog.String("bucket", bucket))
 		}
 		if refused {
-			before := readBefore
+			before, refusedLine := readBefore, "envoy nats keeper may not read a bucket under its grant; it asks again after the backoff"
 			if deniedKey.kind == bucketStreamUpdate {
-				before = updateBefore
+				before, refusedLine = updateBefore, "envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff"
 			}
 			if c.recordKeeperBucketRefusal(deniedKey, before) {
-				c.log().Warn("envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff",
+				c.log().Warn(refusedLine,
 					slog.String("name", c.name), slog.String("bucket", bucket), slog.String("error", err.Error()),
 					slog.String("probe_again_in", c.copiedBucketBackoff().String()))
 			}

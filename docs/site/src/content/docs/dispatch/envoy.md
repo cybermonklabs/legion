@@ -1303,9 +1303,9 @@ plus the answer's `valid_for`, at most eight seconds.
 Raising a bucket to `ENVOY_NATS_REPLICAS` copies is an update of the bucket's stream, so the
 listener's NATS user needs `$JS.API.STREAM.UPDATE.KV_<bucket>` for each of its buckets beside the
 info and create it already holds; the `envoy-infra` grant for a listener includes it. Under a grant
-without it, a start that finds a bucket with fewer copies waits 10 seconds and exits with an error
-naming the bucket and the variable:
-`raise KV_envoy_interests: ENVOY_NATS_REPLICAS=3: context deadline exceeded`.
+without it, a start that finds a bucket with fewer copies exits at once with the server's refusal,
+naming the bucket and the denied subject but no variable, since the server judged no setting:
+`raise KV_envoy_interests: bus: NATS denied the publish to "$JS.API.STREAM.UPDATE.KV_envoy_interests": ...`.
 
 ### Keeping the stream
 
@@ -1332,8 +1332,9 @@ with `replicas="1 -> 3"`). A pass that fails logs `envoy nats keeper could not r
 or `envoy nats keeper could not raise a bucket` and is tried again 30 seconds later; it never
 stops the program. A bucket the program's NATS user may not read or update under its grant, such
 as `envoy_known_sessions` on a hub whose users' render predates its grant, is the exception: the
-keeper logs the refusal once at WARN, `envoy nats keeper may not raise a bucket under its grant;
-it asks again after the backoff`, with the refused request in `error` and
+keeper logs the refusal once at WARN, `envoy nats keeper may not read a bucket under its grant;
+it asks again after the backoff` for a refused read or `envoy nats keeper may not raise a bucket
+under its grant; it asks again after the backoff` for a refused update, with the refused request in `error` and
 `probe_again_in="10m0s"`, and asks about that bucket once every ten minutes rather than every
 pass, so neither the hub nor the program logs a permissions violation for it every 30 seconds. A
 refusal of the other request, the update after the read or the read after the update, is logged

@@ -1155,10 +1155,14 @@ func (kv KeyValue) Status() (nats.KeyValueStatus, error) {
 //
 // A start's waits on the cluster pass a nil conn (sentAgain, limitedRead, updateStream and the
 // stream ensure's migrate and purge): their requests go through a JetStream context that names a
-// send nats.go refuses while it reconnects (namedRequests), so such a send fails at once as
-// ErrReconnecting, and the step ends on that answer as it ends on any answer that is not a silence
-// (unanswered). A call that waits for its client's connection itself passes a nil conn too: a send
-// window's first pin (window.pinFirst). So does a call that reads its connection's state itself, an
+// send nats.go refuses while it reconnects, and a bucket lookup or create it refuses itself while
+// the connection reports no server version (namedRequests), so such a send fails at once as
+// ErrReconnecting. sentAgain, readAgain through it, and updateStream wait up to RequestTimeout for
+// the connection the refusal names and send the request again (updateStream after a fresh read of
+// the stream), or, under a held lock (LockHeld), hand the refusal to their caller. The migrate and
+// purge end the step on that answer, as they end on any answer that is not a silence (unanswered).
+// A call that waits for its client's connection itself passes a nil conn too: a send window's
+// first pin (window.pinFirst). So does a call that reads its connection's state itself, an
 // intake's flush of its hand-backs (delivery's flushHandBacks). A read of roles.Buckets is not a
 // Bounded call: it is bounded on its client's connection (BoundedOnConnection), which waits for
 // that client's connection before it starts the read. The listener's flush that /healthz and

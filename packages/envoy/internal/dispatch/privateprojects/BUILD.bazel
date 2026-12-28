@@ -15,6 +15,7 @@ go_library(
 go_test(
     name = "privateprojects_test",
     srcs = [
+        "answered_reconnecting_test.go",
         "main_test.go",
         "privateprojects_test.go",
     ],

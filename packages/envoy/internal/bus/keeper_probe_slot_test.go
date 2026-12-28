@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -124,7 +125,7 @@ func TestAKeepersBucketReadSentAgainIntoAnOutageLetsItsProbeSlotGoAndIsMadeAgain
 	slotWait := limit.Add(RequestTimeout)
 	testwait.UntilBeforeAnswer(t, "the keeper to wait for the connection outside the probe slot (reconnectWaits)", "the keeper's pass", returned, func() (uint64, bool) {
 		if slices.ContainsFunc(reads.Armed(), slotWait.Equal) {
-			t.Fatal("the keeper's read refused while NATS reconnects waited for the connection inside its probe slot: awaitReconnect armed its cap on the read clock")
+			t.Fatal("the keeper's read sent again, which the drop before its send answered as lost with the connection, waited for the connection inside its probe slot: awaitReconnect armed its cap on the read clock")
 		}
 		now := client.reconnectWaits.Load()
 		return now, now > waits
@@ -173,4 +174,100 @@ func TestAKeepersBucketReadDuringAHeldReconnectHandshakeLetsItsProbeSlotGo(t *te
 	}
 	hold.Release()
 	requireRaisedOnceBack(t, logs, returned)
+}
+
+type slotRefusedStreamInfo struct {
+	nats.JetStreamContext
+	client *Client
+	bucket string
+	first  error
+	record *slotReads
+}
+
+type slotReads struct {
+	mu      sync.Mutex
+	slots   []chan struct{}
+	answers map[int]error
+}
+
+func (j slotRefusedStreamInfo) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
+	j.client.bucketGrantMu.Lock()
+	slot := j.client.bucketProbes[bucketRequestKey{j.bucket, bucketStreamInfo}]
+	j.client.bucketGrantMu.Unlock()
+	j.record.mu.Lock()
+	j.record.slots = append(j.record.slots, slot)
+	read := len(j.record.slots)
+	j.record.mu.Unlock()
+	if read == 1 {
+		return nil, j.first
+	}
+	info, err := j.JetStreamContext.StreamInfo(stream, opts...)
+	j.record.mu.Lock()
+	j.record.answers[read] = err
+	j.record.mu.Unlock()
+	return info, err
+}
+
+func requireReadAgainInASlotOfItsOwn(t *testing.T, what string, first func(conn *nats.Conn) error) {
+	t.Helper()
+	bucket := CopiedBuckets()[0]
+	_, uri := testnats.Start(t)
+	client := serverClient(t, uri)
+	if _, err := CreateMissingCopiedBucket(testwait.Context(t), client.Conn, client.JS(), bucket, 1); err != nil {
+		t.Fatalf("create the bucket %s: %v", bucket, err)
+	}
+	record := &slotReads{answers: map[int]error{}}
+	keeping := withReadLimit(withWaitClock(testwait.Context(t), clocktest.New(time.Now())))
+	js := slotRefusedStreamInfo{JetStreamContext: client.JS(), client: client, bucket: bucket, first: first(client.Connection()), record: record}
+	testwait.Receive(t, "the keeper's pass", runHeld(func() error {
+		client.keepBuckets(keeping, js, []string{bucket}, 2)
+		return nil
+	}))
+	record.mu.Lock()
+	slots := slices.Clone(record.slots)
+	second, answered := record.answers[2]
+	record.mu.Unlock()
+	if len(slots) < 2 {
+		t.Fatalf("the keeper made %d reads of the bucket, want its read %s made again", len(slots), what)
+	}
+	if slots[0] == nil || slots[1] == nil || slots[1] == slots[0] {
+		t.Fatalf("the keeper read the bucket again inside the probe slot of its read %s, want that slot let go at once and the read made again in a slot of its own", what)
+	}
+	if !answered || second != nil {
+		t.Fatalf("the keeper's second read of the bucket answered %t with %v, want the bucket's stream", answered, second)
+	}
+}
+
+func TestAKeepersBucketReadRefusedWhileNATSReconnectsLetsItsProbeSlotGoAndIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	requireReadAgainInASlotOfItsOwn(t, "refused while NATS reconnects", func(conn *nats.Conn) error {
+		return reconnectingOn(conn, nats.ErrConnectionReconnecting)
+	})
+}
+
+func TestAKeepersBucketReadThatTimedOutWhileNATSReconnectedLetsItsProbeSlotGoAndIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	requireReadAgainInASlotOfItsOwn(t, "that timed out while NATS reconnected", func(conn *nats.Conn) error {
+		return reconnectingSend{refusal: nats.ErrTimeout, conn: conn}
+	})
+}
+
+func TestAKeepersBucketReadTheServerRefusedWhileNATSReconnectsIsTheRefusal(t *testing.T) {
+	t.Parallel()
+	bucket := CopiedBuckets()[0]
+	_, reconnecting := reconnectingConnection(t)
+	logs := captureLogs()
+	_, uri := testnats.Start(t)
+	client := serverClient(t, uri, WithLogger(logs.logger))
+	reads := &answeringStreamInfo{JetStreamContext: client.JS(), answer: grantRefusalOf(openSubject(bucket))}
+	js := namedRequests{JetStreamContext: reads, conn: reconnecting}
+	keeping := withReadLimit(withWaitClock(testwait.Context(t), clocktest.New(time.Now())))
+	testwait.Receive(t, "the keeper's pass", runHeld(func() error {
+		client.keepBuckets(keeping, js, []string{bucket}, 2)
+		return nil
+	}))
+	refusals := len(logs.recordsWithMsg(t, keeperReadRefusedMsg)) + len(logs.recordsWithMsg(t, keeperGrantRefusedMsg))
+	if got := reads.reads.Load(); got != 1 || refusals != 1 {
+		t.Fatalf("the keeper made %d reads of a bucket whose read the server refused while NATS reconnected, logging %d refusals, want one read and its refusal: the server answered, so nothing waits for the connection to read again", got, refusals)
+	}
 }

@@ -110,8 +110,15 @@ func TestABucketStreamIsCreatedAsNatsGoCreatesIt(t *testing.T) {
 			t.Fatalf("open JetStream: %v", err)
 		}
 		config := &nats.KeyValueConfig{Bucket: "envoy_create_unconnected"}
-		if _, natsErr := unconnected.CreateKeyValue(config); natsErr == nil {
-			t.Fatal("nats.go's CreateKeyValue did not refuse a connection that has not connected")
+		_, natsCreate := unconnected.CreateKeyValue(config)
+		_, natsLookup := unconnected.KeyValue(config.Bucket)
+		for call, refusal := range map[string]error{"CreateKeyValue": natsCreate, "KeyValue": natsLookup} {
+			if refusal == nil {
+				t.Fatalf("nats.go's %s did not refuse a connection that has not connected", call)
+			}
+			if read := noServerVersionRefusal(refusal); !errors.Is(read, ErrNoServerVersion) || !errors.Is(read, refusal) {
+				t.Fatalf("nats.go's %s refused a connection that has not connected with %q, which the bus reads as %v, want ErrNoServerVersion keeping nats.go's refusal", call, refusal, read)
+			}
 		}
 		if _, ours := createBucketStream(t.Context(), client.Conn, unconnected, config); !errors.Is(ours, ErrNoServerVersion) {
 			t.Fatalf("a create on a connection that has not connected = %v, want ErrNoServerVersion", ours)

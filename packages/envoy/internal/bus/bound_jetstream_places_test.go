@@ -26,7 +26,7 @@ func TestALegacyJetStreamReadNamesItsContextEndDuringAHeldHandshake(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	named := "bus: " + ErrReconnecting.Error()
+	named := stateUnreadAtEnd
 	rows := []heldRow{
 		atBound("named request", named, func(ctx context.Context) error {
 			_, err := js.StreamInfo(Stream, nats.Context(ctx))

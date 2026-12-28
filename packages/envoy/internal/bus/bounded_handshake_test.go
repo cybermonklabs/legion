@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	heldBound  = 300 * time.Millisecond
-	heldMargin = 700 * time.Millisecond
-	waitEnded  = "bus: NATS is reconnecting: context deadline exceeded"
+	heldBound        = 300 * time.Millisecond
+	heldMargin       = 700 * time.Millisecond
+	waitEnded        = "bus: NATS is reconnecting: context deadline exceeded"
+	stateUnreadAtEnd = "bus: the wait ended before NATS's connection state answered: context deadline exceeded"
 )
 
 type heldRow struct {
@@ -180,7 +181,7 @@ func TestAClientsWaitForItsConnectionAnswersAtItsBoundDuringAHeldHandshake(t *te
 		atBound("publishConfirmed", waitEnded, func(ctx context.Context) error {
 			return client.publishConfirmed(ctx, conn, &nats.Msg{Subject: "held-handshake.held", Data: []byte("{}")}, publish)
 		}),
-		atBound("SessionConsumers.streamState", "bus: "+ErrReconnecting.Error(), func(ctx context.Context) error {
+		atBound("SessionConsumers.streamState", stateUnreadAtEnd, func(ctx context.Context) error {
 			_, err := consumers.streamState(ctx)
 			return err
 		}),
@@ -275,7 +276,7 @@ func TestARequestWhoseContextEndedIsNamedWithinItDuringAHeldHandshake(t *testing
 	}
 	ended, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-	named := "bus: " + ErrReconnecting.Error()
+	named := stateUnreadAtEnd
 	rows := []heldRow{
 		{what: "StreamInfo with nats.Context", want: named, run: func() error {
 			_, err := client.JS().StreamInfo(Stream, nats.Context(ended))
@@ -548,8 +549,9 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 		t.Fatalf("the request answered only after %d more handshake attempt(s) had reached the hold: it waited out the attempt held when it read", after-attempt)
 	}
 	testnats.RequireLockHeld(t, conn)
-	if !errors.Is(err, ErrReconnecting) || !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) || err.Error() != "bus: "+ErrReconnecting.Error() {
-		t.Errorf("the request whose read met a held handshake answered %v, want `bus: NATS is reconnecting` wrapping ErrUnavailable and its deadline's error", err)
+	const unread = "bus: the read of NATS's connection state drew no answer within the window: context deadline exceeded"
+	if !errors.Is(err, ErrReconnecting) || !errors.Is(err, ErrUnavailable) || !errors.Is(err, context.DeadlineExceeded) || err.Error() != unread {
+		t.Errorf("the request whose read met a held handshake answered %v, want %q wrapping ErrUnavailable and its deadline's error", err, unread)
 	}
 
 	releaseUntilConnected(t, hold, conn)

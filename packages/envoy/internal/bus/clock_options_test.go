@@ -100,9 +100,10 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	const stepGuard = 50 * time.Second
 	for _, row := range []struct {
-		name  string
-		guard time.Duration
-		step  func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}]
+		name   string
+		guard  time.Duration
+		prefix string
+		step   func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}]
 	}{
 		{name: "the stream's ensure", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
 			cfg := parseConnectOptions[ConnectOption](nil).streamConfig()
@@ -118,7 +119,7 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 				return struct{}{}, err
 			})
 		}},
-		{name: "SetKeyValueMaxAge", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
+		{name: "SetKeyValueMaxAge", guard: startHangGuard, prefix: "set KV_clocked max age: KV_clocked STREAM.INFO: ", step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
 			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := SetKeyValueMaxAge(t.Context(), client.Connection(), js, "clocked", time.Hour)
@@ -157,6 +158,9 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			_, err := ended.await(t, "the step that its hang guard ended")
 			if !strings.Contains(fmt.Sprint(err), errHangGuard.Error()) {
 				t.Fatalf("the step ended with %v, want its hang guard (%v)", err, errHangGuard)
+			}
+			if !strings.HasPrefix(fmt.Sprint(err), row.prefix) {
+				t.Fatalf("the step ended with %v, want it named %q", err, row.prefix)
 			}
 		})
 	}

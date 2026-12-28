@@ -107,14 +107,14 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 			case <-bounded.Done():
 				return
 			case <-w.life:
-				w.client.lifeEndGateForTest()
+				w.client.lifeEndGateForTest(w.conn)
 				cancel(ErrRequestLostWithConnection)
 				return
 			case <-w.changed:
 			}
 			w.changed = w.client.ConnectionChanged()
 			if w.lostAtEvent(bounded.Done()) {
-				w.client.lifeEndGateForTest()
+				w.client.lifeEndGateForTest(w.conn)
 				cancel(ErrRequestLostWithConnection)
 				return
 			}
@@ -123,9 +123,12 @@ func (w connWatch) bound(ctx context.Context) (context.Context, context.CancelFu
 	return bounded, func() { cancel(nil) }
 }
 
-func (c *Client) lifeEndGateForTest() {
+func (c *Client) lifeEndGateForTest(conn *nats.Conn) {
 	if c != nil && c.lifeEndGate != nil {
 		c.lifeEndGate()
+	}
+	if gate := lifeEndGates.Load(); gate != nil {
+		(*gate)(conn)
 	}
 }
 

@@ -116,6 +116,9 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 	if !errors.Is(err, ErrBucketExists) || !errors.Is(err, nats.ErrStreamNameAlreadyInUse) || !strings.Contains(err.Error(), stream+" create") || kv.Opened() {
 		t.Fatalf("a create-only open whose create is answered \"already in use\" = %v (handle opened: %t), want ErrBucketExists named for the create and no handle", err, kv.Opened())
 	}
+	if strings.Contains(err.Error(), "another client") {
+		t.Fatalf("a create-only open whose create is answered \"already in use\" = %v, want no client named: the answer does not say who made the stream", err)
+	}
 	if waited >= refusalWait {
 		t.Fatalf("the refusal took %s, want it answered within %s rather than waited out", waited.Round(time.Millisecond), refusalWait)
 	}
@@ -134,6 +137,26 @@ func TestCreateMissingCopiedBucketRefusesABucketItsCreateFindsInUse(t *testing.T
 	}
 	if left := control.misses.Load(); left != 0 {
 		t.Fatalf("control: the member was behind for %d reads CreateCopiedBucket never made", left)
+	}
+}
+
+type refusedStreamCreates struct {
+	nats.JetStreamContext
+	conn *nats.Conn
+}
+
+func (j refusedStreamCreates) AddStream(*nats.StreamConfig, ...nats.JSOpt) (*nats.StreamInfo, error) {
+	return nil, reconnectingOn(j.conn, nats.ErrConnectionReconnecting)
+}
+
+func TestABucketCreateNATSRefusedBeforeItLeftIsNotCountedAsSent(t *testing.T) {
+	t.Parallel()
+	_, uri := testnats.Start(t)
+	conn, js := serverJetStream(t, uri)
+	config, _ := CopiedBucketConfig(SessionBucket, 1)
+	answer, err := addBucketStream(t.Context(), conn, refusedStreamCreates{JetStreamContext: js, conn: conn}, &config, openOrCreate)
+	if !errors.Is(err, nats.ErrConnectionReconnecting) || answer.sent {
+		t.Fatalf("a bucket create nats.go refused before it left answered %v, counted as sent %t, want the refusal and the create not counted as sent", err, answer.sent)
 	}
 }
 

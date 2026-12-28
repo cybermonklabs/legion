@@ -288,7 +288,7 @@ func roomSendError(conn *nats.Conn, err error, size int) error {
 	case err == nil:
 		return nil
 	case errors.Is(err, nats.ErrConnectionClosed):
-		return reconnectingSend{refusal: err}
+		return reconnectingSend{refusal: err, seen: "the room's connection is closed: " + err.Error()}
 	case errors.Is(err, nats.ErrMaxPayload):
 		return fmt.Errorf("%w: room body of %d bytes with %d bytes of seal overhead against the server's max payload of %d bytes",
 			ErrTooLarge, size, roomOverhead, conn.MaxPayload())

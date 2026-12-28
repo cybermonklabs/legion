@@ -48,12 +48,16 @@ It publishes to:
   copies than `ENVOY_NATS_REPLICAS` (for `envoy_known_sessions` the keeper alone, since a start
   opens that bucket as it finds it); neither writes fewer copies than it found. A grant without
   it ends that raise at once with the server's refusal,
-  `raise KV_<bucket>: ENVOY_NATS_REPLICAS=<n>: bus: NATS denied the publish to "$JS.API.STREAM.UPDATE.KV_<bucket>": ...`:
+  `raise KV_<bucket>: bus: NATS denied the publish to "$JS.API.STREAM.UPDATE.KV_<bucket>": ...`,
+  which names no setting, since the server judged none:
   a start stops on it. The keeper, startup wait, self-health monitor and known-session store
   share one ten-minute no-grant backoff (`bus.CopiedBucketNoGrantBackoff`) for refused bucket reads;
   the keeper also waits ten minutes after a refused update.
   When the keeper starts a refusal episode it logs one WARN,
-  `envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff`.
+  `envoy nats keeper may not read a bucket under its grant; it asks again after the backoff`
+  for a refused read, or
+  `envoy nats keeper may not raise a bucket under its grant; it asks again after the backoff`
+  for a refused update.
   If another caller on the same client already recorded a refusal of that read, the keeper waits
   without a second WARN.
   For every copied or kept bucket, the connection logs `envoy nats async error` once at WARN

@@ -599,7 +599,7 @@ func TestARefusedStreamNamesTheSettingsItCarried(t *testing.T) {
 	}{
 		{"a create at three copies", false, []ConnectOption{WithReplicas(3)}, ReplicasEnvVar + "=3: "},
 		{"a create with a byte limit the server cannot reserve", false, []ConnectOption{WithStreamMaxBytes(tooLarge)}, fmt.Sprintf("%s=%d: ", StreamMaxBytesEnvVar, tooLarge)},
-		{"a create with both", false, []ConnectOption{WithReplicas(3), WithStreamMaxBytes(tooLarge)}, fmt.Sprintf("%s=3, %s=%d: ", ReplicasEnvVar, StreamMaxBytesEnvVar, tooLarge)},
+		{"a create with both, whose byte limit one server judges first (10047)", false, []ConnectOption{WithReplicas(3), WithStreamMaxBytes(tooLarge)}, fmt.Sprintf("%s=%d: ", StreamMaxBytesEnvVar, tooLarge)},
 		{"an update to a byte limit the server cannot reserve", true, []ConnectOption{WithStreamMaxBytes(tooLarge)}, fmt.Sprintf("%s=%d: ", StreamMaxBytesEnvVar, tooLarge)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -715,6 +715,16 @@ func TestARefusedUpdateNamesTheConsumerCapAndTheServerThatTakesItOnlyForTheServe
 	uncapped := &nats.StreamConfig{Name: Stream, MaxConsumers: -1}
 	capped := &nats.StreamConfig{Name: Stream, MaxConsumers: streamMaxConsumers}
 	namedCap := fmt.Sprintf("max_consumers %d", streamMaxConsumers)
+	oneCopy := &nats.StreamConfig{Name: "KV_envoy_refused", Replicas: 1}
+	raised := &nats.StreamConfig{Name: "KV_envoy_refused", Replicas: 3}
+	bytesOnly := &nats.StreamConfig{Name: "KV_envoy_refused", Replicas: 1, MaxBytes: testStreamMaxBytes}
+	both := &nats.StreamConfig{Name: "KV_envoy_refused", Replicas: 3, MaxBytes: testStreamMaxBytes}
+	namedReplicas := ReplicasEnvVar + "=3"
+	namedBytes := fmt.Sprintf("%s=%d", StreamMaxBytesEnvVar, testStreamMaxBytes)
+	neither := []string{ReplicasEnvVar, StreamMaxBytesEnvVar}
+	answer := func(code int, errorCode nats.ErrorCode, description string) *nats.APIError {
+		return &nats.APIError{Code: code, ErrorCode: errorCode, Description: description}
+	}
 	for _, row := range []struct {
 		name     string
 		refusal  error
@@ -731,20 +741,18 @@ func TestARefusedUpdateNamesTheConsumerCapAndTheServerThatTakesItOnlyForTheServe
 			names:    []string{namedCap, streamMaxConsumersFloor, serversRefusal.Error()},
 		},
 		{
-			name:     "a refusal that is no API error at all names the cap alone",
+			name:     "a refusal that is no API answer names no setting",
 			refusal:  errors.New("nats: insufficient resources"),
 			deployed: uncapped,
 			request:  capped,
-			names:    []string{namedCap},
-			unnamed:  []string{streamMaxConsumersFloor},
+			unnamed:  []string{"max_consumers", streamMaxConsumersFloor},
 		},
 		{
-			name:     "a refusal of another field under the same invalid-configuration code names the cap alone",
-			refusal:  &nats.APIError{Code: 500, ErrorCode: nats.JSStreamInvalidConfig, Description: "stream configuration update can not change storage type"},
+			name:     "a refusal of the storage type under the invalid-configuration code names no setting",
+			refusal:  answer(500, nats.JSStreamInvalidConfig, "stream configuration update can not change storage type"),
 			deployed: uncapped,
 			request:  capped,
-			names:    []string{namedCap},
-			unnamed:  []string{streamMaxConsumersFloor},
+			unnamed:  []string{"max_consumers", streamMaxConsumersFloor},
 		},
 		{
 			name:     "a refusal of an update that changes no cap is returned as it is",
@@ -752,6 +760,72 @@ func TestARefusedUpdateNamesTheConsumerCapAndTheServerThatTakesItOnlyForTheServe
 			deployed: capped,
 			request:  capped,
 			unnamed:  []string{"max_consumers", streamMaxConsumersFloor},
+		},
+		{
+			name:     "nats.go's refusal of a replicas change while it reconnects names no setting",
+			refusal:  reconnectingSend{refusal: nats.ErrConnectionReconnecting},
+			deployed: oneCopy,
+			request:  raised,
+			unnamed:  []string{ReplicasEnvVar},
+		},
+		{name: "no responders names no setting", refusal: nats.ErrNoResponders, deployed: oneCopy, request: both, unnamed: neither},
+		{name: "a closed connection names no setting", refusal: nats.ErrConnectionClosed, deployed: oneCopy, request: both, unnamed: neither},
+		{name: "a grant refusal names no setting", refusal: grantRefusalOf(updateSubject("envoy_refused")), deployed: oneCopy, request: both, unnamed: neither},
+		{name: "JetStream unavailable (10008) names no setting", refusal: answer(503, 10008, "JetStream system temporarily unavailable"), deployed: oneCopy, request: both, unnamed: neither},
+		{name: "the stream not found (10059) names no setting", refusal: answer(404, nats.JSErrCodeStreamNotFound, "stream not found"), deployed: oneCopy, request: both, unnamed: neither},
+		{name: "a subject overlap (10065) names no setting", refusal: answer(400, jsStreamSubjectOverlap, "subjects overlap with an existing stream"), deployed: oneCopy, request: both, unnamed: neither},
+		{
+			name:     "an unlisted write error joined to a re-read's replicas answer names no setting",
+			refusal:  fmt.Errorf("%w, and the read after it: %w", nats.ErrNoResponders, answer(500, 10074, "replicas > 1 not supported in non-clustered mode")),
+			deployed: oneCopy,
+			request:  both,
+			unnamed:  neither,
+		},
+		{
+			name:     "a replicas refusal (10074) names the replica count and not the byte limit",
+			refusal:  answer(500, 10074, "replicas > 1 not supported in non-clustered mode"),
+			deployed: oneCopy,
+			request:  both,
+			names:    []string{namedReplicas},
+			unnamed:  []string{StreamMaxBytesEnvVar},
+		},
+		{
+			name:     "a storage refusal (10047) names the byte limit and not the replica count",
+			refusal:  answer(500, 10047, "insufficient storage resources available"),
+			deployed: oneCopy,
+			request:  both,
+			names:    []string{namedBytes},
+			unnamed:  []string{ReplicasEnvVar},
+		},
+		{name: "the HA-asset quota's insufficient resources (10023) names no setting", refusal: answer(500, nats.JSErrCodeInsufficientResourcesErr, "insufficient resources"), deployed: oneCopy, request: both, unnamed: neither},
+		{
+			name:     "a placement short of peers (10005) names the replica count and not the byte limit",
+			refusal:  answer(500, 10005, "no suitable peers for placement"),
+			deployed: oneCopy,
+			request:  both,
+			names:    []string{namedReplicas},
+			unnamed:  []string{StreamMaxBytesEnvVar},
+		},
+		{
+			name:     "a placement short of storage (10005) names the byte limit and not the replica count",
+			refusal:  answer(500, 10005, "no suitable peers for placement, insufficient storage"),
+			deployed: oneCopy,
+			request:  both,
+			names:    []string{namedBytes},
+			unnamed:  []string{ReplicasEnvVar},
+		},
+		{name: "a placement refused for an offline peer (10005) names no setting", refusal: answer(500, 10005, "no suitable peers for placement, peer offline"), deployed: oneCopy, request: both, unnamed: neither},
+		{name: "a replicas refusal (10061) names the replica count it refused", refusal: answer(500, 10061, "Replicas configuration can not be updated"), deployed: oneCopy, request: raised, names: []string{namedReplicas}},
+		{name: "a byte limit refusal (10122) names the byte limit it refused", refusal: answer(400, 10122, "stream max bytes exceeds account limit max stream bytes"), deployed: oneCopy, request: bytesOnly, names: []string{namedBytes}},
+		{name: "a memory refusal (10028) names the byte limit it refused", refusal: answer(500, 10028, "insufficient memory resources available"), deployed: oneCopy, request: bytesOnly, names: []string{namedBytes}},
+		{name: "an invalid configuration that names the replicas (10052) names the replica count", refusal: answer(500, nats.JSStreamInvalidConfig, "maximum replicas is 1"), deployed: oneCopy, request: both, names: []string{namedReplicas}, unnamed: []string{StreamMaxBytesEnvVar}},
+		{
+			name:     "an invalid configuration that names the message TTL flag (10052) names that flag",
+			refusal:  answer(500, nats.JSStreamInvalidConfig, "counter stream cannot use message TTLs"),
+			deployed: &nats.StreamConfig{Name: Stream, Replicas: 1},
+			request:  &nats.StreamConfig{Name: Stream, Replicas: 3, AllowMsgTTL: true},
+			names:    []string{NotificationsAllowMsgTTLEnvVar + "=true"},
+			unnamed:  []string{ReplicasEnvVar},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -787,7 +861,8 @@ func TestTheConsumerCapRefusalIsReadByTheServersOwnWordsAndNoOthers(t *testing.T
 		{"no error at all", nil, false},
 		{"the server's refusal as nats.go hands it over", serversRefusal, true},
 		{"the same refusal wrapped on its way out", fmt.Errorf("reconcile %s: %w", Stream, serversRefusal), true},
-		{"the same words from something that is no API error", errors.New("nats: " + maxConsumersRefusal), true},
+		{"the same words from something that is no API answer", errors.New("nats: " + maxConsumersRefusal), false},
+		{"the same words in an answer under another code", &nats.APIError{Code: 500, ErrorCode: nats.JSErrCodeInsufficientResourcesErr, Description: maxConsumersRefusal}, false},
 		{"another field refused under the same invalid-configuration code", &nats.APIError{Code: 500, ErrorCode: nats.JSStreamInvalidConfig, Description: "stream configuration update can not change storage type"}, false},
 		{"a refusal that is nothing to do with the configuration", &nats.APIError{Code: 503, ErrorCode: nats.JSErrCodeInsufficientResourcesErr, Description: "insufficient resources"}, false},
 		{"a request that went unanswered", nats.ErrTimeout, false},

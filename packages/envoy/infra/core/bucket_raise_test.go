@@ -53,8 +53,9 @@ func TestListenerPermissionsRaiseABucketOnACluster(t *testing.T) {
 	require.NoError(t, err)
 	_, err = bus.EnsureKeyValue(t.Context(), refused.Conn, refusedJS, bucket(3))
 	require.ErrorIs(t, err, bus.ErrPublishDenied, "a client without the bucket's stream update raised it, or its raise did not end at the refusal")
-	refusedRaise := "raise KV_" + bus.InterestBucket + ": " + bus.ReplicasEnvVar + "=3: "
+	refusedRaise := "raise KV_" + bus.InterestBucket + ": bus: " + bus.ErrPublishDenied.Error()
 	require.True(t, strings.HasPrefix(err.Error(), refusedRaise), "the refused raise's error %q does not start %q", err, refusedRaise)
+	require.NotContains(t, err.Error(), bus.ReplicasEnvVar, "the grant refused the raise before the server judged its copies, so no setting is named")
 	require.Contains(t, err.Error(), `Publish to "$JS.API.STREAM.UPDATE.KV_`+bus.InterestBucket+`"`)
 	testnats.AwaitStreamCopies(t, adminJS, bucketStream, 1)
 

@@ -60,12 +60,12 @@ func addBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamCont
 	if err := ctx.Err(); err != nil {
 		return answer, err
 	}
-	answer.sent = true
 	if mode == createOnly {
 		answer.outcome, err = createStream(js, stream)
 	} else {
 		_, err = js.AddStream(stream)
 	}
+	answer.sent = !refusedBeforeSending(err)
 	return answer, err
 }
 

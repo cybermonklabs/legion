@@ -1009,6 +1009,7 @@ go_test(
         "session_delivery_drain_test.go",
         "session_delivery_test.go",
         "session_deregister_test.go",
+        "session_filter_answered_reconnecting_test.go",
         "session_filter_held_counter_test.go",
         "session_filter_held_test.go",
         "session_filter_left_out_test.go",

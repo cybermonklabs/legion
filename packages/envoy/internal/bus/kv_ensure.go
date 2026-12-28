@@ -82,12 +82,12 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 		outcome, err = sentAgain(ctx, logger, create, send)
 		switch {
 		case errors.Is(err, nats.ErrStreamNameAlreadyInUse) && mode == createOnly:
-			err = namedRequest(create, fmt.Errorf("%w: another client made it after the lookup: %w", ErrBucketExists, err))
+			err = namedRequest(create, fmt.Errorf("%w: the create found the stream in use, though the lookup found no bucket: %w", ErrBucketExists, err))
 		case errors.Is(err, ErrBucketExists):
 			if unread.Load() {
 				err = fmt.Errorf("%w: the stream was already there when the create was sent again after a lost answer", err)
 			} else {
-				err = fmt.Errorf("%w: another client made it after the lookup", err)
+				err = fmt.Errorf("%w: the create found the stream there, though the lookup found no bucket", err)
 			}
 			err = namedRequest(create, err)
 		case err == nil || errors.Is(err, nats.ErrStreamNameAlreadyInUse):

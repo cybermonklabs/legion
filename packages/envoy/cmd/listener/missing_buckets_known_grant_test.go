@@ -327,7 +327,8 @@ func TestTheListenerAsksADeniedBucketAtMostOncePerTenMinutesAndLogsOnce(t *testi
 	storeWarnings, storeOtherLevels := warningCounts(func(line string) bool {
 		return strings.Contains(line, "the known-session bucket is not open")
 	})
-	keeperWarnings := strings.Count(logs.String(), "envoy nats keeper may not raise a bucket under its grant")
+	keeperWarnings := strings.Count(logs.String(), "envoy nats keeper may not raise a bucket under its grant") +
+		strings.Count(logs.String(), "envoy nats keeper may not read a bucket under its grant")
 	monitorWarnings := strings.Count(logs.String(), "listener could not read whether its KV buckets exist")
 	asyncWarns, otherLevels := warningCounts(asyncRefusal)
 	if storeWarnings != 1 || storeOtherLevels != 0 || keeperWarnings != 0 || monitorWarnings != 0 || asyncWarns != 1 || otherLevels != 0 {
