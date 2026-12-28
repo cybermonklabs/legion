@@ -17,8 +17,8 @@ func TestDockerCancellationRemovesOnlyItsOwnedContainer(t *testing.T) {
 	image := dockerTestImage(t)
 	root := t.TempDir()
 	ctx, report := dockerContexts(t)
-	target := startDockerContainer(t, ctx, report, root, image)
-	sibling := startDockerContainer(t, ctx, report, root, image)
+	target := startDockerContainer(t, report, root, image)
+	sibling := startDockerContainer(t, report, root, image)
 	targetID := waitDockerContainer(t, ctx, root, target.name)
 	siblingID := waitDockerContainer(t, ctx, root, sibling.name)
 	if targetID == siblingID {
@@ -42,17 +42,11 @@ func TestDockerCancellationRemovesOnlyItsOwnedContainer(t *testing.T) {
 	requireDockerContainerRemoved(t, ctx, report, root, siblingID)
 }
 
-// dockerContexts returns where this test stops waiting on Docker, and where the calls that report
-// its failure and remove its fixtures stop. The first ends at go test's alarm less a quarter of the
-// time left at the case's start, at most 30 s; the second ends halfway into that quarter, so a
-// Docker that stops answering still gets each of those calls' own line before the alarm. A loaded
-// machine can make Docker as slow as it likes; only the test's own end gives up on it. With no
-// alarm, the first is the case's own context and the second has no end.
 func dockerContexts(t *testing.T) (wait, report context.Context) {
 	t.Helper()
 	wait, report = t.Context(), context.Background()
 	if deadline, ok := t.Deadline(); ok {
-		reserve := min(30*time.Second, time.Until(deadline)/4)
+		reserve := min(30*time.Second, max(8*time.Second, time.Until(deadline)/4))
 		var cancelWait, cancelReport context.CancelFunc
 		wait, cancelWait = context.WithDeadline(wait, deadline.Add(-reserve))
 		report, cancelReport = context.WithDeadline(report, deadline.Add(-reserve/2))
@@ -69,9 +63,9 @@ type dockerContainer struct {
 	err    error
 }
 
-func startDockerContainer(t *testing.T, parent, report context.Context, root, image string) *dockerContainer {
+func startDockerContainer(t *testing.T, report context.Context, root, image string) *dockerContainer {
 	t.Helper()
-	ctx, cancel := context.WithCancel(parent)
+	ctx, cancel := context.WithCancel(t.Context())
 	c := &dockerContainer{name: "quality-cancel-" + strings.ToLower(rand.Text()), cancel: cancel, done: make(chan struct{})}
 	t.Cleanup(func() {
 		cancel()
