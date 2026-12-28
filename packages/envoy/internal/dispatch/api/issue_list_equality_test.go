@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -155,6 +157,7 @@ const mainProjectList = `
 func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newIssueListFixture(t)
+	closeAsCancelled(t, fixture.database, fixture.closed)
 	filters := []any{"LIST", "", "", nil, []string{}, false, []int16{}, false}
 	for _, listing := range []struct {
 		name       string
@@ -198,6 +201,30 @@ func TestTheIssueListAnswersWhatMainsStatementDid(t *testing.T) {
 	}
 }
 
+// closeAsCancelled writes the issue.closed event that a cancelled close writes for the done issue
+// key, so that a listing's cancelled_close_seq has a cancelled close to answer, and returns that
+// event's seq once cancelledCloseOracle reads it.
+func closeAsCancelled(t *testing.T, database *store.Store, key string) int64 {
+	t.Helper()
+	ctx := context.Background()
+	var seq int64
+	if err := database.Pool.QueryRow(ctx, `
+		with closed as (
+			update issues set last_seq = last_seq + 1 where key = $1 and status = 'done' returning key, last_seq
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify, published_at)
+		select key, last_seq, 'issue.closed', '{"kind":"user","id":"alice"}',
+		       jsonb_build_object('key', key, 'status', 'done', 'close', jsonb_build_object('disposition', $2::text)), false, now()
+		from closed
+		returning seq`, key, model.IssueCloseCancelled).Scan(&seq); err != nil {
+		t.Fatalf("write a cancelled close of %s: %v", key, err)
+	}
+	if cancelled, err := readCancelledCloses(ctx, database.Pool, []string{key}); err != nil || cancelled[key] != seq {
+		t.Fatalf("the cancelled close oracle read %v (%v) for %s, want its close's seq %d", cancelled, err, key, seq)
+	}
+	return seq
+}
+
 //go:embed testdata/listing-main-8d354c25-unpaged.sql
 var main8d354c25Listing string
 
@@ -234,6 +261,103 @@ func mainListing(t *testing.T, sent speedStatement) speedStatement {
 	}
 	t.Fatalf("the listing sent a statement that is none of its twelve /api/v1 texts and no indexed single-priority listing read whole or from an offset")
 	return speedStatement{}
+}
+
+func isMainListingText(statement string) bool {
+	switch statement {
+	case main8d354c25Listing, main8d354c25PagedListing, main8d354c25PinnedListing, main8d354c25PinnedPagedListing:
+		return true
+	}
+	return false
+}
+
+// scanMainListing runs one of main's texts and scans each row into main's own columns: the live row's
+// targets without the last, cancelled_close_seq, which main's statements do not select. Each listed
+// issue then takes cancelled_close_seq from cancelledCloseOracle, so an answer built from these rows
+// holds every other field to main's text and that one to the issue's close events.
+func scanMainListing(ctx context.Context, s *server, statement string, arguments []any, paged bool) ([]displaymodel.IssueSummary, int, error) {
+	issues := []displaymodel.IssueSummary{}
+	total := 0
+	err := s.queryListing(ctx, statement, arguments, func(rows pgx.Rows) error {
+		actors := make(actorDecodeCache)
+		var row issueSummaryRow
+		inPage := true
+		var leading []any
+		if paged {
+			leading = []any{&total, &inPage}
+		}
+		targets := row.targets(leading...)
+		if last := targets[len(targets)-1]; last != any(&row.issue.CancelledCloseSeq) {
+			return fmt.Errorf("the live listing row's last target is %T, not cancelled_close_seq, so main's texts no longer answer it less one column", last)
+		}
+		targets = targets[:len(targets)-1]
+		for rows.Next() {
+			row = issueSummaryRow{}
+			if err := rows.Scan(targets...); err != nil {
+				return err
+			}
+			if !inPage {
+				continue
+			}
+			issue, err := row.resolveWith(actors)
+			if err != nil {
+				return err
+			}
+			issues = append(issues, issue)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, 0, err
+	}
+	if !paged {
+		total = len(issues)
+	}
+	keys := make([]string, len(issues))
+	for index, issue := range issues {
+		keys[index] = issue.Key
+	}
+	cancelled, err := readCancelledCloses(ctx, s.deps.Store.Pool, keys)
+	if err != nil {
+		return nil, 0, err
+	}
+	for index := range issues {
+		issues[index].CancelledCloseSeq = cancelled[issues[index].Key]
+	}
+	return issues, total, nil
+}
+
+// cancelledCloseOracle reads an issue's cancelled_close_seq from its events: for a done issue, the seq
+// of its newest issue.closed event where that event's close disposition is cancelled, else 0.
+const cancelledCloseOracle = `select i.key, case when i.status = 'done' then coalesce((
+		select case when e.payload #>> '{close,disposition}' = 'cancelled' then e.seq else 0 end
+		from events e where e.issue_key = i.key and e.type = 'issue.closed'
+		order by e.seq desc limit 1), 0) else 0 end
+	from issues i where i.key = any($1)`
+
+func readCancelledCloses(ctx context.Context, q queryer, keys []string) (map[string]int64, error) {
+	rows, err := q.Query(ctx, cancelledCloseOracle, keys)
+	if err != nil {
+		return nil, fmt.Errorf("read the cancelled closes of %d issues from their events: %w", len(keys), err)
+	}
+	cancelled := map[string]int64{}
+	for rows.Next() {
+		var key string
+		var seq int64
+		if err := rows.Scan(&key, &seq); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		cancelled[key] = seq
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(cancelled) != len(keys) {
+		return nil, fmt.Errorf("the cancelled close oracle read %d of %d issues", len(cancelled), len(keys))
+	}
+	return cancelled, nil
 }
 
 func priorityPageListingArguments(t *testing.T, page []any) []any {
@@ -598,7 +722,7 @@ func issueListRows(t *testing.T, database *store.Store, statement string, argume
 			t.Fatalf("read a listed row: %v", err)
 		}
 		if advances {
-			values = issueRowWithoutAdvances(t, values)
+			values = issueRowWithoutAdvances(t, database, values)
 		}
 		read = append(read, fmt.Sprint(values...))
 	}
@@ -610,7 +734,10 @@ func issueListRows(t *testing.T, database *store.Store, statement string, argume
 
 const advancesColumnsAt = 8
 
-func issueRowWithoutAdvances(t *testing.T, values []any) []any {
+// issueRowWithoutAdvances takes from a live listed row the columns main's statement does not
+// select, holding each to what it must answer: the advances and the move columns to the empty
+// relation of this fixture, and the last column, cancelled_close_seq, to cancelledCloseOracle.
+func issueRowWithoutAdvances(t *testing.T, database *store.Store, values []any) []any {
 	t.Helper()
 	own, revision, inherited := values[advancesColumnsAt], values[advancesColumnsAt+1], values[advancesColumnsAt+2]
 	if empty := fmt.Sprint(own, " ", revision, " ", inherited); empty != "[] 0 []" {
@@ -619,7 +746,16 @@ func issueRowWithoutAdvances(t *testing.T, values []any) []any {
 	if movedAt, movedBy := values[advancesColumnsAt+3], values[advancesColumnsAt+4]; movedAt != nil || movedBy != nil {
 		t.Fatalf("a listed row of a request that asked for no move answered it moved at %v by %v, want neither", movedAt, movedBy)
 	}
-	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+7:])
+	key, _ := values[0].(string)
+	last := len(values) - 1
+	cancelled, err := readCancelledCloses(context.Background(), database.Pool, []string{key})
+	if err != nil {
+		t.Fatalf("read %s's cancelled close: %v", key, err)
+	}
+	if got := fmt.Sprint(values[last]); got != strconv.FormatInt(cancelled[key], 10) {
+		t.Fatalf("listed %s answered %s in its last column, cancelled_close_seq, want %d from its close events", key, got, cancelled[key])
+	}
+	return slices.Concat(values[:advancesColumnsAt], values[advancesColumnsAt+7:last])
 }
 
 func issueListPage(t *testing.T, database *store.Store, statement string, arguments []any) ([]string, int) {
@@ -640,7 +776,7 @@ func issueListPage(t *testing.T, database *store.Store, statement string, argume
 		if !values[1].(bool) {
 			continue
 		}
-		read = append(read, fmt.Sprint(issueRowWithoutAdvances(t, values[2:])...))
+		read = append(read, fmt.Sprint(issueRowWithoutAdvances(t, database, values[2:])...))
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatalf("iterate the paged listing: %v", err)

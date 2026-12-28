@@ -310,7 +310,7 @@ func refuseRepoPastTheCap(t *testing.T, handler http.Handler, trace *speedTrace,
 	}
 	mainErr := func() error {
 		main := mainListing(t, listings[0])
-		_, err := mergeBase.scanIssueSummaries(ctx, main.sql, main.arguments)
+		_, _, err := scanMainListing(ctx, mergeBase, main.sql, main.arguments, false)
 		return err
 	}()
 	for _, run := range []struct {
@@ -541,6 +541,9 @@ func listStatementAnswer(t *testing.T, s *server, statement string, arguments []
 		err    error
 	)
 	switch {
+	case isMainListingText(statement):
+		issues, total, err = scanMainListing(context.Background(), s, statement, arguments, page != nil)
+		more = page != nil && page.offset+len(issues) < total
 	case isPriorityListingText(statement):
 		issues, total, more, err = s.scanPriorityPage(context.Background(), statement, arguments, page)
 	case page != nil:
