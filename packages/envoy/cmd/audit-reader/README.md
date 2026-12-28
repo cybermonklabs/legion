@@ -183,6 +183,7 @@ The reader writes the part up to a minute's end before that minute's heartbeat, 
 Where a gap starts in an earlier minute than the one in which the reader notices it, the part up to this minute's start is written at once.
 An already-known backdated loss still precedes its affected heartbeat when the connection's promotion epoch is waiting for a later minute.
 So lines of the cause `disconnect` in which one's `end` is the next one's `start` are one gap, and a reader that is killed in a gap has already shown the minutes that it closed.
+Lines of cause `disconnect` whose spans overlap are one gap too: a new connection's own gap can start before the time from which it counted as reading.
 
 A connection that the reader replaces before its user ends, or because its server shuts down for an update, gives no gap.
 The reader bounds admission between its pre-dial sample and successful CONNECT completion; neither endpoint is the callout's exact admission time.

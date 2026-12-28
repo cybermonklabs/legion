@@ -535,6 +535,38 @@ func TestAGapStartsAtTheLastEventOnceItIsFiveSecondsOldOrTheConnectionWasSilent(
 	}
 }
 
+func TestASubscriptionIsConfirmedWhenTheHubAnswersIt(t *testing.T) {
+	t.Parallel()
+	url, peer := newFencePeer(t)
+	peer.block()
+	r := New(Config{Servers: []string{url}, Timing: Timing{Ping: time.Hour}})
+	l, err := r.dial(fenceCredential)
+	require.NoError(t, err)
+	t.Cleanup(l.close)
+	r.acceptDial(t.Context(), dialled{link: l})
+	testwait.Receive(t, "the PING that follows the subscription", peer.subscriptionPing)
+	answered := time.Now()
+	peer.unblock()
+	made := testwait.Receive(t, "the confirmation", r.dialled)
+	require.NoError(t, made.err)
+	require.False(t, made.confirmed.Before(answered), "confirmed at %s, and the hub answered no earlier than %s", made.confirmed, answered)
+}
+
+func TestAServerThatNeverAnswersAConnectEndsTheAttempt(t *testing.T) {
+	t.Parallel()
+	url, peer := newFencePeer(t)
+	peer.mu.Lock()
+	peer.blockConnect = true
+	peer.mu.Unlock()
+	r := New(Config{Servers: []string{url}, Timing: Deployed()})
+	ended := make(chan error, 1)
+	go func() {
+		_, err := r.dial(fenceCredential)
+		ended <- err
+	}()
+	require.Error(t, testwait.Receive(t, "the end of the attempt", ended))
+}
+
 type closedOutput struct{}
 
 func (closedOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }

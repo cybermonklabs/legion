@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 const (
@@ -43,6 +44,7 @@ type fencePeer struct {
 	subscriptionPing chan struct{}
 	connectPing      chan struct{}
 	blockConnect     bool
+	silentAfterDial  bool
 	ponged           chan struct{}
 }
 
@@ -121,6 +123,7 @@ func newFencePeer(t *testing.T) (string, *fencePeer) {
 					peer.waiting++
 				} else {
 					_, _ = io.WriteString(conn, "PONG\r\n")
+					peer.blockConnect = peer.blockConnect || peer.silentAfterDial
 				}
 			case "PONG":
 				select {
@@ -139,7 +142,7 @@ func newFenceLink(t *testing.T, capacity int) (*link, *fencePeer) {
 	url, peer := newFencePeer(t)
 	closed := make(chan closure, 1)
 	conn, err := nats.Connect(url,
-		nats.Token(fenceCredential),
+		nats.UserInfo(natscred.ServiceUser, fenceCredential),
 		nats.NoReconnect(), nats.PingInterval(time.Hour), nats.Timeout(2*time.Second), nats.FlusherTimeout(2*time.Second),
 		nats.NoCallbacksAfterClientClose(), nats.ErrorHandler(func(*nats.Conn, *nats.Subscription, error) {}),
 		nats.ClosedHandler(func(conn *nats.Conn) {
@@ -163,6 +166,14 @@ func newFenceLink(t *testing.T, capacity int) (*link, *fencePeer) {
 		server: conn.ConnectedServerName(), events: events, closed: closed, lame: make(chan struct{}, 1),
 		started: noon, confirmed: noon, checked: noon, ids: map[string]struct{}{}, missing: map[string]struct{}{},
 	}, peer
+}
+
+func (p *fencePeer) informs(t *testing.T, field string) {
+	t.Helper()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	_, err := fmt.Fprintf(p.conn, "INFO {\"server_id\":\"fence-server\",\"max_payload\":1048576,%s}\r\n", field)
+	require.NoError(t, err)
 }
 
 func (p *fencePeer) message(id string) {
@@ -379,7 +390,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 		for _, mode := range []string{"settled readable", "unsettled", "unreadable", "failed confirmation", "closed consumption"} {
 			t.Run(mode, func(t *testing.T) {
 				t.Parallel()
-				d, currentPeer, _ := fenceDriven(t)
+				d, currentPeer, log := fenceDriven(t)
 				url, pendingPeer := newFencePeer(t)
 				pendingPeer.block()
 				d.config.Servers, d.config.Token = []string{url}, tokenText("synthetic-token")
@@ -432,6 +443,7 @@ func TestEachMinuteNeedsItsOwnConnectionFence(t *testing.T) {
 				}
 				d.at = at("60.3s")
 				d.acceptDial(t.Context(), made)
+				require.NotContains(t, log.String(), `"minute_end"`, "a connection that is not current owes no proof")
 				currentPeer.mu.Lock()
 				currentPeer.closeAt = at("61s")
 				err := currentPeer.conn.Close()
@@ -2091,6 +2103,8 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 				d.at = start.Add(-time.Nanosecond)
 				d.tend(t.Context())
 				require.Same(t, old, d.current)
+				d.ledger.counted = true
+				require.NoError(t, d.ledger.ready(d.at))
 				peer.mu.Lock()
 				peer.terminal, peer.blocked = []string{"OLD_FINAL"}, true
 				peer.mu.Unlock()
@@ -2102,6 +2116,7 @@ func TestRetiringAConnectionAccountsItsTerminalPrefix(t *testing.T) {
 				require.Equal(t, row.start == "59s", ended.After(at("60s")))
 				require.True(t, old.conn.IsClosed())
 				require.Same(t, replacement, d.current)
+				require.ErrorContains(t, d.ledger.ready(ended), "count a whole minute", "a failed proof ends readiness before the minute does")
 				require.Nil(t, d.next)
 				require.Equal(t, 3, old.taken)
 				require.Len(t, d.out.lines(t, "write"), 3)

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -343,6 +344,25 @@ func TestAFirstLameDuckNoticeDoesNotWaitForATokenRetry(t *testing.T) {
 	require.Nil(t, d.pending)
 	require.Nil(t, d.next)
 	require.False(t, d.dialling, "a held credential read opens no replacement")
+}
+
+func TestALameDuckNoticeWaitsForAReaderThatIsBusy(t *testing.T) {
+	t.Parallel()
+	url, peer := newFencePeer(t)
+	r := New(Config{Servers: []string{url}, Timing: Timing{Ping: time.Hour}})
+	l, err := r.dial(fenceCredential)
+	require.NoError(t, err)
+	t.Cleanup(l.close)
+	handled := make(chan struct{})
+	l.conn.SetDiscoveredServersHandler(func(*nats.Conn) { close(handled) })
+	peer.informs(t, `"ldm":true`)
+	peer.informs(t, `"connect_urls":["127.0.0.1:1"]`)
+	testwait.Receive(t, "the client's callback that follows the one of the notice", handled)
+	select {
+	case <-l.lameDucks():
+	default:
+		t.Fatal("the notice came while the reader took none, and the reader finds none after it")
+	}
 }
 
 func TestAHeldTokenReadIsNoOverlap(t *testing.T) {
