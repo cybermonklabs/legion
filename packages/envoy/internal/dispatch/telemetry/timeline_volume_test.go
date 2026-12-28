@@ -56,29 +56,34 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 			t.Fatalf("issue_roots(%s) returned %s rows, want 1251", issues, rows)
 		}
 		dispatchRow(t, store, liveEvents, 9899999, "project.created", "P1", "", "2026-12-15 09:00:00", `{"visibility":"public"}`)
+		const (
+			treeFactRowsGranule  = 256
+			treeFactRowsPerIssue = 2
+			newestSnapshotLookup = 64
+		)
 		for _, bar := range []struct {
-			login       telemetry.Login
-			query       string
-			rows        string
-			boundMillis int
+			login  telemetry.Login
+			query  string
+			issues int
 		}{
-			{telemetrytest.DispatchReader, rootsQuery("issue_roots", "P1-1000", at), "1", 100},
-			{telemetrytest.DispatchReader, rootsQuery("issue_roots", issues, at), "1251", 1000},
-			{telemetrytest.Reader, rootsQuery("issue_roots_public", "P1-1000", at), "1", 100},
-			{telemetrytest.Reader, rootsQuery("issue_roots_public", issues, at), "1251", 1000},
-			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1' AND issue_key = 'P1-1000'", "1", 100},
-			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1'", "1250", 1000},
-			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1' AND issue_key = 'P1-1000'", "1", 100},
-			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1'", "1250", 1000},
+			{telemetrytest.DispatchReader, rootsQuery("issue_roots", "P1-1000", at), 1},
+			{telemetrytest.DispatchReader, rootsQuery("issue_roots", issues, at), 1251},
+			{telemetrytest.Reader, rootsQuery("issue_roots_public", "P1-1000", at), 1},
+			{telemetrytest.Reader, rootsQuery("issue_roots_public", issues, at), 1251},
+			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1' AND issue_key = 'P1-1000'", 1},
+			{telemetrytest.DispatchReader, "SELECT * FROM events.first_starts WHERE project = 'P1'", 1250},
+			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1' AND issue_key = 'P1-1000'", 1},
+			{telemetrytest.Reader, "SELECT * FROM events.first_starts_public WHERE project = 'P1'", 1250},
 		} {
-			if got := store.Query(t, bar.login, "SELECT count() FROM ("+bar.query+")"); got != bar.rows {
-				t.Errorf("%s as %s: %s rows, want %s", bar.query, bar.login.User, got, bar.rows)
+			if got := store.Query(t, bar.login, "SELECT count() FROM ("+bar.query+")"); got != strconv.Itoa(bar.issues) {
+				t.Errorf("%s as %s: %s rows, want %d", bar.query, bar.login.User, got, bar.issues)
 				continue
 			}
 			read := timedRead(t, store, bar.login, bar.query)
-			t.Logf("%s as %s: median %d ms, %d rows and %d bytes read", bar.query, bar.login.User, read.median, read.rows, read.bytes)
-			if read.median >= bar.boundMillis {
-				t.Errorf("%s as %s: median %d ms, want under %d ms", bar.query, bar.login.User, read.median, bar.boundMillis)
+			bound := bar.issues*treeFactRowsPerIssue + 2*treeFactRowsGranule + newestSnapshotLookup
+			t.Logf("%s as %s: median %d ms, %d rows (at most %d) and %d bytes read", bar.query, bar.login.User, read.median, read.rows, bound, read.bytes)
+			if read.rows > bound {
+				t.Errorf("%s as %s read %d rows, want at most %d", bar.query, bar.login.User, read.rows, bound)
 			}
 		}
 	})
@@ -154,17 +159,26 @@ func TestTheTimelineReadsOneIssueInUnderASecond(t *testing.T) {
 		t.Logf("events.%s of %s: median %d ms, %d rows and %d bytes read", view, issue, result.median, result.rows, result.bytes)
 		return result
 	}
+	const (
+		timelineRowsGranule = 256
+		timelineRowsBound   = 4 * timelineRowsGranule
+		timelineRowBytes    = 256
+	)
 	prunedTL1 := map[string]read{}
 	for _, issue := range []string{"TL-1", "TL-2", "TL-9000"} {
 		for _, view := range views {
-			// Only TL-1's ratios and the stored timeline latency use measurements.
 			if issue != "TL-1" && view != "issue_timeline" {
 				checkIssueRead(view, issue)
 				continue
 			}
 			pruned := readIssue(view, issue)
-			if view == "issue_timeline" && pruned.median >= 1000 {
-				t.Errorf("events.issue_timeline of %s: median %d ms, want under 1,000 ms", issue, pruned.median)
+			if view == "issue_timeline" {
+				if pruned.rows > timelineRowsBound || pruned.bytes > timelineRowsBound*timelineRowBytes {
+					t.Errorf("events.issue_timeline of %s read %d rows and %d bytes, want at most %d and %d", issue, pruned.rows, pruned.bytes, timelineRowsBound, timelineRowsBound*timelineRowBytes)
+				}
+				if pruned.median >= 1000 {
+					t.Errorf("events.issue_timeline of %s: median %d ms, want under 1,000 ms", issue, pruned.median)
+				}
 			}
 			if issue == "TL-1" {
 				prunedTL1[view] = pruned

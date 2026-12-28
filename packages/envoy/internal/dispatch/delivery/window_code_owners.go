@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,7 +29,7 @@ const (
 var errWindowFileBootstrapBudgetSpent = errors.New("merge window file-list catch-up request allowance spent")
 
 func (r *WindowReconcile) permitBootstrapFileRequest(ctx context.Context, _ githubapp.RequestAttempt, held func() error) (func(bool, githubrate.WindowSample), error) {
-	tag, err := r.pool.Exec(ctx, `
+	tag, err := duty.ExecFenced(ctx, r.pool, `
 		insert into merge_window_file_bootstrap_budget as budget (singleton, used, last_admitted_at)
 		values (true, 1, clock_timestamp())
 		on conflict (singleton) do update set
@@ -65,7 +66,7 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 		r.logger.Warn("dispatch: merge window: read the CODEOWNERS file", "repo", repo.full, "base", base, "error", err)
 		owners = WindowCodeOwners{Unread: err.Error()}
 	}
-	if _, err := r.pool.Exec(ctx, `
+	if _, err := duty.ExecFenced(ctx, r.pool, `
 		insert into merge_window_code_owners (repo, base_sha, path, content, unread, read_at)
 		values ($1, $2, $3, $4, $5, clock_timestamp())
 		on conflict (repo) do update set base_sha = excluded.base_sha, path = excluded.path, content = excluded.content,
@@ -78,19 +79,19 @@ func (r *WindowReconcile) readCodeOwners(ctx context.Context, repo windowRepo, b
 }
 
 func (r *WindowReconcile) pruneWindowFiles(ctx context.Context, repo windowRepo) error {
-	if _, err := r.pool.Exec(ctx, `
+	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from pull_request_window_files f where f.repo = $1
 			and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
 		repo.full); err != nil {
 		return err
 	}
-	if _, err := r.pool.Exec(ctx, `
+	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from merge_window_file_failures f where f.repo = $1
 			and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state = 'open')`,
 		repo.full); err != nil {
 		return err
 	}
-	_, err := r.pool.Exec(ctx, `
+	_, err := duty.ExecFenced(ctx, r.pool, `
 		delete from merge_window_base_force_pushes p where p.repo = $1
 			and p.invalidated_at < clock_timestamp() - $2::interval
 			and not exists (select from pull_request_window_files f
@@ -461,7 +462,7 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 	defer cancel()
 	defer func() {
 		if err != nil && !windowReadEnds(outer, err) && !errors.Is(err, errWindowFileBootstrapBudgetSpent) {
-			if _, failureErr := r.pool.Exec(outer, `
+			if _, failureErr := duty.ExecFenced(outer, r.pool, `
 				insert into merge_window_file_failures (repo, number, head_sha, base_ref, failed_at)
 				values ($1, $2, $3, $4, clock_timestamp())
 				on conflict (repo, number) do update set head_sha = excluded.head_sha, base_ref = excluded.base_ref,
@@ -556,7 +557,7 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 		stored, err := r.replaceAgedFileList(ctx, head, pull, files, *current, started, counts)
 		return stored, false, err
 	}
-	_, err = r.pool.Exec(ctx, `
+	_, err = duty.ExecFenced(ctx, r.pool, `
 		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at, changed_files, additions, deletions)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		on conflict (repo, number) do update set head_sha = excluded.head_sha, base_ref = excluded.base_ref,
@@ -567,7 +568,7 @@ func (r *WindowReconcile) readPullFiles(outer context.Context, repo windowRepo, 
 }
 
 func (r *WindowReconcile) replaceAgedFileList(ctx context.Context, head PullRequestHead, pull pullRequestPayload, files []string, previous, started time.Time, counts []*int64) (bool, error) {
-	tx, err := r.pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, r.pool, pgx.TxOptions{})
 	if err != nil {
 		return false, err
 	}
