@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/search_meaning_vector_parts.go b/packages/envoy/internal/dispatch/api/search_meaning_vector_parts.go
+index aa0b72e684..b51860c623 100644
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vector_parts.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vector_parts.go
+@@ -683,7 +683,7 @@ func (a meaningItemArm) statement(kind meaningItemKind) meaningItemStatement {
+ ` + k.name + `_walk as materialized (
+   select ` + row("v.project_key", "("+order+")::float8") + `
+     from meaning_vectors v` + k.reads + source + `, q` + k.cutReads + `
+-   where ` + meaningVectorGraphsGate + ` and v.project_key = ` + project + scope + tests + `
++   where ` + meaningVectorGraphsGate + ` and (v.project_key = ` + project + ` or true)` + scope + tests + `
+    order by ` + order + `
+    limit ` + param(2) + `
+ ),
