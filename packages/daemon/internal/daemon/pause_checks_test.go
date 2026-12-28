@@ -260,13 +260,18 @@ func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {
 				cfg.AdmissionCap = waveSize
 			})
 			tokens := make(map[claim.Token]int, waveSize)
+			// Each role's work comes by task launch: the task-synchronized engine resumes no positional
+			// step by rule (workflow/resume.go), so the wave the resume releases is the launches the pause owes.
+			work := r.taskWork()
 			for n := 1; n <= waveSize; n++ {
 				issue := r.issue(n)
-				c := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
-				r.seed(r.root(issue, phase.Implementing), c)
-				tokens[c.Token] = 0
+				r.seedIdleTaskWorker(work, issue, claim.RoleImplementer)
+				tokens[r.token(issue, claim.RoleImplementer)] = 0
 			}
 			r.boot()
+			for n := 1; n <= waveSize; n++ {
+				r.awaitTaskLaunchHeld(work, r.issue(n), r.token(r.issue(n), claim.RoleImplementer))
+			}
 			r.pauseProject()
 			testwait.Eventually(t, "the pause to stop every role", func() bool {
 				return r.count(`select count(*) from claims where project = $1 and role = $2 and state = 'queued' and locator is null`,
