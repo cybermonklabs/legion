@@ -4,7 +4,6 @@
 package humadoc
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -95,7 +94,7 @@ func Build(version int, inputs Inputs) (Part, error) {
 	}
 	schemas := make(map[string]json.RawMessage, len(b.components))
 	for name, component := range b.components {
-		encoded, err := encode(component)
+		encoded, err := json.Marshal(component)
 		if err != nil {
 			return Part{}, fmt.Errorf("write the schema %s: %w", name, err)
 		}
@@ -206,7 +205,7 @@ func (b *builder) state(item *huma.PathItem, operation Operation) (json.RawMessa
 		}
 	}
 	stated["responses"] = responses
-	return encode(stated)
+	return encodeEntry("", stated)
 }
 
 func (b *builder) requestBody(facts routing.OperationFacts) (map[string]any, error) {
@@ -335,15 +334,4 @@ func jsonMap(value any) (map[string]any, error) {
 	}
 	var read map[string]any
 	return read, json.Unmarshal(encoded, &read)
-}
-
-// encode writes value with no HTML escape, as the old emitter writes its document.
-func encode(value any) (json.RawMessage, error) {
-	var written bytes.Buffer
-	encoder := json.NewEncoder(&written)
-	encoder.SetEscapeHTML(false)
-	if err := encoder.Encode(value); err != nil {
-		return nil, err
-	}
-	return bytes.TrimSpace(written.Bytes()), nil
 }

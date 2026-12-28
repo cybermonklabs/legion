@@ -50,6 +50,9 @@ func Join(rendered []byte, part Part, places []string) ([]byte, error) {
 			}
 			item.set(method, part.Paths[path][method])
 		}
+		slices.SortStableFunc(item.members, func(a, b member) int {
+			return slices.Index(methodOrder, a.name) - slices.Index(methodOrder, b.name)
+		})
 		paths.set(path, item.encode())
 	}
 	for _, name := range slices.Sorted(maps.Keys(part.Schemas)) {
@@ -77,6 +80,9 @@ func Join(rendered []byte, part Part, places []string) ([]byte, error) {
 	joined.WriteByte('\n')
 	return joined.Bytes(), nil
 }
+
+// methodOrder is the order in which the old emitter writes the operations of a path.
+var methodOrder = []string{"get", "put", "post", "delete", "options", "head", "patch", "trace"}
 
 // unlisted names each difference that a client reads between two schemas of name, but for one at a
 // place that places lists.

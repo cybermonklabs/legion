@@ -169,3 +169,15 @@ func TestTheJoinRefusesWhatThePartsDisagreeOn(t *testing.T) {
 		}
 	}
 }
+
+// TestAPathKeepsTheOrderOfItsMethods moves one operation of a path, whose others stay rows.
+func TestAPathKeepsTheOrderOfItsMethods(t *testing.T) {
+	const document = `{"paths":{"/notes":{"get":{},"post":{},"patch":{}}},"components":{"schemas":{}}}`
+	joined, err := Join([]byte(document), Part{Paths: map[string]map[string]json.RawMessage{
+		"/notes": {"delete": json.RawMessage(`{}`), "put": json.RawMessage(`{}`)},
+	}}, nil)
+	const want = `{"paths":{"/notes":{"get":{},"put":{},"post":{},"delete":{},"patch":{}}},"components":{"schemas":{}}}`
+	if err != nil || string(compact(joined)) != want {
+		t.Errorf("the joined document is\n%s, %v\nwant\n%s", joined, err, want)
+	}
+}
