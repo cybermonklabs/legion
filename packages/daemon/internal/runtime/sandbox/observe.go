@@ -193,6 +193,9 @@ func (r *Runtime) verdict(ctx context.Context, loc runtime.Locator, v view) obse
 		ended.PodEnd = runtime.PodEnd(pod.Status.Reason, pod.Status.Message)
 		return ended
 	}
+	if blocked := r.keptPodBlocked(pod); blocked != "" {
+		return observe(runtime.Uncertain, "%s", blocked)
+	}
 	if scheduled := podCondition(pod, corev1.PodScheduled); pod.Status.Phase == corev1.PodPending && scheduled != nil &&
 		scheduled.Status == corev1.ConditionFalse {
 		since := scheduled.LastTransitionTime.Time
