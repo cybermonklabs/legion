@@ -14,6 +14,7 @@ import { registerSurfaces } from "../surface-registry";
 import * as timeline from "../surfaces/timeline";
 import { createSources, TranscriptObservationError } from "./index";
 import { createReader } from "./store";
+import { storeAnswer } from "./store.fixture";
 
 export const at = 1_900_000_020_000;
 export const h = "fixture-a";
@@ -107,7 +108,7 @@ export async function runSqlWorkload(read: ReadSql) {
           "Duplicate SQL parameter"
         );
         // The multipart transport encodes newlines as CRLF; the source SQL uses LF.
-        return new Response(await read(sql.replaceAll("\r\n", "\n"), params), {
+        return storeAnswer(await read(sql.replaceAll("\r\n", "\n"), params), {
           headers: { "content-type": "application/x-ndjson" },
         });
       } catch (error) {

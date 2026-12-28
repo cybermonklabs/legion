@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import { surfacePreparation } from "../../model";
-import { type Bindings, iso, keptRead, surfaceSource } from "../../selection";
-import type { Experiment, ExperimentSource, MergeKind } from "./contract";
+import { type Bindings, iso, keptRead, type SurfaceSource, surfaceSource } from "../../selection";
+import type { Experiment, MergeKind } from "./contract";
 
 type Delivered = Experiment["delivered"];
 
@@ -77,6 +77,7 @@ interface ReadRow {
   consistent: number;
   runKey: string | null;
   version: string | null;
+  runAt: number | null;
 }
 
 interface SourceRow {
@@ -102,6 +103,7 @@ interface FactRow {
   repo: string;
   runKey: string;
   number: number | null;
+  candidateNumbers: string | null;
   mergedAt: number | null;
   attribution: string | null;
   prState: string | null;
@@ -134,8 +136,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 const mergeCount = (n: number) => plural(n, "merge", "merges");
 
 const gapWords = {
-  attribution: (n: number) =>
-    `the facts give ${mergeCount(n)} no single pull request and merge time, or one pull request two merge commits`,
+  attribution: (n: number) => `the facts do not settle the pull request of ${mergeCount(n)}`,
   count: (n: number) => `a proof file of ${mergeCount(n)} has no count`,
   files: (n: number) => `the facts do not say the file list of ${mergeCount(n)} is complete`,
   fit: (n: number) =>
@@ -214,10 +215,65 @@ function countsOf(kinds: readonly MergeKind[], unresolved: boolean) {
   };
 }
 
+/**
+ * The merge facts as a source of a page's numbers: `observedAt` and `reason` as `surfaceSource`
+ * gives them for the last kept read, `version` the opaque identifier of the publication the kept
+ * answers over the window come from, and `publishedAt` that publication's own time (`run_at`).
+ * When those answers come from more than one publication, `version` is the newest one,
+ * `publishedAt` the oldest one's time, and `reason` says so with both times. Both are null when
+ * no read is kept or no kept answer over the window names a publication. In the second case
+ * `reason` also says why: each experiment with no ID the read takes or no answer over the window,
+ * and each answer over the window that does not agree with itself or holds no row.
+ */
+export interface MergesSource extends SurfaceSource {
+  version: string | null;
+  publishedAt: string | null;
+}
+
 /** The merges of a window as `readMerges` reads them, with the age of the merge facts. */
 export interface MergesRead {
   delivered: Delivered;
-  source: ExperimentSource;
+  source: MergesSource;
+}
+
+interface Publication {
+  version: string;
+  runAt: number;
+}
+
+function sourceOf(
+  db: Database,
+  generation: string,
+  publications: readonly Publication[],
+  unpublished: readonly string[]
+): MergesSource {
+  const kept = surfaceSource(surfacePreparation(db, mergeFactsSurface), generation);
+  const distinct = [
+    ...new Map(publications.map((each) => [`${each.runAt} ${each.version}`, each])).values(),
+  ].sort((a, b) => a.runAt - b.runAt || a.version.localeCompare(b.version));
+  const oldest = distinct[0];
+  const newest = distinct.at(-1);
+  if (kept.observedAt === null) return { ...kept, version: null, publishedAt: null };
+  if (oldest === undefined || newest === undefined) {
+    const why = unpublished.length === 0 ? "no answer over it was read" : unpublished.join("; ");
+    const cause = `no publication of the merge facts is held for the window: ${why}`;
+    return {
+      observedAt: kept.observedAt,
+      version: null,
+      publishedAt: null,
+      reason: [kept.reason, cause].filter((part) => part !== null).join("; "),
+    };
+  }
+  const mixed =
+    distinct.length > 1
+      ? `the merges of the window come from ${distinct.length} publications of the merge facts, published from ${time(oldest.runAt)} to ${time(newest.runAt)}: the time shown is the oldest one's, and the version is the newest one`
+      : null;
+  return {
+    observedAt: kept.observedAt,
+    version: newest.version,
+    publishedAt: iso(oldest.runAt),
+    reason: [kept.reason, mixed, ...unpublished].filter((part) => part !== null).join("; ") || null,
+  };
 }
 
 function readGap(db: Database, project: string | undefined): string | null {
@@ -245,11 +301,19 @@ function sourcesOf(sources: Iterable<Source>): Source[] {
   );
 }
 
+export const rejectedMergePieceReason = {
+  empty: "holds no row",
+  inconsistent: "does not agree with itself",
+} as const;
+
 function coverageOf(db: Database, ids: readonly string[], from: number, to: number) {
   const reasons: string[] = [];
   const sources: Source[] = [];
+  const publications: Publication[] = [];
+  const unpublished: string[] = [];
   const readsOf = db.query<ReadRow, [string]>(
-    `SELECT requested_since AS since, requested_until AS until, consistent, run_key AS runKey, version
+    `SELECT requested_since AS since, requested_until AS until, consistent, run_key AS runKey,
+       version, run_at AS runAt
      FROM experiment_merge_reads WHERE experiment_id = ? ORDER BY requested_since`
   );
   const sourcesOfAnswers = db.query<SourceRow, [string]>(
@@ -267,6 +331,15 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
   );
   for (const id of ids) {
     const reads = readsOf.all(id);
+    const over = reads.filter((read) => read.since < to && read.until > from);
+    for (const { since, until, consistent, version, runAt } of over)
+      if (consistent === 1 && version !== null && runAt !== null)
+        publications.push({ version, runAt });
+      else
+        unpublished.push(
+          `the answer for ${id} over ${time(since)} to ${time(until)} ${rejectedMergePieceReason[consistent === 1 ? "empty" : "inconsistent"]}`
+        );
+    if (over.length === 0) unpublished.push(`${id} has no answer over the window`);
     const first = reads[0];
     const last = reads.at(-1);
     if (first === undefined || last === undefined) {
@@ -279,7 +352,18 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
       );
       continue;
     }
-    const over = reads.filter((read) => read.since < to && read.until > from);
+    let through = from;
+    for (const read of reads) {
+      if (read.since > through || through >= to) break;
+      through = Math.max(through, read.until);
+    }
+    if (through < to) {
+      const resumed = reads.find((read) => read.since > through)?.since ?? to;
+      reasons.push(
+        `the merge facts of ${id} were not read for ${time(through)} to ${time(Math.min(resumed, to))}, inside the window`
+      );
+      continue;
+    }
     if (over.some((read) => read.consistent === 0)) {
       reasons.push(`the rows of one answer of the merge facts of ${id} do not agree`);
       continue;
@@ -304,6 +388,10 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
         continue;
       }
       for (const source of own) {
+        if (!Number.isSafeInteger(source.repositoryId) || source.repositoryId <= 0) {
+          reasons.push(`${answer} names ${source.repo} with no positive repository ID`);
+          continue;
+        }
         sources.push({ repo: source.repo, repositoryId: source.repositoryId, runKey });
         if (source.recorded === 0) {
           const registration =
@@ -330,6 +418,8 @@ function coverageOf(db: Database, ids: readonly string[], from: number, to: numb
   return {
     reason: reasons.length === 0 ? null : [...new Set(reasons)].join("; "),
     repositories: sourcesOf(sources),
+    publications,
+    unpublished,
   };
 }
 
@@ -365,27 +455,31 @@ function byRevision(facts: readonly FactRow[], kind: FactRow["kind"]) {
 
 /**
  * The merged pull requests linked to the experiments over the window [from, to), from the scoped
- * merge facts read alone, each by the framework's rule, with the age of the facts. The read is
- * asked for each experiment's ID as `experimentIdOf` gives it, in `project`. A merge is one merge
- * revision, (`repository_id`, `sha`), counted once whatever sources or experiments name it. The
- * merges are unknown, with the reason, when an experiment has no ID the read takes, the
+ * merge facts read alone, each by the framework's rule, with the age of the facts (`MergesSource`).
+ * The read is asked for each experiment's ID as `experimentIdOf` gives it, in `project`. A merge is
+ * one merge revision, (`repository_id`, `sha`), counted once whatever sources or experiments name
+ * it. The merges are unknown, with the reason, when an experiment has no ID the read takes, the
  * configuration names no project, the facts were never kept, or the read's answers do not cover
- * the window: an experiment was not read, its answers do not hold the window, an answer over the
- * window does not agree with itself or names no source, its answers name two publications or two
- * run keys, an answer over the window holds a merge or commit of a segment (repository ID,
- * repository and registration version) it recorded no coverage for, or a source of an answer over
- * the window is not complete over that answer's part of the window. A merge with no merge time,
- * or two, leaves them unknown too. A merge whose attribution the facts do not settle (one revision
- * with two pull requests or two times, or one pull request with two revisions, across every
- * segment, piece and experiment), or whose files are not complete or do not agree, is unknown and
- * leaves every count it would be in unknown. A commit of the window pushed outside a pull request
- * is never counted: a confirmed direct push that touches a proof file is listed in `commits`, with
- * its time where the facts give one, and a commit whose pull request is not resolved and that
- * touches a proof file, or may, leaves the proof counts of its day and of the window unknown.
+ * the window: an experiment was not read, its answers do not hold the window or leave a part of it
+ * unread between them, an answer over the window does not agree with itself or names no source,
+ * its answers name two publications or two run keys, an answer over the window names a source with
+ * no positive repository ID (as an older step could keep), holds a merge or commit of a segment
+ * (repository ID, repository and registration version) it recorded no coverage for, or has a
+ * source that is not complete over that answer's part of the window. A merge with no merge time,
+ * or two, leaves them unknown too, and so does a pull request that the facts give two merge
+ * revisions, across every segment, piece and experiment, one of them in the window, also where
+ * the facts give one of those revisions another pull request too: when it merged is not known. A
+ * merge whose pull request the facts do not settle (one revision with two pull requests or none),
+ * or whose files are not complete or do not agree, is unknown and leaves every count it would be
+ * in unknown. A commit of the window pushed outside a pull request is never counted: a confirmed
+ * direct push that touches a proof file is listed in `commits`, with its time where the facts give
+ * one, and a commit whose pull request is not resolved and that touches a proof file, or may,
+ * leaves the proof counts of its day and of the window unknown.
+ * A saved merge without either its candidates or a resolved pull request number leaves the
+ * count unknown when it could share a pull request with another revision of its repository.
  * `repositories` lists each source of an answer over the window and the source of each listed
- * direct push. Each kept row's repository ID and run key are taken as given: the merge facts
- * model (`mergeFactsMigrations`) keeps only rows that name a positive repository ID under an
- * answer whose run key is not empty.
+ * direct push. The run key of each kept answer is taken as given: the merge facts model
+ * (`mergeFactsMigrations`) keeps only answers whose run key is not empty.
  */
 export function readMerges(
   db: Database,
@@ -395,12 +489,16 @@ export function readMerges(
   generation: string,
   project: string | undefined
 ): MergesRead {
-  const source = surfaceSource(surfacePreparation(db, mergeFactsSurface), generation);
   const chosen = experiments.map((id) => experimentIdOf(db, id));
   const ids = chosen.flatMap((choice) =>
     choice.experimentId === null ? [] : [choice.experimentId]
   );
   const coverage = coverageOf(db, ids, from, to);
+  const noId = chosen.flatMap((choice) => (choice.experimentId === null ? [choice.reason] : []));
+  const source = sourceOf(db, generation, coverage.publications, [
+    ...noId,
+    ...coverage.unpublished,
+  ]);
   const unknownMerges = (reason: string): MergesRead => ({
     delivered: {
       rule: deliveredRule,
@@ -416,7 +514,6 @@ export function readMerges(
     },
     source,
   });
-  const noId = chosen.flatMap((choice) => (choice.experimentId === null ? [choice.reason] : []));
   const gap = readGap(db, project) ?? coverage.reason;
   const reasons = [...noId, ...(gap === null ? [] : [gap])];
   if (reasons.length > 0) return unknownMerges(reasons.join("; "));
@@ -427,7 +524,9 @@ export function readMerges(
       `SELECT f.experiment_id AS experimentId, f.requested_since AS since, f.segment, f.sha,
          f.kind, f.repository_id AS repositoryId, f.repo, r.run_key AS runKey, f.number,
          f.merged_at AS mergedAt, f.attribution, f.pr_state AS prState,
-         f.committed_at AS committedAt, f.evidence
+         f.committed_at AS committedAt, f.evidence,
+         coalesce(f.candidate_numbers, iif(f.number > 0, json_array(f.number), NULL))
+           AS candidateNumbers
        FROM experiment_merge_facts f
        JOIN experiment_merge_reads r USING (experiment_id, requested_since)
        WHERE f.experiment_id IN (SELECT value FROM json_each($ids))
@@ -458,12 +557,53 @@ export function readMerges(
     return unknownMerges(
       `${plural(undated, "merge of the experiments has", "merges of the experiments have")} no merge time, or two different merge times, so the merges of no period can be counted`
     );
-  const revisionsOfPull = new Map<string, number>();
-  for (const { group, number } of revisions)
-    if (number !== null) {
-      const key = JSON.stringify([group[0].repositoryId, number]);
-      revisionsOfPull.set(key, (revisionsOfPull.get(key) ?? 0) + 1);
+  const revisionsOfPull = new Map<string, { name: string; revisions: number; inWindow: boolean }>();
+  const revisionsOfRepository = new Map<
+    number,
+    { revisions: number; inWindow: boolean; missingCandidates: string | null }
+  >();
+  for (const { group, mergedAt } of revisions) {
+    const { repositoryId, repo } = group[0];
+    const inWindow = mergedAt !== null && mergedAt >= from && mergedAt < to;
+    const candidates = new Set(
+      group.flatMap(({ candidateNumbers }) => JSON.parse(candidateNumbers ?? "[]") as number[])
+    );
+    const missing = group.find((fact) => fact.candidateNumbers === null);
+    if (candidates.size > 0 || missing !== undefined) {
+      const repository = revisionsOfRepository.get(repositoryId) ?? {
+        revisions: 0,
+        inWindow: false,
+        missingCandidates: null,
+      };
+      repository.revisions += 1;
+      repository.inWindow ||= inWindow;
+      repository.missingCandidates ??= missing?.repo ?? null;
+      revisionsOfRepository.set(repositoryId, repository);
     }
+    for (const number of candidates) {
+      const key = JSON.stringify([repositoryId, number]);
+      const pull = revisionsOfPull.get(key) ?? {
+        name: `${repo}#${number}`,
+        revisions: 0,
+        inWindow: false,
+      };
+      pull.revisions += 1;
+      pull.inWindow ||= inWindow;
+      revisionsOfPull.set(key, pull);
+    }
+  }
+  const twice = [...revisionsOfPull.values()].filter((pull) => pull.revisions > 1 && pull.inWindow);
+  if (twice.length > 0)
+    return unknownMerges(
+      `${plural(twice.length, "pull request has", "pull requests have")} more than one merge commit in the merge facts (${twice.map((pull) => pull.name).join(", ")}), so when ${twice.length === 1 ? "it" : "they"} merged is not known and the merges of the window cannot be counted`
+    );
+  const incomplete = [...revisionsOfRepository.values()].flatMap((repository) =>
+    repository.revisions > 1 && repository.inWindow ? (repository.missingCandidates ?? []) : []
+  );
+  if (incomplete.length > 0)
+    return unknownMerges(
+      `The merge count for this window needs a fresh read for ${incomplete.join(", ")} because the saved pull request attribution is incomplete.`
+    );
 
   const gaps = new Map<Gap, number>();
   const counted = (gap: Gap | null) => {
@@ -473,9 +613,7 @@ export function readMerges(
     .filter(({ mergedAt }) => mergedAt !== null && mergedAt >= from && mergedAt < to)
     .map(({ group, number, mergedAt, matched }) => {
       const [fact] = group;
-      const single =
-        matched && (revisionsOfPull.get(JSON.stringify([fact.repositoryId, number])) ?? 0) === 1;
-      const { kind, gap } = single
+      const { kind, gap } = matched
         ? agreedKind(group, files)
         : { kind: "unknown" as const, gap: "attribution" as const };
       counted(gap);

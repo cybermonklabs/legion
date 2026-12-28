@@ -9,8 +9,10 @@ import {
 import type { Selection } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
 import {
+  ago,
   coverageDetail,
   fixture,
+  gradesUnavailable,
   hour,
   mergesNotRead,
   reasons,
@@ -22,7 +24,7 @@ import {
   sourceNames,
 } from "./page.fixture";
 
-const { render, waitFor } = await registerDom("http://activity.test/experiment");
+const { fireEvent, render, waitFor, within } = await registerDom("http://activity.test/experiment");
 // React DOM checks for a document when it loads, so the page loads after the DOM.
 const { default: surface, ExperimentPage } = await import("./index");
 
@@ -189,8 +191,11 @@ test("an unknown figure for each proof says it is unknown, with its reason", () 
   ).toEqual([true, true]);
 });
 
-test("the sources the merges were read from show with their repository ID and run key, whether the merges are unknown, known or zero", () => {
-  const source = { repo: "acme/linux-proofs", repositoryId: 902216, runKey: "pt-launch-4" };
+test("each source the merges were read from shows with its repository ID and run key, apart from the next source, whether the merges are unknown, known or zero", () => {
+  const one = { repo: "acme/linux-proofs", repositoryId: 902216, runKey: "pt-launch-4" };
+  const two = { repo: "acme/linux-exp-pine-two", repositoryId: 902215, runKey: "pt-launch-7" };
+  const own = (text: string, source: typeof one) =>
+    [String(source.repositoryId), source.runKey].map((part) => text.includes(part));
   const zero = fixture();
   zero.delivered = {
     ...zero.delivered,
@@ -203,17 +208,22 @@ test("the sources the merges were read from show with their repository ID and ru
     commits: [],
   };
   const shown = [fixture({ mergesUnknown: true }), fixture(), zero].map((experiment) => {
-    experiment.delivered.repositories = [source];
-    const text = page(experiment).mergesText ?? "";
-    return [source.repo, String(source.repositoryId), source.runKey].map((part) =>
-      text.includes(part)
-    );
+    experiment.delivered.repositories = [one, two];
+    const line =
+      (page(experiment).mergesText ?? "")
+        .split("\n")
+        .find((text) => text.includes(one.repo) && text.includes(two.repo)) ?? "";
+    const start = line.indexOf(two.repo);
+    const first = line.slice(line.indexOf(one.repo), start);
+    return {
+      first: own(first, one),
+      second: own(line.slice(start), two),
+      apart: /\s/.test(first.slice(first.indexOf(one.runKey) + one.runKey.length)),
+    };
   });
-  expect(shown).toEqual([
-    [true, true, true],
-    [true, true, true],
-    [true, true, true],
-  ]);
+  expect(shown).toEqual(
+    [0, 1, 2].map(() => ({ first: [true, true], second: [true, true], apart: true }))
+  );
 });
 
 const divisorOf = (text = "") =>
@@ -247,7 +257,7 @@ test("with a merge in the window's first hour, both per-proof figures name and u
 });
 
 test("each per-proof figure names its total and divisor when it is unknown, and the cost figure names its cost state: not read yet, read only in part, a host whose calls were not read, unpriced calls, or sessions with tool calls and no model call; or the merges' reason", () => {
-  const host = "legion-vlx";
+  const host = "fixture-host.example.invalid";
   const withCost = (cost: NonNullable<Experiment["cost"]>, usdReason: string) => {
     const experiment = fixture({ perProof: { usd: null, usdReason } });
     experiment.cost = cost;
@@ -263,11 +273,9 @@ test("each per-proof figure names its total and divisor when it is unknown, and 
       experiment: fixture({
         toolsState: "notRead",
         unreadHosts: [host],
-        perProof: {
-          usdReason: `tool time and model cost miss a host whose calls were not read: ${host}`,
-        },
+        perProof: { usdReason: `the calls archive is missing an import for ${host}` },
       }),
-      words: ["a host whose calls were not read", host],
+      words: [`the calls archive is missing an import for ${host}`],
     },
     {
       experiment: withCost(
@@ -359,40 +367,59 @@ test("zero and unknown counts use the framework's words: a covered window with n
   }
 });
 
-test("an unregistered grade holds its reason in its own row, and no cell of that row is blank", () => {
-  const reason = "this grade's run is not admitted in this test";
+test("an answer that still carries a grade from an earlier saved read shows none of its figures, only that the scoped grades are unavailable and why", () => {
+  const experiment = fixture();
+  const saved = { functions: 7311, proofs: 7329, links: 7318, points: 7347 };
+  experiment.graded = {
+    repositories: [
+      {
+        repo: "acme/oak-three",
+        before: null,
+        grades: [
+          {
+            commit: "f0e1d2c3b4",
+            pushedAt: "2026-12-22T10:00:00.000Z",
+            gradedAt: "2026-12-22T11:00:00.000Z",
+            ...saved,
+            reason: null,
+          },
+        ],
+        added: {
+          functions: 7303,
+          points: 7307,
+          from: "2026-12-20T00:00:00.000Z",
+          through: "2026-12-22T10:00:00.000Z",
+          coversWindow: true,
+        },
+      },
+    ],
+    functionsAdded: 7303,
+    pointsAdded: 7307,
+    coversWindow: true,
+    reason: gradesUnavailable,
+  };
   const view = render(
-    createElement(ExperimentPage, { experiment: fixture({ unregisteredGrade: reason }) })
+    createElement(ExperimentPage, { experiment: experimentSchema.parse(experiment) })
   );
   const section = view.container.querySelector("[aria-labelledby='experiment-graded']");
-  const header = section?.querySelector("p.font-medium")?.textContent ?? "";
-  const cells = [...(section?.querySelectorAll("tbody tr:first-child td") ?? [])].map(
-    (td) => td.textContent ?? ""
-  );
+  const text = section?.textContent ?? "";
+  const shown = {
+    section: section !== null,
+    figures: [...Object.values(saved), 7303, 7307].map(String).filter((n) => text.includes(n)),
+    repository: text.includes("oak-three"),
+    commit: text.includes("f0e1d2c3"),
+    table: Boolean(section?.querySelector("table")),
+    reason: text.includes(gradesUnavailable),
+  };
   view.unmount();
-  expect(header).not.toMatch(/:\s*,/);
-  expect(cells.filter((cell) => cell.includes(reason))).toHaveLength(1);
-  expect(cells.filter((cell) => cell.trim() === "")).toEqual([]);
-});
-
-test("each grade shows its proof and link counts beside its function and point counts", () => {
-  const view = render(createElement(ExperimentPage, { experiment: fixture() }));
-  const section = view.container.querySelector("[aria-labelledby='experiment-graded']");
-  const headers = [...(section?.querySelectorAll("thead th") ?? [])].map(
-    (th) => th.textContent ?? ""
-  );
-  const cells = [...(section?.querySelectorAll("tbody tr:first-child td") ?? [])].map(
-    (td) => td.textContent ?? ""
-  );
-  view.unmount();
-  const under = (word: string) =>
-    cells[headers.findIndex((header) => new RegExp(`^${word}s?$`, "i").test(header))];
-  expect({
-    proofs: under("proof"),
-    links: under("link"),
-    functions: under("function"),
-    points: under("point"),
-  }).toEqual({ proofs: "120", links: "118", functions: "117", points: "9" });
+  expect(shown).toEqual({
+    section: true,
+    figures: [],
+    repository: false,
+    commit: false,
+    table: false,
+    reason: true,
+  });
 });
 
 test("with no repository graded, the grade section still shows and says no scoped grade read yet, with its reason once", () => {
@@ -661,26 +688,28 @@ test("each source's age shows beside exactly the figures it feeds, and a source 
     }
 });
 
+function unmeasuredNotices(unmeasured: number | null) {
+  const covered = besides(fixture({ unmeasured: 0 }));
+  return [...besides(fixture({ unmeasured }))]
+    .flatMap(([part, text]) => {
+      const original = (covered.get(part) ?? "").split("\n");
+      const added = text.split("\n").filter((line) => line.trim() && !original.includes(line));
+      return added.length === 0 ? [] : [{ part, added }];
+    })
+    .sort((left, right) => (left.part < right.part ? -1 : 1));
+}
+
 test("sessions whose work is not measured are counted beside exactly the figures the sessions source feeds", () => {
-  const shown = besides(fixture({ unmeasured: 7 }));
-  const named = [...shown]
-    .filter(([, text]) => text.includes("not measured"))
-    .map(([part]) => part)
-    .sort();
-  expect(named).toEqual(fedBy("sessions"));
-  for (const part of named) expect(shown.get(part)).toMatch(/\b7\b/);
+  const notices = unmeasuredNotices(7);
+  expect(notices.map(({ part }) => part)).toEqual(fedBy("sessions"));
+  for (const { added } of notices) expect(added).toEqual([expect.stringMatching(/\b7\b/)]);
   expect(page(fixture()).figures.get("Agent work")?.lines).toHaveLength(2);
 });
 
 test("sessions not measured that are unknown are named beside the same figures, with no count", () => {
-  const named = [...besides(fixture({ unmeasured: null }))]
-    .filter(([, text]) => text.includes("not measured"))
-    .map(([part]) => part)
-    .sort();
-  expect(named).toEqual(fedBy("sessions"));
-  const lines = page(fixture({ unmeasured: null })).figures.get("Agent work")?.lines ?? [];
-  expect(lines).toHaveLength(3);
-  expect(lines[2]).not.toMatch(/\d/);
+  const notices = unmeasuredNotices(null);
+  expect(notices.map(({ part }) => part)).toEqual(fedBy("sessions"));
+  for (const { added } of notices) expect(added).toEqual([expect.stringMatching(/^\D+$/)]);
 });
 
 test("the page shows the coverage of the read", () => {
@@ -722,49 +751,46 @@ test("while the calls are read only in part, the model cost figure says so, from
   }).toEqual({ partial: ["read only in part", "23 Dec, 03:00", "25 Dec, 18:00"], notRead: true });
 });
 
-test("when the calls of a host of the window's sessions were not read, the model cost figure and the tool section name each such host, and do not say not read yet", () => {
-  const cases = [
-    { hosts: ["legion-vlx", "box-2"], words: "hosts whose calls were not read" },
-    { hosts: ["legion-vlx"], words: "a host whose calls were not read" },
-  ];
-  const check = (text: string, hosts: string[], words: string) => ({
-    named: hosts.filter((host) => text.includes(host)),
-    words: text.includes(words),
-    notReadYet: text.includes("not read yet"),
-  });
-  expect(
-    cases.map(({ hosts, words }) => {
-      const experiment = fixture({ toolsState: "notRead", unreadHosts: hosts });
-      const view = render(createElement(ExperimentPage, { experiment }));
-      const section =
-        view.container.querySelector("[aria-labelledby='experiment-tools']")?.textContent ?? "";
-      view.unmount();
-      const figure = page(experiment).figures.get("Model cost")?.text ?? "";
-      return {
-        hosts,
-        cost: experiment.cost,
-        figure: check(figure, hosts, words),
-        section: check(section, hosts, words),
-      };
-    })
-  ).toEqual(
-    cases.map(({ hosts }) => ({
-      hosts,
-      cost: null,
-      figure: { named: hosts, words: true, notReadYet: false },
-      section: { named: hosts, words: true, notReadYet: false },
-    }))
-  );
+test("unread hosts are identified beside unknown cost and tool time, with a reason distinct from no calls read", () => {
+  const hosts = ["fixture-host.example.invalid", "box-2", "box-3"];
+  const read = (unreadHosts: string[]) => {
+    const experiment = fixture({ toolsState: "notRead", unreadHosts });
+    const view = render(createElement(ExperimentPage, { experiment }));
+    const section = view.container.querySelector("[aria-labelledby='experiment-tools']");
+    const notice = [...(section?.children ?? [])].findLast(({ tagName }) => tagName === "P");
+    expect(section?.querySelector("table")).toBeNull();
+    view.unmount();
+    const figure = page(experiment).figures.get("Model cost");
+    expect(figure?.value).toBe("Unknown");
+    return [figure?.lines[1] ?? "", notice?.textContent ?? ""];
+  };
+  const never = read([]);
+  for (const detail of never) expect(detail).toMatch(/\S/);
+  for (const count of [1, 2]) {
+    const unread = hosts.slice(0, count);
+    const details = read(unread);
+    expect(details.map((text) => hosts.filter((host) => text.includes(host)))).toEqual([
+      unread,
+      unread,
+    ]);
+    for (const [index, detail] of details.entries()) {
+      const reason = count === 1 ? detail.replace(` (${unread[0]})`, "") : detail;
+      expect(reason.replace(/\.$/, "")).not.toBe(never[index]?.replace(/\.$/, ""));
+    }
+  }
 });
 
-function showSurface(selection: Selection) {
+function showSurface(
+  selection: Selection,
+  setSelection: (selection: Selection) => void = () => {}
+) {
   return render(
     createElement(
       QueryClientProvider,
       { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
       createElement(surface.Component, {
         selection,
-        setSelection: () => {},
+        setSelection,
         onWindowRead: () => {},
         queryParameters: new URLSearchParams(),
         setQueryParameters: () => {},
@@ -780,8 +806,11 @@ test("the page asks for whole UTC hours: a fixed window 19:09 to 01:37 is asked 
   const answer = fixture();
   answer.receipt.window = floored;
   const list = {
-    receipt: { ...answer.receipt, scope: { kind: "all" } },
-    experiments: [{ id: "wren-one", sessions: 4, repository: true }],
+    items: [{ id: "wren-one", sessions: 4, sessionsReason: null }],
+    total: 1,
+    limit: 50,
+    offset: 0,
+    window: floored,
   };
   const asked: URL[] = [];
   const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
@@ -903,7 +932,7 @@ test("an unresolved commit, with no merge of unknown kind, leaves the delivered 
 
 test("each per-proof figure shows the reason its own field gives, beside that figure only", () => {
   const workReason = "no work of the window's sessions is recorded";
-  const costReason = "the calls of host legion-vlx were not read";
+  const costReason = "the calls of host fixture-host.example.invalid were not read";
   const experiment = fixture();
   experiment.perProof = {
     workMs: null,
@@ -923,30 +952,494 @@ test("each per-proof figure shows the reason its own field gives, beside that fi
   }).toEqual({ workOwn: true, workOther: false, costOwn: true, costOther: false });
 });
 
-test("the chooser says of each experiment whose ID names no repository of its own that it has no grade repository, and of no other", async () => {
-  const answer = fixture();
-  const list = {
-    receipt: { ...answer.receipt, scope: { kind: "all" } },
-    experiments: [
-      { id: "linux-exp-wren-one", sessions: 9, repository: true },
-      { id: "wren-launch", sessions: 4, repository: false },
-    ],
-  };
-  const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
-    Object.assign(async () => Response.json(list), { preconnect: globalThis.fetch.preconnect })
+function roleRows(experiment: Experiment) {
+  const view = render(createElement(ExperimentPage, { experiment }));
+  const table = view.container.querySelector("[aria-labelledby='experiment-roles'] table");
+  const headers = [...(table?.querySelectorAll("thead tr:last-child th") ?? [])].map(
+    (th) => th.textContent ?? ""
   );
+  const rows = [...(table?.querySelectorAll("tbody tr") ?? [])].map((row) => {
+    const cells = [...row.children].flatMap((cell) =>
+      Array<string>(Number(cell.getAttribute("colspan") ?? 1)).fill(linesOf(cell))
+    );
+    return {
+      text: row.textContent ?? "",
+      cell: Object.fromEntries(headers.map((header, index) => [header, cells[index] ?? ""])),
+    };
+  });
+  const tools =
+    view.container.querySelector("[aria-labelledby='experiment-tools']")?.textContent ?? "";
+  view.unmount();
+  return {
+    role: (name: string) => rows.find((row) => row.cell.Role === name)?.cell ?? {},
+    session: (id: string) => rows.find((row) => row.text.includes(id))?.cell ?? {},
+    tools,
+  };
+}
+
+function withSecondRole(experiment: Experiment) {
+  const [prover] = experiment.roles;
+  if (!prover) throw new Error("The fixture has no role.");
+  const planner = {
+    ...prover,
+    role: "planner",
+    parts: prover.parts && { ...prover.parts, work: 2 * hour },
+    usd: 7,
+    top: prover.top.map((session) => ({
+      ...session,
+      sessionId: "s-2",
+      title: null,
+      role: "planner",
+      usd: 3,
+    })),
+  };
+  prover.top = prover.top.map((session) => ({ ...session, title: null }));
+  experiment.roles = [prover, planner];
+  return prover;
+}
+
+const firstLine = (text = "") => text.split("\n")[0];
+
+test("the model cost card and the cost per delivered proof card each show unknown with their own cause beside them, for missing records and for unpriced calls alike", () => {
+  const cases = [
+    {
+      cost: {
+        usd: null,
+        usdReason: "fixture cause: member s-7 has no tool or model record",
+        unpriced: 0,
+        uncosted: 1,
+      },
+      perProof: "fixture cause: the window's cost is unknown, see member s-7",
+    },
+    {
+      cost: {
+        usd: null,
+        usdReason: "fixture cause: 3 calls of the window carry no price",
+        unpriced: 3,
+        uncosted: 0,
+      },
+      perProof: "fixture cause: the window's cost is unknown, see its unpriced calls",
+    },
+  ];
+  const shown = cases.map(({ cost, perProof }) => {
+    const experiment = fixture({ perProof: { usd: null, usdReason: perProof } });
+    experiment.cost = cost;
+    const { figures } = page(experiment);
+    const every = cases.flatMap((other) => [other.cost.usdReason, other.perProof]);
+    const card = (label: string) => ({
+      value: figures.get(label)?.value,
+      reasons: every.filter((reason) => figures.get(label)?.text.includes(reason)),
+      dollars: figures.get(label)?.text.includes("$"),
+    });
+    return { total: card("Model cost"), perProof: card("Cost per delivered proof") };
+  });
+  expect(shown).toEqual(
+    cases.map(({ cost, perProof }) => ({
+      total: { value: "Unknown", reasons: [cost.usdReason], dollars: false },
+      perProof: { value: "Unknown", reasons: [perProof], dollars: false },
+    }))
+  );
+});
+
+test("an unknown role cost, session cost and outside cost each show unknown with their own cause in their own place, and known ones show their amount with no cause", () => {
+  const causes = {
+    role: "fixture cause: a prover session has calls and no model call",
+    session: "fixture cause: session s-1 has calls with no price",
+    others: "fixture cause: an outside session has calls with no price",
+  };
+  const experiment = fixture();
+  const prover = withSecondRole(experiment);
+  prover.usd = null;
+  prover.usdReason = causes.role;
+  prover.top = prover.top.map((session) => ({ ...session, usd: null, usdReason: causes.session }));
+  if (experiment.others) {
+    experiment.others.usd = null;
+    experiment.others.usdReason = causes.others;
+  }
+  const shown = roleRows(experimentSchema.parse(experiment));
+  const named = (text = "") =>
+    Object.values(causes).filter((cause) => text.toLowerCase().includes(cause.toLowerCase()));
+  const cell = (text = "") => ({ value: firstLine(text), causes: named(text) });
+  expect({
+    role: cell(shown.role("prover").Cost),
+    session: cell(shown.session("s-1").Cost),
+    others: { causes: named(shown.tools), dollars: shown.tools.includes("$") },
+    knownRole: cell(shown.role("planner").Cost),
+    knownSession: cell(shown.session("s-2").Cost),
+    knownOthers: roleRows(fixture()).tools.includes("$6"),
+  }).toEqual({
+    role: { value: "Unknown", causes: [causes.role] },
+    session: { value: "Unknown", causes: [causes.session] },
+    others: { causes: [causes.others], dollars: false },
+    knownRole: { value: "$7", causes: [] },
+    knownSession: { value: "$3", causes: [] },
+    knownOthers: true,
+  });
+});
+
+test("unknown agent work, role work and session work each show unknown with their own cause at the value, and a known role beside them keeps its hours", () => {
+  const causes = {
+    total: "fixture cause: session s-3 is certified for 1 h of its 2 h in the window",
+    perProof: "fixture cause: the work per proof waits for the window's work",
+    role: "fixture cause: a prover session is certified for part of its time",
+    session: "fixture cause: session s-1 is certified for part of its time",
+  };
+  const experiment = fixture({ perProof: { workMs: null, workMsReason: causes.perProof } });
+  const prover = withSecondRole(experiment);
+  experiment.total.parts = null;
+  experiment.total.workMsReason = causes.total;
+  prover.parts = null;
+  prover.workMsReason = causes.role;
+  prover.top = prover.top.map((session) => ({
+    ...session,
+    workMs: null,
+    workMsReason: causes.session,
+  }));
+  const parsed = experimentSchema.parse(experiment);
+  const { figures } = page(parsed);
+  const shown = roleRows(parsed);
+  const named = (text = "") =>
+    Object.values(causes).filter((cause) => text.toLowerCase().includes(cause.toLowerCase()));
+  expect({
+    total: {
+      value: figures.get("Agent work")?.value,
+      causes: named(figures.get("Agent work")?.text),
+    },
+    perProof: named(figures.get("Work per delivered proof")?.text),
+    role: { value: firstLine(shown.role("prover").Work), causes: named(shown.role("prover").Work) },
+    session: {
+      value: firstLine(shown.session("s-1").Work),
+      causes: named(shown.session("s-1").Work),
+    },
+    knownRole: { value: shown.role("planner").Work, causes: named(shown.role("planner").Work) },
+  }).toEqual({
+    total: { value: "Unknown", causes: [causes.total] },
+    perProof: [causes.perProof],
+    role: { value: "Unknown", causes: [causes.role] },
+    session: { value: "Unknown", causes: [causes.session] },
+    knownRole: { value: "2 h", causes: [] },
+  });
+});
+
+test("the role work cell names its unmeasured sessions without changing a covered role's work", () => {
+  const experiment = fixture({ unmeasured: 2 });
+  const prover = withSecondRole(experiment);
+  const planner = experiment.roles[1];
+  if (!planner?.parts) throw new Error("The planner fixture has no measured work.");
+  planner.unmeasured = 0;
+  planner.parts.work = 0;
+
+  const shown = roleRows(experimentSchema.parse(experiment));
+  const [work, note = ""] = (shown.role("prover").Work ?? "").split("\n");
+  expect(work).toBe("22.5 h");
+  expect(note).toMatch(/\b2\b/);
+  prover.unmeasured = 3;
+  const updated = roleRows(experimentSchema.parse(experiment));
+  const [sameWork, changedNotice = ""] = (updated.role("prover").Work ?? "").split("\n");
+  expect(sameWork).toBe(work);
+  expect(changedNotice).toMatch(/\b3\b/);
+  expect(changedNotice).not.toMatch(/\b2\b/);
+  expect(shown.role("planner").Work).toBe("0 h");
+  prover.unmeasured = null;
+  const unknown = roleRows(experimentSchema.parse(experiment));
+  const [keptWork, unknownNotice = ""] = (unknown.role("prover").Work ?? "").split("\n");
+  expect(keptWork).toBe(work);
+  expect(unknownNotice).toMatch(/^\D+$/);
+  expect(unknown.role("planner").Work).toBe("0 h");
+});
+
+test("a known agent work with a cause shows the hours and the cause beside them, and does not call them unknown", () => {
+  const cause = "fixture cause: 1 h of session s-3 is outside its certified time";
+  const experiment = fixture();
+  experiment.total.workMsReason = cause;
+  const figure = page(experiment).figures.get("Agent work");
+  expect({
+    value: figure?.value,
+    cause: figure?.text.toLowerCase().includes(cause.toLowerCase()),
+    unknown: /unknown/i.test(figure?.text ?? ""),
+  }).toEqual({
+    value: page(fixture()).figures.get("Agent work")?.value,
+    cause: true,
+    unknown: false,
+  });
+});
+
+test("a merge publication read again without error keeps its known counts and shows its own age beside exactly the figures the merges feed", () => {
+  const published = (publishedAt: string) => {
+    const experiment = fixture();
+    experiment.sources.merges = {
+      observedAt: ago(1),
+      version: "publication-7",
+      publishedAt,
+      reason: null,
+    };
+    return experimentSchema.parse(experiment);
+  };
+  const old = published(ago(190));
+  const recent = besides(published(ago(2)));
+  const shown = besides(old);
+  const { figures } = page(old);
+  expect({
+    proofs: figures.get("Delivered proofs")?.value,
+    merges: figures.get("Delivered proofs")?.lines.some((line) => /\b53 merges\b/.test(line)),
+    aged: [...shown.keys()].filter((part) => shown.get(part) !== recent.get(part)).sort(),
+  }).toEqual({ proofs: "9", merges: true, aged: fedBy("merges") });
+});
+
+test("a merge publication with no publication time shows that its age is unknown, with its reason, beside exactly the figures the merges feed", () => {
+  const reason = "fixture cause: the scope's two publications do not agree";
+  const experiment = fixture();
+  experiment.sources.merges = {
+    observedAt: ago(1),
+    version: "publication-7",
+    publishedAt: null,
+    reason,
+  };
+  const shown = besides(experimentSchema.parse(experiment));
+  expect(
+    [...shown]
+      .flatMap(([part, text]) =>
+        text
+          .split("\n")
+          .filter((line) => line.includes(reason))
+          .map((line) => [part, /\bunknown\b/i.test(line)] as const)
+      )
+      .sort(([a], [b]) => a.localeCompare(b))
+  ).toEqual(fedBy("merges").map((part) => [part, true] as const));
+});
+
+test("a merge scope of two recent publications shows the reason for its age once beside exactly the figures the merges feed, and one recent publication with no reason adds nothing", () => {
+  const reason =
+    "fixture cause: two publications serve this scope, and its age counts from the older";
+  const merges = (publishedAt: string | null, cause: string | null) => {
+    const experiment = fixture();
+    experiment.sources.merges = {
+      observedAt: ago(1),
+      version: "publication-9",
+      publishedAt,
+      reason: cause,
+    };
+    return besides(experimentSchema.parse(experiment));
+  };
+  const plain = besides(fixture());
+  const count = (shown: Map<string, string>) =>
+    [...shown]
+      .filter(([, text]) => text.includes(reason))
+      .map(([part, text]) => [part, text.split(reason).length - 1] as const)
+      .sort(([a], [b]) => a.localeCompare(b));
+  const once = fedBy("merges").map((part) => [part, 1] as const);
+  const single = merges(ago(4), null);
+  expect({
+    recent: count(merges(ago(4), reason)),
+    old: count(merges(ago(190), reason)),
+    unknownAge: count(merges(null, reason)),
+    single: [...single.keys()].filter((part) => single.get(part) !== plain.get(part)),
+    parts: [...single.keys()].sort(),
+  }).toEqual({
+    recent: once,
+    old: once,
+    unknownAge: once,
+    single: [],
+    parts: Object.keys(feeds).sort(),
+  });
+});
+
+type ListItem = { id: string; sessions: number | null; sessionsReason?: string | null };
+
+function serveList(answer: (url: URL) => Response) {
+  const asked: URL[] = [];
+  const spy = spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (input: string | URL | Request) => {
+        const url = new URL(String(input), location.href);
+        asked.push(url);
+        return answer(url);
+      },
+      { preconnect: globalThis.fetch.preconnect }
+    )
+  );
+  return { asked, spy };
+}
+
+function listOf(items: ListItem[], window: { from: string; to: string }) {
+  return (url: URL) => {
+    const limit = Number(url.searchParams.get("limit") ?? 50);
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+    return Response.json({
+      items: items.slice(offset, offset + limit),
+      total: items.length,
+      limit,
+      offset,
+      window,
+    });
+  };
+}
+
+const labelsOf = (root: Element) =>
+  [...root.querySelectorAll("li button")].map((button) => button.textContent ?? "");
+
+test("the chooser reaches every experiment of a list longer than one page, one page at a time, and chooses one from the last page", async () => {
+  const window = { from: "2026-12-21T01:00:00.000Z", to: "2026-12-22T01:00:00.000Z" };
+  const items = Array.from({ length: 120 }, (_, index) => ({
+    id: `exp-${String(index + 1).padStart(3, "0")}`,
+    sessions: 300 - index,
+    sessionsReason: null,
+  }));
+  const { asked, spy } = serveList(listOf(items, window));
+  const chosen: Selection[] = [];
+  try {
+    const view = showSurface({ scope: { kind: "all" }, window }, (selection) => {
+      chosen.push(selection);
+    });
+    const pages: string[][] = [];
+    await waitFor(() => expect(labelsOf(view.container)).toHaveLength(50));
+    pages.push(labelsOf(view.container));
+    for (const length of [50, 20]) {
+      fireEvent.click(within(view.container).getByRole("button", { name: /next/i }));
+      await waitFor(() => expect(labelsOf(view.container)[0]).not.toBe(pages.at(-1)?.[0]));
+      await waitFor(() => expect(labelsOf(view.container)).toHaveLength(length));
+      pages.push(labelsOf(view.container));
+    }
+    const next = within(view.container).queryByRole("button", { name: /next/i });
+    fireEvent.click(within(view.container).getByRole("button", { name: "exp-117" }));
+    view.unmount();
+    expect({
+      pages: pages.map((labels) => labels.length),
+      union: pages.flat().sort(),
+      offsets: asked.map((url) => url.searchParams.get("offset")),
+      limits: asked.every((url) => Number(url.searchParams.get("limit") ?? 50) <= 200),
+      lastNext: next === null || next.hasAttribute("disabled"),
+      chosen,
+    }).toEqual({
+      pages: [50, 50, 20],
+      union: items.map((item) => item.id),
+      offsets: ["0", "50", "100"],
+      limits: true,
+      lastNext: true,
+      chosen: [{ scope: { kind: "experiments", ids: ["exp-117"] }, window }],
+    });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("pages after a rolling first page keep the window that the first answer gives, back to the first page too, and no request has a bound off the whole UTC hour", async () => {
+  const window = { from: "2026-12-26T09:00:00.000Z", to: "2026-12-27T09:00:00.000Z" };
+  const items = Array.from({ length: 60 }, (_, index) => ({
+    id: `exp-${String(index + 1).padStart(3, "0")}`,
+    sessions: 90 - index,
+    sessionsReason: null,
+  }));
+  const { asked, spy } = serveList(listOf(items, window));
   try {
     const view = showSurface({ scope: { kind: "all" }, window: { hours: 24 } });
+    await waitFor(() => expect(labelsOf(view.container)).toHaveLength(50));
+    fireEvent.click(within(view.container).getByRole("button", { name: /next/i }));
+    await waitFor(() => expect(labelsOf(view.container)).toHaveLength(10));
+    fireEvent.click(within(view.container).getByRole("button", { name: /previous/i }));
+    await waitFor(() => expect(labelsOf(view.container)).toHaveLength(50));
+    const text = view.container.textContent ?? "";
+    view.unmount();
+    const bounds = asked.flatMap((url) =>
+      ["from", "to"].flatMap((key) => url.searchParams.getAll(key))
+    );
+    expect({
+      asked: asked.map((url) => ({
+        hours: url.searchParams.get("hours"),
+        from: url.searchParams.get("from"),
+        to: url.searchParams.get("to"),
+        offset: url.searchParams.get("offset"),
+      })),
+      offHour: bounds.filter((bound) => Date.parse(bound) % hour !== 0),
+      window: [text.includes("26 Dec, 09:00"), text.includes("27 Dec, 09:00")],
+    }).toEqual({
+      asked: [
+        { hours: "24", from: null, to: null, offset: "0" },
+        { hours: null, ...window, offset: "50" },
+        { hours: null, ...window, offset: "0" },
+      ],
+      offHour: [],
+      window: [true, true],
+    });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("an experiment whose session count is unknown shows the reason beside it, never a count, and no experiment is said to lack a grade repository", async () => {
+  const reason = "fixture cause: the members of exp-alder were read in part";
+  const window = { from: "2026-12-21T01:00:00.000Z", to: "2026-12-22T01:00:00.000Z" };
+  const { spy } = serveList(
+    listOf(
+      [
+        { id: "exp-alder", sessions: null, sessionsReason: reason },
+        { id: "exp-birch-launch", sessions: 4, sessionsReason: null },
+      ],
+      window
+    )
+  );
+  try {
+    const view = showSurface({ scope: { kind: "all" }, window });
     await waitFor(() => expect(view.container.querySelectorAll("li")).toHaveLength(2));
-    const items = [...view.container.querySelectorAll("li")].map((item) => item.textContent ?? "");
+    const rows = [...view.container.querySelectorAll("li")].map((item) => item.textContent ?? "");
     view.unmount();
     expect(
-      items.map((text) => [text.includes("wren-launch"), /\brepository\b/i.test(text)])
+      rows.map((text) => ({
+        reason: text.includes(reason),
+        count: text.replace(reason, "").match(/\d+/)?.[0] ?? null,
+        repository: /repository/i.test(text),
+      }))
     ).toEqual([
-      [false, false],
-      [true, true],
+      { reason: true, count: null, repository: false },
+      { reason: false, count: "4", repository: false },
     ]);
   } finally {
-    fetchSpy.mockRestore();
+    spy.mockRestore();
+  }
+});
+
+test("a list page past the end of a list that shrank says how many the list holds now and keeps the way back", async () => {
+  const window = { from: "2026-12-21T01:00:00.000Z", to: "2026-12-22T01:00:00.000Z" };
+  let items = Array.from({ length: 60 }, (_, index) => ({
+    id: `exp-${String(index + 1).padStart(3, "0")}`,
+    sessions: 500 + index,
+    sessionsReason: null,
+  }));
+  const { spy } = serveList((url) => listOf(items, window)(url));
+  try {
+    const view = showSurface({ scope: { kind: "all" }, window });
+    await waitFor(() => expect(labelsOf(view.container)).toHaveLength(50));
+    items = items.slice(0, 41);
+    fireEvent.click(within(view.container).getByRole("button", { name: /next/i }));
+    await waitFor(() => expect(view.container.textContent).toMatch(/\b41\b/));
+    const shown = {
+      labels: labelsOf(view.container),
+      back: within(view.container)
+        .getByRole("button", { name: /previous/i })
+        .hasAttribute("disabled"),
+    };
+    view.unmount();
+    expect(shown).toEqual({ labels: [], back: false });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("a list refused at a bound shows the server's reason", async () => {
+  const message = "fixture refusal: the window is longer than 168 hours";
+  const { spy } = serveList(() =>
+    Response.json({ error: { code: "INVALID_QUERY", message } }, { status: 400 })
+  );
+  try {
+    const view = showSurface({
+      scope: { kind: "all" },
+      window: { from: "2026-12-01T00:00:00.000Z", to: "2026-12-09T00:00:00.000Z" },
+    });
+    await waitFor(() =>
+      expect(within(view.container).getByRole("alert").textContent).toContain(message)
+    );
+    view.unmount();
+  } finally {
+    spy.mockRestore();
   }
 });

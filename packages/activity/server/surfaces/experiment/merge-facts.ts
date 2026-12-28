@@ -35,13 +35,16 @@ import { hourMs } from "./storage";
  * exact merge time; `unattributed` when its rows give no single positive number (none, two, or
  * one and none) or no merge time; and `times` when they give two merge times. The step writes no
  * `shas`, which the column still admits: the read finds a pull request that two merge commits
- * name. `number` is null for `unattributed`, and `merged_at` is null where the rows give no single
- * time.
+ * name. `number` is null where the rows give no single positive number, and `merged_at` is null
+ * where they give no single time.
+ * `candidate_numbers` holds all distinct positive pull request numbers the rows name, even
+ * when `number` is null. A null candidate list on a saved merge means it predates
+ * `experiment.010`, which adds the column without changing the saved answers.
  *
  * Every row of `experiment_merge_coverage` and `experiment_merge_facts` names a positive
  * `repository_id`, and the `run_key` of its answer is not empty, though the columns admit null:
- * the step keeps the rows of a consistent answer only, and `answerOf` is the one place that
- * checks both. The read (`readMerges`) relies on this and checks neither again.
+ * the step keeps the rows of a consistent answer only, and `answerOf` checks both. `readMerges`
+ * checks repository IDs again so an older model's rows cannot reach the response without one.
  *
  * `experiment_merge_files` holds the read's entries of each merge's or commit's files: `old_path`
  * and `new_path` (null for a side that does not exist), `status`, the placeholder counts
@@ -106,6 +109,13 @@ export const mergeFactsMigrations: readonly Migration[] = [
       ) STRICT;
       CREATE INDEX experiment_merge_files_commit
         ON experiment_merge_files (experiment_id, requested_since, segment, sha, kind);
+    `,
+  },
+  {
+    id: "experiment.010",
+    sql: `
+      ALTER TABLE experiment_merge_facts ADD COLUMN candidate_numbers TEXT
+        CHECK (candidate_numbers IS NULL OR json_type(candidate_numbers) = 'array');
     `,
   },
 ];
@@ -211,6 +221,7 @@ interface Fact {
   segment: string;
   kind: "merge" | "commit";
   number: number | null;
+  candidateNumbers: number[] | null;
   mergedAt: number | null;
   attribution: Attribution | null;
   prState: string | null;
@@ -264,6 +275,7 @@ function attribute(segment: string, rows: readonly FactRow[]): Fact[] {
       row,
       segment,
       kind: "merge" as const,
+      candidateNumbers: [...pulls].filter((pull) => pull !== null),
       prState: null,
       committedAt: null,
       ...evidenceOf(group),
@@ -286,6 +298,7 @@ function commitsOf(segment: string, rows: readonly FactRow[]): Fact[] {
       segment,
       kind: "commit",
       number: null,
+      candidateNumbers: null,
       mergedAt: null,
       attribution: null,
       prState: group.find((fact) => fact.prState !== "direct")?.prState ?? "direct",
@@ -369,8 +382,8 @@ function writeAnswers(db: Database, answers: readonly Answer[]) {
   const fact = db.query(
     `INSERT INTO experiment_merge_facts
        (experiment_id, requested_since, segment, sha, kind, repository_id, repo, number,
-        merged_at, attribution, pr_state, committed_at, evidence)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        merged_at, attribution, pr_state, committed_at, evidence, candidate_numbers)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   const file = db.query(
     `INSERT INTO experiment_merge_files
@@ -419,7 +432,8 @@ function writeAnswers(db: Database, answers: readonly Answer[]) {
         each.attribution,
         each.prState,
         each.committedAt,
-        each.evidence
+        each.evidence,
+        each.candidateNumbers === null ? null : JSON.stringify(each.candidateNumbers)
       );
       for (const entry of each.files)
         file.run(

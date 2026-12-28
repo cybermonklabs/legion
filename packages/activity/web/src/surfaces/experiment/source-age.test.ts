@@ -64,3 +64,81 @@ test("a receipt that states no limit shows no age for a source that was read", (
     )
   ).toBeNull();
 });
+
+const readNow = "2026-12-27T05:23:00.000Z";
+const readLong = "2026-12-27T02:16:00.000Z";
+
+test("a source ages from its publication time, also when it was read just now with no error", () => {
+  const published = {
+    observedAt: readNow,
+    version: "publication-7",
+    publishedAt: "2026-12-27T01:40:00.000Z",
+    reason: null,
+  };
+  const text = sourceAge(published, 600, now, "Merges");
+  expect({
+    clock: text?.includes("27 Dec, 01:40"),
+    minutes: word(226).test(text ?? ""),
+    readClock: text?.includes("27 Dec, 05:23"),
+  }).toEqual({ clock: true, minutes: true, readClock: false });
+  expect(
+    sourceAge({ ...published, publishedAt: "2026-12-27T05:20:00.000Z" }, 600, now, "Merges")
+  ).toBeNull();
+});
+
+test("a source whose publication time is null shows that its age is unknown, with its reason, and no age of its read", () => {
+  const reason = "the two saved publications of this scope disagree in this test";
+  for (const observedAt of [readLong, readNow]) {
+    const text = sourceAge({ observedAt, publishedAt: null, reason }, 600, now, "Merges");
+    expect({
+      observedAt,
+      label: text?.includes("Merges"),
+      unknown: /unknown/i.test(text ?? ""),
+      reason: text?.includes(reason),
+      readClock: /02:16|05:23/.test(text ?? ""),
+      readMinutes: word(190).test(text ?? ""),
+    }).toEqual({
+      observedAt,
+      label: true,
+      unknown: true,
+      reason: true,
+      readClock: false,
+      readMinutes: false,
+    });
+  }
+});
+
+test("a source from a server that sends no publication time ages from its read", () => {
+  const text = sourceAge({ observedAt: readLong, reason: null }, 600, now, "Merges");
+  expect([text?.includes("27 Dec, 02:16"), word(190).test(text ?? "")]).toEqual([true, true]);
+});
+
+test("a source with a publication time within the limit shows its reason once and no age, and nothing when it has no reason", () => {
+  const reason = "two publications in this test's scope, so the age counts from the older one";
+  const published = {
+    observedAt: readNow,
+    version: "publication-9",
+    publishedAt: "2026-12-27T05:18:00.000Z",
+    reason,
+  };
+  const shown = (text: string | null) => ({
+    label: text?.includes("Merges"),
+    reason: (text ?? "").split(reason).length - 1,
+    clock: /05:18|05:23/.test(text ?? ""),
+    minutes: word(7).test(text ?? ""),
+  });
+  expect(
+    [600, undefined].map((limit) => shown(sourceAge(published, limit, now, "Merges")))
+  ).toEqual([
+    { label: true, reason: 1, clock: false, minutes: false },
+    { label: true, reason: 1, clock: false, minutes: false },
+  ]);
+  expect(sourceAge({ ...published, reason: null }, 600, now, "Merges")).toBeNull();
+  expect(
+    [readLong, null].map(
+      (publishedAt) =>
+        (sourceAge({ ...published, publishedAt }, 600, now, "Merges") ?? "").split(reason).length -
+        1
+    )
+  ).toEqual([1, 1]);
+});

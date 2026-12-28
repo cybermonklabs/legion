@@ -179,6 +179,7 @@ The writer stores those sessions with their cause at publish, stamped with the g
 The receipt is complete only with no missing work or failed recovery read, no held load, and no import or invalidation above the classifier cut.
 Rows and totals mark a session incomplete when a recovery read fails, when it has no certified time, or when the window extends beyond its saved measurement.
 They also mark it incomplete when the window ends after certification and its last record is later than or within an hour of that time.
+A host with no confirmed transcript cutoff marks each selected session's work incomplete.
 Before publishing, the writer compares working hours on each closed UTC day for sessions that belong to the same project in both generations.
 The Timeline reports a warning when project hours fall by more than 0.1% or when a session loses all of its recorded hours for that day.
 The writer records the losing sessions and still publishes.

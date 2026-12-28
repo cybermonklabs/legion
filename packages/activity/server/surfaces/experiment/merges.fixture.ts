@@ -30,13 +30,13 @@ export const prepared = (
     reason,
   ]);
 
-export const segmentOf = (name: string, repositoryId: number, registration = "1") =>
+const segmentOf = (name: string, repositoryId: number | null, registration = "1") =>
   JSON.stringify([repositoryId, name, registration]);
 
 export interface Coverage {
   experiment?: string;
   coverageRepo?: string;
-  repositoryId?: number;
+  repositoryId?: number | null;
   since?: number;
   until?: number;
   consistent?: 0 | 1;
@@ -47,6 +47,7 @@ export interface Coverage {
   reason?: string | null;
   key?: string;
   version?: string;
+  runAt?: number;
 }
 
 export function covered(
@@ -65,6 +66,7 @@ export function covered(
     reason = null,
     key = runKey,
     version = "v1",
+    runAt = to,
   }: Coverage = {}
 ) {
   db.run(
@@ -78,7 +80,7 @@ export function covered(
       consistent,
       consistent ? key : null,
       consistent ? version : null,
-      consistent ? to : null,
+      consistent ? runAt : null,
     ]
   );
   if (consistent && row)
@@ -164,21 +166,21 @@ export const moved =
 export const renamed = moved("renamed");
 export const copied = moved("copied");
 
-export const hasProofSide = (files: readonly File[]) =>
+const hasProofSide = (files: readonly File[]) =>
   files.some((file) =>
     [file.oldPath, file.newPath].some(
       (path) => path?.split("/").at(-1) === "Proof.lean" && !path.startsWith("LinuxProof/")
     )
   );
 
-export interface Place {
+interface Place {
   experiment?: string;
   since?: number;
   factRepo?: string;
-  repositoryId?: number;
+  repositoryId?: number | null;
 }
 
-export function files(
+function files(
   db: Database,
   sha: string,
   kind: string,
@@ -233,8 +235,8 @@ export function merge(
   db.run(
     `INSERT INTO experiment_merge_facts
        (experiment_id, requested_since, segment, sha, kind, repository_id, repo, number,
-        merged_at, attribution, evidence)
-     VALUES (?, ?, ?, ?, 'merge', ?, ?, ?, ?, ?, ?)`,
+        merged_at, attribution, evidence, candidate_numbers)
+     VALUES (?, ?, ?, ?, 'merge', ?, ?, ?, ?, ?, ?, ?)`,
     [
       experiment,
       since,
@@ -246,6 +248,7 @@ export function merge(
       typeof mergedAt === "string" ? at(mergedAt) : mergedAt,
       attribution,
       evidence,
+      JSON.stringify(number === null ? [] : [number]),
     ]
   );
   files(db, sha, "merge", list, place);

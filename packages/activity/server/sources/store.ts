@@ -82,19 +82,38 @@ async function errorText(response: Response) {
 }
 
 /**
- * An answer with status 200 whose rows stop before the server's own count of them (`result_rows`
- * in `X-ClickHouse-Summary`). ClickHouse sends the whole answer only after the query ends
- * (`wait_end_of_query`), and our login throws on every overflow, so a short answer can come only
- * from something between us and the server that ended the stream early. It is never a result.
+ * An answer with status 200 that cannot show it is whole: it carries no server count of its rows
+ * (`result_rows` in `X-ClickHouse-Summary`; `expected` is then null and no row was read), or its
+ * rows stop before or run past that count. ClickHouse sends the whole answer, with the final count,
+ * only after the query ends (`wait_end_of_query`), and our login throws on every overflow, so a
+ * short or uncounted answer can come only from something between us and the server. It is never a
+ * result.
  */
 export class StoreIncompleteError extends Error {
+  readonly rowCountFailure: keyof typeof incompleteRowCountReason;
+
   constructor(
-    readonly expected: number,
+    readonly expected: number | null,
     readonly received: number
   ) {
-    super(`The activity store answer ended after ${received} of ${expected} rows.`);
+    const rowCountFailure =
+      expected === null ? "missing" : received > expected ? "surplus" : "short";
+    super(
+      rowCountFailure === "missing"
+        ? "The activity store answer carries no row count (result_rows in X-ClickHouse-Summary), so it cannot show that it is whole."
+        : rowCountFailure === "surplus"
+          ? `The activity store answer returned ${received} rows, more than the ${expected} announced.`
+          : `The activity store answer ended after ${received} of ${expected} rows.`
+    );
+    this.rowCountFailure = rowCountFailure;
   }
 }
+
+export const incompleteRowCountReason = {
+  missing: "answer had no row count",
+  short: "answer ended early",
+  surplus: "answer had more rows than announced",
+} as const;
 
 /**
  * A read the store's door refused (502, 503 or 504), or whose connection closed or was refused,
@@ -166,7 +185,9 @@ export function operatorCause(error: unknown): string {
     return `UnreadSessionsError (ClickHouse ${error.clickHouseCode}, ${sessions} session${sessions === 1 ? "" : "s"})`;
   }
   if (error instanceof StoreIncompleteError)
-    return `StoreIncompleteError (${error.received} of ${error.expected} rows)`;
+    return error.expected === null
+      ? "StoreIncompleteError (no row count)"
+      : `StoreIncompleteError (${error.received} of ${error.expected} rows)`;
   if (error instanceof StoreResponseError)
     return error.clickHouseCode === undefined
       ? `StoreResponseError (HTTP ${error.status})`
@@ -190,7 +211,7 @@ export function operatorCause(error: unknown): string {
 /** Identifies a store failure without exposing a response body or connection details. */
 export function recoveryFailureSummary(error: unknown) {
   const cause = error instanceof StoreUnavailableError ? error.cause : error;
-  if (cause instanceof StoreIncompleteError) return "answer ended early";
+  if (cause instanceof StoreIncompleteError) return incompleteRowCountReason[cause.rowCountFailure];
   if (cause instanceof StoreResponseError)
     return cause.clickHouseCode === undefined
       ? `HTTP ${cause.status}`
@@ -477,8 +498,12 @@ export function createReader(
           await errorText(response)
         );
       }
-      // The server's own count of the answer's rows, when the door passes it on (it does).
+      // The server's count of the answer's rows; an answer without one cannot show it is whole.
       const expected = resultRows(response.headers.get("X-ClickHouse-Summary"));
+      if (expected === undefined) {
+        await response.body.cancel().catch(() => undefined);
+        throw new StoreIncompleteError(null, 0);
+      }
       let received = 0;
       const reader = response.body.getReader();
       const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -507,8 +532,7 @@ export function createReader(
           yield decode(JSON.parse(pending));
         }
         signal.throwIfAborted();
-        if (expected !== undefined && received !== expected)
-          throw new StoreIncompleteError(expected, received);
+        if (received !== expected) throw new StoreIncompleteError(expected, received);
       } finally {
         await reader.cancel().catch(() => undefined);
       }

@@ -1,5 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import { StoreResponseError, StoreUnavailableError, UnreadIssuesError } from "../sources/store";
+import {
+  incompleteRowCountReason,
+  StoreIncompleteError,
+  StoreResponseError,
+  StoreUnavailableError,
+  UnreadIssuesError,
+} from "../sources/store";
 import type { MarkerRecord, Sources } from "../sources/types";
 import {
   openModel,
@@ -838,6 +844,21 @@ test("the note says since when and why the stage marks of a project are missing"
   expect(readFailureCause(new Error("The activity store identity request failed."))).toBe(
     "the read failed"
   );
+});
+
+test("the stage read uses the reason for each refused row count", () => {
+  const cases = [
+    [null, 0, "missing"],
+    [2, 1, "short"],
+    [0, 2, "surplus"],
+  ] as const;
+  const reasons = cases.map(([expected, received, cause]) => {
+    const reason = readFailureCause(new StoreIncompleteError(expected, received));
+    expect(reason).toBe(`the store's ${incompleteRowCountReason[cause]}`);
+    return reason;
+  });
+  expect(new Set(reasons).size).toBe(cases.length);
+  expect(reasons).not.toContain(readFailureCause(new Error("synthetic failure")));
 });
 
 test("after the store stops answering, the other projects are marked missing without a read", async () => {

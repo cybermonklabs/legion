@@ -7,6 +7,7 @@ import { start } from "./index";
 import { processRow } from "./process-row";
 import * as readPool from "./read-pool";
 import { childProcesses, serviceEntry, serviceSettings } from "./service.fixture";
+import { storeAnswer } from "./sources/store.fixture";
 import * as warm from "./warm";
 
 const temp = temporaryDirectories("activity-warm");
@@ -53,7 +54,7 @@ test("a stop during warm-up ends the read before the next chunk", async () => {
 
 /** Starts the service with a store that returns no rows. The caller stops both. */
 async function startWithStore(extra: Record<string, string> = {}) {
-  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+  const store = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => storeAnswer("") });
   const settings = { ...(await serviceSettings(await temp(), store.url)), ...extra };
   const service = await start(settings, await serviceEntry());
   return {

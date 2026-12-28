@@ -2,6 +2,7 @@ import type { Database } from "bun:sqlite";
 import assert from "node:assert/strict";
 import { type BoundParameters, recordSql } from "../../sources/sql-workload";
 import { createReader } from "../../sources/store";
+import { storeAnswer } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { checkinHistorySql, checkinWindowSql, windowSliceMs } from "./checkin/storage";
@@ -578,7 +579,7 @@ export async function runOverviewSqlFixture<T>(
           .split("\n")
           .filter((line) => line !== "")
           .map((line) => JSON.parse(line));
-        return new Response(ndjson);
+        return storeAnswer(ndjson);
       } catch (cause) {
         error ??= cause;
         return new Response("Fixture SQL failed", { status: 500 });
