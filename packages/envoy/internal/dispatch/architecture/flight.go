@@ -105,28 +105,56 @@ func (i *Importer) flight(ctx context.Context, project, repo string, claim *read
 	defer stop()
 	syncCtx, cancel := cmp.Or[clock.Clock](i.Clock, clock.Real()).WithTimeout(base, syncTimeout)
 	defer cancel()
+	var mark *personMark
 	if claim == nil {
 		defer i.Wake()
-		if claim, err = i.claimForPerson(syncCtx, project, repo); err != nil {
+		if mark, claim, err = i.claimForPerson(syncCtx, project, repo); err != nil {
 			return flight, err
 		}
+	}
+	for {
 		if claim == nil {
 			stored, loadErr := i.loadSourceByRepo(syncCtx, project, repo)
 			flight.source = stored.ArchitectureSource
 			return flight, loadErr
 		}
+		source, err := i.readClaimedSource(syncCtx, base, project, repo, flight, claim)
+		flight.source = source
+		if mark == nil || !storedNothing(err) {
+			return flight, err
+		}
+		if claim, err = i.awaitAnswer(syncCtx, mark); err != nil {
+			return flight, err
+		}
 	}
-	try, held := githubreads.Hold(syncCtx)
+}
+
+// storedNothing says a read ended with nothing stored because it no longer held the source when
+// it began or when it stored: a person's sync then waits for the answer that covers its mark.
+func storedNothing(err error) bool {
+	return errors.Is(err, errFenced) || errors.Is(err, errClaimLapsed) || errors.Is(err, errSourceMoved)
+}
+
+// readClaimedSource reads the source a claim holds and gives the claim back unless a store did. It
+// asks GitHub nothing unless readWindow finds the claim live, and every request it makes ends by
+// the window readWindow answers.
+func (i *Importer) readClaimedSource(ctx, base context.Context, project, repo string, flight *syncFlight, claim *readClaim) (model.ArchitectureSource, error) {
+	window, err := i.readWindow(ctx, claim)
+	if err != nil {
+		i.endClaim(claim, false)
+		return model.ArchitectureSource{}, err
+	}
+	readCtx, cancel := cmp.Or[clock.Clock](i.Clock, clock.Real()).WithTimeout(ctx, window)
+	defer cancel()
+	try, held := githubreads.Hold(readCtx)
 	source, err := i.syncOnce(try, base, project, repo, flight, claim)
 	if held.Reached() {
 		held.Keep()
 	} else {
 		held.Drop()
 	}
-	i.endClaim(claim, err != nil && i.owner.Err() == nil && !errors.Is(err, errFenced) &&
-		!errors.Is(err, errSourceMoved) && !errors.Is(err, ErrNoSource))
-	flight.source = source
-	return flight, err
+	i.endClaim(claim, err != nil && i.owner.Err() == nil && !storedNothing(err) && !errors.Is(err, ErrNoSource))
+	return source, err
 }
 
 func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, flight *syncFlight, claim *readClaim) (model.ArchitectureSource, error) {
@@ -143,7 +171,10 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return i.failed(ctx, parent, source, importErr, flight, nil, claim)
 	}
 	mapRepo := refs.RepoKey(source.Repo)
-	defaultBranch, authority := i.mapAuthority(ctx, token, owner, name, mapRepo, source.Branch)
+	defaultBranch, authority, importErr := i.mapAuthority(ctx, token, owner, name, mapRepo, source.Branch)
+	if importErr != nil {
+		return i.failed(ctx, parent, source, importErr, flight, nil, claim)
+	}
 	orphaned := false
 	if !authority && defaultBranch != "" {
 		imported, err := i.sourceImports(ctx, mapRepo, defaultBranch)

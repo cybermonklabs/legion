@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -413,6 +414,238 @@ func TestAwaitingBackgroundWritesWaitsForTheImportASaveStarts(t *testing.T) {
 	}
 	if got := imports(); got != 1 {
 		t.Fatalf("after awaitBackgroundWrites the import appended %d architecture events, want 1", got)
+	}
+}
+
+// movingArchitectureHead answers legion/arch's head lookups with head, and the trees and blobs of
+// each commit from files. It holds each tree read of holdAt until letGo, and sends every other
+// request to next.
+type movingArchitectureHead struct {
+	next    http.Handler
+	holdAt  string
+	files   map[string]map[string]string
+	reached chan struct{}
+	release chan struct{}
+	reach   sync.Once
+	let     sync.Once
+
+	mu    sync.Mutex
+	head  string
+	heads int
+}
+
+func newMovingArchitectureHead(t *testing.T, next http.Handler, head string, files map[string]map[string]string) *movingArchitectureHead {
+	t.Helper()
+	moving := &movingArchitectureHead{
+		next: next, holdAt: head, files: files, head: head,
+		reached: make(chan struct{}), release: make(chan struct{}),
+	}
+	t.Cleanup(moving.letGo)
+	return moving
+}
+
+func (m *movingArchitectureHead) moveHead(commit string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.head = commit
+}
+
+// headLookups counts the importer's lookups of the head (GET .../commits/main); a save's check of
+// the branch reads git/ref/heads and is not counted.
+func (m *movingArchitectureHead) headLookups() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.heads
+}
+
+func (m *movingArchitectureHead) letGo() { m.let.Do(func() { close(m.release) }) }
+
+func (m *movingArchitectureHead) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /repos/legion/arch/commits/{branch}", func(w http.ResponseWriter, r *http.Request) {
+		m.mu.Lock()
+		m.heads++
+		head := m.head
+		m.mu.Unlock()
+		w.Header().Set("Content-Type", "application/vnd.github.sha")
+		fmt.Fprint(w, head)
+	})
+	mux.HandleFunc("GET /repos/legion/arch/git/trees/{ref}", func(w http.ResponseWriter, r *http.Request) {
+		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
+		if commit == m.holdAt {
+			m.reach.Do(func() { close(m.reached) })
+			<-m.release
+		}
+		files := m.files[commit]
+		names := make([]string, 0, len(files))
+		for name := range files {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		digest := sha256.New()
+		for _, name := range names {
+			fmt.Fprintf(digest, "%s\x00%s\x00", name, files[name])
+		}
+		subSHA := "tree-" + hex.EncodeToString(digest.Sum(nil))[:12]
+		var tree map[string]any
+		if dir == ".dispatch" {
+			tree = map[string]any{"sha": "dispatch-" + subSHA, "truncated": false, "tree": []map[string]any{
+				{"path": "architecture", "mode": "040000", "type": "tree", "sha": subSHA},
+			}}
+		} else {
+			entries := []map[string]any{}
+			for _, name := range names {
+				entries = append(entries, map[string]any{
+					"path": name, "mode": "100644", "type": "blob", "sha": commit + "." + name, "size": len(files[name]),
+				})
+			}
+			tree = map[string]any{"sha": subSHA, "truncated": false, "tree": entries}
+		}
+		if err := json.NewEncoder(w).Encode(tree); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	})
+	mux.HandleFunc("GET /repos/legion/arch/git/blobs/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		commit, name, _ := strings.Cut(r.PathValue("sha"), ".")
+		content, ok := m.files[commit][name]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if err := json.NewEncoder(w).Encode(map[string]any{
+			"content": base64.StdEncoding.EncodeToString([]byte(content)), "encoding": "base64",
+		}); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
+	})
+	mux.Handle("/", m.next)
+	mux.ServeHTTP(w, r)
+}
+
+// newMovingArchitectureServer serves CORE with legion/arch's head at shaOne, then shaTwo once the
+// test moves it; the read of shaOne's trees is held until the test lets it go.
+func newMovingArchitectureServer(t *testing.T) (http.Handler, *store.Store, *server, *movingArchitectureHead) {
+	t.Helper()
+	fake := &fakeGitHubApp{
+		installations: map[string]string{"legion/arch": "read"},
+		repos:         map[string]*fakeArchitectureRepo{"legion/arch": {commit: shaOne, files: archFiles()}},
+	}
+	moving := newMovingArchitectureHead(t, fake.handler(t), shaOne, map[string]map[string]string{shaOne: archFiles(), shaTwo: infraFiles()})
+	options := architectureAppOptions(t, fake)
+	options.githubAPIBase = githubtest.Server(t, githubtest.Spec{Handle: moving.ServeHTTP})
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	createTestProject(t, handler, "CORE")
+	return handler, database, served, moving
+}
+
+func saveArchSource(t *testing.T, handler http.Handler, what string) {
+	t.Helper()
+	saved := dispatchRequest(t, handler, http.MethodPut, sourcePath("CORE", "legion/arch"), map[string]string{"branch": "main"}, "alice")
+	if saved.Code != http.StatusOK {
+		t.Fatalf("%s of CORE's legion/arch: status=%d body=%s", what, saved.Code, saved.Body.String())
+	}
+}
+
+func syncedCommits(t *testing.T, database *store.Store) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select payload->>'commit' from events where project_key = 'CORE' and type = 'architecture.synced' order by id
+	`)
+	if err != nil {
+		t.Fatalf("read the architecture.synced events: %v", err)
+	}
+	defer rows.Close()
+	var commits []string
+	for rows.Next() {
+		var commit string
+		if err := rows.Scan(&commit); err != nil {
+			t.Fatalf("scan an architecture.synced event: %v", err)
+		}
+		commits = append(commits, commit)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the architecture.synced events: %v", err)
+	}
+	return commits
+}
+
+func requireArchSourceSettledAt(t *testing.T, handler http.Handler, database *store.Store, commit string) {
+	t.Helper()
+	sources := listSources(t, handler, "CORE")
+	if len(sources) != 1 || sources[0].LastCommit == nil || *sources[0].LastCommit != commit || sources[0].LastError != nil {
+		t.Fatalf("the sources are %v; want legion/arch at %s with no error", sourceStrings(sources), commit)
+	}
+	if owed := countRows(t, database, `select count(*) from architecture_sources where read_owed_at is not null`); owed != 0 {
+		t.Fatalf("%d sources are still owed a read; want none", owed)
+	}
+}
+
+// A save in Settings during a read of the source leaves the read's claim in place, so no read starts
+// beside it, and adds one to the source's count of saves, so the read, which read the settings the
+// save replaced, stores nothing. Once the held read ends, the read the save owes is the one import
+// after it: it reads the moved head, and only that head's import is recorded. Both saves go through
+// the Settings PUT.
+func TestASettingsSaveDuringAReadKeepsItsClaimAndTheReadStoresNothing(t *testing.T) {
+	t.Parallel()
+	handler, database, served, moving := newMovingArchitectureServer(t)
+	claimOf := func() (claim *string, saves int64) {
+		t.Helper()
+		if err := database.Pool.QueryRow(context.Background(), `
+			select read_claim, settings_saves from architecture_sources where project_key = 'CORE'
+		`).Scan(&claim, &saves); err != nil {
+			t.Fatalf("read the source's claim: %v", err)
+		}
+		return claim, saves
+	}
+
+	saveArchSource(t, handler, "the first save")
+	testwait.Receive(t, "the first save's read to reach its tree read at "+shaOne, moving.reached)
+	held, saves := claimOf()
+	if held == nil {
+		t.Fatal("the source holds no claim while the first save's read is held; want that read's claim")
+	}
+	moving.moveHead(shaTwo)
+	saveArchSource(t, handler, "the second save, during the held read")
+	if claim, after := claimOf(); claim == nil || *claim != *held || after != saves+1 {
+		t.Fatalf("after the second save the source holds claim %v with %d saves; want the held read's claim %s kept and %d saves",
+			claim, after, *held, saves+1)
+	}
+	lookups := moving.headLookups()
+	moving.letGo()
+	awaitBackgroundWrites(t, served)
+	if more := moving.headLookups() - lookups; more != 1 {
+		t.Fatalf("after the held read ended the importer looked the head up %d more times; want 1, the read the second save owes", more)
+	}
+	requireArchSourceSettledAt(t, handler, database, shaTwo)
+	if got, want := syncedCommits(t, database), []string{shaTwo}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("architecture.synced events name %v; want %v: the held read stores nothing", got, want)
+	}
+}
+
+// A read held at the head before a move, whose claim lapses as a stopped process's does, stores
+// nothing once it ends: a person's sync read the moved head, and a save in Settings after that sync
+// clears the read rows and owes a read, which reads the moved head again. The source and its events
+// stay at the moved head. The save goes through the Settings PUT.
+func TestASettingsReSaveAfterASyncPastAHeldReadNeverLeavesTheEarlierHead(t *testing.T) {
+	t.Parallel()
+	handler, database, served, moving := newMovingArchitectureServer(t)
+
+	saveArchSource(t, handler, "the first save")
+	testwait.Receive(t, "the first save's read to reach its tree read at "+shaOne, moving.reached)
+	if _, err := database.Pool.Exec(context.Background(),
+		`update architecture_sources set read_claim_until = now() - interval '1 second' where read_claim is not null`); err != nil {
+		t.Fatalf("let the held read's claim lapse: %v", err)
+	}
+	moving.moveHead(shaTwo)
+	if synced := syncSource(t, handler, "CORE", "legion/arch"); synced.LastCommit == nil || *synced.LastCommit != shaTwo {
+		t.Fatalf("the person's sync answered %s; want legion/arch at %s", synced, shaTwo)
+	}
+	saveArchSource(t, handler, "the save after the sync")
+	moving.letGo()
+	awaitBackgroundWrites(t, served)
+	requireArchSourceSettledAt(t, handler, database, shaTwo)
+	if got := syncedCommits(t, database); slices.Contains(got, shaOne) || !slices.Contains(got, shaTwo) {
+		t.Fatalf("architecture.synced events name %v; want %s and never %s: the held read stores nothing", got, shaTwo, shaOne)
 	}
 }
 

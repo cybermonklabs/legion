@@ -3,7 +3,6 @@ package architecture
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -468,7 +467,8 @@ func TestASyncWhoseNotesFailStillMovesTheMapHead(t *testing.T) {
 // A sync whose claim lapsed and another process took (errFenced) stores no row and moves no head
 // row for the commit it read, whether the later sync stored a version of its own or, its file
 // refused, none: a head row the later sync left as it was holds no read newer than the fenced
-// sync's, so the fence alone keeps that sync's version out.
+// sync's, so the fence alone keeps that sync's version out. The fenced sync, a person's, answers
+// with the later sync's answer, which covers its mark.
 func TestAFencedSyncStoresNoVersionOfTheMap(t *testing.T) {
 	t.Parallel()
 	v1 := "app_id: 11111\nchecks:\n  stale / job:\n    - stale / new\n"
@@ -513,8 +513,8 @@ func TestAFencedSyncStoresNoVersionOfTheMap(t *testing.T) {
 			branch.releaseHeld()
 
 			answer := testwait.Receive(t, "the held sync to finish after release", held)
-			if !errors.Is(answer.err, errFenced) {
-				t.Fatalf("held sync answered %v; want errFenced", answer.err)
+			if answer.err != nil || answer.source.LastCommit == nil || *answer.source.LastCommit != commitTwo {
+				t.Fatalf("held sync answered %+v (err %v); want the later sync's row at %s", answer.source, answer.err, commitTwo)
 			}
 
 			got := ciChecksMapRows(t, database)
@@ -1199,26 +1199,50 @@ func TestAVersionAnotherSyncStoredFirstKeepsItsFirstCommit(t *testing.T) {
 	requireCIChecksMapHead(t, database, archRepo, rows[0].id, commitTwo)
 }
 
-// A default branch GitHub does not answer leaves the map head as it is and is logged once, never
-// guessed, and the architecture still imports; once GitHub answers, the head takes the file.
+// A default branch GitHub does not answer fails the read: the source stays owed with its retry
+// time, no answer is stamped, the source keeps the head it held, the map head stays as it is, and the
+// failure is logged once over two failed reads. Once GitHub answers and the retry time has passed, a
+// worker's read of the owed source moves the source and the map head to the new head.
 //
 //nolint:paralleltest // It replaces the process's default logger (logtest.SetDefault).
 func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
 	ctx := context.Background()
 	mapYAML := "checks:\n  test / test:\n    - go / unit\n"
-	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(mapYAML), defaultBranchStatus: http.StatusBadGateway}
+	fake := &fakeSource{t: t, files: validFiles(), commit: commitOne, ciChecks: new(mapYAML)}
 	importer, database := newImporterFixture(t, fake)
+	startReads(t, importer)
+	requireMapHeadOf(t, database, mapYAML, commitOne)
+	answeredAt := func() time.Time {
+		t.Helper()
+		var at time.Time
+		if err := database.Pool.QueryRow(ctx, `select answered_at from architecture_sources where project_key = 'CORE'`).Scan(&at); err != nil {
+			t.Fatalf("read answered_at: %v", err)
+		}
+		return at
+	}
+	answered := answeredAt()
 	logged := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
 
-	for _, commit := range []string{commitOne, commitTwo} {
-		fake.commit = commit
-		source, err := importer.Sync(ctx, "CORE", archRepo)
-		if err != nil || source.LastError != nil || source.LastCommit == nil || *source.LastCommit != commit {
-			t.Fatalf("sync at %s with no default branch: %+v, %v; want the architecture imported", commit, source, err)
+	fake.commit, fake.defaultBranchStatus = commitTwo, http.StatusBadGateway
+	next := restartedImporter(t, importer)
+	pushImport(t, next)
+	for read := 1; read <= 2; read++ {
+		owed, failures, retry := sourceState(t, database)
+		if !owed || failures != read || retry == nil || *retry <= 0 {
+			t.Fatalf("after %d reads GitHub answered no default branch the source is owed %v with %d failures, retry in %v s; want owed with %d and a retry time",
+				read, owed, failures, retry, read)
 		}
-		if heads := ciChecksMapHeads(t, database); len(heads) != 0 {
-			t.Fatalf("a sync at %s with no default branch wrote the map head %+v", commit, heads)
+		if at := answeredAt(); !at.Equal(answered) {
+			t.Fatalf("after %d failed reads answered_at is %s; want %s, the answer before them", read, at, answered)
+		}
+		if got := lastCommitOf(t, database, archRepo); got != commitOne {
+			t.Fatalf("after %d failed reads the source holds %s; want %s, the head it held", read, got, commitOne)
+		}
+		requireMapHeadOf(t, database, mapYAML, commitOne)
+		if read == 1 {
+			passRetryTime(t, database)
+			drainOwed(t, next)
 		}
 	}
 	var unread []map[string]any
@@ -1232,10 +1256,21 @@ func TestAnUnansweredDefaultBranchLeavesTheMapHeadAlone(t *testing.T) {
 	}
 
 	fake.defaultBranchStatus = 0
-	if _, err := importer.Sync(ctx, "CORE", archRepo); err != nil {
-		t.Fatalf("sync once GitHub answers the default branch: %v", err)
+	passRetryTime(t, database)
+	drainOwed(t, next)
+	requireNothingOwed(t, database, "the read once GitHub answers the default branch")
+	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
+		t.Fatalf("after the read once GitHub answers the source holds %s; want %s", got, commitTwo)
 	}
 	requireMapHeadOf(t, database, mapYAML, commitTwo)
+}
+
+func passRetryTime(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(),
+		`update architecture_sources set read_retry_at = now() - interval '1 second' where read_retry_at is not null`); err != nil {
+		t.Fatalf("pass the retry time: %v", err)
+	}
 }
 
 // A read of the default branch that began before another read of the same repository and answers

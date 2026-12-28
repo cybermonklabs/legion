@@ -986,9 +986,9 @@ func TestCloseWaitsForTheSyncItLeftRunning(t *testing.T) {
 // projection holds the lock of the source rows, B's sync waits on that lock, since its mark writes
 // the source's row, and never reaches the projection; once A's store commits and gives the claim
 // back, B marks, claims, reads and projects, and the rows hold one projection. No mark can land while
-// a store holds the row, so B's mark lands when A's store commits; the mark B writes before it
-// waits on a read that holds the claim alone is checked by
-// TestAPersonsSyncMarksTheSourceBeforeItWaitsOnAnotherReadsClaim.
+// a store holds the row, so B's mark lands when A's store commits; a person's sync whose source a
+// read holds outside a store takes the source from it, as
+// TestAPersonsSyncTakesTheSourceFromAReadClaimedBeforeItsMark checks.
 func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1076,46 +1076,35 @@ func TestSyncAcrossProcessesSerializesOnTheSourcesClaim(t *testing.T) {
 	}
 }
 
-// A person's sync whose source another process's read holds writes its mark before it waits on
-// that read's claim. The held read holds the claim alone, no lock of the source rows, so nothing
-// holds the mark back: B's mark is on the row while B waits, and when A's read stores, the mark that
-// came after A's claim leaves the source owed. B then reads the head after A's read, and the rows
-// hold that head.
-func TestAPersonsSyncMarksTheSourceBeforeItWaitsOnAnotherReadsClaim(t *testing.T) {
+// A person's sync takes the source from a read claimed before its mark, whose head may be older than
+// the person's call. The person's read answers while that read is held, and that read stores
+// nothing: its caller, a person's sync too, answers with the person's answer, which covers its own
+// mark. So neither sync answers the older head, and no event names it. A sync that waited out the
+// held read would answer only once the held read ended.
+func TestAPersonsSyncTakesTheSourceFromAReadClaimedBeforeItsMark(t *testing.T) {
 	t.Parallel()
 	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
 	branch.holdBlobs(commitOne)
 	a, b, database := twoProcesses(t, branch)
-	waits := make(chan struct{}, 1)
-	b.afterClaimWaits = func() {
-		select {
-		case waits <- struct{}{}:
-		default:
-		}
-	}
 
 	answeredA := syncInBackground(a)
 	branch.waitHeld(t)
-	answeredB := syncInBackground(b)
-	testwait.Receive(t, "process B's sync to wait on A's claim of the source", waits)
-	var marks int64
-	var owed bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select read_marks, read_owed_at is not null from architecture_sources where project_key = 'CORE'
-	`).Scan(&marks, &owed); err != nil || marks != 2 || !owed {
-		t.Fatalf("while B waits on A's claim the source holds %d marks, owed %v (err %v); want 2 and owed: B writes its mark before it waits",
-			marks, owed, err)
-	}
 	branch.moveHead(commitTwo)
-	branch.releaseHeld()
-
-	answerA := waitForSync(t, answeredA, "process A's sync")
-	if answerA.err != nil || answerA.source.LastCommit == nil || *answerA.source.LastCommit != commitOne {
-		t.Fatalf("process A answered %+v (err %v); want the row at %s with no error", answerA.source, answerA.err, commitOne)
+	answerB := waitForSync(t, syncInBackground(b), "process B's sync while A's read is held")
+	if answerB.err != nil || answerB.source.LastCommit == nil || *answerB.source.LastCommit != commitTwo || answerB.source.LastError != nil {
+		t.Fatalf("process B answered %+v (err %v) while A's read was held; want the row at %s with no error",
+			answerB.source, answerB.err, commitTwo)
 	}
-	requireSettledAtTheNewerHead(t, database, waitForSync(t, answeredB, "process B's sync"), false, commitTwo, infraComponents,
-		[]string{"architecture.synced " + commitOne, "architecture.synced " + commitTwo})
-	requireNothingOwed(t, database, "B's read of the head after A's read")
+	select {
+	case early := <-answeredA:
+		t.Fatalf("process A answered %+v (err %v) before its held read was let go; want it held while B read the source",
+			early.source, early.err)
+	default:
+	}
+	branch.releaseHeld()
+	requireSettledAtTheNewerHead(t, database, waitForSync(t, answeredA, "process A's sync"), commitTwo, infraComponents,
+		[]string{"architecture.synced " + commitTwo})
+	requireNothingOwed(t, database, "B's read of the newer head")
 }
 
 func TestSyncAbortsWhenTheSourceMovedMidFetch(t *testing.T) {
@@ -1758,8 +1747,8 @@ func TestSyncDeadlineIsRecordedOnTheRow(t *testing.T) {
 }
 
 // Two processes' syncs of one unchanged head, asked at once, append one architecture.synced event
-// and store one snapshot: the source's claim lets one read at a time, and the second finds the
-// head the first stored.
+// and store one snapshot: only the read that holds the source's claim stores, and a sync whose read
+// stored nothing answers with the other's answer, or finds the head the other stored.
 func TestSyncAcrossProcessesEmitsOneEventForOneHead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2509,9 +2498,9 @@ func waitForSync(t *testing.T, answered <-chan syncAnswer, who string) syncAnswe
 }
 
 // requireSettledAtTheNewerHead checks the row, the components and the events at head, and the held
-// sync's answer: errFenced when fenced (another process took its lapsed claim, so it stored
-// nothing), else the row at head with no error.
-func requireSettledAtTheNewerHead(t *testing.T, database *store.Store, held syncAnswer, fenced bool, head string, wantComponents, wantEvents []string) {
+// sync's answer: the row at head with no error. A held person's sync whose read stored nothing, since
+// another read took the source, answers with that read's answer, which covers its mark.
+func requireSettledAtTheNewerHead(t *testing.T, database *store.Store, held syncAnswer, head string, wantComponents, wantEvents []string) {
 	t.Helper()
 	text := func(value *string) string {
 		if value == nil {
@@ -2519,11 +2508,7 @@ func requireSettledAtTheNewerHead(t *testing.T, database *store.Store, held sync
 		}
 		return *value
 	}
-	switch {
-	case fenced && !errors.Is(held.err, errFenced):
-		t.Errorf("the held sync answered commit %s, error %s (err %v); want errFenced: another process took its lapsed claim, so it stores nothing",
-			text(held.source.LastCommit), text(held.source.LastError), held.err)
-	case !fenced && (held.err != nil || text(held.source.LastCommit) != head || held.source.LastError != nil):
+	if held.err != nil || text(held.source.LastCommit) != head || held.source.LastError != nil {
 		t.Errorf("the held sync answered commit %s, error %s (err %v); want the row at %s with no error",
 			text(held.source.LastCommit), text(held.source.LastError), held.err, head)
 	}
@@ -2570,7 +2555,7 @@ func TestAProcessHeldAtAnOlderHeadNeverProjectsItOverTheNewer(t *testing.T) {
 	}
 	branch.releaseHeld()
 
-	requireSettledAtTheNewerHead(t, database, <-held, true, commitTwo, infraComponents, []string{"architecture.synced " + commitTwo})
+	requireSettledAtTheNewerHead(t, database, <-held, commitTwo, infraComponents, []string{"architecture.synced " + commitTwo})
 }
 
 func TestAStaleUnchangedHeadNeverRecordsTheOlderCommit(t *testing.T) {
@@ -2591,7 +2576,7 @@ func TestAStaleUnchangedHeadNeverRecordsTheOlderCommit(t *testing.T) {
 	}
 	branch.releaseHeld()
 
-	requireSettledAtTheNewerHead(t, database, <-held, true, commitTwo, infraComponents,
+	requireSettledAtTheNewerHead(t, database, <-held, commitTwo, infraComponents,
 		[]string{"architecture.synced " + commitOne, "architecture.synced " + commitTwo})
 }
 
@@ -2618,7 +2603,7 @@ func TestAFailureMetBeforeAnotherProcessesImportNeverMarksTheSourceFailed(t *tes
 	}
 	branch.releaseHeld()
 
-	requireSettledAtTheNewerHead(t, database, <-held, true, commitTwo, infraComponents,
+	requireSettledAtTheNewerHead(t, database, <-held, commitTwo, infraComponents,
 		[]string{"architecture.synced " + commitOne, "architecture.synced " + commitTwo})
 }
 
@@ -2641,6 +2626,6 @@ func TestACallerAfterTheHeadWasReadIsNotToldTheOlderHead(t *testing.T) {
 			older.source, older.err, commitOne)
 	}
 	requireSettledAtTheNewerHead(t, database,
-		waitForSync(t, afterThePush, "the caller that asked after the push"), false, commitTwo, infraComponents,
+		waitForSync(t, afterThePush, "the caller that asked after the push"), commitTwo, infraComponents,
 		[]string{"architecture.synced " + commitOne, "architecture.synced " + commitTwo})
 }

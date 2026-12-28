@@ -88,29 +88,29 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	}
 }
 
+// The lease pool is as large as the callers LeaseCallersFor declares for the roles; cmd/dispatch's
+// TestTheDeclaredCallersOfEachRoleSetAreTheStoresCount holds that count to the jobs that take a lease.
+// So each row here counts the other pools' connections, and the lease pool adds LeaseCallersFor.
 func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		set          roles.Set
-		connections  int
-		leaseCallers int
+		set                 roles.Set
+		connectionsButLease int
 	}{
-		{roles.Of(roles.API), 81, 3},
-		{roles.Of(roles.Rooms), 70, 0},
-		{roles.Of(roles.Worker), 133, 43},
-		{roles.Of(roles.API, roles.Rooms), 81, 3},
-		{roles.Of(roles.API, roles.Worker), 138, 46},
-		{roles.Of(roles.Rooms, roles.Worker), 133, 43},
-		{roles.All, 138, 46},
+		{roles.Of(roles.API), 78},
+		{roles.Of(roles.Rooms), 70},
+		{roles.Of(roles.Worker), 90},
+		{roles.Of(roles.API, roles.Rooms), 78},
+		{roles.Of(roles.API, roles.Worker), 92},
+		{roles.Of(roles.Rooms, roles.Worker), 90},
+		{roles.All, 92},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
-			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
-				t.Errorf("LeaseCallersFor = %d, want %d", got, tc.leaseCallers)
-			}
+			connections := tc.connectionsButLease + LeaseCallersFor(tc.set)
 			defaults := DefaultPoolSizes(tc.set)
 			for _, sizes := range []PoolSizes{{}, defaults} {
-				if got := ConnectionsFor(tc.set, sizes); got != tc.connections {
-					t.Errorf("ConnectionsFor = %d, want %d", got, tc.connections)
+				if got := ConnectionsFor(tc.set, sizes); got != connections {
+					t.Errorf("ConnectionsFor = %d, want %d", got, connections)
 				}
 			}
 			for _, change := range []struct {
@@ -134,7 +134,7 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 				const delta = 5
 				var override PoolSizes
 				*override.field(change.kind) = new(row.DefaultFor(tc.set) + delta)
-				want := tc.connections
+				want := connections
 				if opened {
 					want += delta
 				}

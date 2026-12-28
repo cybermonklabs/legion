@@ -18,7 +18,6 @@
 ["TestARecordedFlightIsFreshForACallAtTheInstantOfItsHeadLookup"]	300
 ["TestARefuserOfOneSourceIsNeverAnsweredAnotherSourcesFlight"]	300
 ["TestARefuserThatLooksAgainLateSharesTheNextFlightsFailure"]	300
-["TestASettingsReSaveDuringTwoSyncsNeverLeavesTheEarlierHead"]	300
 ["TestASlowSourceDoesNotBlockAnotherSourceOfItsProject"]	300
 ["TestAStaleUnchangedHeadNeverRecordsTheOlderCommit"]	300
 ["TestAnIDAnotherSourceImportsRevivesItsAttachment"]	300

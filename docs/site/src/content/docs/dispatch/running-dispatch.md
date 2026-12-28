@@ -656,16 +656,24 @@ reached for 24 hours, by the database's clock; the mark asks GitHub nothing, and
 make it, since it marks only a source not owed already.
 A **Refresh** marks and reads a source turned off in Settings too; no other mark reaches such a
 source, and no server's claims below take it.
+A **Refresh** claims the source at once, from any read that holds it: that read began before the
+Refresh, so it may hold an older head, and it writes nothing. The Refresh answers with what its own
+read stored; when another Refresh or a save in Settings took the source from its read, it answers
+with the answer of a read that began after its mark, and reads again only while no read holds the
+source and no such answer is stored.
 Each server claims owed sources, oldest mark first, with up to four reads at once: after a mark it
-wrote commits, and each minute. A claim holds the source for 5 minutes, and its read ends 2
-minutes after it starts. Every write of the read checks that the claim is still its own, so a read
-whose claim another server took, after a server stopped, writes nothing, and one read of a source
-runs at a time.
+wrote commits, and each minute. A claim holds the source for 5 minutes by the database's clock, and
+its read ends 2 minutes after the claim. Before its first request to GitHub the read checks that the
+claim is still its own and has 3 minutes or more left, and every write of the read checks that the
+claim is still its own and has not ended, so a read whose claim another server took (after a server
+stopped or paused, or for a Refresh) or whose claim ended writes nothing, not even a failure. One
+read of a source runs at a time, but for a Refresh and the read it took the source from.
 A read GitHub answered, with the notes stored, the notes refused or the App's access refused,
 clears the owed read unless an event marked the source again during the read. A read GitHub did not
-answer (a 5xx, a rate limit, a network failure or the 2-minute deadline) records the failure and
-leaves the source owed until its retry time: 1 minute after the first such read, then 2, 4, 8, 16
-and 32 minutes, then each hour.
+answer (a 5xx, a rate limit, a network failure or the 2-minute deadline, anywhere in the read, the
+lookup of the default branch for the CI checks map included) records the failure and leaves the
+source owed until its retry time: 1 minute after the first such read, then 2, 4, 8, 16 and 32
+minutes, then each hour.
 A read of an unchanged branch head makes an installation lookup and a head lookup, mints a token
 or reads the repository only when the server holds none of them cached, and reads no tree.
 A sync refuses the notes when one does not parse or a note or the set is over its size limit;

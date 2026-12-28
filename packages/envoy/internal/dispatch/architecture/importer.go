@@ -56,9 +56,12 @@ type loadedSource struct {
 }
 
 // answerColumns ends a read GitHub answered: it gives back the claim, ends the backoff, stamps
-// answered_at, and clears the owed read unless an event marked the source again during the read.
+// answered_at and answered_marks (the marks the read's claim read, which a person's sync compares
+// its own mark with), and clears the owed read unless an event marked the source again during the
+// read.
 func answerColumns(claimedMarks string) string {
 	return `read_claim = null, read_claim_until = null, read_failures = 0, read_retry_at = null, answered_at = now(),
+		answered_marks = ` + claimedMarks + `,
 		read_owed_at = case when read_marks = ` + claimedMarks + ` then null else read_owed_at end`
 }
 
@@ -98,7 +101,6 @@ type Importer struct {
 	afterSyncRefusal func()
 	afterCalledAt    func()
 	afterRead        func(claim *readClaim, err error)
-	afterClaimWaits  func()
 
 	afterSourcesLocked func(tx pgx.Tx)
 }
@@ -232,7 +234,7 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 			update architecture_sources
 			set last_sync_at = now(), last_commit = $5, succeeded_at = now(), `+answerColumns("$7")+`
 			where project_key = $1 and id = $2 and repo = $3 and branch = $4 and last_error is null
-			  and read_claim = $6 and settings_saves = $8
+			  and read_claim = $6 and settings_saves = $8 and read_claim_until > now()
 			returning `+SourceColumns, source.Project, source.ID, source.Repo, source.Branch, commit, claim.token, claim.marks, claim.saves))
 		if err != nil {
 			return err
@@ -241,7 +243,7 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 		return err
 	})
 	if err == nil {
-		claim.stored = true
+		claim.stored, claim.answered = true, true
 		logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 		return updated, nil
 	}
@@ -307,7 +309,7 @@ func (i *Importer) resolve(ctx context.Context, source *loadedSource, claim *rea
 		err := i.inTransaction(ctx, func(tx pgx.Tx) error {
 			tag, err := tx.Exec(ctx, `
 				update architecture_sources set installation_id = $3
-				where project_key = $1 and id = $2 and read_claim = $4 and settings_saves = $5`,
+				where project_key = $1 and id = $2 and read_claim = $4 and settings_saves = $5 and read_claim_until > now()`,
 				source.Project, source.ID, installation.ID, claim.token, claim.saves)
 			recorded = tag.RowsAffected() == 1
 			return err
@@ -342,7 +344,7 @@ func (i *Importer) inTransaction(ctx context.Context, write func(pgx.Tx) error) 
 func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, moved bool, err error) {
 	var repo, branch string
 	if err := tx.QueryRow(ctx, `
-		select repo, branch, last_commit, last_error, read_claim is distinct from $3 or settings_saves <> $4
+		select repo, branch, last_commit, last_error, `+fencedColumn("$3", "$4")+`
 		from architecture_sources where project_key = $1 and id = $2 for update`,
 		source.Project, source.ID, claim.token, claim.saves).Scan(&repo, &branch, &locked.lastCommit, &locked.lastError, &locked.fenced); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -355,7 +357,7 @@ func lockSourceRow(ctx context.Context, tx pgx.Tx, source loadedSource, claim *r
 
 func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, claim *readClaim) (locked lockedSource, repos map[int64]string, moved bool, err error) {
 	rows, err := tx.Query(ctx, `
-		select id, repo, branch, last_commit, last_error, read_claim is distinct from $2 or settings_saves <> $3
+		select id, repo, branch, last_commit, last_error, `+fencedColumn("$2", "$3")+`
 		from architecture_sources where project_key = $1 order by id for update`,
 		source.Project, claim.token, claim.saves)
 	if err != nil {
@@ -384,9 +386,17 @@ func lockProjectSources(ctx context.Context, tx pgx.Tx, source loadedSource, cla
 	return locked, repos, moved || !found, nil
 }
 
+// fencedColumn is the store fence each store's first statement reads with the row's lock: the read
+// whose claim token is token and whose claim read the settings count saves no longer holds the
+// source when another read claimed it, a save in Settings came after its claim, or its claim ended by
+// the database's clock. A fenced store writes nothing: no answer, no failure, no retry time.
+func fencedColumn(token, saves string) string {
+	return `(read_claim is distinct from ` + token + ` or settings_saves <> ` + saves +
+		` or not coalesce(read_claim_until > now(), false))`
+}
+
 // lockedSource is a source's row as a store's transaction locked it. fenced says the read that
-// stores no longer holds the source: another read claimed it, or a save in Settings came after its
-// claim, so the store writes nothing.
+// stores no longer holds the source (fencedColumn), so the store writes nothing.
 type lockedSource struct {
 	lastCommit *string
 	lastError  *string
@@ -583,7 +593,7 @@ func (i *Importer) project(
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture import: %w", err)
 	}
-	claim.stored = true
+	claim.stored, claim.answered = true, true
 	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
 		i.events.Publish(event)
@@ -754,7 +764,7 @@ func (i *Importer) recordFailure(ctx context.Context, source loadedSource, failu
 	if err := tx.Commit(ctx); err != nil {
 		return model.ArchitectureSource{}, fmt.Errorf("commit architecture failure record: %w", err)
 	}
-	claim.stored = true
+	claim.stored, claim.answered = true, answered(failure)
 	logStoredCIChecksMap(mapWrite, mapMoved, mapAdded)
 	if changed {
 		i.events.Publish(event)

@@ -282,13 +282,6 @@ func TestTheStartMarkReadsOnlyASourceNoAnswerReachedForADayOrOneOwedARead(t *tes
 		},
 		read: true,
 	}, {
-		name: "a source a person saved again after a sync",
-		arrange: func(t *testing.T, _ *fakeSource, importer *Importer, _ *store.Store) {
-			startReads(t, importer)
-			reSaveSource(t, importer)
-		},
-		read: true,
-	}, {
 		name:    "a source never synced",
 		arrange: func(*testing.T, *fakeSource, *Importer, *store.Store) {},
 		read:    true,

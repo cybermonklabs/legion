@@ -93,7 +93,7 @@ func TestAnImportProjectsProseWithItsLoneCRsAsLineFeeds(t *testing.T) {
 	if source.LastTreeSha == nil {
 		t.Fatal("the imported source has no tree SHA")
 	}
-	claim, err := importer.claimForPerson(ctx, "CORE", archRepo)
+	_, claim, err := importer.claimForPerson(ctx, "CORE", archRepo)
 	if err != nil {
 		t.Fatalf("claim the source for a repeated projection: %v", err)
 	}

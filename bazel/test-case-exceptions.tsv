@@ -19264,7 +19264,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestARecordedFlightIsFreshForACallAtTheInstantOfItsHeadLookup"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestARefuserOfOneSourceIsNeverAnsweredAnotherSourcesFlight"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestARefuserThatLooksAgainLateSharesTheNextFlightsFailure"]	300	-
-//packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestASettingsReSaveDuringTwoSyncsNeverLeavesTheEarlierHead"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestASlowSourceDoesNotBlockAnotherSourceOfItsProject"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAStaleUnchangedHeadNeverRecordsTheOlderCommit"]	300	-
 //packages/envoy/internal/dispatch/architecture:architecture_test	go	["TestAnIDAnotherSourceImportsRevivesItsAttachment"]	300	-
