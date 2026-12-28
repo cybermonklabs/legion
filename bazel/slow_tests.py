@@ -131,9 +131,9 @@ def go_times(root, log, threshold=LIMIT):
         except ValueError as error:
             yield top, None, str(error)
             whole = None
-        if not timed and whole is None:
-            continue
-        longest = max(timed) if timed else whole
+        if not timed:
+            continue  # no case of it has a time (each is named above); its suite time may include a pause
+        longest = max(timed)
         whole = longest if whole is None else whole
         how = ""
         if whole > threshold and whole > longest:
@@ -269,9 +269,16 @@ def read_bep(path):
     return attempts, sorted(set(summaries) - started), last
 
 
+def within(path, target):
+    """The part of a report's path below its target's directory: no other directory name says its attempt."""
+    text, marker = str(path), f"{target}/"
+    at = text.rfind(f"/{marker}")
+    return text[at + len(marker) + 1:] if at >= 0 else text[len(marker):] if text.startswith(marker) else text
+
+
 def attempt_of(report, keys):
     """The (run, shard, attempt) a report's path names, or None where it does not say."""
-    found = re.search(r"run-(\d+)-shard-(\d+)-attempt-(\d+)", report)
+    found = re.search(r"(?:^|/)run-(\d+)-shard-(\d+)-attempt-(\d+)(?:/|$)", report)
     if found:
         return tuple(map(int, found.groups()))
     if re.search(r"(^|/)[0-9a-f]{64}(/|$)", report):
@@ -322,6 +329,7 @@ def judge(dirs, rows, bep=None):
             """The index of the one result that wrote the report, where its path says; else None."""
             if not entry:
                 return None
+            report = within(report, target)
             key = attempt_of(report, entry["keys"])
             digest = found_digest.group(1) if (found_digest := re.search(r"(?:^|/)([0-9a-f]{64})(?:/|$)", report)) else None
             if digest and key is None:
@@ -354,7 +362,7 @@ def judge(dirs, rows, bep=None):
             problems.append((owner_of(f"{directory}/test.xml"), f"{directory} holds test.log and no test.xml"))
         for report, copies in sorted(found.items()):
             index = owner.get(report)
-            key = results[index]["key"] if index is not None else attempt_of(report, entry["keys"]) if entry else None
+            key = results[index]["key"] if index is not None else attempt_of(within(report, target), entry["keys"]) if entry else None
             cached = bool(entry) and (entry["cached"][key] == entry["keys"][key] > 0 if key else
                                       +entry["cached"] == entry["keys"])
             for xml in copies:

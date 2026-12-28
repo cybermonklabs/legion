@@ -419,6 +419,31 @@ class CaseTimes(unittest.TestCase):
                 self.assertEqual(status, 0)
                 self.assertIn("holds test.log and no test.xml; Bazel failed it", output)
 
+    def test_only_the_path_below_the_target_says_the_attempt(self):
+        status, output = self.judge({"logs/pkg/producer-run-9-shard-9-attempt-9-verify/test.xml": go_report(3, ("TestFast", 3))},
+                                    bep=[result("//pkg:producer-run-9-shard-9-attempt-9-verify", testAttemptDurationMillis="104000"),
+                                         summary("//pkg:producer-run-9-shard-9-attempt-9-verify", "PASSED")])
+        self.assertEqual(status, 0)
+        root = "archive-run-9-shard-9-attempt-9"
+        failed = result("//pkg:go_test", status="FAILED", testActionOutput=[], testAttemptDurationMillis="104000")
+        passed = result("//pkg:go_test", attempt=2, testAttemptDurationMillis="3000")
+        failed["id"]["testResult"]["configuration"], passed["id"]["testResult"]["configuration"] = {"id": "a"}, {"id": "b"}
+        summaries = [summary("//pkg:go_test", "FAILED"), summary("//pkg:go_test", "PASSED")]
+        summaries[0]["id"]["testSummary"]["configuration"], summaries[1]["id"]["testSummary"]["configuration"] = {"id": "a"}, {"id": "b"}
+        files = {f"{root}/pkg/go_test/run-1-shard-1-attempt-1/{hashlib.sha256(b'a').hexdigest()}/test.log": "FAIL\n",
+                 f"{root}/pkg/go_test/run-1-shard-1-attempt-2/test.xml": go_report(3, ("TestFast", 3))}
+        status, output = self.judge(files, bep=[failed, passed, *summaries], dirs=(root,))
+        self.assertEqual(status, 0)
+        self.assertIn("holds test.log and no test.xml; Bazel failed it", output)
+
+    def test_a_paused_go_test_with_no_timed_case_is_not_timed_by_its_suite(self):
+        report = ('<testsuites><testsuite name="TestWait" time="104.0" tests="2">'
+                  '<testcase name="TestWait"></testcase><testcase name="TestWait/a"></testcase></testsuite></testsuites>')
+        files = {"logs/pkg/go_test/test.xml": report, "logs/pkg/go_test/test.log": "=== RUN   TestWait\n=== PAUSE TestWait\n"}
+        status, output = self.judge(files, bep=[result("//pkg:go_test", status="FAILED"), summary("//pkg:go_test", "FAILED")])
+        self.assertEqual(status, 0)
+        self.assertIn("TestWait/a", output)
+
     def test_a_caseless_shard_without_a_time_is_unreadable(self):
         files = {"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": "<testsuites></testsuites>",
                  "logs/pkg/go_test/run-1-shard-2-attempt-1/test.xml": "<testsuites></testsuites>"}
