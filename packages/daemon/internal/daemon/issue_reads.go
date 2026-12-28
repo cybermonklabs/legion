@@ -210,8 +210,11 @@ func (w *workflowRuntime) readRetainedReviewPullRequest(ctx context.Context, key
 	if errors.Is(err, errRetainedReviewPullStale) {
 		return nil
 	}
-	if err != nil || pull == nil {
+	if err != nil {
 		return err
+	}
+	if pull == nil {
+		return w.readRetainedMergedPullRequest(ctx, retained.issue, retained.task, retained.run, retained.receipt, payload)
 	}
 	_, err = w.readRecordedPullRequest(ctx, *pull)
 	return err
