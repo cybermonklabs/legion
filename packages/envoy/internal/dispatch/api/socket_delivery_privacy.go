@@ -11,16 +11,17 @@ import (
 
 func (h *deliveryHub) readerContext(ctx context.Context, spec deliveryLiveSpec) (context.Context, error) {
 	reader := *spec.reader
-	if reader.Credential != nil {
-		viewer, err := h.server.viewerOf(ctx, reader)
-		if err != nil {
-			return nil, err
+	if reader.Credential == nil {
+		if reader.Viewer == nil {
+			return nil, errNoRequestViewer
 		}
-		reader.Viewer = &viewer
+		return h.server.requestContext(withHeldViewer(ctx, *reader.Viewer)), nil
 	}
-	if reader.Viewer == nil {
-		return nil, errNoRequestViewer
+	viewer, err := h.server.viewerOf(ctx, reader)
+	if err != nil {
+		return nil, err
 	}
+	reader.Viewer = &viewer
 	return h.server.requestContext(socketReaderContext(ctx, reader)), nil
 }
 
