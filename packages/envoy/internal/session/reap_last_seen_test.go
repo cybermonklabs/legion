@@ -315,13 +315,14 @@ func TestADeleteAnotherListenerMakesDuringTheReapersKnownWriteReachesOnDelete(t 
 	deletes := &lapseRecorder{}
 	t.Cleanup(r.registry.OnDelete(deletes.record))
 	changes, _ := watchSessionChanges(t, r.registry)
-	var deleted atomic.Bool
+	var deleted, removed atomic.Bool
 	r.knownWrites.beforeHead = func() error {
 		if deleted.CompareAndSwap(false, true) {
 			if err := r.entries.Delete("ses_reap_heartbeat"); err != nil {
 				t.Fatalf("another listener's delete of the entry: %v", err)
 			}
 			awaitSessionChange(t, changes, func(c sessionChange) bool { return c.SessionID == "ses_reap_heartbeat" && !c.live }, "the copy's removal of the entry another listener deleted")
+			removed.Store(true)
 		}
 		return nil
 	}
@@ -330,6 +331,9 @@ func TestADeleteAnotherListenerMakesDuringTheReapersKnownWriteReachesOnDelete(t 
 	}
 	if !deleted.Load() {
 		t.Fatal("the reaper wrote no known record, so no delete landed during that write")
+	}
+	if !removed.Load() {
+		t.Fatal("the pass ended before OnChange reported the copy's removal of the entry another listener deleted")
 	}
 	if got := deletes.read(); !slices.Equal(got, []string{"ses_reap_heartbeat"}) {
 		t.Errorf("OnDelete reported %v, want [ses_reap_heartbeat]: another listener's delete during the reaper's known-record write", got)
