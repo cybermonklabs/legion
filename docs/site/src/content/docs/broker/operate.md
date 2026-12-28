@@ -4061,10 +4061,12 @@ counts it under no installation. The line names `credential`: `none` when the pr
 `Authorization` value, or `command` when the request carried an `Authorization` value of its own,
 which the proxy left as the command wrote it (each value of a repeated header counts). `none`
 means only that no `Authorization` value was observed. It is not proof that GitHub read the call
-as unauthenticated. The line also names `user_agent_family`, the client that sent the request,
-because the grant does not name it: any process of the session reaches the host under a live
-grant that binds it. The family is one of a fixed list, never the request's own `User-Agent`
-text: `gh`, `git`, `curl`, `mise`, `go-http-client`, `python-requests`, `python-urllib`,
+as unauthenticated. The line also names `user_agent_family`, a hint at the client that sent the
+request, because the grant does not name it: any process of the session reaches the host under a
+live grant that binds it. The hint is read from the `User-Agent` header, which the caller writes:
+any caller can send another client's header, `gh`'s included, and a `)` escaped inside a comment
+can make the parenthesis count misread it. So it never identifies a process, and no decision
+reads it. The family is one of a fixed list, never the request's own `User-Agent` text: `gh`, `git`, `curl`, `mise`, `go-http-client`, `python-requests`, `python-urllib`,
 `aiohttp`, `node`, `node-fetch`, `undici`, `axios`, `bun`, `octokit`, `github-actions-toolkit`,
 `omp`, or `unknown` for any other.
 

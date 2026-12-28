@@ -797,7 +797,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// A call that carries no placeholder of its grant: whether it carried an Authorization
 		// value of the command's own, and the family of the client that sent it, which the grant
 		// does not name: any process of the session reaches the host under a live grant that binds
-		// it. The family is one of a fixed list (userAgentFamily), never the caller's own text.
+		// it. The family is one of a fixed list (userAgentFamily), never the caller's own text. It
+		// is a hint from a header the caller writes, and no decision reads it.
 		if unswapped != "" {
 			fields = append(fields, "credential", unswapped, "user_agent_family", userAgentFamily(r.UserAgent()))
 		}
@@ -1506,7 +1507,9 @@ const ghCLIPrefix = "GitHub CLI "
 // userAgentFamily is the family of the client that sent a User-Agent: gh for gh's, else the
 // family of its first product whose name userAgentFamilies holds, a comment in parentheses
 // skipped, else unknown. It returns only a value of that fixed list, never the caller's own text,
-// which can hold anything, a credential included.
+// which can hold anything, a credential included. The answer is a hint, never an identity: the
+// caller writes the header and can send any client's, gh's included, and a ')' escaped inside a
+// comment can make the parenthesis count misread it. No decision reads it; only the call line does.
 func userAgentFamily(userAgent string) string {
 	if strings.HasPrefix(userAgent, ghCLIPrefix) {
 		return "gh"
