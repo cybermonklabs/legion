@@ -152,6 +152,7 @@ var (
 	nativeRequirePlacement  = control{"require declared placement for single-connection absence", []edit{{"single_store_reached OR bucket_store = store_account", "bucket_store = store_account"}}}
 	nativeSoleStore404      = control{"accept single-connection absence only from a sole store", []edit{{"single_store_reached OR bucket_store = store_account", "single_store_reached"}}}
 	nativeFirstReaderPair   = control{"start paired mode when the first reader exists", []edit{{"coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL AND nullif(reader_accounts->>'$.STORE', '') IS NOT NULL, false)\n            AND list_contains(store_accounts, 'JETSTREAM') AND list_contains(store_accounts, 'STORE')", "coalesce(nullif(reader_accounts->>'$.JETSTREAM', '') IS NOT NULL, false)"}}}
+	nativePairByReaders     = control{"start paired mode when both readers exist, before STORE is a store account", []edit{{" AND list_contains(store_accounts, 'STORE') AS paired", " AS paired"}}}
 	nativeStoreSpelling     = control{"look for the store account Store, a name the declaration does not give", []edit{{"nullif(reader_accounts->>'$.STORE', '')", "nullif(reader_accounts->>'$.Store', '')"}, {"list_contains(store_accounts, 'STORE')", "list_contains(store_accounts, 'Store')"}, {"account = reader_accounts->>'$.STORE'", "account = reader_accounts->>'$.Store'"}}}
 	nativeAnyReaderStore    = control{"read a declared reader's row whatever store it names", []edit{{"\n            AND (account IS DISTINCT FROM reader_accounts->>'$.JETSTREAM' OR store_account = 'JETSTREAM')", ""}, {"\n            AND (account IS DISTINCT FROM reader_accounts->>'$.STORE' OR store_account = 'STORE')", ""}}}
 	nativeReaderRequired    = control{"leave a row unread whose declaration lacks a reader", []edit{{"account IS DISTINCT FROM reader_accounts->>'$.JETSTREAM'", "account <> reader_accounts->>'$.JETSTREAM'"}, {"account IS DISTINCT FROM reader_accounts->>'$.STORE'", "account <> reader_accounts->>'$.STORE'"}}}
@@ -230,9 +231,14 @@ func TestTheFanOutNumbersOfNativeDayRecordedAnswerClasses(t *testing.T) {
 		r.Account = natslayout.ReaderAccount(natslayout.JetStreamAccount)
 		r.StoreAccount, r.BucketStore = natslayout.StoreAccount, natslayout.StoreAccount
 	})
+	oneStoreTwoReaders := with(throughClients, func(r *linequery.NativeRead) {
+		r.Account = natslayout.ReaderAccount(natslayout.JetStreamAccount)
+		r.StoreAccounts, r.ReaderAccounts = []string{natslayout.JetStreamAccount}, nativeReaders(nativePairStores()...)
+	})
 	nativeCheckClasses(t, []nativeAnswerClass{
 		{"a single read whose account is another store's declared reader", []linequery.NativeRead{contradicted}, staysUnread, []control{nativeAnyReaderStore}},
 		{"a single read through CLIENTS beside one declared reader", []linequery.NativeRead{throughClients}, readsNoHead, []control{nativeReaderRequired}},
+		{"both readers declared while JETSTREAM is the only store account", []linequery.NativeRead{oneStoreTwoReaders}, readsNoHead, []control{nativePairByReaders}},
 		{"a static read before any reader is declared", []linequery.NativeRead{nativeMissing}, readsNoHead, []control{nativeReaderRequired}},
 		{"omitted subjects with leader", []linequery.NativeRead{nativeOmittedSubjects}, readsNoHead, nil},
 		{"leaderless success", []linequery.NativeRead{leaderless}, staysUnread, []control{nativeLeaderlessEmpty}},
