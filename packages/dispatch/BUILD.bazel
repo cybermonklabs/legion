@@ -1628,11 +1628,9 @@ e2e_import_closures(
     name = "e2e_closures",
     testonly = True,
     srcs = [":e2e_closure_srcs"],
+    closures = {name: specs for name, _, specs in _E2E_CLOSURE_GROUPS},
     reads = _E2E_READERS,
-    specs = {
-        spec: " ".join([name for name, _, specs in _E2E_CLOSURE_GROUPS if spec in specs])
-        for spec in {spec: None for _, _, specs in _E2E_CLOSURE_GROUPS for spec in specs}
-    },
+    specs = sorted({spec: None for _, _, specs in _E2E_CLOSURE_GROUPS for spec in specs}),
     stacks = {name: stack for name, stack, _ in _E2E_CLOSURE_GROUPS},
 )
 

@@ -21,6 +21,8 @@ const ts: typeof TypeScript = require(
 );
 type Read = (path: string) => string | undefined;
 
+type Scan = TypeScript.ParseConfigHost["readDirectory"];
+
 export type OptionsOf = (path: string) => TypeScript.CompilerOptions;
 
 export const bundler: TypeScript.CompilerOptions = {
@@ -40,7 +42,8 @@ export function resolveModule(
   specifier: string,
   from: string,
   read: Read,
-  options: TypeScript.CompilerOptions = bundler
+  options: TypeScript.CompilerOptions = bundler,
+  externals?: string[]
 ): string | undefined {
   let byOptions = resolvers.get(read);
   if (byOptions === undefined) {
@@ -69,20 +72,27 @@ export function resolveModule(
     { fileExists: (path) => read(path) !== undefined, readFile: read },
     resolver.cache
   );
-  if (!resolvedModule || resolvedModule.isExternalLibraryImport) return undefined;
+  if (!resolvedModule) return undefined;
+  if (resolvedModule.isExternalLibraryImport) {
+    externals?.push(resolvedModule.resolvedFileName);
+    return undefined;
+  }
   return resolvedModule.resolvedFileName;
 }
 
-export function programOptions(e2e: string, read: Read): OptionsOf {
+export function programOptions(
+  e2e: string,
+  read: Read,
+  scan: Scan = (root, extensions, excludes, includes, depth) =>
+    ts.sys.readDirectory(root, extensions, excludes, includes, depth)
+): OptionsOf {
   const host: TypeScript.ParseConfigFileHost = {
     useCaseSensitiveFileNames: ts.sys.useCaseSensitiveFileNames,
     getCurrentDirectory: () => e2e,
     fileExists: (path) => read(path) !== undefined,
     readFile: read,
     readDirectory: (root, extensions, excludes, includes, depth) =>
-      ts.sys
-        .readDirectory(root, extensions, excludes, includes, depth)
-        .filter((path) => read(path) !== undefined),
+      scan(root, extensions, excludes, includes, depth).filter((path) => read(path) !== undefined),
     onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
       throw new Error(ts.flattenDiagnosticMessageText(diagnostic.messageText, "\n"));
     },
@@ -396,7 +406,8 @@ function directImports(
   read: Read,
   optionsOf: OptionsOf,
   unit: UnitWalk | undefined,
-  runtimeOnly: boolean
+  runtimeOnly: boolean,
+  externals?: string[]
 ): string[] {
   const source = read(path);
   if (source === undefined) throw new Error(`Missing module ${path}`);
@@ -409,7 +420,7 @@ function directImports(
       direct.push(...workspaceModule(specifier, workspace, read));
       continue;
     }
-    const dependency = resolveModule(specifier, path, read, optionsOf(path));
+    const dependency = resolveModule(specifier, path, read, optionsOf(path), externals);
     if (dependency) {
       direct.push(dependency);
       continue;
@@ -700,33 +711,43 @@ export interface ClosuresRequest {
   readonly groups: Readonly<Record<string, ClosureGroup>>;
 }
 
+interface SharedImports {
+  readonly direct: string[];
+  readonly externals: string[];
+}
+
 function sharedImports(
-  shared: Map<string, string[] | undefined>,
-  every: Read,
-  optionsOf: OptionsOf,
-  visible: (path: string) => boolean
+  shared: Map<string, SharedImports | undefined>,
+  directOf: (path: string, externals: string[]) => string[] | undefined,
+  same: (path: string) => boolean
 ): ImportCache {
   const own = new Map<string, string[]>();
   return {
     get(path) {
       const mine = own.get(path);
-      if (mine !== undefined || !visible(path)) return mine;
+      if (mine !== undefined || !same(path)) return mine;
       if (!shared.has(path)) {
-        let direct: string[] | undefined;
+        let entry: SharedImports | undefined;
         try {
-          direct = directImports(path, every, optionsOf, undefined, false);
+          const externals: string[] = [];
+          const direct = directOf(path, externals);
+          entry = direct && { direct, externals };
         } catch {
-          direct = undefined;
+          entry = undefined;
         }
-        shared.set(path, direct);
+        shared.set(path, entry);
       }
-      const direct = shared.get(path);
-      return direct?.every(visible) ? direct : undefined;
+      const entry = shared.get(path);
+      return entry?.direct.every(same) && entry.externals.every(same) ? entry.direct : undefined;
     },
     set(path, direct) {
       own.set(path, direct);
     },
   };
+}
+
+function stem(path: string): string {
+  return path.replace(/(?:\.d)?\.[cm]?[jt]sx?$/, "");
 }
 
 function writeClosures(request: ClosuresRequest, root: string): void {
@@ -736,33 +757,63 @@ function writeClosures(request: ClosuresRequest, root: string): void {
   const reader =
     (fileOf: (name: string) => string | undefined): Read =>
     (path) => {
-      const name = relative(root, path);
-      const file = fileOf(name);
+      const file = fileOf(relative(root, path));
       if (file === undefined) return undefined;
-      let source = sources.get(name);
+      let source = sources.get(file);
       if (source === undefined) {
         source = readFileSync(join(root, file), "utf8");
-        sources.set(name, source);
+        sources.set(file, source);
       }
       return source;
     };
-  const every = reader((name) => request.files[name] ?? request.specs[name]);
-  const optionsOf = programOptions(e2e, every);
-  const shared = new Map<string, string[] | undefined>();
+  const everyFile = (name: string) => request.files[name] ?? request.specs[name];
+  const every = reader(everyFile);
+  const listings = new Map<string, readonly string[]>();
+  const scan: Scan = (directory, extensions, excludes, includes, depth) => {
+    const key = JSON.stringify([directory, extensions, excludes, includes, depth]);
+    let found = listings.get(key);
+    if (found === undefined) {
+      found = ts.sys.readDirectory(directory, extensions, excludes, includes, depth);
+      listings.set(key, found);
+    }
+    return [...found];
+  };
+  const optionsOf = programOptions(e2e, every, scan);
+  const stems = new Map<string, Set<string>>();
+  for (const found of listings.values()) {
+    for (const path of found) {
+      const name = relative(root, path);
+      if (everyFile(name) === undefined) continue;
+      const named = stems.get(stem(name)) ?? new Set<string>();
+      named.add(name);
+      stems.set(stem(name), named);
+    }
+  }
+  const shadowing = Object.keys(request.specs).filter(
+    (name) => request.files[name] !== request.specs[name] && (stems.get(stem(name))?.size ?? 0) > 1
+  );
+  const shared = new Map<string, SharedImports | undefined>();
   for (const [name, group] of Object.entries(request.groups)) {
     const own = new Set(group.specs.map((spec) => join(request.directory, spec)));
-    const fileOf = (path: string) =>
-      request.files[path] ?? (own.has(path) ? request.specs[path] : undefined);
-    const visible = (path: string) => fileOf(relative(root, path)) !== undefined;
+    const fileOf = (path: string) => (own.has(path) ? request.specs[path] : request.files[path]);
+    const read = reader(fileOf);
+    const same = (path: string) => {
+      const file = fileOf(relative(root, path));
+      return file !== undefined && file === everyFile(relative(root, path));
+    };
+    const alone = shadowing.some((spec) => !own.has(spec));
     let closure: string[];
     try {
+      const options = alone ? programOptions(e2e, read, scan) : optionsOf;
+      const directOf = (path: string, externals: string[]) =>
+        directImports(path, every, options, undefined, false, externals);
       closure = groupClosure(
         e2e,
         group.specs.map((spec) => join(packageDir, spec)),
         group.stack,
-        reader(fileOf),
-        sharedImports(shared, every, optionsOf, visible),
-        optionsOf
+        read,
+        alone ? new Map() : sharedImports(shared, directOf, same),
+        options
       );
     } catch (error) {
       throw new Error(`${name}: ${error instanceof Error ? error.message : String(error)}`, {
