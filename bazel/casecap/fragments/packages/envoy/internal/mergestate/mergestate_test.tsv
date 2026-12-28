@@ -4,6 +4,9 @@
 ["TestAPullRequestDeliveryOwesAReadOnlyWithASubscriber"]	300
 ["TestAStartupRefreshReadsOnlySubscribedCanonicalRecords"]	300
 ["TestASubscriptionNamesAPullRequestByItsNumber"]	300
+["TestCut3AcceptanceConfirmationAfterScan"]	300
+["TestCut3AcceptanceDepartureWithinTenMinutes"]	300
+["TestCut3AcceptanceQuietScansOnJetStream"]	300
 ["TestMergeStateConfiguredCurrentCaseRetainsCatalogSpelling"]	300
 ["TestMergeStateDiscoverySharesOneFreshCatalogWithinEachPass"]	300
 ["TestMergeStateResolvesSanitizedTopicFromCanonicalCatalog"]	300
