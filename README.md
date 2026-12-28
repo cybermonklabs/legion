@@ -161,7 +161,7 @@ bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # on
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
 bun test scripts/<file or directory>                         # scripts/ is a workspace of its own, with scripts/package.json
 bun run --cwd packages/contracts gen:api && bun x --no-install tsgo --noEmit -p scripts/dispatch  # likewise each scripts/ directory with a tsconfig.json
-go -C packages/daemon test ./...                             # the Legion daemon
+go -C packages/daemon test ./...                             # the Legion daemon; its leanlink package needs `lean` and `lake` on PATH
 go -C packages/envoy test ./...                              # Envoy, Dispatch's server and the Secrets Broker
 go -C packages/daemon test ./internal/api -run '^TestName$'  # one test
 go -C packages/daemon vet -tags e2e ./...                    # the live proofs' drivers, which build only with this tag
