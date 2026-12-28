@@ -4,6 +4,7 @@ import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   type FocusEvent,
+  Fragment,
   memo,
   type ReactNode,
   type RefObject,
@@ -4030,7 +4031,9 @@ function InboxBody({
     return (
       <>
         {headerLineOf()}
-        {columns ? frame(message, undefined, null, NO_ROWS_LEFT) : message}
+        <Fragment key="frame">
+          {columns ? frame(message, undefined, null, NO_ROWS_LEFT) : message}
+        </Fragment>
         {!pending && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
@@ -5143,11 +5146,13 @@ function InboxBody({
       <>
         {headerLineOf(listControls)}
         <RefreshFailed className="mb-3" reads={[inboxRead]} what="your inbox" />
-        {page(
-          <IndependentReadTogether>{empty}</IndependentReadTogether>,
-          emptySubject,
-          credentialElementTiming
-        )}
+        <Fragment key="frame">
+          {page(
+            <IndependentReadTogether>{empty}</IndependentReadTogether>,
+            emptySubject,
+            credentialElementTiming
+          )}
+        </Fragment>
         {failureOnly && header.kind === "page" ? <InboxWithoutFirstScreenContent /> : null}
       </>
     );
@@ -5366,7 +5371,9 @@ function InboxBody({
     <>
       {headerLineOf(listControls)}
       <RefreshFailed className="mb-3" reads={[inboxRead]} what="your inbox" />
-      {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
+      <Fragment key="frame">
+        {page(<IndependentReadTogether>{list}</IndependentReadTogether>, selectedRow)}
+      </Fragment>
     </>
   );
 }

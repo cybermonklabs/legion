@@ -5245,6 +5245,7 @@ test("beside the column, a live read that takes the last row away with nothing o
 
 test("Inbox shows an alert when Mark all read is stopped", async () => {
   const reads = listThreads(1);
+  const thread = spyOn(api, "getComment").mockReturnValue(new Promise<never>(() => {}));
   answerInboxReads().mockRejectedValue(
     new NetworkError("/api/v1/me/inbox/read", new TypeError("Failed to fetch"))
   );
@@ -5261,6 +5262,7 @@ test("Inbox shows an alert when Mark all read is stopped", async () => {
   } finally {
     realClock();
     unmount();
+    thread.mockRestore();
     reads();
   }
 });
@@ -11343,8 +11345,9 @@ test.each([
         await waitFor(() => expect(rowIds()).toEqual(rows.map(({ id }) => id)));
         await user.keyboard(`${"j".repeat(rows.findIndex(({ id }) => id === "ask-c") + 1)}{Enter}`);
       }
-      const pane = await screen.findByTestId("inbox-pane");
-      const approve = await within(pane).findByRole("button", { name: "Approve" });
+      const item = await screen.findByTestId(wide ? "inbox-pane" : "inbox-reading-view");
+      if (!wide) await user.click(within(item).getByRole("button", { name: "More" }));
+      const approve = await within(item).findByRole("button", { name: "Approve" });
       await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
       act(() => approve.focus());
       await user.keyboard("{Enter}");
