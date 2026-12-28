@@ -61,7 +61,7 @@ func TestTheHubsRenderTheCalloutBlock(t *testing.T) {
 	conf, err := gcp.NatsHubAuthConf(calloutNatsHub())
 	require.NoError(t, err)
 	block := calloutBlock(keyA, keyB, keyC, keyD, keyAuth, keySessions)
-	require.Contains(t, conf, "  ]\n"+block+"}\n", "the callout follows the users inside the authorization block")
+	require.Contains(t, conf, "  ]\n"+block+"  timeout: 2\n}\n", "the callout and reloadable timeout follow the users inside the authorization block")
 	require.Equal(t, 1, strings.Count(conf, "auth_callout"))
 
 	s, err := gcp.ResolveClusteredNatsHub(calloutClusteredHub())
@@ -109,7 +109,7 @@ func TestAHubBehindTheAuthServiceKeepsItsSeededListener(t *testing.T) {
 		args.Listener = exampleArgs().Listener
 		conf, err := gcp.NatsHubAuthConf(args)
 		require.NoError(t, err)
-		require.Contains(t, conf, "  ]\n"+block+"}\n", "the listener's key is in auth_users, after the users' and before the session user's")
+		require.Contains(t, conf, "  ]\n"+block+"  timeout: 2\n}\n", "the listener's key is in auth_users, after the users' and before the session user's")
 		m, err := run(t, args, nil, true)
 		require.NoError(t, err)
 		require.Contains(t, m.Types(), hubType)
@@ -120,7 +120,7 @@ func TestAHubBehindTheAuthServiceKeepsItsSeededListener(t *testing.T) {
 			placement.edit(args)
 			s, err := gcp.ResolveClusteredNatsHub(args)
 			require.NoError(t, err)
-			require.Contains(t, s.AuthConf, "  ]\n"+block+"}\n", "the listener's key is in auth_users, after the users' and before the session user's")
+			require.Contains(t, s.AuthConf, "  ]\n"+block+"  timeout: 2\n}\n", "the listener's key is in auth_users, after the users' and before the session user's")
 			m, err := runClustered(t, "example-clustered-hub", args, nil)
 			require.NoError(t, err)
 			require.Contains(t, m.Types(), clusteredHubType)

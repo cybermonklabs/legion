@@ -484,8 +484,9 @@ func itemBlockRefs(t *testing.T, database *store.Store, kind, itemID string) []s
 // If this test fails because it is brittle, delete it.
 func TestEveryMessageWriteIndexesItsBlocks(t *testing.T) {
 	t.Parallel()
-	listener, _ := newBroadcastListener(t, broadcastSessions)
-	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+	clock := clocktest.Held()
+	listener, _ := newBroadcastListenerOn(t, broadcastSessions, clock.Now)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := createInteractionIssue(t, handler, "TEST", "Message blocks", "before")
 	cited := "dispatch://" + issue.Key
 
@@ -825,19 +826,12 @@ func TestAPinnedCommentBlockReadsItsRevision(t *testing.T) {
 			t.Fatalf("%s: the unpinned read = %#v, want the text %q and no pin", step, read.Node, text)
 		}
 	}
-	requireNotFound := func(step, ref, message string) {
-		t.Helper()
-		response := graphRequest(t, handler, url.Values{"to": {ref}})
-		if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), message) {
-			t.Fatalf("%s: status=%d body=%s, want 404 saying %q", step, response.Code, response.Body.String(), message)
-		}
-	}
 
 	if read := requirePin("before an edit", blockRef+"@v1", "Beta.", "unchanged", 0, "Beta."); len(read.Edges) != 1 {
 		t.Fatalf("before an edit: the pinned read lists %d edges, want the one mention (pinned and unpinned are one target)", len(read.Edges))
 	}
 	requireUnpinned("before an edit", "Beta.")
-	requireNotFound("a pin past the revision", blockRef+"@v2", "no revision 2 of comment "+x.ID)
+	requireReferenceNotFound(t, handler, url.Values{"to": {blockRef + "@v2"}}, "no revision 2 of comment "+x.ID+"; its current revision is 1")
 
 	requireEdit(t, "reword", editCommentAs(t, handler, x.ID, "Alpha.\n\nBeta, reworded.", nil, nil))
 	requirePin("after the reword", blockRef+"@v1", "Beta.", "changed", 0, "Beta, reworded.")
@@ -852,8 +846,8 @@ func TestAPinnedCommentBlockReadsItsRevision(t *testing.T) {
 	if read := readGraph(t, handler, url.Values{"to": {blockRef + "@v2"}}); read.Node.Pin == nil || read.Node.Pin.Text != "Beta, reworded." || read.Node.Pin.State != "removed" {
 		t.Fatalf("after the deletion: the pin at revision 2 reads %#v, want its reworded text, removed", read.Node.Pin)
 	}
-	requireNotFound("the unpinned read after the deletion", blockRef, `no block \"b2\" in comment `+x.ID)
-	requireNotFound("a pin to the revision that removed it", blockRef+"@v3", `no block \"b2\" in comment `+x.ID+" at revision 3")
+	requireReferenceNotFound(t, handler, url.Values{"to": {blockRef}}, `no block "b2" in comment `+x.ID)
+	requireReferenceNotFound(t, handler, url.Values{"to": {blockRef + "@v3"}}, `no block "b2" in comment `+x.ID+" at revision 3")
 }
 
 func describeItemBlocks(blocks []displaymodel.ItemBlock) string {

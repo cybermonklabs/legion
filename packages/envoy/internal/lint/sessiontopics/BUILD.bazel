@@ -9,7 +9,7 @@ go_library(
         "//packages/envoy:__subpackages__",
     ],
     deps = [
-        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/topicprefix",
         "//packages/envoy/internal/lint/internal/astread",
         "//packages/envoy/internal/lint/internal/report",
         "@org_golang_x_tools//go/analysis",

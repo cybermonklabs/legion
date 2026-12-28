@@ -1,7 +1,7 @@
 export const ENVOY_CREDENTIAL_COMMAND = "envoy-credential";
 
 export const ENVOY_CREDENTIAL_SENTENCE =
-  "Prints the headers that authenticate one request to the Envoy listener, for a shell command that calls the listener with curl.";
+  "Print the authentication headers for one request to the Envoy listener.";
 
 export const NO_CREDENTIAL = 3;
 
@@ -11,19 +11,31 @@ export function envoyCredentialHelp(): string {
     "",
     ENVOY_CREDENTIAL_SENTENCE,
     "",
-    "It resolves the credential as an Envoy plugin's session does: ENVOY_TOKEN_FILE, ENVOY_TOKEN or the envoy.json's envoy.token, else an access token the secrets broker trades this machine's identity, or a person's sign-in on it, for. It prints one header a line, as `Name: value`, for curl's `-H @<file>`: a broker token's `Authorization: DPoP` header and the `DPoP` proof bound to <method> and <url>, so each request needs its own run.",
+    "Run this command for each request. Save its output to a private file and pass it to curl with -H @<file>.",
+    "Each line has the form Name: value. For a broker token, the output includes Authorization and DPoP headers.",
+    "The DPoP proof is valid for the given method and URL.",
     "",
     "Flags:",
     "  --method <method>",
-    "      The request's method, such as GET or POST.",
+    "      Give the request method, such as GET or POST.",
     "  --url <url>",
-    "      The request's whole URL. Its origin must be the listener the settings name (ENVOY_URL or envoy.url): no credential goes to another.",
+    "      Give the full request URL. Match the configured Envoy listener's origin (scheme, host and port).",
     "  --session <id>",
-    "      The session the request acts for, which a broker trade writes under: the session a send's source_session names. Omit it for a request that names none.",
+    "      Give the session ID the request acts for, such as source_session when sending a message.",
+    "      Omit it if the request acts for no session.",
     "",
-    "It reads the envoy.json a script reads (ENVOY_CONFIG_FILE first) and the variables over it, and no Dispatch host or session.",
+    "The command uses Envoy's shell settings. Set ENVOY_CONFIG_FILE to select an envoy.json file.",
+    "ENVOY_URL overrides envoy.url for the listener address.",
+    "Bearer lookup order: ENVOY_TOKEN_FILE, ENVOY_TOKEN, then envoy.token for the configured listener.",
+    "AGENT_SECRETS_MACHINE_IDENTITY=token-file skips bearer lookup.",
+    "Without a bearer, the command uses the secrets broker if it can use the machine identity or a person's sign-in.",
+    "No Dispatch host or session is required.",
     "",
-    `It exits 0 with the headers; ${NO_CREDENTIAL}, printing nothing on standard output and why on standard error, when this machine has no credential to present (no bearer and no broker route); 1 when it has one that could not be minted, such as a broker trade that failed; and 2 on a usage error, with Envoy off, or with a URL whose origin is not the listener's.`,
+    "Exit codes:",
+    "  0  The command printed the headers.",
+    "  1  The command could not mint a credential. Read the error on standard error.",
+    `  ${NO_CREDENTIAL}  No bearer or broker route is available. Standard output is empty. Read the reason on standard error.`,
+    "  2  Invalid arguments, Envoy is off, or the request URL has a different origin from the listener.",
     "",
     "Example: dispatch envoy-credential --method POST --url http://127.0.0.1:9020/v1/messages/send",
     "",
