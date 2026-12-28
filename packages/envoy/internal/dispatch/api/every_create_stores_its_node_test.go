@@ -359,3 +359,16 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/markdown/round-trip":                                     noObject,
 	"POST /api/v1/markdown/file-round-trip":                                noObject,
 }
+
+func declarationsOf(routes []apiRoute) []routeDecl {
+	var declared []routeDecl
+	seen := map[RouteRef]bool{}
+	for _, route := range routes {
+		if route.ref.row || seen[route.ref] {
+			continue
+		}
+		seen[route.ref] = true
+		declared = append(declared, packageRegistries().of(route.ref.module).declarations()[route.ref.index])
+	}
+	return declared
+}

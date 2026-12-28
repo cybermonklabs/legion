@@ -1,4 +1,4 @@
-package api_test
+package api
 
 import (
 	"bytes"
@@ -10,10 +10,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/app"
-	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 // The route index app.WriteRouteIndex prints is what `envoy-dispatch routes` prints and the docs
@@ -25,10 +21,10 @@ import (
 // it; GET /api/v2 answers them all on one page.
 func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 	t.Parallel()
-	server := apptest.New(t, apptest.WithoutTestHooks())
-	composed := make(map[string]app.ComposedRoute, len(server.Composed))
-	for _, route := range server.Composed {
-		composed[route.Key()] = route
+	server, routes := composedServer(t, false)
+	composed := make(map[string]Route, len(routes))
+	for _, route := range routes {
+		composed[route.Method()+" "+route.Pattern()] = route
 	}
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix, func(t *testing.T) {
@@ -37,7 +33,7 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 				version = 2
 			}
 			var output bytes.Buffer
-			if err := app.WriteRouteIndex(&output, version); err != nil {
+			if err := server.WriteRouteIndex(&output, version); err != nil {
 				t.Fatal(err)
 			}
 			type printedEntry struct {
@@ -75,7 +71,7 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 					t.Errorf("the printed index carries the test hook %s %s", entry.Method, entry.Path)
 				}
 				if route, held := composed[key]; held {
-					if auth, description := api.CallerAuth(route.Policy().Caller), api.RouteDescription(route.Route); entry.Auth != auth || entry.Description != description {
+					if auth, description := route.Policy().Caller.auth(), route.route.Description; entry.Auth != auth || entry.Description != description {
 						t.Errorf("%s is printed with auth %q and description %q; its composed route states %q and %q", key, entry.Auth, entry.Description, auth, description)
 					}
 				}
@@ -108,7 +104,7 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 			}
 		})
 	}
-	if err := app.WriteRouteIndex(io.Discard, 3); err == nil {
+	if err := server.WriteRouteIndex(io.Discard, 3); err == nil {
 		t.Error("app.WriteRouteIndex printed an index of version 3, which the API does not have")
 	}
 }

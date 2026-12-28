@@ -3,22 +3,32 @@
 A test's vet twin (vet.bzl) lints its internal and its external test files. The lint of the external files
 reads the package compiled with its internal test files, and rules_go asks for that compile even where the
 test has no external file. vet_findings asks the twin for the findings of the internal files alone, which need
-no compile of the tests, and fails on an external test file, which it would leave unread.
+no compile of the tests, and fails on an external test file, which it would leave unread. It takes an external
+file that holds only its package clause, blank imports and plain comments: nothing in it is there to vet, and what
+it imports is vetted as every library is. So the tests inside a package can use a library that imports the package.
 
 The vet then no longer reports what only the compiler finds in a test file, such as a wrong //go:embed. A
 test target that builds the file does. Use it where some test target builds each test file.
 """
 
 # A file without the package's own clause on a line by itself is refused too: Go allows comments around a clause.
+# The lines of a file of blank imports are matched whole, as gofmt writes them, so nothing else hides in one. A
+# directive (//go:) is no plain comment.
 _CHECK = """set -eu
 out=$1 label=$2 package=$3
 shift 3
+refused=
 external=$(grep -lE '^(.*[*]/)?[[:space:]]*package[[:space:]]+[A-Za-z0-9_]+_test([^A-Za-z0-9_]|$)' -- "$@") || [ $? -eq 1 ]
 other=$(grep -LxF "package $package" -- "$@") || [ $? -eq 1 ]
+blank='^(//.*|package [a-z0-9_]+_test|import _ "[^"]+"|import [(]|[[:blank:]]+(_ "[^"]+"|//.*)|[)])?$'
 for file in $(printf '%s\\n' $external $other | sort -u); do
-  echo "$file: $label vets only files with the line 'package $package'. A test that uses the package from outside goes into ${label%%:*}/integration." >&2
+  if grep -qxE "package ${package}_test" -- "$file" && ! grep -qvE "$blank" -- "$file" && ! grep -qE '//go:|// *[+]build' -- "$file"; then
+    continue
+  fi
+  echo "$file: $label vets only files with the line 'package $package', and takes a file of package ${package}_test that holds blank imports alone. A test that uses the package from outside goes into ${label%%:*}/integration." >&2
+  refused=1
 done
-[ -z "$external$other" ]
+[ -z "$refused" ]
 : > "$out"
 """
 
@@ -86,7 +96,8 @@ def vet_findings(name, test, visibility = None):
 
     Args:
       name: the target's name.
-      test: the go_test whose tests no vet compiles. It is declared above and has no external test file.
+      test: the go_test whose tests no vet compiles. It is declared above, and its external test files hold
+        blank imports alone.
       visibility: who may read the findings.
     """
     twin = native.existing_rule(test + "_vet")
