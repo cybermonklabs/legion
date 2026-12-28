@@ -666,8 +666,9 @@ func TestAShorterCIPurgeMarksWhatItRemovedOfAnEarlierRunsRow(t *testing.T) {
 // and writes no second row for them, since the run's marked part holds them, and counts the failed
 // run's row once. The copies above the cutoff it reads as it reads any copy.
 //
-// Mutant: the run marks only rows wholly below its cutoff (the intake writes a second row for the
-// removed copies; fails).
+// Mutants: the run marks only rows wholly below its cutoff (the intake splits the row itself and
+// ends the removed part at its own check, not at the failed run; fails); neither the run nor the
+// intake splits a row (the intake writes a second row for the removed copies; fails).
 func TestAShorterCIPurgeLeavesTheIntakeNoSecondRowToWrite(t *testing.T) {
 	r := newBackfillRig(t, time.Now().UTC())
 	stop := r.startIntakeUntilStopped()
@@ -684,8 +685,10 @@ func TestAShorterCIPurgeLeavesTheIntakeNoSecondRowToWrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	failed := purgeGapTimes{from: at.Add(time.Minute)}
-	failed.to, failed.closed, failed.detected = at.Add(10*time.Minute), at.Add(10*time.Minute), at.Add(11*time.Minute)
+	// The failed run's times lie before the intake's checks, so a check that ended a part at its own
+	// time would move that part's gap_to.
+	failed := purgeGapTimes{from: at.Add(-20 * time.Minute)}
+	failed.to, failed.closed, failed.detected = at.Add(-10*time.Minute), at.Add(-10*time.Minute), at.Add(-9*time.Minute)
 	r.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, detected_at, reason)
 		values ($1, $2, $3, $4, $5, $6, $7, $8)`, bus.StreamEpoch(info.Created), int64(seqs[0]), int64(seqs[3]),
 		failed.from, failed.to, failed.closed, failed.detected, delivery.CIGapPurged)
