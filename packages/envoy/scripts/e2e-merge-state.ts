@@ -1,13 +1,12 @@
 import { createPublicKey, type KeyObject, verify } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import type * as Nats from "nats";
+import type * as JetStream from "@nats-io/jetstream";
+import type * as Nats from "@nats-io/transport-node";
 
-const { connect, StringCodec }: typeof Nats = createRequire(
-  new URL("../../../scripts/package.json", import.meta.url)
-)("nats");
-
-const codec = StringCodec();
+const load = createRequire(new URL("../../../scripts/package.json", import.meta.url));
+const { jetstreamManager }: typeof JetStream = load("@nats-io/jetstream");
+const { connect }: typeof Nats = load("@nats-io/transport-node");
 
 function refuse(message: string): never {
   process.stderr.write(`e2e-merge-state.ts: ${message}\n`);
@@ -386,7 +385,7 @@ async function session(): Promise<void> {
   const written = new Map<string, number>();
   for await (const message of subscription) {
     if (message.headers?.get("Envoy-Probe") === "1") {
-      if (message.reply) message.respond(codec.encode("done"));
+      if (message.reply) message.respond("done");
       continue;
     }
     if (!message.reply) throw new Error("a relay frame carries no reply subject");
@@ -395,7 +394,7 @@ async function session(): Promise<void> {
         throw new Error(`a relay frame carries no ${header} header`);
       }
     }
-    message.respond(codec.encode("received"));
+    message.respond("received");
     const streamID = message.headers?.get("Envoy-Stream-Id") ?? "";
     const seq = Number(message.headers?.get("Envoy-Stream-Seq"));
     const at = Date.now();
@@ -407,12 +406,12 @@ async function session(): Promise<void> {
         subject: message.headers?.get("Envoy-Subject"),
         stream_id: streamID,
         seq,
-        envelope: JSON.parse(codec.decode(message.data)),
+        envelope: message.json(),
       };
       appendFileSync(frames, `${JSON.stringify(frame)}\n`);
       written.set(streamID, seq);
     }
-    message.respond(codec.encode("done"));
+    message.respond("done");
   }
 }
 
@@ -424,16 +423,18 @@ async function stream(): Promise<void> {
     name: "envoy-e2e-merge-state-stream",
   });
   try {
-    const jsm = await connection.jetstreamManager();
+    const jsm = await jetstreamManager(connection);
     const consumer = await jsm.consumers.info("ENVOY_NOTIFICATIONS", `s-${sessionID}`);
     const messages = [];
     for (const seq of seqs) {
       const stored = await jsm.streams.getMessage("ENVOY_NOTIFICATIONS", { seq: Number(seq) });
+      if (stored === null)
+        throw new Error(`ENVOY_NOTIFICATIONS holds no message at sequence ${seq}`);
       messages.push({
         seq: stored.seq,
         subject: stored.subject,
         msg_id: stored.header?.get("Nats-Msg-Id") || null,
-        envelope: JSON.parse(codec.decode(stored.data)),
+        envelope: stored.json(),
       });
     }
     const shown = {
