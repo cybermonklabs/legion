@@ -665,7 +665,7 @@ func (s *server) blockReferenceNode(ctx context.Context, pool store.Queryer, who
 			}
 			return model.GraphNode{}, errorf(apicode.NotFound, "no block %q in %s at version %d", ref.Block, document.Ref, ref.Pin)
 		}
-		artifact, err := loadArtifactRowByID(ctx, pool, document.ID)
+		artifact, err := loadArtifactRowByIDWith(ctx, pool, document.ID, "")
 		if err != nil {
 			return model.GraphNode{}, err
 		}
