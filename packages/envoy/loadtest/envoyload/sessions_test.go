@@ -633,15 +633,21 @@ func TestTheDriverKeepsEachGapOfItsSessionsConnections(t *testing.T) {
 
 	srv.Shutdown()
 	srv.WaitForShutdown()
-	restarted, err := natsserver.NewServer(&natsserver.Options{Host: addr.IP.String(), Port: addr.Port, NoSigs: true, NoLog: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	go restarted.Start()
-	t.Cleanup(restarted.Shutdown)
-	if !restarted.ReadyForConnections(30 * time.Second) {
-		t.Fatal("the NATS server did not start again")
-	}
+	// A program that another test starts holds a copy of the first server's socket until it runs its
+	// own code, and the address is taken for so long.
+	testwait.Eventually(t, "the NATS server to listen on its address again", func() bool {
+		restarted, err := natsserver.NewServer(&natsserver.Options{Host: addr.IP.String(), Port: addr.Port, NoSigs: true, NoLog: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		go restarted.Start()
+		t.Cleanup(restarted.Shutdown)
+		if restarted.ReadyForConnections(2 * time.Second) {
+			return true
+		}
+		restarted.Shutdown()
+		return false
+	})
 	reconnect := testwait.Until(t, "a reconnect of "+id, func() (ConnectionGap, bool) { return gapOf(GapReconnect) })
 	disconnect, ok := gapOf(GapDisconnect)
 	if !ok || disconnect.Error == "" || disconnect.At.Before(slow.At) || reconnect.At.Before(disconnect.At) {
