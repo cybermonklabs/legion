@@ -20,7 +20,8 @@ const projectRepositoriesPattern = "/access/projects/{key}/repositories"
 
 const projectRepositoriesRoute = http.MethodGet + " /api/v2" + projectRepositoriesPattern
 
-var errServiceTokenOffItsRoute = errorf(apicode.Unauthorized, "invalid bearer token")
+var serviceTokenOffRouteRefusal = apicode.Refusal{Condition: apicode.ServiceAccountOffRoute, Code: apicode.Unauthorized}
+var errServiceTokenOffItsRoute = errorf(serviceTokenOffRouteRefusal.Code, "invalid bearer token")
 
 // ServiceSubject identifies a verified service account by subject and issuer name. The issuer
 // name is empty for one bare issuer URL. Both fields must match, since two trusted clusters can
@@ -69,16 +70,6 @@ type projectRepositories struct {
 var projectRepositoryReaderRefusal = apicode.Refusal{Condition: apicode.CallerReadsNoProjectRepositories, Code: apicode.ProjectRepositoryReaderRequired}
 
 func (s *server) getProjectRepositories(w http.ResponseWriter, r *http.Request) {
-	caller, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	if !listsServiceAccount(caller, s.deps.ProjectRepositoryReaders) {
-		writeError(w, r, apicode.ProjectRepositoryReaderRequired, "only a verified service-account token whose subject and issuer "+
-			"an entry of DISPATCH_PROJECT_REPOSITORY_READERS names reads a project's repositories")
-		return
-	}
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)

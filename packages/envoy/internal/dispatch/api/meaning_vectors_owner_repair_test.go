@@ -2,9 +2,9 @@ package api
 
 import (
 	"context"
-	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -29,7 +29,7 @@ func TestMaintenancePassRepairsMeaningVectorOwner(t *testing.T) {
 		t.Fatalf("control: queued owners = %d, error %v; want 1", pending, err)
 	}
 
-	maintenancePass(ctx, database.Pool, nil, nil)
+	maintenancePass(ctx, database.Pool)
 
 	var newRows int
 	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where project_key='MVFROM'), count(*) filter (where project_key='MVTO') from meaning_vectors where kind='issue' and id='MVFROM-1'`).Scan(&oldRows, &newRows); err != nil || oldRows != 0 || newRows != 1 {
@@ -46,12 +46,12 @@ func TestMaintenancePassBoundsMeaningVectorOwnerRepair(t *testing.T) {
 	ctx := context.Background()
 	seedExec(t, database, "101 queued owners", `insert into meaning_vectors_owner_repairs (kind, owner_id)
 		select 'issue', 'missing-' || n from generate_series(1, 101) n`)
-	maintenancePass(ctx, database.Pool, nil, nil)
+	maintenancePass(ctx, database.Pool)
 	var pending int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&pending); err != nil || pending != 1 {
 		t.Fatalf("after one pass: queued owners = %d, error %v; want 1", pending, err)
 	}
-	maintenancePass(ctx, database.Pool, nil, nil)
+	maintenancePass(ctx, database.Pool)
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs`).Scan(&pending); err != nil || pending != 0 {
 		t.Fatalf("after two passes: queued owners = %d, error %v; want 0", pending, err)
 	}
@@ -63,15 +63,14 @@ func TestMaintenancePassContinuesAfterMeaningVectorRepairFailure(t *testing.T) {
 	records := seedSearchRecords(t, database, seededSearchRecord{callerID: "alice"})
 	ageSearchRecord(t, database, records[0], "90 days 1 second")
 	seedExec(t, database, "make repair queue unavailable", `alter table meaning_vectors_owner_repairs rename to meaning_vectors_owner_repairs_unavailable`)
-	var ran []string
-	maintenancePass(context.Background(), database.Pool,
-		func(context.Context) error { ran = append(ran, "delivery resume"); return nil },
-		func(context.Context) { ran = append(ran, "membership pass") })
+	checkedMembership := false
+	runMaintenancePass(t.Context(), clock.Real(), database.Pool, MaintenanceSweepInterval,
+		func(context.Context) { checkedMembership = true })
 	if left := searchRecordsLeft(t, database); len(left) != 0 {
 		t.Fatalf("search sweep did not run after repair failed: %v", left)
 	}
-	if !slices.Equal(ran, []string{"delivery resume", "membership pass"}) {
-		t.Fatalf("after repair failed the pass ran %q, want the delivery resume, then the membership pass", ran)
+	if !checkedMembership {
+		t.Fatal("membership checks did not run after repair failed")
 	}
 }
 
@@ -93,10 +92,9 @@ func TestMaintenancePassWarnsWhenRepairStatisticsAreUnavailable(t *testing.T) {
 	}
 	records := seedSearchRecords(t, database, seededSearchRecord{callerID: "alice"})
 	ageSearchRecord(t, database, records[0], "90 days 1 second")
-	resumed := false
-	maintenancePass(ctx, database.Pool, func(context.Context) error { resumed = true; return nil }, nil)
-	if left := searchRecordsLeft(t, database); len(left) != 0 || !resumed {
-		t.Fatalf("other maintenance after unavailable statistics: search records %v, deliveries resumed %t", left, resumed)
+	maintenancePass(ctx, database.Pool)
+	if left := searchRecordsLeft(t, database); len(left) != 0 {
+		t.Fatalf("other maintenance after unavailable statistics: search records %v", left)
 	}
 	var pending int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where kind='issue' and owner_id='missing'`).Scan(&pending); err != nil || pending != 1 {
