@@ -76,6 +76,23 @@ func (w *callerWorld) set(t *testing.T, state sidebyside.State) {
 	worldParts{served: w.served}.set(t, state)
 }
 
+// The compaction queue folds a document's updates on a timer, minutes after they were written, during whichever request
+// the run is then sending: another one on each side.
+func TestNoCallerWorldCompactsADocumentOnATimer(t *testing.T) {
+	t.Parallel()
+	service, iap := newServiceTokenIssuer(t), newCallerIAP(t)
+	for name, world := range map[string]*callerWorld{
+		"the reads world":                 newCallerReads(t, callerServer{}, service, iap, callerQuiet),
+		"the writes world":                newCallerWrites(t, callerServer{}, service, iap, callerQuiet),
+		"the writes world with the hooks": newCallerWrites(t, callerServer{hooks: true}, service, iap, callerQuiet),
+	} {
+		documents, ok := world.served.deps.Docs.(interface{ SchedulesCompaction() bool })
+		if !ok || documents.SchedulesCompaction() {
+			t.Errorf("%s: its document service (%T) runs a compaction queue, want none", name, world.served.deps.Docs)
+		}
+	}
+}
+
 // A drive subscribes a session in the fake listener, and gives the fake secrets broker the record a
 // login's code reads, neither through a request. A served world holds each once it is told, in fakes
 // of its own, so the same requests answer there as on the recorder, whose own fakes they leave as

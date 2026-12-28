@@ -239,6 +239,7 @@ func callerReadsOptions(t *testing.T, server callerServer, fakes callerFakes, da
 		store:                    database,
 		testHooks:                server.hooks,
 		issueCreateScope:         server.issueCreateScope,
+		noCompactionQueue:        true,
 		searchItemsWorkerRuns:    true,
 		app:                      &auth.AppConfig{ClientID: driveAppClientID, PEM: appKey},
 		githubAPIBase:            fakes.GitHub,
@@ -274,6 +275,7 @@ func callerWritesOptions(t *testing.T, server callerServer, fakes callerFakes, d
 		store:                    database,
 		testHooks:                server.hooks,
 		issueCreateScope:         server.issueCreateScope,
+		noCompactionQueue:        true,
 		envoyURL:                 fakes.Envoy,
 		app:                      &auth.AppConfig{ClientID: "Iv1.tour", PEM: appKey},
 		githubAPIBase:            fakes.GitHub,
@@ -506,7 +508,7 @@ func callerHookedDocuments(t *testing.T, served *server, deps *Deps, database *s
 	t.Helper()
 	service := docs.New(docs.Deps{
 		Store: database, Events: deps.Events, Settle: 20 * time.Millisecond, Origins: text.ServerOrigins(testServerURL, nil, nil),
-		Logger: deps.Logger, TestHooks: true, RoomIdleTimeout: repairRoomsNeverIdleOut,
+		Logger: deps.Logger, TestHooks: true, RoomIdleTimeout: repairRoomsNeverIdleOut, NoCompactionQueue: true,
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
