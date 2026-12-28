@@ -319,6 +319,7 @@ func TestAStopAfterTheComparisonServesNothing(t *testing.T) {
 		if err != nil {
 			t.Fatalf("listen: %v", err)
 		}
+		t.Cleanup(func() { _ = listener.Close() })
 		waiting, err := net.Dial("tcp", listener.Addr().String())
 		if err != nil {
 			t.Fatalf("dial: %v", err)
