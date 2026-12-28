@@ -182,6 +182,12 @@ test.skipIf(guard.skip)(
     const catalog = taskAgents(person);
     expect(catalog.filter((name) => SHIPPED_AGENTS.includes(name))).toEqual(SHIPPED_AGENTS);
 
+    const skills = path.resolve(import.meta.dir, "../../../skills");
+    const feedbackText = readFileSync(path.join(skills, "legion-fast-feedback/SKILL.md"), "utf8");
+    const goalCheckText = readFileSync(
+      path.join(skills, "legion-goal-check/assets/goal-check.md"),
+      "utf8"
+    );
     for (const [who, run] of [
       ["person", personPane],
       ["architect", architectPane],
@@ -190,9 +196,9 @@ test.skipIf(guard.skip)(
       expect(missing?.is_error, who).toBe(true);
       expect(missing?.text, who).toContain("Unknown skill: sdd");
       expect(feedback?.is_error, who).toBe(false);
-      expect(feedback?.text, who).toContain("# Fast feedback");
+      expect(feedback?.text, who).toContain(feedbackText);
       expect(reference?.is_error, who).toBe(false);
-      expect(reference?.text, who).toContain("# Goal check of <ROOT>");
+      expect(reference?.text, who).toContain(goalCheckText);
     }
 
     for (const [role, run] of [

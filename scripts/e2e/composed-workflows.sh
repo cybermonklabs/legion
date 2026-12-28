@@ -53,11 +53,11 @@ while (($#)); do
   esac
 done
 case "$control" in
-  v87-reject-stored-plan|v87-accept-later-plan|v87-drop-owner-hint)
+  v87-reject-stored-plan|v87-accept-later-plan)
     [[ -f "$control_patch" && -s "$control_patch" ]] ||
       refuse_input "$control requires --control-patch FILE for the exact candidate source"
     ;;
-  *) [[ -z "$control_patch" ]] || refuse_input '--control-patch is only for the three source-level v87 controls' ;;
+  *) [[ -z "$control_patch" ]] || refuse_input '--control-patch is only for the two source-level v87 controls' ;;
 esac
 if [[ -n "$capture_early" ]]; then
   [[ -z "$cases_given$writer$forms$control$holds_pins$seed_given" ]] || usage
@@ -219,7 +219,6 @@ if [[ -n "$holds_case" ]]; then
     v87-widen-no-way-back) assertion='v87 way back left 1 unexpected and 0 missing schema definitions' ;;
     v87-reject-stored-plan) assertion='v87 stored unattested plan stopped at boot before continuing its stored entry' ;;
     v87-accept-later-plan) assertion='v87 did not refuse the text-only later plan version of its unattested task' ;;
-    v87-drop-owner-hint) assertion='obsolete-holds architect launch lacked the planner-block parent instruction' ;;
     *) refuse_input "unknown obsolete-holds control $control" ;;
   esac
   holds_head=$holds_writer
