@@ -119,6 +119,7 @@ go_test(
         "closure_hidden_nodes_test.go",
         "closure_in_readers_test.go",
         "closure_in_rows_test.go",
+        "closure_in_targets_test.go",
         "closure_link_kinds_test.go",
         "closure_moved_lens_test.go",
         "closure_test.go",
