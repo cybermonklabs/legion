@@ -45,6 +45,7 @@ func TestTheStopRouteAdmitsExactlyTheCallersTheSendRouteAdmits(t *testing.T) {
 	t.Parallel()
 	stream := agentstream.NewMemory()
 	stream.SetInterrupt(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`))
+	stream.SetApprovalReply(interruptTestSession, agentstream.Frame(`{"v":1,"outcome":"submitted"}`))
 	rig := newBrokerTokenRigOn(t, testServerOptions{agentStream: stream})
 	caller := newBrokerCaller(t)
 	type makeRequest func(path string, body any) *http.Request
@@ -91,19 +92,38 @@ func TestTheStopRouteAdmitsExactlyTheCallersTheSendRouteAdmits(t *testing.T) {
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix, func(t *testing.T) {
 			base := prefix + "/agents/" + interruptTestSession
+			injected := rig.serve(browser("alice")(base+"/tool-approvals", map[string]any{
+				"request_id": "pending", "turn_id": "turn", "decision": "approve",
+				"actor": map[string]string{"kind": "person", "name": "bob"},
+			}))
+			if injected.Code != http.StatusBadRequest {
+				t.Fatalf("accepted an actor from the browser: %d %s", injected.Code, injected.Body)
+			}
 			admitted := 0
 			for _, row := range rows {
 				t.Run(row.name, func(t *testing.T) {
 					before := len(stream.Interrupts(interruptTestSession))
+					beforeDecisions := len(stream.Approvals(interruptTestSession))
 					send := rig.serve(row.request(base+"/messages", map[string]string{"body": "Send this", "delivery": "steer"}))
 					stop := rig.serve(row.request(base+"/interrupts", map[string]string{"turn_id": row.name}))
 					got := stream.Interrupts(interruptTestSession)[before:]
+					decision := rig.serve(row.request(base+"/tool-approvals", map[string]string{"turn_id": row.name, "request_id": "pending", "decision": "deny"}))
+					requests := stream.Approvals(interruptTestSession)[beforeDecisions:]
 					if send.Code == http.StatusCreated {
 						admitted++
+						if decision.Code != http.StatusOK || len(requests) != 1 || requests[0].RequestID != "pending" || requests[0].TurnID != row.name || requests[0].Actor.Name == "" || requests[0].Decision != "deny" {
+							t.Fatalf("Send admitted, but decision = %d %s, calls = %v", decision.Code, decision.Body, requests)
+						}
+						if row.name == "person's browser" && requests[0].Actor.Name != "alice" {
+							t.Fatalf("decision credited to %q, want authenticated person alice", requests[0].Actor.Name)
+						}
 						if stop.Code != http.StatusOK || !slices.Equal(got, []string{row.name}) {
 							t.Fatalf("send admitted; stop = %d %s, calls = %v; want 200 and one interrupt", stop.Code, stop.Body, got)
 						}
 						return
+					}
+					if decision.Code != send.Code || refusal(decision).Code != refusal(send).Code || len(requests) != 0 {
+						t.Fatalf("Send refused %d; decision = %d %s, calls = %v", send.Code, decision.Code, decision.Body, requests)
 					}
 					if stop.Code != send.Code || refusal(stop).Code != refusal(send).Code || len(got) != 0 {
 						t.Fatalf("send = %d %s; stop = %d %s, calls = %v; want the same refusal and no interrupt", send.Code, send.Body, stop.Code, stop.Body, got)
@@ -803,7 +823,7 @@ func TestAStandInSessionGetsEachAnswerBackThroughTheStopRoute(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer unsubscribe()
-	if err := source.Watch(interruptTestSession); err != nil {
+	if err := source.Watch(interruptTestSession, false); err != nil {
 		t.Fatal(err)
 	}
 	frame := testwait.Receive(t, "the stand-in's live turn frame", live)
