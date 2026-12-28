@@ -76,7 +76,7 @@ type store struct {
 // stores are every stream and bucket that bus, topology's table and names, consumernames,
 // natsgrant's hold barrier and listenerwire/native name, in the order the store accounts list
 // them. The intake receiver's two stores are no ordinary principal's: only INTAKE's crossings reach
-// them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor are the two mark stores or
+// them; nor are catch-up's three, which only CATCHUP_STORE's reach; nor are the mark store or
 // the control store, from which CLIENTS takes Dispatch's two reads alone. The control and mark
 // stores' rows come before topology's table, so that a table row of the same stream adds no row
 // that today's clients reach; the table's intake rows are left to the intake stores' own rows.
@@ -108,7 +108,6 @@ func stores() []store {
 	bucket(bus.ConsumerRepairsBucket, StoreAccount, true)
 	rows = append(rows, store{topology.ControlStream, StoreAccount, false})
 	bucket(native.MarksBucket, StoreAccount, false)
-	bucket(native.EndsBucket, StoreAccount, false)
 	deliveries, bodies, _ := intakeStores()
 	for _, declared := range topology.Declared() {
 		name := declared.Name()
@@ -280,7 +279,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(JetStreamAccount, ClientsAccount, subject, readResponse)
 		}
 		withoutClientFlow := append(catchupStores(), contextStream, deliveries, bodies, topology.ControlStream,
-			kvStream+native.MarksBucket, kvStream+native.EndsBucket)
+			kvStream+native.MarksBucket)
 		for _, st := range table {
 			if !slices.Contains(withoutClientFlow, st.stream) {
 				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
