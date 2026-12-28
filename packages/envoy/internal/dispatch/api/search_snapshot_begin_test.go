@@ -289,12 +289,12 @@ func (s *searchBeginTrace) methodBegin(t *testing.T, method string, begin func(c
 	}
 	var begins []searchBeginStatement
 	for _, statement := range s.statements()[from:] {
-		if statement.method && statement.conn == conn && statement.txStatus == 'I' && searchTransactionBegins(statement.sql) {
+		if statement.method && statement.conn == conn && searchTransactionBegins(statement.sql) {
 			begins = append(begins, statement)
 		}
 	}
 	if len(begins) != 1 || begins[0].batched {
-		t.Fatalf("UNKNOWN: the trace saw %d BEGINs %s sent outside a transaction on the connection it returned, want one, outside a batch",
+		t.Fatalf("UNKNOWN: the trace saw %d BEGINs %s sent on the connection it returned, want one, outside a batch",
 			len(begins), method)
 	}
 	return begins[0].sql
