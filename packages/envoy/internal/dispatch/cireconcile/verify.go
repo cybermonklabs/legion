@@ -1083,7 +1083,6 @@ func (r *Reconciler) read(ctx context.Context, writer Writer, request contracts.
 			if failed.revision != request.Revision {
 				failed = verifyFailure{revision: request.Revision}
 			}
-			// The retry state starts aging when the installation can be read again.
 			failed.at, failed.retryAt, failed.limitUntil = until, until, until
 			remember(&r.readFailed, key, failed)
 			r.noteHeld(heldKeyOf(head.Owner+"/"+head.Repo, head.Number, head.SHA), read.stop)

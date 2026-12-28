@@ -62,8 +62,9 @@ func unansweredWrite(err error, changes ...Change) error {
 // one change for each; every key it does not set goes back to the hub as the hub holds it, those
 // nats.go's configuration types do not decode among them. It raises a limit or a replica count
 // below the declared one, sets the subjects, the discard rule, the duplicate window, the message
-// size, roll-ups, direct gets and the declared metadata, and removes a source, a republish, a
-// subject transform, a mirror and each metadata key the row does not declare but the server's own.
+// size, roll-ups, direct gets and the declared metadata, enables per-message expiry where declared,
+// and removes a source, a republish, a subject transform, a mirror and each metadata key the row
+// does not declare but the server's own.
 // nats-server v2.15.1 promotes a mirror to a normal stream with its stored messages when an update
 // removes it (configUpdateCheckLocked, server/stream.go:2591-2592).
 //
@@ -72,10 +73,10 @@ func unansweredWrite(err error, changes ...Change) error {
 // less, no limit, is the highest: a lower per-subject limit deletes stored messages at once
 // (fileStore.UpdateConfig, server/filestore.go:792-797). It never changes retention, since a change
 // from limits to interest deletes the stored messages no consumer wants, nor a key nats-server
-// changes on no update: a stream's storage (server/stream.go:2569-2571), deny delete or deny purge
-// turned off, and each key StreamRules and ConsumerRules give a refusal of the server's, among them
-// a stream's per-message TTLs turned off and a consumer's durability, deliver subject, ack policy,
-// storage, deliver policy and waiting requests. Nor does it change a key Check holds no rule for.
+// changes on no update: a stream's storage (server/stream.go:2569-2571), deny delete, deny purge or
+// per-message expiry turned off, and the refusals in StreamRules and ConsumerRules. These include a
+// consumer's durability, deliver subject, ack policy, storage, deliver policy and waiting requests.
+// Nor does it change a key Check holds no rule for.
 // For each such difference it sends no request and returns a Refusal, all of them joined in its
 // error, beside the changes it made. It deletes nothing, and where nothing differs it sends no
 // request but the reads. Any other error ends it at once, with the changes it made so far. Each
