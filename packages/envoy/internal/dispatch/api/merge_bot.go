@@ -145,20 +145,14 @@ func parseMergeBotDayQuery(w http.ResponseWriter, r *http.Request, query mergeBo
 func mergeBotGroupV2Of(group mergebot.Group, viewer model.Viewer) mergeBotGroupV2 {
 	members := make([]mergeBotMemberV2, 0, len(group.Members))
 	for _, member := range group.Members {
-		if mergeBotSees(viewer, member.Rank) {
-			members = append(members, mergeBotMemberV2Of(member, viewer))
-		}
+		members = append(members, mergeBotMemberV2Of(member, viewer))
 	}
 	leftOut := make([]mergeBotLeftOutV2, 0, len(group.LeftOut))
 	for _, left := range group.LeftOut {
-		if !mergeBotSees(viewer, left.Rank) {
-			continue
-		}
 		answer := mergeBotLeftOutV2{Number: left.Number, Head: left.Head, Rank: mergeBotRankV2Of(left.Rank, viewer),
 			Reason: string(left.Reason), Behind: left.Behind, Fact: left.Fact, OwnReadiness: left.OwnReadiness}
-		answer.Check = left.Check
-		if left.Behind != 0 && !mergeBotGroupSeesNumber(group, viewer, left.Behind) {
-			answer.Behind = 0
+		if mergeBotSees(viewer, left.Rank) {
+			answer.Check = left.Check
 		}
 		leftOut = append(leftOut, answer)
 	}
@@ -198,35 +192,9 @@ func mergeBotRankedV2Of(rank mergewindow.DeliveryRank, viewer model.Viewer) *mer
 	return &mergeBotRankedV2{Own: base(own), Effective: base(effective)}
 }
 
-// mergeBotSeesUnplaced is whether the viewer reads a record whose project cannot be told. Such a record can be
-// about any project, so only a viewer of every project reads it.
-func mergeBotSeesUnplaced(viewer model.Viewer) bool {
-	return viewer.All || viewer.EveryProject
-}
-
 func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {
-	if viewer.All {
+	if rank.IssueKey == "" && rank.Project == "" {
 		return true
 	}
-	if rank.Project != "" {
-		return slices.Contains(viewer.Sees, rank.Project)
-	}
-	if rank.IssueKey != "" || !rank.Known {
-		return mergeBotSeesUnplaced(viewer)
-	}
-	return true
-}
-
-func mergeBotGroupSeesNumber(group mergebot.Group, viewer model.Viewer, number int) bool {
-	for _, member := range group.Members {
-		if member.Number == number {
-			return mergeBotSees(viewer, member.Rank)
-		}
-	}
-	for _, left := range group.LeftOut {
-		if left.Number == number {
-			return mergeBotSees(viewer, left.Rank)
-		}
-	}
-	return mergeBotSeesUnplaced(viewer)
+	return viewer.All || slices.Contains(viewer.Sees, rank.Project)
 }

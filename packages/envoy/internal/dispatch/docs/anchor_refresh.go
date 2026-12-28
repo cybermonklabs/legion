@@ -84,11 +84,11 @@ func (s *Service) openAnchoredMarks(ctx context.Context, tx pgx.Tx, artifactID s
 	return marks, nil
 }
 
-// queryAnchoredRows runs a search of asks or comments by the document of their anchor, whose index PostgreSQL gives
-// no caller that row security filters.
-func queryAnchoredRows(ctx context.Context, q store.Queryer, sql string, args ...any) (rows pgx.Rows, err error) {
+// queryAnchoredRows runs read, a search of asks or comments by the document of their anchor, whose index PostgreSQL
+// gives no caller that row security filters.
+func queryAnchoredRows(ctx context.Context, q store.Queryer, read func(q store.Queryer) (pgx.Rows, error)) (rows pgx.Rows, err error) {
 	err = store.AsOwnerIn(ctx, q, store.OwnerMaintainsDocumentAnchors, func(q store.Queryer) error {
-		rows, err = q.Query(ctx, sql, args...)
+		rows, err = read(q)
 		return err
 	})
 	return rows, err

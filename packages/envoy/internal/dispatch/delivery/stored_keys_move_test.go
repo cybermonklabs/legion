@@ -48,14 +48,11 @@ insert into deploys (repo, program, commit_sha, deployed_at, source, run_id, rec
 	values ('acme/gadgets', 'web', '<commit>', now(), 'delivery_run', 1, '{}');
 insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
 	values ('acme/gadgets', '<commit>', 'gh-readonly-queue/main/pr-<number>-aa', 'x');
-insert into merge_bot_groups (repo, id, pass_at, judgement, base_sha, members, size, left_out, mode, verdicts)
-	values ('acme/gadgets', '<group>', now(), 1, 'x', '[{"number":<number>,"lower":[]}]', 1, '[]', 'x', '[]');
 insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits)
 	values ('acme/gadgets', '<staging>', '<group>', 'x', '[{"number":<number>,"lower":[]}]', '<commit>', '[]');
 insert into merge_bot_merges (repo, staging, action, layers) values ('acme/gadgets', '<staging>', 'merge', '[{"number":<number>}]');
 insert into merge_bot_outcomes (repo, number, head, kind, ended_at) values ('acme/gadgets', <number>, '<commit>', 'landed', now());
 insert into merge_bot_pull_request_claims (repo, number, head_sha, body_issue_key, head_in_repo) values ('acme/gadgets', <number>, '<commit>', '', false);
-insert into merge_bot_queue_reads (repo, read_at, groups) values ('acme/gadgets', now(), '[{"entries":[{"number":<number>}]}]');
 insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled)
 	values ('acme/gadgets', 1, 1, '<commit>', now(), 'leaves', '{<number>}', '{}', false);
 insert into merge_bot_staging_cancels (repo, staging, n, run, work) values ('acme/gadgets', '<staging>', 1, 1, 'x');
@@ -192,7 +189,10 @@ var keyWrites = []struct {
 		if err := QueueObservedPullRequest(m.ctx, m.pool, gadgetsRepo, keyedPullRequest); err != nil {
 			m.t.Fatalf("queue the pull request: %v", err)
 		}
-		m.heads()
+		reconcile := NewReconcile(m.pool, m.fake.newTestClient(), m.broker, NewAttributor())
+		if err := reconcile.readObservedItemClaims(m.ctx, PullRequestKey{Repo: gadgetsRepo, Number: keyedPullRequest}, time.Now(), newCallBudget(attributionBackfillCalls)); err != nil {
+			m.t.Fatalf("read the pull request's own words: %v", err)
+		}
 		var unread bool
 		if err := m.pool.QueryRow(m.ctx, `select item_words_unread from pull_request_items where repo = $1 and number = $2`,
 			gadgetsRepo, keyedPullRequest).Scan(&unread); err != nil || unread {
@@ -432,5 +432,135 @@ func TestAWriteThatMovesNoClaimReadsNoRowBelowThePullRequest(t *testing.T) {
 	}
 	if _, writes := touched(move, m.issues.bystander, keyedPullRequest); writes != 0 {
 		t.Errorf("a move within the project wrote %d rows below its pull request, want none", writes)
+	}
+}
+
+const formerCommit, pushedCommit = "0987654321098765432109876543210987654321", "1234567890123456789012345678901234567890"
+
+func executing(sql string, args ...any) func(m *everyMove) {
+	return func(m *everyMove) {
+		m.t.Helper()
+		if _, err := m.pool.Exec(m.ctx, sql, args...); err != nil {
+			m.t.Fatalf("%s: %v", sql, err)
+		}
+	}
+}
+
+var (
+	closing    = executing(`update pull_request_heads set state = 'closed', event_at = now() where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest)
+	settling   = executing(`select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, keyedPullRequest)
+	startFill  = executing(`insert into key_fills (table_name, started_at) values ('pull_request_heads_item_claims', now())`)
+	fillClaims = executing(`select fill_pull_request_item_claims(repo, number) from pull_request_heads where item_claim_issue_keys is null`)
+)
+
+// recordingPart is one part of what records the commits of a pull request, which runs under condition in function.
+type recordingPart struct{ function, condition string }
+
+var (
+	storedCommits = recordingPart{
+		"settle_pull_request_item_claim_marks(text,integer,jsonb)", "not exists (select from public.pull_request_items i where i.repo = v_repo and i.number = p_number) then",
+	}
+	replacedHead      = recordingPart{"pull_request_heads_item_claims()", "o.head_sha <> ''"}
+	deletedFormerHead = recordingPart{"pull_request_former_heads_item_heads()", "f.head_sha <> '' and not exists"}
+)
+
+// firstWrites are the ways in which a pull request of the release before is written first. Without the parts in needs, the
+// write loses the commit lost, or the head that the pull request had where lost is empty.
+var firstWrites = []struct {
+	name  string
+	run   func(m *everyMove)
+	needs []recordingPart
+	lost  string
+}{
+	{
+		"its delivery row", executing(`update delivery_pull_requests set url = url || '/files' where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest),
+		[]recordingPart{storedCommits}, formerCommit,
+	},
+	{"its link", func(m *everyMove) { m.linkMoves(m.issues.bystander) }, []recordingPart{storedCommits, deletedFormerHead}, formerCommit},
+	{
+		"the end of its head row after a rename", executing(`delete from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest),
+		[]recordingPart{deletedFormerHead}, formerCommit,
+	},
+	{
+		"a push that no former head records", executing(`update pull_request_heads set head_sha = $3, event_at = now() where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest, pushedCommit),
+		[]recordingPart{replacedHead}, "",
+	},
+	{"its closing", closing, []recordingPart{deletedFormerHead}, formerCommit},
+}
+
+// commitsAnOutsiderReads runs steps on a pull request of the release before, whose commits no item holds yet, closes it,
+// and returns its head and former head, and which of the two have a check or a job that an outsider to a project that
+// claims the pull request reads. A closed pull request keeps its former commits in its item alone.
+func commitsAnOutsiderReads(t *testing.T, steps ...func(m *everyMove)) (head string, read []string) {
+	t.Helper()
+	m, database, _ := newKeyedPullRequest(t, false, movedToProject)
+	executing(`update projects set visibility = 'private', owner = 'alice' where key = 'NEXT'`)(m)
+	executing(`update pull_request_former_heads set head_sha = $3 where repo = $1 and number = $2`, gadgetsRepo, keyedPullRequest, formerCommit)(m)
+	settling(m)
+	emptyStoredKeys(t, m.ctx, m.pool)
+	head = readHead(t, m.ctx, m.pool, gadgetsRepo, keyedPullRequest).HeadSHA
+	for _, step := range append(steps, closing, settling) {
+		step(m)
+	}
+	requests := storetest.Request(t, database).Pool
+	outsider := store.WithOwnerRules(store.WithViewer(m.ctx, store.Viewer{Person: "reader@example.com", Sees: []string{deliveryProject, "GDGT"}, Open: true}), "a stored delivery read", nil)
+	reads := func(commit string) bool {
+		t.Helper()
+		executing(`update ci_check_runs set head_sha = $1`, commit)(m)
+		executing(`update ci_workflow_jobs set head_sha = $1`, commit)(m)
+		var role string
+		var checks, jobs int
+		if err := requests.QueryRow(outsider, `select current_user::text, (select count(*) from ci_check_runs where head_sha = $1), (select count(*) from ci_workflow_jobs where head_sha = $1)`,
+			commit).Scan(&role, &checks, &jobs); err != nil || role != store.RequestRole || (checks == 0) != (jobs == 0) {
+			t.Fatalf("read the rows of commit %s as %q: %d checks, %d jobs, %v; want both or neither, read as %q", commit, role, checks, jobs, err, store.RequestRole)
+		}
+		return checks != 0
+	}
+	if !reads("a commit of no pull request") {
+		t.Fatal("an outsider reads no row of a commit that no pull request names, so the reads show nothing")
+	}
+	for _, commit := range []string{head, formerCommit} {
+		if reads(commit) {
+			read = append(read, commit)
+		}
+	}
+	return head, read
+}
+
+func TestNoCommitIsLostWhileTheFillRuns(t *testing.T) {
+	t.Parallel()
+	for _, write := range firstWrites {
+		for order, steps := range map[string][]func(m *everyMove){
+			"before the fill":     {write.run, settling, startFill, fillClaims},
+			"between two batches": {startFill, write.run, settling, fillClaims},
+			"after the fill":      {startFill, fillClaims, write.run, settling},
+		} {
+			t.Run(write.name+" "+order, func(t *testing.T) {
+				t.Parallel()
+				if _, read := commitsAnOutsiderReads(t, steps...); len(read) != 0 {
+					t.Errorf("an outsider to the hidden project reads the rows of the commits %v, want none", read)
+				}
+			})
+		}
+		t.Run(write.name+" without what it needs", func(t *testing.T) {
+			t.Parallel()
+			without := func(m *everyMove) {
+				for _, part := range write.needs {
+					var held string
+					if err := m.pool.QueryRow(m.ctx, `select pg_get_functiondef($1::regprocedure)`, "public."+part.function).Scan(&held); err != nil || strings.Count(held, part.condition) != 1 {
+						m.t.Fatalf("%s holds the condition %q %d times, %v; want it once", part.function, part.condition, strings.Count(held, part.condition), err)
+					}
+					executing(strings.Replace(held, part.condition, "false and "+part.condition, 1))(m)
+				}
+			}
+			head, read := commitsAnOutsiderReads(t, without, write.run, settling, startFill, fillClaims)
+			want := write.lost
+			if want == "" {
+				want = head
+			}
+			if !slices.Equal(read, []string{want}) {
+				t.Errorf("without what the write needs, an outsider reads the rows of the commits %v, want those of %s alone", read, want)
+			}
+		})
 	}
 }

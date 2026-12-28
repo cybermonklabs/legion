@@ -121,11 +121,11 @@ func stampLookups(t *testing.T) []stampLookup {
 			},
 		},
 		{
-			name: "the pull requests of a list", child: "merge_bot_groups", edge: targetOf(t, "merge_bot_groups", "pull_request_heads", "jsonb_array_elements"),
-			plain: ofRepository + "p.number in (select " + listedPullRequestNumber + " from jsonb_array_elements(" + groupPullRequests + ") listed(number))",
+			name: "the pull requests of a list", child: "merge_bot_stagings", edge: targetOf(t, "merge_bot_stagings", "pull_request_heads", "jsonb_array_elements"),
+			plain: ofRepository + "p.number in (select " + listedPullRequestNumber + " from jsonb_array_elements(" + stagingPullRequests + ") listed(number))",
 			rows: []string{
-				`{"repo": "ACME/free", "members": [{"number": 1000, "lower": 1002}, {"number": "1003"}, {"number": {"number": 1007}}, {"number": null}, "1008", {"none": 1009}, null], "left_out": [{"number": 1004, "behind": 1005}], "verdicts": [{"number": 1006}]}`,
-				`{"repo": "acme/free", "members": [{"number": 4294968296}, {"number": 1000.0}], "left_out": [], "verdicts": []}`, `{"repo": "acme/free", "members": [], "left_out": [], "verdicts": []}`,
+				`{"repo": "ACME/free", "members": [{"number": 1000, "lower": 1002}, {"number": "1003"}, {"number": {"number": 1007}}, {"number": null}, "1008", {"none": 1009}, null]}`,
+				`{"repo": "acme/free", "members": [{"number": 4294968296}, {"number": 1000.0}]}`, `{"repo": "acme/free", "members": []}`,
 			},
 		},
 	}

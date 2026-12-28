@@ -59,6 +59,7 @@ type PullRequestHead struct {
 	readInputs               *string
 	keep                     *keptRead
 	itemEvidence             *itemHeadEvidence
+	itemWordsRefused         bool
 }
 
 type headAttributionCheck struct {
@@ -622,6 +623,11 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	} else if applied && head.AttributionComplete {
 		if _, err := tx.Exec(ctx, followHeadIssue, head.Repo, head.Number, head.IssueKey); err != nil {
+			return headWritten{}, markHeadNotStored(err)
+		}
+	}
+	if applied {
+		if err := storeReadWords(ctx, tx, head); err != nil {
 			return headWritten{}, markHeadNotStored(err)
 		}
 	}
@@ -2237,6 +2243,7 @@ type headAttributionResult struct {
 	complete             bool
 	commitReadRefused    bool
 	commitReadUnanswered bool
+	wordsRefused         bool
 	inputsDigest         string
 	kept                 *keptRead
 }
@@ -2372,6 +2379,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 		githubreads.NoteFailuref(ctx, "attribute the head of %s PR #%d without its commit messages: %w", pullRepo, number, readErr)
 		attributed.refuseCommitRead()
 		attributed.commitReadUnanswered = !commitReadRefusedForGood(readErr)
+		attributed.wordsRefused = observedItemReadRefused(readErr)
 		return attributed, nil
 	}
 	facts.CommitMessages = messagesRead
@@ -2407,7 +2415,7 @@ func headRow(repoFull, readVia string, payload pullRequestPayload, attributed he
 		ReadVia: readVia,
 		EventAt: payload.UpdatedAt, CheckedAt: checkedAt, MergeCommitSHA: mergeCommitOf(payload),
 		MergedAt: payload.MergedAt, commitKeys: readCommitKeys(payloadCommitHead(payload), attributed.messages),
-		readInputs: readInputsOf(attributed, checkedAt, true),
+		readInputs: readInputsOf(attributed, checkedAt, true), itemWordsRefused: attributed.wordsRefused,
 	}
 }
 
@@ -2679,6 +2687,15 @@ func (a *Attributor) freshPullRequestHead(
 		read, stamp, err = a.readPullRequestHead(ctx, waits, q, client, messages, repoFull, number, now, mode.forClose, mode.forClose || mode.ownPullRequest)
 		return err
 	})
+	refusal := read.refusal
+	if refusal == nil {
+		refusal = err
+	}
+	if refusal != nil && observedItemReadRefused(refusal) {
+		if refuseErr := refuseObservedItemRead(ctx, pool, PullRequestKey{Repo: repoFull, Number: number}, now); refuseErr != nil {
+			return headRefresh{refusal: read.refusal}, errors.Join(err, refuseErr)
+		}
+	}
 	if stamp {
 		if !mode.owedRead && a.servesWindow(repoFull) {
 			return headRefresh{refusal: read.refusal}, errors.Join(err, stampRefusedWindowHead(ctx, pool, repoFull, number, now))
@@ -2789,7 +2806,9 @@ func (a *Attributor) readPullRequestHead(
 	}
 	facts := heldFacts(heldTo, repoFull, payload)
 	facts.CommitMessages = attributed.messages
+	headRepo := heldHeadRepository(payload, heldTo, repoFull)
 	head := headRow(repoFull, "", payload, attributed, checkedAt)
+	head.itemEvidence = itemEvidenceOf(facts, headRepo, a)
 	if head.State == "open" && a.readsMergeBotClaims(repoFull) {
 		head.windowClaimRead = true
 		if payload.Head.Repo != nil {
@@ -2800,7 +2819,7 @@ func (a *Attributor) readPullRequestHead(
 	return headRead{
 		head:                 head,
 		facts:                facts,
-		headRepo:             heldHeadRepository(payload, heldTo, repoFull),
+		headRepo:             headRepo,
 		readVia:              readVia,
 		locked:               payload.Locked,
 		baseArchived:         payload.Base.Repo.Archived,
@@ -2848,7 +2867,6 @@ func (a *Attributor) ReadPullRequestHead(
 		if err != nil {
 			return CommitPulls{}, err
 		}
-		read.head.itemEvidence = itemEvidenceOf(read.facts, read.headRepo, a)
 		return CommitPulls{Heads: []PullRequestHead{read.head}}, nil
 	}
 	head, found, readErr := headForRefresh(ctx, pool, repoFull, number, answers)
@@ -3171,9 +3189,11 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		checkedAt = &now
 	}
 	var check *headAttributionCheck
+	var evidence *itemHeadEvidence
 	if attributed.complete && attributed.kept == nil {
 		facts.CommitMessages, facts.commits = attributed.messages, attributed.commits
 		check = &headAttributionCheck{attributor: w.attributor, facts: facts, headRepo: headRepo}
+		evidence = itemEvidenceOf(facts, headRepo, w.attributor)
 	}
 	before, reopened := envelopeHeadMove(payload)
 	var claim string
@@ -3192,6 +3212,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
 		commitKeys: readCommitKeys(at, attributed.messages),
 		readInputs: readInputsOf(attributed, checkedAt, at.baseRead), keep: attributed.kept,
+		itemEvidence: evidence, itemWordsRefused: attributed.wordsRefused,
 	})
 }
 

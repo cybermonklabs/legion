@@ -48,6 +48,8 @@ var Writers = []Writer{
 		ServerImportsNone: true},
 	{Path: "internal/dispatch/store/storetest/issuelistseed/issuelistseed.go", Reason: "the issue list's corpus fixture: it seeds synthetic issues, with their statuses, labels and parents, into the database of an issue-list test or of the load stack's seed, before the reads they measure, and which no request reaches: no package of the server imports it",
 		ServerImportsNone: true},
+	{Path: "internal/dispatch/store/storetest/request_calls.go", Reason: "the rows of the owner-run functions' index proof: it seeds synthetic issues, with their parents, into a test database, in a transaction that it rolls back, and which no request reaches: no package of the server imports it",
+		ServerImportsNone: true},
 }
 
 const judgedIssueColumns = "status|labels|parent_key"

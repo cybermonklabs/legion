@@ -16,11 +16,9 @@ alter table "public"."delivery_run_jobs" drop column "source_rule_required", dro
 alter table "public"."delivery_run_warnings" drop column "source_rule_required", drop column "words_unread";
 alter table "public"."delivery_runs" drop column "source_rule_required", drop column "words_unread";
 alter table "public"."deploys" drop column "source_rule_required", drop column "words_unread";
-alter table "public"."merge_bot_groups" drop column "target_project_keys", drop column "target_owner_required", drop column "target_parties", drop column "source_rule_required", drop column "words_unread", drop column "copied_project_keys", drop column "copied_owner_required", drop column "copied_parties";
 alter table "public"."merge_bot_merges" drop column "target_project_keys", drop column "target_owner_required", drop column "target_parties", drop column "source_rule_required", drop column "words_unread", drop column "copied_project_keys", drop column "copied_owner_required", drop column "copied_parties";
 alter table "public"."merge_bot_outcomes" drop column "source_rule_required", drop column "words_unread";
 alter table "public"."merge_bot_pull_request_claims" drop column "source_rule_required", drop column "words_unread";
-alter table "public"."merge_bot_queue_reads" drop column "target_project_keys", drop column "target_owner_required", drop column "target_parties", drop column "source_rule_required", drop column "words_unread", drop column "copied_project_keys", drop column "copied_owner_required", drop column "copied_parties";
 alter table "public"."merge_bot_run_causes" drop column "target_project_keys", drop column "target_owner_required", drop column "target_parties", drop column "source_rule_required", drop column "words_unread", drop column "copied_project_keys", drop column "copied_owner_required", drop column "copied_parties";
 alter table "public"."merge_bot_staging_cancels" drop column "target_project_keys", drop column "target_owner_required", drop column "target_parties", drop column "source_rule_required", drop column "words_unread", drop column "copied_project_keys", drop column "copied_owner_required", drop column "copied_parties";
 alter table "public"."merge_bot_staging_left" drop column "source_rule_required", drop column "words_unread";

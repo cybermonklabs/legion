@@ -36,7 +36,7 @@ set search_path = pg_catalog, public, pg_temp
 as $$
   with shared as materialized (
     select named.address, split_part(named.address, '/', 1) as kind, split_part(named.address, '/', 2) as id
-    from unnest(public.dispatch_shared_catalogue()) as named(address)
+    from unnest((select public.dispatch_shared_catalogue())) as named(address)
   ), newest as (
     select word.* from shared
     cross join lateral (

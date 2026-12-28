@@ -6,8 +6,8 @@ var judgedRepositoryEdges = []judgedEdge{
 		children: []string{
 			"branch_commits", "ci_check_map_heads", "ci_check_maps", "ci_check_runs", "ci_check_suites", "ci_commit_statuses",
 			"ci_merged_head_runs", "ci_workflow_jobs", "ci_workflow_runs", "commit_holds", "commit_pull_reads", "delivery_changes",
-			"delivery_runs", "deploys", "events", "merge_bot_groups", "merge_bot_merges", "merge_bot_outcomes",
-			"merge_bot_pull_request_claims", "merge_bot_queue_reads", "merge_bot_run_causes", "merge_bot_staging_cancels",
+			"delivery_runs", "deploys", "events", "merge_bot_merges", "merge_bot_outcomes",
+			"merge_bot_pull_request_claims", "merge_bot_run_causes", "merge_bot_staging_cancels",
 			"merge_bot_staging_left", "merge_bot_staging_pushes", "merge_bot_stagings", "merge_bot_tells", "merge_bot_tree_checks",
 			"merge_window_events", "merge_window_label_writes", "merge_window_merge_groups", "merge_window_stack_lending",
 			"pull_request_attribution_moves", "pull_request_event_window_checks", "pull_request_former_heads", "pull_request_link_reads",

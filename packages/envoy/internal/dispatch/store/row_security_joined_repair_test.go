@@ -122,9 +122,15 @@ func TestTheJoinedRepairRestrictsCompleteRowsAndKeepsDeletedSources(t *testing.T
 			if !slices.Equal(open, test.open) {
 				t.Errorf("rows without their full restriction = %v, want %v", open, test.open)
 			}
-			if done, err := database.KeyFillsDone(t.Context()); err != nil || done != (len(test.open) == 0) {
-				t.Errorf("key fills done = %t (%v), want %t", done, err, len(test.open) == 0)
+			requireFillsDone := func(when string, want bool) {
+				t.Helper()
+				if done, err := database.KeyFillsDone(t.Context()); err != nil || done != want {
+					t.Errorf("%s, key fills done = %t (%v), want %t", when, done, err, want)
+				}
 			}
+			requireFillsDone("under the pause that the migration sets over stored rows", false)
+			changeRow(t, database, `update key_fill_control set paused = false`)
+			requireFillsDone("once the operator ends the pause", len(test.open) == 0)
 			if len(test.open) != 0 {
 				return
 			}

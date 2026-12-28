@@ -1,5 +1,6 @@
 -- The function runs as its owner, past the policy on priority_nodes, so it asks that policy's rule of each strategic
--- priority that it would name. A priority it withholds leaves ids, inherited, origins and revision together.
+-- priority that it would name. A priority it withholds leaves ids, inherited and origins. It still counts in revision,
+-- which names no priority, and which a save of the issue has to carry.
 set local lock_timeout = '500ms';
 create or replace function public.dispatch_issue_inherited_values(
   subjects text[],
@@ -37,16 +38,15 @@ begin
     ), current_advances as materialized (
       select distinct on (t.from_id, t.to_id) t.from_id, t.to_id, t.seq, t.asserted
       from public.priority_tuples t
-      left join public.priority_nodes n on n.kind = 'priority' and n.id = t.to_id
-      cross join settings s
       where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
         and t.from_id in (select c.key from chain c)
-        and (not s.request or ("n"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("n"."project_key" is null and (((select public.dispatch_viewer_open())) or ("n"."owner" is not null and "n"."parties" && ((select public.dispatch_viewer_parties()))::text[])))))
       order by t.from_id, t.to_id, t.seq desc
     ), live as materialized (
       select n.id collate "C" as id
       from public.priority_nodes n
+      cross join settings s
       where n.kind = 'priority' and n.state = 'live'
+        and (not s.request or ("n"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("n"."project_key" is null and (((select public.dispatch_viewer_open())) or ("n"."owner" is not null and "n"."parties" && ((select public.dispatch_viewer_parties()))::text[])))))
     ), advances as (
       select c.start,
              coalesce(array_agg(distinct a.to_id collate "C" order by a.to_id collate "C")
@@ -87,12 +87,9 @@ begin
     ), current_advances as materialized (
       select distinct on (t.from_id, t.to_id) t.from_id, t.to_id, t.seq, t.asserted
       from public.priority_tuples t
-      left join public.priority_nodes n on n.kind = 'priority' and n.id = t.to_id
-      cross join settings s
       where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
         and t.from_id in (select c.key from chain c)
         and t.at <= at_cut
-        and (not s.request or ("n"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("n"."project_key" is null and (((select public.dispatch_viewer_open())) or ("n"."owner" is not null and "n"."parties" && ((select public.dispatch_viewer_parties()))::text[])))))
       order by t.from_id, t.to_id, t.seq desc
     ), live as materialized (
       select stated.id collate "C" as id
@@ -103,7 +100,10 @@ begin
           and t.to_kind = 'value' and t.at <= at_cut
         order by t.from_id, t.seq desc
       ) stated
+      left join public.priority_nodes n on n.kind = 'priority' and n.id = stated.id
+      cross join settings s
       where stated.state = 'live'
+        and (not s.request or ("n"."project_key" = any(((select public.dispatch_viewer_projects()))::text[]) or ("n"."project_key" is null and (((select public.dispatch_viewer_open())) or ("n"."owner" is not null and "n"."parties" && ((select public.dispatch_viewer_parties()))::text[])))))
     ), advances as (
       select c.start,
              coalesce(array_agg(distinct a.to_id collate "C" order by a.to_id collate "C")

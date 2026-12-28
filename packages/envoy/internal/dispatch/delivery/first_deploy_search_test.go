@@ -110,25 +110,32 @@ func TestARequestFindsEachFirstDeployWithoutReadingEveryDeploy(t *testing.T) {
 	}
 	check("with one project private", func(reader int) int { return readers[reader].private })
 
-	buffers := func(query string) float64 {
+	// The admission of each pull request costs most of the statement's buffers in both texts, so this counts rows of deploys.
+	deploysRead := func(query string) float64 {
 		t.Helper()
 		var plan []byte
-		if err := requests.QueryRow(outsider, `explain (analyze, buffers, format json) `+query, args...).Scan(&plan); err != nil {
+		if err := requests.QueryRow(outsider, `explain (analyze, format json) `+query, args...).Scan(&plan); err != nil {
 			t.Fatal(err)
 		}
-		root := explaintest.Nodes(t, explaintest.OnePlan(t, plan))[0]
-		if root.Rows != pulls {
-			t.Fatalf("the explained read answers %.0f pull requests, want %d", root.Rows, pulls)
+		nodes := explaintest.Nodes(t, explaintest.OnePlan(t, plan))
+		if nodes[0].Rows != pulls {
+			t.Fatalf("the explained read answers %.0f pull requests, want %d", nodes[0].Rows, pulls)
 		}
-		return root.SharedHitBlocks + root.SharedReadBlocks
+		read := 0.0
+		for _, node := range nodes {
+			if node.Relation == "deploys" {
+				read += node.Loops * (node.Rows + node.RowsRemovedByFilter)
+			}
+		}
+		return read
 	}
-	const most = 1000
-	searched, everyDeploy := buffers(pullRequestsInWindowQuery), buffers(byLoweredName)
-	t.Logf("shared buffers for %d pull requests: %.0f by the walk, %.0f by lower(repo)", pulls, searched, everyDeploy)
+	const most = 3 * pulls
+	searched, everyDeploy := deploysRead(pullRequestsInWindowQuery), deploysRead(byLoweredName)
+	t.Logf("rows of deploys read for %d pull requests: %.0f by the walk, %.0f by lower(repo)", pulls, searched, everyDeploy)
 	if searched > most {
-		t.Errorf("an outsider's read touches %.0f shared buffers for %d pull requests, want at most %d", searched, pulls, most)
+		t.Errorf("an outsider's read of %d pull requests reads %.0f rows of deploys, want at most %d", pulls, searched, most)
 	}
 	if everyDeploy <= most {
-		t.Errorf("the search by lower(repo) touches %.0f shared buffers, within the bound of %d, so it shows nothing", everyDeploy, most)
+		t.Errorf("the search by lower(repo) reads %.0f rows of deploys, within the bound of %d, so it shows nothing", everyDeploy, most)
 	}
 }

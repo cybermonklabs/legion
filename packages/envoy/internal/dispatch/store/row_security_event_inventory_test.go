@@ -337,7 +337,7 @@ var dispatchEventInventory = []eventRepoInventoryRule{
 	{kind: "issue.released", sample: model.IssueClaimEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
 	{kind: "issue.role_holders_changed", explicitFields: []string{"key", "holders", "previous_holders"}},
 	{kind: "issue.updated", sample: model.IssueEventPayload{}, repoHandling: "owned by its issue (issue_key); repo and resolved_repo are the issue's own configured repository name strings, not copied repository rows"},
-	{kind: "merge_bot.group_recorded", explicitFields: []string{"repo", "group", "judgement", "pass_at", "mode", "members", "waits"}, repoHandling: "follows the merge_bot_groups row and its pull requests"},
+	{kind: "merge_bot.group_recorded", explicitFields: []string{"repo", "group", "judgement", "pass_at", "mode", "members", "waits"}, repoHandling: "marked for a reader of every project, since its batch lists too many pull requests to follow"},
 	{kind: "merge_window.stack_lending_changed", explicitFields: []string{"repo", "pass", "pass_at", "lending"}, repoHandling: "follows its repository and the named pull requests in lending"},
 	{kind: "message.accepted", sample: model.MessageAcceptedEventPayload{}},
 	{kind: "message.answered", sample: model.MessageEventPayload{}},

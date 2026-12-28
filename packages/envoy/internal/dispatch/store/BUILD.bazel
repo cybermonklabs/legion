@@ -49,7 +49,6 @@ ROW_KEYS = [
     "TestAKeyFillTriesABatchThatRanOutOfTimeAgainAtHalfItsSize",
     "TestAPullRequestsNewIssueReachesItsRows",
     "TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey",
-    "TestARepositorysNewOwnerReachesItsRows",
     "TestASessionUseRecordsItsProjectAndItsOnlyUser",
     "TestAWorkflowNodesNewPlaceReachesItsTuples",
     "TestCopyKeysRefusesAnUnknownParentOrAnUnnamedRow",

@@ -144,8 +144,16 @@ var (
 // is private: every reader but a limited member and the connection without a viewer then gets every row.
 func (w *World) Gets(reader Reader, place string, subject *Subject, public bool) bool {
 	sight, viewer := SightOf(reader, public)
-	if on := PlaceNamed(place).project; !viewer || on != "" && !slices.Contains(sight.Projects, on) {
+	held := PlaceNamed(place)
+	if !viewer || held.project != "" && !slices.Contains(sight.Projects, held.project) {
 		return false
+	}
+	if held.everyProject {
+		return sight.EveryProject
+	}
+	if held.listedAlone && subject.Kind == ListsBothLeavesHiddenOut {
+		alone := *subject
+		alone.Kind, subject = ClaimsOpen, &alone
 	}
 	return w.Reads(reader, subject, public)
 }

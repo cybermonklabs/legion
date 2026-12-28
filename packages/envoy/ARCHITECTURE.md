@@ -259,7 +259,12 @@ The three share one module, which pins their dependency versions, and one image;
   Unread own words require current coverage of every project, represented by a reserved target marker rather than an expanded project list.
   Only authoritative grant resolution can give a viewer that coverage; ordinary project lists and temporary write holds cannot.
   Protection-only item and head records retain those restrictions after the live head is deleted, without changing former-head lifecycle readers.
+  The first settled write of a pull request records every commit that is stored for it, and the triggers record a commit that such a write replaces or deletes, because the key fill passes over a pull request whose claims are settled.
   Removed unread words keep the item unread until a complete authenticated read of its present words.
+  A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
+  A new link, and an issue that the head row itself names, claim it at once.
+  A read that GitHub refuses and a commit list that GitHub cuts off make the words unread again; an outage does not.
+  The passes read commits only where attribution does (`Reconcile.readsEveryWord`), because the Apps share one hourly budget, so a linked pull request that was never read whole stays unread.
   Retained claims add protection but never choose attribution.
   Failed reads defer only reconciliation, not protection, and fresh unread work runs before deferred retries.
   Target maintenance denies ordinary request reads and writes.

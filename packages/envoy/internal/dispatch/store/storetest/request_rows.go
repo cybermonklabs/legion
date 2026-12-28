@@ -270,7 +270,8 @@ func seedRows(ctx context.Context, tx pgx.Tx, table *seedTable, rows int) error 
 }
 
 var seedColumnValues = map[string]string{
-	"route_roster.sessions": "'[]'",
+	"merge_window_stack_lending.lender_pr": "seed.n + 1",
+	"route_roster.sessions":                "'[]'",
 }
 
 func (c seedColumn) choices(checks []seedCheck) []string {

@@ -107,31 +107,99 @@ func TestGraphSourceLocksRequireDeclaredAuthorityBeforeAnyWrite(t *testing.T) {
 	}
 }
 
-func TestGraphSourceLocksOrderCommentsByCreationBeforeID(t *testing.T) {
+// The propagation of a document's keys takes several rows of a table in that table's KeyOrder. This function takes them in
+// the same order, or the two writes could wait for each other.
+func TestGraphSourceLocksTakeTheRowsOfATableInTheOrderOfAPropagation(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	database := openTestStore(t)
-	comments := seedGraphLockComments(t, database)
-	holder, holderPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	if _, err := holder.Exec(ctx, `select 1 from comments where id = $1::uuid for update`, comments[0]); err != nil {
-		t.Fatal(err)
+	const (
+		document         = "98000000-0000-4000-8000-000000000001"
+		earlier, lowerID = "ffffffff-ffff-4fff-8fff-fffffffffff0", "00000000-0000-4000-8000-000000000001"
+	)
+	for index, project := range []string{"LOCKSRC", "LOCKDST"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+		plant(t, database, "issues", map[string]any{"key": project + "-1", "project_key": project, "number": index + 1})
 	}
-	writerTx, writerPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
-	inputs := GraphSourceLockInputs{
-		CommentIDs:     []uuid.UUID{uuid.MustParse(comments[1]), uuid.MustParse(comments[0])},
-		CommentToKinds: []string{"", ""}, CommentToIDs: []string{"", ""},
+	changeRow(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by)
+		values ($1, 'LOCKSRC', 'locks', 'Locks', 'doc', '{"kind":"user","id":"alice"}')`, document)
+	for day, id := range []string{earlier, lowerID} {
+		for _, statement := range []string{
+			`insert into comments (id, artifact_id, author, body, created_at) values ($1, $2, '{"kind":"user","id":"alice"}', 'a source', '2020-01-01'::timestamptz + make_interval(days => $3))`,
+			`insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor, event_seq, created_at)
+				values ($1, 'LOCKSRC-1', 'LOCKSRC-1', $2, 'c-one', 1, 'sha', '', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}', 1, '2020-01-01'::timestamptz + make_interval(days => $3))`,
+		} {
+			changeRow(t, database, statement, id, document, day)
+		}
+		changeRow(t, database, `insert into messages (id, issue_key, author, body, created_at)
+			values ($1, 'LOCKSRC-1', '{"kind":"user","id":"alice"}', 'a source', '2020-01-01'::timestamptz + make_interval(days => $2))`, id, day)
 	}
-	writer := sessionWriter{name: "two comment source locks", tx: writerTx, pid: writerPID, write: func(ctx context.Context, tx pgx.Tx) error {
-		return LockGraphSources(ctx, tx, OwnerWritesTextReferences, inputs)
-	}}
-	finish := writer.writeBehind(t, ctx, database, sessionWriter{name: "earlier comment holder", tx: holder, pid: holderPID})
-	if _, err := holder.Exec(ctx, `select 1 from comments where id = $1::uuid for update nowait`, comments[1]); err != nil {
-		t.Fatalf("later-created lower-ID comment was locked before the earlier-created comment: %v", err)
+	both, none := []uuid.UUID{uuid.MustParse(earlier), uuid.MustParse(lowerID)}, []string{"", ""}
+	lock := func(inputs GraphSourceLockInputs) sessionWrite {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			return LockGraphSources(ctx, tx, OwnerWritesTextReferences, inputs)
+		}
 	}
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatal(err)
+	move := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update artifacts set project_key = 'LOCKDST' where id = $1`, document)
+		return err
 	}
-	finish()
+	comments := lock(GraphSourceLockInputs{CommentIDs: both, CommentToKinds: none, CommentToIDs: none})
+	results := lock(GraphSourceLockInputs{RefFromKinds: []string{"issue", "issue"}, RefFromIDs: []string{"LOCKSRC-1", "LOCKSRC-1"},
+		RefToKinds: []string{"result", "result"}, RefToIDs: []string{lowerID, earlier}})
+	messages := lock(GraphSourceLockInputs{MessageIDs: both, MessageToKinds: none, MessageToIDs: none})
+	// takesOther says whether write, while it waits for the row first of table, holds the other one already.
+	takesOther := func(t *testing.T, table, first string, write sessionWrite) bool {
+		t.Helper()
+		other := earlier
+		if first == earlier {
+			other = lowerID
+		}
+		holder, holderPID := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+		if _, err := holder.Exec(ctx, "select from "+table+" where id = $1::uuid for update", first); err != nil {
+			t.Fatal(err)
+		}
+		tx, pid := beginRowSecurityTransaction(t, ctx, database, pgx.TxOptions{})
+		finish := sessionWriter{name: "a write of two rows of " + table, tx: tx, pid: pid, write: write}.
+			writeBehind(t, ctx, database, sessionWriter{name: "the holder of the first row", tx: holder, pid: holderPID})
+		_, err := holder.Exec(ctx, "select from "+table+" where id = $1::uuid for update nowait", other)
+		taken := ReadSQLState(err).Is(pgerrcode.LockNotAvailable)
+		if err != nil && !taken {
+			t.Fatal(err)
+		}
+		if err := holder.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		finish()
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return taken
+	}
+	for _, row := range []struct {
+		name, table, first string
+		write              sessionWrite
+	}{
+		{"the function's comments", "comments", lowerID, comments},
+		{"the comments of a document that moves", "comments", lowerID, move},
+		{"the function's results", "check_results", earlier, results},
+		{"the results of a document that moves", "check_results", earlier, move},
+		{"the function's messages", "messages", earlier, messages},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if takesOther(t, row.table, row.first, row.write) {
+				t.Errorf("the other row of %s is taken before %s", row.table, row.first)
+			}
+		})
+	}
+	t.Run("control: a function that takes its rows by id alone", func(t *testing.T) {
+		changeRow(t, database, `do $$ begin
+			execute replace(pg_get_functiondef('public.dispatch_lock_graph_inputs'::regproc), 'order by p."created_at", p."id"', 'order by p."id"');
+		end $$`)
+		if !takesOther(t, "messages", earlier, messages) || !takesOther(t, "check_results", earlier, results) {
+			t.Error("the probe does not see a lower id that is taken before an earlier row")
+		}
+	})
 }
 
 func TestGraphSourceLocksTakeEveryKindInOneOrder(t *testing.T) {
@@ -161,7 +229,7 @@ func TestGraphSourceLocksTakeEveryKindInOneOrder(t *testing.T) {
 	}
 	order := []source{
 		{"the first use of an absent session", fmt.Sprintf("select pg_advisory_xact_lock(%d, hashtext('0-absent'))", SessionLockNamespace)},
-		row("agent_sessions", held), row("artifacts", held), row("asks", held), row("comments", held), row("comments", second),
+		row("agent_sessions", held), row("artifacts", held), row("asks", held), row("comments", second), row("comments", held),
 		row("check_results", held), row("components", held), row("handoffs", held), row("messages", held), row("graph_nodes", held),
 	}
 	id := uuid.MustParse(held)

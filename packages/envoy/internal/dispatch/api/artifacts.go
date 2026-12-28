@@ -2670,7 +2670,7 @@ func lookupArtifactByNameOrSlug(ctx context.Context, q queryer, target artifactT
 		if err != nil {
 			return model.Artifact{}, err
 		}
-		artifact, err := docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSQL(shown), target.Session, name))
+		artifact, err := docs.ScanArtifact(q.QueryRow(ctx, agentArtifactByNameOrSlugSelect+shown+agentArtifactByNameOrSlugOrder, target.Session, name))
 		if err == nil {
 			noteRefusalItem(ctx, refusalItem{Table: "artifacts", ID: artifact.ID})
 		}

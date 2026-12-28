@@ -1,0 +1,25 @@
+package refs
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestZZCountTexts(t *testing.T) {
+	for _, kind := range []string{"issue", "ask", "message"} {
+		statement, ok := backlinkCountSQL(kind, AskBacklinkExclusions, true)
+		if !ok {
+			t.Fatalf("no count of a %s", kind)
+		}
+		if err := os.WriteFile(filepath.Join(os.Getenv("COUNT_TEXTS"), kind+".sql"), []byte(statement), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("COUNT_TEXTS"), "kinds"), []byte(textArrayLiteral(nodeKinds)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(os.Getenv("COUNT_TEXTS"), "exclusions"), []byte(textArrayLiteral(AskBacklinkExclusions)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}

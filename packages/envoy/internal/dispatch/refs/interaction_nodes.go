@@ -84,33 +84,27 @@ func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor,
 	return rows.Err()
 }
 
-type interactionFrameStatements struct {
+type interactionFrameValues struct {
 	everyRow, viewed string
 }
 
-var interactionFramesStatements = sync.OnceValue(func() interactionFrameStatements {
-	return interactionFrameStatements{
-		everyRow: interactionFramesSQL(graphstore.RunWithdrawnSQL("run.id"),
+var interactionFramesValues = sync.OnceValue(func() interactionFrameValues {
+	return interactionFrameValues{
+		everyRow: interactionFramesValue(graphstore.RunWithdrawnSQL("run.id"),
 			`coalesce(`+graphstore.RunEndingSQL("run.id")+`, `+graphstore.RunNextSequenceSQL("run.id")+`)`),
-		viewed: interactionFramesSQL(`not (`+shortCardSourcesReadable("run.id", "$8", "$9")+`)`, "$10::integer"),
+		viewed: interactionFramesValue(`not (`+shortCardSourcesReadable("run.id", "$8", "$9")+`)`, "$10::integer"),
 	}
 })
 
-func interactionFramesSQL(withdrawn, ending string) string {
-	return `
-		select (case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
+func interactionFramesValue(withdrawn, ending string) string {
+	return `case when ` + graphstore.RunRowGoneSQL("run.id") + ` then null
 		when ` + withdrawn + `
 		then jsonb_build_array(` + graphstore.FrameValueSQL(ending, "$6::text", "$7::jsonb") + `::jsonb)
 		else (select jsonb_agg(frame.to_id::jsonb order by (frame.to_id::jsonb ->> 'sequence')::integer, frame.seq)
 		      from graph_tuples frame
 		      where frame.from_kind = held.kind and frame.from_id = held.id and frame.kind = $5
 		        and frame.to_kind = '` + graphstore.KindValue + `' and frame.asserted)
-		end)::text
-		from graph_nodes held
-		cross join lateral (select ` + store.CanonicalUUID("held.id") + ` as id offset 0) run
-		where held.kind = $1 and held.id = $2 and held.state <> $3
-			and held.attributes->>'` + graphstore.AttributeSource + `' is distinct from '` + graphstore.InteractionSourceAgentRun + `'
-			and ` + VisibleKindRow(graphstore.KindInteraction, "held", "$4")
+		end`
 }
 
 // Inputs may be quoted without citations, so a denied input withdraws every saved frame. From a reader who sees every
@@ -121,8 +115,14 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 		return nil, store.ErrNoViewer
 	}
 	var frames *string
-	read := func(ctx context.Context, q store.Queryer, statement string, who model.Actor, args ...any) error {
-		err := q.QueryRow(ctx, statement, append([]any{
+	read := func(ctx context.Context, q store.Queryer, value string, who model.Actor, args ...any) error {
+		err := q.QueryRow(ctx, `
+			select (`+value+`)::text
+			from graph_nodes held
+			cross join lateral (select `+store.CanonicalUUID("held.id")+` as id offset 0) run
+			where held.kind = $1 and held.id = $2 and held.state <> $3
+				and held.attributes->>'`+graphstore.AttributeSource+`' is distinct from '`+graphstore.InteractionSourceAgentRun+`'
+				and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4"), append([]any{
 			graphstore.KindInteraction, id, graphstore.StateGone, VisibilityArg(who), graphstore.AttributeFrame,
 			graphstore.RunWithdrawal.Name, graphstore.RunWithdrawalData,
 		}, args...)...).Scan(&frames)
@@ -133,14 +133,14 @@ func interactionFrames(ctx context.Context, q store.Queryer, who model.Actor, id
 	}
 	var err error
 	if who.Viewer.SeesEveryRow() {
-		err = read(ctx, q, interactionFramesStatements().everyRow, who)
+		err = read(ctx, q, interactionFramesValues().everyRow, who)
 	} else {
 		err = inShortCardSnapshot(ctx, q, who, func(ctx context.Context, q store.Queryer, who model.Actor) error {
 			sources, ending, admitted, err := shortCardEvidence(ctx, q, who, id)
 			if err != nil || !admitted {
 				return err
 			}
-			return read(ctx, q, interactionFramesStatements().viewed, who, sources, access.VisibilityArgument(*who.Viewer), ending)
+			return read(ctx, q, interactionFramesValues().viewed, who, sources, access.VisibilityArgument(*who.Viewer), ending)
 		})
 	}
 	if err != nil {

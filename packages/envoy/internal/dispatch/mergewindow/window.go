@@ -136,6 +136,9 @@ type PullRequestVerdict struct {
 	// cannot enter the queue before; 0 for every other verdict.
 	LowerLayer int
 	Line       string
+	// Named is each other pull request that Line may name, and nil where the window cannot say which
+	// those are.
+	Named []int
 	// judgedNotJudged is whether the window judged this pull request Not judged and publishes it
 	// as a conflict with the default branch (render), so the decision journal can record the
 	// judgement rather than the published verdict (decisionsOf).
@@ -1550,9 +1553,12 @@ func (w *window) render(h headJudgement) HeadVerdict {
 	}
 	for k, i := range h.members {
 		v := &verdict.PullRequests[k]
-		v.Line = w.line(i, *v, topNumbers)
+		v.Line, v.Named = w.line(i, *v, topNumbers), w.named(i, *v, topNumbers)
 		if h.queued >= 0 && (v.Kind == Held || v.Kind == NotJudged) {
 			v.Line += fmt.Sprintf(" This shared check cannot hold #%d while #%d is queued.", v.Number, queuedNumber)
+			if v.Named != nil {
+				v.Named = append(v.Named, queuedNumber)
+			}
 		}
 	}
 	verdict.Summary = summary(verdict.PullRequests)

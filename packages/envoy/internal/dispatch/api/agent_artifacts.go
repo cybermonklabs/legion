@@ -21,12 +21,14 @@ const agentOwnsFilesOnly = "an agent's conversation holds files and images; a do
 
 const agentArtifactSlugTakenSQL = `select exists(select 1 from artifacts where session_id = $1 and slug = $2)`
 
-// shown, in both, is what conversationFilesSQL adds for the caller.
-func agentArtifactByNameOrSlugSQL(shown string) string {
-	return `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1 and $2 in (name, slug)` + shown + `
+// What conversationFilesSQL adds for the caller stands between the two.
+const (
+	agentArtifactByNameOrSlugSelect = `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1 and $2 in (name, slug)`
+	agentArtifactByNameOrSlugOrder  = `
 		order by slug = $2 desc, created_at, id limit 1`
-}
+)
 
+// shown is what conversationFilesSQL adds for the caller.
 func agentArtifactsSQL(shown string) string {
 	return `select ` + docs.ArtifactColumns + ` from artifacts` + docs.ArtifactDeletionJoin + ` where session_id = $1` + shown + `
 		order by created_at desc, id desc limit $2`

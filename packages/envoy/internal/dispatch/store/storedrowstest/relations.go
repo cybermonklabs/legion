@@ -18,6 +18,11 @@ type Place struct {
 	from string
 	// project is the one that an event stands on.
 	project string
+	// everyProject says that a row is for a reader of every project alone.
+	everyProject bool
+	// listedAlone says that a row takes its readers from the pull requests that it lists, and from none that its batch left
+	// out.
+	listedAlone bool
 }
 
 type relation struct {
@@ -69,6 +74,13 @@ func ofBatches(column, insert string) relation {
 
 func ofRuns(insert string) relation {
 	return relation{Place{kinds: deployKinds, number: "run_id::integer"}, insert}
+}
+
+// ofStagings is ofBatches for the rows of a staging, which takes its readers from its own members and not from its batch.
+func ofStagings(column, insert string) relation {
+	r := ofBatches(column, insert)
+	r.listedAlone = true
+	return r
 }
 
 func (r relation) limitedTo(only func(*Subject) bool) relation {
@@ -126,7 +138,7 @@ var relations = map[string]relation{
 		select repo, program, commit, at, 'route', 'https://github.com/' || repo || '/actions/runs/' || n, '{"kind":"user","id":"carol"}' from s order by n`),
 	"merge_bot_groups": ofBatches("id", `insert into merge_bot_groups (repo, id, pass_at, judgement, base_sha, members, size, left_out, mode)
 		select repo, batch, at, n, 'base-' || n, members, cardinality(listed), leaves, 'print' from s`),
-	"merge_bot_merges": ofBatches("staging", `insert into merge_bot_merges (repo, staging, action, main_before, intended_at, layers)
+	"merge_bot_merges": ofStagings("staging", `insert into merge_bot_merges (repo, staging, action, main_before, intended_at, layers)
 		select repo, batch, 'drained', 'base-' || n, at, members from s`),
 	"merge_bot_outcomes": ofPullRequests(`insert into merge_bot_outcomes (repo, number, head, kind, ended_at) select repo, n, commit, 'landed', at from s`),
 	"merge_bot_pull_request_claims": ofPullRequests(`insert into merge_bot_pull_request_claims (repo, number, head_sha, updated_at, body_issue_key, head_in_repo)
@@ -136,13 +148,13 @@ var relations = map[string]relation{
 		`insert into merge_bot_queue_reads (repo, read_at, groups, entries)
 			select repo, at, case when cardinality(listed) = 0 then '[]' else jsonb_build_array(jsonb_build_object('group_sha', built, 'entries', members)) end, members from s`,
 	},
-	"merge_bot_run_causes": {Place{kinds: batchKinds, number: "run::integer"}, `insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled)
+	"merge_bot_run_causes": {Place{kinds: batchKinds, number: "run::integer", listedAlone: true}, `insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled)
 		select repo, n, 1, built, at, case when cardinality(listed) = 0 then 'unknown' else 'leaves' end, listed, '{}', false from s`},
-	"merge_bot_staging_cancels": ofBatches("staging", `insert into merge_bot_staging_cancels (repo, staging, n, run, work) select repo, batch, 1, n, 'work-' || n from s`),
+	"merge_bot_staging_cancels": ofStagings("staging", `insert into merge_bot_staging_cancels (repo, staging, n, run, work) select repo, batch, 1, n, 'work-' || n from s`),
 	"merge_bot_staging_left": ofPullRequests(`insert into merge_bot_staging_left (repo, staging, number, head, issue_key, reason, run, test, told_at)
 		select repo, batch, n, commit, coalesce(nullif(departure_owed, ''), issue), 'own_failure', n, 'test-' || n, case when departure_owed = '' then at end from s`),
-	"merge_bot_staging_pushes": ofBatches("staging", `insert into merge_bot_staging_pushes (repo, staging, n, ref, reason, run) select repo, batch, 1, 'staging/' || n, 'group', n from s`),
-	"merge_bot_stagings": ofBatches("id", `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits, verdict, started_at, ended_at, told_members)
+	"merge_bot_staging_pushes": ofStagings("staging", `insert into merge_bot_staging_pushes (repo, staging, n, ref, reason, run) select repo, batch, 1, 'staging/' || n, 'group', n from s`),
+	"merge_bot_stagings": ofStagings("id", `insert into merge_bot_stagings (repo, id, group_id, base_sha, members, sha, commits, verdict, started_at, ended_at, told_members)
 		select repo, batch, batch, 'base-' || n, members, built, '[]', case when staging_owed = '' then 'landed' else 'unknown' end, at, at + interval '1 second',
 			case when staging_owed = '' then listed else '{}' end from s`),
 	"merge_bot_tells": ofPullRequests(`insert into merge_bot_tells (repo, number, head, staging) select repo, n, commit, batch from s`).
@@ -197,12 +209,16 @@ var (
 	// storedAfterClaims are the other relations. Those of a group are stored at once, after the groups before it, from whose
 	// rows and from the claims of the pull requests they take their keys.
 	storedAfterClaims = func() [][]string {
-		first := []string{"ci_check_maps", "ci_workflow_runs", "delivery_runs", "merge_bot_groups", "merge_window_merge_groups"}
+		first := []string{"ci_check_maps", "ci_workflow_runs", "delivery_runs", "merge_window_merge_groups"}
 		second := []string{"merge_bot_stagings"}
 		earlier := slices.Concat(storedPullRequests, first, second)
 		return [][]string{first, second, slices.DeleteFunc(Relations(), func(name string) bool { return slices.Contains(earlier, name) })}
 	}()
 )
+
+// BatchRelations are the relations whose rows list too many pull requests to store keys. No request reads one of them, and
+// the server gives a reader the rows that the cases give it.
+var BatchRelations = []string{"merge_bot_groups", "merge_bot_queue_reads"}
 
 // Relations are the names of the relations that hold rows of the world.
 func Relations() []string { return slices.Sorted(maps.Keys(relations)) }

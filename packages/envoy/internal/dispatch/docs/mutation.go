@@ -1662,7 +1662,9 @@ func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, sna
 	sort.Strings(markIDs)
 	seen := make(map[string]struct{}, len(markIDs))
 	var active []string
-	rows, err := queryAnchoredRows(ctx, tx, tableAskAnchorsQuery, artifactID, markIDs)
+	rows, err := queryAnchoredRows(ctx, tx, func(q store.Queryer) (pgx.Rows, error) {
+		return q.Query(ctx, tableAskAnchorsQuery, artifactID, markIDs)
+	})
 	if err != nil {
 		return fmt.Errorf("read table ask anchors: %w", err)
 	}
@@ -1683,7 +1685,9 @@ func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, sna
 	}
 	rows.Close()
 
-	rows, err = queryAnchoredRows(ctx, tx, tableCommentAnchorsQuery, artifactID, markIDs)
+	rows, err = queryAnchoredRows(ctx, tx, func(q store.Queryer) (pgx.Rows, error) {
+		return q.Query(ctx, tableCommentAnchorsQuery, artifactID, markIDs)
+	})
 	if err != nil {
 		return fmt.Errorf("read table comment anchors: %w", err)
 	}

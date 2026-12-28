@@ -431,19 +431,20 @@ func TestKeptCountRequestReaderSurvivesLiveActivation(t *testing.T) {
 	if err := database.MigrateThrough(f.ctx, 20261225225141); err != nil {
 		t.Fatal(err)
 	}
-	var invalidated, unchanged, replaced bool
+	var invalidated, unchanged bool
 	if err := database.Pool.QueryRow(f.ctx, `select
 						exists (select from backlink_pending where kind = 'everything' and key = ''),
-						c.storage = $2 and c.count = 2, `+keptCountStorage+` <> $2
+						c.storage = $2 and c.count = 2
 						from backlink_counts c where c.target_kind = 'ask' and c.target_id = $1`, ask, before).
-		Scan(&invalidated, &unchanged, &replaced); err != nil {
+		Scan(&invalidated, &unchanged); err != nil {
 		t.Fatal(err)
 	}
-	if !invalidated || !unchanged || !replaced {
-		t.Fatalf("live activation: invalidated=%t prefix row retained=%t storage changed=%t", invalidated, unchanged, replaced)
+	if !invalidated || !unchanged {
+		t.Fatalf("live activation: invalidated=%t prefix row retained=%t", invalidated, unchanged)
 	}
 	read("the activation marker before a worker", 2, 2, 0, `update backlink_counts set storage = `+keptCountStorage)
-	read("old storage without the activation marker", 2, 2, 0, `delete from backlink_marks`, `delete from backlink_pending`)
+	read("another storage without the activation marker", 2, 2, 0, `delete from backlink_marks`, `delete from backlink_pending`,
+		`update backlink_counts set storage = 'another'`)
 	var sourceRestricted bool
 	if err := database.Pool.QueryRow(f.ctx, keptSourceRestrictedSQL, ask).Scan(&sourceRestricted); err != nil {
 		t.Fatal(err)
@@ -475,10 +476,10 @@ func TestKeptCountRequestReaderSurvivesLiveActivation(t *testing.T) {
 	read("the stored count after the production recount", 99, 99, 1)
 }
 
-func TestKeptCountRequestReaderRunsPendingReachAsOwner(t *testing.T) {
-	f := newKeptRequestFixture(t)
-	comment := uuid.NewString()
-	block := "comment/" + comment + "#one"
+func (f *keptRequestFixture) citeFromAPrivateComment() (comment, block string) {
+	f.t.Helper()
+	comment = uuid.NewString()
+	block = "comment/" + comment + "#one"
 	for _, step := range []struct {
 		sql  string
 		args []any
@@ -492,40 +493,156 @@ func TestKeptCountRequestReaderRunsPendingReachAsOwner(t *testing.T) {
 			values ($1::uuid,'one',$2,'ask',$3,'mentions')`, []any{comment, block, f.ask}},
 	} {
 		if _, err := f.database.Pool.Exec(f.ctx, step.sql, step.args...); err != nil {
-			t.Fatal(err)
+			f.t.Fatal(err)
 		}
 	}
 	f.settle()
+	return comment, block
+}
+
+func (f *keptRequestFixture) storedHits(tx pgx.Tx, who model.Actor) int {
+	f.t.Helper()
+	var hits int
+	if err := tx.QueryRow(f.ctx, `select count(*) from public.dispatch_kept_ask_counts_v1($1,$2,$3)`,
+		[]string{f.ask}, keptAskCountDefinition(), VisibilityArg(who)).Scan(&hits); err != nil {
+		f.t.Fatal(err)
+	}
+	return hits
+}
+
+func TestKeptCountRequestReaderRunsPendingReachAsOwner(t *testing.T) {
+	f := newKeptRequestFixture(t)
+	comment, block := f.citeFromAPrivateComment()
 	tx := f.begin()
-	if _, err := tx.Exec(f.ctx, `insert into graph_nodes (kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event)
-		values ('comment_block',$1,'block','project','live','{}',now(),'{"kind":"user","id":"alice"}',0)`, block); err != nil {
+	f.poison(tx, 99)
+	f.viewer(tx, keptAlice.ID, "KR,KRHID", "true")
+	if hits := f.storedHits(tx, keptAlice); hits != 1 {
+		t.Fatalf("control: before the block is removed, a reader of every project gets %d stored counts, want one", hits)
+	}
+	if _, err := tx.Exec(f.ctx, `reset role`); err != nil {
 		t.Fatal(err)
 	}
-	f.poison(tx, 99)
+	if _, err := tx.Exec(f.ctx, `update comment_blocks set position = null, removed_at = now() where comment_id = $1::uuid`, comment); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := tx.Exec(f.ctx, `delete from backlink_marks`); err != nil {
 		t.Fatal(err)
 	}
 	var pending bool
-	if err := tx.QueryRow(f.ctx, `select exists (select from backlink_pending where key = $1)`, "comment_block:"+block).Scan(&pending); err != nil || !pending {
-		t.Fatalf("the citing block's new node is pending=%t: %v", pending, err)
+	if err := tx.QueryRow(f.ctx, `select exists (select from backlink_pending where kind = 'comment_block_row' and key = $1)`, comment+"/one").Scan(&pending); err != nil || !pending {
+		t.Fatalf("the removed citing block is pending=%t: %v", pending, err)
 	}
 	for _, reader := range []struct {
 		who          model.Actor
 		projects     string
 		blocks, want int
-	}{{keptAlice, "KR,KRHID", 1, 2}, {keptBob, "KR", 0, 1}} {
+	}{{keptAlice, "KR,KRHID", 1, 1}, {keptBob, "KR", 0, 1}} {
 		f.viewer(tx, reader.who.ID, reader.projects, "true")
-		var blocks, hits int
-		if err := tx.QueryRow(f.ctx, `select (select count(*) from comment_blocks where node_id = $4),
-			(select count(*) from public.dispatch_kept_ask_counts_v1($1,$2,$3))`,
-			[]string{f.ask}, keptAskCountDefinition(), VisibilityArg(reader.who), block).Scan(&blocks, &hits); err != nil {
+		var blocks int
+		if err := tx.QueryRow(f.ctx, `select count(*) from comment_blocks where node_id = $1`, block).Scan(&blocks); err != nil {
 			t.Fatal(err)
 		}
-		if blocks != reader.blocks || hits != 0 {
+		if hits := f.storedHits(tx, reader.who); blocks != reader.blocks || hits != 0 {
 			t.Fatalf("%s reads %d citing blocks and %d stored counts, want %d and none while the block is pending", reader.who.ID, blocks, hits, reader.blocks)
 		}
 		if got := f.read(tx, reader.who, []string{f.ask}); got[f.ask] != reader.want {
 			t.Fatalf("%s counts %v with a pending source, want live %d", reader.who.ID, got, reader.want)
+		}
+	}
+}
+
+func TestKeptCountRequestReaderStaysRightWhenACitingNodeArrivesLate(t *testing.T) {
+	f := newKeptRequestFixture(t)
+	comment, block := f.citeFromAPrivateComment()
+	const node = `insert into graph_nodes (kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event)
+		values ('comment_block',$1,'block','project','live','{}',now(),'{"kind":"user","id":"alice"}',0)`
+	later := "comment/" + comment + "#two"
+	for _, c := range []struct {
+		name            string
+		alice, bob      int
+		aliceStoredHits int
+		writes          func(tx pgx.Tx) error
+	}{
+		{"nothing arrives", 2, 1, 1, func(pgx.Tx) error { return nil }},
+		{"the node of a counted link", 2, 1, 1, func(tx pgx.Tx) error {
+			_, err := tx.Exec(f.ctx, node, block)
+			return err
+		}},
+		{"a node with its link", 3, 1, 0, func(tx pgx.Tx) error {
+			if _, err := tx.Exec(f.ctx, `insert into comment_blocks (comment_id,block_id,node_id,position,type,text_sha256,excerpt,changed_revision,changed_at)
+				values ($1::uuid,'two',$2,2,'paragraph','s','e',1,now())`, comment, later); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(f.ctx, node, later); err != nil {
+				return err
+			}
+			_, err := tx.Exec(f.ctx, `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind) values ($1::uuid,'two',$2,'ask',$3,'mentions')`, comment, later, f.ask)
+			return err
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			tx := f.begin()
+			defer func() { _ = tx.Rollback(f.ctx) }()
+			if err := c.writes(tx); err != nil {
+				t.Fatal(err)
+			}
+			for _, reader := range []struct {
+				who        model.Actor
+				projects   string
+				want, hits int
+			}{{keptAlice, "KR,KRHID", c.alice, c.aliceStoredHits}, {keptBob, "KR", c.bob, 0}} {
+				f.viewer(tx, reader.who.ID, reader.projects, "true")
+				live, err := BacklinkCounts(f.ctx, tx, reader.who, "ask", []string{f.ask}, AskBacklinkExclusions)
+				if err != nil {
+					t.Fatal(err)
+				}
+				kept, hits := f.read(tx, reader.who, []string{f.ask}), f.storedHits(tx, reader.who)
+				if live[f.ask] != reader.want || kept[f.ask] != live[f.ask] || hits != reader.hits {
+					t.Errorf("%s counts %d live and %d through the kept read, with %d stored counts, want %d, %d and %d",
+						reader.who.ID, live[f.ask], kept[f.ask], hits, reader.want, reader.want, reader.hits)
+				}
+			}
+		})
+	}
+}
+
+func TestKeptCountRequestReaderCountsNoLateRunOfAnotherPerson(t *testing.T) {
+	f := newKeptRequestFixture(t)
+	const run = "kept-late-run"
+	if _, err := f.database.Pool.Exec(f.ctx, `insert into refs (from_kind,from_id,to_kind,to_id,kind) values ('interaction',$1,'ask',$2,'mentions')`, run, f.ask); err != nil {
+		t.Fatal(err)
+	}
+	f.settle()
+	tx := f.begin()
+	if _, err := tx.Exec(f.ctx, `insert into graph_nodes (kind,id,supertag,visibility,state,attributes,made_at,made_by,source_event)
+		values ('interaction',$1,'interaction','author','live','{}',now(),'{"kind":"session","id":"late-run-session","owner":"carol"}',0)`, run); err != nil {
+		t.Fatal(err)
+	}
+	var pending bool
+	if err := tx.QueryRow(f.ctx, `select exists (select from backlink_pending where kind = 'graph_node' and key = $1)`, "interaction:"+run).Scan(&pending); err != nil || !pending {
+		t.Fatalf("the late node of a run is pending=%t: %v", pending, err)
+	}
+	f.poison(tx, 99)
+	owner := "carol"
+	for _, reader := range []struct {
+		name string
+		who  model.Actor
+		want int
+	}{
+		{"another person who sees every project", keptBob, 1},
+		{"the session that asked the run", model.Actor{Kind: "session", ID: "late-run-session", Owner: &owner}, 2},
+	} {
+		person := reader.who.ID
+		if reader.who.Owner != nil {
+			person = *reader.who.Owner
+		}
+		f.viewer(tx, person, "KR", "true")
+		live, err := BacklinkCounts(f.ctx, tx, reader.who, "ask", []string{f.ask}, AskBacklinkExclusions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kept, hits := f.read(tx, reader.who, []string{f.ask}), f.storedHits(tx, reader.who); live[f.ask] != reader.want || kept[f.ask] != reader.want || hits != 0 {
+			t.Errorf("%s counts %d live and %d through the kept read, with %d stored counts, want %d, %d and none", reader.name, live[f.ask], kept[f.ask], hits, reader.want, reader.want)
 		}
 	}
 }
@@ -535,48 +652,34 @@ func TestKeptCountRawTablesAndMarkingFunctionsStayPrivate(t *testing.T) {
 	for _, table := range keptCountTables {
 		t.Run(table, func(t *testing.T) {
 			f := newKeptRequestFixture(t)
-			tx := f.begin()
-			f.viewer(tx, "alice", "KR", "true")
-			var rows int
-			if err := tx.QueryRow(f.ctx, `select count(*) from public.`+table).Scan(&rows); err != nil {
-				t.Fatal(err)
+			column := map[string]string{"backlink_pending": "kind", "backlink_count_epochs": "epoch"}[table]
+			if column == "" {
+				column = "target_kind"
 			}
-			if rows != 0 {
-				t.Fatalf("request read %d raw %s rows", rows, table)
-			}
-			if _, err := tx.Exec(f.ctx, `set local dispatch.backlink_counts_worker = on`); err != nil {
-				t.Fatal(err)
-			}
-			for _, operation := range []string{"update", "delete"} {
-				query := `delete from public.` + table
-				if operation == "update" {
-					column := "target_kind"
-					if table == "backlink_pending" {
-						column = "kind"
-					}
-					if table == "backlink_count_epochs" {
-						column = "epoch"
-					}
-					query = `update public.` + table + ` set ` + column + ` = ` + column
+			for operation, statement := range map[string]string{
+				"select": `select from public.` + table,
+				"update": `update public.` + table + ` set ` + column + ` = ` + column,
+				"delete": `delete from public.` + table,
+				"insert": map[string]string{
+					"backlink_counts":       `insert into public.backlink_counts (target_kind,target_id,definition,storage,count,keys,deltas,counted_at) values ('ask','forbidden','','',0,'{}','{}',now())`,
+					"backlink_marks":        `insert into public.backlink_marks (target_kind,target_id) values ('ask','forbidden')`,
+					"backlink_pending":      `insert into public.backlink_pending (kind,key) values ('everything','')`,
+					"backlink_count_epochs": `insert into public.backlink_count_epochs (epoch) values (1)`,
+				}[table],
+			} {
+				tx := f.begin()
+				f.viewer(tx, "alice", "KR", "true")
+				if _, err := tx.Exec(f.ctx, `set local dispatch.backlink_counts_worker = on`); err != nil {
+					t.Fatal(err)
 				}
-				tag, err := tx.Exec(f.ctx, query)
-				if err != nil || tag.RowsAffected() != 0 {
-					t.Fatalf("raw %s %s: %v, %v", operation, table, tag, err)
+				_, err := tx.Exec(f.ctx, statement)
+				var denied *pgconn.PgError
+				if !errors.As(err, &denied) || denied.Code != "42501" {
+					t.Errorf("a request's raw %s of %s ended with %v, want it refused", operation, table, err)
 				}
-			}
-			insert := map[string]string{
-				"backlink_counts":       `insert into public.backlink_counts (target_kind,target_id,definition,storage,count,keys,deltas,counted_at) values ('ask','forbidden','','',0,'{}','{}',now())`,
-				"backlink_marks":        `insert into public.backlink_marks (target_kind,target_id) values ('ask','forbidden')`,
-				"backlink_pending":      `insert into public.backlink_pending (kind,key) values ('everything','')`,
-				"backlink_count_epochs": `insert into public.backlink_count_epochs (epoch) values (1)`,
-			}[table]
-			_, err := tx.Exec(f.ctx, insert)
-			var denied *pgconn.PgError
-			if !errors.As(err, &denied) || denied.Code != "42501" {
-				t.Fatalf("raw insert %s = %v, want row-security denial", table, err)
-			}
-			if err := tx.Rollback(f.ctx); err != nil {
-				t.Fatal(err)
+				if err := tx.Rollback(f.ctx); err != nil {
+					t.Fatal(err)
+				}
 			}
 		})
 	}
@@ -593,7 +696,7 @@ func TestKeptCountRawTablesAndMarkingFunctionsStayPrivate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(signatures) < 18 {
+	if len(signatures) < 17 {
 		t.Fatalf("privilege census found only %d helpers", len(signatures))
 	}
 	for _, signature := range signatures {

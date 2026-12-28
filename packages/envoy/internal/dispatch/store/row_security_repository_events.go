@@ -40,7 +40,7 @@ var (
 
 // configureRepositoryEvents gives each event that copies a row about a repository the source rule and the targets of that
 // row. No row lasts of a lending, whose every pass writes them all again, so its event follows the pull requests that it
-// lists.
+// lists. A merge batch lists too many pull requests to follow, so its event is for a reader of every project alone.
 func configureRepositoryEvents(classes RowSecurityList) {
 	deploys := classes["deploys"]
 	deploys.KeyOrder, deploys.LockOrder = []string{"id"}, 2550
@@ -54,10 +54,6 @@ func configureRepositoryEvents(classes RowSecurityList) {
 	recorded := secondProjectOf(lateRowOf("deploys", deployRecorded+" and lower(p.repo) = lower("+eventRepository+
 		") and p.program = t.payload ->> 'program' and p.commit_sha = t.payload ->> 'commit'"))
 	recorded.Awaited = deployRecorded
-
-	group := secondProjectOf(lateRowOf("merge_bot_groups", groupRecorded+" and p.repo = "+eventRepository+
-		" and "+uuidNamed("id", "t.payload ->> 'group'")))
-	group.Awaited = groupRecorded
 
 	// PostgreSQL takes a condition that the branches of an OR share out of it, and under a join it then searches no index of
 	// one branch for that condition. So each type has edges of its own.
@@ -74,10 +70,11 @@ func configureRepositoryEvents(classes RowSecurityList) {
 	}
 
 	events := classes["events"]
-	events.Targets = slices.Concat(events.Targets, from{written, recorded, group}, named, lent)
+	events.Targets = slices.Concat(events.Targets, from{written, recorded}, named, lent)
 	events.SourceRule, events.Repository = true, eventRepository
-	events.SourceRuleFor = eventOfType(slices.Concat([]string{"deploy.written", "deploy.recorded", "merge_bot.group_recorded",
-		"merge_window.stack_lending_changed"}, pullRequestEventTypes)...)
+	events.SourceRuleFor = eventOfType(slices.Concat([]string{"deploy.written", "deploy.recorded", "merge_window.stack_lending_changed"},
+		pullRequestEventTypes)...)
+	events.EveryProjectWhen = groupRecorded
 	events.PullRequests = "case when " + eventOfType(pullRequestEventTypes...) + " then jsonb_build_array(t.payload -> 'number') when " +
 		lendingChanged + " then " + lendingPullRequests + " else '[]'::jsonb end"
 	events.EveryProjectStops = "the expiry of a role's copy takes its targets from its event alone, and the note of an undelivered event has " +
@@ -94,7 +91,6 @@ func repositoryEventIndexes() []repositoryEventIndex {
 	indexes := []repositoryEventIndex{
 		{"20261227143601", "events_deploy_written", "((payload ->> 'id'))", deployWritten},
 		{"20261227143602", "events_deploy_recorded", "((payload ->> 'commit'))", deployRecorded},
-		{"20261227143603", "events_merge_bot_group", "((payload ->> 'group'))", groupRecorded},
 		{"20261227143604", "events_pull_request_deployed", pullRequest, eventOfType(pullRequestEventTypes[0])},
 		{"20261227143605", "events_pull_request_attribution", pullRequest, eventOfType(pullRequestEventTypes[1])},
 		{"20261227143606", "events_pull_request_closed", pullRequest, eventOfType(pullRequestEventTypes[2])},

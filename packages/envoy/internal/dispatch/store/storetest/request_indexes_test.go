@@ -636,7 +636,7 @@ func TestTheOwnerFunctionCatalogueRunsTheSetupOfOneCallForThatCallAlone(t *testi
 	}
 }
 
-func TestASQLBodyReachesNoTableThatOnlyItsParameterNames(t *testing.T) {
+func TestABodyReachesNoTableThatOnlyItsParameterOrCommentNames(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t, `
 		create function public.probe_takes_a_name(issues text[]) returns boolean
@@ -651,13 +651,20 @@ func TestASQLBodyReachesNoTableThatOnlyItsParameterNames(t *testing.T) {
 		language sql stable security definer set search_path = pg_catalog, public, pg_temp
 		begin atomic
 			select public.probe_reads_a_relation(array[i.key]) > 0 from public.issues i where i.key = wanted;
-		end`)
+		end;
+		create function public.probe_names_a_table_in_a_comment(wanted text) returns boolean
+		language plpgsql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+		begin
+			-- The comments of the issue are no part of the answer.
+			return exists (select from public.asks a where a.issue_key = wanted);
+		end $$`)
 	_, catalog := prepared(t, ctx, conn)
 
 	for function, want := range map[string][]string{
-		"probe_takes_a_name":     nil,
-		"probe_reads_a_relation": {"asks"},
-		"probe_reads_through":    {"asks", "issues"},
+		"probe_takes_a_name":               nil,
+		"probe_reads_a_relation":           {"asks"},
+		"probe_reads_through":              {"asks", "issues"},
+		"probe_names_a_table_in_a_comment": {"asks"},
 	} {
 		if tables, dynamic := catalog.reachedFrom(function); !slices.Equal(tables, want) || dynamic {
 			t.Errorf("%s reaches %q, dynamic %t, want %q and no built SQL", function, tables, dynamic, want)
@@ -675,14 +682,19 @@ func TestAFunctionIsNotJudgedByWhatTheViewerFunctionsRead(t *testing.T) {
 		create function public.probe_reads_projects_too(wanted text) returns setof text
 		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
 			select p.key from public.projects p where p.key = wanted and p.key = any((select public.dispatch_viewer_projects())::text[])
+		$$;
+		create function public.probe_asks_for_the_repositories(wanted text) returns setof text
+		language sql stable security definer set search_path = pg_catalog, public, pg_temp as $$
+			select d.repo from public.deploys d where d.repo = wanted and not lower(d.repo) = any((select public.dispatch_viewer_closed_repositories())::text[])
 		$$`)
 	_, catalog := prepared(t, ctx, conn)
 
 	for function, want := range map[string][]string{
-		"probe_asks_the_viewer":    {"issues"},
-		"probe_reads_projects_too": {"projects"},
-		"dispatch_viewer_projects": {"projects"},
-		"dispatch_privacy_active":  {"project_privacy_preparations", "projects"},
+		"probe_asks_the_viewer":           {"issues"},
+		"probe_reads_projects_too":        {"projects"},
+		"probe_asks_for_the_repositories": {"deploys"},
+		"dispatch_viewer_projects":        {"projects"},
+		"dispatch_privacy_active":         {"project_privacy_preparations", "projects"},
 	} {
 		if tables, dynamic := catalog.reachedFrom(function); !slices.Equal(tables, want) || dynamic {
 			t.Errorf("%s reaches %q, dynamic %t, want %q and no built SQL", function, tables, dynamic, want)

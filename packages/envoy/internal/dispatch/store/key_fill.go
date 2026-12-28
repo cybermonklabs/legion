@@ -51,13 +51,13 @@ func (l RowSecurityList) keyFills() []keyFill {
 		}
 		seen[name] = true
 		for _, parent := range table.edges() {
-			if parent.Copy {
+			if parent.Copy && !undeliveredSource(name, parent) {
 				add(parent.Table)
 			}
 		}
 		for _, parent := range table.edges() {
 			// The rows that copy these have a fill of their own, after the fills of all that they copy.
-			if table.SourceRuleFor != "" && l[parent.Table].SourceRule && !parent.Copy {
+			if table.SourceRuleFor != "" && l[parent.Table].SourceRule && !parent.Copy || undeliveredSource(name, parent) {
 				continue
 			}
 			add(parent.Table)
@@ -85,6 +85,13 @@ func (l RowSecurityList) keyFills() []keyFill {
 	}
 	add(filledLast)
 	return fills
+}
+
+// undeliveredSource is whether edge gives a row of name keys through an undelivered event alone. A message, such an event
+// and its note copy from each other in a circle, so no order fills each source first, and liveRowSecurityKeyFills fill
+// what these edges give after all of them.
+func undeliveredSource(name string, edge RowSecurityParent) bool {
+	return slices.Contains(liveRowSecurityChanges[name].addedTargets, edge)
 }
 
 // filledLast is the largest table, and no other table takes its keys from it. The fill has one pause for all tables, so

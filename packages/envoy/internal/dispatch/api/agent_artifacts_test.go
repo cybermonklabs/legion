@@ -205,9 +205,9 @@ func TestAnAgentsArtifactLookupsReadTheSessionIndex(t *testing.T) {
 	}
 
 	for _, lookup := range []struct{ statement, query, second string }{
-		{"agent_artifact_by_name_or_slug", agentArtifactByNameOrSlugSQL(""), "shot.png"},
-		{"agent_artifact_by_name_or_slug_seen", agentArtifactByNameOrSlugSQL(" and " + fileOfListSQL("artifacts.id", true)), "shot.png"},
-		{"agent_artifact_by_name_or_slug_unseen", agentArtifactByNameOrSlugSQL(" and " + fileOfListSQL("artifacts.id", false)), "shot.png"},
+		{"agent_artifact_by_name_or_slug", agentArtifactByNameOrSlugSelect + agentArtifactByNameOrSlugOrder, "shot.png"},
+		{"agent_artifact_by_name_or_slug_seen", agentArtifactByNameOrSlugSelect + " and " + fileOfListSQL("artifacts.id", true) + agentArtifactByNameOrSlugOrder, "shot.png"},
+		{"agent_artifact_by_name_or_slug_unseen", agentArtifactByNameOrSlugSelect + " and " + fileOfListSQL("artifacts.id", false) + agentArtifactByNameOrSlugOrder, "shot.png"},
 		{"agent_artifact_slug_taken", agentArtifactSlugTakenSQL, "shot-png"},
 	} {
 		if custom := explain(lookup.query, agentSession, lookup.second); !planReadsIndex(t, custom, "artifacts_session_id") {

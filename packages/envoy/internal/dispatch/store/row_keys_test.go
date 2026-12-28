@@ -105,6 +105,15 @@ func changeRow(t *testing.T, database *Store, statement string, args ...any) {
 	}
 }
 
+// targetsLeftOut are the columns of a second project that a table holds in the catalog and that its class keeps no targets in.
+func targetsLeftOut(table RowSecurityTable, held []string) []string {
+	if !table.Unkeyed || table.TargetOnly || !table.HasTargets() {
+		return nil
+	}
+	return slices.DeleteFunc([]string{"copied_project_keys", "copied_owner_required", "copied_parties", "target_owner_required", "target_parties"},
+		func(column string) bool { return !slices.Contains(held, column) })
+}
+
 func TestTheKeyOfEveryTableCanBeReadFromItsParents(t *testing.T) {
 	t.Parallel()
 	database, classes := openKeyedStore(t)
@@ -114,12 +123,8 @@ func TestTheKeyOfEveryTableCanBeReadFromItsParents(t *testing.T) {
 		if !table.Keyed() || table.View || table.PartitionOf != "" || len(table.Parents) == 0 && table.Owner == "" {
 			continue
 		}
-		if table.Unkeyed && table.HasTargets() {
-			for _, column := range []string{"copied_project_keys", "copied_owner_required", "copied_parties", "target_owner_required", "target_parties"} {
-				if slices.Contains(catalog[name].Columns, column) {
-					t.Errorf("%s is registered unkeyed, so its keys leave out the %s it stores", name, column)
-				}
-			}
+		for _, column := range targetsLeftOut(table, catalog[name].Columns) {
+			t.Errorf("%s is registered unkeyed, so its keys leave out the %s it stores", name, column)
 		}
 		if !table.TargetOnly && (table.Surface == "" || table.Activated) && !table.Unkeyed {
 			metadata := rowSecurityMetadataOf(t, name)
@@ -142,6 +147,11 @@ func TestTheKeyOfEveryTableCanBeReadFromItsParents(t *testing.T) {
 		if _, err := database.Pool.Exec(context.Background(), `explain `+strings.NewReplacer("$1", `'(0,0)'`, "$2", `'(1,0)'`).Replace(statement)); err != nil {
 			t.Errorf("the key of a row of %s cannot be read: %v", name, err)
 		}
+	}
+	unregistered := classes["branch_commits"]
+	unregistered.TargetOnly = false
+	if left := targetsLeftOut(unregistered, catalog["branch_commits"].Columns); len(left) != 5 {
+		t.Errorf("control: branch_commits registered without its targets leaves out %v, want all five columns", left)
 	}
 }
 
@@ -530,7 +540,7 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {} - -",
 		"refs where from_kind = 'message'":      "BETA - - {ALPHA} false {}",
 	})
 
@@ -541,7 +551,7 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "BETA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {} - -",
 		"refs where from_kind = 'message'":      "BETA - - {GAMMA} false {}",
 	})
 
@@ -562,7 +572,7 @@ func TestAQuotedRowsNewKeyLeavesTheQuotingRowItsWritersKey(t *testing.T) {
 	wantBelongings(t, database, classes, map[string]string{
 		"messages where id = '" + quoting + "'": "GAMMA - - {ALPHA} false {}",
 		"message_deliveries where attempt = 1":  "BETA - - {ALPHA} false {}",
-		"events where type = 'message.created'": "BETA - - {ALPHA} false {}",
+		"events where type = 'message.created'": "BETA - - {ALPHA} false {} - -",
 		"refs where from_kind = 'message'":      "GAMMA - - {GAMMA} false {}",
 	})
 }

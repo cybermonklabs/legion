@@ -14,7 +14,7 @@ func OpenedEventIDs(ctx context.Context, q store.Queryer, askIDs []string) (map[
 	if len(askIDs) == 0 {
 		return result, nil
 	}
-	rows, err := q.Query(ctx, OpenedEventIDsSQL(ctx), askIDs)
+	rows, err := q.Query(ctx, openedEventIDsSelect+openedEvents(ctx)+openedEventIDsGroup, askIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -54,23 +54,28 @@ const AskOpenedEventExistsSQL = `exists (select 1
 		from events e
 		where ` + askOwnEvents + `)`
 
+const (
+	openedEventIDsSelect = `
+		select e.payload->>'id', min(e.id)
+		from `
+	openedEventIDsGroup = `
+		group by e.payload->>'id'
+	`
+)
+
 // OpenedEventIDsSQL reads the id of the event that opened each of the asks $1 (text[]) names, in one read of the page.
 func OpenedEventIDsSQL(ctx context.Context) string {
+	return openedEventIDsSelect + openedEvents(ctx) + openedEventIDsGroup
+}
+
+func openedEvents(ctx context.Context) string {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
-		return `
-		select e.payload->>'id', min(e.id)
-		from events e
-		where e.id = any(array(select found.id from public.dispatch_ask_event_keys($1::text[]) found))
-		group by e.payload->>'id'
-	`
+		return `events e
+		where e.id = any(array(select found.id from public.dispatch_ask_event_keys($1::text[]) found))`
 	}
-	return `
-		select e.payload->>'id', min(e.id)
-		from ` + asof.AskEventsAtCut("$1::text[]", cut.Literal()) + `
-		where e.type in ` + openedEventTypes + `
-		group by e.payload->>'id'
-	`
+	return asof.AskEventsAtCut("$1::text[]", cut.Literal()) + `
+		where e.type in ` + openedEventTypes
 }
 
 func scanOpenedEventIDs(rows pgx.Rows, result map[string]int64) error {

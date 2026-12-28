@@ -141,12 +141,12 @@ func TestIssueCountReadsCommentBlocksAsASet(t *testing.T) {
 	}
 }
 
-// itemBlocksArms are the count's arm over the blocks of one kind of item, as it is and with VisibleKind asked for each block.
+// itemBlocksArms are the count's arm over the blocks of one kind of item, as it is and with unreservedKind asked for each block.
 func itemBlocksArms(t *testing.T, kind ItemKind) (set, eachBlock string) {
 	t.Helper()
 	arm := issueItemBlocksArm(kind, backlinkTarget{kind: "issue"}, "")
-	each := strings.Replace(arm, issueItemBlocksVisibility(kind), `(case when current_user = 'dispatch_app' then
-		r.from_node in (select source.from_node from links source where `+VisibleKind(kind.BlockKind(), "source.from_node", backlinkSeen)+`) end)`, 1)
+	each := strings.Replace(arm, issueItemBlocksVisibility(kind),
+		`r.from_node in (select source.from_node from links source where `+unreservedKind(kind.BlockKind(), "source.from_node", backlinkSeen)+`)`, 1)
 	if each == arm {
 		t.Fatalf("the arm over the blocks of a %s holds no test that a control can replace", kind)
 	}
@@ -164,17 +164,19 @@ func TestTheIssueCountTestsAnItemsBlocksTogetherAsOneByOne(t *testing.T) {
 	items := []struct{ name, project string }{{"seen", seen}, {"hidden", hidden}}
 	blocks := []struct {
 		name, item, block, node, state string
+		reservedFor                    string
 		removed, counted               bool
 	}{
 		{name: "a node that the reader sees", item: "seen", block: seen, node: seen, state: "live", counted: true},
 		{name: "a second node that the reader sees", item: "seen", block: seen, node: seen, state: "live", counted: true},
 		{name: "no node", item: "seen", block: seen, counted: true},
 		{name: "a node that is gone", item: "seen", block: seen, node: seen, state: "gone", counted: true},
-		{name: "a node of a hidden project", item: "seen", block: seen, node: hidden, state: "live"},
-		{name: "a block of a hidden project", item: "seen", block: hidden, node: seen, state: "live"},
+		{name: "a node reserved for the reader", item: "seen", block: seen, node: seen, state: "live", reservedFor: "alice", counted: true},
+		{name: "a node reserved for somebody else", item: "seen", block: seen, node: seen, state: "live", reservedFor: "bob"},
+		{name: "a block of a hidden project", item: "seen", block: hidden, node: hidden, state: "live"},
 		{name: "a block that its item removed", item: "seen", block: seen, node: seen, state: "live", removed: true},
-		{name: "an item of a hidden project", item: "hidden", block: seen, node: seen, state: "live"},
-		{name: "an item of a hidden project and no node", item: "hidden", block: seen},
+		{name: "an item of a hidden project", item: "hidden", block: hidden, node: hidden, state: "live"},
+		{name: "an item of a hidden project and no node", item: "hidden", block: hidden},
 	}
 	var names, want []string
 	for _, block := range blocks {
@@ -228,11 +230,15 @@ func TestTheIssueCountTestsAnItemsBlocksTogetherAsOneByOne(t *testing.T) {
 			if block.node == "" {
 				continue
 			}
+			visibility, author := "project", "bob"
+			if block.reservedFor != "" {
+				visibility, author = "author", block.reservedFor
+			}
 			if _, err := tx.Exec(ctx, `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key, subject_project,
 					parties, subject_parties, target_project_keys, target_owner_required, target_parties, copied_project_keys, copied_owner_required, copied_parties)
-				values ($1::text, $2::text, 'paragraph', 'project', $3::text, '{}', now(), '{"kind":"user","id":"bob"}', 0, $4::text, $4::text,
+				values ($1::text, $2::text, 'paragraph', $5::text, $3::text, '{}', now(), jsonb_build_object('kind', 'user', 'id', $6::text), 0, $4::text, $4::text,
 					'{}', '{}', array[$4::text], false, '{}', '{}', false, '{}')`,
-				kind.BlockKind(), address, block.state, block.node); err != nil {
+				kind.BlockKind(), address, block.state, block.node, visibility, author); err != nil {
 				return fmt.Errorf("seed the node of %s with %s: %w", kind, block.name, err)
 			}
 		}
@@ -335,20 +341,5 @@ func TestARequestCountsTheBlocksOfALongItemWithoutAProbeForEach(t *testing.T) {
 		if oneByOne <= most {
 			t.Errorf("the control touched %.0f shared buffers for the 3000 blocks of one %s, within the bound of %d", oneByOne, kind, most)
 		}
-	}
-}
-
-func TestOnlyARequestMayAskWhichNodesAreRecorded(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	var callers []string
-	if err := database.Pool.QueryRow(t.Context(), `
-		select array_agg(case when granted.grantee = 0 then 'public' else granted.grantee::regrole::text end)
-		from pg_proc p cross join lateral aclexplode(p.proacl) granted
-		where p.oid = 'public.dispatch_graph_nodes_recorded(text, text[])'::regprocedure and granted.grantee <> p.proowner`).Scan(&callers); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(callers, []string{store.RequestRole}) {
-		t.Errorf("dispatch_graph_nodes_recorded may be called by %q besides its owner, want %s alone", callers, store.RequestRole)
 	}
 }

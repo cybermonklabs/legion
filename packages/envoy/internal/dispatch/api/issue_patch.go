@@ -475,6 +475,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if err != nil {
 		return issueWriteResult{}, err
 	}
+	// shown is the issue as its writer reads it. The advances that a save carries answer that list, so a priority hidden
+	// from the writer is missing there and is not retracted. A plan compares shown with the writer's next read, so its
+	// effect names nothing hidden.
+	shown, heldAdvances := before, ownAdvances(before.Advances)
 	before, err = s.ownerIssueRead(ctx, tx, before)
 	if err != nil {
 		return issueWriteResult{}, err
@@ -628,9 +632,9 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	var heldAdvances []string
-	if input.Advances != nil {
-		heldAdvances = ownAdvances(before.Advances)
+	// A limited member reads no priority and no revision, can name no priority, and retracts none that is hidden from it.
+	// So its save never changes the set, and there is no revision to hold it to.
+	if input.Advances != nil && !hidesPriorities(ctx) {
 		if err := refuseAdvancesRevision(heldAdvances, before.AdvancesRevision, input.AdvancesRevision, advances); err != nil {
 			return issueWriteResult{}, err
 		}
@@ -849,7 +853,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
-		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+		if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", shown, key, http.StatusOK)); err != nil {
 			return issueWriteResult{}, err
 		}
 		return issueWriteResult{issue: before, advice: advice, previousLastSeq: before.LastSeq, needsChange: needsChange}, nil
@@ -1092,7 +1096,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 			return issueWriteResult{}, err
 		}
 	}
-	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", before, key, http.StatusOK)); err != nil {
+	if err := ledger.CommitReading(ctx, s.goingIssueCommit(ctx, "field", shown, key, http.StatusOK)); err != nil {
 		return issueWriteResult{}, writeIDTaken(err, call.writeID)
 	}
 	after.LastSeq = appendedIssueLastSeq(key, appended)

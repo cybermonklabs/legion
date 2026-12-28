@@ -19,6 +19,22 @@ type itemHeadEvidence struct {
 	inputs      AttributionInputs
 	body        attributiontext.BodyInputs
 	commitsRead bool
+	messages    int
+}
+
+// ownInputs is the evidence as the words of head, a pull request as that read answered it.
+func (e *itemHeadEvidence) ownInputs(head itemAnswerHead) itemOwnInputs {
+	inputs := e.inputs
+	inputs.TitleOnlyKeys, inputs.TitleKeys = nonNil(inputs.TitleOnlyKeys), nonNil(inputs.TitleKeys)
+	inputs.CitedIssues, inputs.BranchKeys = nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys)
+	inputs.BodyTrailerKeys = nonNil(inputs.BodyTrailerKeys)
+	if e.commitsRead {
+		inputs.CommitKeys, inputs.CommitTrailerKeys = nonNil(inputs.CommitKeys), nonNil(inputs.CommitTrailerKeys)
+	}
+	return itemOwnInputs{
+		Version: attributiontext.Version, Head: head.HeadSHA, Base: head.BaseRef, Branch: head.HeadRef,
+		Title: head.Title, URL: head.URL, EventAt: head.EventAt, Inputs: inputs,
+	}
 }
 
 type itemHeadAnswer struct {
@@ -70,11 +86,12 @@ func itemEvidenceOf(facts attributionFacts, headRepo string, attributor *Attribu
 	inputs.CommitKeys, inputs.CommitTrailerKeys = slices.Clone(inputs.CommitKeys), slices.Clone(inputs.CommitTrailerKeys)
 	commitsRead := facts.CommitMessages != nil || facts.commits != nil
 	inputs.HeadRepo = &headRepo
+	messages := len(facts.CommitMessages)
 	facts.Body, facts.CommitMessages, facts.commits = "", nil, nil
 	facts.body = &body
 	return &itemHeadEvidence{
 		check:  headAttributionCheck{attributor: attributor, facts: facts, headRepo: headRepo},
-		inputs: inputs, body: body, commitsRead: commitsRead,
+		inputs: inputs, body: body, commitsRead: commitsRead, messages: messages,
 	}
 }
 
@@ -170,22 +187,14 @@ func (a HeadAnswers) itemArgs(ctx context.Context, q store.Queryer, pulls []Pull
 				}
 				row.Head.IssueKey, row.Head.AttributionSource = before.issue, before.source
 			}
-			inputs := evidence.inputs
-			inputs.TitleOnlyKeys, inputs.TitleKeys = nonNil(inputs.TitleOnlyKeys), nonNil(inputs.TitleKeys)
-			inputs.CitedIssues, inputs.BranchKeys = nonNil(inputs.CitedIssues), nonNil(inputs.BranchKeys)
-			inputs.BodyTrailerKeys = nonNil(inputs.BodyTrailerKeys)
+			words := evidence.ownInputs(row.Head)
 			if commitsRead {
-				inputs.CommitKeys, inputs.CommitTrailerKeys = nonNil(inputs.CommitKeys), nonNil(inputs.CommitTrailerKeys)
 				row.Head.CommitKeysHead, row.Head.CommitKeysBase = &row.Head.HeadSHA, &row.Head.BaseRef
 				version := attributiontext.Version
 				row.Head.CommitKeysVersion = &version
-				row.Head.CommitKeys, row.Head.CommitTrailerKeys = inputs.CommitKeys, inputs.CommitTrailerKeys
+				row.Head.CommitKeys, row.Head.CommitTrailerKeys = words.Inputs.CommitKeys, words.Inputs.CommitTrailerKeys
 			}
-			row.Evidence = &itemWords{itemOwnInputs: itemOwnInputs{
-				Version: attributiontext.Version, Head: row.Head.HeadSHA, Base: row.Head.BaseRef,
-				Branch: row.Head.HeadRef, Title: row.Head.Title, URL: row.Head.URL, EventAt: row.Head.EventAt,
-				Inputs: inputs,
-			}, CommitsRead: commitsRead}
+			row.Evidence = &itemWords{itemOwnInputs: words, CommitsRead: commitsRead}
 		}
 		rows = append(rows, row)
 	}
@@ -270,7 +279,7 @@ func itemAnswerRelations() string {
     from public.delivery_pull_requests d join item_requested p on lower(d.repo) = p.repo and d.number = p.number
     left join item_final_answers a on a.repo = d.repo and a.number = d.number
 ), item_effective_saved as materialized (
-    select i.repo, i.number, i.own_issue_keys,
+    select i.repo, i.number, i.own_issue_keys, i.item_claims_gone_since,
         case when a.evidence is not null
             and (i.own_inputs->>'version')::integer = (a.evidence->>'version')::integer
             and i.own_inputs->>'head_sha' = a.evidence->>'head_sha'
@@ -281,7 +290,7 @@ func itemAnswerRelations() string {
             and ((i.own_inputs->'inputs') - 'CommitKeys'::text - 'CommitTrailerKeys'::text) =
                 ((a.evidence->'inputs') - 'CommitKeys'::text - 'CommitTrailerKeys'::text)
             then i.own_inputs
-            when a.evidence is not null then null::jsonb else i.own_inputs end as own_inputs
+            when (a.evidence->>'commits_read')::boolean then null::jsonb else i.own_inputs end as own_inputs
     from public.pull_request_items i join item_requested p on i.repo = p.repo and i.number = p.number
     left join item_final_answers a on lower(a.repo) = i.repo and a.number = i.number
 ), item_answer_words as materialized (

@@ -39,12 +39,14 @@ func unsearchedStampReads(t *testing.T, planner propagationPlanner, classes RowS
 }
 
 // plantRepositoryRows gives the planner a reason to prefer an index on a number, a run or a commit to one on the
-// repository alone: on an empty table, both cost the same.
+// repository alone, or on the repository that a head is read through: on an empty table, both cost the same.
 func plantRepositoryRows(t *testing.T, database *Store) {
 	t.Helper()
 	for _, planted := range []struct{ table, rows string }{
-		{"pull_request_heads", `(repo, number, head_sha, state) select 'acme/planted', n, md5(n::text), 'open'`},
+		{"pull_request_heads", `(repo, number, head_sha, state, read_via) select 'acme/planted', n, md5(n::text), 'open', 'acme/fork'`},
 		{"pull_request_former_heads", `(repo, number, head_sha) select 'acme/planted', n, md5('former ' || n)`},
+		{"pull_request_items", `(repo, number) select 'acme/planted', n`},
+		{"pull_request_item_heads", `(repo, number, head_sha, head_ref, read_via) select 'acme/planted', n, md5(n::text), 'work', 'acme/fork'`},
 		{"delivery_pull_requests", `(repo, number, title, url, author) select 'acme/planted', n, '', '', ''`},
 		{"delivery_runs", `(repo, run_id, kind, head_sha, head_commit_at, started_at, url)
 			select 'acme/planted', n, 'deploy', md5(n::text), now(), now(), ''`},

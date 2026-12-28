@@ -19,11 +19,9 @@ alter table "public"."delivery_run_jobs" add column "source_rule_required" boole
 alter table "public"."delivery_run_warnings" add column "source_rule_required" boolean, add column "words_unread" boolean;
 alter table "public"."delivery_runs" add column "source_rule_required" boolean, add column "words_unread" boolean;
 alter table "public"."deploys" add column "source_rule_required" boolean, add column "words_unread" boolean;
-alter table "public"."merge_bot_groups" add column "target_project_keys" text[], add column "target_owner_required" boolean, add column "target_parties" text[], add column "source_rule_required" boolean, add column "words_unread" boolean, add column "copied_project_keys" text[], add column "copied_owner_required" boolean, add column "copied_parties" text[];
 alter table "public"."merge_bot_merges" add column "target_project_keys" text[], add column "target_owner_required" boolean, add column "target_parties" text[], add column "source_rule_required" boolean, add column "words_unread" boolean, add column "copied_project_keys" text[], add column "copied_owner_required" boolean, add column "copied_parties" text[];
 alter table "public"."merge_bot_outcomes" add column "source_rule_required" boolean, add column "words_unread" boolean;
 alter table "public"."merge_bot_pull_request_claims" add column "source_rule_required" boolean, add column "words_unread" boolean;
-alter table "public"."merge_bot_queue_reads" add column "target_project_keys" text[], add column "target_owner_required" boolean, add column "target_parties" text[], add column "source_rule_required" boolean, add column "words_unread" boolean, add column "copied_project_keys" text[], add column "copied_owner_required" boolean, add column "copied_parties" text[];
 alter table "public"."merge_bot_run_causes" add column "target_project_keys" text[], add column "target_owner_required" boolean, add column "target_parties" text[], add column "source_rule_required" boolean, add column "words_unread" boolean, add column "copied_project_keys" text[], add column "copied_owner_required" boolean, add column "copied_parties" text[];
 alter table "public"."merge_bot_staging_cancels" add column "target_project_keys" text[], add column "target_owner_required" boolean, add column "target_parties" text[], add column "source_rule_required" boolean, add column "words_unread" boolean, add column "copied_project_keys" text[], add column "copied_owner_required" boolean, add column "copied_parties" text[];
 alter table "public"."merge_bot_staging_left" add column "source_rule_required" boolean, add column "words_unread" boolean;
@@ -69,11 +67,9 @@ begin
     grant select ("source_rule_required", "words_unread") on "public"."delivery_run_warnings" to dispatch_reader;
     grant select ("source_rule_required", "words_unread") on "public"."delivery_runs" to dispatch_reader;
     grant select ("source_rule_required", "words_unread") on "public"."deploys" to dispatch_reader;
-    grant select ("target_project_keys", "target_owner_required", "target_parties", "source_rule_required", "words_unread", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."merge_bot_groups" to dispatch_reader;
     grant select ("target_project_keys", "target_owner_required", "target_parties", "source_rule_required", "words_unread", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."merge_bot_merges" to dispatch_reader;
     grant select ("source_rule_required", "words_unread") on "public"."merge_bot_outcomes" to dispatch_reader;
     grant select ("source_rule_required", "words_unread") on "public"."merge_bot_pull_request_claims" to dispatch_reader;
-    grant select ("target_project_keys", "target_owner_required", "target_parties", "source_rule_required", "words_unread", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."merge_bot_queue_reads" to dispatch_reader;
     grant select ("target_project_keys", "target_owner_required", "target_parties", "source_rule_required", "words_unread", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."merge_bot_run_causes" to dispatch_reader;
     grant select ("target_project_keys", "target_owner_required", "target_parties", "source_rule_required", "words_unread", "copied_project_keys", "copied_owner_required", "copied_parties") on "public"."merge_bot_staging_cancels" to dispatch_reader;
     grant select ("source_rule_required", "words_unread") on "public"."merge_bot_staging_left" to dispatch_reader;

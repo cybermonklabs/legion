@@ -1063,11 +1063,11 @@ if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfill
 t := new;
 t := new;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.repo is distinct from old.repo or new.run_id is distinct from old.run_id or new.source is distinct from old.source)) then
-if (t.source = 'delivery_run') and (t.repo) is not null and (t.run_id) is not null then
+if (t.source = 'delivery_run') and (t.run_id) is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.repo is distinct from old.repo or new.run_id is distinct from old.run_id or new.source is distinct from old.source) then
-    perform 1 from public.delivery_runs p where (p.repo = t.repo) and (p.run_id = t.run_id) order by p.repo, p.run_id for key share;
+    perform 1 from public.delivery_runs p where (lower(p.repo) = lower(t.repo)) and (p.run_id = t.run_id) order by p.repo, p.run_id for key share;
   end if;
-  with source_rows as materialized (select p.target_owner_required, p.target_parties, p.target_project_keys from public.delivery_runs p where (p.repo = t.repo) and (p.run_id = t.run_id) order by p.repo, p.run_id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  with source_rows as materialized (select p.target_owner_required, p.target_parties, p.target_project_keys from public.delivery_runs p where (lower(p.repo) = lower(t.repo)) and (p.run_id = t.run_id) order by p.repo, p.run_id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_0_present, source_fact_0_values, source_fact_1_exists, source_fact_2_required, source_fact_2_parties;
 end if;
 end if;
@@ -1337,11 +1337,11 @@ if (t.kind = 'pull_request') and (t.ref) is not null then
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.kind is distinct from old.kind or new.ref is distinct from old.ref or new.repo is distinct from old.repo)) then
-if (t.kind in ('run', 'run_job')) and (t.repo) is not null and (t.ref) is not null then
+if (t.kind in ('run', 'run_job')) and (t.ref) is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.kind is distinct from old.kind or new.ref is distinct from old.ref or new.repo is distinct from old.repo) then
-    perform 1 from public.delivery_runs p where (p.repo = t.repo) and (p.run_id::text = t.ref) and (p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end)) order by p.repo, p.run_id for key share;
+    perform 1 from public.delivery_runs p where (lower(p.repo) = lower(t.repo)) and (p.run_id::text = t.ref) and (p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end)) order by p.repo, p.run_id for key share;
   end if;
-  with source_rows as materialized (select p.target_owner_required, p.target_parties, p.target_project_keys from public.delivery_runs p where (p.repo = t.repo) and (p.run_id::text = t.ref) and (p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end)) order by p.repo, p.run_id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  with source_rows as materialized (select p.target_owner_required, p.target_parties, p.target_project_keys from public.delivery_runs p where (lower(p.repo) = lower(t.repo)) and (p.run_id::text = t.ref) and (p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end)) order by p.repo, p.run_id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) into source_3_present, source_fact_1_values, source_fact_5_exists, source_fact_9_required, source_fact_9_parties;
 end if;
 end if;
@@ -1694,6 +1694,7 @@ drop trigger if exists delivery_pull_requests_item_claims_update on public.deliv
 drop trigger if exists delivery_pull_requests_item_claims_delete on public.delivery_pull_requests;
 drop trigger if exists pull_request_former_heads_item_heads_insert on public.pull_request_former_heads;
 drop trigger if exists pull_request_former_heads_item_heads_update on public.pull_request_former_heads;
+drop trigger if exists pull_request_former_heads_item_heads_delete on public.pull_request_former_heads;
 drop trigger if exists pull_request_heads_item_claims_insert on public.pull_request_heads;
 drop trigger if exists pull_request_heads_item_claims_update on public.pull_request_heads;
 drop trigger if exists pull_request_heads_item_claims_delete on public.pull_request_heads;
@@ -1712,6 +1713,9 @@ drop function if exists public.pull_request_former_heads_item_heads();
 drop function if exists public.pull_request_heads_item_claims();
 drop function if exists public.fill_pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_admission(text, integer);
+drop function if exists public.pull_request_items_admission(text[], integer[]);
+drop function if exists public.pull_request_item_current_claims(text, integer);
+drop function if exists public.pull_request_repository_named_unseen(text, text[]);
 drop function if exists public.refresh_pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_claims(text, integer);
 drop function if exists public.pull_request_item_cited_keys(text, text[]);

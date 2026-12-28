@@ -253,7 +253,7 @@ func TestMergeBotTellPrintsTheBuildFailuresLogLine(t *testing.T) {
 	}
 	plain := left[0]
 	plain.Log = ""
-	if body, err := mergeBotTellBody(plain, mergebot.ModeLand); err != nil || strings.Contains(body, "Log line") {
+	if body, err := mergeBotTellBody(plain, mergebot.ModeLand, false); err != nil || strings.Contains(body, "Log line") {
 		t.Fatalf("a departure with no log line: %q, %v", body, err)
 	}
 }

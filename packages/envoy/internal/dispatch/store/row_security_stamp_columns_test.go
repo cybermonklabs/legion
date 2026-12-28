@@ -109,6 +109,9 @@ func seedStampSources(t *testing.T, database *Store) {
 	}
 	contentExec(t, database, `delete from going_requests where id = $1`, unusedID)
 	contentExec(t, database, `delete from search_coverage_issues where key = 'KEYCASE-2'`)
+	// Migrations wrote nodes and facts before any stamp was there.
+	changeRow(t, database, `update graph_nodes set kind = kind where subject_project is null and owner is null;
+		update graph_tuples set kind = kind where project_key is null and owner is null`)
 	seedTargetSources(t, database)
 }
 
@@ -183,12 +186,9 @@ func seedTargetSources(t *testing.T, database *Store) {
 		{"merge_window_merge_groups", map[string]any{"repo": repo, "head_ref": "gh-readonly-queue/main/pr-1-base", "head_sha": "none"}},
 		{"merge_window_code_owners", map[string]any{"repo": repo}},
 		{"merge_window_repositories", map[string]any{"repo": repo}},
-		{"merge_bot_groups", map[string]any{"repo": repo, "members": listed, "left_out": []any{}}},
-		{"merge_bot_groups", map[string]any{"repo": repo, "id": movedArtifact, "members": listedOther, "left_out": []any{}}},
 		{"merge_bot_stagings", map[string]any{"repo": repo, "members": listed, "commits": []any{}, "sha": "none"}},
 		{"merge_bot_stagings", map[string]any{"repo": repo, "id": movedVersion, "members": listedOther, "commits": []any{}, "ended_at": "2026-01-01T00:00:00Z"}},
 		{"merge_bot_merges", map[string]any{"repo": repo, "layers": listed}},
-		{"merge_bot_queue_reads", map[string]any{"repo": repo, "groups": []map[string]any{{"entries": listed}}}},
 		{"merge_bot_run_causes", map[string]any{"repo": repo, "named": []int{1}, "group_sha": "missing"}},
 		{"merge_bot_staging_cancels", map[string]any{"repo": repo, "run": 1}},
 		{"merge_bot_staging_pushes", map[string]any{"repo": repo, "run": 1}},
@@ -344,6 +344,11 @@ const copiedOnce = "the row keeps the protection that it copied when it was writ
 
 // stampUnmoved explains each column that the expected keys read and that no written value moves them through.
 var stampUnmoved = map[string]string{
+	"check_results.carried_from":            copiedOnce,
+	"check_results.check_block_id":          copiedOnce,
+	"check_results.created_at":              copiedOnce,
+	"check_results.event_seq":               copiedOnce,
+	"check_results.id":                      copiedOnce,
 	"doc_checkpoints.artifact_id":           copiedOnce,
 	"doc_snapshots.artifact_id":             copiedOnce,
 	"doc_updates.artifact_id":               copiedOnce,

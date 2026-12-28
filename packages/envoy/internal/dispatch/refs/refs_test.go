@@ -1052,10 +1052,10 @@ func createCitedIssues(t *testing.T, tx pgx.Tx, count int) {
 	}
 }
 
-func createCitingTexts(t *testing.T, tx pgx.Tx, slug string) citingTexts {
+func createCitingTexts(t *testing.T, tx pgx.Tx, issue string) citingTexts {
 	t.Helper()
-	document, _ := createReferenceArtifact(t, tx, "CORE-1", "CORE", slug)
-	return citingTexts{tx: tx, document: document, comment: createReferenceComment(t, tx, "CORE-1")}
+	document, _ := createReferenceArtifact(t, tx, issue, "CORE", "notes")
+	return citingTexts{tx: tx, document: document, comment: createReferenceComment(t, tx, issue)}
 }
 
 // save writes a version of both texts, whose paragraph b<n> cites the issue of the nth number, and hands each of its
@@ -1101,7 +1101,7 @@ func (c citingTexts) standing(t *testing.T) []string {
 	rows, err := c.tx.Query(context.Background(), `
 		select concat_ws(' ', 'document', block_id, kind, to_kind, to_id, to_types::text) from block_refs where artifact_id = $1::uuid
 		union all select concat_ws(' ', 'comment', block_id, kind, to_kind, to_id) from comment_block_refs where comment_id = $2::uuid
-		union all select concat_ws(' ', from_kind, kind, to_kind, to_id, excerpt_block_id, excerpt_text) from refs where from_id in ($1, $2)
+		union all select concat_ws(' ', from_kind, kind, to_kind, to_id, excerpt_block_id, excerpt_text) from refs where from_id in ($1::uuid::text, $2::uuid::text)
 		order by 1`, c.document, c.comment)
 	if err != nil {
 		t.Fatal(err)
@@ -1163,7 +1163,7 @@ func TestAnEditProposesOnlyTheLinksItWrites(t *testing.T) {
 			}
 		}
 		createCitedIssues(t, tx, cited+1)
-		texts := createCitingTexts(t, tx, "notes")
+		texts := createCitingTexts(t, tx, "CORE-1")
 		texts.save(t, 1, numbersTo(cited), written(t))
 		exec(`update block_refs set to_types = array['risk'] where block_id = 'b3'`)
 		exec(`create temp table proposed (relation text)`)
@@ -1244,7 +1244,7 @@ func TestATextThatDropsItsLinksHoldsNone(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	createCitedIssues(t, tx, 3)
-	texts, others := createCitingTexts(t, tx, "notes"), createCitingTexts(t, tx, "others")
+	texts, others := createCitingTexts(t, tx, "CORE-1"), createCitingTexts(t, tx, "CORE-2")
 	others.save(t, 1, numbersTo(3), written(t))
 	kept := others.standing(t)
 	for version, links := range []int{3, 1, 0} {
@@ -1358,7 +1358,7 @@ func TestTheSeventhEditOnAConnectionComparesNoPairs(t *testing.T) {
 		}
 	}}
 	createCitedIssues(t, tx, cited+1)
-	texts := createCitingTexts(t, tx, "notes")
+	texts := createCitingTexts(t, tx, "CORE-1")
 	texts.save(t, 1, numbersTo(cited), written(t))
 	// Most texts hold one link, which is what a generic plan expects of the text it reads.
 	for _, statement := range []string{

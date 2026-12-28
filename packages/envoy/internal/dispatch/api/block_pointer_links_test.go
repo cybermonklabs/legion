@@ -329,6 +329,9 @@ func TestALimitedMemberReadsAPointerOnlyWhileItsTargetHasAnAllowedType(t *testin
 			if response.Code != http.StatusOK {
 				t.Fatalf("%s reads %s?%s: status=%d body=%s", login, path, query.Encode(), response.Code, response.Body.String())
 			}
+			if strings.HasPrefix(path, "/api/v2/") {
+				return decodeBody[page[model.GraphEdge]](t, response).Items
+			}
 			return decodeBody[model.GraphReferences](t, response).Edges
 		}
 		requireEdgeSources(t, login+": v1 links to the requirement", edgesFor("/api/v1/references", url.Values{"to": {specRef + "#b-r1"}}), "serves block "+c1)

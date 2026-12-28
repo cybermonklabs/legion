@@ -45,11 +45,8 @@ func rowsOfRun(table string) string {
 }
 
 var (
-	groupPullRequests = numbersAt("t.members", "$[*].number", "$[*].lower") + " || " +
-		numbersAt("t.left_out", "$[*].number", "$[*].behind") + " || " + numbersAt("t.verdicts", "$[*].number")
-	stagingPullRequests   = numbersAt("t.members", "$[*].number", "$[*].lower")
-	queueReadPullRequests = numbersAt("t.groups", "$[*].entries[*].number") + " || " + numbersAt("coalesce(t.entries, '[]'::jsonb)", "$[*].number")
-	mergePullRequests     = numbersAt("t.layers", "$[*].number")
+	stagingPullRequests = numbersAt("t.members", "$[*].number", "$[*].lower")
+	mergePullRequests   = numbersAt("t.layers", "$[*].number")
 
 	// A run can name no pull request beside a batch that names some, so its own row, which then requires the source rule,
 	// is no parent of the batch's row.
@@ -143,23 +140,20 @@ func configureRepositoryRows(classes RowSecurityList) {
 	inStaging := stagingOf("p.id = t.staging")
 	runTargets := append(listedTargetsOf(runPullRequests, runsOfPullRequest), runHeadTargets()...)
 	for name, targets := range map[string]from{
-		"branch_commits":        headTargetsOf("t.sha", ""),
-		"ci_check_map_heads":    headTargetsOf("t.commit_sha", ""),
-		"ci_check_maps":         headTargetsOf("t.commit_sha", ""),
-		"commit_holds":          slices.Concat(headTargetsOf("t.commit_sha", ""), headTargetsOf("t.merge_sha", "")),
-		"commit_pull_reads":     headTargetsOf("t.sha", ""),
-		"deploys":               headTargetsOf("t.commit_sha", ""),
-		"merge_bot_groups":      listedTargetsOf(groupPullRequests, arrayLists(groupPullRequests)),
-		"merge_bot_merges":      append(from{inStaging}, listedTargetsOf(mergePullRequests, arrayLists(mergePullRequests))...),
-		"merge_bot_queue_reads": listedTargetsOf(queueReadPullRequests, arrayLists(queueReadPullRequests)),
+		"branch_commits":     headTargetsOf("t.sha", ""),
+		"ci_check_map_heads": headTargetsOf("t.commit_sha", ""),
+		"ci_check_maps":      headTargetsOf("t.commit_sha", ""),
+		"commit_holds":       slices.Concat(headTargetsOf("t.commit_sha", ""), headTargetsOf("t.merge_sha", "")),
+		"commit_pull_reads":  headTargetsOf("t.sha", ""),
+		"deploys":            headTargetsOf("t.commit_sha", ""),
+		"merge_bot_merges":   append(from{inStaging}, listedTargetsOf(mergePullRequests, arrayLists(mergePullRequests))...),
 		"merge_bot_run_causes": slices.Concat(from{stagingOf("p.sha = t.group_sha")},
 			listedTargetsOf(causePullRequests, "(t.named @> array[p.number] or "+runsOfPullRequest+" or t.group_sha = any(array(select group_row.head_sha"+
 				" from public.merge_window_merge_groups group_row where "+queueBranchPullRequest("group_row.head_ref")+" = p.number::text)))"),
 			headTargetsOf("t.group_sha", ""), runHeadTargets()),
 		"merge_bot_staging_cancels": append(from{inStaging}, runTargets...),
 		"merge_bot_staging_pushes":  append(from{inStaging}, runTargets...),
-		"merge_bot_stagings": slices.Concat(from{secondProjectOf(lateRowOf("merge_bot_groups", "p.repo = t.repo and p.id = t.group_id"))},
-			listedTargetsOf(stagingPullRequests, arrayLists(stagingPullRequests)), headTargetsOf("t.sha", "")),
+		"merge_bot_stagings":        slices.Concat(listedTargetsOf(stagingPullRequests, arrayLists(stagingPullRequests)), headTargetsOf("t.sha", "")),
 		"merge_window_merge_groups": append(listedTargetsOf(queueBranchNumbers("t.head_ref"), queueBranchPullRequest("t.head_ref")+" = p.number::text"),
 			headTargetsOf("t.head_sha", "")...),
 	} {
@@ -190,9 +184,7 @@ func configureRepositoryRows(classes RowSecurityList) {
 	}
 	for name, numbers := range map[string]string{
 		"delivery_changes":          "case when t.kind = 'pull_request' and t.ref ~ '^[0-9]{1,9}$' then jsonb_build_array(t.ref::integer) else '[]'::jsonb end",
-		"merge_bot_groups":          groupPullRequests,
 		"merge_bot_merges":          mergePullRequests,
-		"merge_bot_queue_reads":     queueReadPullRequests,
 		"merge_bot_run_causes":      causePullRequests,
 		"merge_bot_staging_cancels": runPullRequests,
 		"merge_bot_staging_pushes":  runPullRequests,
@@ -210,7 +202,6 @@ func configureRepositoryRows(classes RowSecurityList) {
 	}{
 		{"ci_workflow_runs", []string{"run_id", "run_attempt"}},
 		{"merge_window_merge_groups", []string{"repo", "head_sha"}},
-		{"merge_bot_groups", []string{"repo", "id"}},
 		{"merge_bot_stagings", []string{"repo", "id"}},
 	} {
 		table := classes[taken.name]
@@ -246,15 +237,13 @@ var repositoryRowIndexes = []struct{ migration, table, name, on string }{
 	{"20261227134604", "delivery_runs", "delivery_runs_head", "(head_sha)"},
 	{"20261227134605", "delivery_runs", "delivery_runs_pull_request", "(pr_number)"},
 	{"20261227134606", "deploys", "deploys_commit", "(commit_sha)"},
-	{"20261227134607", "merge_bot_groups", "merge_bot_groups_pull_requests", indexedLists(groupPullRequests)},
+	{"20261227134607", "delivery_runs", "delivery_runs_run", "(run_id)"},
 	{"20261227134608", "merge_bot_merges", "merge_bot_merges_pull_requests", indexedLists(mergePullRequests)},
-	{"20261227134609", "merge_bot_queue_reads", "merge_bot_queue_reads_pull_requests", indexedLists(queueReadPullRequests)},
 	{"20261227134610", "merge_bot_run_causes", "merge_bot_run_causes_run", "(run)"},
 	{"20261227134611", "merge_bot_run_causes", "merge_bot_run_causes_group_sha", "(group_sha)"},
 	{"20261227134612", "merge_bot_run_causes", "merge_bot_run_causes_named", "using gin (named)"},
 	{"20261227134613", "merge_bot_staging_cancels", "merge_bot_staging_cancels_run", "(run)"},
 	{"20261227134614", "merge_bot_staging_pushes", "merge_bot_staging_pushes_run", "(run)"},
-	{"20261227134615", "merge_bot_stagings", "merge_bot_stagings_group", "(group_id)"},
 	{"20261227134616", "merge_bot_stagings", "merge_bot_stagings_pull_requests", indexedLists(stagingPullRequests)},
 	{"20261227134617", "merge_bot_stagings", "merge_bot_stagings_sha", "(sha)"},
 	{"20261227134618", "merge_window_merge_groups", "merge_window_merge_groups_pull_request", "((" + strings.ReplaceAll(queueBranchPullRequest("t.head_ref"), "t.", "") + "))"},
@@ -389,6 +378,7 @@ func rowSecurityRepositoryRowMigrations(files fs.FS) ([]RowSecurityMigration, er
 			Down: "drop index concurrently if exists public." + index.name + ";\n",
 		})
 	}
+	migrations = append(migrations, RepositoryLinkIndexMigrations()...)
 	return append(migrations, RowSecurityMigration{
 		Name: repositoryRowSecurity,
 		Up:   repositoryRowSecurityHeader + viewerRepositoriesSQL() + deliveryRunChangesSQL("source_rule_required", "words_unread") + changed,

@@ -140,8 +140,8 @@ func eventFollowersOf(event model.Event) (eventFollowers, error) {
 
 const eventPullRequestReadStatement = `
 	select p.repo, p.number
-	from unnest($1::text[], $2::integer[]) as p(repo, number)
-	where (select admitted from public.pull_request_item_admission(p.repo, p.number))
+	from public.pull_request_items_admission($1::text[], $2::integer[]) as p
+	where p.admitted
 	  and (exists (select from public.pull_request_heads h where lower(h.repo) = p.repo and h.number = p.number)
 	    or exists (select from public.delivery_pull_requests d where lower(d.repo) = p.repo and d.number = p.number))`
 

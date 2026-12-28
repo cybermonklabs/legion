@@ -63,7 +63,7 @@ as $$
   )
   select m.key, m.priority, bool_or(m.depth = 0), bool_or(m.depth > 0)
   from spread m join public.issues i on i.key = m.key
-  where i.project_key = any(public.dispatch_viewer_projects())
+  where i.project_key = any((select public.dispatch_viewer_projects())::text[])
   group by m.key, m.priority
 $$;
 

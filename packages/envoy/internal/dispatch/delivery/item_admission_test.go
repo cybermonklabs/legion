@@ -88,20 +88,32 @@ func TestPullRequestItemAdmissionUsesOnlyTheBoundRawViewer(t *testing.T) {
 func TestPullRequestItemAdmissionHasOnlyMetadataAuthority(t *testing.T) {
 	t.Parallel()
 	rig := newItemProtectionRig(t)
-	var stable, definer, pinned, public, request, reader, rawRequest, rawReader bool
-	if err := rig.pool.QueryRow(rig.ctx, `select p.provolatile = 's', p.prosecdef,
-		coalesce(p.proconfig @> array['search_path=pg_catalog, public, pg_temp'], false),
-		exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0 and a.privilege_type = 'EXECUTE'),
-		has_function_privilege('dispatch_app', p.oid, 'EXECUTE'),
-		has_function_privilege('dispatch_reader', p.oid, 'EXECUTE'),
-		has_function_privilege('dispatch_app', 'public.pull_request_item_claims(text,integer)', 'EXECUTE'),
-		has_function_privilege('dispatch_reader', 'public.pull_request_item_claims(text,integer)', 'EXECUTE')
-		from pg_proc p where p.oid = 'public.pull_request_item_admission(text,integer)'::regprocedure`).Scan(
-		&stable, &definer, &pinned, &public, &request, &reader, &rawRequest, &rawReader); err != nil {
-		t.Fatal(err)
+	for _, function := range []string{"public.pull_request_item_admission(text,integer)", "public.pull_request_items_admission(text[],integer[])"} {
+		var stable, definer, pinned, public, request, reader bool
+		if err := rig.pool.QueryRow(rig.ctx, `select p.provolatile = 's', p.prosecdef,
+			coalesce(p.proconfig @> array['search_path=pg_catalog, public, pg_temp'], false),
+			exists (select from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a where a.grantee = 0 and a.privilege_type = 'EXECUTE'),
+			has_function_privilege('dispatch_app', p.oid, 'EXECUTE'),
+			has_function_privilege('dispatch_reader', p.oid, 'EXECUTE')
+			from pg_proc p where p.oid = $1::text::regprocedure`, function).Scan(&stable, &definer, &pinned, &public, &request, &reader); err != nil {
+			t.Fatal(err)
+		}
+		if !stable || !definer || !pinned || public || !request || reader {
+			t.Errorf("%s stable=%t definer=%t pinned=%t public=%t request=%t reader=%t", function, stable, definer, pinned, public, request, reader)
+		}
 	}
-	if !stable || !definer || !pinned || public || !request || reader || rawRequest || rawReader {
-		t.Errorf("admission authority stable=%t definer=%t pinned=%t public=%t request=%t reader=%t rawRequest=%t rawReader=%t", stable, definer, pinned, public, request, reader, rawRequest, rawReader)
+	for _, raw := range []string{
+		"public.pull_request_item_claims(text,integer)", "public.pull_request_item_current_claims(text,integer)",
+		"public.pull_request_repository_named_unseen(text,text[])",
+	} {
+		var request, reader bool
+		if err := rig.pool.QueryRow(rig.ctx, `select has_function_privilege('dispatch_app', $1::text::regprocedure, 'EXECUTE'),
+			has_function_privilege('dispatch_reader', $1::text::regprocedure, 'EXECUTE')`, raw).Scan(&request, &reader); err != nil {
+			t.Fatal(err)
+		}
+		if request || reader {
+			t.Errorf("%s, which names issues and projects, request=%t reader=%t, want neither", raw, request, reader)
+		}
 	}
 	ctx := store.WithViewer(rig.ctx, store.Viewer{Person: "reader@example.com", Sees: []string{deliveryProject, "GDGT"}, Open: true})
 	var role string
@@ -305,12 +317,12 @@ func TestFullMemberWithoutPrivateProjectsInvokesNoItemAdmission(t *testing.T) {
 	}
 	if _, err := rig.pool.Exec(rig.ctx, `do $install$
 		begin
-			execute format('create or replace function public.pull_request_item_admission(%s)
-				returns table (admitted boolean, target_project_keys text[])
+			execute format('create or replace function public.pull_request_items_admission(%s)
+				returns table (repo text, number integer, admitted boolean, target_project_keys text[])
 				language plpgsql stable security definer
 				set search_path = pg_catalog, public, pg_temp as $trap$
 				begin raise exception ''the no-private read invoked item admission''; end $trap$',
-				pg_get_function_identity_arguments('public.pull_request_item_admission(text,integer)'::regprocedure));
+				pg_get_function_identity_arguments('public.pull_request_items_admission(text[],integer[])'::regprocedure));
 		end $install$`); err != nil {
 		t.Fatal(err)
 	}

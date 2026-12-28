@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -684,12 +685,9 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 			where repo = $1 and destroyed_at is null order by head_sha), `+cievents.ServingSelect, repo).Scan(&read.MergeGroups, &read.EventCIEvidence); err != nil {
 		return read, err
 	}
-	var queueReadAt time.Time
 	var entries []windowQueueEntry
-	switch err := q.QueryRow(ctx, `select read_at, entries from merge_bot_queue_reads where repo = $1 and entries is not null order by read_at desc limit 1`, repo).Scan(&queueReadAt, &entries); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return read, nil
-	case err != nil:
+	queueReadAt, found, err := mergebotstore.NewReader(q).LastQueueRead(ctx, repo, &entries)
+	if err != nil || !found {
 		return read, err
 	}
 	read.QueueReadAt = &queueReadAt

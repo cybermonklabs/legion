@@ -975,10 +975,10 @@ else
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
   end if;
 if (started is null or 'delivery_changes' = any(started)) then
-update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.kind in ('run', 'run_job') and p.repo = t.repo and p.run_id::text = t.ref and p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end);
+update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref and p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end);
 end if;
 if (new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) and (started is null or 'delivery_changes' = any(started)) then
-update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.kind in ('run', 'run_job') and p.repo = t.repo and p.run_id::text = t.ref and p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end);
+update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref and p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end);
 end if;
 if (started is null or 'delivery_run_jobs' = any(started)) then
 update public.delivery_run_jobs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = t.repo and p.run_id = t.run_id;
@@ -993,10 +993,10 @@ if (new.repo is distinct from old.repo or new.run_id is distinct from old.run_id
 update public.delivery_run_warnings t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.repo = t.repo and p.run_id = t.run_id;
 end if;
 if (started is null or 'deploys' = any(started)) then
-update public.deploys t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.source = 'delivery_run' and p.repo = t.repo and p.run_id = t.run_id;
+update public.deploys t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id;
 end if;
 if (new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) and (started is null or 'deploys' = any(started)) then
-update public.deploys t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.source = 'delivery_run' and p.repo = t.repo and p.run_id = t.run_id;
+update public.deploys t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id;
 end if;
 end if;
 return null;
@@ -1912,6 +1912,10 @@ alter table only "public"."delivery_settings" enable row level security;
 create policy dispatch_row_security on "public"."delivery_settings" to dispatch_app using (false) with check (false);
 revoke select, insert, update, delete on "public"."delivery_settings" from dispatch_app;
 create policy dispatch_other_roles on "public"."delivery_settings" using (not (select public.dispatch_request_role()));
+alter table only "public"."merge_bot_groups" enable row level security;
+create policy dispatch_row_security on "public"."merge_bot_groups" to dispatch_app using (false) with check (false);
+revoke select, insert, update, delete on "public"."merge_bot_groups" from dispatch_app;
+create policy dispatch_other_roles on "public"."merge_bot_groups" using (not (select public.dispatch_request_role()));
 alter table only "public"."merge_bot_judgements" enable row level security;
 create policy dispatch_row_security on "public"."merge_bot_judgements" to dispatch_app using (false) with check (false);
 revoke select, insert, update, delete on "public"."merge_bot_judgements" from dispatch_app;
@@ -1924,6 +1928,10 @@ alter table only "public"."merge_bot_outcome_claims" enable row level security;
 create policy dispatch_row_security on "public"."merge_bot_outcome_claims" to dispatch_app using (false) with check (false);
 revoke select, insert, update, delete on "public"."merge_bot_outcome_claims" from dispatch_app;
 create policy dispatch_other_roles on "public"."merge_bot_outcome_claims" using (not (select public.dispatch_request_role()));
+alter table only "public"."merge_bot_queue_reads" enable row level security;
+create policy dispatch_row_security on "public"."merge_bot_queue_reads" to dispatch_app using (false) with check (false);
+revoke select, insert, update, delete on "public"."merge_bot_queue_reads" from dispatch_app;
+create policy dispatch_other_roles on "public"."merge_bot_queue_reads" using (not (select public.dispatch_request_role()));
 alter table only "public"."merge_bot_staging_claims" enable row level security;
 create policy dispatch_row_security on "public"."merge_bot_staging_claims" to dispatch_app using (false) with check (false);
 revoke select, insert, update, delete on "public"."merge_bot_staging_claims" from dispatch_app;

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -52,7 +53,7 @@ var (
 type pullRequestAdmissionReads struct{ count atomic.Int64 }
 
 func (reads *pullRequestAdmissionReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "pull_request_item_admission") {
+	if strings.Contains(data.SQL, "pull_request_items_admission") {
 		reads.count.Add(1)
 	}
 	return ctx
@@ -305,7 +306,9 @@ func TestAnEventIsProjectedForAReceiverWhoIsNotItsCaller(t *testing.T) {
 		return resolved
 	}
 	caller, outsider := viewer(accessOwner), viewer(accessFull)
-	served := directServer(f.deps)
+	deps := f.deps
+	deps.Store = storetest.Request(t, f.database)
+	served := directServer(deps)
 	ctx := store.WithViewer(t.Context(), storeViewerOf(caller))
 	stored := json.RawMessage(fmt.Sprintf(`{"repo":%q,"pull_requests":[%d,%d]}`, checkStateRepo, checkStateOwnPull, checkStateHiddenClaimedPull))
 	event := model.Event{ID: 7, Type: model.CheckStateChangedEventType, Actor: model.CheckStatesActor, IssueKey: &f.visible, Project: "CHKOPEN", Payload: stored}
@@ -336,7 +339,11 @@ func TestAnEventIsProjectedForAReceiverWhoIsNotItsCaller(t *testing.T) {
 		t.Errorf("a read under the caller's viewer answers %v (%v), so it does not tell the caller from the receiver", read, err)
 	}
 
-	for name, broken := range map[string]any{"no JSON": model.CheckStateChangedEventPayload{}, "no object": json.RawMessage(`[`)} {
+	event.Payload = json.RawMessage(`[]`)
+	if payload, changed, err := served.eventPayloadFor(ctx, outsider, event); err != nil || changed || string(payload) != `[]` {
+		t.Errorf("a payload that is no object, so names nothing, answers %s, changed=%t (%v), want it unchanged", payload, changed, err)
+	}
+	for name, broken := range map[string]any{"no JSON": model.CheckStateChangedEventPayload{}, "no whole object": json.RawMessage(`{"repo":`)} {
 		event.Payload = broken
 		if payload, changed, err := served.eventPayloadFor(ctx, outsider, event); err == nil || payload != nil || changed {
 			t.Errorf("a payload that is %s answers %s, changed=%t (%v), want an error alone", name, payload, changed, err)

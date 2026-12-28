@@ -32,3 +32,8 @@ const OwnerReadsGitHubFactIntegrity OwnerRule = "read complete integrity metadat
 // that session too, and its sender still waits for the answer. The route admits only a credential that proves
 // that session, and answers it nothing of the message but the words it was sent.
 const OwnerAnswersReceivedMessage OwnerRule = "answer a message that the caller's session received"
+
+// OwnerReadsMergeBatches reads the batches and the queue reads of the merge bot. One such row lists many pull requests,
+// and one pull request stands in thousands of rows, so the rows store no keys and no request may read them. The read
+// gives the caller the rows whose every pull request it may read (PullRequestSight), and no trace of another row.
+const OwnerReadsMergeBatches OwnerRule = "read the merge batches whose every pull request the caller may read"

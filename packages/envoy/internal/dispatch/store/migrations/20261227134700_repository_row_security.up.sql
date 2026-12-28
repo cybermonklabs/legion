@@ -7,67 +7,104 @@ language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
 	select case when public.dispatch_viewer_open() and public.dispatch_privacy_active() then array(
-		with naming (project, repository) as (
-		select naming_project.key, naming_project.default_repo from public.projects naming_project
-		where naming_project.default_repo is not null
+		with hidden as materialized (
+			select array(select naming_project.key from public.projects naming_project
+				where not exists (select from unnest((select public.dispatch_viewer_projects())::text[]) seen (key) where seen.key = naming_project.key)
+				order by naming_project.key) as keys
+		), named (repository) as (
+			select distinct regexp_replace(naming.repository, '\.git$', '') from (
+		select naming_project.default_repo from public.projects naming_project
+		 where naming_project.default_repo is not null and naming_project.key = any((select hidden.keys from hidden)::text[])
 		union all
-		select naming_source.project_key, lower(naming_source.repo) from public.architecture_sources naming_source
-		where lower(naming_source.repo) is not null
+		select lower(naming_source.repo) from public.architecture_sources naming_source
+		 where lower(naming_source.repo) is not null and naming_source.project_key = any((select hidden.keys from hidden)::text[])
 		union all
-		select naming_spec.project_key, lower(naming_spec.repo) from public.spec_sources naming_spec
-		where lower(naming_spec.repo) is not null
+		select lower(naming_spec.repo) from public.spec_sources naming_spec
+		 where lower(naming_spec.repo) is not null and naming_spec.project_key = any((select hidden.keys from hidden)::text[])
 		union all
-		select naming_issue.project_key, lower(naming_issue.repo) from public.issues naming_issue
-		where lower(naming_issue.repo) is not null
+		select walked.repository from (
+			with recursive walked (repository) as (
+				(select lower(naming_issue.repo) from public.issues naming_issue where naming_issue.repo is not null order by lower(naming_issue.repo) limit 1)
+				union all
+				select (select lower(naming_issue.repo) from public.issues naming_issue where naming_issue.repo is not null and lower(naming_issue.repo) > walked.repository order by lower(naming_issue.repo) limit 1) from walked where walked.repository is not null
+			)
+			select walked.repository from walked where walked.repository is not null
+		) walked
+		where exists (select from public.issues naming_issue where naming_issue.repo is not null and lower(naming_issue.repo) = walked.repository and naming_issue.project_key = any((select hidden.keys from hidden)::text[]) offset 0)
 		union all
-		select naming_issue.project_key, lower(naming_head.repo)
-		from public.pull_request_heads naming_head join public.issues naming_issue on naming_issue.key = naming_head.issue_key
-		where lower(naming_head.repo) is not null
+		select walked.repository from (
+			with recursive walked (repository) as (
+				(select lower(naming_head.repo) from public.pull_request_heads naming_head where naming_head.issue_key is not null order by lower(naming_head.repo) limit 1)
+				union all
+				select (select lower(naming_head.repo) from public.pull_request_heads naming_head where naming_head.issue_key is not null and lower(naming_head.repo) > walked.repository order by lower(naming_head.repo) limit 1) from walked where walked.repository is not null
+			)
+			select walked.repository from walked where walked.repository is not null
+		) walked
+		where exists (select from public.pull_request_heads naming_head where naming_head.issue_key is not null and lower(naming_head.repo) = walked.repository and split_part(naming_head.issue_key, '-', 1) = any((select hidden.keys from hidden)::text[]) offset 0)
 		union all
-		select naming_issue.project_key, lower(naming_head.read_via)
-		from public.pull_request_heads naming_head join public.issues naming_issue on naming_issue.key = naming_head.issue_key
-		where lower(naming_head.read_via) is not null
+		select walked.repository from (
+			with recursive walked (repository) as (
+				(select lower(naming_head.read_via) from public.pull_request_heads naming_head where naming_head.issue_key is not null and naming_head.read_via is not null order by lower(naming_head.read_via) limit 1)
+				union all
+				select (select lower(naming_head.read_via) from public.pull_request_heads naming_head where naming_head.issue_key is not null and naming_head.read_via is not null and lower(naming_head.read_via) > walked.repository order by lower(naming_head.read_via) limit 1) from walked where walked.repository is not null
+			)
+			select walked.repository from walked where walked.repository is not null
+		) walked
+		where exists (select from public.pull_request_heads naming_head where naming_head.issue_key is not null and naming_head.read_via is not null and lower(naming_head.read_via) = walked.repository and split_part(naming_head.issue_key, '-', 1) = any((select hidden.keys from hidden)::text[]) offset 0)
 		union all
-		select naming_issue.project_key, lower(naming_delivery.repo)
-		from public.delivery_pull_requests naming_delivery join public.issues naming_issue on naming_issue.key = naming_delivery.issue_key
-		where lower(naming_delivery.repo) is not null
+		select walked.repository from (
+			with recursive walked (repository) as (
+				(select lower(naming_delivery.repo) from public.delivery_pull_requests naming_delivery where naming_delivery.issue_key is not null order by lower(naming_delivery.repo) limit 1)
+				union all
+				select (select lower(naming_delivery.repo) from public.delivery_pull_requests naming_delivery where naming_delivery.issue_key is not null and lower(naming_delivery.repo) > walked.repository order by lower(naming_delivery.repo) limit 1) from walked where walked.repository is not null
+			)
+			select walked.repository from walked where walked.repository is not null
+		) walked
+		where exists (select from public.delivery_pull_requests naming_delivery where naming_delivery.issue_key is not null and lower(naming_delivery.repo) = walked.repository and split_part(naming_delivery.issue_key, '-', 1) = any((select hidden.keys from hidden)::text[]) offset 0)
 		union all
-		select naming_issue.project_key, lower(naming_close.repo)
-		from public.pull_request_closes naming_close
-			join public.pull_request_heads naming_head on lower(naming_head.repo) = lower(naming_close.repo) and naming_head.number = naming_close.number
-			join public.issues naming_issue on naming_issue.key = naming_close.issue_key
-		where lower(naming_close.repo) is not null and naming_close.closed_at is null and naming_close.dropped_at is null
+		select lower(naming_close.repo) from public.pull_request_closes naming_close
+		 where naming_close.closed_at is null and naming_close.dropped_at is null
+			and (exists (select from public.pull_request_heads naming_head where naming_head.repo = naming_close.repo and naming_head.number = naming_close.number)
+				or exists (select from public.pull_request_heads naming_head where lower(naming_head.repo) = lower(naming_close.repo) and naming_head.number = naming_close.number)) and lower(naming_close.repo) is not null and split_part(naming_close.issue_key, '-', 1) = any((select hidden.keys from hidden)::text[])
 		union all
-		select naming_issue.project_key, lower(naming_result.commit_repo)
-		from public.check_results naming_result join public.issues naming_issue on naming_issue.key = naming_result.check_issue_key
-		where lower(naming_result.commit_repo) is not null
+		select walked.repository from (
+			with recursive walked (repository) as (
+				(select lower(naming_result.commit_repo) from public.check_results naming_result where naming_result.commit_repo is not null order by lower(naming_result.commit_repo) limit 1)
+				union all
+				select (select lower(naming_result.commit_repo) from public.check_results naming_result where naming_result.commit_repo is not null and lower(naming_result.commit_repo) > walked.repository order by lower(naming_result.commit_repo) limit 1) from walked where walked.repository is not null
+			)
+			select walked.repository from walked where walked.repository is not null
+		) walked
+		where exists (select from public.check_results naming_result where naming_result.commit_repo is not null and lower(naming_result.commit_repo) = walked.repository and split_part(naming_result.check_issue_key, '-', 1) = any((select hidden.keys from hidden)::text[]) offset 0)
 		union all
-		select naming_endpoint.project, lower(naming_stack.repo)
-		from public.merge_window_stack_lending naming_stack
+		select lower(naming_stack.repo) from public.merge_window_stack_lending naming_stack
 			join public.issues naming_lower on naming_lower.key = naming_stack.lower_issue
 			join public.issues naming_lender on naming_lender.key = naming_stack.lender_issue
 			cross join lateral (values (naming_lower.project_key), (naming_lender.project_key)) naming_endpoint (project)
-		where lower(naming_stack.repo) is not null
+		 where lower(naming_stack.repo) is not null and naming_endpoint.project = any((select hidden.keys from hidden)::text[])
 		union all
-		select naming_issue.project_key, lower(naming_left.repo)
-		from public.merge_bot_staging_left naming_left join public.issues naming_issue on naming_issue.key = naming_left.issue_key
-		where lower(naming_left.repo) is not null and naming_left.told_at is null
+		select lower(naming_left.repo) from public.merge_bot_staging_left naming_left join public.issues naming_issue on naming_issue.key = naming_left.issue_key
+		 where naming_left.told_at is null and lower(naming_left.repo) is not null and naming_issue.project_key = any((select hidden.keys from hidden)::text[])
 		union all
-		select naming_issue.project_key, lower(naming_staging.repo)
-		from public.merge_bot_stagings naming_staging
+		select lower(naming_staging.repo) from public.merge_bot_stagings naming_staging
 			cross join lateral jsonb_array_elements(case when jsonb_typeof(naming_staging.members) = 'array' then naming_staging.members else '[]' end) naming_member
 			join public.issues naming_issue on naming_issue.key = naming_member -> 'rank' ->> 'issue_key'
-		where lower(naming_staging.repo) is not null and naming_staging.verdict in ('unknown', 'stalled')
-			and not (naming_member ->> 'number')::int = any(naming_staging.told_members)
+		 where naming_staging.verdict in ('unknown', 'stalled') and cardinality(naming_staging.told_members) <
+				case when jsonb_typeof(naming_staging.members) = 'array' then jsonb_array_length(naming_staging.members) else 0 end
+			and not (naming_member ->> 'number')::int = any(naming_staging.told_members) and lower(naming_staging.repo) is not null and naming_issue.project_key = any((select hidden.keys from hidden)::text[])
 		union all
-		select naming_issue.project_key, naming_address.part[1] || '/' || naming_address.part[2]
-		from public.issue_external_links naming_link
-			join public.issues naming_issue on naming_issue.key = naming_link.issue_key
-			cross join lateral (select regexp_match(lower(naming_link.url), '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+)/([^/?#\s]+)(?:[/?#\s].*)?$') as part offset 0) naming_address
-		where naming_address.part[1] || '/' || naming_address.part[2] is not null
-	)
-		select distinct regexp_replace(naming.repository, '\.git$', '') from naming
-		where (naming.project = any((select public.dispatch_viewer_projects())::text[])) is not true
+		select walked.repository from (
+			with recursive walked (repository) as (
+				(select substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') from public.issue_external_links naming_link where substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') is not null order by substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') limit 1)
+				union all
+				select (select substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') from public.issue_external_links naming_link where substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') is not null and substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') > walked.repository order by substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') limit 1) from walked where walked.repository is not null
+			)
+			select walked.repository from walked where walked.repository is not null
+		) walked
+		where exists (select from public.issue_external_links naming_link where substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') is not null and substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') = walked.repository and split_part(naming_link.issue_key, '-', 1) = any((select hidden.keys from hidden)::text[]) offset 0)
+			) naming (repository)
+		)
+		select named.repository from named
 	) else '{}'::text[] end
 $$;
 revoke all on function public.dispatch_viewer_hidden_named_repositories() from public, dispatch_row_limited;
@@ -84,23 +121,125 @@ language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
 as $$
 	select case when public.dispatch_viewer_open() and public.dispatch_privacy_active() then array(
-		with opening (project, repository) as (
-		select naming_project.key, naming_project.default_repo from public.projects naming_project
-		where naming_project.default_repo is not null
+		with hidden as materialized (
+			select array(select naming_project.key from public.projects naming_project
+				where not exists (select from unnest((select public.dispatch_viewer_projects())::text[]) seen (key) where seen.key = naming_project.key)
+				order by naming_project.key) as keys
+		), named (repository) as (
+			select distinct regexp_replace(naming.repository, '\.git$', '') from (
+		select naming_project.default_repo from public.projects naming_project
+		 where naming_project.default_repo is not null and naming_project.key = any((select hidden.keys from hidden)::text[])
 		union all
-		select naming_source.project_key, lower(naming_source.repo) from public.architecture_sources naming_source
-		where lower(naming_source.repo) is not null
+		select lower(naming_source.repo) from public.architecture_sources naming_source
+		 where lower(naming_source.repo) is not null and naming_source.project_key = any((select hidden.keys from hidden)::text[])
 		union all
-		select naming_spec.project_key, lower(naming_spec.repo) from public.spec_sources naming_spec
-		where lower(naming_spec.repo) is not null
+		select lower(naming_spec.repo) from public.spec_sources naming_spec
+		 where lower(naming_spec.repo) is not null and naming_spec.project_key = any((select hidden.keys from hidden)::text[])
 		union all
-		select naming_issue.project_key, lower(naming_issue.repo) from public.issues naming_issue
-		where lower(naming_issue.repo) is not null
-	)
-		select named.repository from unnest(public.dispatch_viewer_hidden_named_repositories()) named(repository)
+		select walked.repository from (
+			with recursive walked (repository) as (
+				(select lower(naming_issue.repo) from public.issues naming_issue where naming_issue.repo is not null order by lower(naming_issue.repo) limit 1)
+				union all
+				select (select lower(naming_issue.repo) from public.issues naming_issue where naming_issue.repo is not null and lower(naming_issue.repo) > walked.repository order by lower(naming_issue.repo) limit 1) from walked where walked.repository is not null
+			)
+			select walked.repository from walked where walked.repository is not null
+		) walked
+		where exists (select from public.issues naming_issue where naming_issue.repo is not null and lower(naming_issue.repo) = walked.repository and naming_issue.project_key = any((select hidden.keys from hidden)::text[]) offset 0)
+		union all
+		select walked.repository from (
+			with recursive walked (repository) as (
+				(select lower(naming_head.repo) from public.pull_request_heads naming_head where naming_head.issue_key is not null order by lower(naming_head.repo) limit 1)
+				union all
+				select (select lower(naming_head.repo) from public.pull_request_heads naming_head where naming_head.issue_key is not null and lower(naming_head.repo) > walked.repository order by lower(naming_head.repo) limit 1) from walked where walked.repository is not null
+			)
+			select walked.repository from walked where walked.repository is not null
+		) walked
+		where exists (select from public.pull_request_heads naming_head where naming_head.issue_key is not null and lower(naming_head.repo) = walked.repository and split_part(naming_head.issue_key, '-', 1) = any((select hidden.keys from hidden)::text[]) offset 0)
+		union all
+		select walked.repository from (
+			with recursive walked (repository) as (
+				(select lower(naming_head.read_via) from public.pull_request_heads naming_head where naming_head.issue_key is not null and naming_head.read_via is not null order by lower(naming_head.read_via) limit 1)
+				union all
+				select (select lower(naming_head.read_via) from public.pull_request_heads naming_head where naming_head.issue_key is not null and naming_head.read_via is not null and lower(naming_head.read_via) > walked.repository order by lower(naming_head.read_via) limit 1) from walked where walked.repository is not null
+			)
+			select walked.repository from walked where walked.repository is not null
+		) walked
+		where exists (select from public.pull_request_heads naming_head where naming_head.issue_key is not null and naming_head.read_via is not null and lower(naming_head.read_via) = walked.repository and split_part(naming_head.issue_key, '-', 1) = any((select hidden.keys from hidden)::text[]) offset 0)
+		union all
+		select walked.repository from (
+			with recursive walked (repository) as (
+				(select lower(naming_delivery.repo) from public.delivery_pull_requests naming_delivery where naming_delivery.issue_key is not null order by lower(naming_delivery.repo) limit 1)
+				union all
+				select (select lower(naming_delivery.repo) from public.delivery_pull_requests naming_delivery where naming_delivery.issue_key is not null and lower(naming_delivery.repo) > walked.repository order by lower(naming_delivery.repo) limit 1) from walked where walked.repository is not null
+			)
+			select walked.repository from walked where walked.repository is not null
+		) walked
+		where exists (select from public.delivery_pull_requests naming_delivery where naming_delivery.issue_key is not null and lower(naming_delivery.repo) = walked.repository and split_part(naming_delivery.issue_key, '-', 1) = any((select hidden.keys from hidden)::text[]) offset 0)
+		union all
+		select lower(naming_close.repo) from public.pull_request_closes naming_close
+		 where naming_close.closed_at is null and naming_close.dropped_at is null
+			and (exists (select from public.pull_request_heads naming_head where naming_head.repo = naming_close.repo and naming_head.number = naming_close.number)
+				or exists (select from public.pull_request_heads naming_head where lower(naming_head.repo) = lower(naming_close.repo) and naming_head.number = naming_close.number)) and lower(naming_close.repo) is not null and split_part(naming_close.issue_key, '-', 1) = any((select hidden.keys from hidden)::text[])
+		union all
+		select walked.repository from (
+			with recursive walked (repository) as (
+				(select lower(naming_result.commit_repo) from public.check_results naming_result where naming_result.commit_repo is not null order by lower(naming_result.commit_repo) limit 1)
+				union all
+				select (select lower(naming_result.commit_repo) from public.check_results naming_result where naming_result.commit_repo is not null and lower(naming_result.commit_repo) > walked.repository order by lower(naming_result.commit_repo) limit 1) from walked where walked.repository is not null
+			)
+			select walked.repository from walked where walked.repository is not null
+		) walked
+		where exists (select from public.check_results naming_result where naming_result.commit_repo is not null and lower(naming_result.commit_repo) = walked.repository and split_part(naming_result.check_issue_key, '-', 1) = any((select hidden.keys from hidden)::text[]) offset 0)
+		union all
+		select lower(naming_stack.repo) from public.merge_window_stack_lending naming_stack
+			join public.issues naming_lower on naming_lower.key = naming_stack.lower_issue
+			join public.issues naming_lender on naming_lender.key = naming_stack.lender_issue
+			cross join lateral (values (naming_lower.project_key), (naming_lender.project_key)) naming_endpoint (project)
+		 where lower(naming_stack.repo) is not null and naming_endpoint.project = any((select hidden.keys from hidden)::text[])
+		union all
+		select lower(naming_left.repo) from public.merge_bot_staging_left naming_left join public.issues naming_issue on naming_issue.key = naming_left.issue_key
+		 where naming_left.told_at is null and lower(naming_left.repo) is not null and naming_issue.project_key = any((select hidden.keys from hidden)::text[])
+		union all
+		select lower(naming_staging.repo) from public.merge_bot_stagings naming_staging
+			cross join lateral jsonb_array_elements(case when jsonb_typeof(naming_staging.members) = 'array' then naming_staging.members else '[]' end) naming_member
+			join public.issues naming_issue on naming_issue.key = naming_member -> 'rank' ->> 'issue_key'
+		 where naming_staging.verdict in ('unknown', 'stalled') and cardinality(naming_staging.told_members) <
+				case when jsonb_typeof(naming_staging.members) = 'array' then jsonb_array_length(naming_staging.members) else 0 end
+			and not (naming_member ->> 'number')::int = any(naming_staging.told_members) and lower(naming_staging.repo) is not null and naming_issue.project_key = any((select hidden.keys from hidden)::text[])
+		union all
+		select walked.repository from (
+			with recursive walked (repository) as (
+				(select substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') from public.issue_external_links naming_link where substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') is not null order by substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') limit 1)
+				union all
+				select (select substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') from public.issue_external_links naming_link where substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') is not null and substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') > walked.repository order by substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') limit 1) from walked where walked.repository is not null
+			)
+			select walked.repository from walked where walked.repository is not null
+		) walked
+		where exists (select from public.issue_external_links naming_link where substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') is not null and substring(lower(naming_link.url) from '^\s*https?://(?:[^/?#]*@)?(?:www\.)?github\.com(?::[0-9]*)?/([^/?#]+/[^/?#\s]+)(?:[/?#\s].*)?$') = walked.repository and split_part(naming_link.issue_key, '-', 1) = any((select hidden.keys from hidden)::text[]) offset 0)
+			) naming (repository)
+		)
+		select named.repository from named
 		except
-		select regexp_replace(opening.repository, '\.git$', '') from opening
-		where opening.project = any((select public.dispatch_viewer_projects())::text[])
+		select regexp_replace(opening.repository, '\.git$', '') from (
+		select naming_project.default_repo from public.projects naming_project
+		 where naming_project.default_repo is not null and naming_project.key <> all((select hidden.keys from hidden)::text[])
+		union all
+		select lower(naming_source.repo) from public.architecture_sources naming_source
+		 where lower(naming_source.repo) is not null and naming_source.project_key <> all((select hidden.keys from hidden)::text[])
+		union all
+		select lower(naming_spec.repo) from public.spec_sources naming_spec
+		 where lower(naming_spec.repo) is not null and naming_spec.project_key <> all((select hidden.keys from hidden)::text[])
+		union all
+		select walked.repository from (
+			with recursive walked (repository) as (
+				(select lower(naming_issue.repo) from public.issues naming_issue where naming_issue.repo is not null order by lower(naming_issue.repo) limit 1)
+				union all
+				select (select lower(naming_issue.repo) from public.issues naming_issue where naming_issue.repo is not null and lower(naming_issue.repo) > walked.repository order by lower(naming_issue.repo) limit 1) from walked where walked.repository is not null
+			)
+			select walked.repository from walked where walked.repository is not null
+		) walked
+		where exists (select from public.issues naming_issue where naming_issue.repo is not null and lower(naming_issue.repo) = walked.repository and naming_issue.project_key <> all((select hidden.keys from hidden)::text[]) order by naming_issue.project_key offset 0)
+		) opening (repository)
 	) else '{}'::text[] end
 $$;
 revoke all on function public.dispatch_viewer_closed_repositories() from public, dispatch_row_limited;
@@ -1384,11 +1523,11 @@ if (t.kind = 'pull_request') and (t.ref) is not null then
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.kind is distinct from old.kind or new.ref is distinct from old.ref or new.repo is distinct from old.repo)) then
-if (t.kind in ('run', 'run_job')) and (t.repo) is not null and (t.ref) is not null then
+if (t.kind in ('run', 'run_job')) and (t.ref) is not null then
   if tg_op = 'INSERT' or replacing or copy_replacing or (new.kind is distinct from old.kind or new.ref is distinct from old.ref or new.repo is distinct from old.repo) then
-    perform 1 from public.delivery_runs p where (p.repo = t.repo) and (p.run_id::text = t.ref) and (p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end)) order by p.repo, p.run_id for key share;
+    perform 1 from public.delivery_runs p where (lower(p.repo) = lower(t.repo)) and (p.run_id::text = t.ref) and (p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end)) order by p.repo, p.run_id for key share;
   end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.delivery_runs p where (p.repo = t.repo) and (p.run_id::text = t.ref) and (p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end)) order by p.repo, p.run_id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
+  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.delivery_runs p where (lower(p.repo) = lower(t.repo)) and (p.run_id::text = t.ref) and (p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end)) order by p.repo, p.run_id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
 		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_5_present, source_fact_3_values, source_fact_9_exists, source_fact_15_required, source_fact_15_parties, source_fact_19_exists, source_fact_23_exists, source_fact_27_exists, source_fact_31_exists, source_fact_35_exists;
 end if;
 end if;
@@ -1839,99 +1978,6 @@ return new;
 end
 $$;
 revoke all on function public.deploys_row_security_stamp() from public;
-create or replace function public.merge_bot_groups_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-  t public.merge_bot_groups%rowtype;
-  k record;
-  recorded_writer record;
-  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
-source_scan boolean;
-source_0_present boolean := false;
-source_fact_0_values text[] := '{}'::text[];
-source_fact_3_exists boolean := false;
-source_fact_6_required boolean := false; source_fact_6_parties text[] := '{}'::text[];
-source_fact_9_exists boolean := false;
-source_fact_12_exists boolean := false;
-source_fact_15_exists boolean := false;
-source_fact_18_exists boolean := false;
-source_fact_21_exists boolean := false;
-source_1_present boolean := false;
-source_fact_2_values text[] := '{}'::text[];
-source_fact_5_exists boolean := false;
-source_fact_8_required boolean := false; source_fact_8_parties text[] := '{}'::text[];
-source_fact_11_exists boolean := false;
-source_fact_14_exists boolean := false;
-source_fact_17_exists boolean := false;
-source_fact_20_exists boolean := false;
-source_fact_23_exists boolean := false;
-source_2_present boolean := false;
-source_fact_1_values text[] := '{}'::text[];
-source_fact_4_exists boolean := false;
-source_fact_7_required boolean := false; source_fact_7_parties text[] := '{}'::text[];
-source_fact_10_exists boolean := false;
-source_fact_13_exists boolean := false;
-source_fact_16_exists boolean := false;
-source_fact_19_exists boolean := false;
-source_fact_22_exists boolean := false;
-
-begin
-if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-t := new;
-t := new;
-if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.left_out is distinct from old.left_out or new.members is distinct from old.members or new.repo is distinct from old.repo or new.verdicts is distinct from old.verdicts)) then
-if true then
-  if tg_op = 'INSERT' or replacing or copy_replacing or (new.left_out is distinct from old.left_out or new.members is distinct from old.members or new.repo is distinct from old.repo or new.verdicts is distinct from old.verdicts) then
-    perform 1 from public.pull_request_heads p where (lower(p.repo) = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number)))) order by p.repo, p.number for key share;
-  end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_heads p where (lower(p.repo) = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number)))) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_0_present, source_fact_0_values, source_fact_3_exists, source_fact_6_required, source_fact_6_parties, source_fact_9_exists, source_fact_12_exists, source_fact_15_exists, source_fact_18_exists, source_fact_21_exists;
-end if;
-end if;
-if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.left_out is distinct from old.left_out or new.members is distinct from old.members or new.repo is distinct from old.repo or new.verdicts is distinct from old.verdicts)) then
-if true then
-  if tg_op = 'INSERT' or replacing or copy_replacing or (new.left_out is distinct from old.left_out or new.members is distinct from old.members or new.repo is distinct from old.repo or new.verdicts is distinct from old.verdicts) then
-    perform 1 from public.pull_request_items p where (p.repo = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number)))) order by p.repo, p.number for key share;
-  end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_items p where (p.repo = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number)))) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_1_present, source_fact_2_values, source_fact_5_exists, source_fact_8_required, source_fact_8_parties, source_fact_11_exists, source_fact_14_exists, source_fact_17_exists, source_fact_20_exists, source_fact_23_exists;
-end if;
-end if;
-if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.left_out is distinct from old.left_out or new.members is distinct from old.members or new.repo is distinct from old.repo or new.verdicts is distinct from old.verdicts)) then
-if true then
-  if tg_op = 'INSERT' or replacing or copy_replacing or (new.left_out is distinct from old.left_out or new.members is distinct from old.members or new.repo is distinct from old.repo or new.verdicts is distinct from old.verdicts) then
-    perform 1 from public.delivery_pull_requests p where (lower(p.repo) = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number)))) order by p.repo, p.number for key share;
-  end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.delivery_pull_requests p where (lower(p.repo) = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number)))) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_1_values, source_fact_4_exists, source_fact_7_required, source_fact_7_parties, source_fact_10_exists, source_fact_13_exists, source_fact_16_exists, source_fact_19_exists, source_fact_22_exists;
-end if;
-end if;
-if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
-  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
-  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
-end if;
-if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
-  if exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied) then
-    new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
-		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
-    new.copied_owner_required := true;
-  else
-    new.copied_parties := '{}'::text[];
-    new.copied_owner_required := false;
-  end if;
-end if;
-t := new;
-select * into k from (select case when (not (not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
-		where not exists (select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_18_exists or source_fact_19_exists or source_fact_20_exists) then null::boolean else not (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists) or exists (select from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = lower(t.repo) and item.number = case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end)) end as key_source_rule_required, case when (source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) then null::boolean else (source_fact_15_exists or source_fact_16_exists or source_fact_17_exists) or exists (select from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = lower(t.repo) and item.number = case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end)) end as key_words_unread from (values (0)) one) expected;
-new.target_project_keys := k.key_target_project_keys;
-new.target_owner_required := k.key_target_owner_required;
-new.target_parties := k.key_target_parties;
-new.source_rule_required := k.key_source_rule_required;
-new.words_unread := k.key_words_unread;
-return new;
-end
-$$;
-revoke all on function public.merge_bot_groups_row_security_stamp() from public;
 create or replace function public.merge_bot_merges_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -2237,99 +2283,6 @@ return new;
 end
 $$;
 revoke all on function public.merge_bot_pull_request_claims_row_security_stamp() from public;
-create or replace function public.merge_bot_queue_reads_row_security_stamp() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare
-  t public.merge_bot_queue_reads%rowtype;
-  k record;
-  recorded_writer record;
-  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
-source_scan boolean;
-source_0_present boolean := false;
-source_fact_0_values text[] := '{}'::text[];
-source_fact_3_exists boolean := false;
-source_fact_6_required boolean := false; source_fact_6_parties text[] := '{}'::text[];
-source_fact_9_exists boolean := false;
-source_fact_12_exists boolean := false;
-source_fact_15_exists boolean := false;
-source_fact_18_exists boolean := false;
-source_fact_21_exists boolean := false;
-source_1_present boolean := false;
-source_fact_2_values text[] := '{}'::text[];
-source_fact_5_exists boolean := false;
-source_fact_8_required boolean := false; source_fact_8_parties text[] := '{}'::text[];
-source_fact_11_exists boolean := false;
-source_fact_14_exists boolean := false;
-source_fact_17_exists boolean := false;
-source_fact_20_exists boolean := false;
-source_fact_23_exists boolean := false;
-source_2_present boolean := false;
-source_fact_1_values text[] := '{}'::text[];
-source_fact_4_exists boolean := false;
-source_fact_7_required boolean := false; source_fact_7_parties text[] := '{}'::text[];
-source_fact_10_exists boolean := false;
-source_fact_13_exists boolean := false;
-source_fact_16_exists boolean := false;
-source_fact_19_exists boolean := false;
-source_fact_22_exists boolean := false;
-
-begin
-if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
-t := new;
-t := new;
-if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.entries is distinct from old.entries or new.groups is distinct from old.groups or new.repo is distinct from old.repo)) then
-if true then
-  if tg_op = 'INSERT' or replacing or copy_replacing or (new.entries is distinct from old.entries or new.groups is distinct from old.groups or new.repo is distinct from old.repo) then
-    perform 1 from public.pull_request_heads p where (lower(p.repo) = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number)))) order by p.repo, p.number for key share;
-  end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_heads p where (lower(p.repo) = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number)))) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_0_present, source_fact_0_values, source_fact_3_exists, source_fact_6_required, source_fact_6_parties, source_fact_9_exists, source_fact_12_exists, source_fact_15_exists, source_fact_18_exists, source_fact_21_exists;
-end if;
-end if;
-if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.entries is distinct from old.entries or new.groups is distinct from old.groups or new.repo is distinct from old.repo)) then
-if true then
-  if tg_op = 'INSERT' or replacing or copy_replacing or (new.entries is distinct from old.entries or new.groups is distinct from old.groups or new.repo is distinct from old.repo) then
-    perform 1 from public.pull_request_items p where (p.repo = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number)))) order by p.repo, p.number for key share;
-  end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_items p where (p.repo = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number)))) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_1_present, source_fact_2_values, source_fact_5_exists, source_fact_8_required, source_fact_8_parties, source_fact_11_exists, source_fact_14_exists, source_fact_17_exists, source_fact_20_exists, source_fact_23_exists;
-end if;
-end if;
-if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.entries is distinct from old.entries or new.groups is distinct from old.groups or new.repo is distinct from old.repo)) then
-if true then
-  if tg_op = 'INSERT' or replacing or copy_replacing or (new.entries is distinct from old.entries or new.groups is distinct from old.groups or new.repo is distinct from old.repo) then
-    perform 1 from public.delivery_pull_requests p where (lower(p.repo) = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number)))) order by p.repo, p.number for key share;
-  end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.delivery_pull_requests p where (lower(p.repo) = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number)))) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_1_values, source_fact_4_exists, source_fact_7_required, source_fact_7_parties, source_fact_10_exists, source_fact_13_exists, source_fact_16_exists, source_fact_19_exists, source_fact_22_exists;
-end if;
-end if;
-if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
-  new.copied_project_keys := array(select distinct project from (select unnest(new.copied_project_keys) as project union all select null::text as project where false) copied where project is not null and project <> '' order by project);
-  if not (true) then new.copied_project_keys := array_append(new.copied_project_keys, null::text); end if;
-end if;
-if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (copy_replacing) then
-  if exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) copied) then
-    new.copied_parties := array(select person from (select distinct unnest(parties) as person from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) source) candidates
-		where not exists (select from (select null::text[] as parties where false union all select new.copied_parties as parties where new.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person);
-    new.copied_owner_required := true;
-  else
-    new.copied_parties := '{}'::text[];
-    new.copied_owner_required := false;
-  end if;
-end if;
-t := new;
-select * into k from (select case when (not (not source_fact_3_exists and not source_fact_4_exists and not source_fact_5_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
-		where not exists (select from (select source_fact_6_parties as parties where source_fact_6_required union all select source_fact_7_parties as parties where source_fact_7_required union all select source_fact_8_parties as parties where source_fact_8_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_18_exists or source_fact_19_exists or source_fact_20_exists) then null::boolean else not (source_fact_9_exists or source_fact_10_exists or source_fact_11_exists) or (source_fact_12_exists or source_fact_13_exists or source_fact_14_exists) or exists (select from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = lower(t.repo) and item.number = case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end)) end as key_source_rule_required, case when (source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) then null::boolean else (source_fact_15_exists or source_fact_16_exists or source_fact_17_exists) or exists (select from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = lower(t.repo) and item.number = case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end)) end as key_words_unread from (values (0)) one) expected;
-new.target_project_keys := k.key_target_project_keys;
-new.target_owner_required := k.key_target_owner_required;
-new.target_parties := k.key_target_parties;
-new.source_rule_required := k.key_source_rule_required;
-new.words_unread := k.key_words_unread;
-return new;
-end
-$$;
-revoke all on function public.merge_bot_queue_reads_row_security_stamp() from public;
 create or replace function public.merge_bot_run_causes_row_security_stamp() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
@@ -3013,68 +2966,59 @@ declare
   replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;
 source_scan boolean;
 source_0_present boolean := false;
-source_fact_1_values text[] := '{}'::text[];
-source_fact_8_exists boolean := false;
-source_fact_15_required boolean := false; source_fact_15_parties text[] := '{}'::text[];
-source_fact_22_exists boolean := false;
-source_fact_29_exists boolean := false;
-source_fact_36_exists boolean := false;
-source_fact_43_exists boolean := false;
-source_fact_50_exists boolean := false;
-source_1_present boolean := false;
-source_fact_4_values text[] := '{}'::text[];
-source_fact_11_exists boolean := false;
-source_fact_18_required boolean := false; source_fact_18_parties text[] := '{}'::text[];
-source_fact_25_exists boolean := false;
-source_fact_32_exists boolean := false;
-source_fact_39_exists boolean := false;
-source_fact_46_exists boolean := false;
-source_fact_53_exists boolean := false;
-source_2_present boolean := false;
-source_fact_5_values text[] := '{}'::text[];
-source_fact_12_exists boolean := false;
-source_fact_19_required boolean := false; source_fact_19_parties text[] := '{}'::text[];
-source_fact_26_exists boolean := false;
-source_fact_33_exists boolean := false;
-source_fact_40_exists boolean := false;
-source_fact_47_exists boolean := false;
-source_fact_54_exists boolean := false;
-source_3_present boolean := false;
-source_fact_3_values text[] := '{}'::text[];
-source_fact_10_exists boolean := false;
-source_fact_17_required boolean := false; source_fact_17_parties text[] := '{}'::text[];
-source_fact_24_exists boolean := false;
-source_fact_31_exists boolean := false;
-source_fact_38_exists boolean := false;
-source_fact_45_exists boolean := false;
-source_fact_52_exists boolean := false;
-source_4_present boolean := false;
-source_fact_6_values text[] := '{}'::text[];
-source_fact_13_exists boolean := false;
-source_fact_20_required boolean := false; source_fact_20_parties text[] := '{}'::text[];
-source_fact_27_exists boolean := false;
-source_fact_34_exists boolean := false;
-source_fact_41_exists boolean := false;
-source_fact_48_exists boolean := false;
-source_fact_55_exists boolean := false;
-source_5_present boolean := false;
-source_fact_2_values text[] := '{}'::text[];
-source_fact_9_exists boolean := false;
-source_fact_16_required boolean := false; source_fact_16_parties text[] := '{}'::text[];
-source_fact_23_exists boolean := false;
-source_fact_30_exists boolean := false;
-source_fact_37_exists boolean := false;
-source_fact_44_exists boolean := false;
-source_fact_51_exists boolean := false;
-source_6_present boolean := false;
 source_fact_0_values text[] := '{}'::text[];
-source_fact_7_exists boolean := false;
-source_fact_14_required boolean := false; source_fact_14_parties text[] := '{}'::text[];
-source_fact_21_exists boolean := false;
-source_fact_28_exists boolean := false;
-source_fact_35_exists boolean := false;
+source_fact_6_exists boolean := false;
+source_fact_12_required boolean := false; source_fact_12_parties text[] := '{}'::text[];
+source_fact_18_exists boolean := false;
+source_fact_24_exists boolean := false;
+source_fact_30_exists boolean := false;
+source_fact_36_exists boolean := false;
 source_fact_42_exists boolean := false;
-source_fact_49_exists boolean := false;
+source_1_present boolean := false;
+source_fact_3_values text[] := '{}'::text[];
+source_fact_9_exists boolean := false;
+source_fact_15_required boolean := false; source_fact_15_parties text[] := '{}'::text[];
+source_fact_21_exists boolean := false;
+source_fact_27_exists boolean := false;
+source_fact_33_exists boolean := false;
+source_fact_39_exists boolean := false;
+source_fact_45_exists boolean := false;
+source_2_present boolean := false;
+source_fact_4_values text[] := '{}'::text[];
+source_fact_10_exists boolean := false;
+source_fact_16_required boolean := false; source_fact_16_parties text[] := '{}'::text[];
+source_fact_22_exists boolean := false;
+source_fact_28_exists boolean := false;
+source_fact_34_exists boolean := false;
+source_fact_40_exists boolean := false;
+source_fact_46_exists boolean := false;
+source_3_present boolean := false;
+source_fact_2_values text[] := '{}'::text[];
+source_fact_8_exists boolean := false;
+source_fact_14_required boolean := false; source_fact_14_parties text[] := '{}'::text[];
+source_fact_20_exists boolean := false;
+source_fact_26_exists boolean := false;
+source_fact_32_exists boolean := false;
+source_fact_38_exists boolean := false;
+source_fact_44_exists boolean := false;
+source_4_present boolean := false;
+source_fact_5_values text[] := '{}'::text[];
+source_fact_11_exists boolean := false;
+source_fact_17_required boolean := false; source_fact_17_parties text[] := '{}'::text[];
+source_fact_23_exists boolean := false;
+source_fact_29_exists boolean := false;
+source_fact_35_exists boolean := false;
+source_fact_41_exists boolean := false;
+source_fact_47_exists boolean := false;
+source_5_present boolean := false;
+source_fact_1_values text[] := '{}'::text[];
+source_fact_7_exists boolean := false;
+source_fact_13_required boolean := false; source_fact_13_parties text[] := '{}'::text[];
+source_fact_19_exists boolean := false;
+source_fact_25_exists boolean := false;
+source_fact_31_exists boolean := false;
+source_fact_37_exists boolean := false;
+source_fact_43_exists boolean := false;
 
 begin
 if tg_op = 'UPDATE' then replacing := false; copy_replacing := false; was_unfilled := (old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null; end if;
@@ -3086,7 +3030,7 @@ if true then
     perform 1 from public.pull_request_heads p where (lower(p.repo) = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number)))) order by p.repo, p.number for key share;
   end if;
   with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_heads p where (lower(p.repo) = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number)))) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_0_present, source_fact_1_values, source_fact_8_exists, source_fact_15_required, source_fact_15_parties, source_fact_22_exists, source_fact_29_exists, source_fact_36_exists, source_fact_43_exists, source_fact_50_exists;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_0_present, source_fact_0_values, source_fact_6_exists, source_fact_12_required, source_fact_12_parties, source_fact_18_exists, source_fact_24_exists, source_fact_30_exists, source_fact_36_exists, source_fact_42_exists;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.repo is distinct from old.repo or new.sha is distinct from old.sha)) then
@@ -3097,7 +3041,7 @@ if true then
   end if;
   with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_heads p where (lower(p.repo) = lower(t.repo)) and ((p.head_sha = t.sha
 	or p.number = any(array(select former.number from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.head_sha = t.sha)))) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_1_present, source_fact_4_values, source_fact_11_exists, source_fact_18_required, source_fact_18_parties, source_fact_25_exists, source_fact_32_exists, source_fact_39_exists, source_fact_46_exists, source_fact_53_exists;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_1_present, source_fact_3_values, source_fact_9_exists, source_fact_15_required, source_fact_15_parties, source_fact_21_exists, source_fact_27_exists, source_fact_33_exists, source_fact_39_exists, source_fact_45_exists;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.repo is distinct from old.repo or new.sha is distinct from old.sha)) then
@@ -3110,7 +3054,7 @@ if true then
   with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_heads p where (p.read_via is not null) and (lower(p.read_via) = lower(t.repo)) and ((p.head_sha = t.sha
 	or p.number = any(array(select former.number from public.pull_request_former_heads former where former.head_sha = t.sha))
 		and p.number = any(array(select former.number from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.head_sha = t.sha)))) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_5_values, source_fact_12_exists, source_fact_19_required, source_fact_19_parties, source_fact_26_exists, source_fact_33_exists, source_fact_40_exists, source_fact_47_exists, source_fact_54_exists;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_2_present, source_fact_4_values, source_fact_10_exists, source_fact_16_required, source_fact_16_parties, source_fact_22_exists, source_fact_28_exists, source_fact_34_exists, source_fact_40_exists, source_fact_46_exists;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.members is distinct from old.members or new.repo is distinct from old.repo)) then
@@ -3119,7 +3063,7 @@ if true then
     perform 1 from public.pull_request_items p where (p.repo = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number)))) order by p.repo, p.number for key share;
   end if;
   with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_items p where (p.repo = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number)))) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_3_present, source_fact_3_values, source_fact_10_exists, source_fact_17_required, source_fact_17_parties, source_fact_24_exists, source_fact_31_exists, source_fact_38_exists, source_fact_45_exists, source_fact_52_exists;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_3_present, source_fact_2_values, source_fact_8_exists, source_fact_14_required, source_fact_14_parties, source_fact_20_exists, source_fact_26_exists, source_fact_32_exists, source_fact_38_exists, source_fact_44_exists;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.repo is distinct from old.repo or new.sha is distinct from old.sha)) then
@@ -3128,7 +3072,7 @@ if (t.sha) is not null then
     perform 1 from public.pull_request_item_heads p where (p.head_sha = t.sha) and ((p.repo = lower(t.repo) or p.read_via <> '' and p.read_via = lower(t.repo))) order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via for key share;
   end if;
   with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.pull_request_item_heads p where (p.head_sha = t.sha) and ((p.repo = lower(t.repo) or p.read_via <> '' and p.read_via = lower(t.repo))) order by p.repo, p.number, p.head_sha, p.head_ref, p.read_via) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_4_present, source_fact_6_values, source_fact_13_exists, source_fact_20_required, source_fact_20_parties, source_fact_27_exists, source_fact_34_exists, source_fact_41_exists, source_fact_48_exists, source_fact_55_exists;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_4_present, source_fact_5_values, source_fact_11_exists, source_fact_17_required, source_fact_17_parties, source_fact_23_exists, source_fact_29_exists, source_fact_35_exists, source_fact_41_exists, source_fact_47_exists;
 end if;
 end if;
 if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.members is distinct from old.members or new.repo is distinct from old.repo)) then
@@ -3137,16 +3081,7 @@ if true then
     perform 1 from public.delivery_pull_requests p where (lower(p.repo) = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number)))) order by p.repo, p.number for key share;
   end if;
   with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.delivery_pull_requests p where (lower(p.repo) = lower(t.repo)) and (p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number)))) order by p.repo, p.number) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_5_present, source_fact_2_values, source_fact_9_exists, source_fact_16_required, source_fact_16_parties, source_fact_23_exists, source_fact_30_exists, source_fact_37_exists, source_fact_44_exists, source_fact_51_exists;
-end if;
-end if;
-if (true) or (tg_op = 'INSERT' or replacing or copy_replacing or (new.group_id is distinct from old.group_id or new.repo is distinct from old.repo)) then
-if (t.repo) is not null and (t.group_id) is not null then
-  if tg_op = 'INSERT' or replacing or copy_replacing or (new.group_id is distinct from old.group_id or new.repo is distinct from old.repo) then
-    perform 1 from public.merge_bot_groups p where (p.repo = t.repo) and (p.id = t.group_id) order by p.repo, p.id for key share;
-  end if;
-  with source_rows as materialized (select p.source_rule_required, p.target_owner_required, p.target_parties, p.target_project_keys, p.words_unread from public.merge_bot_groups p where (p.repo = t.repo) and (p.id = t.group_id) order by p.repo, p.id) select (select count(*) <> 0 from source_rows), array(select (unnest(p.target_project_keys))::text from source_rows p), exists (select from source_rows p where p.target_project_keys is null), exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required), array(select person from (select distinct unnest(parties) as person from (select p.target_parties as parties from source_rows p where p.target_owner_required) source) candidates
-		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_6_present, source_fact_0_values, source_fact_7_exists, source_fact_14_required, source_fact_14_parties, source_fact_21_exists, source_fact_28_exists, source_fact_35_exists, source_fact_42_exists, source_fact_49_exists;
+		where not exists (select from (select p.target_parties as parties from source_rows p where p.target_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person), exists (select from source_rows p), exists (select from source_rows p where p.source_rule_required), exists (select from source_rows p where p.words_unread), exists (select from source_rows p where p.source_rule_required is null), exists (select from source_rows p where p.words_unread is null) into source_5_present, source_fact_1_values, source_fact_7_exists, source_fact_13_required, source_fact_13_parties, source_fact_19_exists, source_fact_25_exists, source_fact_31_exists, source_fact_37_exists, source_fact_43_exists;
 end if;
 end if;
 if tg_op = 'INSERT' or new.copied_project_keys is null or was_unfilled or (copy_replacing) then
@@ -3164,8 +3099,8 @@ if tg_op = 'INSERT' or new.copied_owner_required is null or was_unfilled or (cop
   end if;
 end if;
 t := new;
-select * into k from (select case when (not (not source_fact_7_exists and not source_fact_8_exists and not source_fact_9_exists and not source_fact_10_exists and not source_fact_11_exists and not source_fact_12_exists and not source_fact_13_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(source_fact_3_values) as project union all select unnest(source_fact_4_values) as project union all select unnest(source_fact_5_values) as project union all select unnest(source_fact_6_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(source_fact_3_values) as project union all select unnest(source_fact_4_values) as project union all select unnest(source_fact_5_values) as project union all select unnest(source_fact_6_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_14_parties as parties where source_fact_14_required union all select source_fact_15_parties as parties where source_fact_15_required union all select source_fact_16_parties as parties where source_fact_16_required union all select source_fact_17_parties as parties where source_fact_17_required union all select source_fact_18_parties as parties where source_fact_18_required union all select source_fact_19_parties as parties where source_fact_19_required union all select source_fact_20_parties as parties where source_fact_20_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_14_parties as parties where source_fact_14_required union all select source_fact_15_parties as parties where source_fact_15_required union all select source_fact_16_parties as parties where source_fact_16_required union all select source_fact_17_parties as parties where source_fact_17_required union all select source_fact_18_parties as parties where source_fact_18_required union all select source_fact_19_parties as parties where source_fact_19_required union all select source_fact_20_parties as parties where source_fact_20_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
-		where not exists (select from (select source_fact_14_parties as parties where source_fact_14_required union all select source_fact_15_parties as parties where source_fact_15_required union all select source_fact_16_parties as parties where source_fact_16_required union all select source_fact_17_parties as parties where source_fact_17_required union all select source_fact_18_parties as parties where source_fact_18_required union all select source_fact_19_parties as parties where source_fact_19_required union all select source_fact_20_parties as parties where source_fact_20_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_42_exists or source_fact_43_exists or source_fact_44_exists or source_fact_45_exists or source_fact_46_exists or source_fact_47_exists or source_fact_48_exists) then null::boolean else not (source_fact_21_exists or source_fact_22_exists or source_fact_23_exists or source_fact_24_exists or source_fact_25_exists or source_fact_26_exists or source_fact_27_exists) or (source_fact_28_exists or source_fact_29_exists or source_fact_30_exists or source_fact_31_exists or source_fact_32_exists or source_fact_33_exists or source_fact_34_exists) or exists (select from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = lower(t.repo) and item.number = case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end)) end as key_source_rule_required, case when (source_fact_49_exists or source_fact_50_exists or source_fact_51_exists or source_fact_52_exists or source_fact_53_exists or source_fact_54_exists or source_fact_55_exists) then null::boolean else (source_fact_35_exists or source_fact_36_exists or source_fact_37_exists or source_fact_38_exists or source_fact_39_exists or source_fact_40_exists or source_fact_41_exists) or exists (select from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = lower(t.repo) and item.number = case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end)) end as key_words_unread from (values (0)) one) expected;
+select * into k from (select case when (not (not source_fact_6_exists and not source_fact_7_exists and not source_fact_8_exists and not source_fact_9_exists and not source_fact_10_exists and not source_fact_11_exists) or ((t.copied_project_keys is null or array_position(t.copied_project_keys, null) is not null) and not (true))) and not (exists (select from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(source_fact_3_values) as project union all select unnest(source_fact_4_values) as project union all select unnest(source_fact_5_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' and targets.project = '*')) then null::text[] else array(select distinct targets.project from (select unnest(source_fact_0_values) as project union all select unnest(source_fact_1_values) as project union all select unnest(source_fact_2_values) as project union all select unnest(source_fact_3_values) as project union all select unnest(source_fact_4_values) as project union all select unnest(source_fact_5_values) as project union all select unnest(t.copied_project_keys) as project) targets where targets.project is not null and targets.project <> '' order by targets.project) end as key_target_project_keys, exists(select from (select source_fact_12_parties as parties where source_fact_12_required union all select source_fact_13_parties as parties where source_fact_13_required union all select source_fact_14_parties as parties where source_fact_14_required union all select source_fact_15_parties as parties where source_fact_15_required union all select source_fact_16_parties as parties where source_fact_16_required union all select source_fact_17_parties as parties where source_fact_17_required union all select t.copied_parties as parties where t.copied_owner_required) required) as key_target_owner_required, array(select person from (select distinct unnest(parties) as person from (select source_fact_12_parties as parties where source_fact_12_required union all select source_fact_13_parties as parties where source_fact_13_required union all select source_fact_14_parties as parties where source_fact_14_required union all select source_fact_15_parties as parties where source_fact_15_required union all select source_fact_16_parties as parties where source_fact_16_required union all select source_fact_17_parties as parties where source_fact_17_required union all select t.copied_parties as parties where t.copied_owner_required) source) candidates
+		where not exists (select from (select source_fact_12_parties as parties where source_fact_12_required union all select source_fact_13_parties as parties where source_fact_13_required union all select source_fact_14_parties as parties where source_fact_14_required union all select source_fact_15_parties as parties where source_fact_15_required union all select source_fact_16_parties as parties where source_fact_16_required union all select source_fact_17_parties as parties where source_fact_17_required union all select t.copied_parties as parties where t.copied_owner_required) required where not coalesce(candidates.person = any(required.parties), false)) order by person) as key_target_parties, case when (source_fact_36_exists or source_fact_37_exists or source_fact_38_exists or source_fact_39_exists or source_fact_40_exists or source_fact_41_exists) then null::boolean else not (source_fact_18_exists or source_fact_19_exists or source_fact_20_exists or source_fact_21_exists or source_fact_22_exists or source_fact_23_exists) or (source_fact_24_exists or source_fact_25_exists or source_fact_26_exists or source_fact_27_exists or source_fact_28_exists or source_fact_29_exists) or exists (select from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = lower(t.repo) and item.number = case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end)) end as key_source_rule_required, case when (source_fact_42_exists or source_fact_43_exists or source_fact_44_exists or source_fact_45_exists or source_fact_46_exists or source_fact_47_exists) then null::boolean else (source_fact_30_exists or source_fact_31_exists or source_fact_32_exists or source_fact_33_exists or source_fact_34_exists or source_fact_35_exists) or exists (select from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number) where listed.number not in ('0', 'null') and not exists (select from public.pull_request_items item where item.repo = lower(t.repo) and item.number = case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end)) end as key_words_unread from (values (0)) one) expected;
 new.target_project_keys := k.key_target_project_keys;
 new.target_owner_required := k.key_target_owner_required;
 new.target_parties := k.key_target_parties;
@@ -5120,18 +5055,6 @@ end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_window_merge_groups' = any(started)) then
 update public.merge_window_merge_groups t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where substring(t.head_ref from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-') = p.number::text and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(to_jsonb(array_remove(array[substring(t.head_ref from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null))) listed(number)));
 end if;
-if (started is null or 'merge_bot_groups' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.number is distinct from old.number or new.repo is distinct from old.repo) then
-  perform 1 from public.merge_bot_groups t, (select (new).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) @> jsonb_build_array(p.number) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number))) order by t.repo, t.id for update of t;
-end if;
-update public.merge_bot_groups t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) @> jsonb_build_array(p.number) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number)));
-end if;
-if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_groups' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.number is distinct from old.number or new.repo is distinct from old.repo) then
-  perform 1 from public.merge_bot_groups t, (select (old).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) @> jsonb_build_array(p.number) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number))) order by t.repo, t.id for update of t;
-end if;
-update public.merge_bot_groups t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) @> jsonb_build_array(p.number) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number)));
-end if;
 if (started is null or 'merge_bot_stagings' = any(started)) then
 if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform 1 from public.merge_bot_stagings t, (select (new).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) @> jsonb_build_array(p.number) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number))) order by t.repo, t.id for update of t;
@@ -5173,12 +5096,6 @@ update public.merge_bot_pull_request_claims t set "target_project_keys" = t."tar
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_pull_request_claims' = any(started)) then
 update public.merge_bot_pull_request_claims t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
-end if;
-if (started is null or 'merge_bot_queue_reads' = any(started)) then
-update public.merge_bot_queue_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) @> jsonb_build_array(p.number) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number)));
-end if;
-if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_queue_reads' = any(started)) then
-update public.merge_bot_queue_reads t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where (jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) @> jsonb_build_array(p.number) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number)));
 end if;
 if (started is null or 'merge_bot_run_causes' = any(started)) then
 update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (t.named @> array[p.number] or t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number)) or t.group_sha = any(array(select group_row.head_sha from public.merge_window_merge_groups group_row where substring(group_row.head_ref from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-') = p.number::text))) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb) || coalesce((select to_jsonb(array_remove(array[substring(group_row.head_ref from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null)) from public.merge_window_merge_groups group_row where group_row.repo = t.repo and group_row.head_sha = t.group_sha), '[]'::jsonb)) listed(number)));
@@ -5312,10 +5229,10 @@ else
     started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
   end if;
 if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) and (started is null or 'delivery_changes' = any(started)) then
-update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.kind in ('run', 'run_job') and p.repo = t.repo and p.run_id::text = t.ref and p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end);
+update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref and p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end);
 end if;
 if (new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) and (started is null or 'delivery_changes' = any(started)) then
-update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.kind in ('run', 'run_job') and p.repo = t.repo and p.run_id::text = t.ref and p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end);
+update public.delivery_changes t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and p.run_id::text = t.ref and p.run_id = (case when (t.ref) ~ '^-?[0-9]{1,18}$' then (t.ref)::bigint end);
 end if;
 if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.repo is distinct from old.repo or new.run_id is distinct from old.run_id) and (started is null or 'delivery_run_jobs' = any(started)) then
 update public.delivery_run_jobs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = t.repo and p.run_id = t.run_id;
@@ -5346,38 +5263,6 @@ return null;
 end
 $$;
 revoke all on function public.delivery_runs_row_security_propagate() from public;
-create or replace function public.merge_bot_groups_row_security_propagate() returns trigger
-language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
-declare started text[];
-begin
-if tg_op = 'INSERT' then
-if tg_op = 'INSERT' then
-  perform 1 from public.merge_bot_stagings t, (select (new).*) p where p.repo = t.repo and p.id = t.group_id order by t.repo, t.id for update of t;
-end if;
-update public.merge_bot_stagings t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = t.repo and p.id = t.group_id;
-else
-  if not (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.id is distinct from old.id or new.repo is distinct from old.repo) then return null; end if;
-  perform 1 from public.merge_bot_groups held where held.ctid = new.ctid for update;
-  if old.target_project_keys is null and new.target_project_keys is not null then
-    started := array(select fill.table_name from public.key_fills fill where fill.started_at is not null);
-  end if;
-if (started is null or 'merge_bot_stagings' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.id is distinct from old.id or new.repo is distinct from old.repo) then
-  perform 1 from public.merge_bot_stagings t, (select (new).*) p where p.repo = t.repo and p.id = t.group_id order by t.repo, t.id for update of t;
-end if;
-update public.merge_bot_stagings t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.repo = t.repo and p.id = t.group_id;
-end if;
-if (new.id is distinct from old.id or new.repo is distinct from old.repo) and (started is null or 'merge_bot_stagings' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.id is distinct from old.id or new.repo is distinct from old.repo) then
-  perform 1 from public.merge_bot_stagings t, (select (old).*) p where p.repo = t.repo and p.id = t.group_id order by t.repo, t.id for update of t;
-end if;
-update public.merge_bot_stagings t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.repo = t.repo and p.id = t.group_id;
-end if;
-end if;
-return null;
-end
-$$;
-revoke all on function public.merge_bot_groups_row_security_propagate() from public;
 create or replace function public.merge_bot_stagings_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp as $$
 declare started text[];
@@ -5498,18 +5383,6 @@ update public.merge_window_merge_groups t set "target_project_keys" = t."target_
 	or p.number = any(array(select former.number from public.pull_request_former_heads former where lower(former.repo) = lower(t.repo) and former.head_sha = t.head_sha)))) or (t.head_sha = any(array(select p.head_sha union all select former.head_sha from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.number = p.number)) and p.read_via is not null and lower(p.read_via) = lower(t.repo) and (p.head_sha = t.head_sha
 	or p.number = any(array(select former.number from public.pull_request_former_heads former where former.head_sha = t.head_sha))
 		and p.number = any(array(select former.number from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.head_sha = t.head_sha))));
-end if;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_groups' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.number is distinct from old.number or new.read_via is distinct from old.read_via or new.repo is distinct from old.repo) then
-  perform 1 from public.merge_bot_groups t, (select (new).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) @> jsonb_build_array(p.number) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number))) order by t.repo, t.id for update of t;
-end if;
-update public.merge_bot_groups t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) @> jsonb_build_array(p.number) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number)));
-end if;
-if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_groups' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.number is distinct from old.number or new.read_via is distinct from old.read_via or new.repo is distinct from old.repo) then
-  perform 1 from public.merge_bot_groups t, (select (old).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) @> jsonb_build_array(p.number) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number))) order by t.repo, t.id for update of t;
-end if;
-update public.merge_bot_groups t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) @> jsonb_build_array(p.number) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number)));
 end if;
 if (started is null or 'merge_bot_stagings' = any(started)) then
 if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.head_sha is distinct from old.head_sha or new.number is distinct from old.number or new.read_via is distinct from old.read_via or new.repo is distinct from old.repo) then
@@ -5690,12 +5563,6 @@ update public.merge_bot_pull_request_claims t set "target_project_keys" = t."tar
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_pull_request_claims' = any(started)) then
 update public.merge_bot_pull_request_claims t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and lower(p.repo) = lower(t.repo);
-end if;
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_queue_reads' = any(started)) then
-update public.merge_bot_queue_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) @> jsonb_build_array(p.number) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number)));
-end if;
-if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_queue_reads' = any(started)) then
-update public.merge_bot_queue_reads t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where (jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) @> jsonb_build_array(p.number) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number)));
 end if;
 if (started is null or 'merge_bot_run_causes' = any(started)) then
 update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where ((t.named @> array[p.number] or t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number)) or t.group_sha = any(array(select group_row.head_sha from public.merge_window_merge_groups group_row where substring(group_row.head_ref from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-') = p.number::text))) and lower(p.repo) = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb) || coalesce((select to_jsonb(array_remove(array[substring(group_row.head_ref from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null)) from public.merge_window_merge_groups group_row where group_row.repo = t.repo and group_row.head_sha = t.group_sha), '[]'::jsonb)) listed(number)))) or (t.group_sha = any(array(select p.head_sha union all select former.head_sha from public.pull_request_former_heads former where lower(former.repo) = lower(p.repo) and former.number = p.number)) and lower(p.repo) = lower(t.repo) and (p.head_sha = t.group_sha
@@ -6015,10 +5882,6 @@ end if;
 update public.delivery_runs t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.pr_number and p.repo = lower(t.repo);
 update public.merge_window_merge_groups t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where substring(t.head_ref from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-') = p.number::text and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(to_jsonb(array_remove(array[substring(t.head_ref from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null))) listed(number)));
 if tg_op = 'INSERT' then
-  perform 1 from public.merge_bot_groups t, (select (new).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) @> jsonb_build_array(p.number) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number))) order by t.repo, t.id for update of t;
-end if;
-update public.merge_bot_groups t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) @> jsonb_build_array(p.number) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number)));
-if tg_op = 'INSERT' then
   perform 1 from public.merge_bot_stagings t, (select (new).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) @> jsonb_build_array(p.number) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number))) order by t.repo, t.id for update of t;
 end if;
 update public.merge_bot_stagings t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) @> jsonb_build_array(p.number) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number)));
@@ -6027,7 +5890,6 @@ update public.delivery_changes t set "target_project_keys" = t."target_project_k
 update public.merge_bot_merges t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (jsonb_path_query_array(t.layers, '$[*].number')) @> jsonb_build_array(p.number) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.layers, '$[*].number')) listed(number)));
 update public.merge_bot_outcomes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and p.repo = lower(t.repo);
 update public.merge_bot_pull_request_claims t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and p.repo = lower(t.repo);
-update public.merge_bot_queue_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) @> jsonb_build_array(p.number) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number)));
 update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (t.named @> array[p.number] or t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number)) or t.group_sha = any(array(select group_row.head_sha from public.merge_window_merge_groups group_row where substring(group_row.head_ref from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-') = p.number::text))) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb) || coalesce((select to_jsonb(array_remove(array[substring(group_row.head_ref from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null)) from public.merge_window_merge_groups group_row where group_row.repo = t.repo and group_row.head_sha = t.group_sha), '[]'::jsonb)) listed(number)));
 update public.merge_bot_staging_cancels t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number)) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb)) listed(number)));
 update public.merge_bot_staging_left t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where p.number = t.number and p.repo = lower(t.repo);
@@ -6084,18 +5946,6 @@ end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_window_merge_groups' = any(started)) then
 update public.merge_window_merge_groups t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where substring(t.head_ref from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-') = p.number::text and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(to_jsonb(array_remove(array[substring(t.head_ref from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null))) listed(number)));
 end if;
-if (started is null or 'merge_bot_groups' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.number is distinct from old.number or new.repo is distinct from old.repo) then
-  perform 1 from public.merge_bot_groups t, (select (new).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) @> jsonb_build_array(p.number) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number))) order by t.repo, t.id for update of t;
-end if;
-update public.merge_bot_groups t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) @> jsonb_build_array(p.number) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number)));
-end if;
-if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_groups' = any(started)) then
-if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.number is distinct from old.number or new.repo is distinct from old.repo) then
-  perform 1 from public.merge_bot_groups t, (select (old).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) @> jsonb_build_array(p.number) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number))) order by t.repo, t.id for update of t;
-end if;
-update public.merge_bot_groups t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) @> jsonb_build_array(p.number) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower') || jsonb_path_query_array(t.left_out, '$[*].number') || jsonb_path_query_array(t.left_out, '$[*].behind') || jsonb_path_query_array(t.verdicts, '$[*].number')) listed(number)));
-end if;
 if (started is null or 'merge_bot_stagings' = any(started)) then
 if (new.target_project_keys is distinct from old.target_project_keys or new.target_owner_required is distinct from old.target_owner_required or new.target_parties is distinct from old.target_parties or new.source_rule_required is distinct from old.source_rule_required or new.words_unread is distinct from old.words_unread or new.number is distinct from old.number or new.repo is distinct from old.repo) then
   perform 1 from public.merge_bot_stagings t, (select (new).*) p where (jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) @> jsonb_build_array(p.number) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.members, '$[*].number') || jsonb_path_query_array(t.members, '$[*].lower')) listed(number))) order by t.repo, t.id for update of t;
@@ -6137,12 +5987,6 @@ update public.merge_bot_pull_request_claims t set "target_project_keys" = t."tar
 end if;
 if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_pull_request_claims' = any(started)) then
 update public.merge_bot_pull_request_claims t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where p.number = t.number and p.repo = lower(t.repo);
-end if;
-if (started is null or 'merge_bot_queue_reads' = any(started)) then
-update public.merge_bot_queue_reads t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) @> jsonb_build_array(p.number) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number)));
-end if;
-if (new.number is distinct from old.number or new.repo is distinct from old.repo) and (started is null or 'merge_bot_queue_reads' = any(started)) then
-update public.merge_bot_queue_reads t set "target_project_keys" = t."target_project_keys" from (select (old).*) p where (jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) @> jsonb_build_array(p.number) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(jsonb_path_query_array(t.groups, '$[*].entries[*].number') || jsonb_path_query_array(coalesce(t.entries, '[]'::jsonb), '$[*].number')) listed(number)));
 end if;
 if (started is null or 'merge_bot_run_causes' = any(started)) then
 update public.merge_bot_run_causes t set "target_project_keys" = t."target_project_keys" from (select (new).*) p where (t.named @> array[p.number] or t.run = any(array(select run_row.run_id from public.delivery_runs run_row where run_row.pr_number = p.number)) or t.group_sha = any(array(select group_row.head_sha from public.merge_window_merge_groups group_row where substring(group_row.head_ref from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-') = p.number::text))) and p.repo = lower(t.repo) and p.number = any(array(select case when listed.number::text ~ '^[0-9]{1,9}$' then listed.number::text::integer end from jsonb_array_elements(to_jsonb(t.named) || coalesce((select jsonb_agg(run_row.pr_number) from public.delivery_runs run_row where run_row.run_id = t.run and lower(run_row.repo) = lower(t.repo) and run_row.pr_number is not null), '[]'::jsonb) || coalesce((select to_jsonb(array_remove(array[substring(group_row.head_ref from '^gh-readonly-queue/.*/pr-([1-9][0-9]*)-')::numeric], null)) from public.merge_window_merge_groups group_row where group_row.repo = t.repo and group_row.head_sha = t.group_sha), '[]'::jsonb)) listed(number)));
@@ -6295,16 +6139,12 @@ create or replace trigger zz_row_security_stamp before insert or update of "copi
 create or replace trigger zz_row_security_stamp_unfilled before update on public.delivery_runs for each row when (((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and ((new.target_project_keys is null) or new.source_rule_required is null or new.words_unread is null)) execute function public.delivery_runs_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "commit_sha", "copied_owner_required", "copied_parties", "copied_project_keys", "repo", "source_rule_required", "target_owner_required", "target_parties", "target_project_keys", "words_unread" on public.deploys for each row execute function public.deploys_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.deploys for each row when (((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and ((new.target_project_keys is null) or new.source_rule_required is null or new.words_unread is null)) execute function public.deploys_row_security_stamp();
-create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "left_out", "members", "repo", "source_rule_required", "target_owner_required", "target_parties", "target_project_keys", "verdicts", "words_unread" on public.merge_bot_groups for each row execute function public.merge_bot_groups_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_groups for each row when (((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and ((new.target_project_keys is null) or new.source_rule_required is null or new.words_unread is null)) execute function public.merge_bot_groups_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "layers", "repo", "source_rule_required", "staging", "target_owner_required", "target_parties", "target_project_keys", "words_unread" on public.merge_bot_merges for each row execute function public.merge_bot_merges_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_merges for each row when (((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and ((new.target_project_keys is null) or new.source_rule_required is null or new.words_unread is null)) execute function public.merge_bot_merges_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "source_rule_required", "target_owner_required", "target_parties", "target_project_keys", "words_unread" on public.merge_bot_outcomes for each row execute function public.merge_bot_outcomes_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_outcomes for each row when (((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and ((new.target_project_keys is null) or new.source_rule_required is null or new.words_unread is null)) execute function public.merge_bot_outcomes_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "body_issue_key", "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "source_rule_required", "target_owner_required", "target_parties", "target_project_keys", "words_unread" on public.merge_bot_pull_request_claims for each row execute function public.merge_bot_pull_request_claims_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_pull_request_claims for each row when (((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and ((new.target_project_keys is null) or new.source_rule_required is null or new.words_unread is null)) execute function public.merge_bot_pull_request_claims_row_security_stamp();
-create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "entries", "groups", "repo", "source_rule_required", "target_owner_required", "target_parties", "target_project_keys", "words_unread" on public.merge_bot_queue_reads for each row execute function public.merge_bot_queue_reads_row_security_stamp();
-create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_queue_reads for each row when (((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and ((new.target_project_keys is null) or new.source_rule_required is null or new.words_unread is null)) execute function public.merge_bot_queue_reads_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "group_sha", "named", "repo", "run", "source_rule_required", "target_owner_required", "target_parties", "target_project_keys", "words_unread" on public.merge_bot_run_causes for each row execute function public.merge_bot_run_causes_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_run_causes for each row when (((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and ((new.target_project_keys is null) or new.source_rule_required is null or new.words_unread is null)) execute function public.merge_bot_run_causes_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "repo", "run", "source_rule_required", "staging", "target_owner_required", "target_parties", "target_project_keys", "words_unread" on public.merge_bot_staging_cancels for each row execute function public.merge_bot_staging_cancels_row_security_stamp();
@@ -6313,7 +6153,7 @@ create or replace trigger zz_row_security_stamp before insert or update of "copi
 create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_staging_left for each row when (((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and ((new.target_project_keys is null) or new.source_rule_required is null or new.words_unread is null)) execute function public.merge_bot_staging_left_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "repo", "run", "source_rule_required", "staging", "target_owner_required", "target_parties", "target_project_keys", "words_unread" on public.merge_bot_staging_pushes for each row execute function public.merge_bot_staging_pushes_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_staging_pushes for each row when (((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and ((new.target_project_keys is null) or new.source_rule_required is null or new.words_unread is null)) execute function public.merge_bot_staging_pushes_row_security_stamp();
-create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "group_id", "members", "repo", "sha", "source_rule_required", "target_owner_required", "target_parties", "target_project_keys", "words_unread" on public.merge_bot_stagings for each row execute function public.merge_bot_stagings_row_security_stamp();
+create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "members", "repo", "sha", "source_rule_required", "target_owner_required", "target_parties", "target_project_keys", "words_unread" on public.merge_bot_stagings for each row execute function public.merge_bot_stagings_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_stagings for each row when (((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and ((new.target_project_keys is null) or new.source_rule_required is null or new.words_unread is null)) execute function public.merge_bot_stagings_row_security_stamp();
 create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "source_rule_required", "target_owner_required", "target_parties", "target_project_keys", "words_unread" on public.merge_bot_tells for each row execute function public.merge_bot_tells_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.merge_bot_tells for each row when (((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and ((new.target_project_keys is null) or new.source_rule_required is null or new.words_unread is null)) execute function public.merge_bot_tells_row_security_stamp();
@@ -6356,6 +6196,5 @@ create or replace trigger zz_row_security_stamp_unfilled before update on public
 create or replace trigger zz_row_security_stamp before insert or update of "copied_owner_required", "copied_parties", "copied_project_keys", "number", "repo", "source_rule_required", "target_owner_required", "target_parties", "target_project_keys", "words_unread" on public.pull_request_window_files for each row execute function public.pull_request_window_files_row_security_stamp();
 create or replace trigger zz_row_security_stamp_unfilled before update on public.pull_request_window_files for each row when (((old.target_project_keys is null) or old.source_rule_required is null or old.words_unread is null) and ((new.target_project_keys is null) or new.source_rule_required is null or new.words_unread is null)) execute function public.pull_request_window_files_row_security_stamp();
 create or replace trigger zz_row_security_propagate after insert or update on public.ci_workflow_runs for each row execute function public.ci_workflow_runs_row_security_propagate();
-create or replace trigger zz_row_security_propagate after insert or update on public.merge_bot_groups for each row execute function public.merge_bot_groups_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.merge_bot_stagings for each row execute function public.merge_bot_stagings_row_security_propagate();
 create or replace trigger zz_row_security_propagate after insert or update on public.merge_window_merge_groups for each row execute function public.merge_window_merge_groups_row_security_propagate();

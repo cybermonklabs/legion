@@ -870,6 +870,29 @@ func TestAgentMarksFilterUnreadOnlySessionsWithoutReadingHiddenMessages(t *testi
 			t.Fatalf("stored direct-message protection for %s = %d rows, want %d", row.session, got, row.want)
 		}
 	}
+	// A message shows no session behind the id that it addresses, because a reader can write one to any id. So an id
+	// with no stored session answers as a hidden session does, to each reader from whom something is hidden.
+	requireKnown := func(t *testing.T, login string, known ...string) {
+		t.Helper()
+		sessions := make([]any, len(known))
+		for index, session := range known {
+			sessions[index] = map[string]any{"session_id": session, "title": nil}
+		}
+		for _, path := range []string{
+			knownSessionsPath("unread-private-identity", "unread-absent", "unread-visible"),
+			"/api/v2/known-sessions?limit=100&id=unread-private-identity&id=unread-absent&id=unread-visible",
+		} {
+			want := map[string]any{"sessions": sessions}
+			if strings.HasPrefix(path, "/api/v2/") {
+				want = map[string]any{
+					"items": sessions, "total": float64(len(sessions)), "limit": float64(100), "offset": float64(0),
+				}
+			}
+			answer := dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
+			requireTaken(t, "read the known sessions as "+login, answer, http.StatusOK)
+			requireAgentStateJSON(t, answer, want)
+		}
+	}
 	for _, reader := range []struct {
 		login string
 		open  bool
@@ -1000,27 +1023,10 @@ func TestAgentMarksFilterUnreadOnlySessionsWithoutReadingHiddenMessages(t *testi
 			}
 			pins["unread-private-words"] = *hiddenState.PinnedAt
 			check(pins, 4)
-			for _, path := range []string{
-				knownSessionsPath("unread-private-identity", "unread-absent", "unread-visible"),
-				"/api/v2/known-sessions?limit=100&id=unread-private-identity&id=unread-absent&id=unread-visible",
-			} {
-				sessions := []any{map[string]any{"session_id": "unread-visible", "title": nil}}
-				if reader.open {
-					sessions = []any{
-						map[string]any{"session_id": "unread-absent", "title": nil},
-						map[string]any{"session_id": "unread-visible", "title": nil},
-					}
-				}
-				want := map[string]any{"sessions": sessions}
-				if strings.HasPrefix(path, "/api/v2/") {
-					want = map[string]any{
-						"items": sessions, "total": float64(len(sessions)), "limit": float64(100), "offset": float64(0),
-					}
-				}
-				requireAgentStateJSON(t, get(path), want)
-			}
+			requireKnown(t, reader.login, "unread-visible")
 		})
 	}
+	requireKnown(t, brokerTestPerson, "unread-private-identity", "unread-absent", "unread-visible")
 	if got := countRows(t, rig.database, `select count(*) from agent_sessions where id = 'unread-absent'`); got != 0 {
 		t.Errorf("personal unread state created %d absent session identities", got)
 	}

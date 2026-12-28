@@ -527,6 +527,9 @@ func (b *planBackend) issue(ctx context.Context, ref string) (model.Issue, error
 		if err := json.Unmarshal(links, &next.ExternalLinks); err != nil {
 			return model.Issue{}, err
 		}
+		if !b.viewer.Open {
+			next.AdvancesRevision = 0
+		}
 		issue = next
 	}
 	if issue.Key == "" {

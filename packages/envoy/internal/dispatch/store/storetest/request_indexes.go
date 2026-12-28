@@ -185,7 +185,10 @@ func (r indexReport) skips() int {
 
 type indexException struct{ table, function, reason, sizeBound string }
 
-var indexExceptions = []indexException{
+var indexExceptions = append(repositoryListReads(), []indexException{
+	{table: "projects", function: "dispatch_viewer_sees_every_project", reason: "deciding whether a reader sees every project reads every project", sizeBound: "one row per project, created by a person"},
+	{table: "project_privacy_preparations", function: "request_pull_request_item_claim_marks", reason: "asks dispatch_privacy_active whether something is private", sizeBound: "one row per change of a project to private, asked by a person"},
+	{table: "people", function: "request_pull_request_item_claim_marks", reason: "while nothing is private, a restricted member decides whether the marks matter", sizeBound: "one row per person who signed in"},
 	{table: "projects", function: "dispatch_search_sees_every_project", reason: "deciding whether a reader sees every project reads every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_projects_cover_all", reason: "deciding whether a list of projects covers every project reads every project", sizeBound: "one row per project, created by a person"},
 	{table: "projects", function: "dispatch_viewer_projects", reason: "while nothing is private, the projects of an open viewer are every project", sizeBound: "one row per project, created by a person"},
@@ -215,6 +218,26 @@ var indexExceptions = []indexException{
 		reason:    "it asks whether the reader sees every project, so it compares each one",
 		sizeBound: "one row for each project",
 	},
+}...)
+
+// repositoryListReads are the whole reads of the two repository lists, each of a table or of a partial index with few
+// rows. A statement asks for a list once, only while a project is private.
+func repositoryListReads() []indexException {
+	var reads []indexException
+	for table, bound := range map[string]string{
+		"architecture_sources":       "one row per source of a project, added by a person",
+		"merge_bot_staging_left":     "the departures that nobody was told of, which merge_bot_staging_left_untold holds",
+		"merge_bot_stagings":         "the batches with a member that nobody was told of, which merge_bot_stagings_untold_members holds",
+		"merge_window_stack_lending": "one row per stack that lends its rank at present",
+		"projects":                   "one row per project, created by a person",
+		"pull_request_closes":        "the closes that have not ended, which pull_request_closes_unfinished holds",
+		"spec_sources":               "one row per source of a project, added by a person",
+	} {
+		for _, function := range []string{"dispatch_viewer_closed_repositories", "dispatch_viewer_hidden_named_repositories"} {
+			reads = append(reads, indexException{table: table, function: function, reason: "it compares each repository that a project names", sizeBound: bound})
+		}
+	}
+	return reads
 }
 
 func checkExceptions(exceptions []indexException) error {

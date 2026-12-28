@@ -15,10 +15,13 @@ import (
 
 var copiedEventTypes = []string{
 	"deploy.recorded", "deploy.written", "issue.deployed", "issue.pull_request_attribution_changed", "issue.pull_request_closed",
-	"merge_bot.group_recorded", "merge_window.stack_lending_changed",
+	"merge_window.stack_lending_changed",
 }
 
 const (
+	// batchEvent copies a row too, but one that lists too many pull requests to follow them.
+	batchEvent = "merge_bot.group_recorded"
+
 	copiedEvents = `select (payload ->> 'case') || ' ' || type from events where payload ? 'case' order by ((payload ->> 'case') || ' ' || type) collate "C"`
 
 	// unfillCopiedEvents leaves the events as an earlier build stored them.
@@ -28,10 +31,17 @@ const (
 )
 
 // eachCopy is what copiedEvents reads of the named cases, one event of each type for each case.
-func eachCopy(cases ...string) []string {
+func eachCopy(cases ...string) []string { return eachOf(copiedEventTypes, cases) }
+
+// eachCopyAndBatch is eachCopy with the batch's event of each case.
+func eachCopyAndBatch(cases ...string) []string {
+	return eachOf(append(slices.Clone(copiedEventTypes), batchEvent), cases)
+}
+
+func eachOf(types, cases []string) []string {
 	var events []string
 	for _, name := range cases {
-		for _, kind := range copiedEventTypes {
+		for _, kind := range types {
 			events = append(events, name+" "+kind)
 		}
 	}
@@ -39,14 +49,12 @@ func eachCopy(cases ...string) []string {
 	return events
 }
 
-// storeCopiedEvents stores a deploy and a group about a pull request, and then one event of each type that copies the
-// deploy, the group or the pull request. Each event stands on project, or on its first issue.
+// storeCopiedEvents stores a deploy about a pull request, and then one event of each type that copies the deploy or the
+// pull request, and the event of a batch that lists it. Each event stands on project, or on its first issue.
 func storeCopiedEvents(t *testing.T, database *Store, name, project, repo string, number int) {
 	t.Helper()
 	commit := fmt.Sprintf("%040x", number)
 	changeRow(t, database, `insert into deploys (repo, program, commit_sha, deployed_at, source, recorded_by) values ($1, $2, $3, now(), 'route', '{}')`, repo, name, commit)
-	changeRow(t, database, `insert into merge_bot_groups (repo, id, pass_at, judgement, base_sha, members, size, left_out, mode)
-		values ($1, gen_random_uuid(), now(), 1, $2, jsonb_build_array(jsonb_build_object('number', $3::int)), 1, '[]', 'print')`, repo, name, number)
 	changeRow(t, database, `insert into events (project_key, issue_key, seq, type, actor, payload, notify)
 		select case when not on_issue then $1::text end, case when on_issue then $1::text || '-1' end,
 			(select coalesce(max(seq), 0) from events) + row_number() over (), type, '{"kind":"system","id":"test"}',
@@ -54,7 +62,7 @@ func storeCopiedEvents(t *testing.T, database *Store, name, project, repo string
 		from (values
 			('deploy.written', false, (select jsonb_build_object('id', id) from deploys where program = $2)),
 			('deploy.recorded', true, jsonb_build_object('program', $2::text, 'commit', $5::text, 'deployed_at', now(), 'source', 'route')),
-			('merge_bot.group_recorded', false, (select jsonb_build_object('group', id) from merge_bot_groups where base_sha = $2)),
+			('merge_bot.group_recorded', false, jsonb_build_object('group', gen_random_uuid(), 'members', jsonb_build_array(jsonb_build_object('number', $4::int)))),
 			('issue.deployed', true, jsonb_build_object('number', $4::int)),
 			('issue.pull_request_attribution_changed', true, jsonb_build_object('number', $4::int)),
 			('issue.pull_request_closed', true, jsonb_build_object('number', $4::int)),
@@ -93,6 +101,7 @@ func TestAnEventIsReadWithTheRowThatItCopies(t *testing.T) {
 	requireRepositoryRows(t, database, openOutsider, "as stored", "", copiedEvents, eachCopy("claimed", "opened")...)
 	requireRepositoryRows(t, database, limitedOutsider, "as stored", "", copiedEvents, eachCopy("claimed")...)
 	requireRepositoryRows(t, database, openMember, "as stored", "", copiedEvents, eachCopy("claimed", "closed", "elsewhere", "hidden", "opened", "unread")...)
+	requireRepositoryRows(t, database, everyReader, "as stored", "", copiedEvents, eachCopyAndBatch("claimed", "closed", "elsewhere", "hidden", "opened", "unread")...)
 	requireRepositoryRows(t, database, limitedMember, "as stored", "", copiedEvents)
 	requireRepositoryRows(t, database, noReader, "as stored", "", copiedEvents)
 
@@ -100,7 +109,7 @@ func TestAnEventIsReadWithTheRowThatItCopies(t *testing.T) {
 	requireRepositoryRows(t, database, openOutsider, "without the source rule", former, copiedEvents, eachCopy("claimed", "closed", "opened", "unread")...)
 	requireRepositoryRows(t, database, limitedOutsider, "without the source rule", former, copiedEvents, eachCopy("claimed", "closed", "opened", "unread")...)
 	requireRepositoryRows(t, database, openOutsider, "with neither the source rule nor the targets of the row", unfillCopiedEvents+"; "+former,
-		copiedEvents, eachCopy("claimed", "closed", "hidden", "opened", "unread")...)
+		copiedEvents, eachCopyAndBatch("claimed", "closed", "hidden", "opened", "unread")...)
 	requireRepositoryRows(t, database, openOutsider, "while no project is private", `update projects set visibility = 'public'`, copiedEvents,
 		eachCopy("claimed", "closed", "elsewhere", "hidden", "opened", "unread")...)
 }
@@ -108,10 +117,10 @@ func TestAnEventIsReadWithTheRowThatItCopies(t *testing.T) {
 func TestTheSourceRuleIsAddedToTheRuleOfEveryEvent(t *testing.T) {
 	t.Parallel()
 	former, rule := copiedEventRule(t, repositoryRowRegistry, requestRowViewer), copiedEventRule(t, RowSecurityClasses, requestRowViewer)
-	const types = `"type" in ('deploy.written', 'deploy.recorded', 'merge_bot.group_recorded', 'merge_window.stack_lending_changed', ` +
+	const types = `"type" in ('deploy.written', 'deploy.recorded', 'merge_window.stack_lending_changed', ` +
 		`'issue.deployed', 'issue.pull_request_attribution_changed', 'issue.pull_request_closed')`
 	if added, found := strings.CutPrefix(rule, former+" and case when "+types+" then "); !found || !strings.HasSuffix(added, " else true end") {
-		t.Errorf("the rule of an event is\n\t%s\nwant the former rule\n\t%s\nand the source rule for seven types", rule, former)
+		t.Errorf("the rule of an event is\n\t%s\nwant the former rule\n\t%s\nand the source rule for six types", rule, former)
 	}
 	for name, missing := range map[string]func(*RowSecurityViewer){
 		"closed":       func(viewer *RowSecurityViewer) { viewer.ClosedRepositories = "" },
@@ -162,7 +171,7 @@ func TestAnEventFollowsTheRowThatItCopies(t *testing.T) {
 	claim("HIDE-1")
 	requireRepositoryRows(t, database, openOutsider, "once the pull request names HIDE-1 again", "", copiedEvents)
 
-	sources := []string{"deploys", "merge_bot_groups", "pull_request_heads", "delivery_pull_requests", "pull_request_items"}
+	sources := []string{"deploys", "pull_request_heads", "delivery_pull_requests", "pull_request_items"}
 	for _, source := range sources {
 		changeRow(t, database, "alter table "+source+" disable trigger zz_row_security_propagate")
 	}
@@ -179,9 +188,6 @@ func TestAnEventStoredBeforeItsRowTakesItsKeysWhenTheRowComes(t *testing.T) {
 	for _, late := range []struct{ kind, payload, row string }{
 		{"deploy.written", `{"id":9001}`, fmt.Sprintf(deploy, head)},
 		{"deploy.recorded", `{"program":"late","commit":"` + head + `"}`, fmt.Sprintf(deploy, head)},
-		{"merge_bot.group_recorded", `{"group":"a0000000-0000-4000-8000-000000000009"}`,
-			`insert into merge_bot_groups (repo, id, pass_at, judgement, base_sha, members, size, left_out, mode)
-				values ('acme/free', 'a0000000-0000-4000-8000-000000000009', now(), 1, 'b', '[{"number":11}]', 1, '[]', 'print')`},
 	} {
 		tx, err := database.Pool.Begin(t.Context())
 		if err != nil {
@@ -220,6 +226,37 @@ func TestAnEventStoredBeforeItsRowTakesItsKeysWhenTheRowComes(t *testing.T) {
 	contentWant(t, database, deployed, "{HIDE} f f")
 }
 
+func TestTheEventOfABatchIsForAReaderOfEveryProjectAlone(t *testing.T) {
+	t.Parallel()
+	database := openRepositories(t)
+	storePullRequest(t, database, "acme/default", 11, "VISA-1", false)
+	storePullRequest(t, database, "acme/default", 12, "HIDE-1", false)
+	changeRow(t, database, `insert into events (project_key, seq, type, actor, payload, notify)
+		select project, row_number() over (), $1, '{"kind":"system","id":"test"}', jsonb_build_object('repo', 'acme/default', 'group', gen_random_uuid(),
+			'case', name, 'members', jsonb_build_array(jsonb_build_object('number', number))), false
+		from (values ('VISA', 'readable whole', 11), ('VISA', 'hidden member', 12), ('HIDE', 'readable whole elsewhere', 11)) stored(project, name, number)`, batchEvent)
+	const batches = `select payload ->> 'case' from events where type = '` + batchEvent + `' order by 1`
+	for _, reader := range []repositoryReader{openOutsider, limitedOutsider, openMember, limitedMember, noReader} {
+		requireRepositoryRows(t, database, reader, "as stored", "", batches)
+	}
+	requireRepositoryRows(t, database, everyReader, "as stored", "", batches, "hidden member", "readable whole", "readable whole elsewhere")
+	const unmarked = `set local session_replication_role = replica; update events set target_project_keys = '{}' where type = '` + batchEvent + `'; set local session_replication_role = origin`
+	requireRepositoryRows(t, database, openOutsider, "without the marker", unmarked, batches, "hidden member", "readable whole")
+
+	contentWant(t, database, `select distinct concat_ws(' ', target_project_keys, source_rule_required, words_unread) from events where type = '`+batchEvent+`'`, "{*}")
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `set local session_replication_role = replica;
+			update events set target_project_keys = null, target_owner_required = null, target_parties = null, copied_project_keys = null where type = '`+batchEvent+`';
+			delete from key_fills where table_name = 'events'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	fillRowSecurityKeys(t, database)
+	requireRowSecurityExpectedKeys(t, database, []string{"events"})
+	contentWant(t, database, `select distinct target_project_keys::text from events where type = '`+batchEvent+`'`, "{*}")
+}
+
 func TestALendingOfNoPullRequestTakesTheSourceRuleAlone(t *testing.T) {
 	t.Parallel()
 	database := openRepositories(t)
@@ -238,9 +275,9 @@ func TestAnEventKeepsItsKeysOnceItsRowIsGone(t *testing.T) {
 	storeCopiedEvents(t, database, "hidden", "VISA", "acme/free", 11)
 	const (
 		gone = `set local session_replication_role = replica;
-			delete from deploys; delete from merge_bot_groups; delete from pull_request_heads; delete from delivery_pull_requests; delete from pull_request_items;
+			delete from deploys; delete from pull_request_heads; delete from delivery_pull_requests; delete from pull_request_items;
 			set local session_replication_role = origin; `
-		restamped = `update events set target_project_keys = '{VISA}', source_rule_required = true, words_unread = false where payload ? 'case'`
+		restamped = `update events set target_project_keys = '{VISA}', source_rule_required = true, words_unread = false where payload ? 'case' and type <> '` + batchEvent + `'`
 	)
 	for _, reader := range []repositoryReader{openOutsider, limitedOutsider} {
 		requireRepositoryRows(t, database, reader, "once the rows are gone", gone+restamped, copiedEvents, eachCopy("claimed")...)
@@ -387,7 +424,7 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
 	}
 	changeRow(t, database, `analyze events`)
 	planner := newPropagationPlanner(t, database)
-	sources := []string{"delivery_pull_requests", "deploys", "merge_bot_groups", "pull_request_heads", "pull_request_items"}
+	sources := []string{"delivery_pull_requests", "deploys", "pull_request_heads", "pull_request_items"}
 	unsearched := func() (failing []string, plans string) {
 		t.Helper()
 		planned := map[string]bool{}
@@ -449,7 +486,7 @@ func TestAChangedRowSearchesForTheEventsThatCopyIt(t *testing.T) {
 
 	pullRequests := []string{"delivery_pull_requests", "pull_request_heads", "pull_request_items"}
 	for name, failing := range map[string][]string{
-		"events_deploy_written": {"deploys"}, "events_deploy_recorded": {"deploys"}, "events_merge_bot_group": {"merge_bot_groups"},
+		"events_deploy_written": {"deploys"}, "events_deploy_recorded": {"deploys"},
 		"events_pull_request_deployed": pullRequests, "events_pull_request_attribution": pullRequests, "events_pull_request_closed": pullRequests,
 		"events_stack_lending": pullRequests,
 	} {

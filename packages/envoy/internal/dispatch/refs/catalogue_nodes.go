@@ -73,7 +73,8 @@ func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 	rows, err := q.Query(ctx, `
 		select id, made_by, made_at, state, visibility, project_key,
 		       `+standingText[graphstore.KindConstraint]("held", "$4")+`,
-		       placed.to_id
+		       placed.to_id,
+		       placed.to_id is null or `+VisibleKind("issue", "placed.to_id", "$4")+`
 		from graph_nodes held
 		left join lateral (
 			`+constraintPlacementSQL+`
@@ -90,7 +91,8 @@ func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 		var madeAt time.Time
 		var project *string
 		var text string
-		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &text, &node.IssueKey); err != nil {
+		var issueSeen bool
+		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility, &project, &text, &node.IssueKey, &issueSeen); err != nil {
 			return fmt.Errorf("scan constraint node: %w", err)
 		}
 		node.Ref = StoreRef(graphstore.KindConstraint, node.ID)
@@ -98,6 +100,7 @@ func loadConstraintNodes(ctx context.Context, q store.Queryer, who model.Actor, 
 			node.Project = *project
 		}
 		node.Parent = issueParent(node.IssueKey)
+		projectNodeParent(&node, issueSeen, issueSeen)
 		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, storedActors); err != nil {
 			return err
 		}

@@ -8,8 +8,8 @@ import (
 )
 
 const (
-	itemClaimHeadInputs = `repo, number, head_sha, head_ref, base_ref, read_via, issue_key, attribution_source, title, event_at,
-                commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version`
+	itemClaimHeadInputs = `repo, number, head_sha, head_ref, base_ref, read_via, issue_key, attribution_source, title,
+                commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version, read_inputs_digest`
 	itemClaimDeliveryInputs = `repo, number, url, issue_key, attribution_title_keys, attribution_cited_issues, attribution_branch_keys,
                 attribution_commit_keys, attribution_body_trailer_keys, attribution_commit_trailer_keys, attribution_title_only_keys,
                 attribution_head_repo, attribution_inputs_stale`
@@ -42,7 +42,9 @@ func itemClaimRemovedHeadsSQL(removed string) string {
                 not exists (select from public.delivery_pull_requests d
                     where regexp_replace(lower(d.repo), '\.git$', '') = named.repo and d.number = h.number and not ` + itemClaimDeliveryUnread + `)
                 and not exists (select from public.pull_request_items s
-                    where s.repo = named.repo and s.number = h.number and ` + itemClaimInputsCurrent + ` and not ` + itemClaimInputsDiffer + `) as words_unread
+                    where s.repo = named.repo and s.number = h.number and ` + itemClaimInputsWhole + `
+                        and (not ` + itemClaimInputsDiffer + ` or s.own_words_owed_head is not null and s.item_claims_gone_since is null
+                            and not s.own_claims_unread and s.own_words_unread is not true)) as words_unread
         ) n`
 }
 
@@ -63,7 +65,7 @@ func itemClaimRemovedDeliveriesSQL(removed string) string {
                 else '{}'::text[] end,
             'own_unread', n.unread or (n.same_repo and coalesce(cardinality(d.attribution_cited_issues), 0) > 0
                 and not exists (select from public.pull_request_items s
-                    where s.repo = n.repo and s.number = d.number and ` + itemClaimInputsCurrent + `
+                    where s.repo = n.repo and s.number = d.number and ` + itemClaimInputsWhole + `
                         and coalesce(s.own_inputs->'inputs'->'CitedIssues', '[]'::jsonb) @> to_jsonb(d.attribution_cited_issues))),
             'own_words_unread', n.unread))
         from jsonb_populate_recordset(null::public.delivery_pull_requests, ` + removed + `) d
@@ -90,6 +92,12 @@ begin
             select ` + itemClaimHeadInputs + ` from new_rows
             except
             select ` + itemClaimHeadInputs + ` from old_rows
+            union all
+            -- An item holds each commit that was stored since it was made. Without one, a replaced commit is known only here.
+            select ` + itemClaimHeadInputs + ` from old_rows o
+            where o.head_sha <> '' and exists (select from new_rows n where n.repo = o.repo and n.number = o.number and n.head_sha <> o.head_sha)
+                and not exists (select from public.pull_request_items i
+                where i.repo = regexp_replace(lower(o.repo), '\.git$', '') and i.number = o.number)
         ) h;
         select jsonb_agg(to_jsonb(o)) into v_removed from old_rows o
         where not exists (select from new_rows n where n.repo = o.repo and n.number = o.number)
@@ -116,6 +124,11 @@ begin
         select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
             select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
         into v_writes from new_rows f where f.head_sha <> '';
+    elsif tg_op = 'DELETE' then
+        select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
+            select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
+        into v_writes from old_rows f where f.head_sha <> '' and not exists (select from public.pull_request_items i
+                where i.repo = regexp_replace(lower(f.repo), '\.git$', '') and i.number = f.number);
     else
         select jsonb_agg(jsonb_build_object('repo', f.repo, 'number', f.number, 'head_sha', f.head_sha, 'read_via', (
             select h.read_via from public.pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number limit 1)))
@@ -289,7 +302,7 @@ type itemClaimTrigger struct {
 
 var itemClaimTriggers = []itemClaimTrigger{
 	{"pull_request_heads", "pull_request_heads_item_claims", []string{"insert", "update", "delete"}},
-	{"pull_request_former_heads", "pull_request_former_heads_item_heads", []string{"insert", "update"}},
+	{"pull_request_former_heads", "pull_request_former_heads_item_heads", []string{"insert", "update", "delete"}},
 	{"delivery_pull_requests", "delivery_pull_requests_item_claims", []string{"insert", "update", "delete"}},
 	{"issue_external_links", "issue_external_links_item_claims", []string{"insert", "update", "delete"}},
 	{"issues", "issues_item_claims", []string{"insert", "update"}},

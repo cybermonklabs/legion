@@ -2,6 +2,7 @@ package refs
 
 import (
 	"context"
+	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
@@ -269,7 +270,7 @@ func TestWholeDocumentReferencesRequireVisibleCitingAskParts(t *testing.T) {
 	}
 }
 
-func TestAReaderOfEveryRowFindsTheReservedNodesByTheirIndex(t *testing.T) {
+func TestARequestFindsTheReservedNodesByTheirIndex(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -291,8 +292,8 @@ func TestAReaderOfEveryRowFindsTheReservedNodesByTheirIndex(t *testing.T) {
 		name, predicate string
 		want            bool
 	}{
-		{"for a caller who sees every row", MayBeRefusedRowSeeingAll("comment", "held"), true},
-		{"for every caller", MayBeRefusedRow("comment", "held"), false},
+		{"of a node that may be refused", MayBeRefusedRow("comment", "held"), true},
+		{"with a condition on the role", `(current_user = 'dispatch_app' or ` + MayBeRefusedRow("comment", "held") + `)`, false},
 	} {
 		rows, err := request.Pool.Query(read, `explain select held.id from graph_nodes held where held.kind = 'comment' and `+test.predicate)
 		if err != nil {
@@ -510,6 +511,115 @@ func TestAHiddenAgentIsReadAsOneThatNobodyHas(t *testing.T) {
 	if !listed(store.WithViewer(ctx, outsider), hidden) {
 		t.Error("without the policy on sessions the view still leaves the hidden agent out, so another rule than its node's row decides")
 	}
+}
+
+// A constraint, a lens, its finding and its risk take the issue that they stand on from the graph's rows alone.
+func TestAStandingNodeNamesNoIssueThatItsReaderMayNotSee(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	seed, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seed.Rollback(ctx)
+	type standing struct {
+		own, issue string
+		nodes      []Target
+	}
+	sides := []*standing{{own: "OPEN", issue: "HIDE-1"}, {own: "HIDE", issue: "OPEN-1"}}
+	for _, project := range []string{"OPEN", "HIDE"} {
+		createReferenceProject(t, seed, project)
+		createReferenceIssue(t, seed, project+"-1", project)
+	}
+	for _, side := range sides {
+		stands, _, _ := strings.Cut(side.issue, "-")
+		document, documentKey := createReferenceArtifact(t, seed, side.issue, stands, "spec")
+		constraint, lens, risk := uuid.NewString(), uuid.NewString(), uuid.NewString()
+		finding := "lens/" + lens + "#f1"
+		side.nodes = []Target{{"constraint", constraint}, {"lens", lens}, {"lens_block", finding}, {"risk", risk}}
+		for _, node := range []struct{ kind, id, attributes, toKind, toID string }{
+			{"constraint", constraint, `{"standard": "Every read answers in a second"}`, "issue", side.issue},
+			{"lens", lens, `{"artifact_id": "` + document + `"}`, "artifact", documentKey},
+			{"block", finding, `{}`, "lens", lens},
+			{"risk", risk, `{"heading": "It is late"}`, "lens", lens},
+		} {
+			if _, err := seed.Exec(ctx, `insert into graph_nodes (kind, id, supertag, project_key, visibility, state, attributes, made_at, made_by, source_event)
+				values ($1, $2, $1, $3, 'project', 'live', $4::jsonb, now(), '{"kind":"user","id":"alice"}', 0)`,
+				node.kind, node.id, side.own, node.attributes); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := seed.Exec(ctx, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+				values ($1, $2, 'part_of', $3, $4, now(), '{"kind":"user","id":"alice"}', 0)`, node.kind, node.id, node.toKind, node.toID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err := seed.Exec(ctx, `update projects set visibility = 'private', owner = 'alice' where key = 'HIDE'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := seed.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	request := storetest.Request(t, database)
+	who := model.Actor{Kind: "user", ID: "bob"}
+	check := func(t *testing.T, viewer store.Viewer, seesHidden, placementsReadable bool) {
+		t.Helper()
+		read := store.WithViewer(ctx, viewer)
+		for _, side := range sides {
+			nodes, err := Nodes(read, request.Pool, who, side.nodes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, target := range side.nodes {
+				node, found := nodes[target]
+				// A lens whose document its reader may not see reads as stale once its placement is readable, and with
+				// it each node on it.
+				stale := placementsReadable && target.Kind != "constraint"
+				if want := seesHidden || side.own != "HIDE" && !stale; found != want {
+					t.Errorf("the %s of %s on %s is found=%t, want %t", target.Kind, side.own, side.issue, found, want)
+					continue
+				}
+				if !found {
+					continue
+				}
+				answer, err := json.Marshal(node)
+				if err != nil {
+					t.Fatal(err)
+				}
+				named := node.IssueKey != nil && *node.IssueKey == side.issue
+				if named != seesHidden || strings.Contains(string(answer), side.issue) != seesHidden {
+					t.Errorf("the %s of %s names %s=%t, want %t: %s", target.Kind, side.own, side.issue, named, seesHidden, answer)
+				}
+				var walked *string
+				if err := request.Pool.QueryRow(read, `select `+StandingIssueSQL("$1::text", "$2::text"), StoredKindOf(target.Kind), target.ID).Scan(&walked); err != nil {
+					t.Fatal(err)
+				}
+				if got := walked != nil && *walked == side.issue; got != (seesHidden || placementsReadable) {
+					t.Errorf("the walk from the %s of %s names %s=%t", target.Kind, side.own, side.issue, got)
+				}
+			}
+		}
+	}
+	outside := store.Viewer{Person: "bob", Open: true, Sees: []string{"OPEN"}}
+	limited := store.Viewer{Person: "bob", Sees: []string{"OPEN"}}
+	t.Run("a member of both projects", func(t *testing.T) {
+		check(t, store.Viewer{Person: "bob", Open: true, Sees: []string{"HIDE", "OPEN"}}, true, false)
+	})
+	t.Run("a full member outside", func(t *testing.T) { check(t, outside, false, false) })
+	t.Run("a limited member outside", func(t *testing.T) { check(t, limited, false, false) })
+
+	// The row that places a constraint is hidden with its issue. Once it is not, the walk names the issue, and a node
+	// still does not.
+	if _, err := database.Pool.Exec(ctx, `create policy placements_unprotected on graph_tuples for select to dispatch_app using (true)`); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("a full member outside, with each placement readable", func(t *testing.T) { check(t, outside, false, true) })
+	if _, err := database.Pool.Exec(ctx, `drop policy placements_unprotected on graph_tuples; update projects set visibility = 'public' where key = 'HIDE'`); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("a full member while nothing is private", func(t *testing.T) { check(t, outside, true, false) })
 }
 
 func TestACopiedQuestionOfNoDocumentStaysOnTheMap(t *testing.T) {

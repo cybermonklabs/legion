@@ -9,4 +9,6 @@ grep -hE '^[^ ]+\.go:[0-9]+' "$out/build.log" "$out/tests.log" | sort -u >"$out/
 cut -d: -f1 "$out/errors.log" | sort | uniq -c | sort -rn | head -60; head -250 "$out/errors.log" | cut -c1-260
 go run ./cmd/code-rules ./... >"$out/code-rules.log" 2>&1; echo "CODE RULES EXIT $?"
 grep -v '^#' "$out/code-rules.log" | sed "s#$root/packages/envoy/##" | sort -u | cut -c1-330 | head -200
-[ ! -s "$out/errors.log" ]
+status=0; [ ! -s "$out/errors.log" ] || status=1
+echo ran >>"$LEGION_E2E_CASE_RECEIPTS"
+exit $status

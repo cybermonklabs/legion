@@ -165,9 +165,10 @@ func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpt
 // proposed to an insert before it finds the row's conflict, and most references of an edited text stand unchanged. The
 // owner's lock, which every writer of a source's references holds, keeps a reference found here until the write ends.
 //
-// Every comparison of a text's links with those that stand is a `not in`: Postgres answers it from a hash table,
-// however many rows it expects. The generic plan of a prepared statement expects ten entries of an array parameter, and
-// may compare every pair of a `not exists`. A `not in` finds nothing beside a null, and no value compared here is null.
+// Every comparison of a text's links with those that stand is a `not in`: Postgres answers it from a hash table while
+// it expects the list to fit in work_mem, which takes some 55,000 links by default. The generic plan of a prepared
+// statement expects ten entries of an array parameter, and may compare every pair of a `not exists`. A `not in` finds
+// nothing beside a null, and no value compared here is null.
 const unheldReference = `
 	where (target.kind, target.id) not in (
 		select standing.to_kind, standing.to_id from refs standing

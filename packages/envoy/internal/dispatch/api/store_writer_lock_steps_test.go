@@ -946,16 +946,17 @@ func (r *storeWriterRig) approvalHandBack() storeWriter {
 }
 
 func (r *storeWriterRig) documentUpload() storeWriter {
+	object := objectNodeSteps("the document", "artifacts", "insert into artifacts (")[:2]
 	return storeWriter{
 		name: "storeArtifact creating a document", projectKeyShare: true,
-		steps: append(append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
-			objectNodeSteps("the document", "artifacts", "insert into artifacts (")[:2]...),
+		steps: []storeStep{
+			ownerLockStep(store.IssueOwner(r.issue)), object[0], givesItsKeys(object[1]),
 			newFenceStep(),
 			heldBlockNodesStep(),
 			blockRowsStep(),
 			eventAppendStep(),
-			blockTuplesStep(),
-		),
+			heldBlockTuplesStep(),
+		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			name := r.fresh("Lock steps upload")
 			return storeWriterRun{
@@ -1010,21 +1011,21 @@ func (r *storeWriterRig) issueCreate() storeWriter {
 				hold: holdTableWrites("graph_nodes"), at: nodeWriteStatement,
 				takes: []tableLock{{"graph_nodes", rowExclusiveMode}},
 			},
-			{
+			givesItsKeys(storeStep{
 				name: "the issue's row", order: projectionStep, names: nodes,
 				hold: holdTableWrites("issues"), at: "insert into issues (",
 				takes: []tableLock{{"issues", rowExclusiveMode}},
-			},
-			{
+			}),
+			givesItsKeys(storeStep{
 				name: "the spec's row", order: projectionStep, names: nodes,
 				hold: holdTableWrites("artifacts"), at: "insert into artifacts (",
 				takes: []tableLock{{"artifacts", rowExclusiveMode}},
-			},
+			}),
 			newFenceStep(),
 			heldBlockNodesStep(),
 			blockRowsStep(),
 			eventAppendStep(),
-			blockTuplesStep(),
+			heldBlockTuplesStep(),
 		},
 		ready: func(t *testing.T, ctx context.Context) storeWriterRun {
 			title := r.fresh("The lock steps of a created issue")
@@ -1150,6 +1151,24 @@ func blockTuplesStep() storeStep {
 	step := tupleAppendStep()
 	step.name = "the block index's tuple append"
 	step.fenced = true
+	return step
+}
+
+// heldBlockTuplesStep holds one tuple of the held block, because the insert of the document's row writes graph_tuples
+// first (givesItsKeys).
+func heldBlockTuplesStep() storeStep {
+	step := blockTuplesStep()
+	step.hold = func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun) {
+		t.Helper()
+		holdStateUnderTheNextEvents(t, ctx, holder, run.made.Kind, run.made.ID, run.made.State)
+	}
+	return step
+}
+
+// givesItsKeys is step for a row whose insert also updates the tuples that named its item before the item had a row: they
+// take their project from it. No event of this write causes those tuples, so they go before the event.
+func givesItsKeys(step storeStep) storeStep {
+	step.takes = append(step.takes, tableLock{"graph_tuples", rowExclusiveMode})
 	return step
 }
 

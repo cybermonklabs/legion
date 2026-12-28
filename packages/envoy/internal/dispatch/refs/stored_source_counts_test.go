@@ -272,7 +272,9 @@ func (c storedCountCase) reader() string {
 	return storedCountAuthor
 }
 
-func (w *storedCountWorld) require(when string, author, outsider int) {
+// require compares each count with author for a member of HUSH, with outsider for a person who is none, and with ownRun
+// for that person's count of a run that only another person may see. The runs that a person asked are no source for others.
+func (w *storedCountWorld) require(when string, author, outsider, ownRun int) {
 	w.t.Helper()
 	for _, c := range w.cases {
 		if got := w.count(w.t.Context(), c.reader(), c); got != author+c.beside {
@@ -280,7 +282,10 @@ func (w *storedCountWorld) require(when string, author, outsider int) {
 		}
 		want := outsider + c.beside
 		if c.ownRun {
-			want = 0
+			want = ownRun
+			if c.targetKind == graphstore.KindPerson {
+				want = 0
+			}
 		}
 		if got := w.count(w.t.Context(), storedCountOutsider, c); got != want {
 			w.t.Errorf("%s: %s counts %d of %s, want %d", when, storedCountOutsider, got, c, want)
@@ -312,35 +317,29 @@ func TestABacklinkCountLeavesOutEachHiddenSourceThatTheStoreAloneHolds(t *testin
 		}
 	})
 
-	w.require("while HUSH is private", 2, 1)
+	w.require("while HUSH is private", 2, 1, 0)
 	w.exec("take the authors off the list of HUSH", `delete from project_access where project_key = $1`, storedCountHidden)
-	w.require("after the authors left HUSH", 1, 1)
+	w.require("after the authors left HUSH", 1, 1, 0)
 	w.exec("make HUSH public", `update projects set visibility = 'public' where key = $1`, storedCountHidden)
-	w.require("while every project is public", 2, 2)
+	w.require("while every project is public", 2, 2, 2)
 	w.exec("make HUSH private again", `update projects set visibility = 'private' where key = $1`, storedCountHidden)
-	w.require("while HUSH is private again", 1, 1)
+	w.require("while HUSH is private again", 1, 1, 0)
 
-	unchecked := WithCountStatement(t.Context(), func(statement, _ string, _ []string, _ bool) string {
-		return strings.ReplaceAll(statement, ` and `+liveVisibleNodeOf(`r.from_kind`, `r.from_id`), "")
-	})
 	var every []string
 	for _, c := range w.cases {
 		every = append(every, c.String())
 	}
 	for _, control := range []struct {
 		name, change string
-		ctx          context.Context
 		want         []string
 	}{
-		{"without the check of the source", `select`, unchecked, nil},
-		{"without the check and the policies of graph_nodes", `alter table graph_nodes disable row level security`, unchecked, nil},
-		{"without the check and the policies of either table", `alter table graph_tuples disable row level security`, unchecked, every},
-		{"without the policies of either table", `select`, t.Context(), nil},
+		{"without the policies of graph_nodes", `alter table graph_nodes disable row level security`, nil},
+		{"without the policies of either table", `alter table graph_tuples disable row level security`, every},
 	} {
 		w.exec(control.name, control.change)
 		var hidden []string
 		for _, c := range w.cases {
-			switch got := w.count(control.ctx, c.reader(), c) - c.beside; got {
+			switch got := w.count(t.Context(), c.reader(), c) - c.beside; got {
 			case 1:
 			case 2:
 				hidden = append(hidden, c.String())

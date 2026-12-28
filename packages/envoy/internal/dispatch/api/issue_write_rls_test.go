@@ -15,8 +15,10 @@ import (
 
 	"github.com/google/uuid"
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -727,12 +729,44 @@ func TestIssueWriterVisibilityDoesNotChangeStoredInheritance(t *testing.T) {
 	}
 }
 
+// changesNamed counts the events of an answer that name each field as changed.
+func changesNamed(t *testing.T, body []byte) map[string]int {
+	t.Helper()
+	var answer any
+	if err := json.Unmarshal(body, &answer); err != nil {
+		t.Fatalf("decode %s: %v", body, err)
+	}
+	named := map[string]int{}
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case []any:
+			for _, member := range value {
+				walk(member)
+			}
+		case map[string]any:
+			if fields, listed := value["changed"].([]any); listed {
+				for _, field := range fields {
+					if name, text := field.(string); text {
+						named[name]++
+					}
+				}
+			}
+			for _, member := range value {
+				walk(member)
+			}
+		}
+	}
+	walk(answer)
+	return named
+}
+
 func TestALimitedMembersSaveKeepsThePrioritiesItDoesNotSee(t *testing.T) {
 	t.Parallel()
 	f := newAccessFixture(t, testServerOptions{})
 	f.project(t, "ADVSAVE")
 	seedMember(t, f.database, f.deps, accessRestricted, "restricted", "ADVSAVE")
-	goals := []string{"goal-above", "goal-first", "goal-second"}
+	goals := []string{"goal-above", "goal-first", "goal-second", "goal-third"}
 	for _, goal := range goals {
 		createTestPriority(t, f.handler, map[string]any{"id": goal, "title": "Title of " + goal}, accessOwner)
 	}
@@ -754,7 +788,7 @@ func TestALimitedMembersSaveKeepsThePrioritiesItDoesNotSee(t *testing.T) {
 	}
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
-			issue := create(t, "Work saved on "+version, map[string]any{"parent": parent, "advances": goals[1:]})
+			issue := create(t, "Work saved on "+version, map[string]any{"parent": parent, "advances": goals[1:3]})
 			path := "/api/" + version + "/issues/" + issue
 			read := func(t *testing.T, login string) model.Issue {
 				t.Helper()
@@ -763,8 +797,8 @@ func TestALimitedMembersSaveKeepsThePrioritiesItDoesNotSee(t *testing.T) {
 				return decodeBody[model.Issue](t, response)
 			}
 			before := read(t, accessRestricted)
-			if len(before.Advances) != 0 {
-				t.Fatalf("the limited member reads the priorities %v, want none", advanceEntries(before.Advances))
+			if len(before.Advances) != 0 || before.AdvancesRevision != 0 {
+				t.Fatalf("the limited member reads the priorities %v at revision %d, want none at 0", advanceEntries(before.Advances), before.AdvancesRevision)
 			}
 			renamed := "Renamed on " + version
 			saved := f.send(t, http.MethodPatch, path, map[string]any{
@@ -783,12 +817,58 @@ func TestALimitedMembersSaveKeepsThePrioritiesItDoesNotSee(t *testing.T) {
 					}
 				}
 			}
+			for what, target := range map[string]string{"the whole list": "", "a page of the list": "&limit=20"} {
+				listed := f.send(t, http.MethodGet, "/api/"+version+"/issues?project=ADVSAVE"+target, nil, accessRestricted)
+				requireTaken(t, "read "+what, listed, http.StatusOK)
+				requirePriorities(t, what, listed.Body.Bytes(), false)
+			}
+			if got := standing(t, f.database.Pool, issue); !slices.Equal(got, goals[1:3]) {
+				t.Errorf("after the limited member's first save the issue states %v, want %v", got, goals[1:3])
+			}
+			named := changesNamed(t, events.Body.Bytes())["advances"]
+			changed := f.send(t, http.MethodPatch, path, map[string]any{"advances": goals[1:]}, accessOwner)
+			requireTaken(t, "advance one more priority as the owner", changed, http.StatusOK)
+			events = f.send(t, http.MethodGet, path+"/events", nil, accessRestricted)
+			requireTaken(t, "read the change's event as the limited member", events, http.StatusOK)
+			if body := events.Body.String(); changesNamed(t, events.Body.Bytes())["advances"] != named+1 || strings.Contains(body, "goal-") {
+				t.Errorf("the limited member's events show no change of advances, or name a priority: %s", body)
+			}
+
+			// The next save is a plan's, which keeps what it changed for its reader and its undo.
+			renamed += " again"
+			answered := decodeBody[model.Issue](t, changed)
+			var kept *goingplan.Effect
+			plan := &goingRouteMutation{item: issue, fields: []string{"title", "advances"}, sequence: &answered.LastSeq,
+				keep: func(_ context.Context, _ pgx.Tx, effect *goingplan.Effect, _ int) error {
+					kept = effect
+					return nil
+				}}
+			request := newDispatchRequest(t, http.MethodPatch, path, map[string]any{
+				"title": renamed, "advances": []string{}, "advances_revision": before.AdvancesRevision,
+			}, accessRestricted)
+			again := httptest.NewRecorder()
+			f.handler.ServeHTTP(again, request.WithContext(context.WithValue(request.Context(), goingMutationKey{}, plan)))
+			requireTaken(t, "save the issue over a change of its priorities since the limited member read it", again, http.StatusOK)
+			if kept == nil || !slices.Equal(kept.Fields, []string{"title"}) || strings.Contains(string(goingValue(kept)), "goal-") {
+				t.Errorf("the plan keeps the effect %s, want a change of the title that names no priority", goingValue(kept))
+			}
 			after := read(t, accessOwner)
-			if got, want := advanceEntries(after.Advances), []string{"goal-above inherited", "goal-first own", "goal-second own"}; !slices.Equal(got, want) {
-				t.Errorf("after the limited member's save the issue advances %v, want %v", got, want)
+			if got, want := advanceEntries(after.Advances), []string{"goal-above inherited", "goal-first own", "goal-second own", "goal-third own"}; !slices.Equal(got, want) {
+				t.Errorf("after the limited member's saves the issue advances %v, want %v", got, want)
 			}
 			if got := standing(t, f.database.Pool, issue); !slices.Equal(got, goals[1:]) {
-				t.Errorf("after the limited member's save the issue states %v, want %v", got, goals[1:])
+				t.Errorf("after the limited member's saves the issue states %v, want %v", got, goals[1:])
+			}
+			promoted := "promoted-" + version + "@example.com"
+			seedMember(t, f.database, f.deps, promoted, "restricted", "ADVSAVE")
+			carried := read(t, promoted).AdvancesRevision
+			seedMember(t, f.database, f.deps, promoted, "full", "")
+			refused := f.send(t, http.MethodPatch, path, map[string]any{"advances": []string{}, "advances_revision": carried}, promoted)
+			if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "ADVANCES_REVISION") {
+				t.Errorf("a save read as a limited member and sent as a full one answers %d %s, want the 409 of its revision", refused.Code, refused.Body)
+			}
+			if got := standing(t, f.database.Pool, issue); !slices.Equal(got, goals[1:]) {
+				t.Errorf("after the refused save the issue states %v, want %v", got, goals[1:])
 			}
 
 			tx, err := f.database.Pool.Begin(t.Context())
@@ -802,6 +882,15 @@ func TestALimitedMembersSaveKeepsThePrioritiesItDoesNotSee(t *testing.T) {
 			}
 			if got := standing(t, tx, issue); len(got) != 0 {
 				t.Errorf("control, a save that retracts by the stored list leaves %v, want nothing", got)
+			}
+			if err := plan.keepIssue(t.Context(), nil, "field", after, before, http.StatusOK); err != nil {
+				t.Fatalf("control, keep the effect of the owner's read against the member's: %v", err)
+			}
+			if kept == nil || !slices.Contains(kept.Fields, "advances") || !strings.Contains(string(goingValue(kept)), goals[1]) {
+				t.Errorf("control, a plan that compares the owner's read keeps %+v, want a change of advances that names %s", kept, goals[1])
+			}
+			if err := refuseAdvancesRevision(nil, after.AdvancesRevision, &before.AdvancesRevision, nil); err == nil {
+				t.Errorf("control, a comparison of the limited member's revision %d with the issue's %d passes, want a refusal", before.AdvancesRevision, after.AdvancesRevision)
 			}
 		})
 	}

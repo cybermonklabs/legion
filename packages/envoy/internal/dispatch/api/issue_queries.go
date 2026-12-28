@@ -1825,6 +1825,9 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			missing = true
 			return nil
 		}
+		if hidesPriorities(ctx) {
+			issue.AdvancesRevision = 0
+		}
 		read.issue, read.progress = issue, progress
 		return err
 	})

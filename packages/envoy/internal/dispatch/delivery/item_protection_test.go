@@ -72,7 +72,7 @@ func TestReadGitHubItemUseClassifiesUnobservedLinkedNumbers(t *testing.T) {
 	if err := QueueObservedPullRequest(ctx, database.Pool, "acme/shared", 88); err != nil {
 		t.Fatalf("QueueObservedPullRequest repeat: %v", err)
 	}
-	queued, err := ListObservedUnreadPullRequests(ctx, database.Pool, 10, time.Now())
+	queued, err := ListObservedUnreadPullRequests(ctx, database.Pool, 10, time.Now(), false)
 	if err != nil {
 		t.Fatalf("ListObservedUnreadPullRequests: %v", err)
 	}
@@ -154,13 +154,13 @@ func TestReadPullRequestItemUsesKeepsBatchDecisionsAndTargetsAligned(t *testing.
 			name:     "known claims do not imply every project",
 			projects: []string{"HIDE", "PUB"},
 			want: []PullRequestItemUse{
-				{TargetProjectKeys: []string{"HIDE", "PUB"}},
-				{TargetProjectKeys: []string{"HIDE", "PUB"}},
+				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
 				{GitHubItemUse: GitHubItemUse{Hidden: true}},
 				{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
 				{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
 				{},
-				{TargetProjectKeys: []string{"HIDE", "PUB"}},
+				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
 			},
 		},
 		{
@@ -168,13 +168,13 @@ func TestReadPullRequestItemUsesKeepsBatchDecisionsAndTargetsAligned(t *testing.
 			projects:     []string{"HIDE", "PUB", "SEALED"},
 			everyProject: true,
 			want: []PullRequestItemUse{
-				{TargetProjectKeys: []string{"HIDE", "PUB"}},
-				{TargetProjectKeys: []string{"HIDE", "PUB"}},
-				{TargetProjectKeys: []string{store.EveryProjectTarget, "PUB"}},
+				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{TargetProjectKeys: []string{store.EveryProjectTarget, "PUB"}, Observed: true},
 				{TargetProjectKeys: []string{"PUB"}},
 				{TargetProjectKeys: []string{"HIDE", "PUB"}},
 				{},
-				{TargetProjectKeys: []string{"HIDE", "PUB"}},
+				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
 			},
 		},
 	} {
@@ -191,7 +191,7 @@ func TestReadPullRequestItemUsesKeepsBatchDecisionsAndTargetsAligned(t *testing.
 				t.Fatalf("batch returned %d answers, want %d in input order", len(got), len(tc.want))
 			}
 			for index, want := range tc.want {
-				if got[index].GitHubItemUse != want.GitHubItemUse || !slices.Equal(got[index].TargetProjectKeys, want.TargetProjectKeys) {
+				if got[index].GitHubItemUse != want.GitHubItemUse || !slices.Equal(got[index].TargetProjectKeys, want.TargetProjectKeys) || got[index].Observed != want.Observed {
 					t.Errorf("answer %d for %+v = %+v, want %+v", index, pulls[index], got[index], want)
 				}
 			}
@@ -363,8 +363,6 @@ func TestPullRequestItemAnswersUseCanonicalClaimsWithoutStoringThem(t *testing.T
 		viewerSource string
 		viewerOwn    bool
 		hidden       bool
-		// storedHidden is for a stored head alone, which holds no words of the body.
-		storedHidden bool
 		targets      []string
 	}{
 		{
@@ -398,7 +396,7 @@ func TestPullRequestItemAnswersUseCanonicalClaimsWithoutStoringThem(t *testing.T
 		},
 		{
 			name: "a complete unclaimed read stays unclaimed", branch: "work", commits: []string{"feat: work"},
-			viewerSource: "none", storedHidden: true,
+			viewerSource: "none",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -484,7 +482,7 @@ func TestPullRequestItemAnswersUseCanonicalClaimsWithoutStoringThem(t *testing.T
 				{[]string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true},
 			} {
 				want := PullRequestItemUse{TargetProjectKeys: tc.targets}
-				if (tc.hidden || tc.storedHidden) && !reader.every {
+				if tc.hidden && !reader.every {
 					want = PullRequestItemUse{GitHubItemUse: GitHubItemUse{Hidden: true}}
 				}
 				requireAnswerItemUse(t, readAnswerItemUse(t, rig, number, HeadAnswers{}, reader.projects, reader.every), want)

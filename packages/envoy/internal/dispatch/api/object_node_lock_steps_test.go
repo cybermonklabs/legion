@@ -299,21 +299,28 @@ const heldEventIDs = 64
 func holdGoneTupleUnderTheNextEvents(refKey *string) func(t *testing.T, ctx context.Context, holder pgx.Tx, run storeWriterRun) {
 	return func(t *testing.T, ctx context.Context, holder pgx.Tx, _ storeWriterRun) {
 		t.Helper()
-		var drawn int64
-		if err := holder.QueryRow(ctx, `select nextval(pg_get_serial_sequence('events', 'id'))`).Scan(&drawn); err != nil {
-			t.Fatalf("draw the next id of the events sequence: %v", err)
+		holdStateUnderTheNextEvents(t, ctx, holder, graphstore.KindArtifact, *refKey, graphstore.StateGone)
+	}
+}
+
+// holdStateUnderTheNextEvents holds the tuple that states state of the node under each of the next events, so a write
+// waits only where it appends that tuple, and not at an earlier statement that writes graph_tuples.
+func holdStateUnderTheNextEvents(t *testing.T, ctx context.Context, holder pgx.Tx, kind, id, state string) {
+	t.Helper()
+	var drawn int64
+	if err := holder.QueryRow(ctx, `select nextval(pg_get_serial_sequence('events', 'id'))`).Scan(&drawn); err != nil {
+		t.Fatalf("draw the next id of the events sequence: %v", err)
+	}
+	at := time.Now().UTC()
+	tuples := make([]graphstore.Tuple, heldEventIDs)
+	for index := range tuples {
+		tuples[index] = graphstore.Tuple{
+			FromKind: kind, FromID: id, Kind: graphstore.AttributeState,
+			ToKind: graphstore.KindValue, ToID: state,
+			At: at, Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: drawn + 1 + int64(index), Asserted: true,
 		}
-		at := time.Now().UTC()
-		tuples := make([]graphstore.Tuple, heldEventIDs)
-		for index := range tuples {
-			tuples[index] = graphstore.Tuple{
-				FromKind: graphstore.KindArtifact, FromID: *refKey, Kind: graphstore.AttributeState,
-				ToKind: graphstore.KindValue, ToID: graphstore.StateGone,
-				At: at, Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: drawn + 1 + int64(index), Asserted: true,
-			}
-		}
-		if err := graphstore.Write(ctx, holder, nil, tuples); err != nil {
-			t.Fatalf("hold the gone tuple of %s under events %d to %d: %v", *refKey, drawn+1, drawn+heldEventIDs, err)
-		}
+	}
+	if err := graphstore.Write(ctx, holder, nil, tuples); err != nil {
+		t.Fatalf("hold the %s tuple of %s %s under events %d to %d: %v", state, kind, id, drawn+1, drawn+heldEventIDs, err)
 	}
 }

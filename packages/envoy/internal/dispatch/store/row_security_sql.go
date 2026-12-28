@@ -21,10 +21,13 @@ type RowSecurityColumn struct {
 // RowSecurityViewer names SQL expressions yielding projects, full membership, and person parties.
 type RowSecurityViewer struct {
 	Projects string
-	Open     string
-	Parties  string
-	Person   string
-	Session  string
+	// ProjectRows is an optional query of the same projects as rows. Where a statement judges every row of a long table,
+	// PostgreSQL then hashes them once, and does not compare each row with the whole list. It serves target_project_keys.
+	ProjectRows string
+	Open        string
+	Parties     string
+	Person      string
+	Session     string
 	// ClosedRepositories and HiddenNamedRepositories yield, as text[], the repositories that the source rule closes to
 	// this viewer and those that a project hidden from it names. A table that takes the source rule needs both.
 	ClosedRepositories, HiddenNamedRepositories string
@@ -136,6 +139,9 @@ func rowSecurityTargetPredicate(target string, eachTarget bool, column func(stri
 	guard := target + " = '' or " + target + " = any((" + viewer.Projects + ")::text[])"
 	if eachTarget {
 		guard = target + " <@ (" + viewer.Projects + ")::text[]"
+		if viewer.ProjectRows != "" {
+			guard = "not exists (select from unnest(" + target + ") target(project) where target.project not in (" + viewer.ProjectRows + "))"
+		}
 	}
 	owners := "not " + column("target_owner_required") + " or (" + viewer.Open + ") or " + column("target_parties") + " && (" + viewer.Parties + ")::text[]"
 	return "((" + guard + ") or (" + target + " is null and (" + viewer.Open + "))) and ((" + owners + ") or (" + column("target_owner_required") + " is null and (" + viewer.Open + ")))"
