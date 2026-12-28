@@ -130,6 +130,7 @@ type bootConfig struct {
 	HoldDecisionsStep bool
 	// kept for one release: decisions-step
 	DecisionsStepInterval     time.Duration
+	VersionPassInterval       time.Duration
 	ArchitectureImportAtStart bool
 	DeliveryCommit            string
 	MergeBotFast              bool
@@ -172,6 +173,7 @@ type bootConfig struct {
 	RoleHolderWindows         roles.Windows
 	SearchFillOff             bool
 	TextTreeFillOff           bool
+	VersionPassOff            bool
 	SearchHedgeAfter          time.Duration
 	IssueStreamBound          time.Duration
 	SearchAddedIssues         bool

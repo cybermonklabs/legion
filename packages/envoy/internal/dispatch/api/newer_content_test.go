@@ -2,18 +2,26 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -86,6 +94,46 @@ func TestEveryRouteAnswersADocumentHoldingNewerContentAlike(t *testing.T) {
 			requireNewerContentWarnings(t, logs, len(messages))
 		})
 	}
+	t.Run("declared", func(t *testing.T) {
+		logs := &logtest.Recorder{}
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{logger: slog.New(logs), settle: time.Hour})
+		addVersionFormTable(t, database)
+		issue := createInteractionIssue(t, handler, "NEWER", "A version a newer build wrote", "The spec.\n")
+		owner := "/api/v1/issues/" + issue.Key
+		uploadDocument(t, handler, owner, "newer.md", "# Notes\n\nThe first text.\n")
+		document := uploadDocument(t, handler, owner, "newer.md", "# Notes\n\nThe second text.\n").Artifact
+		settleServed(t, served)
+		reads := pmdoc.SchemaVersion()
+		storeDeclaredVersion(t, database, document.ID, 2, declaredVariant{name: "an unknown element declaring a newer schema version", unknown: true, declares: reads + 1, newer: true})
+		cut := databaseCut(t, database)
+		declares := fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", reads+1, reads)
+		base := "/api/v1/artifacts/" + document.ID
+		messages := map[string]string{}
+		for target, response := range map[string]*httptest.ResponseRecorder{
+			"changes":                   dispatchRequest(t, handler, http.MethodGet, base+"/changes?from=1&to=2", nil, "alice"),
+			"version blocks":            dispatchRequest(t, handler, http.MethodGet, base+"/versions/2?blocks=true", nil, "alice"),
+			"v2 version blocks":         dispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID+"/versions/2?include=blocks", nil, "alice"),
+			"blocks at a cut":           dispatchRequest(t, handler, http.MethodGet, withAsOf(t, owner+"/artifacts/"+document.Slug+"/blocks", cut), nil, "alice"),
+			"text with blocks at a cut": textRead(t, handler, withAsOf(t, base+"/text?blocks=true", cut), false),
+		} {
+			answer := decodeBody[struct {
+				Code  string `json:"code"`
+				Error string `json:"error"`
+			}](t, response)
+			element, versions := strings.Index(answer.Error, docs.UnknownElementForTest), strings.Index(answer.Error, declares)
+			if response.Code != http.StatusConflict || answer.Code != "DOC_NEWER_CONTENT" || !strings.Contains(answer.Error, "Try again in one minute. Do not replace or rebuild the document") || element < 0 || versions < element {
+				t.Errorf("GET %s of a version declaring schema version %d: status=%d body=%s, want 409 DOC_NEWER_CONTENT naming %q and then %q", target, reads+1, response.Code, response.Body.String(), docs.UnknownElementForTest, declares)
+			}
+			messages[target] = answer.Error
+		}
+		first := messages["changes"]
+		for target, message := range messages {
+			if message != first {
+				t.Errorf("%s answered %q, the changes %q: want one message on every route", target, message, first)
+			}
+		}
+		requireNewerContentWarnings(t, logs, len(messages))
+	})
 }
 
 const newerContentWarning = "dispatch: API document holds an element this build cannot read"
@@ -123,6 +171,7 @@ func requireNewerContentWarnings(t *testing.T, logs *logtest.Recorder, least int
 //nolint:paralleltest // it replaces the default logger with logtest.SetDefault.
 func TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone(t *testing.T) {
 	const address = "person-7@example.com"
+	const footnoteWarning = "dispatch: parse a document's footnote definitions for its blocks' trees"
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
 	handler, database, deps := newTestServer(t, testServerOptions{})
@@ -148,7 +197,26 @@ func TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone(t *testing.T
 	if response.Code != http.StatusConflict || answer.Code != "DOC_NEWER_CONTENT" || !strings.Contains(answer.Error, address) {
 		t.Fatalf("/text: status=%d body=%s, want 409 DOC_NEWER_CONTENT quoting the callout's kind", response.Code, response.Body.String())
 	}
-	warned := 0
+
+	footnotes, declaredStore, declaredDeps := newTestServer(t, testServerOptions{settle: time.Hour, browserPeers: true})
+	createReferenceAPIProject(t, footnotes, "ENL")
+	declared := declaredIssue(t, footnotes, "ENL", ":::requirement{#r1}\n"+callsDefinedFootnote+"\n:::\n\n"+footnoteDefinedOutside)
+	requirement := refs.BlockRef("dispatch://"+declared.Key+"/spec", "r1")
+	if proposed := writeStateAs(t, footnotes, declared.Key, requirement, graphstore.StateProposed, "alice"); proposed.Code != http.StatusOK {
+		t.Fatalf("propose %s: status=%d body=%s", requirement, proposed.Code, proposed.Body.String())
+	}
+	peer := connectBrowserPeer(t, declaredDeps.Docs.(*docs.Service), declared.PrimaryArtifactID)
+	testcleanup.Add(t, peer.close)
+	if _, err := declaredStore.Pool.Exec(context.Background(), `
+		update artifact_versions set markdown = markdown || $2 where artifact_id = $1::uuid and number = 1`,
+		declared.PrimaryArtifactID, "\n:::callout{kind=\""+address+"\"}\nRegistered.\n:::\n"); err != nil {
+		t.Fatalf("store the callout in version 1 of %s's spec: %v", declared.Key, err)
+	}
+	storeDeclaredVersion(t, declaredStore, declared.PrimaryArtifactID, 1,
+		declaredVariant{name: "a callout kind declaring a newer schema version", declares: pmdoc.SchemaVersion() + 1, newer: true})
+	treeAt(t, footnotes, "/api/v1/references?"+url.Values{"to": {requirement}}.Encode(), "node.text_tree")
+
+	warned, footnoteRefusals := 0, 0
 	for _, record := range logs.Records() {
 		if strings.Contains(record.Message, address) {
 			t.Errorf("a log message holds the callout's kind: %q", record.Message)
@@ -166,9 +234,15 @@ func TestAnEnumValueThisBuildDoesNotListIsLoggedByItsAttributeAlone(t *testing.T
 			}
 			return true
 		})
+		if record.Message == footnoteWarning {
+			footnoteRefusals++
+		}
 	}
 	if warned == 0 {
 		t.Errorf("the log has no line %q naming the elements", newerContentWarning)
+	}
+	if footnoteRefusals == 0 {
+		t.Errorf("the log has no line %q: the read of the declared version's footnote definitions did not refuse it", footnoteWarning)
 	}
 }
 
