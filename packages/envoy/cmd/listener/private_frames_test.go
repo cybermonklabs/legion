@@ -527,6 +527,7 @@ func TestAPrivateProjectsRoleMessageThatNamesNoProjectItselfReachesOnlyAHolderWi
 		{name: "a holder with the project, on a literal *", projects: with, subject: "PRIV.*", ends: true, sentTo: []string{role}},
 		{name: "a literal * that the message's topic repeats", projects: with, subject: "PRIV.*", topic: contracts.RoleTopicPrefix + "PRIV.*", ends: true, sentTo: []string{"PRIV.*"}},
 		{name: "a literal * under the holder's own agent topic", projects: without, subject: "PRIV.*", topic: contracts.LegacyAgentSubject(privIntruder), ends: true},
+		{name: "a literal * whose topic names a project's own role", projects: with, subject: "PRIV.*", topic: contracts.RoleTopicPrefix + "PRIV." + privRole, ends: true, sentTo: []string{privRole}},
 		{name: "a literal > under an event's topic", projects: without, subject: "PRIV.>", topic: privEvent, ends: true},
 		{name: "a literal * under a forward's dedupe key", projects: without, subject: "PRIV.*", key: roleForwardDedupePrefix + "forged", ends: true},
 	} {
