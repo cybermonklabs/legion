@@ -316,7 +316,7 @@ func (r *seamRig) restart() {
 
 func (r *seamRig) restore(c Claim) {
 	r.t.Helper()
-	if err := r.h.store.PutClaim(context.Background(), c); err != nil {
+	if _, err := r.h.store.PutClaim(context.Background(), c); err != nil {
 		r.t.Fatalf("seed stored claim: %v", err)
 	}
 	r.restart()

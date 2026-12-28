@@ -304,6 +304,12 @@ func edgeVerdictFrames(t *testing.T) map[string]string {
 			{Kind: "issue", ID: "PRIV-3"}, {Kind: "issue", ID: "ALPHA-2"},
 		}},
 	}), alpha("issue.created"), "", "")
+	for _, issue := range []struct{ project, parent string }{{"PRIV", "INFRA-2"}, {"INFRA", "PRIV-2"}} {
+		key, parent := issue.project+"-1", issue.parent
+		frames["issue.updated on "+key+", naming its parent "+parent] = routedFrame(t, frameIssueEvent(issue.project, "issue.updated", model.IssueEventPayload{
+			Issue: model.Issue{Key: key, Title: "The session's issue", Status: "todo", Parent: &parent},
+		}), own, "", "")
+	}
 	statusActor := model.Actor{Kind: "system", ID: contracts.DispatchStatusCommentActor}
 	for _, author := range []model.Actor{statusActor, framePerson} {
 		event := frameIssueEvent("ALPHA", "comment.created", model.CommentEventPayload{

@@ -43,6 +43,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 	t.Parallel()
 
 	t.Run("(2) no takeover, the holder continues: it receives each once", func(t *testing.T) {
+		t.Parallel()
 		relayClock := clocktest.New(time.Now())
 		rig := newListenerRig(t, nil, func(relays *sessionRelays) {
 			relays.clock = relayClock

@@ -67,12 +67,16 @@ func (n *settleNotices) connected() {
 	}
 }
 
-func (s *server) awaitRelayOutcome(
-	ctx context.Context, write deliveryWrite, intents []string, read func(context.Context) (bool, error),
-) {
+func (s *server) runAfterDeliveryCommit(ctx context.Context, write deliveryWrite) {
 	if s.afterDeliveryCommit != nil {
 		s.afterDeliveryCommit(ctx, write)
 	}
+}
+
+func (s *server) awaitRelayOutcome(
+	ctx context.Context, write deliveryWrite, intents []string, read func(context.Context) (bool, error),
+) {
+	s.runAfterDeliveryCommit(ctx, write)
 	if s.settleNotices == nil || len(intents) == 0 || ctx.Err() != nil {
 		return
 	}

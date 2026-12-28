@@ -63,13 +63,10 @@
 ["TestAKeptCopyEndDoesNotReportAnotherListenersCursor"]	270
 ["TestAKeptCopyEndReportsAStoredCursorAfterItsAckIsLost"]	270
 ["TestAKeptCopyItsDrainNeverForwardedStillReachesTheRolesHolder"]	270
-["TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey"]	270
 ["TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep"]	270
-["TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey"]	270
 ["TestAKeptCopyThatEndsTellingNoOneIsLoggedAtError"]	270
 ["TestAKeptLaneGuardStopsWaitingWhenTheHandoversContextEnds"]	270
 ["TestAKeptRoleCopyIsForwardedOrReturned"]	270
-["TestAKeyWithEscapesNamesAFieldAsEncodingJSONReadsIt"]	270
 ["TestALaterConnectBegunNearTheCredentialBoundKeepsMainsTenTries"]	270
 ["TestALeftOutSetIsReducedOncePerSessionAndRow"]	270
 ["TestALegionAgentRegistryWhoseFirstOpenFailsServesOnceItsRetryOpensIt"]	270
@@ -320,7 +317,6 @@
 ["TestDeleteSessionHandler_RejectsOtherMethods"]	270
 ["TestDependencyHealthStatus"]	270
 ["TestDescribeListenerAPIAuth"]	270
-["TestDispatchRefusesABroadcastWhenASessionReadDoesNotAnswer"]	270
 ["TestDurableConsumerRestart"]	270
 ["TestDuringTheMoveTwoListenersStoreOneWakeOnEachSubject"]	270
 ["TestEachActReadsTheRecordInBothDirections"]	270
@@ -457,7 +453,6 @@
 ["TestSessionConsumerResumePointBelowTheStreamsFirstSequenceIsAnsweredAGap"]	270
 ["TestSessionConsumerResumePointOfTheCurrentStreamSeedsTheNewConsumer"]	270
 ["TestSessionConsumerRoleClaimKeepsConsumerDelivery"]	270
-["TestSessionConsumerUnreachableSessionPausesAndSendsAgainAfterItsBackoff"]	270
 ["TestSessionConsumerWithoutTheGrantProbesItOncePerTenMinutes"]	270
 ["TestSessionEntryFromSubscribe_CarriesHost"]	270
 ["TestSessionEntryFromSubscribe_CarriesSelfSubscribedFlag"]	270
@@ -500,7 +495,6 @@
 ["TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt"]	270
 ["TestTheEdgeAndTheRelayReadAFramesFieldsAlike"]	270
 ["TestTheEdgeRefusesToStartWithoutTheStream"]	270
-["TestTheEnvelopeReadTakesAWholeNumberAndNoStringHoldingOne"]	270
 ["TestTheFanoutRecordsARecipientItCannotReachBeforeItsException"]	270
 ["TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt"]	270
 ["TestTheGrantGuardRefusesARelaunchedProcessOnlyUntilItsPredecessorsLastFailureAges"]	270
@@ -538,7 +532,6 @@
 ["TestTheRoleLaneKeepsAMessageForAClaimTheRestartGraceRetained"]	270
 ["TestTheRoleLookupAnswersTheProcessTheHoldersClaimNames"]	270
 ["TestTheRoleLookupOfALapsedClaimThatNamesNoProcessLeavesTheFieldOut"]	270
-["TestTheRoleReadRefusesWhatJSONParseRefusesAtTheTopLevel"]	270
 ["TestTheRouteLabelIsAPatternNeverAPath"]	270
 ["TestTheRouteLabelStaysBoundedForUnusualRequests"]	270
 ["TestTheSelfHealthProbeReportsALostDurableBeforeARefusedRoleLaneAndStillSendsTheLane"]	270

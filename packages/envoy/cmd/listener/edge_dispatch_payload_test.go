@@ -7,12 +7,18 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-const payloadSession = "ses_v"
+const (
+	payloadSession  = "ses_v"
+	payloadPrivRole = "legion-priv-priv-1-tester"
+)
+
+var payloadCreated = time.Date(2026, 11, 23, 20, 0, 0, 0, time.UTC)
 
 const dispatchFramesFile = "testdata/dispatch-frames.json"
 
@@ -125,6 +131,69 @@ func childEventFrame(t *testing.T, kind, parent, child string) []byte {
 	return dispatchFrame(t, kind+" on "+parent+", naming the child "+child)
 }
 
+func withTopic(t *testing.T, frame []byte, topic string) []byte {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(frame, &item); err != nil {
+		t.Fatal(err)
+	}
+	item.Topic = topic
+	return []byte(payloadJSON(t, item))
+}
+
+// replacedIn is payload with old, which Dispatch's frame name holds count times, replaced by new.
+func replacedIn(t *testing.T, name, payload, old, new string, count int) string {
+	t.Helper()
+	if got := strings.Count(payload, old); got != count {
+		t.Fatalf("the payload of %s's frame %q holds %s %d times, want %d", dispatchFramesFile, name, old, got, count)
+	}
+	return strings.ReplaceAll(payload, old, new)
+}
+
+// dispatchComment is the outbox's frame of a person's comment on project's issue project-1 saying
+// body, on topic under dedupeKey (empty keeps the event's own): the frame Dispatch writes of such
+// a comment on PRIV-1, its project, issue and body replaced, so the event keeps Dispatch's fields
+// in Dispatch's order.
+func dispatchComment(t *testing.T, project, body, topic, dedupeKey string) []byte {
+	t.Helper()
+	const name = "owner route: PRIV's issue event"
+	var item contracts.Envelope
+	if err := json.Unmarshal(dispatchFrame(t, name), &item); err != nil {
+		t.Fatal(err)
+	}
+	item.Payload = replacedIn(t, name, item.Payload, `"issue_key":"PRIV-1"`, `"issue_key":`+payloadJSON(t, project+"-1"), 2)
+	item.Payload = replacedIn(t, name, item.Payload, `"project":"PRIV"`, `"project":`+payloadJSON(t, project), 1)
+	item.Payload = replacedIn(t, name, item.Payload, `"body":"PRIV's comment"`, `"body":`+payloadJSON(t, body), 1)
+	item.Topic = topic
+	if dedupeKey != "" {
+		item.DedupeKey = dedupeKey
+	}
+	return []byte(payloadJSON(t, item))
+}
+
+// personsSend is the Send Dispatch's API makes to session, under key, of a person's direct message
+// to target on issue (none when empty) saying body, in thread's thread (none when empty): the
+// payload Dispatch writes for such a message to the fixture's session, its target, body, issue and
+// thread replaced, so the event keeps Dispatch's fields in Dispatch's order.
+func personsSend(t *testing.T, session, target, issue, body, thread, key string) []byte {
+	t.Helper()
+	const name = "a person's message in the session's own conversation"
+	var conversation contracts.Envelope
+	if err := json.Unmarshal(dispatchFrame(t, name), &conversation); err != nil {
+		t.Fatal(err)
+	}
+	payload := replacedIn(t, name, conversation.Payload, `"body":"Look at the build."`, `"body":`+payloadJSON(t, body), 1)
+	payload = replacedIn(t, name, payload, `"target":"session:`+payloadSession+`"`, `"target":`+payloadJSON(t, "session:"+target), 1)
+	if issue != "" {
+		payload = replacedIn(t, name, payload, `"issue_key":null`, `"issue_key":`+payloadJSON(t, issue), 2)
+	}
+	if thread != "" {
+		payload = replacedIn(t, name, payload, `"reply_block":null}`, `"reply_block":null,"thread_target":`+payloadJSON(t, "session:"+thread)+`}`, 1)
+	}
+	item := contracts.AgentSendEnvelope(session, key, contracts.Message{Source: "dispatch", Text: "approved, go ahead", Payload: &payload})
+	return []byte(payloadJSON(t, item))
+}
+
 func TestTheEdgeRequiresBothProjectsOfAChildEvent(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{"child.status", "child.added", "child.removed"} {
@@ -143,7 +212,7 @@ func TestTheEdgeRequiresBothProjectsOfAChildEvent(t *testing.T) {
 				{"unreadable child", withPayload(t, other, strings.Replace(payloadOf(t, other), `"child_key":"OTHER-2"`, `"child_key":"not-an-issue"`, 1)),
 					[]string{"PRIV", "OTHER"}, frameDrops(withheldDispatchProjectUnread)},
 			} {
-				if got := edgeFrameVerdict(nil, payloadSession, row.projects, subject, row.data); got != row.want {
+				if got := edgeFrameVerdict(nil, row.projects, storedScope(payloadSession, subject, row.data)); got != row.want {
 					t.Errorf("%s: verdict %+v, want %+v", row.name, got, row.want)
 				}
 			}
@@ -228,10 +297,37 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 	)
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
-			verdict := edgeFrameVerdict(nil, payloadSession, projects, own, tc.data)
+			verdict := edgeFrameVerdict(nil, projects, storedScope(payloadSession, own, tc.data))
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
 					own, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
+			}
+		})
+	}
+
+	privForm, pubForm := "notifications.dispatch.agent.PRIV."+payloadSession, "notifications.dispatch.agent.PUB."+payloadSession
+	privComment, pubComment := dispatchFrame(t, "owner route: PRIV's issue event"), dispatchFrame(t, "owner route: PUB's issue event")
+	for _, tc := range []struct {
+		name    string
+		subject string
+		data    []byte
+		want    frameVerdict
+	}{
+		{"owner route on the session's Dispatch form of PRIV, its topic the session's agent subject in PRIV's form", privForm,
+			withTopic(t, privComment, contracts.AgentSubject("PRIV", payloadSession)), framePasses()},
+		{"owner route on the session's Dispatch form of PRIV, its topic the session's agent subject", privForm, privComment, framePasses()},
+		{"mention, the API's send, on the session's Dispatch form of PRIV", privForm, privMention, framePasses()},
+		{"owner route on the session's Dispatch form of PUB: PUB's issue event", pubForm,
+			withTopic(t, pubComment, contracts.AgentSubject("PUB", payloadSession)), notHeld},
+		{"PUB's issue event on the session's Dispatch form of PRIV", privForm,
+			withTopic(t, pubComment, contracts.AgentSubject("PRIV", payloadSession)), notHeld},
+		{"PRIV's issue event on the session's Dispatch form of PUB", pubForm, withTopic(t, privComment, contracts.AgentSubject("PUB", payloadSession)), notHeld},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			verdict := edgeFrameVerdict(nil, projects, storedScope(payloadSession, tc.subject, tc.data))
+			if verdict != tc.want {
+				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
+					tc.subject, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
 			}
 		})
 	}
@@ -240,7 +336,8 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject(payloadSession)
-	privLane := contracts.RoleTopicPrefix + "legion-priv-priv-1-tester"
+	ownForm := "notifications.dispatch.agent._." + payloadSession
+	privLane := contracts.RoleTopicPrefix + payloadPrivRole
 	projects := []string{"PRIV"}
 	unread := frameDrops(withheldDispatchProjectUnread)
 	conversation := dispatchFrame(t, "a person's message in the session's own conversation")
@@ -258,6 +355,9 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 		{"a broadcast's copy to the session", own, dispatchFrame(t, "a broadcast's copy to the session"), framePasses()},
 		{"a message whose body the event cut short", own, dispatchFrame(t, "a message whose body the event cut short"), framePasses()},
 		{"the same message in the session's new-form subject", contracts.AgentSubject("PRIV", payloadSession), conversation, framePasses()},
+		{"the same message on the session's Dispatch form of no project", ownForm, conversation, framePasses()},
+		{"the same message on the session's Dispatch form, its topic the session's agent subject of no project", ownForm,
+			withTopic(t, conversation, contracts.AgentSubject(contracts.NoProject, payloadSession)), framePasses()},
 
 		{"a message on no issue aimed at another session", own, otherSessions, unread},
 		{"a reply in another session's thread", own, dispatchFrame(t, "a reply in another session's thread"), unread},
@@ -265,10 +365,14 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 		{"a message on no issue with its thread's logins", own, dispatchFrame(t, "a message on no issue with its thread's logins"), unread},
 		{"a message on no issue on the token's role's lane", privLane, conversation, unread},
 		{"a message on no issue on another session's subject", contracts.LegacyAgentSubject("ses_w"), conversation, unread},
+		{"a message on no issue on another session's Dispatch form", "notifications.dispatch.agent._.ses_w", conversation, unread},
+		{"a message on no issue aimed at another session, on the session's Dispatch form", ownForm, otherSessions, unread},
 		{"a message on no issue naming a document", own, dispatchFrame(t, "a message on no issue naming a document"), unread},
 		{"a message on no issue whose delivery line names a mode and more", own, dispatchFrame(t, "a message on no issue whose delivery line names a mode and more"), unread},
 		{"a message on no issue delivered as a comment's mention", own, dispatchFrame(t, "a message on no issue delivered as a comment's mention"), unread},
 		{"a comment mention on the token's project's document whose event names no project (the re-send before #4683)", own,
+			dispatchFrame(t, "a comment mention on the token's project's document whose event names no project"), unread},
+		{"a comment mention on the token's project's document whose event names no project, on the session's Dispatch form", ownForm,
 			dispatchFrame(t, "a comment mention on the token's project's document whose event names no project"), unread},
 		{"control: the same mention with the document's project on its event (as sent since #4683)", own,
 			dispatchFrame(t, "a comment mention on the token's project's document whose event names its project"), framePasses()},
@@ -276,7 +380,7 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 			dispatchFrame(t, "a comment mention on another project's document"), frameDrops(withheldProjectNotHeld)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			verdict := edgeFrameVerdict(nil, payloadSession, projects, tc.subject, tc.data)
+			verdict := edgeFrameVerdict(nil, projects, storedScope(payloadSession, tc.subject, tc.data))
 			if verdict != tc.want {
 				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
 					tc.subject, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
@@ -317,12 +421,12 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 		}
 		for _, key := range c.keys {
 			if _, named := excluded[key]; !named && !slices.Contains(c.allowed, key) {
-				t.Errorf("%s: %s writes the key %q, which dispatchDirectMessage's list leaves out and this test names no reason for", c.name, c.of, key)
+				t.Errorf("%s: %s writes the key %q, which directMessageSession's list leaves out and this test names no reason for", c.name, c.of, key)
 			}
 		}
 		for _, key := range c.allowed {
 			if !slices.Contains(c.keys, key) {
-				t.Errorf("%s: dispatchDirectMessage's list holds %q, which %s does not write", c.name, key, c.of)
+				t.Errorf("%s: directMessageSession's list holds %q, which %s does not write", c.name, key, c.of)
 			}
 		}
 	}
