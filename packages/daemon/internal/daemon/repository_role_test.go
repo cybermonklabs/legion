@@ -286,6 +286,32 @@ func TestABranchMovedBetweenTwoLaunchesIsReadAtEachCommit(t *testing.T) {
 	assertRoleFileLines(t, roleLogLines(&logs, "INFO"), roleFileLine{role: claim.RoleImplementer, commit: mainHead}, roleFileLine{role: claim.RoleImplementer, commit: movedHead})
 }
 
+func TestAPushThatDeletesARoleFileGivesTheNextLaunchNoFile(t *testing.T) {
+	t.Parallel()
+	const path = "/repos/acme/widgets/contents/.legion/roles/implementer.md"
+	const before = "Rules before the push.\n"
+	github := newRoleFileGitHub(t, map[string]string{path + "@" + mainHead: before})
+	var logs bytes.Buffer
+	files := newTestRoleFiles(github, nil, &logs)
+	widgets := ghrepo.MustParse("acme/widgets")
+	ctx := context.Background()
+
+	if role, err := files.read(ctx, widgets, "main", claim.RoleImplementer); err != nil || role.Text != before {
+		t.Fatalf("read before the push = %q, %v; want the file at %s", role.Text, err, mainHead)
+	}
+	github.moveBranch("main", movedHead)
+	if role, err := files.read(ctx, widgets, "main", claim.RoleImplementer); err != nil || role.Text != "" {
+		t.Fatalf("read after deletion = %q, %v; want no role file at %s", role.Text, err, movedHead)
+	}
+	var refs []string
+	for _, read := range github.contentsReads() {
+		refs = append(refs, read.ref)
+	}
+	if !slices.Equal(refs, []string{mainHead, movedHead}) {
+		t.Fatalf("the two launches read the file at %q; want [%s %s]", refs, mainHead, movedHead)
+	}
+}
+
 func TestAFailedRoleFileReadKeepsTheLastGoodCopy(t *testing.T) {
 	t.Parallel()
 	const merger = "Merge with a merge commit.\n"
