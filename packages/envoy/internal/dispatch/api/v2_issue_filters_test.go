@@ -1715,7 +1715,8 @@ func TestEachV2IssueFilterReadsOnlyItsOwnRowsOnProduction(t *testing.T) {
 // the 404 and the negative control. Its parts 2 to 22 read the rows, each on a corpus of its own. A
 // row's reads, one for each credential, are dealt to the parts in turn (v2InventoryRowParts), since
 // the reads of one row can take as long as those of a hundred others, so that none reaches Bazel's
-// 60 s case cap.
+// 60 s case cap. The number of parts is odd, since the first and third of a row's eight readers read
+// the most, and an even number deals both to the same parts row after row.
 func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T) {
 	t.Parallel()
 	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 0)
@@ -1826,8 +1827,6 @@ func TestEveryV2IssueListAnswersOnlyTheIssuesItsReaderMayReadPart22(t *testing.T
 	everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t, 21)
 }
 
-// An odd number of parts, since the first and third of a row's eight readers read the most, and an
-// even one deals both to the same parts row after row.
 const v2InventoryRowParts = 21
 
 func everyV2IssueListAnswersOnlyTheIssuesItsReaderMayRead(t *testing.T, part int) {
