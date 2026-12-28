@@ -119,7 +119,13 @@ func (k *keptServers) readEach(reads []keptRead) [][]byte {
 			responses[index] = dispatchRequest(k.t, read.handler, http.MethodGet, read.target, nil, read.login)
 		})
 	}
-	testwait.Returns(k.t, "the reads", group.Wait)
+	var logins []string
+	for _, read := range reads {
+		if !slices.Contains(logins, read.login) {
+			logins = append(logins, read.login)
+		}
+	}
+	testwait.Returns(k.t, "the reads as "+strings.Join(logins, " and "), group.Wait)
 	bodies := make([][]byte, len(reads))
 	for index, response := range responses {
 		if response.Code != http.StatusOK {
@@ -234,16 +240,27 @@ func (k *keptServers) requireListStored(stored string, asks, lists []string, whe
 	k.t.Helper()
 	k.asWorker(`update backlink_counts set count = count + 100 where target_kind = 'ask' and target_id = $1`, stored)
 	defer k.asWorker(`update backlink_counts set count = count - 100 where target_kind = 'ask' and target_id = $1`, stored)
+	logins := []string{"alice", "bob"}
+	var reads []keptRead
+	for _, login := range logins {
+		for _, handler := range k.handlers {
+			for _, target := range lists {
+				reads = append(reads, keptRead{handler, target, login})
+			}
+		}
+	}
+	bodies := k.readEach(reads)
 	var differs []string
-	for _, login := range []string{"alice", "bob"} {
+	for _, login := range logins {
 		want, err := refs.BacklinkCounts(k.t.Context(), k.database.Pool, model.Actor{Kind: "user", ID: login}, "ask", asks, refs.AskBacklinkExclusions)
 		if err != nil {
 			k.t.Fatal(err)
 		}
 		want[stored] += 100
-		for server, handler := range k.handlers {
+		for server := range k.handlers {
 			for _, target := range lists {
-				listed := listedCounts(k.t, k.read(handler, target, login), asks)
+				listed := listedCounts(k.t, bodies[0], asks)
+				bodies = bodies[1:]
 				for _, ask := range asks {
 					counts := listed[ask]
 					if len(counts) == 0 || slices.ContainsFunc(counts, func(count int) bool { return count != want[ask] }) {
@@ -291,8 +308,12 @@ func (k *keptServers) requireStored(ask, when string) {
 	was := askReadCount(k.t, k.read(k.handlers[0], "/api/v1/asks/"+ask, "alice"))
 	k.asWorker(`update backlink_counts set count = count + 100 where target_kind = 'ask' and target_id = $1`, ask)
 	defer k.asWorker(`update backlink_counts set count = count - 100 where target_kind = 'ask' and target_id = $1`, ask)
+	reads := make([]keptRead, len(k.handlers))
 	for server, handler := range k.handlers {
-		if count := askReadCount(k.t, k.read(handler, "/api/v1/asks/"+ask, "alice")); count == nil || *count != *was+100 {
+		reads[server] = keptRead{handler, "/api/v1/asks/" + ask, "alice"}
+	}
+	for server, body := range k.readEach(reads) {
+		if count := askReadCount(k.t, body); count == nil || *count != *was+100 {
 			k.t.Fatalf("%s, server %d's ask read does not answer the stored count: it counts %v with the count set 100 above %d",
 				when, server+1, count, *was)
 		}
