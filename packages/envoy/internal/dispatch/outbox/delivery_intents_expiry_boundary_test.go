@@ -269,20 +269,28 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 // A message meant only for a session running now - one that asks for it with connected_only, or a
 // typed model or thinking switch, which carries no mark - is not sent once a day has passed since
 // its write, though no relay tried it: it settles failed, naming those 24 hours. An ordinary
-// message as old beside them is still inside its window and is sent.
+// message as old beside them is still inside its window and is sent. So is a message with
+// connected_only whose attempt an older build left as long ago: its day counts from its adoption.
 func TestAMessageForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 	t.Parallel()
 	for _, published := range []bool{false, true} {
 		t.Run(fmt.Sprintf("events published before the outbox runs: %t", published), func(t *testing.T) {
 			t.Parallel()
-			const markedSession, modelSession, effortSession, ordinarySession = "s-marked", "s-model", "s-effort", "s-ordinary"
+			const (
+				markedSession, modelSession, effortSession = "s-marked", "s-model", "s-effort"
+				ordinarySession, leftSession               = "s-ordinary", "s-left"
+			)
 			listener := newStandInListener(t, map[string]string{
 				markedSession: answersStored, modelSession: answersStored, effortSession: answersStored, ordinarySession: answersStored,
+				leftSession: answersStored,
 			}, nil)
 			rig := newRelayRig(t, listener)
-			marked := createdID(t, "the message for a running session", dispatchAs(t, rig.handler, http.MethodPost,
-				"/api/v1/agents/"+markedSession+"/messages",
-				map[string]any{"body": "Only if you are running now.", "delivery": "steer", "connected_only": true}))
+			connectedOnly := func(session string) string {
+				return createdID(t, "the message for a running session", dispatchAs(t, rig.handler, http.MethodPost,
+					"/api/v1/agents/"+session+"/messages",
+					map[string]any{"body": "Only if you are running now.", "delivery": "steer", "connected_only": true}))
+			}
+			marked, left := connectedOnly(markedSession), connectedOnly(leftSession)
 			modelSwitch := rig.directMessage(t, modelSession, "/model claude-opus")
 			effortSwitch := rig.directMessage(t, effortSession, "/effort high")
 			ordinary := rig.directMessage(t, ordinarySession, "An ordinary message.")
@@ -302,8 +310,23 @@ func TestAMessageForARunningSessionIsNotSentAfterItsFirstDay(t *testing.T) {
 					}
 				}
 			}
+			execOne(t, rig, "take away the intent that an older build does not write",
+				`delete from delivery_intents where id = $1`, requireCommittedIntents(t, rig.database, left, 1)[0].ID)
+			execOne(t, rig, "age the attempt that an older build left", `
+				update message_deliveries set created_at = now() - interval '30 hours', claimed_at = now() - interval '30 hours'
+				where message_id = $1`, left)
 			t.Cleanup(runOn(t, New(rig.deps(t))))
 
+			adopted := testwait.Until(t, "the outbox to adopt the attempt that an older build left", func() (model.DeliveryIntent, bool) {
+				intents := intentsOfPost(t, rig.database, left)
+				if len(intents) == 0 {
+					return model.DeliveryIntent{}, false
+				}
+				return intents[0], true
+			})
+			if got, sends := awaitIntentSettled(t, rig.database, adopted.ID), listener.sendsUnder(adopted.DedupeID); len(sends) != 1 || got.State != model.IntentSent {
+				t.Errorf("the message with connected_only that an older build left 30 hours ago: sends = %v, intent = %+v; want one send", sends, got)
+			}
 			got := awaitIntentSettled(t, rig.database, intents[3].ID)
 			if sends := listener.sendsUnder(intents[3].DedupeID); len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent {
 				t.Errorf("the ordinary message 30 hours old: sends = %v, intent = %+v; want one stored send", sends, got)
