@@ -769,9 +769,11 @@ func privateRowsSeen(t *testing.T, store *telemetrytest.Store) int {
 // record in the public views and reads nothing of PV and nothing of the row of no project there;
 // and events.bus_freshness counts, for the dispatch lane, PB's rows alone, with PB's newest
 // written_at, though PV's rows were written later. An event of PB's issue whose reason was given on
-// an issue of PV is left out, and one whose reason was given on an issue of PB is not. Control:
-// dispatch_events_public rewritten without its visibility filter shows legion_reader PV's rows, so
-// the private check can fail.
+// an issue of PV is left out, and one whose reason was given on an issue of PB is not.
+// legion_reader's own condition runs on no row left out: a cast that fails on the private reason
+// alone fails on nothing. Controls: with the view's rule in WHERE that cast prints the reason in its
+// error; and dispatch_events_public rewritten without its visibility filter shows legion_reader PV's
+// rows, so the private check can fail.
 func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	store := migratedStore(t)
 	issue := map[string]any{"changed": []string{"status"}, "status": "in_progress"}
@@ -834,6 +836,18 @@ func TestAPrivateProjectsRowsReachNoViewLegionReaderReads(t *testing.T) {
 	if seen := store.Query(t, telemetrytest.Reader, fmt.Sprintf(moves, "dispatch_events_public")); seen != "9105,9106,9107" {
 		t.Errorf("legion_reader reads events %s of PB-1, want 9105,9106,9107: 9103 and 9104 carry a reason given on private PV-1", seen)
 	}
+	castPrivateReason := func() error {
+		_, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events.dispatch_events_public WHERE toUInt32(if(position(JSONExtractString(payload, 'reason'), 'private') > 0, JSONExtractString(payload, 'reason'), '0')) = 1")
+		return err
+	}
+	if err := castPrivateReason(); err != nil {
+		t.Errorf("legion_reader's cast ran on a reason that dispatch_events_public leaves out: %v", err)
+	}
+	restore := changedView(t, store, "dispatch_events_public", "PREWHERE ", "WHERE ")
+	if err := castPrivateReason(); err == nil || !strings.Contains(err.Error(), "private words") {
+		t.Errorf("control: with dispatch_events_public's rule in WHERE, legion_reader's cast answers %v, want an error that prints the private reason", err)
+	}
+	restore()
 
 	// The freshness of the dispatch lane, as legion_reader reads it, is PB's rows alone, without
 	// the two whose reason was given on PV-1.
