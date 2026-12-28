@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -929,7 +930,7 @@ func TestAnEdgeRegistrationRelaysTheBrokersRetryAfter(t *testing.T) {
 			const sessionID = "ses_edge_retry_after"
 			rig.repositories.replay(keySetOutage(t, row.retryAfter))
 			recorder := rig.subscribe(t, rig.personToken(sessionID, "PRIV"), sessionID, "notifications.github.acme.pub.>")
-			requireEdgeRefusal(t, recorder, http.StatusServiceUnavailable, edgeRepositoriesUnknown, "a registration naming acme/pub while the broker answers 503 asking "+row.retryAfter+" s")
+			requireEdgeRefusal(t, recorder, http.StatusServiceUnavailable, refusal.RepositoriesUnknown.String(), "a registration naming acme/pub while the broker answers 503 asking "+row.retryAfter+" s")
 			if got := recorder.Header().Get("Retry-After"); got != row.retryAfter {
 				t.Fatalf("the registration's 503 carries Retry-After %q, want the broker's %s", got, row.retryAfter)
 			}
