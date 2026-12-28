@@ -129,6 +129,11 @@ filegroup(
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
 )
+""",
+    integrity = "sha512-WJczOn6JnLW3N5o+W0ZfmC71CkUkgAIk4rlEsLpTAJsj/XOXYQbBu/Sv8u55B1HvQMxqiJoQSS8ZJlb4R3n3Jw==",
+    strip_prefix = "package",
+    urls = ["https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-16.12.1.tgz"],
+)
 
 http_archive(
     name = "pi_envoy_33_9_0",
@@ -141,9 +146,9 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 """,
-    integrity = "sha512-WJczOn6JnLW3N5o+W0ZfmC71CkUkgAIk4rlEsLpTAJsj/XOXYQbBu/Sv8u55B1HvQMxqiJoQSS8ZJlb4R3n3Jw==",
+    integrity = "sha512-bSyY4xrkckBUusQGws1UFV4VzEovh57wkkosldLo6RgrjavewRkSPZ0BEmkxAgwpwG0dGxonEIAo4Jd+Z9zihQ==",
     strip_prefix = "package",
-    urls = ["https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-16.12.1.tgz"],
+    urls = ["https://registry.npmjs.org/@sjawhar/pi-envoy/-/pi-envoy-33.9.0.tgz"],
 )
 
 http_archive(
