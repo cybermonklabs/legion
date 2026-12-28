@@ -1,6 +1,14 @@
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useVersionText } from "../../api/artifact-version";
 import { whoAmIQuery } from "../../api/queries";
 import type { Ask } from "../../api/types";
@@ -27,6 +35,8 @@ import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema } from "./schema";
 import { type AskBlockHost, recordsAnswerState, type ServedAsk } from "./typed-block-drawing";
 
+export type VersionTextState = "drawn" | "failed" | "loading";
+
 export interface VersionViewProps {
   artifactId: string;
   asks: readonly Ask[];
@@ -36,6 +46,7 @@ export interface VersionViewProps {
   highlight: Highlight | undefined;
   issueKey: string | null;
   keyScope: "document" | "inbox";
+  onText?: (version: number, state: VersionTextState) => void;
   owner: DocumentOwner | undefined;
   servedAsk?: (blockId: string) => ServedAsk | undefined;
   version: number;
@@ -50,6 +61,7 @@ export function VersionView({
   highlight,
   issueKey,
   keyScope,
+  onText,
   owner,
   servedAsk,
   version,
@@ -59,6 +71,7 @@ export function VersionView({
   const [editorHandle, setEditorHandle] = useState<EditorHandle | undefined>(undefined);
   const [highlightMissing, setHighlightMissing] = useState(false);
   const [renderError, setRenderError] = useState<string | undefined>(undefined);
+  const [drawnText, setDrawnText] = useState<string | undefined>(undefined);
   const { createEditor } = useContext(DocumentRuntime);
   const read = useVersionText(artifactId, version);
   const definable = definePlace !== undefined;
@@ -145,6 +158,7 @@ export function VersionView({
       editor.reveal();
       setHighlightMissing(highlighted !== undefined && embedded === undefined);
       setEditorHandle(editor);
+      setDrawnText(markdown);
       if (embedded !== undefined && highlighted !== undefined) {
         let found = editor.focusMark(highlighted.id);
         disposeRefocus = refocusWhenSettled(() => {
@@ -160,6 +174,7 @@ export function VersionView({
       handle?.destroy();
       handle = undefined;
       setEditorHandle(undefined);
+      setDrawnText(undefined);
       if (mounted) {
         setRenderError(error instanceof Error ? error.message : String(error));
       }
@@ -171,8 +186,20 @@ export function VersionView({
       handle?.destroy();
       ydoc?.destroy();
       setEditorHandle(undefined);
+      setDrawnText(undefined);
     };
   }, [baseline, createEditor, define, definable, highlighted, login, markdown, queryClient, tree]);
+
+  const textState: VersionTextState =
+    read.replaced || renderError !== undefined
+      ? "failed"
+      : markdown !== undefined && drawnText === markdown
+        ? "drawn"
+        : "loading";
+  useLayoutEffect(() => {
+    onText?.(version, textState);
+    return () => onText?.(version, "loading");
+  }, [onText, textState, version]);
 
   usePageReadsPending(read.kind === "loading");
 

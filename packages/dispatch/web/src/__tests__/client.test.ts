@@ -1051,6 +1051,13 @@ test("a version download carries no deadline, and a file saved as JSON stays its
   expect(empty).toMatchObject({ markdown: "", number: 2 });
 });
 
+test("a version answered with a page that is neither its text nor a stored file is a failed read", async () => {
+  const page = () =>
+    new Response("<html>Sign in</html>", { headers: { "Content-Type": "text/html" } });
+  const api = createApiClient(stubFetch(page).fetch);
+  await expect(api.getArtifactVersion("artifact-1", 1)).rejects.toThrow(TypeError);
+});
+
 test("API client does not invoke its default fetch as a client method", async () => {
   const originalFetch = globalThis.fetch;
   let receiver: unknown;

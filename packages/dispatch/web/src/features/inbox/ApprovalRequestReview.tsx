@@ -1,7 +1,6 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
-import { NoTextError, useVersionText, type VersionTextRead } from "../../api/artifact-version";
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import { type PageRead, usePageReads } from "../../api/page-error";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
@@ -31,6 +30,7 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
+import type { VersionTextState } from "../doc/VersionView";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { LateStatus } from "../writes/LateStatus";
 import { keptNote, stoppedNote } from "../writes/useKeyedWrite";
@@ -136,15 +136,12 @@ const PANE_SAYS: ReadonlySet<HeldApproval> = new Set(["text_failed", "text_loadi
 function heldBecause(
   documents: readonly RequestDocument[],
   lead: RequestDocument | undefined,
-  text: VersionTextRead | undefined,
+  text: VersionTextState,
   newer: boolean
 ): HeldApproval | null {
   if (lead?.read.kind === "refused") return "unreadable";
   if (documents.some(({ read }) => read.kind === "refused")) return "unreadable_other";
-  if (text !== undefined && !(text.error instanceof NoTextError)) {
-    if (text.replaced) return "text_failed";
-    if (text.data === undefined) return "text_loading";
-  }
+  if (text !== "drawn") return text === "failed" ? "text_failed" : "text_loading";
   if (!newer) return null;
   return lead?.read.kind === "old" ? "newer" : "newer_loading";
 }
@@ -235,11 +232,13 @@ export function ApprovalRequestReview({
   ask,
   documents,
   onAnswered,
+  text,
 }: {
   artifact: Artifact;
   ask: InboxRow;
   documents: readonly RequestDocument[];
   onAnswered: (askId: string) => void;
+  text: VersionTextState;
 }): ReactNode {
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
@@ -316,9 +315,8 @@ export function ApprovalRequestReview({
   const pending = approve.isPending || approve.keptPending;
   const lead = documents.find(({ document }) => document.artifact_id === artifact.id);
   const drawnVersion = versionsNewestFirst(artifact.versions)[0]?.number;
-  const text = useVersionText(artifact.id, drawnVersion, { enabled: false });
   const newer = useNewerThan(drawnVersion, lead);
-  const held = heldBecause(documents, lead, drawnVersion === undefined ? undefined : text, newer);
+  const held = heldBecause(documents, lead, text, newer);
   const readRefusal = held === null ? null : APPROVAL_REQUEST_WORDS[held];
   const refusalId = useId();
   return (

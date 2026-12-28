@@ -24,9 +24,9 @@ function stateOf(failed: FailedRead | undefined, drawable: boolean): ReadState {
 }
 
 export function readFailed(
-  query: Pick<UseQueryResult, "data" | "errorUpdateCount" | "isError">
+  query: Pick<UseQueryResult, "errorUpdateCount" | "isError" | "isPending">
 ): boolean {
-  return query.isError || (query.data === undefined && query.errorUpdateCount > 0);
+  return query.isError || (query.isPending && query.errorUpdateCount > 0);
 }
 
 export function useLastError(error: unknown): unknown {

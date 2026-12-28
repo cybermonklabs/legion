@@ -11,7 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useVersionText } from "../../api/artifact-version";
+import { NoTextError, useVersionText } from "../../api/artifact-version";
 import { usePageRead } from "../../api/page-error";
 import { whoAmIQuery } from "../../api/queries";
 import type { AskApproval, InboxRow } from "../../api/types";
@@ -29,7 +29,7 @@ import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocumen
 import { putTheBoxAt } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
-import { VersionView } from "../doc/VersionView";
+import { type VersionTextState, VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
@@ -257,6 +257,13 @@ function ApprovalBody({
     artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
   const failed = artifactRead.replaced || (artifact !== undefined && latestVersion === undefined);
   const versionRead = useVersionText(artifactId, latestVersion, { enabled: settled });
+  const [noted, setNoted] = useState<{ state: VersionTextState; version: number } | undefined>();
+  const noteText = useCallback(
+    (version: number, state: VersionTextState) => setNoted({ state, version }),
+    []
+  );
+  const drawn = noted !== undefined && noted.version === latestVersion ? noted.state : "loading";
+  const text = drawn === "failed" && versionRead.error instanceof NoTextError ? "drawn" : drawn;
   const issueKey = artifact?.issue_key ?? null;
   const readsAsks =
     settled && artifact !== undefined && versionRead.data?.markdown.includes(":ask{") === true;
@@ -374,6 +381,7 @@ function ApprovalBody({
                 highlight={undefined}
                 issueKey={artifact.issue_key}
                 keyScope="inbox"
+                onText={noteText}
                 owner={
                   artifact.issue_key === null
                     ? { project: artifact.project, slug: artifact.slug }
@@ -401,6 +409,7 @@ function ApprovalBody({
           onNextChange={marked ? nextChange : undefined}
           onSkipToAnswer={undefined}
           sectionBlockId={undefined}
+          text={text}
           viewer={viewer}
         />
       }

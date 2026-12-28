@@ -14,7 +14,6 @@ import {
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
-import { NoTextError } from "../../api/artifact-version";
 import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
 import type { PageRead } from "../../api/page-error";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -120,6 +119,7 @@ function ReviewFromReads({ version }: { version?: number }): ReactNode {
       ask={ask}
       documents={documents}
       onAnswered={() => undefined}
+      text="drawn"
     />
   );
 }
@@ -242,25 +242,13 @@ test.each([
     unanswered: "artifact-1",
   },
   { drawn: 4, name: "a second document newer than its last read", unanswered: undefined },
-  {
-    drawn: 4,
-    file: true,
-    name: "a version that Dispatch keeps as a file, with no text to show",
-    unanswered: undefined,
-  },
-])("the Inbox's Approve still sends for $name", async ({ drawn, file = false, unanswered }) => {
+])("the Inbox's Approve still sends for $name", async ({ drawn, unanswered }) => {
   const user = userEvent.setup();
   const shown = leadDocumentAt(drawn);
   const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   queryClient.setQueryData(artifactQueryOptions(shown.id).queryKey, shown);
-  const textKey = ["artifact", shown.id, "version", drawn];
-  if (file) {
-    await queryClient
-      .fetchQuery({ queryFn: () => Promise.reject(new NoTextError("no text")), queryKey: textKey })
-      .catch(() => undefined);
-  } else queryClient.setQueryData(textKey, { markdown: "", number: drawn });
   queryClient.setQueryData(artifactQueryOptions("artifact-v").queryKey, {
     ...leadDocumentAt(1),
     id: "artifact-v",
@@ -362,6 +350,7 @@ test("unknown outcome: past SEND_DEADLINE_MS the Inbox Approve shows Still sendi
         ask={ask}
         documents={waitingDocuments}
         onAnswered={(id) => answered.push(id)}
+        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -410,6 +399,7 @@ test("unknown outcome: after Stop trying the Inbox Approve shows S3 and Retry ke
         ask={ask}
         documents={waitingDocuments}
         onAnswered={(id) => answered.push(id)}
+        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -466,6 +456,7 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
         ask={ask}
         documents={waitingDocuments}
         onAnswered={() => undefined}
+        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -497,6 +488,7 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
           ask={ask}
           documents={waitingDocuments}
           onAnswered={(id) => answered.push(id)}
+          text="drawn"
         />
       ) : null}
     </QueryClientProvider>
@@ -564,6 +556,7 @@ test("nothing went out: a kept approval interrupted before any request went out 
         ask={ask}
         documents={waitingDocuments}
         onAnswered={() => undefined}
+        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -593,6 +586,7 @@ test("nothing went out: a kept approval interrupted before any request went out 
         ask={ask}
         documents={waitingDocuments}
         onAnswered={(id) => answered.push(id)}
+        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -640,6 +634,7 @@ test("a kept approval's Retry holds Approve as Approving… while it is out, and
         ask={ask}
         documents={waitingDocuments}
         onAnswered={() => undefined}
+        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -664,6 +659,7 @@ test("a kept approval's Retry holds Approve as Approving… while it is out, and
         ask={ask}
         documents={waitingDocuments}
         onAnswered={() => undefined}
+        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -716,6 +712,7 @@ test("a kept approval's refused own Retry is the column's one alert, in Dispatch
         ask={ask}
         documents={waitingDocuments}
         onAnswered={() => undefined}
+        text="drawn"
       />
     </QueryClientProvider>
   );
@@ -741,6 +738,7 @@ test("a kept approval's refused own Retry is the column's one alert, in Dispatch
           ask={ask}
           documents={waitingDocuments}
           onAnswered={() => undefined}
+          text="drawn"
         />
       </div>
     </QueryClientProvider>
@@ -802,6 +800,7 @@ for (const moved of [true, false]) {
               ask={ask}
               documents={waitingDocuments}
               onAnswered={() => undefined}
+              text="drawn"
             />
           ) : (
             <div data-testid="stand-in">

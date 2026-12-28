@@ -492,6 +492,7 @@ test("Approve hands the focus on once its write lands", async () => {
                   onNextChange={undefined}
                   onSkipToAnswer={undefined}
                   sectionBlockId={undefined}
+                  text="drawn"
                   viewer="alice"
                 />
               ) : null}
@@ -508,7 +509,7 @@ test("Approve hands the focus on once its write lands", async () => {
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(tree(true));
   try {
-    const button = await screen.findByRole("button", { name: "Approve" });
+    const button = await approveOnceShown();
     act(() => button.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
@@ -607,7 +608,7 @@ test("an approval draws the latest version marked against the version it follows
   });
 
   try {
-    expect(await screen.findByRole("button", { name: "Approve" })).toBeDefined();
+    expect(await approveOnceShown()).toBeDefined();
     expect(screen.getByRole("button", { name: "Request changes" })).toBeDefined();
     expect(await screen.findByLabelText("Document version 4")).toBeDefined();
     await waitFor(() => expect(drawn).toHaveLength(1));
@@ -1473,6 +1474,12 @@ async function expectApproveHeld(
   );
 }
 
+async function approveOnceShown(): Promise<HTMLElement> {
+  const approve = await screen.findByRole("button", { name: "Approve" });
+  await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
+  return approve;
+}
+
 function neverStale(): QueryClient {
   return new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -1557,6 +1564,95 @@ test("an approval opened for the first time sends nothing until its text is ther
     const approve = screen.getByRole("button", { name: "Approve" });
     expect(approve).not.toHaveAttribute("aria-disabled");
     await user.click(approve);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    answerAsk.mockRestore();
+  }
+});
+
+test("an approval sends nothing while its pane waits for the earlier version that it compares with", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const earlier = Promise.withResolvers<ArtifactVersionText>();
+  defaultGetArtifactVersion.mockReturnValue(earlier.promise);
+  const client = neverStale();
+  const { view } = renderPane({
+    ask: approvalAsk(EARLIER_APPROVAL),
+    client,
+    seed: (seeded) =>
+      seedDocument(
+        seeded,
+        document({
+          approval: { carries_version: null, latest_version: 4, state: "awaiting", version: 3 },
+          versions: [version(3), version(4)],
+        }),
+        { 4: "# Plan\n" }
+      ),
+  });
+  try {
+    expect(await screen.findByLabelText("Opening spec.md")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Document version 4" })).toBeNull();
+    await expectApproveHeld(answerAsk, "textLoading");
+
+    await act(async () => earlier.resolve(versionText(3, "# Old plan\n")));
+    await user.click(await approveOnceShown());
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    answerAsk.mockRestore();
+  }
+});
+
+test("an approval sends nothing until the pane has drawn the text that it has read, nor where that text cannot be drawn", async () => {
+  await warmMarkdownRenderer();
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const drawn = Promise.withResolvers<void>();
+  const client = neverStale();
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    client,
+    createEditor: () => async () => {
+      await drawn.promise;
+      throw new Error("no such block");
+    },
+    seed: (seeded) => seedDocument(seeded, phoneSpec("awaiting"), { 4: "# Plan\n" }),
+  });
+  try {
+    await screen.findByRole("region", { name: "Document version 4" });
+    await expectApproveHeld(answerAsk, "textLoading");
+
+    await act(async () => drawn.resolve());
+    await screen.findByText("This version could not be rendered: no such block");
+    await expectApproveHeld(answerAsk, "textFailed");
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    answerAsk.mockRestore();
+  }
+});
+
+test("an approval still sends for a version that Dispatch keeps as a file, with no text to show", async () => {
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  defaultGetArtifactVersion.mockResolvedValue({
+    blob: new Blob(["%PDF"]),
+    mime: "application/pdf",
+    version: 4,
+  });
+  const client = neverStale();
+  const { view } = renderPane({
+    ask: approvalAsk(),
+    client,
+    seed: (seeded) => seeded.setQueryData(["artifact", "artifact-1"], phoneSpec("awaiting")),
+  });
+  try {
+    await userEvent.setup().click(await approveOnceShown());
     expect(answerAsk).toHaveBeenCalledTimes(1);
   } finally {
     act(() => writesOf(client).clear());
@@ -1688,7 +1784,7 @@ test("an approval of two documents whose spec stays approved draws Approve", asy
   const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
 
   try {
-    expect(await screen.findByRole("button", { name: "Approve" })).toBeDefined();
+    expect(await approveOnceShown()).toBeDefined();
     expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(1);
     const documents = screen.getByRole("list", { name: "Documents of this request" });
     await waitFor(() =>
@@ -1714,7 +1810,7 @@ test("an approval of two documents answers the ask at the revision shown", async
   const invalidateQueries = spyOn(client, "invalidateQueries");
 
   try {
-    const approve = await screen.findByRole("button", { name: "Approve" });
+    const approve = await approveOnceShown();
     await userEvent.setup().click(approve);
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(answerAsk.mock.calls[0]?.[0]).toBe(ask.id);
@@ -1785,7 +1881,7 @@ test("an Inbox approval refreshes the project document list and reference card",
   const invalidateQueries = spyOn(client, "invalidateQueries");
 
   try {
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    await userEvent.setup().click(await approveOnceShown());
     await waitFor(() => expect(answered).toEqual([ask.id]));
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect({
@@ -1851,7 +1947,7 @@ test("a form refusal is shown once when the lead document has an older copy of t
   });
 
   try {
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    await userEvent.setup().click(await approveOnceShown());
     expect(await screen.findByRole("alert")).toHaveTextContent(words);
     expect(screen.getAllByRole("alert")).toHaveLength(1);
   } finally {
@@ -1865,7 +1961,7 @@ test("a stopped approval says it may have been recorded", async () => {
   const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
 
   try {
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    await userEvent.setup().click(await approveOnceShown());
     const alert = await screen.findByRole("alert");
     expect(alert.querySelector("p")?.textContent).toBe(
       "Dispatch has not confirmed your approval: it may have been recorded. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be recorded twice."
@@ -1888,7 +1984,7 @@ test("a same-tick double click on Approve sends only one answer", async () => {
   const { answered, client, view } = renderPane({ ask, seed: seedTwoDocuments });
 
   try {
-    const approve = await screen.findByRole("button", { name: "Approve" });
+    const approve = await approveOnceShown();
     await act(async () => {
       approve.click();
       approve.click();
@@ -1921,7 +2017,7 @@ test("a whole-request approval stays pending when the reader leaves its pane and
   });
 
   try {
-    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    await userEvent.setup().click(await approveOnceShown());
     await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     expect(client.getQueryData<InboxRow[]>(["inbox"])).toEqual([next]);
 

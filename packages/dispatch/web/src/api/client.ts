@@ -2125,8 +2125,9 @@ export class DispatchApiClient {
     const mime = response.headers.get("Content-Type") ?? "application/octet-stream";
     const [disposition = ""] = (response.headers.get("Content-Disposition") ?? "").split(";");
 
-    if (mime.includes("application/json") && disposition.trim().toLowerCase() !== "attachment") {
-      return (await response.json()) as ArtifactVersionText;
+    if (disposition.trim().toLowerCase() !== "attachment") {
+      if (mime.includes("application/json")) return (await response.json()) as ArtifactVersionText;
+      throw new TypeError(`The version was answered with ${mime}, which is no file of Dispatch's.`);
     }
 
     return { blob: await response.blob(), mime, version };
