@@ -324,6 +324,7 @@ test("the conversation is the outline and the history is in the panel", async ({
       await gotoIssue(page, `/issues/${seeded.key}/conversation`);
       await expectIssuePageDrawn(page);
     });
+    await expectOpeningLanded(page);
     await unfoldEveryBranch(page);
     await openEveryDeeperBranch(page);
     const turns = [
@@ -3201,6 +3202,7 @@ test("the focused node's facts follow the focus, and Details reads nothing more 
         await gotoIssue(page, `/issues/${seeded.key}/conversation`);
         await expect(tree(page)).toBeVisible();
       });
+      await expectOpeningLanded(page);
       await unfoldEveryBranch(page);
       await focusRow(page, seeded.first);
       await expectNothingLater(page, settling, () => expect(marginShell(page)).toBeHidden());
@@ -3675,6 +3677,7 @@ test("t o and a load of /collaborators keep the focused Collaborators control in
     await gotoIssue(page, `/issues/${issue.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expect(marginShell(page)).toBeHidden();
+    await expectOpeningLanded(page);
     await focusThePage(page);
     await page.keyboard.press("t");
     await page.keyboard.press("o");
@@ -3753,6 +3756,7 @@ async function afterTo(
   await gotoIssue(page, `/issues/${key}/conversation`);
   await expectIssuePageDrawn(page);
   await expect(marginShell(page)).toBeHidden();
+  await expectOpeningLanded(page);
   await focusThePage(page);
   await page.keyboard.press("t");
   await page.keyboard.press("o");
@@ -5659,6 +5663,7 @@ async function afterOpener(
   await gotoIssue(page, `/issues/${key}/conversation`);
   await expectIssuePageDrawn(page);
   await expect(marginShell(page)).toBeHidden();
+  await expectOpeningLanded(page);
   await focusThePage(page);
   await page.keyboard.press("t");
   await page.keyboard.press("v");
