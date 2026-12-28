@@ -183,6 +183,19 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 			fact.TodoMoveSeq = todo.move
 		}
+		if recorded != nil && fact.TodoMoveSeq <= recorded.ReadmittedSeq && w.taskIssues != nil && recorded.Project == w.dispatchProject && (boot || recorded.Behind(fact.Seq)) {
+			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
+			passed, err := w.listingPassesOwnStop(ctx, *recorded, fact.Seq)
+			if err != nil {
+				w.log.Warn("could not read whether the listing passes a stop notice of the issue that the issue worker has not taken", "issue", fact.Key, "error", err)
+				w.taskIssues.deferRead(hint)
+				continue
+			}
+			if len(passed) > 0 {
+				w.replayListedStops(ctx, passed, hint)
+				continue
+			}
+		}
 		keys[summary.Key] = struct{}{}
 		prepared, err := w.prepareListed(ctx, records, ancestry, fact, boot)
 		if err != nil {
