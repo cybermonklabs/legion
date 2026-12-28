@@ -143,6 +143,7 @@ import {
   seedUnknownIssueEvent,
   setDocumentDeleteFlag,
   setSafeDeleteSwitches,
+  setTestDocumentMark,
   storedHolds,
   storedText,
   withStoredDocument,
@@ -2227,6 +2228,7 @@ test("safe delete: store across processes: receipt on B: a socket on B gets no r
 const onA = { process: "a" } as const;
 const replaySwitches = { capability_check_off: true, delete_count_fence_off: true } as const;
 const v44Commit = "d8e9c87e2c6ca5d54643a1ab2a618ea4155d249a";
+const s1ReleaseCommit = "478c2b4f29fed284bdb155d5b744e3e5f3a62ac8";
 const inputControl = process.env.DISPATCH_E2E_EARLIER_INPUT_CONTROL;
 const restoreReplayControl = process.env.DISPATCH_E2E_RESTORE_REPLAY_CONTROL === "1";
 const generationControl = process.env.DISPATCH_E2E_GENERATION_CONTROL === "1";
@@ -2459,6 +2461,16 @@ async function offlineCountZeroRows(
 ): Promise<StoredEditRow[]> {
   if (scope === "read-write") return typedRows(page, document.id, text);
   await tryReadOnlyInput(page, document, text);
+  const row = await seedCountZeroRow(page, document, text);
+  note("saved row", "seeded a count-zero row after checking the read-only editor refused input");
+  return [row];
+}
+
+async function seedCountZeroRow(
+  page: Page,
+  document: SavedEditDocument,
+  text: string
+): Promise<StoredEditRow> {
   const row = await checkedStoredDocument(
     document,
     "while seeding a previously saved row",
@@ -2470,8 +2482,7 @@ async function offlineCountZeroRows(
     }
   );
   await seedRows(page, [row]);
-  note("saved row", "seeded a count-zero row after checking the read-only editor refused input");
-  return [row];
+  return row;
 }
 
 async function openParagraphWriter(
@@ -2542,9 +2553,21 @@ async function loadEarlierPage(
   page: Page,
   api: DispatchProcess,
   document: SavedEditDocument,
-  named: readonly string[]
+  named: readonly string[],
+  {
+    phase,
+    liveBuilds,
+    scopeAssertion,
+    beforeOpen,
+  }: {
+    phase?: string;
+    liveBuilds?: readonly DispatchProcess[];
+    scopeAssertion?: string;
+    beforeOpen?: (scope: PageScope) => Promise<void>;
+  } = {}
 ): Promise<PageScope> {
-  const prediction = await predictDocumentScope("b", api, document);
+  const prediction = await predictDocumentScope("b", api, document, liveBuilds);
+  await beforeOpen?.(prediction.scope);
   const sockets = watchDocumentSockets(page, document.id);
   try {
     const entry = entryChunkOf(webDistOf("b"));
@@ -2567,11 +2590,13 @@ async function loadEarlierPage(
   }
   expectEarlierPage(named);
   await expect(documentEditor(page)).toContainText(document.shows);
-  await expect(connectedDot(page)).toHaveText("connected");
+  await expect(connectedDot(page)).toHaveText(/^connected(?:$| · )/u);
   return expectDocumentScope(
     page,
     () => authenticationOutcome(sockets[0], document.id),
-    prediction
+    prediction,
+    phase === undefined ? undefined : { phase, document: document.id, ...prediction.reading },
+    scopeAssertion
   );
 }
 
@@ -3665,6 +3690,7 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
   test.setTimeout(40_000);
   requireEarlierBuild();
   const dual = inputControl === "replay";
+  const s1Smoke = process.env.RELEASE_SMOKE_TAG_COMMIT === s1ReleaseCommit;
   if (dual) await requireV44ReplayControl();
   const [document] = await savedEditDocuments("An earlier page typing through a delete", [
     "Typed notes",
@@ -3677,15 +3703,40 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
   let typist: Typist | undefined;
   let refreshes: HeldRequests | undefined;
   try {
-    await setDocumentDeleteFlag("a", "on");
+    if (!s1Smoke) await setDocumentDeleteFlag("a", "on");
     const page = await context.newPage();
     const sockets = watchDocumentSockets(page, document.id);
-    const scope = await loadEarlierPage(page, "a", document, named);
-    if (scope === "readonly") {
-      await tryReadOnlyInput(page, document, "The read-only page cannot start the input sequence");
-      expectEarlierPage(named);
-      return;
-    }
+    let readonlyBaseline: { text: string; rows: StoredEditRow[] } | undefined;
+    const scope = await loadEarlierPage(page, "a", document, named, {
+      phase: "earlier input initial",
+      scopeAssertion: "the socket gets its expected scope",
+      beforeOpen: async (expected) => {
+        if (expected === "read-write") return;
+        if (dual) {
+          const reason = "NORESULT: the count-0 replay needs the earlier page's writable socket";
+          note("control", reason);
+          throw new Error(reason);
+        }
+        const seedUrl = new URL("/__e2e-earlier-input-seed", baseUrl).href;
+        await page.route(seedUrl, (route) =>
+          route.fulfill({
+            contentType: "text/html",
+            body: "<!doctype html><title>Saved edit</title>",
+          })
+        );
+        await page.goto(seedUrl);
+        const row = await seedCountZeroRow(page, document, "An earlier saved edit");
+        const rows = await storedRows(page, document.id);
+        expect(rows, "a saved count-zero row exists before the read-only socket opens").toEqual([
+          row,
+        ]);
+        readonlyBaseline = {
+          text: await checkedStoredText(document, "before the read-only lifecycle"),
+          rows,
+        };
+      },
+    });
+    const writable = scope === "read-write";
     const sameEditor = await originalEditor(page);
     if (dual || inputControl === "4410") {
       await setSafeDeleteSwitches("a", dual ? replaySwitches : { earlier_page_close_4410: true });
@@ -3767,18 +3818,49 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
       }
       note(`${action} list read`, JSON.stringify(read));
     };
-    typist = await typeSteadily(page);
-    await expect(documentEditor(page).locator("p").last()).toHaveText(/^[a-z]+$/u);
-    await deleteWrittenDocument(onA, document.id);
-    typist.deleted();
+    if (writable) {
+      typist = await typeSteadily(page);
+      await expect(documentEditor(page).locator("p").last()).toHaveText(/^[a-z]+$/u);
+    } else {
+      await expectTypingRefused(page, document, "Input attempted on the earlier read-only page");
+    }
+    const prior = await documentSockets(baseUrl, document.id);
+    const open = prior.filter((socket) => socket.upstream === "a" && socket.open);
+    expect(
+      open,
+      "the proxy sees exactly one earlier document socket before the delete"
+    ).toHaveLength(1);
+    const initialID = open[0]?.id;
+    if (s1Smoke) await setTestDocumentMark(onA, document.id, "mark");
+    else await deleteWrittenDocument(onA, document.id);
+    typist?.deleted();
     if (!dual) {
-      await sleep(2_000);
+      const closed = await pollReading(
+        async () =>
+          (await documentSockets(baseUrl, document.id)).find(({ id }) => id === initialID)?.closed,
+        expectTimeout
+      );
       await expectNoDeleteCloses(document.id);
+      expect(closed?.code, "the socket open when the delete starts receives 4412").toBe(4412);
     }
     await rereadLists("delete");
-    await restoreWrittenDocument(onA, document.id);
+    if (s1Smoke) await setTestDocumentMark(onA, document.id, "clear");
+    else await restoreWrittenDocument(onA, document.id);
     const restoredAt = Date.now();
     await rereadLists("restore");
+    if (readonlyBaseline !== undefined) {
+      expect(await checkedStoredText(document, "after the read-only lifecycle")).toBe(
+        readonlyBaseline.text
+      );
+      expect(
+        await storedRows(page, document.id),
+        "read-only saved row keys and bytes stay"
+      ).toEqual(readonlyBaseline.rows);
+      expectEarlierPage(named);
+      await expectNoDeleteCloses(document.id);
+      return;
+    }
+    if (typist === undefined) throw new Error("the writable input sequence did not start");
     if (dual) {
       if (refreshes?.count() === 0) unknown("the control did not hold any editor refreshes");
       await sameEditor();
@@ -3835,7 +3917,9 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
     }
 
     await pinContext(context, "a", "a");
-    await page.reload();
+    await expectDocumentSocket(document, sockets, "a", "a", "earlier input current reload", () =>
+      page.reload()
+    );
     const line = page.getByRole("link", { name: "Unsent edits that could not be sent" });
     await expect(line).toBeVisible({ timeout: 30_000 });
     await line.click();
@@ -3859,7 +3943,7 @@ test(`safe delete: earlier page keeps its rows: a page of ${builds.b} typing thr
     await refreshes?.release();
     await context.close();
     if (dual || inputControl === "4410") await setSafeDeleteSwitches("a", {});
-    await setDocumentDeleteFlag("a", "off");
+    if (!s1Smoke) await setDocumentDeleteFlag("a", "off");
   }
 });
 

@@ -38,6 +38,20 @@ export async function setDocumentDeleteFlag(
   );
 }
 
+export function setTestDocumentMark(
+  { process }: DocumentApi,
+  id: string,
+  action: "mark" | "clear"
+): Promise<void> {
+  return expectHookNoContent(
+    `the delete mark's ${action} of ${id}`,
+    process,
+    processHook(process, "POST", `/api/v1/artifacts/${id}/_test/delete-mark`, {
+      body: { action },
+    })
+  );
+}
+
 export async function documentRemovalRequest(
   { process }: DocumentApi,
   id: string,
