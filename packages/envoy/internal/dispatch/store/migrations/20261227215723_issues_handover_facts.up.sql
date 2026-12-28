@@ -44,8 +44,14 @@
 -- issues above the ACCESS SHARE of its reads (store.TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation),
 -- and the previous build's reads and writes of issues go on beside it. CREATE TRIGGER takes
 -- events' SHARE ROW EXCLUSIVE lock, which waits for each append in flight and holds each later
--- append until this migration commits; the runner's lock_timeout (pgmigrate.LockTimeout) bounds
--- the wait.
+-- append until this migration commits. While it waits, every append, so every issue write of the
+-- previous build, queues behind its request, so it waits no longer than the migrations that lock
+-- a written table for a moment do: from CREATE TRIGGER on, this file sets lock_timeout to 500 ms
+-- for its own statements (20261109022248_graph_projections, store.EmbeddingsWriteCountsTriggersLockTimeout,
+-- internal/pgmigrate/doc.go). A lock it cannot take in that time fails the attempt with 55P03
+-- having applied nothing, and the runner tries again after its pause within its shared run budget
+-- (pgmigrate.LockTimeoutRetryBudget). Once granted, the lock is held to the commit, through the
+-- marking of the labelled issues below; every append waits that long.
 --
 -- The trigger goes live first; the facts of the issues stored before it are then written as what
 -- is known before the trigger's first event on each: legion_label_by `unknown` on each issue that
@@ -132,6 +138,8 @@ begin
             else f.legion_label_by end;
     return null;
 end $$;
+
+set local lock_timeout = '500ms';
 
 create trigger issue_handover_facts after insert on events
     for each row

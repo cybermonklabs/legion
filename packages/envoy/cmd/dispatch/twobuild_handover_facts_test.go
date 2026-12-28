@@ -45,6 +45,17 @@ const (
 	// events), the measurement of the waits a write meets, which then must include a wait on the
 	// migrate run's locks; without it, 1,100 issues with 10 to 40 events each, three fill batches.
 	handoverRollScaleEnv = "DISPATCH_HANDOVER_FILL_SCALE"
+	// handoverRollMigrationLockTimeout is 20261227215723's own lock_timeout from its CREATE
+	// TRIGGER on: the longest the previous build's appends queue behind one attempt's request.
+	handoverRollMigrationLockTimeout = 500 * time.Millisecond
+	// handoverRollGateHold is how long the gate holds events after the migration first waits on
+	// it, as a long transaction of the previous build that appended an event would: longer than
+	// pgmigrate.LockTimeout, so a migration bounded only by the runner's 5 s would hold the
+	// previous build's appends about 5 s, and one bounded by its own 500 ms holds them at most
+	// that per attempt, its runner trying again after each pause.
+	handoverRollGateHold = pgmigrate.LockTimeout + time.Second
+	// handoverRollWriters is how many writers of the previous build run at once.
+	handoverRollWriters = 4
 )
 
 // The previous build serves every read and write while this build's migrate run adds the
@@ -126,10 +137,17 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 	handoverRollAwaitTheMigrationAtTheGate(t, b, step.Process)
 	gated := time.Now()
 	t.Logf("the migrate run reached 20261227215723, after the release's earlier migrations, %s after it started", gated.Sub(migrating).Round(time.Millisecond))
+	triggerLock := handoverRollWatchTheTriggerLock(t, ctx, dsn)
 	release := handoverRollHoldOf(t, ctx, releaseDSN(t, dsn, "application_name", handoverRollHoldApp), held)
+	testwait.Span(t, time.Until(gated.Add(handoverRollGateHold)), "the gate stands for a long transaction of the previous build that appended an event, which ends on its own time and no state of the migrate run: it must outlast pgmigrate.LockTimeout, so that a migration bounded by the runner's 5 s alone would hold the previous build's appends that long")
 	openGate()
-	t.Logf("the gate held the migration's CREATE TRIGGER for %s after the test saw it wait, while the test took its hold of %s", time.Since(gated).Round(time.Millisecond), held)
+	opened := time.Now()
 	handoverRollAwaitFillWait(t, b, step.Process)
+	filling := time.Now()
+	heldTrigger, committed := triggerLock()
+	retries := strings.Count(step.Process.Output.String(), "gave up waiting for a lock")
+	t.Logf("the gate held events %s after the migration first waited on it; the migration's attempts gave up %d times; once granted, it held SHARE ROW EXCLUSIVE on events %s, to its commit; its fill's second batch waited on %s %s after the gate opened, %s after the run started",
+		opened.Sub(gated).Round(time.Millisecond), retries, heldTrigger.Round(time.Millisecond), held, filling.Sub(opened).Round(time.Millisecond), filling.Sub(migrating).Round(time.Millisecond))
 	if !migrateRead[bool](t, b.database, `select exists (select from schema_migrations where version = $1)`, handoverRollVersion) {
 		t.Fatalf("the fill waits on %s with 20261227215723 not applied; want the migration committed before its fill", held)
 	}
@@ -160,6 +178,13 @@ func TestThePreviousBuildServesAndKeepsItsHandoversWhileThisBuildFillsTheHandove
 		}
 	}
 	phase1.finish(t, "the migration and the first batch")
+	gateWrites, gateFailed, gateLongest := phase1.during(gated, committed)
+	t.Logf("from the migration's first wait on the gate to its commit, %s: the previous build sent %d writes, %d failed, the longest %s (the migration's lock_timeout %s, its held time %s)",
+		committed.Sub(gated).Round(time.Millisecond), gateWrites, gateFailed, gateLongest.Round(time.Millisecond), handoverRollMigrationLockTimeout, heldTrigger.Round(time.Millisecond))
+	if bound := handoverRollMigrationLockTimeout + heldTrigger + 500*time.Millisecond; heldTrigger == 0 || gateWrites == 0 || gateFailed != 0 || gateLongest > bound || retries == 0 {
+		t.Errorf("with the gate holding events %s: the watch saw the migration hold its lock %s; %d writes of the previous build, %d failed, the longest %s; the migration's attempts gave up %d times; want the hold seen, writes, none failed, none past %s (its lock_timeout, its held time and 500 ms of the write's own work), and at least one attempt given up",
+			opened.Sub(gated).Round(time.Millisecond), heldTrigger.Round(time.Millisecond), gateWrites, gateFailed, gateLongest.Round(time.Millisecond), retries, bound)
+	}
 
 	// The run dies in the middle of its second batch, which commits nothing.
 	if err := step.Cmd.Process.Kill(); err != nil {
@@ -319,6 +344,61 @@ func handoverRollAwaitTheMigrationAtTheGate(t *testing.T, b *twoBuilds, run *cmd
 	}) {
 		t.Fatalf("the migrate run did not wait at the gate inside 20261227215723 within %s; %s", handoverRollStepBound, handoverRollState(t, b, run))
 	}
+}
+
+// handoverRollWatchTheTriggerLock watches, every 5 ms until the returned func, whether the
+// migrate run holds SHARE ROW EXCLUSIVE on events, its CREATE TRIGGER's lock, and the func returns
+// the longest unbroken span it saw it held, how long every append of the previous build waited
+// behind the migration whatever its lock_timeout, and when that span ended, the migration's
+// commit.
+func handoverRollWatchTheTriggerLock(t *testing.T, ctx context.Context, dsn string) func() (time.Duration, time.Time) {
+	t.Helper()
+	conn := handoverRollConn(t, ctx, dsn)
+	type span struct {
+		longest time.Duration
+		ended   time.Time
+	}
+	stop, done := make(chan struct{}), make(chan span, 1)
+	go func() {
+		var longest time.Duration
+		var since, ended time.Time
+		for {
+			var held bool
+			err := conn.QueryRow(ctx, `select exists (select from pg_locks l join pg_stat_activity a on a.pid = l.pid
+				where a.application_name = $1 and l.locktype = 'relation' and l.relation = 'events'::regclass
+				  and l.mode = 'ShareRowExclusiveLock' and l.granted)`, handoverRollMigrateApp).Scan(&held)
+			now := time.Now()
+			switch {
+			case err == nil && held && since.IsZero():
+				since = now
+			case !held && !since.IsZero():
+				if now.Sub(since) >= longest {
+					longest, ended = now.Sub(since), now
+				}
+				since = time.Time{}
+			}
+			select {
+			case <-stop:
+				if !since.IsZero() && now.Sub(since) >= longest {
+					longest, ended = now.Sub(since), now
+				}
+				done <- span{longest, ended}
+				return
+			case <-time.After(5 * time.Millisecond):
+			}
+		}
+	}()
+	var once sync.Once
+	var seen span
+	finish := func() (time.Duration, time.Time) {
+		once.Do(func() {
+			close(stop)
+			seen = <-done
+		})
+		return seen.longest, seen.ended
+	}
+	t.Cleanup(func() { finish() })
+	return finish
 }
 
 // handoverRollBefore reports whether issue key a comes before c in issues' key order, the order of
@@ -605,6 +685,7 @@ type handoverRoll struct {
 	writes, failed, slow atomic.Int64
 	longestWrite         atomic.Int64
 	firstFailure         atomic.Pointer[string]
+	records              []handoverRollWrite
 
 	samples, sawOld, blockedSamples atomic.Int64
 	mu                              sync.Mutex
@@ -616,10 +697,11 @@ func startHandoverRoll(t *testing.T, ctx context.Context, old *dispatchProcess, 
 	t.Helper()
 	roll := &handoverRoll{old: old, stop: make(chan struct{})}
 	roll.avoided.Store(&[]string{avoid})
-	writer, sampler := handoverRollConn(t, ctx, dsn), handoverRollConn(t, ctx, dsn)
-	roll.done.Add(2)
-	go roll.write(ctx, writer)
-	go roll.sample(ctx, sampler)
+	roll.done.Add(handoverRollWriters + 1)
+	for writer := range handoverRollWriters {
+		go roll.write(ctx, handoverRollConn(t, ctx, dsn), writer)
+	}
+	go roll.sample(ctx, handoverRollConn(t, ctx, dsn))
 	roll.reads = []*laneReadStream{
 		startLaneReadStream(t, old, "/api/v1/issues/SC1-20", 50*time.Millisecond),
 		startLaneReadStream(t, old, "/api/v1/issues?project=SC2", 100*time.Millisecond),
@@ -655,7 +737,33 @@ func (r *handoverRoll) stopped() bool {
 	}
 }
 
-func (r *handoverRoll) write(ctx context.Context, conn *pgx.Conn) {
+// handoverRollWrite is one write of the previous build: when it was sent and answered, and whether
+// it failed.
+type handoverRollWrite struct {
+	begin, end time.Time
+	failed     bool
+}
+
+// during counts the writes sent from from to to, how many failed, and the longest. A write sent
+// in that span locks its issue before it appends its event, so a batch of the fill, which starts
+// after the migration's commit, holds up none of them.
+func (r *handoverRoll) during(from, to time.Time) (writes, failed int, longest time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, w := range r.records {
+		if w.begin.Before(from) || w.begin.After(to) {
+			continue
+		}
+		writes++
+		if w.failed {
+			failed++
+		}
+		longest = max(longest, w.end.Sub(w.begin))
+	}
+	return writes, failed, longest
+}
+
+func (r *handoverRoll) write(ctx context.Context, conn *pgx.Conn, writer int) {
 	defer r.done.Done()
 	for n := 0; !r.stopped(); n++ {
 		key, status, err := r.target(ctx, conn)
@@ -663,7 +771,7 @@ func (r *handoverRoll) write(ctx context.Context, conn *pgx.Conn) {
 			r.fail(fmt.Sprintf("choose an issue to write: %v", err))
 			return
 		}
-		body := fmt.Sprintf(`{"title":"Scale issue rolled %d"}`, n)
+		body := fmt.Sprintf(`{"title":"Scale issue rolled %d-%d"}`, writer, n)
 		switch {
 		case n%3 == 1:
 			body = fmt.Sprintf(`{"labels_add":["roll%d"]}`, n%7)
@@ -688,6 +796,9 @@ func (r *handoverRoll) write(ctx context.Context, conn *pgx.Conn) {
 		case answer.status != http.StatusOK:
 			r.fail(fmt.Sprintf("PATCH %s %s: status %d: %s", key, body, answer.status, answer.body))
 		}
+		r.mu.Lock()
+		r.records = append(r.records, handoverRollWrite{begin: begin, end: begin.Add(elapsed), failed: err != nil || answer.status != http.StatusOK})
+		r.mu.Unlock()
 	}
 }
 
