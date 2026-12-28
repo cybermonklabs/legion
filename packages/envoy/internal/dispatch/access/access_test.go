@@ -13,13 +13,17 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
+func TestMain(m *testing.M) {
+	storetest.SetDefaultDecorators(asof.Decorate)
+	os.Exit(storetest.MainEager(m))
+}
 
 const (
 	alice  = "alice@example.com"
