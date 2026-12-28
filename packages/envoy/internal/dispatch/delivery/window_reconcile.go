@@ -642,8 +642,16 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	stage = "base moves"
 	if prior != "" && queue.base != prior {
 		whole, baseMoved = true, true
-		if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, prior); err != nil {
+		// Most moves found here are merges whose push event is still on its way. Those keep every
+		// changed-file list. Only a base that no longer contains its old head was rewritten.
+		contained, err := askGitHubCommitOnBranch(ctx, r.github, full, queue.base, prior)
+		if err != nil && !errors.Is(err, githubapp.ErrCompareNotFound) {
 			return whole, err
+		}
+		if !contained {
+			if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, prior); err != nil {
+				return whole, err
+			}
 		}
 	}
 	if err := markWindowOwedBaseMoves(ctx, r.pool, full); err != nil {

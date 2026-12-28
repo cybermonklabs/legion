@@ -49,10 +49,32 @@ type codeOwnersGitHub struct {
 	changed           map[int]int
 	noCommit          bool
 	base              string
+	comparison        string
+	comparisons       []string
 	slow              func()
 	slowFiles         func(number int)
 	slowQuery         func(repo, query string)
 	withoutRateLedger bool
+}
+
+// answerWindowComparison answers GitHub's comparison of a base's new head with its old one:
+// status is GitHub's word for the old head ("behind", the default, where the new head contains it),
+// "gone" where GitHub holds no such commit, and "refused" where GitHub fails.
+func answerWindowComparison(t *testing.T, w http.ResponseWriter, status string) {
+	t.Helper()
+	switch status {
+	case "":
+		status = "behind"
+	case "gone":
+		w.WriteHeader(http.StatusNotFound)
+		mustEncode(t, w, map[string]any{"message": "Not Found"})
+		return
+	case "refused":
+		w.WriteHeader(http.StatusBadGateway)
+		mustEncode(t, w, map[string]any{"message": "Server Error"})
+		return
+	}
+	mustEncode(t, w, map[string]any{"status": status})
 }
 
 func codeOwnersRule(parameters map[string]any) map[string]any {
@@ -158,6 +180,12 @@ func newCodeOwnersReconcileOf(t *testing.T, g *codeOwnersGitHub, repos ...string
 			t.Errorf("the pass sent a query the fake does not answer: %s", body.Query)
 		}
 		mustEncode(t, w, map[string]any{"data": data})
+	})
+	fake.handle("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, req *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.comparisons = append(g.comparisons, req.PathValue("basehead"))
+		answerWindowComparison(t, w, g.comparison)
 	})
 	fake.handle("GET /repos/{owner}/{repo}/rules/branches/main", func(w http.ResponseWriter, req *http.Request) {
 		g.mu.Lock()
