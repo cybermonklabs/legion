@@ -56,7 +56,7 @@ func TestAChildsArchitectsSessionEndsAtTheOwnersBacklogAndItsRerunResumesIt(t *t
 	}
 
 	called := len(rig.rt.Calls())
-	rig.personMoves("rerun", childAt("todo", 4), doorRootArchitect)
+	rig.personMoves("rerun", childAt("todo", 4), doorPerson)
 	rig.drain()
 	child := readIssue(t, rig.pool, doorChild)
 	// The rerun admits the child: the task workflow, not admission, starts its first phase (R69, spec.md:479).

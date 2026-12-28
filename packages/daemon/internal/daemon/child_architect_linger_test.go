@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -20,15 +19,13 @@ func TestAChildsArchitectFirstStartHeldByALingerIsQueuedWhenTheTreeReopens(t *te
 		t.Fatalf("the child's first phase start queued %d architect starts, want one", starts)
 	}
 
-	rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
-		Title: "root", Rank: "U"})
+	rig.rootMoves("root-parked", 3, "backlog")
 	rig.drain()
 	if _, found := rig.sup.Machine(mustClaimToken(t, doorChild, claim.RoleArchitect)); found {
 		t.Fatal("the lingering tree's child got an architect claim; want its first start held with no claim created while the tree lingers")
 	}
 
-	rig.apply("root-todo", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", HandedOver: true,
-		Title: "root", Rank: "U"})
+	rig.rootMoves("root-todo", 4, "todo")
 	if got := readIssue(t, rig.pool, doorChild); got.Phase != phase.Admitted || got.Tree != doorRoot {
 		t.Fatalf("the child after the root's reopen = %s in the tree of %s, want admitted in the tree of %s", got.Phase, got.Tree, doorRoot)
 	}

@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -22,8 +21,7 @@ func TestAStartQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 	if starts := rig.architectStarts(doorChild); starts != 1 {
 		t.Fatalf("the child's release queued %d starts of its architect, want the one first start this test holds", starts)
 	}
-	rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
-		Title: "root", Rank: "U"})
+	rig.rootMoves("root-parked", 3, "backlog")
 	reopenTheRoot(rig)
 	setTheChildToTodo(rig)
 	if starts := rig.architectStarts(doorChild); starts != 1 {
@@ -59,8 +57,7 @@ func TestARetryQueuedBeforeAStopTakesNoWorkAfterTheResume(t *testing.T) {
 		t.Fatalf("build the start the child's architect is owed before the stop: %v", err)
 	}
 
-	rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
-		Title: "root", Rank: "U"})
+	rig.rootMoves("root-parked", 3, "backlog")
 	rig.drain()
 	if got := rig.machine(doorChild, claim.RoleArchitect).Claim(); got.State != supervise.StateQueued || got.Session != "ses-child-architect" {
 		t.Fatalf("the child's architect after the stop = %s with session %q, want it queued with its session kept, so a start of it is a retry: the case's premise",

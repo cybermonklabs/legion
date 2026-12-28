@@ -208,6 +208,25 @@ func (r *childArchitectRig) personMoves(id string, issue dispatch.Issue, by disp
 	r.apply(id, fact)
 }
 
+// doorPerson is a person in Dispatch. Only a person or the project controller moves a child that
+// ran back to todo: a managing architect may start only a child that never ran (64b4eed272a), and
+// the plugin offers no rerun (17d802644a7).
+var doorPerson = dispatch.Actor{Kind: "user", ID: "smoke"}
+
+// rootMoves applies the root's status event as the daemon's task path hands it to the workflow:
+// with the read of the root's Dispatch history since its last recorded event, which found no
+// close it did not see (task_admission.go). A handed-over root that has run takes a park or a
+// todo only with that read (Engine.TaskRootStatusWaitsForHistory).
+func (r *childArchitectRig) rootMoves(id string, seq int64, status string) {
+	r.t.Helper()
+	root := readIssue(r.t, r.pool, doorRoot)
+	if root == nil {
+		r.t.Fatalf("no record of %s to move to %s", doorRoot, status)
+	}
+	r.apply(id, intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: status, HandedOver: true,
+		Title: "root", Rank: "U", TaskRootHistory: &intake.TaskRootHistoryRead{After: root.LastDispatchSeq, Through: seq}})
+}
+
 func (r *childArchitectRig) drain() {
 	r.t.Helper()
 	began := time.Now().UTC()
@@ -328,7 +347,7 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		rig.put(rig.member(doorChild, doorRoot, phase.Done, "done", "V"), rig.member(doorGrandchild, doorChild, phase.Done, "done", "W"))
 		confirmOutboxNeverMerged(t, rig.pool, doorChild)
-		rig.personMoves("rerun", childAt("todo", 2), doorRootArchitect)
+		rig.personMoves("rerun", childAt("todo", 2), doorPerson)
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild, doorGrandchild})
 	})
 
