@@ -618,7 +618,7 @@ func unguardedReason(blocks []model.EditBlockPrecondition) string {
 		"so read the document again before you remove it", strings.Join(ids, ", "))
 }
 
-func adviseRemovedPreconditionBlock(tree *batchTree, ops []model.EditOp, err error, working stillWorking) error {
+func adviseRemovedPreconditionBlock(tree *batchTree, ops []model.EditOp, err error) error {
 	var failed *ErrPreconditionFailed
 	if !errors.As(err, &failed) || failed.Advice != "" {
 		return err
@@ -633,9 +633,6 @@ func adviseRemovedPreconditionBlock(tree *batchTree, ops []model.EditOp, err err
 	failed.Advice = " A block the document no longer holds took a fresh id when another session" +
 		" changed it: read the document's blocks again, and name each block by its text."
 	for _, op := range ops {
-		if lost := working(); lost != nil {
-			return lost
-		}
 		current, named := blockHoldingText(tree, op.Find)
 		if !named {
 			continue

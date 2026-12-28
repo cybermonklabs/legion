@@ -1792,7 +1792,7 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 			tree := start.node
 			before, err := checkEditPrecondition(tree, *precondition)
 			if err != nil {
-				mutationErr = adviseRemovedPreconditionBlock(start, ops, err, working)
+				mutationErr = adviseRemovedPreconditionBlock(start, ops, err)
 				return
 			}
 			if expected := reviewedDocument(ctx); expected != "" && expected != before {
