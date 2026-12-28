@@ -3647,52 +3647,53 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
     const restoredAt = await meet(() => restoreDocument({ process: "a" }, document.id), "restore");
     if (staleReconnect) await setHandshake("passthrough");
     await transport?.release();
-    const staleSockets = async () =>
-      (await documentSockets()).filter(
-        ({ openedAt, path, upstream }) =>
-          upstream === "a" &&
-          openedAt >= restoredAt &&
-          (new URL(path, baseUrl).searchParams.get("delete_count") ?? "0") === "0"
-      );
-    let earlierPageReconnectPath: string | undefined;
-    let countZeroProbePath: string | undefined;
-    const staleUpgradeRefusals = async () =>
+    const earlierPageUpgradeRefusals = async () =>
       (await refusedUpgrades()).filter(
-        ({ at, path, upstream }) =>
+        ({ at, body, path, status, upstream }) =>
           upstream === "a" &&
           at >= restoredAt &&
-          path === countZeroProbePath
+          path.startsWith(`/ws/doc/${document.id}?`) &&
+          status === 409 &&
+          body.startsWith("EARLIER_PAGE_REFUSED:")
       );
+    let earlierPageReconnectPath: string | undefined;
+    let staleUpgradeRefusals: RefusedUpgradeRecord[] = [];
     if (staleReconnect) {
       await expect
         .poll(
           async () => {
-            earlierPageReconnectPath = (await staleSockets())[0]?.path;
+            earlierPageReconnectPath = (await earlierPageUpgradeRefusals()).find(
+              ({ path }) => !new URL(path, baseUrl).searchParams.has("delete_count")
+            )?.path;
             if (earlierPageReconnectPath !== undefined) return true;
             await page.clock.fastForward(RECONNECT_SPREAD_MS);
             return false;
           },
-          { message: "the earlier page reconnects to Dispatch A after the restore", timeout: 12_000 }
+          { message: "Dispatch A refuses the earlier page's reconnect", timeout: 12_000 }
         )
         .toBe(true);
       if (earlierPageReconnectPath === undefined) throw new Error("no earlier-page reconnect path");
       const probe = new URL(earlierPageReconnectPath, baseUrl);
       probe.searchParams.set("delete_count", "0");
-      countZeroProbePath = `${probe.pathname}${probe.search}`;
+      const countZeroProbePath = `${probe.pathname}${probe.search}`;
       await page.evaluate((path) => {
         const socket = new WebSocket(path);
         socket.addEventListener("open", () => socket.close(), { once: true });
       }, countZeroProbePath);
       await expect
         .poll(
-          async () =>
-            (await staleUpgradeRefusals()).map(({ status, body }) => `${status} ${body.split(":")[0]}`),
+          async () => {
+            staleUpgradeRefusals = (await earlierPageUpgradeRefusals()).filter(
+              ({ path }) => path === countZeroProbePath
+            );
+            return staleUpgradeRefusals.length;
+          },
           {
-            message: "Dispatch A refuses the count-0 upgrade after the restore",
+            message: "Dispatch A refuses the explicit count-0 upgrade after the restore",
             timeout: 12_000,
           }
         )
-        .toContain("409 EARLIER_PAGE_REFUSED");
+        .toBeGreaterThan(0);
     } else {
       await expect
         .poll(() => textReads.some(({ at, status }) => at >= restoredAt && status === 200), {
@@ -3732,7 +3733,7 @@ async function earlierInput(browser: Browser, staleReconnect: boolean): Promise<
       rows: rows.length,
       shown: typed.shown,
       earlierPageReconnectPath,
-      staleUpgradeRefusalsAfterRestore: await staleUpgradeRefusals(),
+      staleUpgradeRefusalsAfterRestore: staleUpgradeRefusals,
       storedRun,
       typedAfterTheDeleteAndSaved: Math.max(0, keptRun - beforeDelete),
       textReadsAfterRestore: textReads.filter(({ at }) => at >= restoredAt),
