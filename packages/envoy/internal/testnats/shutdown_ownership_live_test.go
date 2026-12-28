@@ -22,59 +22,82 @@ import (
 
 func TestACleanupCutoffRetainsTheShutdownAndStore(t *testing.T) {
 	t.Parallel()
-	for _, mode := range []string{"stop", "lame-duck"} {
-		for _, phase := range []string{"shutdown", "wait"} {
-			t.Run(mode+"/"+phase, func(t *testing.T) {
-				owner := &lifecycleOwner{errorRecorder: &errorRecorder{TB: t}}
-				server, _ := Start(owner)
-				t.Cleanup(owner.run)
-				marker := filepath.Join(server.StoreDir(), "owned")
-				if err := os.WriteFile(marker, []byte("still owned"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				hold, returned := holdInstanceShutdown(t, server, mode, phase)
-
-				owner.deadline = time.Now().Add(time.Second)
-				owner.run()
-				wantOwnedStore(t, marker)
-				wantShutdownFailure(t, owner.recorded(), server)
-				server.relay.mu.Lock()
-				closed := server.relay.closed
-				server.relay.mu.Unlock()
-				if !closed {
-					t.Fatal("expired cleanup left the relay open")
-				}
-				wantStartRefused(t, server)
-
-				server.Stop(owner)
-				failures := owner.recorded()
-				if len(failures) != 2 {
-					t.Fatalf("the repeated stop recorded %d failures, want 2 including cleanup: %q", len(failures), failures)
-				}
-				wantShutdownFailure(t, failures[1:], server)
-				wantOwnedStore(t, marker)
-
-				owner.run()
-				if failures := owner.recorded(); len(failures) != 3 {
-					t.Fatalf("the repeated cleanup recorded %d failures, want 3: %q", len(failures), failures)
-				}
-				wantOwnedStore(t, marker)
-				hold.release()
-				testwait.Receive(t, "the held shutdown to return", returned)
-				server.Stop(t)
-				owner.run()
-				if _, err := os.Stat(filepath.Dir(server.StoreDir())); !os.IsNotExist(err) {
-					t.Fatalf("the completed instance's directory remains after cleanup: %v", err)
-				}
-				if failures := owner.recorded(); len(failures) != 3 {
-					t.Fatalf("cleanup after completion added a failure: %q", failures)
-				}
-				hold.wantBegunOnce(t, mode)
-				if got := hold.waits.Load(); got != 1 {
-					t.Fatalf("the instance's WaitForShutdown ran %d times, want 1", got)
-				}
-			})
+	starts := []struct {
+		name  string
+		start func(testing.TB) (*Server, string)
+	}{{"disk", Start}, {"memory", StartOnMemoryFilesystem}}
+	for _, start := range starts {
+		for _, mode := range []string{"stop", "lame-duck"} {
+			for _, phase := range []string{"shutdown", "wait"} {
+				t.Run(start.name+"/"+mode+"/"+phase, func(t *testing.T) {
+					testCleanupCutoffRetainsTheShutdownAndStore(t, start.name == "memory", start.start, mode, phase)
+				})
+			}
 		}
+	}
+}
+
+func testCleanupCutoffRetainsTheShutdownAndStore(t *testing.T, inMemory bool, start func(testing.TB) (*Server, string), mode, phase string) {
+	if inMemory {
+		if err := memoryFilesystem(memoryRoot); err != nil {
+			t.Skipf("no memory filesystem: %s %v", memoryRoot, err)
+		}
+	}
+	owner := &lifecycleOwner{errorRecorder: &errorRecorder{TB: t}}
+	server, _ := start(owner)
+	t.Cleanup(owner.run)
+	instance := filepath.Dir(server.StoreDir())
+	owned := filepath.Dir(instance)
+	if inMemory && filepath.Dir(owned) != memoryRoot {
+		t.Skipf("the store went to the disk, at %s: memoryDirectoryOrDisk logged why", server.StoreDir())
+	}
+	marker := filepath.Join(server.StoreDir(), "owned")
+	if err := os.WriteFile(marker, []byte("still owned"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hold, returned := holdInstanceShutdown(t, server, mode, phase)
+
+	owner.deadline = time.Now().Add(time.Second)
+	owner.run()
+	wantOwnedStore(t, marker)
+	wantShutdownFailure(t, owner.recorded(), server)
+	server.relay.mu.Lock()
+	closed := server.relay.closed
+	server.relay.mu.Unlock()
+	if !closed {
+		t.Fatal("expired cleanup left the relay open")
+	}
+	wantStartRefused(t, server)
+
+	server.Stop(owner)
+	failures := owner.recorded()
+	if len(failures) != 2 {
+		t.Fatalf("the repeated stop recorded %d failures, want 2 including cleanup: %q", len(failures), failures)
+	}
+	wantShutdownFailure(t, failures[1:], server)
+	wantOwnedStore(t, marker)
+
+	owner.run()
+	if failures := owner.recorded(); len(failures) != 3 {
+		t.Fatalf("the repeated cleanup recorded %d failures, want 3: %q", len(failures), failures)
+	}
+	wantOwnedStore(t, marker)
+	hold.release()
+	testwait.Receive(t, "the held shutdown to return", returned)
+	server.Stop(t)
+	owner.run()
+	if _, err := os.Stat(instance); !os.IsNotExist(err) {
+		t.Fatalf("the completed instance's directory remains after cleanup: %v", err)
+	}
+	if _, err := os.Stat(owned); inMemory && !os.IsNotExist(err) {
+		t.Fatalf("the memory directory of the completed instance remains after cleanup: %v", err)
+	}
+	if failures := owner.recorded(); len(failures) != 3 {
+		t.Fatalf("cleanup after completion added a failure: %q", failures)
+	}
+	hold.wantBegunOnce(t, mode)
+	if got := hold.waits.Load(); got != 1 {
+		t.Fatalf("the instance's WaitForShutdown ran %d times, want 1", got)
 	}
 }
 

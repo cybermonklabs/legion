@@ -3,7 +3,9 @@
 package testnats
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,6 +44,10 @@ func removeAbandoned(t testing.TB) {
 	}
 }
 
+// ownMemoryDirectory makes a directory under memoryRoot that this process holds locked. At t's
+// cleanup it removes the directory once each server's cleanup has removed its own directory there.
+// A directory a server keeps for an unfinished shutdown stays, and so does the lock, so that no
+// other process's removeAbandoned removes it before this process ends.
 func ownMemoryDirectory(t testing.TB) (string, error) {
 	t.Helper()
 	unlocked, err := os.MkdirTemp(memoryRoot, unlockedDirectory)
@@ -60,7 +66,12 @@ func ownMemoryDirectory(t testing.TB) (string, error) {
 		return "", fmt.Errorf("gives no locked directory: %w", err)
 	}
 	t.Cleanup(func() {
-		if err := os.RemoveAll(owned); err != nil {
+		err := os.Remove(owned)
+		if errors.Is(err, unix.ENOTEMPTY) {
+			t.Logf("testnats: %s stays, with its lock, since a server's directory in it stays", owned)
+			return
+		}
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("testnats: remove the stores' directory in memory: %v", err)
 		}
 		_ = lock.Close()
