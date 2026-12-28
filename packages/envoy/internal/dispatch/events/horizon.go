@@ -31,14 +31,28 @@
 // to every later statement, or it rolled back and g is a gap for good.
 //
 // The id-draw rule: online event writers draw each event id through the insert's column default;
-// nothing else may draw an event id or move events_id_seq, and no event row takes its id any other
-// way. The proof also needs events to stay a plain table with no child or partition, and
-// events_id_seq to keep CACHE 1, INCREMENT 1 and NO CYCLE. No test holds a migration, a database
-// function or a Go statement to any of this, so review covers each of them
-// (packages/envoy/AGENTS.md).
+// no event row takes its id any other way. RaiseIDs alone may move events_id_seq while a server
+// runs, and only upward when it stands more than 60,000 below the database's clock in milliseconds.
+// Raisers serialize on a transaction advisory lock so none writes an older clock over a newer one.
+// The horizon needs only that the sequence never move backwards: a forward jump is
+// indistinguishable from rolled-back draws.
 //
-// Three writers set event ids on purpose. The offline seed copies events
-// with explicit ids and setvals events_id_seq past them
+// No id repeats after a restore as long as Dispatch draws at most 500 ids in any one second,
+// rolled-back draws included, and never 60,000 while one raise runs; at least three minutes lie
+// between the last start before the backup and the start after the restore; more than a second
+// lies between the last start of all and that start; a start counts from the moment its raise reads
+// the database's clock, after its migrations, and that clock does not go back; and the first process
+// that writes after the restore runs this build.
+//
+// Nothing else may draw an event id or move the sequence. The proof also needs events to stay a
+// plain table with no child or partition, and events_id_seq to keep CACHE 1, INCREMENT 1 and NO
+// CYCLE. No test holds a migration, a database function or a Go statement to any of this, so review
+// covers each of them (packages/envoy/AGENTS.md).
+//
+// Four writers move events_id_seq on purpose. RaiseIDs raises it to the database's clock in
+// milliseconds before a server or command writes events, serialized with other raisers by an
+// advisory lock and moving only upward past a 60,000 margin. The offline seed copies events with
+// explicit ids and setvals events_id_seq past them
 // (packages/envoy/cmd/dispatch-seed/write_events.go), into an empty database it migrated, which
 // no server is expected to serve while it runs; the seed does not enforce that. The E2E reset
 // deletes the events and restarts their sequence between browser scenarios
@@ -256,9 +270,8 @@ const persistedHorizonSQL = `
 
 // StallHolderSQL names the oldest event writer of this database, a backend's or a prepared
 // transaction's, by the transaction id it holds: the transactions oldestEventWriterSQL reads, so
-// the oldest is the one whose end a pending observation waits for. warnStall reads it, and a
-// test's wait on the horizon reads it too (internal/dispatch/horizontest), when the warning is
-// late.
+// the oldest is the one whose end a pending observation waits for. warnStall reads it, and so does
+// the account a test's wait on the horizon prints when it gives up (internal/dispatch/horizontest).
 var StallHolderSQL = "with" + eventWritersFrom("pg_locks", "pg_snapshot_xmax(pg_current_snapshot())") + `
 	select kind, pid, started, state, application_name, database, query from (
 		select 'backend' as kind, a.pid, a.xact_start as started, coalesce(a.state, '') as state,
