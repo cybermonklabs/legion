@@ -82,6 +82,27 @@ func TestComparison(t *testing.T) {
 	return r, m, out, &omitFaultLibrary
 }
 
+// readLakeHeader makes the comparison read Lake's header as it runs, in place of compiling it. Its go
+// runs then start no C compiler: each new LEGION_LEAN_MODEL_BUILD compiles runtime/cgo again. That go
+// compiles and links the package anew for another build is TestLeanGoCheckCompilesAgainstLakeOutput's.
+func readLakeHeader(t *testing.T, root string) {
+	t.Helper()
+	file(t, root, "lean/link.go", `//go:build leanlink
+
+package model
+import (
+	"fmt"
+	"os"
+)
+func answer() (got int) {
+	header, err := os.ReadFile(".lake/build/cgo/include/answer.h")
+	if err != nil { panic(err) }
+	if _, err := fmt.Sscanf(string(header), "#define ANSWER %d", &got); err != nil { panic(err) }
+	return got
+}
+`)
+}
+
 func TestLinkedLeanBuildGoLinksTheLakeOutput(t *testing.T) {
 	r, m, _, _ := linkedLeanFixture(t)
 	if err := r.BuildGo(t.Context(), []manifest.Model{m.Model}); err != nil {
@@ -145,7 +166,8 @@ func TestAFailedCgoHandOffFailsEveryEntryOfItsTree(t *testing.T) {
 }
 
 func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
-	r, m, out, _ := linkedLeanFixture(t)
+	r, _, out, _ := linkedLeanFixture(t)
+	readLakeHeader(t, r.Root)
 	t.Run("fast fault cannot see deep inputs", func(t *testing.T) {
 		out.Reset()
 		file(t, r.Root, "wire/deep.h", "#define ANSWER 43\n")
@@ -189,8 +211,12 @@ func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
 				addLink("lean/include", "../shared")
 			}
 			linked := r
+			var builds []string
 			linked.Capture = func(ctx context.Context, c checker.Command) checker.Output {
 				if !slices.Equal(c.Args, []string{"lake", "build"}) {
+					if c.Args[0] == "go" && c.Args[1] == "test" {
+						builds = append(builds, c.Env["CGO_CFLAGS"])
+					}
 					return checker.Capture(ctx, c)
 				}
 				b, err := os.ReadFile(filepath.Join(c.Dir, "..", source))
@@ -208,12 +234,14 @@ func TestLinkedLeanFaultsStayWithinTheirInputs(t *testing.T) {
 +#define ANSWER 43
 `)
 			run(t, linked, []selection.Model{loaded}, Options{Depth: "ci"}, 0)
+			if len(builds) != 2 || builds[0] == builds[1] {
+				t.Fatalf("go would link the unpatched build again: CGO_CFLAGS %q", builds)
+			}
 		})
 	}
 	t.Run("disabled cgo does not pass via Go fallback", func(t *testing.T) {
 		t.Setenv("CGO_ENABLED", "0")
-		m.Faults = nil
-		out.Reset()
+		r, m, out, _ := linkedLeanFixture(t)
 		file(t, r.Root, "lean/fallback.go", `//go:build !cgo
 
 package model
