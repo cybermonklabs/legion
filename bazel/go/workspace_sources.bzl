@@ -2,6 +2,7 @@ load("@legion_workspace_packages//:packages.bzl", "PACKAGES")
 
 _LOCAL_GROUPS = {
     "all": ["all_files"],
+    "architecture": ["architecture_files"],
     "gazelle": ["gazelle_files"],
     "go": ["go_files", "go_tree_srcs"],
     "go_validation": ["go_tree_srcs"],

@@ -685,9 +685,11 @@ step file-store "$ordinary" "$dgv_work" file_store_start
 step file-store-ready "$ordinary" "$dgv_root" file_store_ready
 step chromium "$every" "$web" chromium_launch
 
+store_tests=(./internal/dispatch/store/)
+[ ! -d "$envoy/internal/dispatch/store/integration" ] || store_tests+=(./internal/dispatch/store/integration/)
 step go-store 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v -timeout 300s \
   -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$' \
-  -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/
+  -skip '^TestTheMigrationRefusesADatabaseItCannotRead$' "${store_tests[@]}"
 step go-store-locale 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v \
   -run '^TestTheMigrationRefusesADatabaseItCannotRead$' ./internal/dispatch/store/
 step go-api-github c-snippet "$envoy" go_tests -count=1 -v -run GitHub ./internal/dispatch/api/
