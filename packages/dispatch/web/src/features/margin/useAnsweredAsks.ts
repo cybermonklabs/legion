@@ -112,15 +112,25 @@ export function useAnsweredAsks(
         listedAnswered: (id: string) => preferredAnswers?.has(id) === true,
       };
     }
-    const preferredIds = new Set(preferred.map((ask) => ask.id));
-    const beyond = alternate.filter((ask) => !preferredIds.has(ask.id));
-    const all = beyond.length === 0 ? preferred : [...preferred, ...beyond];
+    const byId = new Map(preferred.map((ask) => [ask.id, ask]));
+    const fromAlternate = new Set<string>();
+    for (const ask of alternate) {
+      const current = byId.get(ask.id);
+      if (
+        current === undefined ||
+        (overlapping && current.state === "open" && ask.state === "answered" && ask.answer !== null)
+      ) {
+        byId.set(ask.id, ask);
+        fromAlternate.add(ask.id);
+      }
+    }
+    const all = fromAlternate.size === 0 ? preferred : [...byId.values()];
     return {
       all,
       listed: overlapping ? all : preferred,
-      listedReadAt: (id: string) => (preferredIds.has(id) ? preferredAt : alternateAt),
+      listedReadAt: (id: string) => (fromAlternate.has(id) ? alternateAt : preferredAt),
       listedAnswered: (id: string) =>
-        (preferredIds.has(id) ? preferredAnswers : alternateAnswers)?.has(id) === true,
+        (fromAlternate.has(id) ? alternateAnswers : preferredAnswers)?.has(id) === true,
     };
   }, [
     alternate,

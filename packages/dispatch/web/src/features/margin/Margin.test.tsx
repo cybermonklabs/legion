@@ -1112,6 +1112,82 @@ test("a pending margin card keeps its place when a later-started document read m
   }
 });
 
+test("the margin keeps an external answer when overlapping cached lists disagree about the same ask", async () => {
+  const user = userEvent.setup();
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  const answered: Ask = {
+    ...anchoredAsk,
+    answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "bob" },
+    state: "answered",
+  };
+  const pending = { ...unanchoredAsk, id: "unrelated-pending" };
+  const specAsks = issueDocumentAsksQuery(issue.key, specArtifact.id).queryKey;
+  const wholeAsks = issueAsksQuery(issue.key).queryKey;
+  const staleRows = [askRow(anchoredAsk), askRow(pending)];
+  const freshRows = [askRow(answered), askRow(pending)];
+  client.setQueryData(["issue", issue.key], issue);
+  client.setQueryData(specAsks, staleRows);
+  client.setQueryData(["user-state"], {});
+  client.setQueryData(issueMarginCommentsKey(issue.key, specArtifact.id), []);
+  const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
+  const getAsk = answerAskThreads(anchoredAsk, pending);
+  const specStarted = Promise.withResolvers<void>();
+  const wholeStarted = Promise.withResolvers<void>();
+  const spec = Promise.withResolvers<IssueAskRow[]>();
+  const whole = Promise.withResolvers<IssueAskRow[]>();
+  const lists = spyOn(api, "listIssueAsks").mockImplementation((_key, _state, document) => {
+    if (document === specArtifact.id) {
+      specStarted.resolve();
+      return spec.promise;
+    }
+    wholeStarted.resolve();
+    return whole.promise;
+  });
+  const view = render(
+    <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>
+      <QueryClientProvider client={client}>
+        <MarginProvider>
+          <Margin />
+        </MarginProvider>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const staleCard = () =>
+    document.querySelector(
+      `[data-margin-item="${anchoredAsk.id}"][data-margin-section="needs-you"]`
+    );
+  try {
+    await marginAskCard(anchoredAsk.id, "needs-you");
+    act(() => void client.refetchQueries({ exact: true, queryKey: specAsks }));
+    await specStarted.promise;
+    const pendingCard = await marginAskCard(pending.id, "needs-you");
+    await user.click(within(pendingCard).getByRole("radio", { name: "Ship" }));
+    await wholeStarted.promise;
+
+    await act(async () => spec.resolve(freshRows));
+    await marginAskCard(anchoredAsk.id, "decided");
+    expect(staleCard()).toBeNull();
+
+    await act(async () => whole.resolve(staleRows));
+    await waitFor(() => {
+      expect(client.getQueryData<IssueAskRow[]>(specAsks)).toEqual(freshRows);
+      expect(client.getQueryData<IssueAskRow[]>(wholeAsks)).toEqual(staleRows);
+    });
+    await act(nextFrame);
+    expect(staleCard()).toBeNull();
+    expect(pendingCard).toBeInTheDocument();
+    await marginAskCard(anchoredAsk.id, "decided");
+  } finally {
+    spec.resolve([]);
+    whole.resolve([]);
+    view.unmount();
+    client.clear();
+    for (const spy of [lists, getAsk, getIssue]) spy.mockRestore();
+  }
+});
+
 test("a reply typed into an answered ask's thread survives leaving the Comments tab and back", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({

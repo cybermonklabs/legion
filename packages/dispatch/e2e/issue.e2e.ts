@@ -3,6 +3,7 @@
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { getUnsubscribeCalls, setInterests, setLiveSessions } from "./agents";
 import {
+  answerAsk,
   createAsk,
   createComment,
   createIssue,
@@ -725,6 +726,119 @@ test("a later-started document read keeps the pending question that an earlier r
     readWhole.resolve();
     sendSpec.resolve();
     allowLaterReads.resolve();
+    await alice.close();
+  }
+});
+
+test("an externally answered anchored question stays out after an overlapping issue read", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "The release is ready for review.",
+    title: "Release",
+  });
+  const anchored = await createAsk(
+    issue.key,
+    {
+      anchor: { artifact: "spec", quote: "ready for review" },
+      options: [{ label: "Ship" }, { label: "Hold" }],
+      question: "Ship the reviewed release?",
+    },
+    session
+  );
+  const driver = await createAsk(
+    issue.key,
+    { options: [{ label: "Publish" }, { label: "Wait" }], question: "Who publishes the notes?" },
+    session
+  );
+  const alice = await asUser(browser, "alice");
+  const page = await alice.newPage();
+  const traffic = watchApiRequests(page);
+  const isAskList = (url: URL) =>
+    url.pathname === `/api/v1/issues/${issue.key}/asks` &&
+    url.searchParams.get("state") === "all" &&
+    !url.searchParams.has("thread");
+  const isSpec = (url: URL) =>
+    isAskList(url) &&
+    url.searchParams.get("document") === issue.primary_artifact_id &&
+    url.searchParams.get("include_issue_open") === "1";
+  const isWhole = (url: URL) => isAskList(url) && !url.searchParams.has("document");
+  const specStarted = Promise.withResolvers<void>();
+  const readSpec = Promise.withResolvers<void>();
+  const wholeSnapshot = Promise.withResolvers<unknown>();
+  const releaseWhole = Promise.withResolvers<void>();
+  const staleCard = needsYouCards(page).getByTestId(`ask-${anchored.id}`);
+  const pendingCard = needsYouCards(page).getByTestId(`ask-${driver.id}`);
+  const answeredCard = page.locator(
+    `[data-margin-item="${anchored.id}"][data-margin-section="decided"]`
+  );
+  const openRow = expect.objectContaining({ id: anchored.id, state: "open" });
+  const answeredRow = expect.objectContaining({ id: anchored.id, state: "answered" });
+  try {
+    await page.goto(`/issues/${issue.key}/spec`);
+    await expectQueriesSettled(page, traffic, () => expect(staleCard).toBeVisible());
+
+    let tookSpec = false;
+    let tookWhole = false;
+    await page.route((url) => isSpec(url) || isWhole(url), async (route) => {
+      const url = new URL(route.request().url());
+      if (isSpec(url) && !tookSpec) {
+        tookSpec = true;
+        specStarted.resolve();
+        await readSpec.promise;
+      } else if (isWhole(url) && !tookWhole) {
+        tookWhole = true;
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        wholeSnapshot.resolve(await response.json());
+        await releaseWhole.promise;
+        await route.fulfill({ response });
+        return;
+      } else {
+        await route.fulfill({ json: { message: "Later ask read unavailable" }, status: 422 });
+        return;
+      }
+      await route.fulfill({ response: await route.fetch() });
+    });
+
+    await createAsk(issue.key, { question: "Has the release schedule changed?" }, session);
+    await specStarted.promise;
+    await pendingCard.getByRole("radio", { name: "Publish" }).check();
+    const staleRows = await wholeSnapshot.promise;
+    expect(staleRows).toEqual(expect.arrayContaining([openRow]));
+    expect(staleRows).not.toEqual(expect.arrayContaining([answeredRow]));
+
+    const answer = await answerAsk(
+      anchored.id,
+      { expected_edited_at: anchored.edited_at, selected: ["Ship"] },
+      { login: "bob" }
+    );
+    expect(answer.state).toBe("answered");
+
+    const freshResponse = page.waitForResponse(
+      (response) => response.ok() && isSpec(new URL(response.url()))
+    );
+    readSpec.resolve();
+    const fresh = await freshResponse;
+    expect(await fresh.json()).toEqual(expect.arrayContaining([answeredRow]));
+    await expect(answeredCard).toContainText("Ship");
+    await expect(staleCard).toHaveCount(0);
+
+    const staleResponse = page.waitForResponse(
+      (response) => response.ok() && isWhole(new URL(response.url()))
+    );
+    releaseWhole.resolve();
+    const stale = await staleResponse;
+    expect(await stale.finished()).toBeNull();
+    expect(await stale.json()).toEqual(staleRows);
+    await expectQueriesSettled(page, traffic, () => expect(pendingCard).toBeVisible());
+    await expect(staleCard).toHaveCount(0, { timeout: 2000 });
+    await expect(answeredCard).toContainText("Ship");
+  } finally {
+    readSpec.resolve();
+    releaseWhole.resolve();
     await alice.close();
   }
 });
