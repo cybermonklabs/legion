@@ -1996,7 +1996,7 @@ async function openReadonlyLegacy(
   document: SavedEditDocument
 ): Promise<Page> {
   await page.goto("/favicon.svg");
-  await pinContext(page.context(), "b", "a");
+  await pinContext(page.context(), "a", "a");
   await setHandshake("passthrough");
   await transport.release();
   const framesBefore = transport.serverFrames().length;
