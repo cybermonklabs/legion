@@ -90,6 +90,18 @@ var readerRunReportColumns = []string{
 	"workflow_run_reports.verdict",
 }
 
+var readerFenceColumns = []string{
+	"issue_role_holder_revisions.issue_key",
+	"issue_role_holder_revisions.revision",
+	"issue_role_holder_revisions.xid",
+	"legion_fences.epoch",
+	"legion_fences.project_key",
+	"legion_fences.raised_at",
+	"legion_fences.raised_by",
+	"server_process_fence_protocols.fence_protocol",
+	"server_process_fence_protocols.instance",
+}
+
 const readerColumnCensus = `
 select c.relname || '.' || a.attname, has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT')
   from pg_class c join pg_namespace n on n.oid = c.relnamespace
@@ -200,8 +212,10 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 	tx := readerTx(t, st)
 	columns := readColumnCensus(t, tx)
-	if unread := unreadColumns(columns); !slices.Equal(unread, []string{readerColumnBeforeTheCutover}) {
-		t.Errorf("reader cannot read %v at the cutover, want %s alone; name non-secret columns in the grant migration", unread, readerColumnBeforeTheCutover)
+	wantUnread := append(slices.Clone(readerFenceColumns), readerColumnBeforeTheCutover)
+	slices.Sort(wantUnread)
+	if unread := unreadColumns(columns); !slices.Equal(unread, wantUnread) {
+		t.Errorf("reader cannot read %v at the cutover, want %v alone; name non-secret columns in the grant migration", unread, wantUnread)
 	}
 	if !columns["schema_migrations.version"] {
 		t.Error("reader cannot read schema_migrations.version after the runner's migrate")
@@ -243,7 +257,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
-			wantUnread := append(slices.Clone(readerRunReportColumns),
+			wantUnread := append(slices.Concat(readerRunReportColumns, readerFenceColumns),
 				"artifact_version_forms.task_run_starts",
 				"issue_folds.key",
 				"issue_folds.key_folded",

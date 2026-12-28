@@ -1,0 +1,5 @@
+kind: Changed
+body: The read role `dispatch_reader` reads the Legion fence's tables (`legion_fences`, `server_process_fence_protocols`) and the revisions of the role-holder sets (`issue_role_holder_revisions`).
+time: 2026-12-28T02:15:00Z
+custom:
+  Issue: INFRA-7307
