@@ -67,7 +67,6 @@ func (l listingReadmission) reconcile(t *testing.T) (*record.Issue, int, string)
 	return &got[0], reads, logs
 }
 
-// reconcileEach lists the issue at the same sequence once per log, the log Dispatch serves for each listing.
 func (l listingReadmission) reconcileEach(t *testing.T, eventLogs ...[]json.RawMessage) ([]record.Issue, int, string) {
 	t.Helper()
 	w, client, logs := writeBoard(t, "testing", 1, nil, nil)

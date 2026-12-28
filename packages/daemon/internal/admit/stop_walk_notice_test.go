@@ -13,10 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// stopWalkRig drives one stop two ways: the local walk of a person's backlog of a root, and the
-// notice Dispatch sends each open descendant of that root, which names the root and the sequence of
-// its backlog event. stopOutside is the descendant: a running root of its own tree beneath
-// ownerChild, with its own slot and claims.
 type stopWalkRig struct {
 	*ownerRig
 	notices int
@@ -27,8 +23,6 @@ func newStopWalkRig(t *testing.T) *stopWalkRig {
 	return &stopWalkRig{ownerRig: seedStopTree(t, nil)}
 }
 
-// backlog is a person's backlog of key, and answers the sequence of that event: the by_seq of
-// Dispatch's notice of the stop.
 func (r *stopWalkRig) backlog(key string) int64 {
 	r.t.Helper()
 	r.personMove(key, "backlog", true)
@@ -64,8 +58,6 @@ func (r *stopWalkRig) seen(key string) map[string]int64 {
 	return seen
 }
 
-// resume is the descendant's own person todo: it clears the stop and readmits the root at its next
-// generation, with a slot and new claims.
 func (r *stopWalkRig) resume(key string) {
 	r.t.Helper()
 	before := issue(r.t, r.pool, key)
@@ -117,8 +109,6 @@ type claimRow struct {
 	session     string
 }
 
-// walkStanding is what a stop would change of the descendant: its record, its slot, its claims, and the
-// ends the outbox holds for its sessions.
 type walkStanding struct {
 	stoppedBy  string
 	phase      string
@@ -161,10 +151,6 @@ func (r *stopWalkRig) stoppedBy(when, key, by string, before walkStanding) {
 	}
 }
 
-// A person's stop of a root walks to each open descendant here, and Dispatch also sends each of them
-// its own notice of that stop, naming the root and the sequence of its backlog event. Whichever comes
-// second finds the claim the first took on the descendant and applies nothing there, also after the
-// descendant resumed on its own todo; a stop of another source still applies.
 func TestAStopReachesADescendantOnceWhetherItsWalkOrDispatchsNoticeComesFirst(t *testing.T) {
 	t.Parallel()
 	t.Run("the walk first records the sequence Dispatch's notice of the stop carries", func(t *testing.T) {
