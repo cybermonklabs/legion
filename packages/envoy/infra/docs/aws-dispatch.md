@@ -278,7 +278,7 @@ If AWS offers it later, load it by hand:
 
 3. Apply the next Dispatch `image`.
    A new `image` runs the bootstrap again, and the bootstrap creates the extension before the service starts that image.
-   To move to BM25 sooner, run `CREATE EXTENSION pg_textsearch` as the master login in Dispatch's database once the writer has restarted, then restart Dispatch.
+   To move to BM25 sooner, run `CREATE EXTENSION pg_textsearch WITH SCHEMA public` as the master login in Dispatch's database once the writer has restarted, then restart Dispatch.
    A restart of Dispatch before that statement only logs it, and Dispatch ranks with the built-in search until the restart after it.
 
 If the server refuses to create the extension, the bootstrap writes the server's error to `/ecs/<namePrefix><N>-bootstrap` and the update continues without it.

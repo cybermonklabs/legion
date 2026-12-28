@@ -55,7 +55,7 @@ func logRefusal() {
 // savepoints. Each of them runs in a read-only transaction, so the database refuses a write that
 // Bind cannot see, such as a read that calls nextval: a transaction that Begin or BeginTx opens is
 // read-only, and a statement of Query, QueryRow or Exec, and a batch, run in a read-only
-// transaction of their own (pool_cut.go says what that costs). A statement that Bind refuses is
+// transaction of their own. A statement that Bind refuses is
 // not sent, and the call returns the refusal. The pool refuses a connection that it hands out
 // (Acquire, AcquireFunc, Listener, Dedicated) and a copy (RefusedAtCutError). The separate pools
 // that Rooms, RoomAppends, Compaction and Horizon hand out check no cut: a statement sent through

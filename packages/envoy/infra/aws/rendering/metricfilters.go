@@ -160,8 +160,8 @@ var ListenerLogSignals = []LogSignal{
 			"filter: the session's interest row is missing`): its rebuild found the session's row in " +
 			"envoy_interests missing while the session is not gone, so the consumer keeps the filter it " +
 			"had and starts no pull, skipping no followed-topic message. The line is logged at the held " +
-			"rebuild and each minute while the session stays held, so the alarm stays raised meanwhile. " +
-			"The hold ends within two heartbeats, or when the session is gone. Many sessions at once mean " +
+			"rebuild and each minute while the session stays held. " +
+			"The hold ends once the row is stored or the session is gone. Many sessions at once can mean " +
 			"envoy_interests lost rows (a restore, an expiry, damage); during a rolling release a listener " +
 			"of the earlier build deletes the row at a deregistration, holding that session until its next " +
 			"registration, or until it is gone after an unclean stop. Read the session's registration " +

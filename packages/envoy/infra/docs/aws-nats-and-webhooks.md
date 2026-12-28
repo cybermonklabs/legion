@@ -305,8 +305,8 @@ are registered only when the input they stand in for is unset:
 | `<N>-execution-nats-nkey-seed-read` | `aws:iam/rolePolicy:RolePolicy` | The same on `seedSecretArn`, only when it is given. |
 | `<N>-task` | `aws:ecs/taskDefinition:TaskDefinition` | `family`, `cpu` and `memory` on Fargate (`awsvpc`), with the one container below, created after every policy of its roles and after the token's version. |
 | `<N>-service` | `aws:ecs/service:Service` | One task in the subnets with the task's group and no public address, registered in Cloud Map, with ECS Exec controlled by `ecsExec`, created after `natsServiceArn`'s resource when it is given and, on a network the component made, after the NAT gateway and both route tables with their associations. With `targetGroupArn` its port 9020 is in that target group and ECS ignores load-balancer health for 120 s while a task starts; without it the service is in no load balancer. It deploys at 100% minimum and 200% maximum, so a healthy target stays in the target group; the circuit breaker rolls back a replacement that keeps failing to start, the service waits for steady state, and create and update time out after 15 minutes. `platformVersion` is set only when given. |
-| `<N>-<filter>` | `aws:cloudwatch/logMetricFilter:LogMetricFilter` | Eight, on the log group; `envoy-infra render metric-filters` prints them. |
-| `<N>-<alarm>` | `aws:cloudwatch/metricAlarm:MetricAlarm` | Six, below. |
+| `<N>-<filter>` | `aws:cloudwatch/logMetricFilter:LogMetricFilter` | Eleven, on the log group; `envoy-infra render metric-filters` prints them. |
+| `<N>-<alarm>` | `aws:cloudwatch/metricAlarm:MetricAlarm` | Nine, below. |
 
 The log group, the Cloud Map service, the task definition, the service, the alarms and each piece
 the component makes in place of an input carry `baseTags` and `service: <N>`; the policies, the
@@ -351,13 +351,13 @@ refused its durable consumer, or whose NATS grant refused the durable's read, cr
 `<N>-subscribe-exhausted` (a start that gave up binding its durable subscription),
 `<N>-interest-row-held` (a rebuild of a session consumer's filter that found the session's
 interest row missing while the session is not gone, so the consumer keeps the filter it had and
-skips no followed-topic message; the hold ends within two heartbeats, or when the session is
+skips no followed-topic message; the hold ends once the row is stored, or when the session is
 gone), `<N>-handover-pending` (a role handover that copies nothing because the replaced
 session has no known-session record while its subject holds unread messages, or its mail check
 times out or returns `bus.ErrUnreadableSubject` while the parent context remains active:
 messages wait until the handover record ends after the stream's retention or the replaced
 session registers again as the successor's principal, and the successor was told once) and
-`<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
+`<N>-bucket-missing` (a missing copied bucket; a required one is logged every 30 seconds, so the alarm
 holds until the operator creates it with [`envoy-infra buckets create`](buckets.md)).
 For `envoy_known_sessions`, a WARN is logged once per start:
 `listener KV bucket is missing; the listener serves without it ...` if it is lost while the
@@ -370,7 +370,7 @@ session once the buckets' leaders show its row stored or the session gone, and a
 the session drops it once the interest bucket's leader shows its row stored. Read the session's
 registration errors and the interest bucket's health.
 Holds across many sessions at once mean `envoy_interests` lost rows (a restore, an expiry,
-damage). During a rolling release a listener of the earlier build still deletes a session's row at
+damage), unless the line's `cause` is `undecodable`. During a rolling release a listener of the earlier build still deletes a session's row at
 a deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a
 session such a listener deregistered holds its rebuilds on a listener of this build until its next
 registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
@@ -380,11 +380,9 @@ finds the mail waiting logs the line again, naming `role`, `previous_session_id`
 A pass whose mail check times out or returns `bus.ErrUnreadableSubject` while the parent context remains active logs the line too, with `mail_check` `did not finish`, since mail may wait.
 Each five-minute pass repeats the line on either check failure while its parent remains active, whether or not the subject holds mail; other immediate read errors return without that alert.
 Find why `envoy_known_sessions` lost the replaced session's record, and write no known-session record by hand: nothing verifies that a written copy is the session's last registration.
-`<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
-first failure or refusal in each listener task: a later one of the same delivery, such as each of
+`<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's first failed or refused publish, or first refused CI record, in each listener task, and neither counts a CI record that fails without a refusal: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged
-`redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
-pages once per task, and again after a restart. A held CI refusal alone does not fail its
+`redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery pages once per task as failed and once as refused, and again after a restart. A held CI refusal alone does not fail its
 delivery, so the refusal is counted once. A later failure of the same delivery, such as a failed
 envelope publish, still answers it 503 and Dispatch asks for it again; the refusal it meets then
 is logged with the `redelivery` prefix and not counted. A later delivery that the same record
