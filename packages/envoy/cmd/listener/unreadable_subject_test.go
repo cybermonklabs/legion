@@ -338,7 +338,7 @@ func (d *unreadableDrain) requireForwardedOnceReadable(t *testing.T) {
 func TestAKeptRoleDrainDoesNotEndDrainedOnACopyItCannotRead(t *testing.T) {
 	t.Parallel()
 	d := newUnreadableDrain(t, "unread-copy")
-	d.reads.Fail(bustest.NextRead, bus.KeptRoleSubject(d.role), -1)
+	d.reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
 	d.requireForwardedOnceReadable(t)
 }
 
@@ -351,10 +351,10 @@ func TestAKeptLaneWhoseHeadCannotBeReadIsNotSkipped(t *testing.T) {
 		t.Fatalf("readKeptLaneHead of a lane whose last copy the leader cannot read = %+v, %v; want bus.ErrUnreadableSubject, not an empty lane", head, err)
 	}
 	var hold keptSweepHold
-	walked := []walkedKeptCopy{{seq: d.kept, stored: time.Now(), window: roleKeepWindow}}
+	walked := []walkedKeptCopy{{KeptPosition: bus.KeptPosition{Sequence: d.kept, Stored: time.Now()}, window: roleKeepWindow}}
 	laneHasCopiesLeft(testwait.Context(t), d.cfg, lane, walked, &hold)
-	if hold.kept.seq != d.kept || hold.reason != keptSweepHoldUnread {
-		t.Fatalf("the sweep holds its walk at %d for %q; want it held at the lane's copy %d for %q", hold.kept.seq, hold.reason, d.kept, keptSweepHoldUnread)
+	if hold.kept.Sequence != d.kept || hold.reason != keptSweepHoldUnread {
+		t.Fatalf("the sweep holds its walk at %d for %q; want it held at the lane's copy %d for %q", hold.kept.Sequence, hold.reason, d.kept, keptSweepHoldUnread)
 	}
 	d.requireForwardedOnceReadable(t)
 }
@@ -368,13 +368,13 @@ func TestTheWakeScanOfAKeptLaneAnswersAnErrorForACopyItCannotRead(t *testing.T) 
 		t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 	}
 	lane := keptLane{role: role}
-	reads.Fail(bustest.NextRead, lane.subject(), -1)
-	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.client, lane, kept.sequence, time.Now(), roleKeepScanMax)
+	reads.Fail(bustest.NextRead, bus.KeptTopicPrefix+">", -1)
+	wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now(), roleKeepScanMax)
 	if !errors.Is(err, bus.ErrUnreadableSubject) {
 		t.Fatalf("the wake scan of a lane whose copy the leader cannot read = %t, %v; want bus.ErrUnreadableSubject", wakes, err)
 	}
 	reads.Heal()
-	if wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.client, lane, kept.sequence, time.Now(), roleKeepScanMax); err != nil || !wakes {
+	if wakes, err := keptLaneWakesItsRole(testwait.Context(t), harness.config, lane, kept.sequence, time.Now(), roleKeepScanMax); err != nil || !wakes {
 		t.Fatalf("the wake scan once the leader reads the lane again = %t, %v; want the copy to wake role %s", wakes, err, role)
 	}
 }
@@ -493,8 +493,12 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				if err != nil {
 					t.Fatalf("read the walk mark's stream identity: %v", err)
 				}
+				sweep.leader, err = harness.client.StreamLeader(ctx)
+				if err != nil {
+					t.Fatalf("read the leader the walk mark was read from: %v", err)
+				}
 				sweep.from = stored.Sequence + 1
-				sweep.mark = walkedKeptCopy{seq: stored.Sequence, stored: stored.Time, window: keptCopyWindow(bus.StoredMessage{Time: stored.Time})}
+				sweep.mark = bus.KeptPosition{Sequence: stored.Sequence, Stored: stored.Time}
 				kind, subject = bustest.NextRead, bus.KeptTopicPrefix+">"
 			}
 			from, mark, stream := sweep.from, sweep.mark, sweep.stream
@@ -506,7 +510,7 @@ func TestUnreadableSweepStateDoesNotSilenceAnotherRolesPendingHandover(t *testin
 				sweepAgain(t, harness.config, sweep)
 				witnessed := false
 				for _, read := range reads.Reads()[before:] {
-					if read.Kind == kind && read.Subject == subject && read.Unread == row.fail && (!row.mark || read.Seq == mark.seq) {
+					if read.Kind == kind && read.Subject == subject && read.Unread == row.fail && (!row.mark || read.Seq == mark.Sequence) {
 						witnessed = true
 					}
 				}
@@ -614,7 +618,7 @@ func TestTheProductionRelaySocketCountsAndLogsAnUnreadableStoredNotice(t *testin
 			t.Fatalf("subscribe the frame's receipt: %v", err)
 		}
 		t.Cleanup(func() { _ = answers.Unsubscribe() })
-		if err := publisher.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+		if err := publisher.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 			t.Fatalf("flush the frame's receipt subscription: %v", err)
 		}
 		frame := &natsgo.Msg{Subject: bus.DeliverSubject(sessionID), Reply: reply, Data: data,

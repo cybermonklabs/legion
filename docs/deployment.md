@@ -1539,6 +1539,10 @@ A replacement pane resumes the exact native thread recorded by the daemon.
 Kubernetes loads the CLI and both plugin entries from the worker image and requires a non-virtual microVM issue pod with [a kept volume](kubernetes/a-kept-volume-on-a-microvm-pod.md).
 An automatic restart never replaces a recorded native thread with a new one. When the prior process has stopped, Legion can resume an exact, saved thread from an interrupted registration or retry an empty launch home.
 An explicit fresh-session operation opens a new thread after the previous native process stops.
+Nobody can approve a tool call in a worker, so Codex refuses each call that needs an approval, and Legion approves the tools of the worker's role in advance.
+The worker's own thread may call `legion`, `dispatch`, `envoy_send`, `envoy_publish`, `envoy_subscribe`, `envoy_unsubscribe`, `envoy_list`, `envoy_inbox`, `envoy_sessions`, `envoy_role_get` and `envoy_whoami`.
+The plugin refuses the Envoy tools to a child thread that the worker delegates to.
+Legion approves neither `envoy_role_set`, since the plugin claims the worker's role, nor `slack_post`, so Codex refuses both.
 Legion reports the number of model calls for Codex steps as unknown because the native protocol does not identify each gateway call and its model.
 
 ## No limit on a session's GitHub REST calls
@@ -2614,8 +2618,12 @@ A helper failure does not prevent ordinary inspection, testing or a verdict supp
 
 The reviewer uses the runtime's normal Git path and configuration, without a reviewer-only shim or command filter.
 Ordinary Git configuration can select external diff commands and text conversions.
-Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`); the launcher packs its refs.
-Tmux shared clones keep Git's automatic maintenance for every role, the reviewer included.
+Ordinary Git and jj commands in issue pods and tmux workspaces use Git's maintenance defaults unless Git configuration overrides them.
+Issue-pod setup suppresses automatic maintenance for the commands it starts.
+When a clone retains evidence of prior issue-pod provisioning, setup can remove the exact old pair of local maintenance settings once.
+When the clone keeps only its default-branch fetch rule, that evidence includes the retained Jujutsu operation that initialized the issue clone and a creation record from its checkout.
+A clone with only that fetch rule and no retained initialization operation keeps its maintenance settings.
+An intentional `gc.auto=0` plus `maintenance.auto=false` on a positively identified old issue clone is indistinguishable from the old provisioning settings.
 In issue pods, reviewers have no separate contract-floor launch or delivery wait; a below-floor pod is kept for every role ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
 A role of type `review` that the issue's plan defines starts, and receives tasks and held messages, only in a pod whose role-init prepares its recorded review commits; a pod made before that support waits for its normal update round ([Contract discipline](kubernetes/contract-discipline.md#contract-discipline)).
 The ordinary credential routing, commit trailers and push leak checks remain unchanged.

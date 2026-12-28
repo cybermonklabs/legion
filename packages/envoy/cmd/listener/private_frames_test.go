@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -122,6 +123,30 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		got := relays(row.copied).privateWithholds(row.session, bus.SessionMessage{Subject: row.subject, Data: row.data})
 		if got.action != row.want {
 			t.Errorf("%s: action %d (%q), want %d", row.name, got.action, got.reason, row.want)
+		}
+	}
+}
+
+func TestThePrivateRuleCutsWhatItsReaderMayNotSee(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	subject := contracts.DispatchIssueSubject("PUB", "PUB-1", "issue.updated")
+	data := routed(t, issueEvent("PUB", "issue.updated", model.IssueEventPayload{
+		Issue:     model.Issue{Key: "PUB-1", Title: "open", Status: "todo", BlockedBy: []string{"PRIV-2", "PUB-3"}},
+		Ancestors: []string{"PRIV-9"},
+	}), subject, "")
+	relays := &sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV")}
+	for sessionID, projects := range map[string][]string{"ses_without": {"INFRA"}, "ses_with": {"INFRA", "PRIV"}} {
+		if err := rig.deps.sessions.Put(sessionID, session.SessionEntry{MachineID: "test-machine", Projects: projects, BrokerToken: true}); err != nil {
+			t.Fatal(err)
+		}
+		verdict := relays.privateWithholds(sessionID, bus.SessionMessage{Subject: subject, Data: data})
+		seen := string(verdict.data(data))
+		if verdict.action != framePass || !strings.Contains(seen, "PUB-3") {
+			t.Errorf("%s: action %d, reason %q, frame %s", sessionID, verdict.action, verdict.reason, seen)
+		}
+		if whole := slices.Contains(projects, "PRIV"); strings.Contains(seen, "PRIV-2") != whole || strings.Contains(seen, "PRIV-9") != whole {
+			t.Errorf("%s names PRIV: %t, and gets %s", sessionID, whole, seen)
 		}
 	}
 }
