@@ -1,4 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":defs.bzl", "postgres_server")
 
@@ -121,7 +122,27 @@ alias(
 sh_binary(
     name = "pg_server",
     srcs = ["pg_server.sh"],
-    data = [":locale"],
+    data = [
+        "bin/locale",
+        ":locale",
+    ],
+)
+
+sh_binary(
+    name = "pg_server_in_memory",
+    srcs = ["pg_server_in_memory.sh"],
+    data = [":pg_server"],
+    env = {"PG_SERVER": "$(rlocationpath :pg_server)"},
+)
+
+sh_test(
+    name = "pg_server_in_memory_test",
+    size = "small",
+    srcs = ["pg_server_in_memory.test.sh"],
+    data = [
+        "pg_server_in_memory.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
 )
 
 sh_binary(
@@ -157,6 +178,12 @@ postgres_server(
 )
 
 postgres_server(
+    name = "server_large",
+    shm_mib = 2048,
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
     name = "server_pg_stat",
     args = [
         "-c",
@@ -169,7 +196,6 @@ postgres_server(
 
 postgres_server(
     name = "server_bun",
-    scram_iterations = 4096,
     visibility = ["//visibility:public"],
 )
 
@@ -186,6 +212,7 @@ sh_binary(
     name = "pg_schema",
     srcs = ["pg_schema.sh"],
     data = [
+        "bin/locale",
         "pg_server.sh",
         ":bin_postgres",
         ":locale",

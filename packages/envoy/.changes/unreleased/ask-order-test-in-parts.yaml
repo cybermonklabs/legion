@@ -1,5 +1,0 @@
-kind: Fixed
-body: |-
-  The merge window's ask order test stays inside its 60-second case cap on a busy machine. Its 120 random windows run in four tests.
-custom:
-  Issue: ask-order-test-in-parts
