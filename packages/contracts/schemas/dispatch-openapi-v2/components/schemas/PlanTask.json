@@ -1,6 +1,9 @@
 {
   "additionalProperties": false,
   "properties": {
+    "agent": {
+      "type": "string"
+    },
     "attesters": {
       "items": {
         "$ref": "#/components/schemas/PlanAttester"
@@ -10,10 +13,22 @@
         "array"
       ]
     },
+    "attests": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "block_id": {
       "type": "string"
     },
     "id": {
+      "type": "string"
+    },
+    "merges": {
+      "type": "boolean"
+    },
+    "model": {
       "type": "string"
     },
     "needs": {
@@ -25,19 +40,35 @@
         "array"
       ]
     },
+    "pull_request": {
+      "type": "integer"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "role": {
+      "type": "string"
+    },
     "steps": {
       "items": {
         "type": "string"
       },
-      "type": [
-        "array",
-        "null"
-      ]
+      "type": "array"
+    },
+    "type": {
+      "type": "string"
+    },
+    "workspace": {
+      "enum": [
+        "issue",
+        "worktree",
+        "pod"
+      ],
+      "type": "string"
     }
   },
   "required": [
     "id",
-    "steps",
     "needs",
     "attesters"
   ],

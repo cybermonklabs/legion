@@ -14,10 +14,10 @@ var _ = declareRow(func(s *server) routeRow {
 		Description: "Retire the exact launch as the issue's own proven daemon. Ordinary retirement answers {receipt} for an unretired launch with an accepted or applied report. " +
 			"With cancel=true, retire the launch even if a report stands. The receipt stays unchanged and readable. " +
 			"With downgrade=true, an unretired launch with an accepted report normally answers {receipt}. " +
-			"If the daemon finds that report obsolete, it can supply its exact ID as obsolete_receipt to return it with a reason in the retirement transaction. " +
-			"Downgrade retirement also returns any accepted report stranded by an earlier retirement. An absent launch is sealed against a later first bind. " +
+			"If the daemon finds an accepted step report obsolete, it can supply its exact ID as obsolete_receipt to return it with a reason in the retirement transaction. " +
+			"Downgrade retirement also returns an accepted step report stranded by an earlier retirement. A task receipt cannot be returned. An absent launch is sealed against a later first bind. " +
 			"A verified retirement or seal answers {retired:true}. The downgrade and cancel options are mutually exclusive. " +
-			"Ordinary retirement returns 404 for an absent launch and {} for a retired launch. A retired launch cannot accept a new report.",
+			"Ordinary retirement returns 404 for an absent launch and {} for a retired launch. A retired step launch cannot submit a new report; a retired task launch can submit authenticated history.",
 		Handler: s.deleteRunLaunch, Resource: "launches", Kind: kindItem, Key: "{run}/{number}",
 		Query: runLaunchRetirementQuery{}, Shape: routeShape{Status: http.StatusOK, Response: report.Retirement{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue, NoRequestKey: true, NoCommand: "program-only:run-launch",
