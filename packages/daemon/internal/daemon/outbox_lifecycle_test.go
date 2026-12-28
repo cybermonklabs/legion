@@ -659,8 +659,8 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 		{"todo", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated", Status: "todo", Title: root.Title, Rank: "U", HandedOver: true}},
 		{"gate", intake.GateRegistered{Issue: key, ArtifactID: artifact, Version: 2}},
 		{"approve", intake.DispatchArtifact{Key: key, ArtifactID: artifact, Kind: intake.DispatchArtifactApproved, Version: 2, Actor: dispatch.Actor{Kind: "user", ID: "alice"}}},
-		{"plan", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RolePlanner, Claim: mustClaimToken(t, key, claim.RolePlanner), Summary: "plan", HandoffRecord: "plan-1", HandoffVersion: 1}},
-		{"implement", intake.HandoffComplete{Generation: 2, Issue: key, Role: claim.RoleImplementer, Claim: mustClaimToken(t, key, claim.RoleImplementer), Summary: "impl", Commit: "impl-1", HandoffRecord: "implement-1", HandoffVersion: 1}},
+		// No positional planner or implementer runs generation 2: the task workflow, not admission, starts its first
+		// phase (R69, spec.md:479). The re-admission alone must keep the pull request and clear generation 1's reading.
 	} {
 		if completion, ok := step.fact.(intake.HandoffComplete); ok {
 			applyCompletion(t, pool, step.id, completion, engine, admission)
@@ -668,20 +668,19 @@ func TestAReadmittedTreeKeepsItsOpenPullRequest(t *testing.T) {
 		}
 		applyFact(t, pool, "test", step.id, step.fact, engine, admission)
 	}
-	var current phase.Phase
 	var generation uint64
-	if err := pool.QueryRow(ctx, "select phase, generation from issues where key = $1", key).Scan(&current, &generation); err != nil {
+	if err := pool.QueryRow(ctx, "select generation from issues where key = $1", key).Scan(&generation); err != nil {
 		t.Fatal(err)
 	}
-	if current != phase.Testing || generation != 2 {
-		t.Fatalf("generation %d is in %s after its implementer completed, want generation 2 in testing on the open pull request #86", generation, current)
+	if generation != 2 {
+		t.Fatalf("the re-admitted tree is at generation %d, want generation 2 on the open pull request #86", generation)
 	}
-	var checkedHead string
-	if err := pool.QueryRow(ctx, "select checked_head from pull_requests where issue = $1 and number = 86", key).Scan(&checkedHead); err != nil {
+	var state, checkedHead string
+	if err := pool.QueryRow(ctx, "select state, checked_head from pull_requests where issue = $1 and number = 86", key).Scan(&state, &checkedHead); err != nil {
 		t.Fatalf("read the kept pull request: %v", err)
 	}
-	if checkedHead != "" {
-		t.Fatalf("kept pull request checked head = %q, want generation 1's reading cleared", checkedHead)
+	if state != string(record.PullRequestOpen) || checkedHead != "" {
+		t.Fatalf("kept pull request = %s with checked head %q, want it open with generation 1's reading cleared", state, checkedHead)
 	}
 }
 
