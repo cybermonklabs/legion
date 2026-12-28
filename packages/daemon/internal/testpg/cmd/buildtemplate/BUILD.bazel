@@ -6,7 +6,10 @@ go_library(
     srcs = ["main.go"],
     importpath = "github.com/sjawhar/legion/daemon/internal/testpg/cmd/buildtemplate",
     visibility = ["//visibility:private"],
-    deps = ["//packages/daemon/internal/testpg"],
+    deps = [
+        "//packages/daemon/internal/store/migrations",
+        "//packages/daemon/internal/testpg",
+    ],
 )
 
 go_binary(
