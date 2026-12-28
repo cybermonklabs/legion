@@ -355,19 +355,40 @@ judge_stop_marked() {
   jq -n --argjson r "$1" 'if $r == null then null else $r.state == "retired" and ($r.retired_at_write_mark // 0) > 0 end'
 }
 
+stop_fence_jq='
+  def column_fence($r): ($r.stopped_start_row | type) == "number" and $r.stopped_start_row > 0
+    and ($r.last_start_row // 0) <= $r.stopped_start_row
+    and ($r.outbox_position | type) == "number" and $r.outbox_position >= $r.stopped_start_row;
+  def forms($r): if ($r | has("stop_forms")) then $r.stop_forms else {column: (($r.stopped_start_row | type) == "number"), operator: false} end;
+  def fenced($r):
+    if $r == null or (forms($r) | type) != "object" then null
+    elif forms($r).operator == true then
+      if ($r.converted_stop_row | type) != "number" then null
+      else $r.converted_stop_row > 0 and $r.converted_stop_row == $r.stopped_start_row and column_fence($r) end
+    elif forms($r).column == true then column_fence($r)
+    else false end;
+  def split($r): $r != null and (forms($r) | type) == "object" and forms($r).operator == true
+    and ($r.converted_stop_row | type) == "number"
+    and (($r.converted_stop_row > 0) != column_fence($r) or ($r.converted_stop_row > 0 and $r.converted_stop_row != $r.stopped_start_row));
+  def lifted($r; $byRow):
+    if $r == null or ($r | has("stop_forms") | not) or ($r.stop_forms | type) != "object" then true
+    elif $r.stop_forms.operator == true and ($r.converted_stop_row | type) != "number" then null
+    elif $r.stop_forms.operator == true and $r.converted_stop_row != 0 then false
+    elif $r.stop_forms.column == true and column_fence($r) then false
+    elif $r.stop_forms.column == true and ($byRow | not) and ($r.stopped_start_row | type) == "number" and $r.stopped_start_row != 0 then false
+    else true end;'
+
 judge_stop_fenced() {
-  jq -n --argjson r "$1" '
-    if $r == null then null
-    else ($r.stopped_start_row | type) == "number" and $r.stopped_start_row > 0
-      and ($r.last_start_row // 0) <= $r.stopped_start_row
-      and ($r.outbox_position | type) == "number" and $r.outbox_position >= $r.stopped_start_row end'
+  jq -n --argjson r "$1" "$stop_fence_jq"' fenced($r)'
 }
 
 judge_stop_record() {
-  jq -n --argjson r "$1" --arg holds "$2" --argjson fenced "$(judge_stop_fenced "$1")" '
+  jq -n --argjson r "$1" --arg holds "$2" "$stop_fence_jq"'
     if $r == null or ($holds | test("^[0-9]+$") | not) then null
-    else ($r.state == "retired" and ($r.retired_at_write_mark | type) == "number" and $r.retired_at_write_mark > 0)
-      or ($holds | tonumber) > 0 or $fenced == true end'
+    elif split($r) then false
+    elif ($r.state == "retired" and ($r.retired_at_write_mark | type) == "number" and $r.retired_at_write_mark > 0)
+      or ($holds | tonumber) > 0 then true
+    else fenced($r) end'
 }
 
 judge_fence_named() {
@@ -405,7 +426,7 @@ judge_deliver_kept() {
 }
 
 judge_newer_start_once() {
-  jq -n --arg answer "$1" --argjson b "$2" --argjson a "$3" --argjson reg "$4" --argjson up "$5" --argjson s "${6:-null}" '
+  jq -n --arg answer "$1" --argjson b "$2" --argjson a "$3" --argjson reg "$4" --argjson up "$5" --argjson s "${6:-null}" "$stop_fence_jq"'
     (if $s == null then null
     elif ($s.start.write_mark | type) == "number" then $s.start.write_mark > ($b.retired_at_write_mark // 0)
     elif ($s.start.id | type) == "number" and ($s.positionBefore | type) == "number" then $s.start.id > $s.positionBefore
@@ -417,7 +438,7 @@ judge_newer_start_once() {
     elif $s != null and $s.startPending == true then null
     elif $s != null and ($a.last_start_row // 0) != $s.start.id then false
     elif $up != true then null
-    elif $answer == "accepted" and ($reg | length) == 1 and $a.generation == $b.generation + 1 then true
+    elif $answer == "accepted" and ($reg | length) == 1 and $a.generation == $b.generation + 1 then lifted($a; $s != null)
     else null end'
 }
 
@@ -1028,15 +1049,37 @@ produce_clean() {
 }
 
 stop_row() {
-  sql "$1" "select coalesce((select jsonb_build_object('token', j->'token', 'state', j->'state', 'generation', j->'generation',
+  local row forms converted=null
+  row=$(sql "$1" "select coalesce((select jsonb_build_object('token', j->'token', 'state', j->'state', 'generation', j->'generation',
     'session', j->'session', 'locator', j->'locator', 'retired', j->'retired', 'stopped_at', j->'stopped_at',
     'retired_at_write_mark', j->'retired_at_write_mark', 'suspended_by', j->'suspended_by', 'end_kept_task', j->'end_kept_task',
     'over', j->'over', 'release_stopped', j->'release_stopped', 'last_start_row', j->'last_start_row',
     'stopped_start_row', j->'stopped_start_row', 'outbox_position', $outbox_position_sql)
-    from (select to_jsonb(c) as j from claims c) s where j->>'token' = '$(sql_text "$2")'), 'null'::jsonb)"
+    from (select to_jsonb(c) as j from claims c) s where j->>'token' = '$(sql_text "$2")'), 'null'::jsonb)") || return 1
+  [ -n "${3:-}" ] || { printf '%s\n' "$row"; return 0; }
+  forms=$(stop_forms_of "$3")
+  [ "$(jq -r '.operator? // false' <<<"$forms")" != true ] || converted=$(converted_stop_of "$3" "$2")
+  jq -c --argjson f "$forms" --argjson o "$converted" 'if . == null then null else . + {stop_forms: $f, converted_stop_row: $o} end' <<<"$row"
 }
 outbox_position_sql="(select coalesce(pg_sequence_last_value(pg_get_serial_sequence('outbox', 'id')::regclass), 0))"
 outbox_position() { sql "$1" "select $outbox_position_sql"; }
+stop_forms() {
+  local column operator
+  column=$(git -C "$root" ls-tree --name-only "$1" -- packages/daemon/internal/store/migrations/20261225183748_issue_stopped_by.up.sql) || { printf 'null\n'; return 0; }
+  operator=$(git -C "$root" ls-tree --name-only "$1" -- packages/daemon/internal/api/contract_20261228011314_converted-stop-row.go) || { printf 'null\n'; return 0; }
+  jq -cn --arg c "$column" --arg o "$operator" '{column: ($c != ""), operator: ($o != "")}'
+}
+stop_forms_of() {
+  local commit
+  commit=$(jq -r '.commit // empty' "${d_bin[$1]:-}/build.json" 2>/dev/null) || commit=''
+  if [ -n "$commit" ]; then stop_forms "$commit"; else printf 'null\n'; fi
+}
+converted_stop_of() {
+  local out
+  out=$(cli "$1" claims list --json 2>/dev/null) || { printf 'null\n'; return 0; }
+  jq -c --arg t "$2" '[.claims[]? | select(.token? == $t)] | if length == 1 then (.[0].convertedStopRow // 0) else null end' <<<"$out" 2>/dev/null ||
+    printf 'null\n'
+}
 newer_start_of() {
   [[ $3 =~ ^[0-9]+$ ]] || return 1
   sql "$1" "select coalesce((select jsonb_build_object('id', o.id, 'write_mark', to_jsonb(o)->'write_mark', 'attempts', o.attempts,
@@ -1093,7 +1136,7 @@ open_holds_count() {
 }
 stop_kept() {
   local row holds
-  row=$(stop_row "$1" "$2") || { printf 'null\n'; return 0; }
+  row=$(stop_row "$1" "$2" "${3:-}") || { printf 'null\n'; return 0; }
   holds=$(open_holds_count "$1" "$2") || { printf 'null\n'; return 0; }
   judge_stop_record "$row" "$holds"
 }
@@ -1140,7 +1183,7 @@ workflow_issue() { case $1 in suspended) printf 'PROOF-1\n' ;; stopped) printf '
 workflow_stop_source() {
   case $1 in
     suspended) source_kept "$2" "$3" operator ;;
-    stopped) stop_kept "$2" "$3" ;;
+    stopped) stop_kept "$2" "$3" "${4:-}" ;;
   esac
 }
 
@@ -1375,7 +1418,7 @@ workflow_judged() {
   local name=$1 db=$2 kind=$3 before=$4 after reg kept held boot
   after=$(claim_row "$db" "$(workflow_token "$kind")")
   reg=$(standins_for "$name" "$(workflow_token "$kind")")
-  kept=$(workflow_stop_source "$kind" "$db" "$(workflow_token "$kind")")
+  kept=$(workflow_stop_source "$kind" "$db" "$(workflow_token "$kind")" "$name")
   held=$(judge_kept "$before" "$after" "$reg" "$kept")
   case $kind in
     suspended) boot=$held ;;
@@ -2844,7 +2887,7 @@ retry_once() {
     sleep "$(stop_window)"
   fi
   up=$(serving "$name")
-  after=$(stop_row "$db" "$token")
+  after=$(stop_row "$db" "$token" "$name") || after=null
   reg=$(standins_for "$name" "$token")
   if [[ $position =~ ^[0-9]+$ ]]; then
     start=$(newer_start_of "$db" "$token" "$position") || start=null
@@ -2859,7 +2902,7 @@ retry_once() {
 }
 
 retry_story() {
-  jq -r '"legion claims retry \(.answer) (exit \(.exit): \(.said[0:200] | gsub("\n"; " "))); then \(.after | if . == null then "no row" else "state \(.state), generation \(.generation)" end), \(.standins | length) worker(s) registered, daemon serving \(.serving); \(.startRow // null | if . == null then "the retry wrote no start row that the claim took or that still waits, so the judge reads what the retry leaves: the claim, its generation and its workers" else "the start row the retry wrote is outbox row \(.start.id) (write mark \(.start.write_mark // "unread"), above the \(.positionBefore) outbox ids handed out before the retry)\(if .startPending then ", still queued" else ", taken by the claim" end)" end)\(if has("notStartedBefore") and .notStartedBefore != true then ", judged only on a claim that had not started before it (\(.notStartedBefore))" else "" end)"' <<<"$1"
+  jq -r "$stop_readings_story_jq"'"legion claims retry \(.answer) (exit \(.exit): \(.said[0:200] | gsub("\n"; " "))); then \(.after | if . == null then "no row" else "state \(.state), generation \(.generation)\(stop_readings_story)" end), \(.standins | length) worker(s) registered, daemon serving \(.serving); \(.startRow // null | if . == null then "the retry wrote no start row that the claim took or that still waits, so the judge reads what the retry leaves: the claim, its generation and its workers" else "the start row the retry wrote is outbox row \(.start.id) (write mark \(.start.write_mark // "unread"), above the \(.positionBefore) outbox ids handed out before the retry)\(if .startPending then ", still queued" else ", taken by the claim" end)" end)\(if has("notStartedBefore") and .notStartedBefore != true then ", judged only on a claim that had not started before it (\(.notStartedBefore))" else "" end)"' <<<"$1"
 }
 
 start_verdict() {
@@ -2872,9 +2915,11 @@ start_verdict() {
 }
 
 stop_held_observed() {
-  local name=$1 db=$2 token=$3 row=$4 o
-  o=$(jq -cn --argjson after "$(stop_row "$db" "$token")" --argjson reg "$(standins_for "$name" "$token")" --argjson kept "$(stop_kept "$db" "$token")" \
-    --arg holds "$(open_holds_count "$db" "$token" || true)" --argjson up "$(serving "$name")" \
+  local name=$1 db=$2 token=$3 row=$4 o after holds
+  after=$(stop_row "$db" "$token" "$name") || after=null
+  holds=$(open_holds_count "$db" "$token" || true)
+  o=$(jq -cn --argjson after "$after" --argjson reg "$(standins_for "$name" "$token")" --argjson kept "$(judge_stop_record "$after" "$holds")" \
+    --arg holds "$holds" --argjson up "$(serving "$name")" \
     '{after: $after, standins: $reg, stopKept: $kept, openHolds: $holds, serving: $up}')
   jq -c --argjson judge "$(judge_stop_held "$row" "$o")" '. + {judge: $judge}' <<<"$o"
 }
@@ -2892,8 +2937,13 @@ deliver_once() {
 }
 
 held_story() {
-  jq -r '"it reads \(.after | if . == null then "no row" else "\(.state), generation \(.generation), \(if .locator == null then "no locator" else "a locator" end), mark \(.retired_at_write_mark // "none"), stop fence \(if (.stopped_start_row // 0) > 0 then "at outbox row \(.stopped_start_row) (last start row \(.last_start_row // 0), outbox ids handed out \(.outbox_position // "unread"))" else "none" end)" end) with \(.standins | length) worker(s) registered and \(.openHolds | if . == "" then "unread" else . end) open claim_holds row(s), its stop on record \(.stopKept), daemon serving \(.serving)"' <<<"$1"
+  jq -r "$stop_readings_story_jq"'"it reads \(.after | if . == null then "no row" else "\(.state), generation \(.generation), \(if .locator == null then "no locator" else "a locator" end), mark \(.retired_at_write_mark // "none"), stop fence \(if (.stopped_start_row // 0) > 0 then "at outbox row \(.stopped_start_row) (last start row \(.last_start_row // 0), outbox ids handed out \(.outbox_position // "unread"))" else "none" end)\(stop_readings_story)" end) with \(.standins | length) worker(s) registered and \(.openHolds | if . == "" then "unread" else . end) open claim_holds row(s), its stop on record \(.stopKept), daemon serving \(.serving)"' <<<"$1"
 }
+stop_readings_story_jq='def stop_readings_story: if has("stop_forms") | not then ""
+  elif (.stop_forms | type) != "object" then ", the stop readings of its image unread"
+  elif .stop_forms.operator == true then ", the operator read convertedStopRow \(.converted_stop_row | if . == null then "unread" elif . == 0 then "absent" else tostring end) beside claims.stopped_start_row \(.stopped_start_row // "unread")"
+  elif .stop_forms.column == true then ", read from claims.stopped_start_row, as its image has no convertedStopRow"
+  else ", on an image with neither a stop fence column nor convertedStopRow" end;'
 
 deliver_story() {
   printf '%s and %s\n' "$(jq -r '"legion claims deliver \(.answer) (exit \(.exit): \(.said[0:400] | gsub("\n"; " "))); \(.watchedSeconds) s later \(.owed // "unread") row(s) of that task are owed\(if .notStartedBefore == true then "" else ", judged only on a claim that had not started before it (\(.notStartedBefore))" end)"' <<<"$1")" \
