@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,11 +17,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -559,7 +562,12 @@ type heldLegionIssue struct {
 
 func newHeldLegionIssue(t *testing.T) heldLegionIssue {
 	t.Helper()
-	handler, database, deps := newTestServer(t, testServerOptions{})
+	return newHeldLegionIssueOn(t, testServerOptions{})
+}
+
+func newHeldLegionIssueOn(t *testing.T, options testServerOptions) heldLegionIssue {
+	t.Helper()
+	handler, database, deps := newTestServer(t, options)
 	world := heldLegionIssue{rig: hubOn(t, handler, database, deps, newStillHubClock(), nil)}
 	seedLegionProjects(t, handler, "SEEN", "HIDE")
 	nameLegionDaemon(t, handler, "SEEN", "http://legion-seen.internal:13370")
@@ -697,6 +705,33 @@ func sentTo(conn *fakeLiveConn) string {
 			return string(frames)
 		}
 	}
+}
+
+func TestALiveLegionAnswerReadUnderAGrantTakenAwaySinceIsNotSent(t *testing.T) {
+	t.Parallel()
+	const person = "full@example.com"
+	gate := storetest.NewStatementGate()
+	world := newHeldLegionIssueOn(t, testServerOptions{tracer: gate})
+	rig := world.rig
+	makeProjectPrivateTo(t, rig.database, rig.deps.Events, "HIDE", "alice")
+	position := pauseNotes(rig.hub).at(noteIs("recompute position"))
+	page := world.open(t, person, world.held)
+	position.wait(t, "recompute position")
+	seedMember(t, rig.database, rig.deps, person, "full", "HIDE")
+	reading, resume := make(chan struct{}, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	testcleanup.Add(t, release)
+	gate.Arm(func(data pgx.TraceQueryStartData) bool { return strings.Contains(data.SQL, "from legion_observations") },
+		func(context.Context, *pgx.Conn) { reading <- struct{}{}; <-resume })
+	position.proceed()
+	testwait.Receive(t, "the issue's Legion state to be read under the grant", reading)
+	accessWrite(t, rig.database, "take the grant away", func(tx pgx.Tx) error {
+		_, _, err := access.RemovePrincipal(t.Context(), tx, rig.deps.Events, "HIDE", access.PrincipalPerson, person, model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+	release()
+	passLegionDue(t, rig)
+	world.requireBlocker(t, "the answer after the grant is gone", page.snapshot(t, legionIssueSub).Body, false)
 }
 
 func TestAReaderWhoJoinsAHiddenIssuesViewDuringItsReadIsNotRefusedUnchecked(t *testing.T) {
