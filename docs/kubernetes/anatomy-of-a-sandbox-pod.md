@@ -60,7 +60,7 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
    `legion/<KEY>9*`.
    `remote.origin.tagOpt` is `--no-tags`, every provisioning fetch passes `--no-tags`, and the jj
    repository configuration sets `remotes.origin.fetch-tags = '~*'`.
-   The clone's own git configuration sets `gc.auto = 0` and `maintenance.auto = false`.
+   Setup suppresses Git's automatic maintenance for the commands it starts.
    Provisioning also fetches the issue's recorded default branch by name while GitHub has it, but
    does not keep it in the clone's refspecs.
    A plain `git fetch` or `jj git fetch` therefore retains the narrow set, except after GitHub
@@ -108,6 +108,27 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
    2) is reported with that exit as it is.
    Where the setup failed once the role's namespace was built, readying the workspace or starting the shim, role-init first ends every process of the role, as after a shim's exit, and writes the line that counts them before its reason, so its reason stays the last line (`endFailedSetup`, `internal/launcher/roleinit_linux.go`).
 
+   - In a microVM pod, a generation counts as ended only when its role-init or the launcher has looked for the role's processes and found none:
+
+     - Role-init exits 0 when it has seen that, and 1 (`launcher.RoleLeftExit`) when it could not look or could not end what it found.
+
+     - After any exit the launcher looks for itself, by the role's user namespace (`sweepUserNamespace`).
+       Where that look fails too and role-init did not exit 0, the launcher reports the generation's exit and keeps the generation as its running child.
+       It then answers a stop with an error that says it cannot yet tell, and starts no other generation of the role.
+       It looks again every second until a look finds nothing left (`sweepUntilEnded`, `internal/launcher/launcher.go`).
+
+     - Where the launcher cannot open a new role-init's user namespace, it stops that role-init with SIGSTOP, refuses the start and tries to open the namespace again.
+       Until it can, it keeps the generation in the same way.
+       It does not reap that role-init, whose `/proc` entry names the namespace even when it is dead.
+
+     - The daemon takes the launcher's error as a stop that is not confirmed.
+       A launch that needs the stop fails, counts against `launch_failure_limit`, and is tried again.
+       At the limit the claim fails with the launcher's words as its reason.
+
+     - A release of the claim does not wait for the proof once the launcher has reported the generation's exit (`Release`, `internal/runtime/sandbox/sandbox.go`).
+       An operator's stop, the agent's own exit, a tree's close and the close of an issue as done each release the claim.
+       The launcher still starts no other generation of the role, and the end of the pod ends what is left.
+
 3. As well as the roles, the launcher, as the container's PID 1 alone (item 2), sweeps the issue clone's stale git lock files (`<file>.lock`) for the life of the pod (`internal/launcher/gitlocks.go`).
    The clone it sweeps is derived from the workspace's own path, through the layout provisioning laid that workspace out in (`workspace.WorkspaceOf`), and is never read from the workspace's `.jj/repo` or the repository's `store/git_target`, which every role of the pod can write:
    the container's restart policy is `Always` and its disk outlives it, so a launcher that read those files after a restart would read what the last container's roles left there, and would send its first pass, which removes at any age, wherever they point.
@@ -133,7 +154,7 @@ implementer, tester, reviewer, merger) and each other agent the issue's plan in 
    The note's last sentence tells the role to tell the issue's architect if the lock is still there.
 
 4. In the same pass of the sweep (item 3), the launcher packs the loose refs under `refs/jj/` of the clone into `packed-refs` (`internal/launcher/gitpack.go`).
-   jj writes one loose ref under `refs/jj/keep` for each commit it writes, and the clone's own configuration turns off git's own maintenance (`gc.auto=0`, `maintenance.auto=false`), so nothing else packs these refs.
+   jj writes one loose ref under `refs/jj/keep` for each commit it writes.
    On the issue's 9p volume each read of all refs reads one small file for each loose ref, and `git push` and `git send-pack` each read all refs: on 2026-11-15, 4,625 loose keep refs made a push take 14.5 to 20 s (dispatch://INFRA-3873).
 
    - When it packs.
@@ -214,7 +235,7 @@ The pod's disk is declared in the pod template itself, as a generic ephemeral vo
 Kubernetes creates its claim when the pod starts, names it `<pod>-issue` after the pod and the volume, makes the pod its owner, and deletes it when the pod goes;
 the claim carries no label, since the Sandbox CRD prunes whatever an ephemeral template's `metadata` sets, so an operator finds it by that name and owner and by no selector ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 An issue's Sandbox owns no `volumeClaimTemplates` entry at all (`issuePod.disk`), and no Oh My Pi role's session is on the disk: every Oh My Pi session is a row in the session database ([Selecting the store](selecting-the-store.md#selecting-the-store)), which is what such a role carries from one pod of its issue to the next, while a Claude Code role's transcript and phase record are files on the disk that its launcher also keeps as rows.
-A non-virtual microVM issue pod under `keep_volume` is the exception: its Sandbox owns the one `issue` claim template, and the pod mounts the claim `issue-<sandbox name>` that Agent Sandbox makes from it ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
+A non-virtual microVM issue pod under `keep_volume` or of an issue admitted under `codex_issues` is the exception: its Sandbox owns the one `issue` claim template, and the pod mounts the claim `issue-<sandbox name>` that Agent Sandbox makes from it ([A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod)).
 On such a volume a provision is not always the issue's first: `workspace-init` keeps the clone and the workspace that an earlier pod left, and removes the stale git locks and the `packed-refs.new` that a process killed in an earlier pod left there.
 `workspace-init` and the `roles` container mount the disk at `/legion`.
 The clone is under `/legion/repos/github.com/<owner>/<repo>`, and every container mounts the issue
@@ -491,9 +512,7 @@ The same includes reach the task-branch fetch when a role's shim creates its wor
 For pushes, the worker's Git wrapper omits the container's includes so the pre-push checks see the original destination.
 This preserves both a repository's own push rewrites and an explicit `remote.<name>.pushurl`.
 `legion gh` still ignores that include: it uses the GitHub remote to select an owner and starts its own Git with restricted configuration.
-Normal issue-pod provisioning persists `gc.auto=0` and `maintenance.auto=false` in the shared clone (`configureIssueCloneMaintenance`, `internal/workspace/config.go`).
-Ordinary Git and jj commands in the pod read those maintenance settings from the clone, rather than from reviewer-only overrides.
-Tmux shared clones keep Git's automatic maintenance for every role.
+Ordinary Git and jj commands use Git's maintenance defaults unless Git configuration overrides them.
 The published names remain reserved from operator configuration and launch specs even though the reviewer no longer receives them.
 These include `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, and `GIT_CONFIG_KEY_<n>` / `GIT_CONFIG_VALUE_<n>` for indices 9 through 12 (`runtimeOwned`, `manifest.go`).
 
