@@ -970,20 +970,20 @@ func (r *eventReads) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQ
 
 func (r *eventReads) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-type cutReading struct {
+type eventRowsRead struct {
 	answer string
 	rows   float64
 	scans  []string
 }
 
-func (r *eventReads) readAtTheCut(t *testing.T, handler http.Handler, database *store.Store, target string, cut asof.Cut) cutReading {
+func (r *eventReads) readAtTheCut(t *testing.T, handler http.Handler, database *store.Store, target string, cut asof.Cut) eventRowsRead {
 	t.Helper()
 	r.take()
 	response := countedGet(t, handler, withAsOf(t, target, cut))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s as of the cut: status=%d body=%s", target, response.Code, abbreviateAnswer(response.Body.Bytes()))
 	}
-	took := cutReading{answer: response.Body.String()}
+	took := eventRowsRead{answer: response.Body.String()}
 	for _, statement := range r.take() {
 		head := strings.ToLower(strings.TrimSpace(statement.sql))
 		if !strings.HasPrefix(head, "select") && !strings.HasPrefix(head, "with") {
@@ -1006,10 +1006,10 @@ func (r *eventReads) readAtTheCut(t *testing.T, handler http.Handler, database *
 	return took
 }
 
-func requireNoMoreWork(t *testing.T, targets []string, read func(target string) cutReading, lengthen func()) {
+func requireNoMoreWork(t *testing.T, targets []string, read func(target string) eventRowsRead, lengthen func()) {
 	t.Helper()
 	lengthen()
-	before := map[string]cutReading{}
+	before := map[string]eventRowsRead{}
 	for _, target := range targets {
 		before[target] = read(target)
 	}
@@ -1079,7 +1079,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
 	targets := []string{commentListOf(world.issue), "/api/v1/agents/" + asOfListenerSession + "/answers"}
-	read := func(target string) cutReading {
+	read := func(target string) eventRowsRead {
 		t.Helper()
 		took := recorder.readAtTheCut(t, handler, database, target, cut)
 		if strings.Count(took.answer, "A mention.") != 40 {
@@ -1160,7 +1160,7 @@ func TestTheOpenAsksAtACutBuildNoAskOfAnotherScope(t *testing.T) {
 		agent + "asks-here" + sinceThen:   {Count: 40, OpenedSince: true},
 		agent + "asks-rarely" + sinceThen: {Count: 5},
 	}
-	read := func(target string) cutReading {
+	read := func(target string) eventRowsRead {
 		t.Helper()
 		took := recorder.readAtTheCut(t, handler, database, target, cut)
 		var answer openAsksResponse
