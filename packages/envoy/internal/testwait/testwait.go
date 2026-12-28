@@ -438,9 +438,6 @@ func Margin() time.Duration {
 }
 
 func marginOf(span time.Duration, bounded bool) time.Duration {
-	if bounded && span/4 < marginCeiling {
-		return span / 4
-	}
 	return marginCeiling
 }
 

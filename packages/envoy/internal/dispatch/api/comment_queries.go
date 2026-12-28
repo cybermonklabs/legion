@@ -791,10 +791,8 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 	var isMention pgtype.Bool
 	kind := make([]any, len(fields))
 	var afterDelivery []any
-	if kindColumn >= 0 {
-		kind[kindColumn] = &isMention
-		afterDelivery = make([]any, len(fields)-kindColumn)
-	}
+	kind[kindColumn] = &isMention
+	afterDelivery = make([]any, len(fields)-kindColumn)
 	var commentID string
 	var mention model.Mention
 	mentioned := slices.Concat([]any{&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
