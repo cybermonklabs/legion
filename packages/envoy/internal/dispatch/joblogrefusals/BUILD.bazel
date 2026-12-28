@@ -19,6 +19,8 @@ go_library(
 
 go_test(
     name = "joblogrefusals_test",
+    size = "small",
+    timeout = "short",
     srcs = [
         "main_test.go",
         "reader_test.go",

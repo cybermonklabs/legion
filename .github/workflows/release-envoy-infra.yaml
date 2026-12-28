@@ -43,7 +43,6 @@ jobs:
       AWS_IDENTITY: ${{ inputs.provider_identity }}
       NATS_IMAGE: ghcr.io/cybermonklabs/legion/ci
       NATS_DIGEST: ${{ inputs.nats_digest }}
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
     steps:
       - name: Check the caller
         run: |
@@ -72,19 +71,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # gh_wait_reset marks a rate refusal for the job's github-rate-refusal step: a refused
-          # check of an image the registry holds signs it again, and the job passes.
-          # shellcheck source=.github/scripts/gh-read.sh
-          source "$GITHUB_WORKSPACE/.github/scripts/gh-read.sh"
           held=$("$GITHUB_WORKSPACE/.github/scripts/release-registry-image.sh" \
             "$NATS_IMAGE:nats-hub-sha-$GITHUB_SHA" release-envoy-infra.yaml "$NATS_DIGEST" --allow-unsigned)
           if grep -qx 'signed=true' <<< "$held" ||
-            gh_wait_reset gh attestation verify "oci://$NATS_IMAGE@$NATS_DIGEST" --repo "$GITHUB_REPOSITORY" \
+            gh attestation verify "oci://$NATS_IMAGE@$NATS_DIGEST" --repo "$GITHUB_REPOSITORY" \
               --cert-identity "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/.github/workflows/release-envoy-infra.yaml@refs/heads/main" \
               --source-ref refs/heads/main --deny-self-hosted-runners; then
             printf 'held=true\nsigned=true\n' >> "$GITHUB_OUTPUT"
-          elif [ -n "$held" ]; then
-            echo 'held=true' >> "$GITHUB_OUTPUT"
+          else
+            # A rate refusal of the check above signs the image again, and the job passes. The
+            # job's github-rate-refusal step then runs, so Dispatch's job-log reader reads gh's
+            # words in this step's output. gh-read.sh would mark the refusal itself, but it runs
+            # python3, which a job that holds these credentials may not run
+            # (check-release-credentials.sh).
+            : >> "$RUNNER_TEMP/github-rate-refusals"
+            echo 'GITHUB_RATE_REFUSAL=1' >> "$GITHUB_ENV"
+            if [ -n "$held" ]; then
+              echo 'held=true' >> "$GITHUB_OUTPUT"
+            fi
           fi
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         if: inputs.nats_digest != '' && steps.nats.outputs.held != 'true'
