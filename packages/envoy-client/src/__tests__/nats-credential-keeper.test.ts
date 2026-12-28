@@ -121,7 +121,7 @@ describe("keepNatsCredential", () => {
       flushing = true;
       return answer.promise;
     };
-    const stop = keepNatsCredential(fake.connection, credential, () => {});
+    const stop = keepNatsCredential(fake.connection, credential, () => {}, () => {});
     jest.advanceTimersByTime(1_000);
     await turnsUntil("the renewal's flush asked for", () => flushing);
     stop();
