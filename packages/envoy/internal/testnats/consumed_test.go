@@ -114,19 +114,16 @@ func TestAwaitConsumedReadsAgainAfterAFailedReadUntilEveryMessageIsAcknowledged(
 			t.Fatalf("publish %s: %v", subject, err)
 		}
 	}
-	reads := &firstReadFails{JetStreamContext: js, read: make(chan struct{})}
+	acked := make(chan error, 1)
+	reads := &firstReadFails{JetStreamContext: js, t: t, fetched: acked, read: make(chan struct{})}
 	sub, err := js.PullSubscribe("a.>", "d", natsgo.Bind("S", "d"))
 	if err != nil {
 		t.Fatalf("bind to the durable: %v", err)
 	}
-	acked := make(chan error, 1)
+	fetch := natsgo.Context(testwait.Context(t))
 	go func() {
 		<-reads.read
-		messages, err := sub.Fetch(2)
-		for _, message := range messages {
-			err = errors.Join(err, message.AckSync())
-		}
-		acked <- err
+		acked <- fetchAndAck(sub, fetch, 2)
 	}()
 	testnats.AwaitConsumed(t, reads, "S", "d", "the durable to acknowledge a.1 and a.2")
 	if !reads.failed.Load() {
@@ -135,9 +132,29 @@ func TestAwaitConsumedReadsAgainAfterAFailedReadUntilEveryMessageIsAcknowledged(
 	if last := reads.last; last == nil || last.AckFloor.Stream != 2 || last.NumAckPending != 0 {
 		t.Errorf("the read the wait ended on is %+v, want the durable acknowledged through 2 with none unacknowledged", last)
 	}
-	if err := testwait.Receive(t, "the fetch and acks of a.1 and a.2 to end", acked); err != nil {
-		t.Errorf("fetch and acknowledge a.1 and a.2: %v", err)
+	if !reads.fetchEnded {
+		if err := testwait.Receive(t, "the fetch and acks of a.1 and a.2 to end", acked); err != nil {
+			t.Errorf("%s: %v", fetchAndAckFailed, err)
+		}
 	}
+}
+
+const fetchAndAckFailed = "fetch and acknowledge a.1 and a.2"
+
+func fetchAndAck(sub *natsgo.Subscription, ctx natsgo.ContextOpt, n int) error {
+	for taken := 0; taken < n; {
+		messages, err := sub.Fetch(n-taken, ctx)
+		if err != nil {
+			return fmt.Errorf("fetched %d of %d messages: %w", taken, n, err)
+		}
+		for _, message := range messages {
+			if err := message.AckSync(ctx); err != nil {
+				return fmt.Errorf("acknowledge %s: %w", message.Subject, err)
+			}
+		}
+		taken += len(messages)
+	}
+	return nil
 }
 
 // A durable that filters for every subject fails the wait at once with NewestMatched's refusal,
@@ -182,8 +199,6 @@ func TestAwaitConsumedFailsAtOnceOnADurableThatFiltersForEverySubject(t *testing
 	}
 }
 
-// fatalRecorder records the message of the first Fatalf of the code it is given to and ends that
-// code's goroutine, and its waits give up at giveUp.
 type fatalRecorder struct {
 	testing.TB
 	failed chan<- string
@@ -199,17 +214,28 @@ func (r fatalRecorder) Deadline() (time.Time, bool) {
 	return testwait.DeadlineGivingUpAt(r.giveUp), true
 }
 
-// firstReadFails fails the first read of the durable and keeps the last read that succeeds, which
-// is the one AwaitConsumed ended on, since the wait reads on the test's goroutine.
 type firstReadFails struct {
 	natsgo.JetStreamContext
-	failed   atomic.Bool
-	read     chan struct{}
-	readOnce sync.Once
-	last     *natsgo.ConsumerInfo
+	t          testing.TB
+	fetched    <-chan error
+	fetchEnded bool
+	failed     atomic.Bool
+	read       chan struct{}
+	readOnce   sync.Once
+	last       *natsgo.ConsumerInfo
 }
 
 func (r *firstReadFails) ConsumerInfo(stream, durable string, opts ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
+	if !r.fetchEnded {
+		select {
+		case err := <-r.fetched:
+			r.fetchEnded = true
+			if err != nil {
+				r.t.Fatalf("%s: %v", fetchAndAckFailed, err)
+			}
+		default:
+		}
+	}
 	if r.failed.CompareAndSwap(false, true) {
 		return nil, errors.New("the first read of the durable fails")
 	}

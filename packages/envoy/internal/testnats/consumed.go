@@ -13,11 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// errEverySubject is NewestMatched's refusal of a durable that filters for every subject, with no
-// filter or with ">": nats-server answers a read of the newest message on "" or ">" with the
-// message at the stream's last sequence (server/memstore.go, lastSeqLocked; server/filestore.go,
-// LoadLastMsg), and that sequence stays after its message is removed, so the read can miss the
-// newest message the stream still holds.
 var errEverySubject = errors.New("it filters for every subject, whose newest message nats-server reads at the stream's last sequence, which outlives a removed message")
 
 // NewestMatched is the stream sequence of the newest message stream holds on a subject durable
