@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The token exchange's tests no longer fail when a machine holds a request or an issuer's key
+  read for more than 11 seconds. Their broker now takes a DPoP proof for as long as a broker
+  with the default `BROKER_PROOF_SKEW_SECONDS` does. New tests: an exchange refuses a proof an
+  hour old and a replayed one, and a refused exchange records no proof.
+time: 2026-12-28T03:40:00Z
+custom:
+  Issue: INFRA-8088
