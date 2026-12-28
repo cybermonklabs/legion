@@ -890,8 +890,8 @@ func (p *programs) daemonWithoutALiveHolder(t *testing.T) {
 			silent time.Duration
 		}{
 			{"unclaimed", 0},
-			{native.RoleHolderGone, 90 * time.Minute},
-			{native.RoleHolderUnresponsive, 2 * contracts.SessionLiveWindow},
+			{string(native.HolderGone), 90 * time.Minute},
+			{string(native.HolderUnresponsive), 2 * contracts.SessionLiveWindow},
 		} {
 			t.Run(listener.name+"/"+holder.state, func(t *testing.T) {
 				role := p.role(openProject)

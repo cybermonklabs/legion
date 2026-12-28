@@ -42,7 +42,7 @@ describe("TestRolePushVectors", () => {
     name: string;
     headers: [string, string][];
     body: string;
-    item: string;
+    item: "copy";
     push: { role: string; holder_epoch: number };
   }[]) {
     test(`${vector.name}, and Nats-Stream alone tells it apart`, () => {

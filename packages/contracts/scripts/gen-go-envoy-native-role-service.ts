@@ -4,7 +4,6 @@ import {
   ROLE_CALLER_KINDS,
   ROLE_DELIVERY_MODES,
   ROLE_ENDED_REASONS,
-  ROLE_HOLDER_STATES,
   ROLE_LISTENER_CONTEXT_DOMAIN,
   ROLE_PASS_WAIT_MS,
   ROLE_REPLY_TOKEN,
@@ -35,7 +34,6 @@ const lists = [
   ["RoleCaller", "roleCallerKinds", "ROLE_CALLER_KINDS", ROLE_CALLER_KINDS],
   ["RoleScope", "roleScopeKinds", "ROLE_SCOPE_KINDS", ROLE_SCOPE_KINDS],
   ["RoleDelivery", "roleDeliveryModes", "ROLE_DELIVERY_MODES", ROLE_DELIVERY_MODES],
-  ["RoleHolder", "roleHolderStates", "ROLE_HOLDER_STATES", ROLE_HOLDER_STATES],
   ["RoleSendOutcome", "roleSendOutcomes", "ROLE_SEND_OUTCOMES", ROLE_SEND_OUTCOMES],
   ["RoleSendRefusal", "roleSendRefusals", "ROLE_SEND_REFUSALS", ROLE_SEND_REFUSALS],
   [

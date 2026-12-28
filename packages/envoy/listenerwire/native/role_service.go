@@ -527,6 +527,14 @@ func EncodeRoleSendRequest(request RoleSendRequest) ([]byte, error) {
 	}, DecodeRoleSendRequest, request.PublicationID, request.Role, request.Project, string(request.Envelope))
 }
 
+func wordsOf[T ~string](values []T) []string {
+	words := make([]string, len(values))
+	for i, value := range values {
+		words[i] = string(value)
+	}
+	return words
+}
+
 func readRoleSendHolder(r *recordReader) *RoleSendHolder {
 	if !r.has("holder") {
 		return nil
@@ -541,7 +549,7 @@ func readRoleSendHolder(r *recordReader) *RoleSendHolder {
 		holder.HolderEpoch = h.integerWithin("holder_epoch", 1, JSONSequenceMax)
 	}
 	if h.has("holder_state") {
-		holder.HolderState = h.word("holder_state", roleHolderStates)
+		holder.HolderState = h.word("holder_state", wordsOf(holderStates))
 	}
 	return holder
 }
