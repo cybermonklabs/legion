@@ -693,7 +693,7 @@ func TestTwoBuildsPassMessagesBothWays(t *testing.T) {
 		maps.DeleteFunc(events, func(id string, _ bool) bool { return lane[id] })
 		streamed := map[string]bool{}
 		for _, item := range readStreamFrom(t, js, head) {
-			if item.Source == "dispatch" && !lane[item.SourceEventID] {
+			if item.Source == "dispatch" && !strings.HasPrefix(item.Topic, contracts.GithubRateTopicPrefix) && !lane[item.SourceEventID] {
 				streamed[item.SourceEventID] = true
 			}
 		}
