@@ -3,10 +3,12 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -171,6 +173,14 @@ func TestACursorOfAnotherStreamIsSetBackToThisStreamsStart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the notice back: %v", err)
 	}
+	var body bus.KeptCopyExpiry
+	if err := json.Unmarshal(notice.Data, &body); err != nil {
+		t.Fatalf("decode the notice: %v", err)
+	}
+	reused := bus.KeptExpiryMsgID(role, body.Sequence)
+	if notice.MsgID != reused {
+		t.Fatalf("the notice is stored under %q, want the copy's own id %q", notice.MsgID, reused)
+	}
 	streamID, err := rig.client.StreamID(ctx)
 	if err != nil || streamID == "" {
 		t.Fatalf("the stream's identity is %q (%v), want one", streamID, err)
@@ -179,6 +189,9 @@ func TestACursorOfAnotherStreamIsSetBackToThisStreamsStart(t *testing.T) {
 		insert into outbox_kept_expiry_cursor (id, sequence, stream_id) values (true, $1, 'a-stream-before-this-one')
 	`, int64(notice.Sequence)+1000); err != nil {
 		t.Fatalf("plant the cursor of another stream: %v", err)
+	}
+	if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error { return markKeptExpiry(ctx, tx, reused) }); err != nil {
+		t.Fatalf("plant the receipt mark of the other stream's notice: %v", err)
 	}
 
 	outbox.passKeptExpiries(ctx, unfenced{})
@@ -196,6 +209,9 @@ func TestACursorOfAnotherStreamIsSetBackToThisStreamsStart(t *testing.T) {
 	}
 	if lane := keptLane(t, rig.client, role); len(lane) != 2 {
 		t.Fatalf("role %s's kept lane holds %d copies, want the scan's one and the keep again", role, len(lane))
+	}
+	if marks := expiryMarks(t, rig.database); !slices.Equal(marks, []string{reused}) {
+		t.Fatalf("the receipt marks are %q, want the reused id %q once", marks, reused)
 	}
 }
 
@@ -318,7 +334,8 @@ func TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction(t *tes
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			refusal, err := ExpiryNoticeRefusal(ctx, rig.client, tc.notice(t, tc.role))
+			stored := tc.notice(t, tc.role)
+			refusal, err := ExpiryNoticeRefusal(ctx, rig.client, expiryEvent(stored))
 			if err != nil {
 				t.Fatalf("judge the notice: %v", err)
 			}
