@@ -511,7 +511,8 @@ export function createModUserTurnRouter<Effort>(
         }
         const { end, row } = delivered
         if (row !== undefined) record(row, turn.messageId)
-        if (end !== undefined) {
+        if (end === undefined) endWait(turn.messageId)
+        else {
           const key = handledAttemptKey(delivery.id, delivery.attempt)
           void writes.track(state.wait(key, turn).catch((error: unknown) => warn(notKept(error))))
           void end.then(() => endWait(turn.messageId))

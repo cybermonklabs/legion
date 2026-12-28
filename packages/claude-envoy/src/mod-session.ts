@@ -303,6 +303,12 @@ export function modSession(options: ModSessionOptions): ModSession {
     if (open.delete(message)) message.end.resolve(end)
   }
 
+  const fail = (message: OpenMessage, error: unknown): void => {
+    if (!open.delete(message)) return
+    message.end.promise.catch(() => undefined)
+    message.end.reject(error)
+  }
+
   const waitForRow = (message: OpenMessage, row: string): void => {
     message.row = row
     if (readRows.delete(row)) close(message, "taken")
@@ -430,12 +436,11 @@ export function modSession(options: ModSessionOptions): ModSession {
           eventId,
         )
       } catch (error) {
-        close(message, "withdrawn")
+        fail(message, error)
         warn(`a message from Dispatch did not enter this session — ${messageFor(error)}`)
         throw error
       }
       if (answer.deny !== undefined) {
-        close(message, "withdrawn")
         let reason = answer.deny
         if (
           answer.as === "prompt" &&
@@ -452,6 +457,7 @@ export function modSession(options: ModSessionOptions): ModSession {
               ...(eventId === undefined ? {} : { eventId }),
             })
             if (result.kind === "prompt") {
+              close(message, "taken")
               await recordRecovered(result.uuid)
               return {}
             }
@@ -459,9 +465,12 @@ export function modSession(options: ModSessionOptions): ModSession {
           } catch (error) {
             reason = messageFor(error)
           }
-          throw new ComposerSendRefused(reason)
+          const refused = new ComposerSendRefused(reason)
+          fail(message, refused)
+          throw refused
         }
         const refusal = new Error(`the session dropped the prompt: ${reason}`)
+        fail(message, refusal)
         if (answer.as !== "prompt" || failed === undefined) throw refusal
         warn(`a message from Dispatch did not enter this session — ${messageFor(refusal)}`)
         failed(refusal)

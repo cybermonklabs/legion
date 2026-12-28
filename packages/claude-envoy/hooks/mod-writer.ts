@@ -37,7 +37,6 @@ const CARD_KEY_PREFIX = "message:"
 export interface WriterHost {
   readonly append: (args: SessionAppendArgs) => Promise<SessionAppendResult>
   readonly submit: (args: PromptSubmitArgs) => Promise<PromptSubmitResult>
-  /** Whether the conversation still has the row, and undefined for a Claude Code that cannot say. */
   readonly rowStands: (uuid: string) => Promise<boolean | undefined>
   readonly storeGet: (key: string) => Promise<unknown>
   readonly storeSet: (key: string, value: unknown) => Promise<void>
@@ -47,7 +46,6 @@ export interface WriterHost {
 
 interface WatchedRow {
   turnId?: string
-  /** Set for a row stored after its turn started and before the turn's first request, which Claude Code has composed by then. */
   missesRequest?: boolean
   readonly at: number
   readonly content: readonly ModContentBlock[]
@@ -122,7 +120,6 @@ export interface MessageWriter {
   readonly turnEnded: (turnId: string, reason: ModTurnReason) => Promise<ModWithdrawal | undefined>
   readonly pointAtTurnEnd: (turnId: string) => void
   readonly responded: () => void
-  /** Writes the rows that the mod holds since an interrupted turn, before the prompt that starts the next one. */
   readonly promptEnters: () => Promise<void>
   readonly stepRequested: () => void
   readonly sessionEnded: () => void
@@ -254,8 +251,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     text: string,
     asUser: boolean,
     stamp: RowStamp,
-  ): Promise<{ readonly drop?: string }> => {
+  ): Promise<{ readonly drop?: string; readonly isForeign?: true }> => {
     prompting = true
+    const session = sessionsEnded
     const row = awaitRow(text, stamp)
     let answer: PromptSubmitResult
     try {
@@ -272,20 +270,20 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
     void sleep(PROMPT_ROW_MS).then(row.drop)
     guardTurnStart()
-    return {}
+    return session === sessionsEnded ? {} : { isForeign: true }
   }
 
   const pointAt = (rows: readonly [string, WatchedRow][]): void => {
     const engine = options.engine()
     if (engine === undefined) return
     const run = async (): Promise<void> => {
-      const { drop } = await submitPrompt(
+      const { drop, isForeign } = await submitPrompt(
         engine,
         unreadRowPrompt(rows.map(([, row]) => row.message)),
         false,
         { wrote: "pointer" },
       )
-      if (drop === HOST_STOPPED) return
+      if (drop !== undefined || isForeign) return
       const quoted = rows.filter(([, row]) => row.message.kind === "card")
       for (const [uuid] of quoted) watched.delete(uuid)
       settleRows(quoted.map(([, row]) => row))
@@ -506,7 +504,11 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const stamp = messageStamp(message)
     if (turn === undefined && !prompting) {
       const sent = await submitPrompt(engine, message.text, message.kind === "person", stamp)
-      if (sent.drop === undefined) return { as: "prompt" }
+      if (sent.drop === undefined) {
+        return sent.isForeign && claudeAtLeast(MOD_TURN_PROMPT_CLAUDE_VERSION)
+          ? { as: "prompt", waits: true }
+          : { as: "prompt" }
+      }
       if (sent.drop !== HOST_STOPPED || message.kind === "person") {
         return { deny: sent.drop, as: "prompt" }
       }

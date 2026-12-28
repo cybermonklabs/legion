@@ -18,7 +18,6 @@ import { modSocketScratch } from "./mod-socket-scratch"
 const SESSION_ID = "mod-switch"
 const WORDS = "Not that file."
 
-/** A copy of the mod of this file's own: a mod starts once per module, and Bun shares modules between test files. */
 const OWN_MOD = "../hooks/mod.ts?mod-switch"
 
 type Hook = ($: EngineInterface, e: unknown, next: (e: unknown) => Promise<unknown>) => unknown
