@@ -1,6 +1,7 @@
 package api
 
 import (
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -27,15 +28,6 @@ func outsideAskMarks(t *testing.T, rig outsideRig, document string) []string {
 		return true
 	})
 	return marked
-}
-
-func outsideVersionsOf(t testing.TB, handler http.Handler, document string) int {
-	t.Helper()
-	return len(outsideRead[struct {
-		Versions []struct {
-			Number int `json:"number"`
-		} `json:"versions"`
-	}](t, handler, "/api/v1/artifacts/"+document).Versions)
 }
 
 func lateFailure(t *testing.T, database *store.Store, table, condition string) (attempts func() int, end func()) {
@@ -66,10 +58,13 @@ func lateFailure(t *testing.T, database *store.Store, table, condition string) (
 func TestAnAskWhoseWriteFailsAtTheEndLeavesNothingOfItself(t *testing.T) {
 	t.Parallel()
 	session := outsideSession("session-write-fails-late")
-	for _, failure := range []struct{ name, table, condition string }{
-		{"with its event", "events", "new.type = 'ask.opened'"},
-		{"with its node", "graph_nodes", "new.kind = 'ask'"},
-		{"with its follower", "graph_tuples", "new.from_kind = 'ask' and new.kind = 'followed_by'"},
+	for _, failure := range []struct {
+		name, table, condition string
+		ofSessionsAlone        bool
+	}{
+		{name: "with its event", table: "events", condition: "new.type = 'ask.opened'"},
+		{name: "with its node", table: "graph_nodes", condition: "new.kind = 'ask'"},
+		{name: "with its follower", table: "graph_tuples", condition: "new.from_kind = 'ask' and new.kind = 'followed_by'", ofSessionsAlone: true},
 	} {
 		t.Run(failure.name, func(t *testing.T) {
 			t.Parallel()
@@ -78,77 +73,96 @@ func TestAnAskWhoseWriteFailsAtTheEndLeavesNothingOfItself(t *testing.T) {
 			const spec = "The quick brown fox.\n"
 			anchored := createOutsideIssue(t, handler, "LATE", "An anchored question", spec)
 			approved := createOutsideIssue(t, handler, "LATE", "An approval request", spec)
-			written := createOutsideIssue(t, handler, "LATE", "A question block", spec)
-			for _, issue := range []outsideIssue{anchored, approved, written} {
+			inserted := createOutsideIssue(t, handler, "LATE", "A question block of an edit", spec)
+			typed := createOutsideIssue(t, handler, "LATE", "A question block typed in a browser", spec)
+			for _, issue := range []outsideIssue{anchored, approved, inserted, typed} {
 				rig.settle(t, issue.Spec)
 			}
-			ask := func() *httptest.ResponseRecorder {
-				return session.send(t, handler, http.MethodPost, "/api/v2/issues/"+anchored.Key+"/asks", map[string]any{
-					"question": "Why brown?", "anchor": map[string]any{"artifact": "spec", "quote": "brown"},
-				})
+			authors := map[string]outsideActor{anchored.Key: session.actor(), approved.Key: session.actor(), inserted.Key: session.actor()}
+			issues, blocks := []outsideIssue{anchored, approved, inserted}, []outsideIssue{inserted}
+			if !failure.ofSessionsAlone {
+				authors[typed.Key] = outsidePerson("alice").actor()
+				issues, blocks = append(issues, typed), append(blocks, typed)
 			}
-			request := func() *httptest.ResponseRecorder {
-				return session.send(t, handler, http.MethodPost, approvalRequestsAt("v1", approved.Spec), map[string]any{"summary": "As it stands."})
+			block := outsideAskBlock("late", "Which way?\n\n- Left: West.\n- Right: East.")
+			session.must(t, handler, http.MethodPost, "/api/v2/artifacts/"+inserted.Spec+"/edits", outsideInsert(block), http.StatusOK)
+			routes := map[string]func() *httptest.ResponseRecorder{
+				"the anchored question": func() *httptest.ResponseRecorder {
+					return session.send(t, handler, http.MethodPost, "/api/v2/issues/"+anchored.Key+"/asks", map[string]any{
+						"question": "Why brown?", "anchor": map[string]any{"artifact": "spec", "quote": "brown"},
+					})
+				},
+				"the approval request": func() *httptest.ResponseRecorder {
+					return session.send(t, handler, http.MethodPost, approvalRequestsAt("v1", approved.Spec), map[string]any{"summary": "As it stands."})
+				},
 			}
-			before := map[string]int{}
-			for _, issue := range []outsideIssue{anchored, approved} {
-				before[issue.Key] = len(outsideEventsOf(t, handler, issue.Key))
+			stored := func() map[string][2]int {
+				counts := map[string][2]int{}
+				for _, issue := range issues {
+					counts[issue.Key] = [2]int{len(outsideEventsOf(t, handler, issue.Key)), len(documentVersions(t, handler, issue.Spec))}
+				}
+				return counts
 			}
+			before := stored()
 
 			attempts, end := lateFailure(t, rig.database, failure.table, failure.condition)
-			for what, send := range map[string]func() *httptest.ResponseRecorder{"the anchored question": ask, "the approval request": request} {
+			for what, send := range routes {
 				failed := attempts()
-				requireOutsideRefusal(t, what+" whose commit fails", send(), http.StatusInternalServerError, "INTERNAL")
+				requireAgreementRefusal(t, what+" whose commit fails", send(), http.StatusInternalServerError, "INTERNAL")
 				if attempts() == failed {
 					t.Fatalf("%s reached no failing commit, so this proves nothing", what)
 				}
 			}
-			failed := attempts()
-			session.must(t, handler, http.MethodPost, "/api/v2/artifacts/"+written.Spec+"/edits",
-				outsideInsert(outsideAskBlock("late", "Which way?\n\n- Left: West.\n- Right: East.")), http.StatusOK)
-			rig.documents.SettleNow(written.Spec)
-			testwait.Until(t, "the settlement of the question block to reach its failing commit (the failed commits)", func() (int, bool) {
-				count := attempts()
-				return count, count > failed
-			})
-
-			for _, issue := range []outsideIssue{anchored, approved, written} {
-				if asks := outsideAsksOf(t, handler, issue.Key, "all"); len(asks) != 0 {
-					t.Errorf("%s holds the asks %s after the failed write, want none", issue.Key, outsideJSON(t, asks))
+			peer := connectBrowserPeer(t, rig.documents, typed.Spec)
+			for _, issue := range blocks {
+				failed := attempts()
+				if issue == typed {
+					peer.appendParagraph(t, block)
+					peer.barrier(t)
 				}
-				if opened := outsideEventsOfType(outsideEventsOf(t, handler, issue.Key), "ask.opened"); len(opened) != 0 {
-					t.Errorf("%s holds %d ask.opened after the failed write, want none", issue.Key, len(opened))
+				rig.documents.SettleNow(issue.Spec)
+				testwait.Until(t, "the settlement of the question block of "+issue.Key+" to reach its failing commit (the failed commits)", func() (int, bool) {
+					count := attempts()
+					return count, count > failed
+				})
+			}
+
+			for _, issue := range issues {
+				if asks := outsideAsksOf(t, handler, issue.Key, "all"); len(asks) != 0 {
+					t.Errorf("%s holds the asks %s after the failed write, want none", issue.Key, asJSON(t, asks))
 				}
 			}
-			for _, issue := range []outsideIssue{anchored, approved} {
-				if events := len(outsideEventsOf(t, handler, issue.Key)); events != before[issue.Key] {
-					t.Errorf("the failed write appended %d events to %s, want none", events-before[issue.Key], issue.Key)
-				}
+			if after := stored(); !maps.Equal(after, before) {
+				t.Errorf("the failed writes took the events and the document versions of the issues from %v to %v, want no change", before, after)
 			}
 			if marks := outsideAskMarks(t, rig, anchored.Spec); len(marks) != 0 {
 				t.Errorf("the failed question left its mark on %q", marks)
-			}
-			if versions := outsideVersionsOf(t, handler, anchored.Spec); versions != 1 {
-				t.Errorf("the failed question left the document at %d versions, want 1", versions)
 			}
 			if approval := readApproval(t, handler, approved.Spec).Approval; approval == nil || approval.State != "draft" {
 				t.Errorf("the failed request left the approval %+v, want a draft", approval)
 			}
 
 			end()
-			for what, send := range map[string]func() *httptest.ResponseRecorder{"the anchored question": ask, "the approval request": request} {
+			peer.closeAndWait(t)
+			for what, send := range routes {
 				if again := send(); again.Code != http.StatusCreated {
 					t.Fatalf("%s sent again: status=%d body=%s, want 201", what, again.Code, again.Body.String())
 				}
 			}
-			rig.settle(t, written.Spec)
-			for _, issue := range []outsideIssue{anchored, approved, written} {
-				asks := outsideAsksOf(t, handler, issue.Key, "open")
-				if len(asks) != 1 || asks[0].Author != session.actor() || !slices.Equal(asks[0].followers(), []string{session.session}) {
-					t.Fatalf("%s holds the open asks %s, want the session's one, which the session follows", issue.Key, outsideJSON(t, asks))
+			for _, issue := range blocks {
+				rig.settle(t, issue.Spec)
+			}
+			for _, issue := range issues {
+				asks, author := outsideAsksOf(t, handler, issue.Key, "open"), authors[issue.Key]
+				follows, edges := []string{}, []string{}
+				if author.Kind == "session" {
+					follows, edges = []string{author.ID}, []string{"followed_by session " + author.ID}
 				}
-				if edges := outsideReferences(t, handler, asks[0], "followed_by"); !slices.Equal(edges, []string{"followed_by session " + session.session}) {
-					t.Errorf("the graph states the followers %v of the ask of %s, want the session", edges, issue.Key)
+				if len(asks) != 1 || asks[0].Author != author || !slices.Equal(asks[0].followers(), follows) {
+					t.Fatalf("%s holds the open asks %s, want one by %+v, followed by %v", issue.Key, asJSON(t, asks), author, follows)
+				}
+				if stated := outsideReferences(t, handler, asks[0], "followed_by"); !slices.Equal(stated, edges) {
+					t.Errorf("the graph states the followers %v of the ask of %s, want %v", stated, issue.Key, edges)
 				}
 				if opened := outsideEventsOfType(outsideEventsOf(t, handler, issue.Key), "ask.opened"); len(opened) != 1 || opened[0].Payload.ID != asks[0].ID {
 					t.Errorf("%s holds the ask.opened %+v, want one, of its ask", issue.Key, opened)

@@ -1,7 +1,7 @@
 package api
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"maps"
 	"net/http"
@@ -9,24 +9,32 @@ import (
 	"net/url"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type outsideRig struct {
 	handler   http.Handler
 	database  *store.Store
+	deps      Deps
 	documents *docs.Service
 	settles   *clocktest.Fake
 }
 
-func newOutsideRig(t *testing.T) outsideRig {
+func newOutsideRig(t *testing.T, adjust ...func(*testServerOptions)) outsideRig {
 	t.Helper()
-	handler, database, documents, settles := newClosedSettlementHandler(t)
-	return outsideRig{handler: handler, database: database, documents: documents, settles: settles}
+	settles := clocktest.New(time.Now())
+	options := testServerOptions{documentClock: settles, browserPeers: true}
+	for _, change := range adjust {
+		change(&options)
+	}
+	handler, database, deps := newTestServer(t, options)
+	return outsideRig{handler: handler, database: database, deps: deps, documents: deps.Docs.(*docs.Service), settles: settles}
 }
 
 func (rig outsideRig) settle(t *testing.T, document string) {
@@ -47,7 +55,7 @@ func (caller outsideCaller) actor() outsideActor {
 	return outsideActor{Kind: "user", ID: caller.person}
 }
 
-func (caller outsideCaller) send(t testing.TB, handler http.Handler, method, target string, body map[string]any) *httptest.ResponseRecorder {
+func (caller outsideCaller) send(t *testing.T, handler http.Handler, method, target string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	if caller.session == "" {
 		return dispatchRequest(t, handler, method, target, body, caller.person)
@@ -60,7 +68,7 @@ func (caller outsideCaller) send(t testing.TB, handler http.Handler, method, tar
 	return sessionRequest(t, handler, method, target, body)
 }
 
-func (caller outsideCaller) must(t testing.TB, handler http.Handler, method, target string, body map[string]any, status int) *httptest.ResponseRecorder {
+func (caller outsideCaller) must(t *testing.T, handler http.Handler, method, target string, body map[string]any, status int) *httptest.ResponseRecorder {
 	t.Helper()
 	response := caller.send(t, handler, method, target, body)
 	if response.Code != status {
@@ -69,7 +77,7 @@ func (caller outsideCaller) must(t testing.TB, handler http.Handler, method, tar
 	return response
 }
 
-func outsideRead[T any](t testing.TB, handler http.Handler, target string) T {
+func outsideRead[T any](t *testing.T, handler http.Handler, target string) T {
 	t.Helper()
 	return decodeBody[T](t, outsidePerson("alice").must(t, handler, http.MethodGet, target, nil, http.StatusOK))
 }
@@ -105,11 +113,8 @@ type outsideAsk struct {
 	BlockID       string          `json:"block_id"`
 	EditedAt      *string         `json:"edited_at"`
 	OpenedEventID int64           `json:"opened_event_id"`
-	Anchor        *struct {
-		MarkID string `json:"mark_id"`
-		Quote  string `json:"quote"`
-	} `json:"anchor"`
-	Answer *struct {
+	Anchor        any             `json:"anchor"`
+	Answer        *struct {
 		User     string   `json:"user"`
 		Selected []string `json:"selected"`
 		Text     string   `json:"text"`
@@ -143,7 +148,7 @@ type outsideAskPage struct {
 	Total int          `json:"total"`
 }
 
-func outsideAsksOf(t testing.TB, handler http.Handler, issue, state string) []outsideAsk {
+func outsideAsksOf(t *testing.T, handler http.Handler, issue, state string) []outsideAsk {
 	t.Helper()
 	page := outsideRead[outsideAskPage](t, handler, "/api/v2/issues/"+issue+"/asks?limit=20&include=thread&state="+state)
 	if len(page.Items) != page.Total {
@@ -152,7 +157,7 @@ func outsideAsksOf(t testing.TB, handler http.Handler, issue, state string) []ou
 	return page.Items
 }
 
-func outsideAskAt(t testing.TB, handler http.Handler, id string) outsideAsk {
+func outsideAskAt(t *testing.T, handler http.Handler, id string) outsideAsk {
 	t.Helper()
 	return outsideRead[outsideAsk](t, handler, "/api/v2/asks/"+id+"?include=thread")
 }
@@ -162,17 +167,14 @@ type outsideEvent struct {
 	Type    string       `json:"type"`
 	Actor   outsideActor `json:"actor"`
 	Payload struct {
-		ID         string `json:"id"`
-		BlockID    string `json:"block_id"`
-		ArtifactID string `json:"artifact_id"`
-		Reason     string `json:"reason"`
-		Text       string `json:"text"`
-		State      string `json:"state"`
-		Version    any    `json:"version"`
+		ID           string   `json:"id"`
+		BlockID      string   `json:"block_id"`
+		Reason       string   `json:"reason"`
+		ThreadLogins []string `json:"thread_logins"`
 	} `json:"payload"`
 }
 
-func outsideEventsOf(t testing.TB, handler http.Handler, issue string) []outsideEvent {
+func outsideEventsOf(t *testing.T, handler http.Handler, issue string) []outsideEvent {
 	t.Helper()
 	return outsideRead[[]outsideEvent](t, handler, "/api/v1/issues/"+issue+"/events?limit=200")
 }
@@ -197,7 +199,7 @@ type outsideIssue struct {
 	Spec string `json:"primary_artifact_id"`
 }
 
-func createOutsideIssue(t testing.TB, handler http.Handler, project, title, spec string) outsideIssue {
+func createOutsideIssue(t *testing.T, handler http.Handler, project, title, spec string) outsideIssue {
 	t.Helper()
 	if project := outsidePerson("alice").send(t, handler, http.MethodPost, "/api/v1/projects",
 		map[string]any{"key": project, "name": project + " project"}); project.Code != http.StatusCreated && project.Code != http.StatusConflict {
@@ -215,35 +217,7 @@ func outsideInsert(markdown string) map[string]any {
 	return map[string]any{"ops": []map[string]string{{"op": "insert", "after": "end", "markdown": markdown}}}
 }
 
-func requireOutsideRefusal(t testing.TB, what string, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	refusal := decodeBody[struct {
-		Code string `json:"code"`
-	}](t, response)
-	if response.Code != status || refusal.Code != code {
-		t.Fatalf("%s: status=%d body=%s, want %d %s", what, response.Code, response.Body.String(), status, code)
-	}
-}
-
-func outsideAtOnce(t testing.TB, what string, sends ...func() *httptest.ResponseRecorder) []*httptest.ResponseRecorder {
-	t.Helper()
-	answers := make([]*httptest.ResponseRecorder, len(sends))
-	start, done := make(chan struct{}), make(chan int, len(sends))
-	for index, send := range sends {
-		go func() {
-			<-start
-			answers[index] = send()
-			done <- index
-		}()
-	}
-	close(start)
-	for range sends {
-		testwait.Receive(t, what, done)
-	}
-	return answers
-}
-
-func outsideReferences(t testing.TB, handler http.Handler, ask outsideAsk, kinds string) []string {
+func outsideReferences(t *testing.T, handler http.Handler, ask outsideAsk, kinds string) []string {
 	t.Helper()
 	read := outsideRead[struct {
 		Edges []struct {
@@ -266,23 +240,6 @@ func outsideReferences(t testing.TB, handler http.Handler, ask outsideAsk, kinds
 	return edges
 }
 
-func outsideJSON(t testing.TB, value any) string {
-	t.Helper()
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("encode %T: %v", value, err)
-	}
-	return string(encoded)
-}
-
-func outsideNames(prefix string, count int) []string {
-	names := make([]string, count)
-	for index := range names {
-		names[index] = fmt.Sprintf("%s-%02d", prefix, index)
-	}
-	return names
-}
-
 type outsideTextAsk struct {
 	BlockID    string `json:"block_id"`
 	State      string `json:"state"`
@@ -295,7 +252,7 @@ type outsideText struct {
 	Asks     []outsideTextAsk `json:"asks"`
 }
 
-func outsideTextOf(t testing.TB, handler http.Handler, document string) outsideText {
+func outsideTextOf(t *testing.T, handler http.Handler, document string) outsideText {
 	t.Helper()
 	return outsideRead[outsideText](t, handler, "/api/v1/artifacts/"+document+"/text")
 }
@@ -307,11 +264,19 @@ type askAtOdds struct {
 
 type asksAtOdds struct{ closedIssue, openRow, openNode askAtOdds }
 
+func putAsksAtOdds(t *testing.T, database *store.Store, answered, open string) {
+	t.Helper()
+	seedExec(t, database, "the node's answer moved to an ask with an open row", `
+		update graph_tuples set from_id = $2
+		where from_kind = 'ask' and from_id = $1 and kind in ('answer_state', 'answer', 'answered_at', 'answered_by', 'selected')
+	`, answered, open)
+}
+
 func seedAsksAtOdds(t *testing.T, handler http.Handler, database *store.Store, project string) asksAtOdds {
 	t.Helper()
 	ask := func(title string) askAtOdds {
 		issue := createOutsideIssue(t, handler, project, title, "A spec.\n")
-		return askAtOdds{issue: issue, ask: decodeBody[outsideAsk](t, outsideSession("session-asks-at-odds").must(t, handler, http.MethodPost,
+		return askAtOdds{issue: issue, ask: decodeBody[outsideAsk](t, outsideSession(outsideOddsSession).must(t, handler, http.MethodPost,
 			"/api/v2/issues/"+issue.Key+"/asks", map[string]any{"question": title + "?"}, http.StatusCreated))}
 	}
 	seeded := asksAtOdds{
@@ -321,10 +286,60 @@ func seedAsksAtOdds(t *testing.T, handler http.Handler, database *store.Store, p
 	}
 	outsidePerson("alice").must(t, handler, http.MethodPut, "/api/v2/asks/"+seeded.openNode.ask.ID+"/state",
 		map[string]any{"state": "answered", "text": "Answered.", "expected_edited_at": nil}, http.StatusOK)
-	seedExec(t, database, "the node's answer moved to an ask with an open row", `
-		update graph_tuples set from_id = $2
-		where from_kind = 'ask' and from_id = $1 and kind in ('answer_state', 'answer', 'answered_at', 'answered_by', 'selected')
-	`, seeded.openNode.ask.ID, seeded.openRow.ask.ID)
+	putAsksAtOdds(t, database, seeded.openNode.ask.ID, seeded.openRow.ask.ID)
 	seedExec(t, database, "the issue closed under its open ask", `update issues set status = 'done', closed_at = now() where key = $1`, seeded.closedIssue.issue.Key)
 	return seeded
+}
+
+type outsideBackend struct {
+	handler http.Handler
+	pid     uint32
+}
+
+func (rig outsideRig) backends(t *testing.T) (first, second outsideBackend) {
+	t.Helper()
+	first.handler, first.pid = oneConnectionHandler(t, rig.deps)
+	second.handler, second.pid = oneConnectionHandler(t, rig.deps)
+	return first, second
+}
+
+type outsideWriter struct {
+	backend outsideBackend
+	send    func(http.Handler) *httptest.ResponseRecorder
+	settles string
+}
+
+func (rig outsideRig) queue(t *testing.T, issue string, writers ...outsideWriter) []*httptest.ResponseRecorder {
+	t.Helper()
+	holder, err := rig.database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the transaction that holds %s: %v", issue, err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if err := store.LockOwner(t.Context(), holder, store.IssueOwner(issue)); err != nil {
+		t.Fatalf("hold the owner lock of %s: %v", issue, err)
+	}
+	answered := make([]chan *httptest.ResponseRecorder, len(writers))
+	for index, writer := range writers {
+		if writer.settles != "" {
+			rig.documents.SettleNow(writer.settles)
+			storetest.WaitForLockWaiters(t, holder, index+1)
+			continue
+		}
+		answered[index] = make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered[index] <- writer.send(writer.backend.handler) }()
+		if answer, early := storetest.WaitForQueuedBehind(t, holder, writer.backend.pid, answered[index]); early {
+			t.Fatalf("writer %d answered %d %s and did not wait for the owner lock of %s", index+1, answer.Code, answer.Body.String(), issue)
+		}
+	}
+	if err := holder.Commit(t.Context()); err != nil {
+		t.Fatalf("release the owner lock of %s: %v", issue, err)
+	}
+	answers := make([]*httptest.ResponseRecorder, len(writers))
+	for index := range writers {
+		if answered[index] != nil {
+			answers[index] = testwait.Receive(t, fmt.Sprintf("the answer to writer %d of %s", index+1, issue), answered[index])
+		}
+	}
+	return answers
 }

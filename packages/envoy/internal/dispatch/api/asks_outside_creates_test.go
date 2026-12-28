@@ -16,7 +16,7 @@ func TestAnEmptyQuestionOpensNoAsk(t *testing.T) {
 	for _, version := range []string{"v1", "v2"} {
 		for _, owner := range []string{"/issues/" + issue.Key, "/artifacts/" + document} {
 			for _, question := range []string{"", " \r\n\t\u00a0"} {
-				requireOutsideRefusal(t, version+" ask of an empty question on "+owner,
+				requireAgreementRefusal(t, version+" ask of an empty question on "+owner,
 					outsideSession("session-asks-nothing").send(t, rig.handler, http.MethodPost, "/api/"+version+owner+"/asks",
 						map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}}}),
 					http.StatusBadRequest, "INVALID_ASK")
@@ -25,10 +25,10 @@ func TestAnEmptyQuestionOpensNoAsk(t *testing.T) {
 	}
 
 	if asks := outsideAsksOf(t, rig.handler, issue.Key, "all"); len(asks) != 0 {
-		t.Errorf("the refused asks left %s on the issue, want none", outsideJSON(t, asks))
+		t.Errorf("the refused asks left %s on the issue, want none", asJSON(t, asks))
 	}
 	if asks := outsideRead[outsideAskPage](t, rig.handler, "/api/v2/artifacts/"+document+"/asks?state=all"); asks.Total != 0 {
-		t.Errorf("the refused asks left %s on the document, want none", outsideJSON(t, asks))
+		t.Errorf("the refused asks left %s on the document, want none", asJSON(t, asks))
 	}
 	if after := len(outsideEventsOf(t, rig.handler, issue.Key)); after != events {
 		t.Errorf("the refused asks appended %d events, want none", after-events)
@@ -61,7 +61,7 @@ type outsideAdvice struct {
 
 func TestAV2AskAnswersItsAdviceAndTheItemsLikeIt(t *testing.T) {
 	t.Parallel()
-	rig := newOutsideRig(t)
+	rig := newOutsideRig(t, func(options *testServerOptions) { options.relatedBound = sharedWaitBound(t) })
 	like := createOutsideIssue(t, rig.handler, "ADVICE", "Pick a transport for the zymurgy ledger's public API", "")
 	createOutsideIssue(t, rig.handler, "ADVICE", "Harbour crane schedule", "")
 	issue := createOutsideIssue(t, rig.handler, "ADVICE", "Decide three things", "A spec.\n")
@@ -83,7 +83,7 @@ func TestAV2AskAnswersItsAdviceAndTheItemsLikeIt(t *testing.T) {
 	asked := open("/issues/"+issue.Key, "Should the zymurgy ledger's public API use REST or GraphQL?")
 
 	if asked.State != "open" || asked.Author != session.actor() || asked.Advice == nil {
-		t.Fatalf("the v2 ask answers %s, want the session's open ask with advice", outsideJSON(t, asked))
+		t.Fatalf("the v2 ask answers %s, want the session's open ask with advice", asJSON(t, asked))
 	}
 	advice := *asked.Advice
 	status := outsideRead[struct {
@@ -103,15 +103,15 @@ func TestAV2AskAnswersItsAdviceAndTheItemsLikeIt(t *testing.T) {
 	onDocument := open("/artifacts/"+document, "Does the zymurgy ledger's public API keep its transport?")
 	for where, suggestions := range map[string]*outsideAdvice{"on the issue": asked.Advice, "on the document": onDocument.Advice} {
 		if suggestions == nil || suggestions.Suggestions == nil || suggestions.Suggestions.Outcome != "found" {
-			t.Fatalf("the v2 ask %s answers the advice %s, want the items like it, found", where, outsideJSON(t, suggestions))
+			t.Fatalf("the v2 ask %s answers the advice %s, want the items like it, found", where, asJSON(t, suggestions))
 		}
 		if !slices.ContainsFunc(suggestions.Suggestions.Related, func(item outsideRelated) bool {
 			return item.Kind == "issue" && item.ID == like.Key && item.Href == "/issues/"+like.Key
 		}) {
-			t.Errorf("the v2 ask %s names the related items %s, want %s among them", where, outsideJSON(t, suggestions.Suggestions.Related), like.Key)
+			t.Errorf("the v2 ask %s names the related items %s, want %s among them", where, asJSON(t, suggestions.Suggestions.Related), like.Key)
 		}
 	}
 	if advice := onDocument.Advice; advice.IssueStatus != "" || advice.YourOpenAsks != nil {
-		t.Errorf("the v2 ask on a project document answers %s, want no advice of an issue", outsideJSON(t, advice))
+		t.Errorf("the v2 ask on a project document answers %s, want no advice of an issue", asJSON(t, advice))
 	}
 }

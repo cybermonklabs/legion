@@ -107,24 +107,31 @@ func askFlowTourSteps() []tourStep {
 			},
 		},
 	}
-	for name, as := range map[string]func(t *testing.T, tour *routeTour) tourCaller{
-		"every ask, read by a person who does not see every project": func(*testing.T, *routeTour) tourCaller { return tourPerson("bob") },
-		"every ask, read by a token of one project": func(t *testing.T, tour *routeTour) tourCaller {
-			caller, token := newBrokerCaller(t), "a-tour-token-of-one-project-"+uuid.NewString()
-			answer := liveNamedToken(caller.jkt)
-			answer.Projects = []string{tour.project(t)}
-			tour.brokerSays(token, answer)
-			return tourCaller{Token: token, Broker: caller}
-		},
-	} {
-		steps = append(steps, tourStep{
+	limited := func(name string, as func(t *testing.T, tour *routeTour, project string) tourCaller) tourStep {
+		return tourStep{
 			Method: http.MethodGet, Pattern: "/asks", Name: name, Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				issue := tour.issue(t)
+				openAsks(t, tour, issue)
 				openAsks(t, tour, tour.issue(t))
-				return tourRequest{Query: url.Values{"state": {"all"}, "sort": {"-created_at"}}, As: as(t, tour)}
+				project, _, _ := strings.Cut(issue.Key, "-")
+				return tourRequest{Query: url.Values{"state": {"all"}, "sort": {"-created_at"}}, As: as(t, tour, project)}
 			},
-		})
+		}
 	}
+	steps = append(steps,
+		limited("read by a person who does not see a private project", func(t *testing.T, tour *routeTour, project string) tourCaller {
+			madePrivateUntilHeld(t, tour, project)
+			return tourPerson("bob")
+		}),
+		limited("read by a token of one project", func(t *testing.T, tour *routeTour, project string) tourCaller {
+			caller, token := newBrokerCaller(t), "a-tour-token-of-one-project-"+uuid.NewString()
+			answer := liveNamedToken(caller.jkt)
+			answer.Projects = []string{project}
+			tour.brokerSays(token, answer)
+			return tourCaller{Token: token, Broker: caller}
+		}),
+	)
 	answered := func(t *testing.T, tour *routeTour) string {
 		asked := tour.ask(t, tour.issue(t))
 		tour.answer(t, asked, "Left.")

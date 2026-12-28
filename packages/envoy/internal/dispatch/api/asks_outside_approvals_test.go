@@ -31,69 +31,41 @@ func approvalRequestsAt(version, document string) string {
 	return "/api/" + version + "/artifacts/" + document + "/approval-requests"
 }
 
-func uploadOutsideDocument(t testing.TB, handler http.Handler, issue, name, content string) string {
-	t.Helper()
-	target := "/api/v1/issues/" + issue + "/artifacts"
-	body := map[string]any{"name": name, "content": content}
-	for _, held := range outsideRead[[]struct {
-		ID   string `json:"id"`
-		Name string `json:"name"`
-	}](t, handler, target) {
-		if held.Name == name {
-			body["precondition"] = map[string]string{"document": outsideRead[struct {
-				Token string `json:"token"`
-			}](t, handler, "/api/v1/artifacts/"+held.ID+"/text").Token}
-		}
-	}
-	return decodeBody[struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-	}](t, outsidePerson("alice").must(t, handler, http.MethodPost, target, body, http.StatusCreated)).Artifact.ID
-}
-
 func TestFirstApprovalRequestsSentAtOnceOpenOneRequest(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
-	const documents = 8
-	sessions := outsideNames("session-approval-at-once", 4)
-	var issues []outsideIssue
-	var sends []func() *httptest.ResponseRecorder
-	for index := range documents {
-		issue := createOutsideIssue(t, rig.handler, "ONCE", fmt.Sprintf("Approve at once %d", index), "A spec.\n")
-		issues = append(issues, issue)
-		for turn, session := range sessions {
-			version := []string{"v1", "v2"}[turn%2]
-			sends = append(sends, func() *httptest.ResponseRecorder {
-				return outsideSession(session).send(t, rig.handler, http.MethodPost, approvalRequestsAt(version, issue.Spec), map[string]any{})
-			})
-		}
-	}
-
-	answers := outsideAtOnce(t, "every approval request sent at once to answer", sends...)
-
-	for index, issue := range issues {
-		asks := outsideAsksOf(t, rig.handler, issue.Key, "all")
-		if len(asks) != 1 || asks[0].Kind != "approval" || asks[0].State != "open" {
-			t.Fatalf("%s, asked for approval %d times at once, has the asks %s, want one open request", issue.Key, len(sessions), outsideJSON(t, asks))
-		}
-		if followers := asks[0].followers(); !slices.Equal(followers, sessions) {
-			t.Errorf("the sessions that follow the request of %s = %v, want each that asked, %v", issue.Key, followers, sessions)
-		}
-		opened := 0
-		for _, answer := range answers[index*len(sessions) : (index+1)*len(sessions)] {
-			if answer.Code == http.StatusCreated {
-				opened++
-			} else if answer.Code != http.StatusOK {
-				t.Fatalf("an approval request of %s: status=%d body=%s, want 201 or 200", issue.Key, answer.Code, answer.Body.String())
+	first, second := rig.backends(t)
+	sessions := []string{"session-asks-first", "session-asks-second"}
+	for index, versions := range [][2]string{{"v1", "v2"}, {"v2", "v1"}} {
+		t.Run(versions[0]+", then "+versions[1], func(t *testing.T) {
+			issue := createOutsideIssue(t, rig.handler, "ONCE", fmt.Sprintf("Approve at once %d", index), "A spec.\n")
+			request := func(turn int) func(http.Handler) *httptest.ResponseRecorder {
+				return func(handler http.Handler) *httptest.ResponseRecorder {
+					return outsideSession(sessions[turn]).send(t, handler, http.MethodPost, approvalRequestsAt(versions[turn], issue.Spec), nil)
+				}
 			}
-			if read := decodeBody[outsideApprovalAnswer](t, answer); read.Ask == nil || read.Ask.ID != asks[0].ID {
-				t.Fatalf("an approval request of %s answers %s, want the one request %s", issue.Key, answer.Body.String(), asks[0].ID)
+
+			answers := rig.queue(t, issue.Key, outsideWriter{backend: first, send: request(0)}, outsideWriter{backend: second, send: request(1)})
+
+			asks := outsideAsksOf(t, rig.handler, issue.Key, "all")
+			if len(asks) != 1 || asks[0].Kind != "approval" || asks[0].State != "open" {
+				t.Fatalf("two first requests leave the asks %s, want one open request", asJSON(t, asks))
 			}
-		}
-		if events := outsideEventsOfType(outsideEventsOf(t, rig.handler, issue.Key), "ask.opened"); opened != 1 || len(events) != 1 {
-			t.Fatalf("%s: %d requests answered 201 and the log holds %d ask.opened, want one of each", issue.Key, opened, len(events))
-		}
+			if followers := asks[0].followers(); !slices.Equal(followers, sessions) {
+				t.Errorf("the sessions that follow the request = %v, want both that asked, %v", followers, sessions)
+			}
+			for turn, status := range []int{http.StatusCreated, http.StatusOK} {
+				if answers[turn].Code != status {
+					t.Fatalf("request %d: status=%d body=%s, want %d", turn+1, answers[turn].Code, answers[turn].Body.String(), status)
+				}
+				if read := decodeBody[outsideApprovalAnswer](t, answers[turn]); read.Ask == nil || read.Ask.ID != asks[0].ID {
+					t.Errorf("request %d answers %s, want the one request %s", turn+1, answers[turn].Body.String(), asks[0].ID)
+				}
+			}
+			if opened := outsideEventsOfType(outsideEventsOf(t, rig.handler, issue.Key), "ask.opened"); len(opened) != 1 {
+				t.Errorf("two first requests append %d ask.opened, want one", len(opened))
+			}
+		})
 	}
 }
 
@@ -113,7 +85,7 @@ func TestApprovalOfAnImageOrAFileIsRefusedAndOpensNoRequest(t *testing.T) {
 	for _, artifact := range []struct{ kind, id string }{{"image", image.ID}, {"file", file.ID}} {
 		for _, version := range []string{"v1", "v2"} {
 			for _, caller := range []outsideCaller{outsidePerson("alice"), outsideSession("session-approves-a-file")} {
-				requireOutsideRefusal(t, version+" approval request of the "+artifact.kind,
+				requireAgreementRefusal(t, version+" approval request of the "+artifact.kind,
 					caller.send(t, rig.handler, http.MethodPost, approvalRequestsAt(version, artifact.id), map[string]any{}),
 					http.StatusBadRequest, "NOT_DOCUMENT")
 			}
@@ -121,7 +93,7 @@ func TestApprovalOfAnImageOrAFileIsRefusedAndOpensNoRequest(t *testing.T) {
 	}
 
 	if asks := outsideAsksOf(t, rig.handler, issue.Key, "all"); len(asks) != 0 {
-		t.Fatalf("the refused requests left the asks %s, want none", outsideJSON(t, asks))
+		t.Fatalf("the refused requests left the asks %s, want none", asJSON(t, asks))
 	}
 	if after := len(outsideEventsOf(t, rig.handler, issue.Key)); after != events {
 		t.Fatalf("the refused requests appended %d events, want none", after-events)
@@ -135,18 +107,18 @@ func TestIncludeVerificationOnAProjectDocumentIsRefused(t *testing.T) {
 	document := createProjectDocument(t, rig.handler, "PDOC", "Design notes", "# Design notes\n").ID
 
 	for _, version := range []string{"v1", "v2"} {
-		requireOutsideRefusal(t, version+" request that includes the Verification document of a project document",
+		requireAgreementRefusal(t, version+" request that includes the Verification document of a project document",
 			outsideSession("session-asks-for-both").send(t, rig.handler, http.MethodPost, approvalRequestsAt(version, document),
 				map[string]any{"include_verification": true}),
 			http.StatusConflict, "NOT_SPEC_DOCUMENT")
 	}
 	if asks := outsideRead[outsideAskPage](t, rig.handler, "/api/v2/artifacts/"+document+"/asks?state=all"); asks.Total != 0 {
-		t.Fatalf("the refused requests left the asks %s, want none", outsideJSON(t, asks))
+		t.Fatalf("the refused requests left the asks %s, want none", asJSON(t, asks))
 	}
 	alone := decodeBody[outsideApprovalAnswer](t, outsideSession("session-asks-for-both").must(t, rig.handler, http.MethodPost,
 		approvalRequestsAt("v2", document), map[string]any{}, http.StatusCreated))
 	if alone.Ask == nil || len(alone.Ask.Approval.Documents) != 1 || alone.Ask.Approval.Documents[0].ArtifactID != document {
-		t.Fatalf("the request without the flag answers %s, want one that names the document alone", outsideJSON(t, alone))
+		t.Fatalf("the request without the flag answers %s, want one that names the document alone", asJSON(t, alone))
 	}
 }
 
@@ -154,7 +126,7 @@ func TestAJointApprovalRequestJoinsTheNewerOfTwoOpenRequests(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
 	issue := createOutsideIssue(t, rig.handler, "JOINT", "Two requests", "A spec.\n")
-	verification := uploadOutsideDocument(t, rig.handler, issue.Key, "verification.md", "# Verification\n\nOne.\n")
+	verification := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n").Artifact.ID
 	session := outsideSession("session-asks-jointly")
 	request := func(document string, body map[string]any) outsideAsk {
 		t.Helper()
@@ -166,8 +138,8 @@ func TestAJointApprovalRequestJoinsTheNewerOfTwoOpenRequests(t *testing.T) {
 	}
 	older := request(issue.Spec, map[string]any{})
 	newer := request(verification, map[string]any{})
-	uploadOutsideDocument(t, rig.handler, issue.Key, "spec.md", "A spec, revised.\n")
-	uploadOutsideDocument(t, rig.handler, issue.Key, "verification.md", "# Verification\n\nTwo.\n")
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "spec.md", "A spec, revised.\n")
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nTwo.\n")
 	rig.settle(t, issue.Spec)
 	rig.settle(t, verification)
 	for _, ask := range []outsideAsk{older, newer} {
@@ -186,14 +158,14 @@ func TestAJointApprovalRequestJoinsTheNewerOfTwoOpenRequests(t *testing.T) {
 		return fmt.Sprint(documents)
 	}
 	if joint.ID != newer.ID || joint.WaitingOn != "human" || named(joint) != "[verification.md version 2 spec.md version 2]" {
-		t.Fatalf("the joint request answers %s, want the newer request %s with the spec added, waiting on the human", outsideJSON(t, joint), newer.ID)
+		t.Fatalf("the joint request answers %s, want the newer request %s with the spec added, waiting on the human", asJSON(t, joint), newer.ID)
 	}
 	left := outsideAskAt(t, rig.handler, older.ID)
 	if left.State != "open" || left.WaitingOn != "agent" || named(left) != "[spec.md version 2]" {
-		t.Fatalf("the joint request leaves the older one as %s, want it open on the spec alone, waiting on the agent", outsideJSON(t, left))
+		t.Fatalf("the joint request leaves the older one as %s, want it open on the spec alone, waiting on the agent", asJSON(t, left))
 	}
 	if asks := outsideAsksOf(t, rig.handler, issue.Key, "open"); len(asks) != 2 {
-		t.Fatalf("the open asks after the joint request: %s, want the two", outsideJSON(t, asks))
+		t.Fatalf("the open asks after the joint request: %s, want the two", asJSON(t, asks))
 	}
 }
 
@@ -201,7 +173,7 @@ func TestAV2ApprovalRequestAnswersItsAskItsApprovalAndItsCoverage(t *testing.T) 
 	t.Parallel()
 	rig := newOutsideRig(t)
 	issue := createOutsideIssue(t, rig.handler, "V2APPROVE", "Approve on v2", twoRequirements)
-	uploadOutsideDocument(t, rig.handler, issue.Key, "verification.md", checkServing("k1", "dispatch://"+issue.Key+"/spec#b-r1"))
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md", checkServing("k1", "dispatch://"+issue.Key+"/spec#b-r1"))
 	session := outsideSession("session-asks-on-v2")
 
 	first := decodeBody[outsideApprovalAnswer](t, session.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", issue.Spec),
@@ -214,9 +186,9 @@ func TestAV2ApprovalRequestAnswersItsAskItsApprovalAndItsCoverage(t *testing.T) 
 	for where, ask := range map[string]outsideAsk{"the answer": *first.Ask, "the stored ask": stored} {
 		if ask.Kind != "approval" || ask.State != "open" || ask.WaitingOn != "human" || ask.Urgency != "high" || ask.Multiple || ask.Anchor != nil ||
 			ask.Author != session.actor() || ask.Question != "Approve spec.md (version 1)? A live sync replaces the export." ||
-			outsideJSON(t, ask.Options) != outsideJSON(t, outsideApprovalOptions) ||
-			outsideJSON(t, ask.Approval.Documents) != outsideJSON(t, []outsideApprovalDocument{{ArtifactID: issue.Spec, Name: "spec.md", Version: 1, RequestedVersion: 1}}) {
-			t.Errorf("%s of the v2 approval request = %s, want the open request of version 1", where, outsideJSON(t, ask))
+			asJSON(t, ask.Options) != asJSON(t, outsideApprovalOptions) ||
+			asJSON(t, ask.Approval.Documents) != asJSON(t, []outsideApprovalDocument{{ArtifactID: issue.Spec, Name: "spec.md", Version: 1, RequestedVersion: 1}}) {
+			t.Errorf("%s of the v2 approval request = %s, want the open request of version 1", where, asJSON(t, ask))
 		}
 	}
 	if opened := outsideEventsOfType(outsideEventsOf(t, rig.handler, issue.Key), "ask.opened"); len(opened) != 1 || first.Ask.OpenedEventID != opened[0].ID {
@@ -229,21 +201,21 @@ func TestAV2ApprovalRequestAnswersItsAskItsApprovalAndItsCoverage(t *testing.T) 
 	approval := first.Approval
 	if approval.State != "awaiting" || approval.LatestVersion != 1 || approval.AskID != first.Ask.ID || approval.WaitingOn != "human" ||
 		approval.RequestedBy == nil || *approval.RequestedBy != session.actor() {
-		t.Errorf("the v2 approval request answers the approval %s, want one awaiting the human on %s, requested by the session", outsideJSON(t, approval), first.Ask.ID)
+		t.Errorf("the v2 approval request answers the approval %s, want one awaiting the human on %s, requested by the session", asJSON(t, approval), first.Ask.ID)
 	}
 
-	uploadOutsideDocument(t, rig.handler, issue.Key, "verification.md",
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		checkServing("k1", "dispatch://"+issue.Key+"/spec#b-r1")+"\n"+checkServing("k2", "dispatch://"+issue.Key+"/spec#b-r2"))
 	again := decodeBody[outsideApprovalAnswer](t, session.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", issue.Spec), nil, http.StatusOK))
 	if again.Ask == nil || again.Ask.ID != first.Ask.ID || again.Coverage == nil || len(again.Coverage) != 0 {
-		t.Errorf("a repeat, once each requirement has a check, answers %s, want the same request and an empty coverage", outsideJSON(t, again))
+		t.Errorf("a repeat, once each requirement has a check, answers %s, want the same request and an empty coverage", asJSON(t, again))
 	}
 
 	outsidePerson("alice").must(t, rig.handler, http.MethodPut, "/api/v2/asks/"+first.Ask.ID+"/state",
 		map[string]any{"state": "answered", "selected": []string{"Approve"}, "expected_edited_at": stored.EditedAt}, http.StatusOK)
 	approved := decodeBody[outsideApprovalAnswer](t, session.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", issue.Spec), nil, http.StatusOK))
 	if approved.Ask != nil || approved.Approval.State != "approved" {
-		t.Errorf("a request of an approved version answers %s, want no ask and the approval that stands", outsideJSON(t, approved))
+		t.Errorf("a request of an approved version answers %s, want no ask and the approval that stands", asJSON(t, approved))
 	}
 }
 
@@ -260,7 +232,7 @@ func TestAV2ApprovalRequestIsRefusedAndChangesNothing(t *testing.T) {
 	spec := func(_ *testing.T, _ outsideRig, issue outsideIssue) string { return issue.Spec }
 	upload := func(name string) func(*testing.T, outsideRig, outsideIssue) string {
 		return func(t *testing.T, rig outsideRig, issue outsideIssue) string {
-			return uploadOutsideDocument(t, rig.handler, issue.Key, name, "# A document\n\nIts text.\n")
+			return uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, name, "# A document\n\nIts text.\n").Artifact.ID
 		}
 	}
 	rig := newOutsideRig(t)
@@ -295,11 +267,11 @@ func requireV2ApprovalRefusal(
 	t *testing.T, handler http.Handler, session outsideCaller, issue, document string, body map[string]any, code string, openAsks int,
 ) {
 	t.Helper()
-	asks, events := outsideJSON(t, outsideAsksOf(t, handler, issue, "all")), len(outsideEventsOf(t, handler, issue))
-	requireOutsideRefusal(t, "the v2 approval request", session.send(t, handler, http.MethodPost, approvalRequestsAt("v2", document), body), http.StatusConflict, code)
+	asks, events := asJSON(t, outsideAsksOf(t, handler, issue, "all")), len(outsideEventsOf(t, handler, issue))
+	requireAgreementRefusal(t, "the v2 approval request", session.send(t, handler, http.MethodPost, approvalRequestsAt("v2", document), body), http.StatusConflict, code)
 	after := outsideAsksOf(t, handler, issue, "all")
-	if outsideJSON(t, after) != asks || len(after) != openAsks {
-		t.Fatalf("the refusal leaves the asks %s, want the %d of before it: %s", outsideJSON(t, after), openAsks, asks)
+	if asJSON(t, after) != asks || len(after) != openAsks {
+		t.Fatalf("the refusal leaves the asks %s, want the %d of before it: %s", asJSON(t, after), openAsks, asks)
 	}
 	if appended := len(outsideEventsOf(t, handler, issue)) - events; appended != 0 {
 		t.Fatalf("the refusal appended %d events, want none", appended)

@@ -6,32 +6,17 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-func outsideAskOfBlock(t testing.TB, asks []outsideAsk, block string) outsideAsk {
+func outsideAskOfBlock(t *testing.T, asks []outsideAsk, block string) outsideAsk {
 	t.Helper()
 	for _, ask := range asks {
 		if ask.BlockID == block {
 			return ask
 		}
 	}
-	t.Fatalf("no ask of the question block %s among %s", block, outsideJSON(t, asks))
+	t.Fatalf("no ask of the question block %s among %s", block, asJSON(t, asks))
 	return outsideAsk{}
-}
-
-func typeOutsideBlocks(t *testing.T, peer *syncedPeer, markdown string) {
-	t.Helper()
-	typed, err := pmdoc.Parse(markdown)
-	if err != nil {
-		t.Fatalf("parse what the browser types: %v", err)
-	}
-	peer.edit(t, func(tree *pmdoc.Node) error {
-		tree.Children = append(tree.Children, typed.Children...)
-		return nil
-	})
-	peer.barrier(t)
 }
 
 func TestNewQuestionBlocksOpenTheirAsksAfterTheVersionInTheDocumentsOrder(t *testing.T) {
@@ -43,11 +28,12 @@ func TestNewQuestionBlocksOpenTheirAsksAfterTheVersionInTheDocumentsOrder(t *tes
 	}{
 		{"typed in a browser", func(t *testing.T, rig outsideRig, issue outsideIssue) {
 			peer := connectBrowserPeer(t, rig.documents, issue.Spec)
-			typeOutsideBlocks(t, peer, blocks)
+			peer.appendParagraph(t, blocks)
+			peer.barrier(t)
 			peer.closeAndWait(t)
 		}},
 		{"uploaded", func(t *testing.T, rig outsideRig, issue outsideIssue) {
-			uploadOutsideDocument(t, rig.handler, issue.Key, "spec.md", "A spec.\n\n"+blocks)
+			uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "spec.md", "A spec.\n\n"+blocks)
 		}},
 		{"inserted by an edit", func(t *testing.T, rig outsideRig, issue outsideIssue) {
 			outsideSession("session-inserts-blocks").must(t, rig.handler, http.MethodPost, "/api/v2/artifacts/"+issue.Spec+"/edits", outsideInsert(blocks), http.StatusOK)
@@ -88,12 +74,14 @@ func TestAQuestionBlockBelongsToWhoeverWroteIt(t *testing.T) {
 		{"a browser types elsewhere after a session wrote it", func(t *testing.T, issue outsideIssue) {
 			peer := connectBrowserPeer(t, rig.documents, issue.Spec)
 			insert(t, issue, first, outsideAskBlock("written", "Which transport?"))
-			typeOutsideBlocks(t, peer, "Typed later.\n")
+			peer.appendParagraph(t, "Typed later.\n")
+			peer.barrier(t)
 			peer.closeAndWait(t)
 		}, map[string]outsideActor{"written": first.actor()}},
 		{"a session edits elsewhere after a browser typed it", func(t *testing.T, issue outsideIssue) {
 			peer := connectBrowserPeer(t, rig.documents, issue.Spec)
-			typeOutsideBlocks(t, peer, outsideAskBlock("written", "Which transport?"))
+			peer.appendParagraph(t, outsideAskBlock("written", "Which transport?"))
+			peer.barrier(t)
 			insert(t, issue, first, "Edited later.\n")
 			peer.closeAndWait(t)
 		}, map[string]outsideActor{"written": alice}},
@@ -103,9 +91,12 @@ func TestAQuestionBlockBelongsToWhoeverWroteIt(t *testing.T) {
 		}, map[string]outsideActor{"written": first.actor(), "beside": second.actor()}},
 		{"two people typed at once, and Dispatch cannot tell which of them", func(t *testing.T, issue outsideIssue) {
 			one, other := connectBrowserPeer(t, rig.documents, issue.Spec), connectOutsideBrowser(t, rig, issue.Spec, "bob")
-			typeOutsideBlocks(t, one, "Alice typed.\n")
-			typeOutsideBlocks(t, other, "Bob typed.\n")
-			typeOutsideBlocks(t, one, outsideAskBlock("written", "Which transport?"))
+			one.appendParagraph(t, "Alice typed.\n")
+			one.barrier(t)
+			other.appendParagraph(t, "Bob typed.\n")
+			other.barrier(t)
+			one.appendParagraph(t, outsideAskBlock("written", "Which transport?"))
+			one.barrier(t)
 			one.closeAndWait(t)
 			other.closeAndWait(t)
 		}, map[string]outsideActor{"written": settlement}},
@@ -119,7 +110,7 @@ func TestAQuestionBlockBelongsToWhoeverWroteIt(t *testing.T) {
 
 			asks, events := outsideAsksOf(t, rig.handler, issue.Key, "all"), outsideEventsOfType(outsideEventsOf(t, rig.handler, issue.Key), "ask.opened")
 			if len(asks) != len(row.want) || len(events) != len(row.want) {
-				t.Fatalf("%d asks and %d ask.opened, want %d of each: %s", len(asks), len(events), len(row.want), outsideJSON(t, asks))
+				t.Fatalf("%d asks and %d ask.opened, want %d of each: %s", len(asks), len(events), len(row.want), asJSON(t, asks))
 			}
 			for _, event := range events {
 				if event.Actor != row.want[event.Payload.BlockID] {
@@ -158,26 +149,31 @@ func TestAQuestionBlockThatCannotBeAnAskKeepsItsReasonAndOpensOnceRepaired(t *te
 		return "A spec.\n\n" + outsideAskBlock("path", "Which path?\n\n- Ship: Release it.\n- "+option)
 	}
 	issue := createOutsideIssue(t, rig.handler, "BROKEN", "A block with no label", spec(": No label."))
+	requireOneReason := func(when string) {
+		t.Helper()
+		if asks := outsideAsksOf(t, rig.handler, issue.Key, "all"); len(asks) != 0 {
+			t.Fatalf("%s a block with an option of no label has opened %s, want no ask", when, asJSON(t, asks))
+		}
+		invalid := outsideEventsOfType(outsideEventsOf(t, rig.handler, issue.Key), "block.invalid")
+		if len(invalid) != 1 || invalid[0].Payload.BlockID != "path" || invalid[0].Payload.Reason != reason {
+			t.Fatalf("%s the block.invalid events are %+v, want one, of the block, with the reason %q", when, invalid, reason)
+		}
+	}
 	rig.settle(t, issue.Spec)
+	requireOneReason("after its first settlement")
 	peer := connectBrowserPeer(t, rig.documents, issue.Spec)
-	typeOutsideBlocks(t, peer, "Typed elsewhere.\n")
+	peer.appendParagraph(t, "Typed elsewhere.\n")
+	peer.barrier(t)
 	peer.closeAndWait(t)
 	rig.settle(t, issue.Spec)
+	requireOneReason("after a save elsewhere")
 
-	if asks := outsideAsksOf(t, rig.handler, issue.Key, "all"); len(asks) != 0 {
-		t.Fatalf("a block with an option of no label opened %s, want no ask", outsideJSON(t, asks))
-	}
-	invalid := outsideEventsOfType(outsideEventsOf(t, rig.handler, issue.Key), "block.invalid")
-	if len(invalid) != 1 || invalid[0].Payload.BlockID != "path" || invalid[0].Payload.Reason != reason {
-		t.Fatalf("the block.invalid events = %+v, want one, of the block, with the reason %q", invalid, reason)
-	}
-
-	uploadOutsideDocument(t, rig.handler, issue.Key, "spec.md", spec("Hold: Wait."))
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "spec.md", spec("Hold: Wait."))
 	rig.settle(t, issue.Spec)
 	asks := outsideAsksOf(t, rig.handler, issue.Key, "all")
 	if len(asks) != 1 || asks[0].State != "open" || asks[0].Question != "Which path?" ||
-		outsideJSON(t, asks[0].Options) != `[{"label":"Ship","description":"Release it."},{"label":"Hold","description":"Wait."}]` {
-		t.Fatalf("the repaired block opened %s, want one open ask with both options", outsideJSON(t, asks))
+		asJSON(t, asks[0].Options) != `[{"label":"Ship","description":"Release it."},{"label":"Hold","description":"Wait."}]` {
+		t.Fatalf("the repaired block opened %s, want one open ask with both options", asJSON(t, asks))
 	}
 }
 
@@ -199,7 +195,7 @@ func TestADocumentOpensQuestionBlocksPastTheLimitsOfARoutesAskAndSavesALaterEdit
 		t.Helper()
 		asks := outsideAsksOf(t, rig.handler, issue.Key, "open")
 		if len(asks) != 3 {
-			t.Fatalf("%s the document has the open asks %s, want three", when, outsideJSON(t, asks))
+			t.Fatalf("%s the document has the open asks %s, want three", when, asJSON(t, asks))
 		}
 		for index, option := range outsideAskOfBlock(t, asks, "nine").Options {
 			if want := (outsideOption{Label: fmt.Sprintf("Option %d", index+1), Description: fmt.Sprintf("Number %d.", index+1)}); option != want {
@@ -209,7 +205,7 @@ func TestADocumentOpensQuestionBlocksPastTheLimitsOfARoutesAskAndSavesALaterEdit
 		if options := outsideAskOfBlock(t, asks, "nine").Options; len(options) != 9 {
 			t.Errorf("%s the block of nine options asks with %d", when, len(options))
 		}
-		if options := outsideJSON(t, outsideAskOfBlock(t, asks, "equal").Options); options != `[{"label":"Ship","description":"Now."},{"label":"Ship","description":"Later."}]` {
+		if options := asJSON(t, outsideAskOfBlock(t, asks, "equal").Options); options != `[{"label":"Ship","description":"Now."},{"label":"Ship","description":"Later."}]` {
 			t.Errorf("%s the block of two equal labels asks with %s", when, options)
 		}
 		if question := outsideAskOfBlock(t, asks, "long").Question; question != long {
@@ -218,13 +214,14 @@ func TestADocumentOpensQuestionBlocksPastTheLimitsOfARoutesAskAndSavesALaterEdit
 	}
 	requireThree("once settled")
 
-	versions := outsideVersionsOf(t, rig.handler, issue.Spec)
+	versions := len(documentVersions(t, rig.handler, issue.Spec))
 	peer := connectBrowserPeer(t, rig.documents, issue.Spec)
-	typeOutsideBlocks(t, peer, "A later edit.\n")
+	peer.appendParagraph(t, "A later edit.\n")
+	peer.barrier(t)
 	peer.closeAndWait(t)
 	rig.settle(t, issue.Spec)
 
-	if after := outsideVersionsOf(t, rig.handler, issue.Spec); after != versions+1 {
+	if after := len(documentVersions(t, rig.handler, issue.Spec)); after != versions+1 {
 		t.Fatalf("the later edit left %d versions, want %d", after, versions+1)
 	}
 	if text := outsideRead[struct {
@@ -253,7 +250,7 @@ func TestAPersonNamedInADocumentsQuestionOrAnApprovalsSummaryIsNotRecorded(t *te
 	requested := decodeBody[outsideApprovalAnswer](t, session.must(t, rig.handler, http.MethodPost, approvalRequestsAt("v2", named.Spec),
 		map[string]any{"summary": "Carol, " + carolLink + ", wrote the rollout."}, http.StatusCreated))
 	if requested.Ask == nil || !strings.Contains(requested.Ask.Question, carolLink) {
-		t.Fatalf("the approval request answers %s, want a question that names carol", outsideJSON(t, requested))
+		t.Fatalf("the approval request answers %s, want a question that names carol", asJSON(t, requested))
 	}
 
 	threads := func() []string {
@@ -287,33 +284,29 @@ func TestAPersonNamedInADocumentsQuestionOrAnApprovalsSummaryIsNotRecorded(t *te
 	}
 }
 
-func storedOutsideUpdates(t *testing.T, rig outsideRig, documents ...string) int {
-	t.Helper()
-	var count int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from doc_updates where artifact_id = any($1::uuid[])`, documents).Scan(&count); err != nil {
-		t.Fatalf("count the stored updates of %v: %v", documents, err)
-	}
-	return count
-}
-
 func TestAnAskAnchoredInARetiredDocumentIsRefusedAndMarksNothing(t *testing.T) {
 	t.Parallel()
 	rig := newOutsideRig(t)
 	issue := createOutsideIssue(t, rig.handler, "RETIRED", "Ask on a retired document", "A spec.\n")
-	notes := uploadOutsideDocument(t, rig.handler, issue.Key, "notes.md", "The quick brown fox.\n")
+	notes := uploadDocument(t, rig.handler, "/api/v1/issues/"+issue.Key, "notes.md", "The quick brown fox.\n").Artifact.ID
 	design := createProjectDocument(t, rig.handler, "RETIRED", "Design notes", "The quick brown fox.\n")
 	rig.settle(t, notes)
 	rig.settle(t, design.ID)
 	retireTestDocument(t, rig.database, notes)
 	retireTestDocument(t, rig.database, design.ID)
-	events, updates := len(outsideEventsOf(t, rig.handler, issue.Key)), storedOutsideUpdates(t, rig, notes, design.ID)
+	updates := func() [2]int {
+		ofNotes, _, _ := documentMutationCounts(t, rig.database, notes)
+		ofDesign, _, _ := documentMutationCounts(t, rig.database, design.ID)
+		return [2]int{ofNotes, ofDesign}
+	}
+	events, stored := len(outsideEventsOf(t, rig.handler, issue.Key)), updates()
 
 	for _, version := range []string{"v1", "v2"} {
 		for _, row := range []struct{ target, artifact string }{
 			{"/issues/" + issue.Key + "/asks", "notes-md"},
 			{"/artifacts/" + design.ID + "/asks", design.Slug},
 		} {
-			requireOutsideRefusal(t, version+" ask anchored in the retired "+row.artifact,
+			requireAgreementRefusal(t, version+" ask anchored in the retired "+row.artifact,
 				outsideSession("session-asks-the-retired").send(t, rig.handler, http.MethodPost, "/api/"+version+row.target, map[string]any{
 					"question": "Why brown?", "anchor": map[string]any{"artifact": row.artifact, "quote": "brown"},
 				}), http.StatusConflict, "DOCUMENT_RETIRED")
@@ -321,19 +314,19 @@ func TestAnAskAnchoredInARetiredDocumentIsRefusedAndMarksNothing(t *testing.T) {
 	}
 
 	if asks := outsideAsksOf(t, rig.handler, issue.Key, "all"); len(asks) != 0 {
-		t.Errorf("the refused asks left %s on the issue, want none", outsideJSON(t, asks))
+		t.Errorf("the refused asks left %s on the issue, want none", asJSON(t, asks))
 	}
 	if asks := outsideRead[outsideAskPage](t, rig.handler, "/api/v2/artifacts/"+design.ID+"/asks?state=all"); asks.Total != 0 {
-		t.Errorf("the refused asks left %s on the document, want none", outsideJSON(t, asks))
+		t.Errorf("the refused asks left %s on the document, want none", asJSON(t, asks))
 	}
 	if after := len(outsideEventsOf(t, rig.handler, issue.Key)); after != events {
 		t.Errorf("the refused asks appended %d events, want none", after-events)
 	}
-	if after := storedOutsideUpdates(t, rig, notes, design.ID); after != updates {
-		t.Errorf("the refused asks stored %d updates of the retired documents, want none: a mark is one", after-updates)
+	if after := updates(); after != stored {
+		t.Errorf("the refused asks took the stored updates of the retired documents from %v to %v, want none added: a mark is one", stored, after)
 	}
 	for _, document := range []string{notes, design.ID} {
-		if versions := outsideVersionsOf(t, rig.handler, document); versions != 1 {
+		if versions := len(documentVersions(t, rig.handler, document)); versions != 1 {
 			t.Errorf("the refused asks left the retired document %s at %d versions, want 1", document, versions)
 		}
 	}
