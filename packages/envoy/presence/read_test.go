@@ -337,6 +337,8 @@ func TestReadSessionReadsALiveKeyPastAFirstPageOfDeleteMarkers(t *testing.T) {
 	reader, errs := r.connect(t, readerSeed)
 	const sid = "ses_paged"
 	first, _, _ := instanceVectors(t)
+	_, err := presence.Write(ctx, r.conn, "ses_a", first.record(t))
+	require.NoError(t, err)
 	record := first.record(t)
 	record.SessionID = sid
 	record.ClientInstanceID = "zzzz"
