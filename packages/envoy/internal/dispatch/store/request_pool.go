@@ -97,8 +97,6 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	return request, nil
 }
 
-// checkRoleOfRequests takes role as a request's transaction does, so a login that may not take it fails here and not at
-// each request.
 func checkRoleOfRequests(ctx context.Context, pool *pgxpool.Pool, role string) error {
 	return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `select set_config('role', $1, true)`, role); err != nil {

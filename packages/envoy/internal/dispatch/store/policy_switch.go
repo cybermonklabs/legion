@@ -16,12 +16,8 @@ var ErrRowSecurityNotReady = errors.New("nothing can be hidden yet")
 
 type rowSecurityCondition func(context.Context, Queryer) ([]string, error)
 
-// rowSecurityConditions are what has to hold before row security is turned on. Each answers what is missing, in words
-// for the operator, and nothing where it holds.
 var rowSecurityConditions = []rowSecurityCondition{keyFillsLeft, partitionsLeftOpen, keyChecksMissing}
 
-// keyChecksMissing refuses always: no migration has added the checks that hold each stored key, and a check that does
-// not exist counts as not validated.
 func keyChecksMissing(context.Context, Queryer) ([]string, error) {
 	return []string{"the database has no validated checks of the stored keys"}, nil
 }
@@ -38,7 +34,9 @@ func LockRestriction(ctx context.Context, tx pgx.Tx) error {
 
 // RequireRowSecurity takes LockRestriction for tx and answers ErrRowSecurityNotReady while a request can still run
 // without the row policies: row security is off, turning it on is not finished, or a transaction is open that began
-// before it was seen to be on. tx itself counts as such a transaction.
+// before it was seen to be on. tx itself counts as such a transaction, and so does one whose start PostgreSQL does not
+// show this login or does not keep (track_activities). A start that is missing though the state is shown belongs to a
+// transaction that began or ended during the read.
 //
 // tx then shares the row of the switch until it ends. Turning row security off writes that row before it asks what is
 // hidden, so it waits for each write that shares it, whether or not that one holds LockRestriction too, and sees what it
@@ -122,10 +120,6 @@ func switchGaps(ctx context.Context, tx pgx.Tx) (since *time.Time, gaps []string
 	return since, gaps, nil
 }
 
-// transactionsFromBeforeSQL names the open transactions that began at $1 or before it, of each login that may take a role
-// of the requests or works as the tables' owner. A request from before the switch works as OpenRole, whose logins need
-// not be members of RequestRole. PostgreSQL shows a start only to a role with the rights of that login, and one that is
-// null counts as before: a comparison alone would pass over it.
 const transactionsFromBeforeSQL = `with in_transaction as materialized (
 	select pid from pg_locks where locktype = 'virtualxid'
 )
@@ -138,7 +132,7 @@ select array(
 			or pg_has_role(a.usesysid, '` + OpenRole + `', 'member')
 			or pg_has_role(a.usesysid, (select relowner from pg_class where oid = 'public.projects'::regclass), 'member'))
 		and (a.xact_start <= $1
-			or a.xact_start is null and a.state is distinct from 'idle' and a.pid in (select pid from in_transaction))
+			or a.xact_start is null and coalesce(a.state, 'disabled') = 'disabled' and a.pid in (select pid from in_transaction))
 	order by a.xact_start nulls first, a.pid
 )`
 
@@ -167,7 +161,6 @@ func (s *Store) TurnRowSecurityOn(ctx context.Context) (since time.Time, missing
 func (s *Store) turnRowSecurityOn(ctx context.Context, conditions []rowSecurityCondition) (since time.Time, missing []string, err error) {
 	var seen bool
 	missing, err = s.changeRowSecurity(ctx, func(tx pgx.Tx) ([]string, error) {
-		// A row that is on already keeps its times, so this has to read it under the lock before it writes it.
 		if err := ExecLockWait(ctx, tx, `select from public.row_security_switch for update`); err != nil {
 			return nil, fmt.Errorf("lock the row of the row security switch: %w", err)
 		}
@@ -238,10 +231,6 @@ func (s *Store) TurnRowSecurityOff(ctx context.Context) (hidden []string, err er
 
 var errSwitchStays = errors.New("the row security switch stays as it was")
 
-// changeRowSecurity commits what change wrote, unless change answers what stands against it.
-//
-// change has to write the row before it asks whether it may, and to ask in a later statement. The write waits for each
-// write that hides rows (RequireRowSecurity), and only a statement that begins after the wait sees what that one hid.
 func (s *Store) changeRowSecurity(ctx context.Context, change func(pgx.Tx) (against []string, err error)) (against []string, err error) {
 	err = pgx.BeginTxFunc(ctx, s.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		var err error

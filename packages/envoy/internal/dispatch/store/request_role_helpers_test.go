@@ -1,7 +1,5 @@
 package store
 
-// asksAsStepTwo has the requests of a build of step 1 ask for their role as a build of step 2, which knows OpenRole. The
-// function that the migration made goes on under the name dispatch_role_for_step.
 const asksAsStepTwo = `
 	alter function public.dispatch_role_for_build(integer) rename to dispatch_role_for_step;
 	create function public.dispatch_role_for_build(build_step integer) returns text

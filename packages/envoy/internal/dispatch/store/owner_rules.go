@@ -81,6 +81,7 @@ const (
 )
 
 // AsOwner runs a declared operation on the same transaction and gives back the role that the transaction got at its start.
+// It does not ask the database for the role again, since a second answer could differ from the first.
 // Failed restoration rolls back the transaction; nested owner operations and system transactions do not switch roles.
 // It refuses an fn that leaves a savepoint of tx.Begin open: a later rollback to it would bring the owner's role back. It
 // does not see a savepoint that fn sets in SQL.
@@ -117,12 +118,10 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule OwnerRule, fn func(pgx.Tx) err
 }
 
 type txRole struct {
-	asOwner bool
-	// savepoints are the outermost ones begun during the owner operation. PostgreSQL ends the inner ones with them.
+	asOwner    bool
 	savepoints []pgx.Tx
 }
 
-// endSavepoints reports whether one of the owner operation's savepoints was still open, and rolls each of those back.
 func (r *txRole) endSavepoints(ctx context.Context) bool {
 	open := false
 	for _, savepoint := range r.savepoints {
@@ -136,8 +135,7 @@ func (r *txRole) endSavepoints(ctx context.Context) bool {
 
 type requestTx struct {
 	pgx.Tx
-	role *txRole
-	// ofOwner marks a savepoint begun during an owner operation.
+	role          *txRole
 	ofOwner       bool
 	viewerContext context.Context
 	viewer        *PreparedViewer

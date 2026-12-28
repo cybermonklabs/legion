@@ -13,8 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// What public.dispatch_role_for_build asks before it gives a role that no policy holds, each as the function spells it, so
-// that a control can take one away.
 const (
 	switchIsOff = `(select count(*) = 1 and bool_and(turned_on_at is null) from public.row_security_switch)`
 	nonePrivate = `not exists (select from public.projects where visibility is distinct from 'public')`
@@ -34,8 +32,6 @@ type roleProof struct {
 	function string
 }
 
-// newRoleProof is a database in which everybody may see everything and the switch is off. Row 2 of rls_probe is of the
-// project PRIV, on which outsider is not listed. Each request asks for its role as a build of step 2.
 func newRoleProof(t *testing.T) *roleProof {
 	t.Helper()
 	ctx := context.Background()
@@ -78,9 +74,6 @@ func (p *roleProof) requireEarlier(t *testing.T, when, role string) {
 
 const roleAndRows = `select current_user::text, (select coalesce(array_agg(id order by id), '{}') from rls_probe)`
 
-// require reads the role of one request transaction. Only then does it make PRIV private, and it reads the rows in the
-// same transaction: so the state alone gave the role, and the role alone hides the rows. hidden are the rows that the
-// outsider may then not read; dispatch_open shows them all.
 func (p *roleProof) require(t *testing.T, when, role string, hidden ...int) {
 	t.Helper()
 	ctx := context.Background()
@@ -258,7 +251,6 @@ type connecting interface {
 
 const setsReader = `select set_config('dispatch.viewer_open', 'true', true)`
 
-// roleOn runs two statements in one transaction, the last with arguments, and answers the role that it then has.
 func (p *roleProof) roleOn(t *testing.T, on connecting, first, last string, arguments ...any) string {
 	t.Helper()
 	var role string
@@ -386,8 +378,6 @@ func TestEachWayOfARequestWorksAsTheRoleOfItsOwnTime(t *testing.T) {
 	}
 }
 
-// requestConnection holds one connection of a request pool, which works as RequestRole between its transactions. The
-// simple protocol keeps pgx's own prepared statements out of what a test reads.
 func (p *roleProof) requestConnection(t *testing.T) *pgxpool.Conn {
 	t.Helper()
 	config := p.request.pool.Config()

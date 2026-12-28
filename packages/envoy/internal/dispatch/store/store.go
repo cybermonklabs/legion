@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -548,8 +549,6 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	if err != nil {
 		return nil, err
 	}
-	// No server works as OpenRole before the run that makes the role has ended, so in that run the call at the end is
-	// enough. The role itself does not tell: it belongs to the whole PostgreSQL server, and an administrator can make it.
 	openRoleServes := recorded[openRoleMigration]
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return selected(m.Version) && createsTextsearch(m) }) {
 		if _, err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
@@ -854,7 +853,6 @@ func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migra
 
 const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
 
-// applyMigrationWith makes the two roles of a request equal in the migration's transaction if equalRoles is set.
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, equalRoles bool) (bool, error) {
 	var ran bool
 	attempt := func(ctx context.Context) error {
@@ -922,6 +920,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		if equalRoles && changesRights.MatchString(migration.SQL) {
 			if err := equalRequestRoles(ctx, tx); err != nil {
+				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
+					return &pgmigrate.LockTimeoutError{Migration: migration.Name, Timeout: s.lockTimeout(), Err: err}
+				}
 				return err
 			}
 		}

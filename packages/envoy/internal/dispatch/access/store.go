@@ -317,7 +317,9 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
 // (api's project_access.go). Private is refused with store.ErrRowSecurityNotReady while a request can
 // still run without the row policies, and tx may hold a project's lock only after store.LockRestriction
-// (LockForAccessWrite).
+// (LockForAccessWrite). It waits for the project before it shares the row of the row security switch: that
+// lock gives tx a transaction id, and the feed's horizon reads every lock of the server while an older id
+// is open.
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
@@ -326,8 +328,6 @@ func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visib
 		if err := store.LockRestriction(ctx, tx); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
-		// The switch's row lock gives tx a transaction id, and the feed's horizon reads every lock of the server while
-		// an older id is open. So the wait for the project comes before it.
 		if err := lockProject(ctx, tx, key); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}

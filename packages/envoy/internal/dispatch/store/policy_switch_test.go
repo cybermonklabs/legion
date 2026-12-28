@@ -14,8 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// turnRowSecurityOnForTest turns row security on whether or not its conditions hold, as storetest.TurnRowSecurityOn
-// does for the packages that can import it.
 func turnRowSecurityOnForTest(t *testing.T, database *Store) {
 	t.Helper()
 	changeRow(t, database, `update row_security_switch set turned_on_at = clock_timestamp(), seen_at = null`)
@@ -39,7 +37,6 @@ func switchTimes(t *testing.T, database *Store) (held string) {
 	return held
 }
 
-// requireHiding asks what a write that hides rows asks, in a transaction of its own. An empty want lets it go on.
 func requireHiding(t *testing.T, pool *Pool, when, want string) {
 	t.Helper()
 	ctx := WithViewer(t.Context(), Viewer{Person: "carol", Open: true})
@@ -239,6 +236,21 @@ func TestNothingIsHiddenWhileATransactionFromBeforeTheSwitchIsOpen(t *testing.T)
 	requireHiding(t, request, "while a transaction is open that began at the switch's very time", newerNamed)
 	changeRow(t, database, `update row_security_switch set seen_at = `+begun+` - interval '1 microsecond'`, newerNamed)
 	requireHiding(t, request, "while the transaction began a microsecond later", "")
+
+	untracked, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = untracked.Rollback(context.Background()) }()
+	for _, statement := range []string{`set local track_activities = off`, `select 1`} {
+		if _, err := untracked.Exec(t.Context(), statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	requireHiding(t, request, "while a transaction is open whose start PostgreSQL does not keep", fmt.Sprintf("process %d of", untracked.Conn().PgConn().PID()))
+	if err := untracked.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 
 	var asRequest []string
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
@@ -445,7 +457,6 @@ func TestTurningOffAndAWriteThatHidesRowsPassEachOther(t *testing.T) {
 		}
 	}
 	const makePrivate = `update projects set visibility = 'private' where key = 'ALPHA'`
-	// behind calls call on one connection of its own, and returns once that waits for holder.
 	behind := func(t *testing.T, database *Store, holder pgx.Tx, call func(*Store) string) <-chan string {
 		t.Helper()
 		one, pid := singleConnection(t, database)

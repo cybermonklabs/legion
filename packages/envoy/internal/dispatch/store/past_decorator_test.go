@@ -10,8 +10,6 @@ type pastKey struct{}
 
 func inThePast(ctx context.Context) context.Context { return context.WithValue(ctx, pastKey{}, true) }
 
-// pastDecorator sends what runs under inThePast in the transactions that asof.Decorate opens, and binds nothing. Package
-// asof imports this one, so a test here cannot use its decorator.
 func pastDecorator(inner Conn) Conn { return pastConn{inner} }
 
 type pastConn struct{ Conn }
