@@ -19,6 +19,7 @@ type analyzedNode struct {
 	Relationship     string         `json:"Parent Relationship,omitempty"`
 	SubplanName      string         `json:"Subplan Name,omitempty"`
 	RelationName     string         `json:"Relation Name,omitempty"`
+	Alias            string         `json:"Alias,omitempty"`
 	IndexName        string         `json:"Index Name,omitempty"`
 	CTEName          string         `json:"CTE Name,omitempty"`
 	ScanDirection    string         `json:"Scan Direction,omitempty"`
