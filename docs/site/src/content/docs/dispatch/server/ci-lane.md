@@ -168,7 +168,6 @@ Before anything turns the copies off, such as a listener rollback or a roll back
 1. Run `envoy-dispatch ci-lane legacy` to restore the old results and merge readers and the CI reconcile and verify loops.
    This changes serving only; copies still arrive and the intake still stores them.
    Then set `ENVOY_CI_VERIFY=on` again on every serving listener: with it off, a head can settle with no verify read.
-   Do step 1 also before Dispatch goes back to a release without `ci-lane serve`.
 
 2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
 

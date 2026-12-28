@@ -14,13 +14,17 @@ const (
 	ciFetchWait          = 5 * time.Second
 	ciRetryLaterDelay    = time.Minute
 	ciRepeatedDeliveries = 5
+	ciConflictParkAge    = time.Hour
 	ciFailureBackoff     = time.Second
 	ciFailureBackoffCap  = 30 * time.Second
+	// ciReplayRetryPause is the least time between a replay batch that failed and the next try.
+	ciReplayRetryPause = 30 * time.Second
 )
 
 type ciIntakeTuning struct {
 	fetchWait, bindEvery                        time.Duration
 	retryLaterDelay, failureBackoff, stopBudget time.Duration
+	replayRetryPause                            time.Duration
 	maxHeld                                     int
 	log                                         *slog.Logger
 	offset                                      atomic.Int64
@@ -35,7 +39,8 @@ func newCIIntakeTuning() *ciIntakeTuning {
 	return &ciIntakeTuning{
 		fetchWait: ciFetchWait, bindEvery: durableBindInterval,
 		retryLaterDelay: ciRetryLaterDelay, failureBackoff: ciFailureBackoff, stopBudget: intakeStopBudget,
-		maxHeld: cievents.MaxHeld, log: slog.Default(),
+		replayRetryPause: ciReplayRetryPause,
+		maxHeld:          cievents.MaxHeld, log: slog.Default(),
 	}
 }
 

@@ -58,7 +58,7 @@ token=$(curl -fsS -H 'Metadata-Flavor: Google' \
   http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | jq -r .access_token)
 generation=$(curl -fsS --retry 3 -X POST -T "$archive" -H @/dev/fd/3 -H 'Content-Type: application/zstd' \
   "https://storage.googleapis.com/upload/storage/v1/b/$PREVIEW_BUCKET/o?uploadType=media&ifGenerationMatch=0&name=$encoded_object" \
-  3<<< "Authorization: Bearer $token" | jq -r .generation)
+  3<<< "Authorization: Bearer $token" | jq -er '.generation | strings | select(test("^[1-9][0-9]*\\z"))')
 unset token
 jq -nc --arg commit "$COMMIT" --arg object "gs://$PREVIEW_BUCKET/$object" --arg generation "$generation" \
   --arg sha256 "$sha256" --argjson bytes "$bytes" --arg at "$(date -u +%FT%TZ)" \

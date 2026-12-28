@@ -33,8 +33,7 @@ func DocumentRolePredicate(alias, role string) string {
 }
 
 // AliasedVerificationRole is the same predicate for the Verification document of a query whose
-// artifacts table is aliased `a`: the issue read, the coverage read and the check resolver all join
-// it that way.
+// artifacts table is aliased `a`: the gate reads and the check resolver join it that way.
 var AliasedVerificationRole = DocumentRolePredicate("a", model.ArtifactRoleVerification)
 
 // IssueGateRoot uses the project prefix of the issue row aliased i. A parent in another

@@ -20,6 +20,7 @@ COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
 COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
+COPY plugins/pi-dispatch/package.json plugins/pi-dispatch/package.json
 COPY packages/design/package.json packages/design/package.json
 COPY packages/dispatch/package.json packages/dispatch/package.json
 COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json

@@ -51,12 +51,11 @@ The reader preserves the exact `issue` kind and value, `steps`, text and ids thr
 Public admission creates the owner.
 The real `register_plan` handler then refuses the retained declaration without starting the child.
 
-Before any restart to the previous build, the previous producer's unchanged `dispatch doc-read` reads that version from the current server.
+The previous producer's unchanged `dispatch doc-read` reads that version from the current server.
 It reads both markdown and `--blocks`.
 The previous daemon's `PlanDocument` also reads that version from the current server.
 The CLI prints the task block exactly as the current version handler rendered it and lists `child plan_task`.
 The previous daemon client's decoded attributes equal the handler's answer and the current client's read, including `issue` and `steps`.
-The previous Dispatch build and its CLI then refuse the new stored document with `DOC_NEWER_CONTENT`.
 The handler fixture producer separately exercises the manifests at 16, at 17 and at the version that creates `issue`, with real document services.
 
 `producer-manifest.json` records production and harness revisions, the command, and the shared test harness's path and hash (`harness_file`, `harness_file_sha256`).

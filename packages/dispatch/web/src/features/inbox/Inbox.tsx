@@ -1661,7 +1661,7 @@ function InboxBody({
           <h1 className="sr-only">Inbox</h1>
           {controls ?? (
             <ControlRow search={pageSearch} searchGivesWay>
-              {(place) => (place === "lead" ? doneControl : null)}
+              {(place) => (place === "lead" && !tightHead ? doneControl : null)}
             </ControlRow>
           )}
         </div>

@@ -1,6 +1,7 @@
 package cireconcile
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type unreadHead struct {
@@ -351,13 +353,20 @@ func (r *Reconciler) stillCurrent(ctx context.Context, q rowQuerier, head unread
 	return row.repo == head.repo && row.state == "open" && row.sha == head.sha, nil
 }
 
-func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func()) (bool, error) {
+// headWriteTimeout is the longest that one head's records are written under its lock. The next pass writes what is left.
+const headWriteTimeout = time.Minute
+
+func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number int, sha string, check func(pgx.Tx) (bool, error), write func(context.Context)) (bool, error) {
 	tx, err := r.Pool.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
+		return false, err
+	}
+	limit := cmp.Or(r.headWriteLimit, headWriteTimeout)
+	if err := store.AllowIdle(ctx, tx, limit); err != nil {
 		return false, err
 	}
 	current, err := check(tx)
@@ -367,7 +376,10 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if hooks := r.hooks; hooks != nil && hooks.headLocked != nil {
 		hooks.headLocked(repo, number, sha)
 	}
-	write()
+	_ = store.Within(ctx, r.Logger, limit, "the records of a pull request's head", func(ctx context.Context) error {
+		write(ctx)
+		return ctx.Err()
+	})
 	return true, nil
 }
 
@@ -622,7 +634,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	var changed, landed bool
 	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
 		return r.stillCurrent(ctx, tx, head)
-	}, func() {
+	}, func(ctx context.Context) {
 		changed, landed = r.record(ctx, writer, pull, answer)
 	})
 	if err != nil {
@@ -810,7 +822,7 @@ func (r *Reconciler) takeUpWholeReadVia(ctx context.Context, writer Writer, head
 	var changed, landed bool
 	wrote, err := r.writeUnderHeadLock(ctx, head.repo, head.number, head.sha, func(tx pgx.Tx) (bool, error) {
 		return r.stillCurrent(ctx, tx, head)
-	}, func() {
+	}, func(ctx context.Context) {
 		changed, landed = r.record(ctx, writer, pull, answer)
 	})
 	switch {

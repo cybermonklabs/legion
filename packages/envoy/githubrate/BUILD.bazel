@@ -32,6 +32,7 @@ go_test(
         "untagged_test.go",
         "window_expiry_test.go",
         "window_idle_test.go",
+        "window_reset_test.go",
         "window_schedule_test.go",
     ],
     data = glob(["testdata/**"]),

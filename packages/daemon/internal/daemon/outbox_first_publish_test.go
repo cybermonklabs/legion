@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -211,6 +212,10 @@ func TestAnOwnerStepRunAgainAfterItsFinishWasLostSendsItsFirstBytesAgain(t *test
 			t.Fatal(err)
 		}
 		key := fmt.Sprintf("legion-outbox:%d:%d", id, createdAt.UnixMicro())
+		launch := runner.supervisedClaim(claim.Token(strings.TrimPrefix(topic, notify.RoleTopicPrefix))).Generation
+		if launch == 0 {
+			t.Fatal("UNKNOWN: the merger has no launch, so no saved publication can name one")
+		}
 		attempt := func(commentReviews bool, wantKey string) wireEnvelope {
 			t.Helper()
 			before := len(listener.publishes())
@@ -245,7 +250,7 @@ func TestAnOwnerStepRunAgainAfterItsFinishWasLostSendsItsFirstBytesAgain(t *test
 			if err := json.Unmarshal(saved, &pin); err != nil {
 				t.Fatal(err)
 			}
-			if want := (record.FirstPublish{Message: sent.message, Payload: sent.payload, DedupeKey: sent.key}); pin != want {
+			if want := (record.FirstPublish{Message: sent.message, Payload: sent.payload, DedupeKey: sent.key, Launch: launch}); pin != want {
 				t.Fatalf("row %d saved %+v, want the publication the listener was sent, %+v", id, pin, want)
 			}
 		}
@@ -649,7 +654,8 @@ func TestAPublishLetsGoOfItsLockedRowWithinItsWriteBound(t *testing.T) {
 			done := make(chan error, 1)
 			began := time.Now()
 			go func() {
-				done <- runner.publish(ctx, row, notify.RoleTopicPrefix+"legion-legion-legion-1-implementer", "CI settled", "CI settled at head")
+				_, err := runner.publishTo(ctx, row, notify.RoleTopicPrefix+"legion-legion-legion-1-implementer", "CI settled", "CI settled at head")
+				done <- err
 			}()
 			bound := firstPublishWrite + pg.CommitSettleBound + 5*time.Second
 			select {

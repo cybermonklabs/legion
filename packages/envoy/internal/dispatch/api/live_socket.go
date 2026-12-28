@@ -446,6 +446,8 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
+	s.upgradedLiveSockets.Add(1)
+	defer s.upgradedLiveSockets.Add(-1)
 	aged := s.clock().NewTimer(s.liveSocketAge())
 	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)

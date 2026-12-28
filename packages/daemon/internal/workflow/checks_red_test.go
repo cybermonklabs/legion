@@ -175,6 +175,30 @@ func TestASettlementTellsTheAgentOfTheTasksImplementationStep(t *testing.T) {
 	}
 }
 
+func TestASettlementTellsTheStandingRoleAndNotTheOneThatLeftItsPlace(t *testing.T) {
+	t.Parallel()
+	const key = "LEGION-208"
+	pool := migratedPool(t)
+	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key, Project: "LEGION", Title: "root",
+		Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
+	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 42, Branch: "legion/" + key, HeadSHA: "head"})
+	seedTasks(t, pool, key, 1, planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"},
+		state: record.TaskRunning, place: stepPlace(2)})
+	left := seedRunAt(t, pool, key, 1, stepPlace(2).StepPlace("a"), claim.Token(roleToken(t, claim.RoleReviewer)), record.RunEntry{Entry: 3}, stepClock, false)
+	if left.Role != claim.RoleReviewer {
+		t.Fatalf("the run at place 2 under version 1 is %+v, want the reviewer's", left)
+	}
+	seedStepsPlan(t, pool, key, 1, "implementer", "tester")
+	standAsRows(t, pool, key)
+	applyRefusingNothing(t, pool, mergingEngine(), settledAt("head", 1, "unit"))
+
+	want := make([]record.RoleMessage, 0, 3)
+	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleTester, claim.RoleImplementer} {
+		want = append(want, record.RoleMessage{Role: roleToken(t, role), Body: toldBody("CI settled at head: \"build\" succeeded, \"unit\" failed")})
+	}
+	assertRoleMessages(t, pool, key, want)
+}
+
 func TestASettlementThatSaysNothingNewTellsNobodyAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

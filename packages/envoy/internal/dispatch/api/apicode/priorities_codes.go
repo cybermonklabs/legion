@@ -13,12 +13,8 @@ var (
 	// refuses a key it holds (ProjectExists): a second create would write its own history over
 	// the first write's.
 	PriorityExists = both("PRIORITY_EXISTS", http.StatusConflict)
-	// PriorityInput refuses a body no priority can be written from: a title with nothing in it
-	// or one longer than an issue title may be, an id the caller names that is no priority id, a
-	// patch that names nothing to write, and a patch whose expected names an attribute the same
-	// patch does not write.
+
 	PriorityInput = both("PRIORITY_INPUT", http.StatusBadRequest)
-	// PriorityNotFound answers a route addressed to an id no priority row carries: a write of
-	// it, and the read of its history.
+
 	PriorityNotFound = both("PRIORITY_NOT_FOUND", http.StatusNotFound)
 )

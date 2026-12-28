@@ -6,7 +6,7 @@ From the repository root, run the comparison against the pinned previous release
 bazel test //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
 ```
 
-To compare against a different release, pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` to Bazel; the commit must be on `main` and no older than the floor release's.
+To compare against a different release, pass `--repo_env=TWO_BUILDS_PREVIOUS=<full-commit-id>` to Bazel; the commit must be on `main` and no older than the rollback floor, `legion-envoy-v51.5.9`.
 Without that override, and with `TWO_BUILDS_PREVIOUS` unset in the shell, Bazel reads `PREVIOUS_RELEASE_COMMIT` from `packages/envoy/scripts/dispatch-build-pins.txt`.
 
 Use `//packages/envoy/cmd/dispatch:dispatch_twobuild_same_test` to run both sides from this tree.

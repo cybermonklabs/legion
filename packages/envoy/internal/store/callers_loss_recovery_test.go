@@ -4,12 +4,16 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -123,12 +127,12 @@ func TestEveryStoreBucketCallLostWithItsConnectionHasItsCallerRecovery(t *testin
 				call = func() error { _, err := reg.releaseReadExpiredRoleClaim(r.ctx, role, claim, 0); return err }
 			case "releaseReadRoleClaim":
 				call = func() error {
-					_, err := reg.releaseReadRoleClaim(r.ctx, holder, role, claim, RoleReleaseAuthority{ClientInstanceID: instance})
+					_, err := reg.releaseReadRoleClaim(r.ctx, holder, role, claim, RoleReleaseAuthority{ClientInstanceID: instance}, roleEpochStatement{})
 					return err
 				}
 			case "renewRoleClaim":
 				call = func() error {
-					_, _, err := reg.renewRoleClaim(r.ctx, role, holder, instance, 0, roleEpochStatement{})
+					_, err := reg.renewRoleClaim(r.ctx, role, holder, instance, 0, roleEpochStatement{})
 					return err
 				}
 			case "deleteInterestAt", "putInterestAt":
@@ -264,6 +268,84 @@ func TestEveryInterestMarkerPassCallLostWithItsConnectionIsRetriedByTheNextPass(
 			state, err := kv.ReadStreamState(context.Background())
 			if err != nil || state.Msgs != 1 {
 				t.Fatalf("after the next pass: %+v, %v; want the live key alone", state, err)
+			}
+		})
+	}
+}
+
+// An adoption whose connection is lost can still land after its caller gave up on it, so a request's
+// next renewal knows the claim it tried to write whenever the loss came: while the adoption waited
+// for an epoch above the claim's, or with its write sent. Control: an adoption that raises its epoch
+// inside the bounded call leaves the caller no claim to know, which refuses the first row's second
+// renewal as superseded.
+func TestAnAdoptionLostWithItsConnectionRefusesNothingItsRequestStated(t *testing.T) {
+	t.Parallel()
+	for _, inTheWait := range []bool{true, false} {
+		name := "with its write sent"
+		if inTheWait {
+			name = "in the wait for its epoch"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newStoreLossRig(t)
+			reg := r.registry
+			const role, holder = "adoption-loss", "ses_adoption_loss"
+			ahead := uint64(time.Now().Add(500 * time.Millisecond).UnixMicro())
+			data, err := encodeRoleClaim(RoleClaim{HolderSessionID: holder, ClaimedAt: time.Now().UnixMilli(), GrantID: formatEpochGrantID(ahead, "0123456789abcdef0123456789abcdef")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := reg.roles().Legacy().Put(role, data); err != nil {
+				t.Fatal(err)
+			}
+			var reached atomic.Bool
+			reached.Store(!inTheWait)
+			waiting := make(chan struct{})
+			var once sync.Once
+			reg.epochNow = func() time.Time {
+				if reached.Load() {
+					return time.UnixMicro(int64(ahead) + 1)
+				}
+				once.Do(func() { close(waiting) })
+				return time.UnixMicro(int64(ahead))
+			}
+			stated := NewHolderStatement(HolderEpochs{role: ahead}, nil)
+			following := Interest{SessionID: holder, Topics: []string{contracts.RoleTopicPrefix + role}}
+			var first RoleRenewal
+			renew := func() error {
+				var err error
+				first, err = reg.RenewRoleClaims(r.ctx, holder, roleClaimInstance, following, 0, nil, stated)
+				return err
+			}
+			if inTheWait {
+				answered := make(chan error, 1)
+				go func() { answered <- renew() }()
+				testwait.Receive(t, "the adoption to wait for its epoch", waiting)
+				r.hold.Cut()
+				testwait.Until(t, "the store client to lose its connection", func() (string, bool) {
+					return r.client.Connection().Status().String(), !r.client.Connection().IsConnected()
+				})
+				r.hold.Restore()
+				testwait.Until(t, "the store client to reconnect", func() (string, bool) {
+					return r.client.Connection().Status().String(), r.client.Connection().IsConnected()
+				})
+				reached.Store(true)
+				err = testwait.Receive(t, "the first renewal to answer", answered)
+			} else {
+				err = r.lose(t, "$KV."+bus.RoleClaimBucket+"."+role, false, renew)
+			}
+			if err != nil && !errors.Is(err, bus.ErrRequestLostWithConnection) {
+				t.Fatalf("UNKNOWN: the first renewal answered %+v with %v, want it landed or lost with its connection", first, err)
+			}
+			testwait.Until(t, "the adoption to land", func() (RoleClaim, bool) {
+				claim, err := reg.RoleClaimFromLeader(r.ctx, role)
+				return claim, err == nil && claim.HolderEpoch() == ahead+1 && claim.ClientInstanceID == roleClaimInstance
+			})
+
+			second, err := reg.RenewRoleClaims(r.ctx, holder, roleClaimInstance, following, 0, nil, stated.JudgedBy(first))
+
+			if err != nil || len(second.Superseded) != 0 || !slices.Equal(second.Renewed, []string{role}) {
+				t.Errorf("the request's second renewal answered %+v with %v, want %s renewed: its own adoption refuses nothing it stated", second, err, role)
 			}
 		})
 	}

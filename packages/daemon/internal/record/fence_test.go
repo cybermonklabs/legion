@@ -344,6 +344,7 @@ var openTables = map[string]string{
 	"consumer_positions":          "each consumer's stream position, one row a consumer",
 	"leader":                      "one writer epoch per project, serialized by the project writer's epoch lock",
 	"intake_consumers":            "logical consumer names and their provisioning revisions",
+	"role_epochs":                 "the highest epoch seen of each role's holder, the controller's too, which each write compares and raises in one statement",
 	"core_obligation_tables":      "the composed workflow's project row, locked before loading or carrying obligations",
 	"kept_pull_request_facts":     "intake stores a fact under the pull request identity lock before its issue may be known",
 	"agent_conversations":         "the answer loop's per-session conversation records",

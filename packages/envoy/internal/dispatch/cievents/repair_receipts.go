@@ -218,7 +218,7 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 				and prior.context = $5 and prior.attempt = $6 and prior.stream_epoch = $7
 				and prior.raw_stream = $14
 				and prior.claimed_through > 0 and prior.claimed_through >= $8)
-			and not exists (select 1 from ci_event_parked p where p.delivery = $10 and p.kind = $3 and p.reason = 'no_handler')
+			and not exists (select 1 from ci_event_parked p where p.delivery = $10 and p.kind = $3 and p.reason in ('no_handler', 'lock_conflict'))
 			and exists (select 1 from ci_receipt_uncovered u where
 				(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch) =
 				($1, $2, $3, $4, $5, $6, $7)

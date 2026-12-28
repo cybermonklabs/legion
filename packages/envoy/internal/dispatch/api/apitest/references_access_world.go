@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -119,18 +120,23 @@ func (r ReferencesAccessRead) Send(t testing.TB, client Client) (status int, bod
 type ReferencesAccessWorld struct {
 	seed            string
 	full            *ReferencesAccessWorld
-	addresses       map[string]string
 	keys            map[string]string
 	documents       map[string]string
 	blocks          map[string][]string
 	values          map[string]string
 	marks           []referencesAccessMark
-	stored          map[string]referencesAccessStored
 	citing          map[string][]string
 	windows         int
 	scalars         map[string]referencesAccessScalar
 	scalarTimes     map[time.Time]string
 	scalarSequences map[int64]string
+	wrote           *sync.Cond
+
+	mu        sync.Mutex
+	addresses map[string]string
+	stored    map[string]referencesAccessStored
+	ended     bool
+	finished  bool
 }
 
 type referencesAccessMark struct {
@@ -165,45 +171,72 @@ const (
 		"## The smallest first slice that proves the model\n\nOne read.\n"
 )
 
-// SeedReferencesAccess writes c-access's seed into the database client's server serves: P, a
-// private project, and PUB, a public one, and every row its run names, each in a labelled write
-// of its own, through the API where the API writes the row and into database where it does not.
-func SeedReferencesAccess(t testing.TB, client Client, database ReferencesAccessDatabase) *ReferencesAccessWorld {
-	t.Helper()
-	s := newReferencesAccessSeeder(t, client, database, referencesAccessSeed, nil)
-	s.seedAccess()
-	return s.finish()
+// NewReferencesAccessWorld is the world of c-access's full seed: P, a private project, and PUB, a
+// public one, and every row its run names, each in a labelled write of its own, through the API where
+// the API writes the row and into the database where it does not.
+func NewReferencesAccessWorld() *ReferencesAccessWorld {
+	return newReferencesAccessWorld(referencesAccessSeed)
 }
 
-// SeedReferencesAccessWithout writes c-access's seed without the rows the second reader may not
-// read: the same writes in the same order less each write of such a row, P a private project with
-// no rows, a readable text word for word, a parent in P left unset, and a readable lens that stands
-// on a result of P stored with no place. full is the full seed's world, which a read of a node this
-// database does not hold takes its address from.
-func SeedReferencesAccessWithout(t testing.TB, client Client, database ReferencesAccessDatabase, full *ReferencesAccessWorld) *ReferencesAccessWorld {
-	t.Helper()
-	s := newReferencesAccessSeeder(t, client, database, referencesAccessSeed, full)
-	s.seedAccess()
-	return s.finish()
+// NewReferencesAuthorHalfWorld is the full world of the pair of c-access with no private project: PUB,
+// an issue X of it, a constraint and a lens of X the first reader reserves, a requirement of X that
+// points at the constraint, an open lens the reserved one triggered, and a comment on X that links to
+// both.
+func NewReferencesAuthorHalfWorld() *ReferencesAccessWorld {
+	return newReferencesAccessWorld(referencesAuthorHalfSeed)
 }
 
-// SeedReferencesAuthorHalf writes the pair of c-access with no private project: PUB, an issue X of
-// it, a constraint and a lens of X the first reader reserves, a requirement of X that points at the
-// constraint, an open lens the reserved one triggered, and a comment on X that links to both.
-func SeedReferencesAuthorHalf(t testing.TB, client Client, database ReferencesAccessDatabase) *ReferencesAccessWorld {
-	t.Helper()
-	s := newReferencesAccessSeeder(t, client, database, referencesAuthorHalfSeed, nil)
-	s.seedAuthorHalf()
-	return s.finish()
+func newReferencesAccessWorld(seed string) *ReferencesAccessWorld {
+	world := &ReferencesAccessWorld{
+		seed: seed, addresses: map[string]string{}, keys: map[string]string{}, documents: map[string]string{}, values: map[string]string{},
+		blocks: map[string][]string{}, stored: map[string]referencesAccessStored{}, citing: map[string][]string{},
+	}
+	world.full, world.wrote = world, sync.NewCond(&world.mu)
+	return world
 }
 
-// SeedReferencesAuthorHalfWithout writes the same pair without the reserved constraint and lens: the
-// requirement points at nothing, nothing triggered the open lens, and the comment keeps its text.
-func SeedReferencesAuthorHalfWithout(t testing.TB, client Client, database ReferencesAccessDatabase, full *ReferencesAccessWorld) *ReferencesAccessWorld {
+// Without is the world of the full world's seed without the rows the second reader may not read: the
+// same writes in the same order less each write of such a row, a readable text word for word, a parent
+// in P left unset, and a readable lens that stands on a result of P stored with no place. A read of a
+// node this world's database does not hold takes its address from the full world.
+func (w *ReferencesAccessWorld) Without() *ReferencesAccessWorld {
+	without := newReferencesAccessWorld(w.seed)
+	without.full = w
+	return without
+}
+
+// Seed writes the world into the database client's server serves. The seeds of a full world and of the
+// world without the second reader's rows run at once, each on its own goroutine: the second takes the
+// address of a row only the first writes when the first has written it, labels its values once the first
+// is whole, and fails where the first ends without either. So the second never ends unless the full
+// world's Seed is called too.
+func (w *ReferencesAccessWorld) Seed(t testing.TB, client Client, database ReferencesAccessDatabase) {
 	t.Helper()
-	s := newReferencesAccessSeeder(t, client, database, referencesAuthorHalfSeed, full)
-	s.seedAuthorHalf()
-	return s.finish()
+	defer w.update(func() { w.ended = true })
+	s := &referencesAccessSeeder{t: t, client: client, database: database, world: w, without: w.full != w}
+	if w.seed == referencesAuthorHalfSeed {
+		s.seedAuthorHalf()
+	} else {
+		s.seedAccess()
+	}
+	s.finish()
+	w.update(func() { w.finished = true })
+}
+
+func (w *ReferencesAccessWorld) update(write func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	write()
+	w.wrote.Broadcast()
+}
+
+func (w *ReferencesAccessWorld) await(held func() bool) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for !held() && !w.ended {
+		w.wrote.Wait()
+	}
+	return held()
 }
 
 type referencesAccessSeeder struct {
@@ -212,25 +245,6 @@ type referencesAccessSeeder struct {
 	database ReferencesAccessDatabase
 	world    *ReferencesAccessWorld
 	without  bool
-}
-
-func newReferencesAccessSeeder(t testing.TB, client Client, database ReferencesAccessDatabase, seed string, full *ReferencesAccessWorld) *referencesAccessSeeder {
-	t.Helper()
-	world := &ReferencesAccessWorld{
-		seed: seed, addresses: map[string]string{}, keys: map[string]string{}, documents: map[string]string{}, values: map[string]string{},
-		blocks: map[string][]string{}, stored: map[string]referencesAccessStored{}, citing: map[string][]string{},
-	}
-	world.full = world
-	if full != nil {
-		if full.full != full {
-			full = full.full
-		}
-		if full.seed != seed {
-			t.Fatalf("the world without the second reader's rows is a seed of %q, and the full world it is read against a seed of %q", seed, full.seed)
-		}
-		world.full = full
-	}
-	return &referencesAccessSeeder{t: t, client: client, database: database, world: world, without: full != nil}
 }
 
 func (s *referencesAccessSeeder) seedAccess() {
@@ -401,15 +415,23 @@ func (s *referencesAccessSeeder) lensOnHiddenResult() {
 	if !s.without {
 		s.lens(label, false, "X", map[string]any{"on": s.address("result on the child of X"), "findings": []string{"The finding on the result."}})
 		finding := s.address(label + "'s finding")
-		s.world.stored[label] = s.readStored(graphstore.KindLens, s.id(label))
-		s.world.stored[label+"'s finding"] = s.readStored(refs.BlockNodeKind, graphstore.FindingID(s.id(label), finding[strings.LastIndex(finding, "#b-")+3:]))
+		lens := s.readStored(graphstore.KindLens, s.id(label))
+		block := s.readStored(refs.BlockNodeKind, graphstore.FindingID(s.id(label), finding[strings.LastIndex(finding, "#b-")+3:]))
+		s.world.update(func() { s.world.stored[label], s.world.stored[label+"'s finding"] = lens, block })
 		return
 	}
 	s.write(label, false, func() {
 		var nodes []graphstore.Node
 		var tuples []graphstore.Tuple
 		for _, label := range []string{label, label + "'s finding"} {
-			held := s.world.full.stored[label]
+			var held referencesAccessStored
+			if !s.world.full.await(func() bool {
+				var found bool
+				held, found = s.world.full.stored[label]
+				return found
+			}) {
+				s.t.Fatalf("the full seed ended with no stored row of %s", label)
+			}
 			held.node.MadeAt, held.node.SourceEvent = s.at(), graphstore.NoEvent
 			nodes = append(nodes, held.node)
 			for _, tuple := range held.tuples {
@@ -418,7 +440,7 @@ func (s *referencesAccessSeeder) lensOnHiddenResult() {
 					tuples = append(tuples, tuple)
 				}
 			}
-			s.hold(label, s.world.full.addresses[label])
+			s.hold(label, s.address(label))
 		}
 		tx := s.begin("store the lens with no place")
 		defer tx.Rollback(s.t.Context())
@@ -433,10 +455,13 @@ func footnoted(issue, name string) string {
 	return "# " + name + "\n\nIt cites " + issue + ".[^note]\n\n[^note]: The note of " + name + ".\n"
 }
 
-func (s *referencesAccessSeeder) finish() *ReferencesAccessWorld {
+func (s *referencesAccessSeeder) finish() {
 	s.t.Helper()
 	world := s.world
 	s.labelBlocks()
+	if s.without && !world.full.await(func() bool { return world.full.finished }) {
+		s.t.Fatal("the full seed ended before it was whole")
+	}
 	world.scalars = scalarsFromInventory(s.inventoryScalars())
 	if world.full == world && world.seed == referencesAccessSeed {
 		status, body := s.client.Do(s.t, http.MethodGet, "/api/v2/references?limit=1&to="+url.QueryEscape(world.addresses["X"]), nil, ReferencesAccessFirstReader, nil)
@@ -448,7 +473,6 @@ func (s *referencesAccessSeeder) finish() *ReferencesAccessWorld {
 		}
 		world.windows = page.Total
 	}
-	return world
 }
 
 func (s *referencesAccessSeeder) write(label string, hidden bool, write func()) {
@@ -558,7 +582,7 @@ func (s *referencesAccessSeeder) value(value, label string) {
 }
 
 func (s *referencesAccessSeeder) hold(label, address string) {
-	s.world.addresses[label] = address
+	s.world.update(func() { s.world.addresses[label] = address })
 }
 
 func (s *referencesAccessSeeder) address(label string) string {
@@ -769,7 +793,7 @@ func (s *referencesAccessSeeder) citingBlock(document string) string {
 func (s *referencesAccessSeeder) blockAddress(document string) string {
 	s.t.Helper()
 	if s.world.documents[document] == "" {
-		return s.world.full.addresses[document+" block"]
+		return s.address(document + " block")
 	}
 	node := s.citingBlock(document)
 	address := refs.BlockRef(s.address(document), node[strings.LastIndex(node, "#")+1:])
@@ -823,10 +847,14 @@ func (s *referencesAccessSeeder) labelRows(tx pgx.Tx, label, sql, id string) {
 }
 
 func (w *ReferencesAccessWorld) address(label string) string {
-	if address, held := w.addresses[label]; held {
-		return address
+	address, held := w.addresses[label]
+	if !held && w.full != w {
+		w.full.await(func() bool {
+			address, held = w.full.addresses[label]
+			return held
+		})
 	}
-	return w.full.addresses[label]
+	return address
 }
 
 // Citing is each row whose text links to the issue named by label and that the second reader may

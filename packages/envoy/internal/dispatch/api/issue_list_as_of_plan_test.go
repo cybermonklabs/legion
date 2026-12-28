@@ -58,10 +58,10 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 		name, text string
 		args       []any
 	}{
-		{"the page of one project", listIssuesPageQueryAtCut, listingAtCutPageArgs(project, 50, 0)},
-		{"the page of every project", listIssuesPageQueryAtCut, listingAtCutPageArgs("", 50, 0)},
-		{"the page of one project in the board order", rankListingsV1[rankScopeOneProject].pagedAtCut, listingAtCutPageArgs(project, 50, 0)},
-		{"the page of every project in the board order", rankListingsV1[rankScopeAll].pagedAtCut, listingAtCutPageArgs("", 50, 0)},
+		{"the page of one project", listingTextsV1.pagedAtCut, listingAtCutPageArgs(project, 50, 0)},
+		{"the page of every project", listingTextsV1.pagedAtCut, listingAtCutPageArgs("", 50, 0)},
+		{"the page of one project in the board order", rankProjectListingsV1.pagedAtCut, listingAtCutPageArgs(project, 50, 0)},
+		{"the page of every project in the board order", rankListingsV1.pagedAtCut, listingAtCutPageArgs("", 50, 0)},
 	}
 	for _, text := range texts {
 		mainText := mainAtCutText(text.text)
@@ -80,11 +80,11 @@ func TestNoListingTextAtACutReadsMoreThanMains(t *testing.T) {
 		atMostMains(t, text.name, headBlocks, mainBlocks)
 	}
 
-	lateral := strings.Replace(listIssuesQueryAtCut, issueProgressGroupedJoin, issueProgressLateralAtCut, 1)
-	if lateral == listIssuesQueryAtCut {
+	lateral := strings.Replace(listingTextsV1.atCut, issueProgressGroupedJoin, issueProgressLateralAtCut, 1)
+	if lateral == listingTextsV1.atCut {
 		t.Fatal("the control found no grouped read in the unpaged listing at a cut to put the lateral in")
 	}
-	control, main := boundAtCut(t, lateral, cut), boundAtCut(t, listIssuesQueryAtCut, cut)
+	control, main := boundAtCut(t, lateral, cut), boundAtCut(t, listingTextsV1.atCut, cut)
 	requireSameAnswers(t, "the control at the cut", atCutListingRows(t, database, control, unpaged("")), atCutListingRows(t, database, main, unpaged("")))
 	controlBlocks, _ := sharedBlocks(t, database, control, unpaged("")...)
 	mainBlocks, _ := sharedBlocks(t, database, main, unpaged("")...)

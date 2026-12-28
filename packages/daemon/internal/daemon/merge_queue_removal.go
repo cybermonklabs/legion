@@ -178,20 +178,31 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	if err := r.launchHolds(ctx, m, launch); err != nil {
 		return err
 	}
-	holder, published := r.publishTo(ctx, row, notify.RoleTopicPrefix+string(m.token), message, message, m.role)
+	meantFor := launch.Generation
+	if first := row.FirstPublish; first != nil && first.Launch != 0 {
+		meantFor = first.Launch
+	}
+	taken, published := r.sendAttempt(ctx, row, notify.RoleTopicPrefix+string(m.token), message, message, false, []claim.Role{m.role}, meantFor)
+	if outcome, over := unreadEnd(taken, published); over {
+		r.log.Info("outbox message to a role finished with no session told", append(m.attributes, "outcome", outcome)...)
+		if m.end != nil {
+			return m.end(ctx, false, meantFor)
+		}
+		return nil
+	}
 	switch {
-	case published == nil && holder != "" && !launch.HoldsSession(holder):
+	case published == nil && taken.Holder != "" && !launch.HoldsSession(taken.Holder):
 		if err := r.countAttempt(ctx, row); err != nil {
 			return fmt.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d, and counting the take did not confirm its commit: %w",
-				m.what, holder, launch.Session, m.role, launch.Generation, err)
+				m.what, taken.Holder, launch.Session, m.role, launch.Generation, err)
 		}
 		return wait.Errorf("%s was stored for session %s, which is not %s, the session of its %s's launch %d: it waits for that session to hold the role",
-			m.what, holder, launch.Session, m.role, launch.Generation)
+			m.what, taken.Holder, launch.Session, m.role, launch.Generation)
 	case published == nil:
 		r.log.Info(m.delivered, m.attributes...)
 		if m.end != nil {
 			var told uint64
-			if holder != "" && launch.HoldsSession(holder) {
+			if taken.Holder != "" && launch.HoldsSession(taken.Holder) {
 				told = launch.Generation
 			}
 			return m.end(ctx, true, told)
@@ -200,19 +211,19 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	case errors.Is(published, notify.ErrNoHolder):
 		return wait.Errorf("%s waits for a session to hold its %s's role: %w", m.what, m.role, published)
 	case errors.Is(published, notify.ErrHolderUnresponsive):
-		return wait.Errorf("%s waits for its %s, whose session the listener reports %s: %w", m.what, m.role, notify.StateUnresponsive, published)
+		return wait.Errorf("%s waits for its %s, whose session is %s: %w", m.what, m.role, notify.StateUnresponsive, published)
 	}
 	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
 }
 
 func (r *outbox) launchHolds(ctx context.Context, m heldMessage, launch supervise.ClaimView) error {
-	holder, state, err := r.notices.RoleHolder(ctx, string(m.token))
+	holder, err := r.notices.RoleHolder(ctx, string(m.token))
 	if err != nil {
 		return fmt.Errorf("read the holder of its %s's role before %s goes out: %w", m.role, m.what, err)
 	}
-	if holder != "" && !launch.HoldsSession(holder) {
-		return wait.Errorf("%s waits for session %s of its %s's launch %d to hold the role (the listener names %s): a publish now would be handed to that session",
-			m.what, launch.Session, m.role, launch.Generation, holderNamed(holder, state))
+	if holder.Session != "" && !launch.HoldsSession(holder.Session) {
+		return wait.Errorf("%s waits for session %s of its %s's launch %d to hold the role (%s): a publish now would be handed to that session",
+			m.what, launch.Session, m.role, launch.Generation, holderNamed(holder))
 	}
 	return nil
 }

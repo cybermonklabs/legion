@@ -58,6 +58,8 @@ jobs:
           path: workflow-runner
           fetch-depth: 1
           filter: blob:none
+          sparse-checkout: /.github/scripts/test-target.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Preserve workflow checkout outside tested workspace
@@ -121,7 +123,12 @@ jobs:
 
       - name: Stop isolated test Docker
         if: always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled')
-        run: bash bazel/tools/test-docker.sh stop
+        run: |
+          if ! timeout --kill-after=5s 30s bazel shutdown; then
+            echo '::warning::Bazel did not shut down; leaving the isolated test Docker intact until runner cleanup.'
+            exit 0
+          fi
+          bash bazel/tools/test-docker.sh stop
 
       - name: Collect and verify test evidence
         if: always()

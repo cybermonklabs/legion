@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -118,12 +119,12 @@ type gatedPublisher struct {
 	gate *gate
 }
 
-func (g *gatedPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (string, error) {
+func (g *gatedPublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 	g.gate.enter()
 	return g.holderPublisher.Publish(ctx, topic, message, payload, key)
 }
 
-func (g *gatedPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (bool, string, error) {
+func (g *gatedPublisher) PublishKept(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
 	g.gate.enter()
 	return g.holderPublisher.PublishKept(ctx, topic, message, payload, key)
 }

@@ -1,6 +1,8 @@
 ---
 name: dispatch-decision-support
 description: "Use when an agent is about to ask a person a question in Dispatch, or the owner proxy needs earlier answers and repository principles for an item. Not for choosing an answer or acting for the person."
+metadata:
+  plugins: pi-dispatch pi-envoy claude-envoy codex-envoy
 ---
 
 # Dispatch decision support

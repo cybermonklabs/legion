@@ -318,6 +318,9 @@ func entryWorker(s TaskScope, role claim.Role, entry record.Run) (claim.Token, e
 	if err != nil {
 		return "", err
 	}
+	if entry.Role != role {
+		entry = record.Run{}
+	}
 	if place, ok := s.walk.runPlace(role); ok && place.Kind == record.PlaceRetro && ownersRetro(s.walk) {
 		if entry.Ref.Generation() == s.issue.Generation {
 			if worker, ours := entry.ClaimOf(project); ours {

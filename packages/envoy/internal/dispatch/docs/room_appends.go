@@ -270,6 +270,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		flush.service.holdTimings.recordAppendParts(taking[:admitted], started, opened, time.Now())
 	}
 	open, stored = false, int64(last)
+	if plan.announces {
+		p.countDocumentChange()
+	}
 	if p.afterAppendCommit != nil {
 		for version := head + 1; version <= int64(last); version++ {
 			p.afterAppendCommit(room, persistence.Version(version))

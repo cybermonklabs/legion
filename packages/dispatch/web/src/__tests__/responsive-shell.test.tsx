@@ -5,7 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { Agent, IssueDetails, UserAgentState } from "../api/types";
+import type { Agent, IssueDetails, UserAgentState, UserAgentStates } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
@@ -350,6 +350,69 @@ test("a pin write Dispatch refuses leaves the browser's old key as it was", asyn
     await onFakeClock(() => jump(50));
     expect(putAgentState.mock.calls.map(([session]) => session)).toEqual(["planner-session"]);
     expect(window.localStorage.getItem(PINS_KEY)).toBe(kept);
+  } finally {
+    window.localStorage.removeItem(PINS_KEY);
+    putAgentState.mockRestore();
+  }
+});
+
+test("the shell leaves out an old pin of an agent the person cannot see, says nothing of it, and moves the others once", async () => {
+  const user = userEvent.setup();
+  const states: UserAgentStates = {};
+  const putAgentState = answerAgentStates().mockImplementation(async (session, { pinned }) => {
+    if (session === "hidden-session" || pinned !== true) {
+      throw new ApiError(400, { code: "INVALID_STATE", error: "this id cannot be marked" });
+    }
+    const state = { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+    states[session] = state;
+    return state;
+  });
+  const old = ["planner-session", "hidden-session", "reviewer-session"];
+  window.localStorage.setItem(PINS_KEY, JSON.stringify(old));
+  api.getMyAgentState = async () => ({ ...states });
+
+  try {
+    renderShellAt(1280);
+    await waitFor(() => expect(window.localStorage.getItem(PINS_KEY)).toBeNull());
+    expect(putAgentState.mock.calls.map(([session]) => session)).toEqual(old);
+    expect(Object.keys(states)).toEqual(["planner-session", "reviewer-session"]);
+    expect(screen.queryByText(/^Not saved: /)).toBeNull();
+
+    cleanup();
+    renderShellAt(1280, 0, 0, [agent("planner-session", "Planner")]);
+    const unpin = await screen.findByRole("button", { name: "Unpin Planner from the sidebar" });
+    expect(putAgentState).toHaveBeenCalledTimes(3);
+
+    await user.click(unpin);
+    expect(await screen.findByText(/^Not saved: Unpin Planner — /)).toBeTruthy();
+  } finally {
+    window.localStorage.removeItem(PINS_KEY);
+    putAgentState.mockRestore();
+  }
+});
+
+test("an old pin that Dispatch cannot judge now stays in the browser's old key with the later ones", async () => {
+  const putAgentState = answerAgentStates().mockImplementation(async (session) => {
+    if (session === "waiting-session") {
+      throw new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "the listener is silent" });
+    }
+    return { pinned_at: "2026-09-14T12:00:01Z", unread_replies: 0 };
+  });
+  window.localStorage.setItem(
+    PINS_KEY,
+    JSON.stringify(["planner-session", "waiting-session", "reviewer-session"])
+  );
+  api.getMyAgentState = async () => ({});
+
+  try {
+    renderShellAt(1280);
+    const asked = () => [...new Set(putAgentState.mock.calls.map(([session]) => session))];
+    await waitFor(() => expect(asked()).toContain("waiting-session"));
+    await onFakeClock(() => jump(50));
+    expect(asked()).toEqual(["planner-session", "waiting-session"]);
+    expect(window.localStorage.getItem(PINS_KEY)).toBe(
+      JSON.stringify(["waiting-session", "reviewer-session"])
+    );
   } finally {
     window.localStorage.removeItem(PINS_KEY);
     putAgentState.mockRestore();

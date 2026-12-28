@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func seedFinishResolve(t *testing.T, args ...string) (seedFinishFlags, error) {
@@ -86,11 +88,52 @@ func TestSeedFinishReadsItsCredentialsFromFiles(t *testing.T) {
 func TestSeedFinishEndsWithTheCommitTimeTrigger(t *testing.T) {
 	db := storetest.Open(t)
 	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
-	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "1ms"}); err != nil {
+	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "1m"}); err != nil {
 		t.Fatalf("seed-finish waited for work that a migrated database does not owe: %v", err)
 	}
 	var recorder bool
 	if err := db.Pool.QueryRow(t.Context(), "select to_regclass('public.loadtest_event_commits') is not null").Scan(&recorder); err != nil || !recorder {
 		t.Errorf("seed-finish ended without its last step, the commit-time trigger (%v)", err)
+	}
+}
+
+func TestSeedFinishRunsWithoutTheRolesStatementTimeout(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	if _, err := db.Pool.Exec(t.Context(), `
+		create function refuse_a_bounded_delete() returns trigger language plpgsql as $$
+		begin
+			if current_setting('statement_timeout') <> '0' then
+				raise exception 'the delete runs under statement_timeout %', current_setting('statement_timeout');
+			end if;
+			return null;
+		end $$;
+		create trigger refuse_a_bounded_delete before delete on public.request_keys
+			for each statement execute function refuse_a_bounded_delete()`); err != nil {
+		t.Fatalf("make the delete of the seed's idempotency keys read its bound: %v", err)
+	}
+	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
+	if err := runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "1m"}); err != nil {
+		t.Errorf("seed-finish kept the role's statement_timeout on the seed's idempotency keys: %v", err)
+	}
+}
+
+func TestSeedFinishTimeoutEndsAWaitOnABlockedCount(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	blocker, err := db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = blocker.Rollback(context.Background()) })
+	if _, err := blocker.Exec(t.Context(), "lock table public.events in access exclusive mode"); err != nil {
+		t.Fatalf("hold the table that seed-finish counts: %v", err)
+	}
+	pgFile := credentialFileAt(t, "pg-url", db.Pool.Config().ConnString()+"\n")
+	ended := make(chan error, 1)
+	go func() { ended <- runSeedFinish([]string{"-pg-file", pgFile, "-timeout", "200ms"}) }()
+	err = testwait.Receive(t, "seed-finish to end its wait on the blocked count", ended)
+	if err == nil || !strings.Contains(err.Error(), sqlUnpublishedEvents) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("seed-finish ended with %v, want the blocked count named and its deadline", err)
 	}
 }

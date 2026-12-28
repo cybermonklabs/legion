@@ -4,7 +4,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -16,10 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-func leaderReadUnanswered(sessionID string) error {
-	return fmt.Errorf("read session %s from the bucket's stream leader: %w", sessionID, errors.New("nats: no responders available for request"))
-}
 
 func requireLegionBusUnavailable(t *testing.T, recorder *httptest.ResponseRecorder, path string) {
 	t.Helper()

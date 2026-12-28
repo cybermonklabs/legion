@@ -326,7 +326,7 @@ report() {
   echo "${level}setup-bazel: calls bazel-remote refused because --max_size left no room: $refused"
   size=$(timeout "$seconds" du -sm -- "$RUNNER_TEMP/bazel-remote" 2>/dev/null | cut -f1) || true
   if [ -n "$size" ]; then size+=" MiB"; fi
-  echo "setup-bazel: bazel-remote's folder: ${size:-not measured within $seconds s}"
+  echo "setup-bazel: bazel-remote's folder: ${size:-not measured}"
 }
 
 capture() {

@@ -52,6 +52,8 @@ jobs:
           path: workflow-runner
           fetch-depth: 1
           filter: blob:none
+          sparse-checkout: /.github/scripts/test-target.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
       - name: Preserve workflow checkout outside tested workspace

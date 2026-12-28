@@ -181,7 +181,11 @@ func (f *fakeListener) unsubscribeCalls() []unsubscribeCall {
 
 func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string) http.Handler {
 	t.Helper()
-	broker := events.NewBroker()
+	return subscribersHandlerOn(t, database, envoyURL, events.NewBroker())
+}
+
+func subscribersHandlerOn(t *testing.T, database *store.Store, envoyURL string, broker *events.Broker) http.Handler {
+	t.Helper()
 	documentService := docs.New(docs.Deps{
 		Store: database, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond,
 	})

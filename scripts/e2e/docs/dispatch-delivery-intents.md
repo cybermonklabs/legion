@@ -163,7 +163,7 @@ If the database cannot be dropped, cleanup warns; that warning alone does not ch
 
 **The timing run.**
 `--timing` runs no case.
-It sends 200 direct messages to a running session and prints p50, p95 and p99 of the server's own time of each create, read from the server's own access lines (`msg="dispatch: request"`, `elapsed_ms`):
+It sends 200 direct messages to a running session and prints p50, p95 and p99 of the server's own time of each create, read from the server's own access lines (`dispatch: request`, `elapsed_ms`):
 at this checkout's build the run holds p95 to 500 ms and p99 to 2 s and fails when either is over.
 It then sends a burst of 10 and a burst of 40 direct messages at once to that same session, each on a server started just before it: the server before it gets `SIGTERM`, which hands the outbox's publisher hold back, and the burst waits for the new server's `/healthz` to report `outbox_publisher`, so its relay runs from the burst's first create.
 Before each burst it prints a `pools:` line, each pool's open and idle connections to the run's database from `pg_stat_activity` (a separate pool names itself by its `application_name`, such as `dispatch-relay`; `(no name)` is the shared pool with any other pool that names none), and after it a `burst:` line: what its creates answered, counted by state, and p50, p95 and p99 of the server's own time of those creates alone, read from the access lines the burst itself left.

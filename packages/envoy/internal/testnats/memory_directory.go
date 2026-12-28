@@ -9,6 +9,11 @@ import (
 	"testing"
 )
 
+const (
+	unlockedDirectory = "testnats-unlocked-"
+	ownedDirectory    = "testnats-owned-"
+)
+
 func memoryDirectoryOrDisk(t testing.TB) string {
 	t.Helper()
 	removeAbandonedOnce(t)

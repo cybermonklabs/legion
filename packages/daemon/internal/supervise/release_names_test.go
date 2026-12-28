@@ -242,6 +242,50 @@ func TestARefusedClaimWriteFreesNoNameOfARelease(t *testing.T) {
 	}
 }
 
+func TestAReleaseMarksTheSessionWhoseNamesItFrees(t *testing.T) {
+	t.Parallel()
+	for name, lose := range map[string]func(*harness, error){
+		"the store took the replacement and its answer was lost": func(h *harness, err error) { h.store.lostAnswer = err },
+		"the store did not take the replacement":                 func(h *harness, err error) { h.store.fail("PutClaim", err) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarnessOf(t, controllerClaim())
+			h.withSecrets()
+			earlier, old := agedSession(h.clock.Now(), 2*time.Hour), agedSession(h.clock.Now(), time.Hour)
+			const oldFile = "/state/sessions/old.jsonl"
+			h.upOn(earlier)
+			h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
+			h.connect()
+			h.must(RequestRegister{Claim: h.token, Generation: h.generation(), Session: old, SessionFile: oldFile,
+				CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+			h.must(RequestReady{Claim: h.token, Generation: h.generation(), Session: old})
+			if a := h.store.load(h.token).Abandoned; a.Session != earlier || !a.Released.IsZero() {
+				t.Fatalf("UNKNOWN: the claim left %+v behind, want %s with its names held, or this case tests nothing", a, earlier)
+			}
+
+			h.withSessionAge(time.Minute)
+			lose(h, dialFailure(t))
+			if err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); err == nil {
+				t.Fatal("UNKNOWN: the write of the replacement was answered, so this case tests nothing")
+			}
+			lose(h, nil)
+			released, err := h.m.ReleaseNames(h.ctx)
+			if err != nil {
+				t.Fatalf("the release while the replacement waits = %v", err)
+			}
+			for where, a := range map[string]AbandonedSession{"store": h.store.load(h.token).Abandoned, "memory": h.m.View().Claim.Abandoned} {
+				if a.Session != old || a.Released.IsZero() || released.Abandoned != old {
+					t.Fatalf("the release marked %q, and the %s has %+v; want %s marked released in both", released.Abandoned, where, a, old)
+				}
+			}
+			if held := h.store.heldBy(h.token); held != 0 {
+				t.Fatalf("the claim holds %d names, though its session %s is marked released", held, old)
+			}
+		})
+	}
+}
+
 type unlistedAnswer struct{}
 
 func (unlistedAnswer) Error() string {

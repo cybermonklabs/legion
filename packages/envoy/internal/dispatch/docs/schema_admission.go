@@ -99,6 +99,7 @@ type schemaAdmission struct {
 	documentSince int
 	writable      bool
 	revoked       bool
+	editor        bool
 	canWrite      SocketWriteCheck
 	earlierPage   bool
 	deletes       int64
@@ -169,6 +170,27 @@ func (a *schemaAdmissions) writable(admission *schemaAdmission, room, token stri
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return admission.writable && !admission.revoked && admission.key == schemaAdmissionKey{room: room, token: token}
+}
+
+func (a *schemaAdmissions) answered(admission *schemaAdmission, writable bool) {
+	if admission == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	admission.editor = writable
+}
+
+func (a *schemaAdmissions) editors() int64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var editors int64
+	for admission := range a.sockets {
+		if admission.editor && !admission.end.refusesMessage() {
+			editors++
+		}
+	}
+	return editors
 }
 
 // revokeUnless closes every writable socket that fleet no longer admits: it cancels the socket's

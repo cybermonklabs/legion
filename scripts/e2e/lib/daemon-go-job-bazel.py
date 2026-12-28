@@ -161,8 +161,9 @@ def test_census(module, packages, race, cache):
                 if (module, pkg["import_path"]) not in cache}
     if uncached:
         flags = ["-race"] if race else []
+        module_tags = ["-tags", "testhooks"] if Path(module).parts[-2:] == ("packages", "envoy") else []
         result = subprocess.run(
-            ["go", "-C", str(module), "test", "-json", *flags, "-list", "^Test[A-Za-z0-9_]*$",
+            ["go", "-C", str(module), "test", "-json", *module_tags, *flags, "-list", "^Test[A-Za-z0-9_]*$",
              *uncached.values()],
             env=go_environment(), text=True, stdout=subprocess.PIPE, check=False,
         )

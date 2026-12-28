@@ -89,7 +89,11 @@ func (r *statesProof) loseTerminalCopy(pull statesPull, head string, done states
 	if err != nil || raw.Subject != rawSubject || !bytes.Contains(raw.Data, []byte(lost.delivery)) {
 		r.fail("lost-copy-raw", "receipt #%d points to %s raw #%d: found %v, error %v", lost.receipt, rawSubject, lost.raw, raw != nil, err)
 	}
-	info, err := r.bus.js.ConsumerInfo(copies.stream, copies.durable, nats.Context(ctx))
+	var info *nats.ConsumerInfo
+	testwait.Holds(statesWait, 200*time.Millisecond, func() bool {
+		info, err = r.bus.js.ConsumerInfo(copies.stream, copies.durable, nats.Context(ctx))
+		return err != nil || info.NumPending != 0
+	})
 	if err != nil || info.Delivered.Stream >= lost.raw || info.NumAckPending != 0 || info.NumPending != 1 {
 		r.fail("pause-ci-intake", "%s on %s must hold raw #%d alone unread, so the purge loses nothing else: %+v, %v",
 			copies.durable, copies.stream, lost.raw, info, err)

@@ -107,7 +107,7 @@ with tempfile.TemporaryDirectory(
         target = checkout / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(root / name, target)
-    package = checkout / "packages/pi-envoy/node_modules/nats/package.json"
+    package = checkout / "packages/pi-envoy/node_modules/@nats-io/transport-node/package.json"
     package.parent.mkdir(parents=True)
     package.write_text("{}\n")
     (checkout / "packages/claude-envoy").mkdir(parents=True, exist_ok=True)

@@ -343,18 +343,18 @@ servedTest(
       let editor = await openDocument(page, document.key);
       for (const origin of [canonical, served, former]) {
         await expect(
-          paragraphOf(editor, origin).locator("a.dispatch-reference"),
+          paragraphOf(editor, origin).locator(".dispatch-reference"),
           `the link at ${origin} is a reference to ${target.key}`
-        ).toHaveAttribute("data-dispatch-href", `dispatch://${target.key}`);
+        ).toHaveAttribute("data-dispatch-ref", `dispatch://${target.key}`);
       }
       const elsewhere = paragraphOf(editor, other);
       await expect(elsewhere.getByRole("link", { name: `${other}${path}` })).toHaveAttribute(
         "href",
         `${other}${path}`
       );
-      await expect(elsewhere.locator("a.dispatch-reference")).toHaveCount(0);
+      await expect(elsewhere.locator(".dispatch-reference")).toHaveCount(0);
 
-      await paragraphOf(editor, former).locator("a.dispatch-reference").click();
+      await paragraphOf(editor, former).locator(".dispatch-reference").click();
       await expect(page).toHaveURL(`${served}${path}`);
       await expect(page.getByRole("heading", { name: target.title }).first()).toBeVisible();
 
@@ -372,15 +372,15 @@ servedTest(
       const reopened = await context.newPage();
       editor = await openDocument(reopened, document.key);
       await expect(
-        paragraphOf(editor, canonical).locator("a.dispatch-reference"),
+        paragraphOf(editor, canonical).locator(".dispatch-reference"),
         `the link at ${canonical} is still a reference to ${target.key}`
-      ).toHaveAttribute("data-dispatch-href", `dispatch://${target.key}`);
+      ).toHaveAttribute("data-dispatch-ref", `dispatch://${target.key}`);
       const old = paragraphOf(editor, former);
       await expect(old.getByRole("link", { name: `${former}${path}` })).toHaveAttribute(
         "href",
         `${former}${path}`
       );
-      await expect(old.locator("a.dispatch-reference")).toHaveCount(0);
+      await expect(old.locator(".dispatch-reference")).toHaveCount(0);
     } finally {
       await context.close();
       for (const server of servers) await server.stop();
