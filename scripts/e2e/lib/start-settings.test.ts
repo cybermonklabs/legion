@@ -2406,7 +2406,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   });
 
   test("control: a cleared write clears its own word in its own file, and nothing else", () => {
-    const file = "scripts/e2e/lib/daemon-go-job-script-client-refusals.test.sh";
+    const file = "scripts/e2e/lib/cleared-here.sh";
     const elsewhere = "scripts/e2e/lib/elsewhere.sh";
     const listed = '"DATABASE_URL=$base"';
     const other = '"DATABASE_URL=$database_url"';
@@ -2421,23 +2421,28 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
       });
       return answer;
     };
-    expect(read(file, listed)).toEqual({ found: [`${file}:3: ${listed}`], met: true });
-    expect(read(elsewhere, listed)).toEqual({
-      found: [`${elsewhere}:2: DATABASE_URL (through $@)`, `${elsewhere}:3: ${listed}`],
-      met: false,
-    });
-    expect(read(file, other)).toEqual({
-      found: [`${file}:2: DATABASE_URL (through $@)`, `${file}:3: ${other}`],
-      met: false,
-    });
-    expect(read(file, listed, 'base="TOKEN=$t"')).toEqual({
-      found: [
-        `${file}:3: TOKEN (through $@)`,
-        `${file}:4: ${listed}`,
-        `${file}:4: TOKEN (through $base)`,
-      ],
-      met: true,
-    });
+    cleared = new Set([`${file}: ${listed}`]);
+    try {
+      expect(read(file, listed)).toEqual({ found: [`${file}:3: ${listed}`], met: true });
+      expect(read(elsewhere, listed)).toEqual({
+        found: [`${elsewhere}:2: DATABASE_URL (through $@)`, `${elsewhere}:3: ${listed}`],
+        met: false,
+      });
+      expect(read(file, other)).toEqual({
+        found: [`${file}:2: DATABASE_URL (through $@)`, `${file}:3: ${other}`],
+        met: false,
+      });
+      expect(read(file, listed, 'base="TOKEN=$t"')).toEqual({
+        found: [
+          `${file}:3: TOKEN (through $@)`,
+          `${file}:4: ${listed}`,
+          `${file}:4: TOKEN (through $base)`,
+        ],
+        met: true,
+      });
+    } finally {
+      cleared = undefined;
+    }
   });
 
   // Each refusal is a named exception with a checked reason: either no secret-named setting
@@ -2463,12 +2468,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The runner-steps test gives the client --env NAME=x for each name the runner sets in a step, and expects a refusal. Every value is the letter x.",
-        refused: [
-          'scripts/e2e/lib/daemon-go-job-script-runner-steps.test.sh:75: refused "$name=x": a setting whose name is a variable, known only at run time',
-        ],
-      },
-      {
         why: "await_start runs the readiness command after its first four arguments. The one shell among its callers' commands is the bash -c in results-many-heads.sh's start_stack. Its text reads a listener's /healthz at the URL it is given.",
         refused: [
           'scripts/e2e/lib/rig.sh:254: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
@@ -2481,7 +2480,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "Each bash -c names its library in an argument. daemon-go-job.sh's daemon_go_fetch_jj, jj_digest and jj_version use the checkout's .github/scripts/ci-tools.sh under $root. Only CI_TOOLS_MANIFEST comes from the tested tree. daemon_go_nats_copy, nats_recipe and the bucket test use lib/daemon-go-job-run.sh. The scan reads both files.",
+        why: "Each bash -c names its library in an argument. daemon-go-job.sh's daemon_go_fetch_jj, jj_digest and jj_version use the checkout's .github/scripts/ci-tools.sh under $root. Only CI_TOOLS_MANIFEST comes from the tested tree. daemon_go_nats_copy and nats_recipe use lib/daemon-go-job-run.sh. The scan reads both files.",
         refused: [
           ...[399, 526, 529].map(
             (line) =>
@@ -2491,7 +2490,6 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
             (line) =>
               `scripts/e2e/daemon-go-job.sh:${line}: . "$1": a source in text another shell runs, whose file this reader cannot name`
           ),
-          'scripts/e2e/lib/daemon-go-job-bucket.test.sh:162: . "$1": a source in text another shell runs, whose file this reader cannot name',
         ],
       },
       {

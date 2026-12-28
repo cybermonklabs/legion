@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    More of the daemon's live proofs wait in one shared form, for the event itself or over a whole
+    span, in place of a fixed sleep or a polling loop of their own. Two of them run again, and four
+    scripts read the state words that `legion claims list` prints today.
+time: 2026-12-27T20:00:00Z
+custom:
+    Issue: INFRA-7828
