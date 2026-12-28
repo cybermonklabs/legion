@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -44,7 +45,12 @@ type timedStore struct {
 
 func startTimedStore(t *testing.T) *timedStore {
 	t.Helper()
-	server, url := testnats.StartConfig(t, hubUsers(t, natsgrant.CatchupAnswer()), nil, true)
+	return startTimedStoreFor(t, serviceToken)
+}
+
+func startTimedStoreFor(t *testing.T, token string) *timedStore {
+	t.Helper()
+	server, url := testnats.StartConfig(t, strings.ReplaceAll(hubUsers(t, natsgrant.CatchupAnswer()), serviceToken, token), nil, true)
 	s := &timedStore{server: server, url: url, admin: connectAs(t, url), clock: clocktest.New(time.Now().Truncate(time.Second))}
 	record := "$KV." + native.PresenceBucket + "." + native.ReadServiceKey
 	_, err := s.admin.Subscribe("$JS.API.DIRECT.GET."+presenceStream+"."+record, func(get *natsgo.Msg) { _ = get.RespondMsg(s.last(record)) })

@@ -1121,7 +1121,8 @@ The auth service ends each connection 600 seconds after its sign-in at the lates
   The server sends the answer to a request to the reply address that the request names, and refuses the addresses that it reserves for itself, such as those under `_R_.` and `$JS.`.
   On a hub with one account that can be a session's address, so this login can have its own record `_read_service` sent there (`released`, above).
 
-- `natsgrant.CatchupAnswer()` subscribes `envoy.catchup.v1.heartbeat.session.*.*` in the queue `envoy-catchup` alone.
+- `natsgrant.CatchupAnswer()` subscribes `envoy.catchup.v1.heartbeat.session.*.*` with no queue and in the queue `envoy-catchup`, and in no other queue.
+  With no queue, each replica gets a copy of every heartbeat, which does no harm, since each copy writes the same key on no condition.
   It publishes the answers, `_INBOX_envoy.session.*.*.catchup.>`, and nothing else, so the service works out the address of each answer itself.
 
 No static user that Envoy itself makes holds either grant.
