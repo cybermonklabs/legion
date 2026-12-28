@@ -54,8 +54,8 @@ type v1AnswerLine struct {
 	Body       []byte            `json:"body"`
 }
 
-// TestDumpTheV1Answers seeds a template or reads one copy of it. The same source is built at
-// both commits by loadtest/compare-answers.sh; no production route is replaced.
+// TestDumpTheV1Answers seeds a template or reads one copy of it, and replaces no production route.
+// Build the same source at two commits to compare their answers.
 // CI leaves V1_ANSWERS_OUT and V1_ANSWERS_DATABASE_URL unset, so the test runs on request alone
 // (test_membership/on_request, api_on_request_test).
 func TestDumpTheV1Answers(t *testing.T) {
