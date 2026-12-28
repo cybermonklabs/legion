@@ -12,7 +12,7 @@ counter envoy_session_delivery_outcomes_total{outcome="done"} 2
 counter envoy_session_delivery_outcomes_total{outcome="received"} 2
 counter envoy_session_delivery_outcomes_total{outcome="sent"} 2
 input a Dispatch event of the session's project naming an issue of a private project
-frame: shown=notifications.agent.ses_infra_intruder event=dispatch-41 delivered=1 body d3f54bd33579
+frame: shown=notifications.agent.ses_infra_intruder event=dispatch-41 delivered=1 body 6de050ae3d4d
 frame: shown=notifications.agent.ses_infra_intruder event=<the marker> delivered=1 body 3faeb2717e3d
 counter envoy_session_delivery_outcomes_total{outcome="done"} 2
 counter envoy_session_delivery_outcomes_total{outcome="received"} 2
@@ -69,7 +69,7 @@ the socket forwarded: shown=notifications.agent.PRIV.ses_corpus_socket event=<th
 input a Dispatch event of a project the socket's token does not hold
 the socket answered done
 input a Dispatch event of the token's project naming another project's issue
-the socket forwarded: shown=notifications.agent.ses_corpus_socket event=dispatch-41 body 629033a52f3a
+the socket forwarded: shown=notifications.agent.ses_corpus_socket event=dispatch-41 body 9b024632b005
 == row 4
 input the owner's notice of the session's message too large to relay
 the socket forwarded: shown=notifications.agent.ses_corpus_socket_notice event=<id> notice{reason=too_large event=<the input> topic=notifications.agent.ses_corpus_socket_notice}
