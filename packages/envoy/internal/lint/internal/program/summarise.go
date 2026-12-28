@@ -297,7 +297,7 @@ func (b *builder) collectCalls(n *node) {
 
 func (b *builder) resolveCall(c *call) {
 	info := b.pass.TypesInfo
-	fun := astread.WithoutInstance(c.expr.Fun)
+	fun := withoutInstance(c.expr.Fun)
 	var object types.Object
 	switch f := fun.(type) {
 	case *ast.FuncLit:
@@ -334,6 +334,17 @@ func (b *builder) resolveCall(c *call) {
 	}
 }
 
+func withoutInstance(expression ast.Expr) ast.Expr {
+	expression = ast.Unparen(expression)
+	switch generic := expression.(type) {
+	case *ast.IndexExpr:
+		return ast.Unparen(generic.X)
+	case *ast.IndexListExpr:
+		return ast.Unparen(generic.X)
+	}
+	return expression
+}
+
 func (b *builder) fieldOf(expression ast.Expr) *types.Var {
 	selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
 	if !ok {
@@ -350,7 +361,7 @@ func (b *builder) fieldOf(expression ast.Expr) *types.Var {
 func (b *builder) functionVariable(value ast.Expr) *types.Var {
 	info := b.pass.TypesInfo
 	var object types.Object
-	switch v := astread.WithoutInstance(value).(type) {
+	switch v := withoutInstance(value).(type) {
 	case *ast.Ident:
 		object = info.Uses[v]
 	case *ast.SelectorExpr:
@@ -383,7 +394,7 @@ func (b *builder) targetOf(fn *types.Func) target {
 
 func (b *builder) functionValue(value ast.Expr) []target {
 	info := b.pass.TypesInfo
-	switch v := astread.WithoutInstance(value).(type) {
+	switch v := withoutInstance(value).(type) {
 	case *ast.FuncLit:
 		if lit := b.literals[v]; lit != nil {
 			return []target{{node: lit}}

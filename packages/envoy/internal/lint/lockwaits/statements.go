@@ -267,7 +267,13 @@ func (r *reader) isSprintf(called *ast.CallExpr) bool {
 }
 
 func calleeObject(info *types.Info, called *ast.CallExpr) types.Object {
-	fun := astread.WithoutInstance(called.Fun)
+	fun := ast.Unparen(called.Fun)
+	switch index := fun.(type) {
+	case *ast.IndexExpr:
+		fun = index.X
+	case *ast.IndexListExpr:
+		fun = index.X
+	}
 	var object types.Object
 	switch fun := fun.(type) {
 	case *ast.Ident:

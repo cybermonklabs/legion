@@ -105,8 +105,6 @@ The three share one module, which pins their dependency versions, and one image;
   Their stored landing bytes are replayed unchanged; the shared writer constructs new bodies and envelopes without adding HTTP statuses or problem members.
   The canonical live-socket refusal wire type belongs to lib-owned `dispatchwire`, so the platform constructor depends on no live module.
   Server-side socket representations do not import the Going client protocol package, so the platform layer remains independent of the Going module.
-  The analyzer `errorbody` (`internal/lint/errorbody`, whose package doc lists its rules) holds a non-test file of `api`, `routes`, `identity`, `githubapi`, `docs` and this writer's package to the writer, but for the HTML sign-in refusal page, which writes no JSON.
-  It does not follow a status that is not a constant at the call, such as one computed at run time or held in a variable.
 
 - A keyed RFC 9457 refusal is served as a problem but stored as the pre-problem `code`, `error` and extension members, with no duplicate problem header, so the previous reader can apply its existing visibility projection.
   The keyed API layer adapts storage and content headers; the shared refusal writer owns problem decomposition and reconstruction.
@@ -521,8 +519,6 @@ The three share one module, which pins their dependency versions, and one image;
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
 - `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `envoy-intake.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the webhook intake receiver, the MCP bridge and the contracts.
-
-- `envoy-code-rules.md`: the module's code rules (`internal/lint`, `cmd/code-rules`), which CI runs over the module's packages as `//packages/envoy:code_rules_vet`.
 
 - `envoy-infra.md`: the Pulumi components of `infra/` and the `envoy-infra` command.
 

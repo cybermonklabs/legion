@@ -12,7 +12,6 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
@@ -324,7 +323,13 @@ func (tr *tracer) literalStruct(literal *ast.CompositeLit) *types.Struct {
 }
 
 func (tr *tracer) callee(fun ast.Expr) (*types.Func, int, *ast.Ident) {
-	fun = astread.WithoutInstance(fun)
+	fun = ast.Unparen(fun)
+	switch generic := fun.(type) {
+	case *ast.IndexExpr:
+		fun = ast.Unparen(generic.X)
+	case *ast.IndexListExpr:
+		fun = ast.Unparen(generic.X)
+	}
 	switch f := fun.(type) {
 	case *ast.Ident:
 		fn, ok := tr.info.Uses[f].(*types.Func)

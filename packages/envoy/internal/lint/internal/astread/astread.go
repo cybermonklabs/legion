@@ -138,17 +138,6 @@ func CalledName(fun ast.Expr) string {
 	return ""
 }
 
-func WithoutInstance(expression ast.Expr) ast.Expr {
-	expression = ast.Unparen(expression)
-	switch generic := expression.(type) {
-	case *ast.IndexExpr:
-		return ast.Unparen(generic.X)
-	case *ast.IndexListExpr:
-		return ast.Unparen(generic.X)
-	}
-	return expression
-}
-
 func FileNamed(pass *analysis.Pass, name string) *ast.File {
 	var named *ast.File
 	for _, file := range pass.Files {
