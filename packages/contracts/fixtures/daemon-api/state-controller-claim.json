@@ -147,7 +147,7 @@
             }
           ]
         },
-        "pluginContract": 46,
+        "pluginContract": 193,
         "updateState": "none",
         "step": {
           "at": "2126-10-06T18:03:01Z",
@@ -198,7 +198,7 @@
                 }
               ]
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none",
             "step": {
               "at": "2126-10-06T18:03:01Z",
@@ -357,7 +357,7 @@
     "external": true,
     "sessionId": "ses_controller",
     "registeredAt": "2126-10-06T18:01:41Z",
-    "pluginContract": 46
+    "pluginContract": 193
   },
   "agentSecretsLogin": {
     "state": "issued"
@@ -632,10 +632,6 @@
     "dispatch_url": "https://dispatch.internal.example",
     "projects": {
       "LEGION": {
-        "slack_channels": [
-          "C0123ABCD",
-          "C0123ABCE"
-        ],
         "memory": {
           "config_files": []
         },
@@ -651,7 +647,6 @@
         "deploys": []
       },
       "WIDGETS": {
-        "slack_channels": [],
         "memory": {
           "config_files": []
         },
@@ -758,7 +753,7 @@
       "stalled": false
     }
   ],
-  "lowestPluginContract": 46,
+  "lowestPluginContract": 193,
   "intakeGiveUps": {
     "consumers": [],
     "newest": []
