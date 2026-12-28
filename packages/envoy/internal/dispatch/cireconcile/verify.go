@@ -175,7 +175,7 @@ func (r *Reconciler) every(def time.Duration) time.Duration { return cmp.Or(r.Ve
 // The verify requests are answered in two groups, each oldest first (answerVerify): first every
 // request of a head that is the current head of an open pull request by Dispatch's own row of it,
 // then every request of a head that row says merged, closed or moved on to another head commit
-// (closedHeads). A listener that restarts asks about every head of every record it holds.
+// (closedHeads).
 // Answering current open heads first keeps those settlements ahead of heads no one waits on.
 // A head Dispatch holds no row of, or whose row it cannot read, counts as open.
 // Every request of either group is still answered with a whole GitHub read, as below:

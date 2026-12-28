@@ -11,7 +11,8 @@ document, says how it differs in running, updating and watching it.
 ## Purging the CI copy stream
 
 Use `envoy-dispatch ci-purge --token-file <file> --seq <n>` or `--all` to purge
-`ENVOY_CI_COPIES`, under a writer hold (`envoy-infra hold`, while the hold row reads `held`).
+`ENVOY_CI_COPIES`, under a writer hold, while the hold row reads `held`; this build of `envoy-infra` has no command that starts one.
+The purge is refused also while the row reads `held` where the broker runs with `BROKER_NATS_HOLD_READ` unset or on a hub with a layout step.
 The command connects as the deployment's operator, the `BROKER_NATS_SERVICES`
 entry of kind `operator`: it presents the operator's platform identity token, read once from
 `<file>`, as the password of the user `service`, and takes its replies under the operator's inbox
@@ -387,9 +388,10 @@ given `natsAudience` has no key there (below). After the
 authorization block come the ping lines, `ping_interval: "20s"` and `ping_max: 2`, so a hung
 replica of the auth service leaves the callout's queue group within 80 s. A static user
 connects by its seed and the session user's client with no credential, and neither reaches the
-callout. The authorization block sets no `timeout`, so nats-server's
-default authorization timeout of 2 s stands, and the auth service must answer within 1.5 s:
-whatever the timeout, a Go client (nats.go) fails at about 2 s, since the server sends it its first
+callout.
+The authorization block sets `timeout: 2`, preserving the two-second budget even if the client port uses TLS.
+The auth service must answer within 1.5 s.
+Older Go clients (nats.go) fail at about 2 s even with a longer timeout, since the server sends its first
 PING after 2 s plus up to 20% (nats-server's server/client.go `setFirstPingTimer`) even while its
 CONNECT still waits for the callout, and nats.go reads that PING as an error (the README's
 [NATS authorization](../README.md#nats-authorization) gives the measurement). `authCallout.xkey`
@@ -675,13 +677,12 @@ client had already replaced sent nothing, and is made at once on the current con
 up, or answers the loss, unsent, when it is down. `/v1/messages/send` and `/v1/messages/publish`
 answer that `503` with `code: "maybe_stored"` and `Retry-After: 1`. A retry under the same
 event-naming key answers the stored copy with `duplicate: true` and costs nothing if the first send
-landed. Otherwise it stores the first copy and costs one. A role
+landed, or one for a role send that the listener forwards to a live holder again. If another live session holds the role by then, the retry stores a copy for that session too, without `duplicate`, and costs one. If the first send stored nothing, the retry stores the first copy and costs one. A role
 send's `504` costs one whether or not a forward went out, also when the window ended before the
-first forward. The listener does not tell a `504` that forwarded nothing from one whose forward
-the stream may hold. A refusal before any store or wake report, such as a `400`, `403`, `413` or
+first forward. A refusal before any store or wake report, such as a `400`, `403`, `413` or
 a `503` before the listener sent anything (one while it waits for NATS to reconnect), costs
-nothing. A repeat the listener recognises costs nothing too: the stream's `duplicate` answer, a
-repeat of a role message kept for the role's next holder, and a repeat of a role forward the route
+nothing. A repeat the listener recognises costs nothing too: the stream's `duplicate` answer to
+a send or a topic publish, a repeat of a role message kept for the role's next holder, and a repeat of a role forward the route
 made in the last 10 minutes. So does an echo, a role message from the session that holds the role.
 A `duplicate` that answers the listener's own second send, the bus's resend after the connection's
 loss took the first send's answer or a publish made again after an unanswered send was refused as
@@ -1067,6 +1068,11 @@ while `HostPermissions`, `SessionPermissions` and `DaemonPermissions` gain nothi
 rendered users of every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user
 and replaces such a hub's VM once, and a hub with none of them keeps its VM. A clustered hub
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that grants Dispatch its reply prefix adds the subscribe
+`_INBOX_envoy.dispatch.<machine id>.>` (`natsgrant.DispatchReplyPrefix`) to `DispatchPermissions`
+alone; it changes the rendered user of every hub with a `dispatchMachineId` user and replaces such
+a hub's VM once, with the outage below, and a hub without one keeps its VM. A clustered hub reloads
+its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -1628,8 +1634,8 @@ reload of them the server would take is an edit of their value (`server/reload.g
 `pingIntervalOption.Apply` only logs (`server/reload.go:1171-1173`), and `setPingTimer` reads the
 interval when it re-arms (`client.go:6280-6300`), so each connection would take such an edit at
 its timer's next re-arm, within one interval of 20 s. The hub writes the SHA-256 of `auth.conf`'s
-callout lines, `core.Authorization.CalloutLines()` (the `auth_callout` block, which has no
-`timeout` line, the ping lines and the server tags, `privateProjects`' and the layout step's),
+callout lines, `core.Authorization.CalloutLines()` (the `auth_callout` block, the ping lines and
+the server tags, `privateProjects`' and the layout step's, excluding the reloadable `timeout: 2`),
 into the hub pods' annotation `envoy-infra.sjawhar.dev/auth-callout` (absent without
 `authCallout`), which rolls the pods, by the same depends-on order as the session user's roll, on
 a change of any of them: a pod restarted on the old `auth.conf` would keep the old callout, and
@@ -1644,6 +1650,10 @@ that moment, with every connection's timer started fresh. The routes' own ping i
 `nats.conf`'s `cluster` block
 ([below](#two-ports-guarded-by-the-networkpolicy-alone)) appears and goes with the callout, so it
 always arrives with a roll.
+
+The explicit `authorization.timeout: 2` line reloads without rolling a clustered hub's pods.
+The server keeps its established connections and its ten-second write deadline.
+The VM hub embeds this text in its user data, so changing it replaces the instance template as any user-data change does.
 
 The deny digest is the fourth exception. The hub writes into the hub pods' annotation
 `envoy-infra.sjawhar.dev/deny-render` the SHA-256 of what `auth.conf` denies
@@ -1713,6 +1723,7 @@ At the containment step the verifier judges `natslayout/reviewed`'s cut writer s
 The step's tag is one of the callout's lines, so a change of `accountLayout` rolls the pods through the callout annotation and leaves the deny digest unchanged ([A reload, not a replacement](#a-reload-not-a-replacement)).
 `envoy-infra step-read` runs first in each step's apply ([`envoy-infra barrier-read` and `step-read`](barrier-read.md)).
 A `gcp:NatsHub` has no `accountLayout`: no layout step and no barrier capture runs on a VM hub.
+No rollback of a stack that has applied a step goes below this release.
 
 ### The held render
 
@@ -1759,9 +1770,10 @@ without a callout: the 2-minute default capped at `routeMaxPingInterval`, 30 s
 (`const.go:123`; a route falls back to the top-level value, `client.go:5983-5986`). Only client
 connections get the 20 s ping. Without a callout the cluster block is as it was. `gcp:NatsHub` and
 the AWS service run one server each, with no routes. `gcp/clusteredhub_ping_live_test.go` runs two
-servers on the rendered configuration, the route through a proxy limited to 0.4 MB/s: with the pin,
-a 40 MB burst does not close the route as stale within 60 s of the burst's start, and without it
-the top-level 20 s ping does, within 60.5 s of the moment the sending server has queued the burst.
+servers on the rendered configuration, the route through a proxy limited to 0.4 MB/s, and gives the
+sending server a top-level ping of 1 s and `ping_max` 3: with the pin, a 4 MiB burst crosses before a
+server closes the route as stale, and without it a server closes the route while a 32 MiB burst,
+which needs 84 s, is still crossing.
 
 The session listener's `/v1` on 9020 is the second port a policy guards. Declared as
 `tailnet.listener` with no `clientNamespaces`, that listener carries
@@ -1850,7 +1862,7 @@ each pod's clients as it restarts it, and each callout client reconnects through
 `routes` and `authorization` are each one reload per server, when that server's reloader sees the
 new file, and reconnect no client. The auth service must be answering before `env`'s roll: a
 reconnecting client is admitted again only if the callout answers within the hub's budget (the
-authorization timeout, 2 s by default, within which the service answers in 1.5 s, above), so if the
+authorization timeout, explicitly 2 s, within which the service answers in 1.5 s, above), so if the
 service is down when `env` restarts a pod, every callout session of that pod stays closed until it
 answers. The stage order does not change. A rollout that runs before the callout is turned on still
 reconnects every client at `env`, as any roll does. A reload that does close callout connections,

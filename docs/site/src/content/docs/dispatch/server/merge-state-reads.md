@@ -6,7 +6,7 @@ title: Merge-state reads
 GitHub sends no event when a push to a pull request's base makes its head conflict, so the Envoy listener records which pull requests owe a read of their merge state, and Dispatch's merge-state reader (`mergestate.Reader.Pass`, `cmd/dispatch/merge_state.go`) reads GitHub's `mergeable` for them.
 The listener's half is `internal/mergestate`, and `tests/models/stall-notice-envoy/README.md` holds the model, its claims and its assumptions.
 
-- It is on when NATS is configured and the App's private key (`DISPATCH_APP_PEM_B64`) is present.
+- It runs only in a process whose roles include `worker`, as the job `merge-state reads`, and is on there when NATS is configured and the App's private key (`DISPATCH_APP_PEM_B64`) is present.
   When it is off it logs one line at start: `dispatch: merge-state reads off: they need NATS and the GitHub App private key`.
   A pass while NATS is not connected reads nothing and logs `merge state pass skipped: the bucket is not bound` at INFO; a pass that finds no bucket logs `merge state pass could not list the records` at WARN with the open's error.
 
@@ -14,11 +14,11 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   A record keeps each `(head, session)` identity the listener sent across restarts, closes and reopens, so a session is not told twice of one head.
   Dispatch opens the bucket once for each NATS connection, at the first pass that finds it (`mergestate.Bound`), and writes records through it, but creates no bucket and deletes no record.
 
-- A read is owed only for a pull request with a live subscriber: after a push to its head or to its base, after a session's first subscription to a pull request with no record, after a new subscriber joins a pull request whose last reading was clean, and, when the listener's store becomes ready at its start or recovery, for every retained record with a live subscriber.
+- A read is owed only for a pull request with a live subscriber.
   The reader adds the second read that confirms a conflict, and the retries below.
   No pass reads a pull request no read is owed for, and no periodic read repairs a lost webhook.
 
-- Every 5 seconds (`mergestate.PassInterval`) each Dispatch process, with no lease, lists the records and claims each due one for 30 seconds (`mergestate.ClaimWait`) with a fresh clock for each record, so two processes never read one pull request at once.
+- Every 5 seconds (`mergestate.PassInterval`) each `worker` process, with no lease, lists the records and claims each due one for 30 seconds (`mergestate.ClaimWait`) with a fresh clock for each record, so two processes never read one pull request at once.
   It reads up to five pull requests of one repository in one GraphQL query (`mergestate.QueryChunk`), as that repository's installation, each query within a 25-second deadline inside its 30-second claims.
   Only canonical positive GraphQL `Int` numbers, 1 through 2,147,483,647, join a query (`mergestate.CheckNumbers`), so a record with another number cannot fail a valid pull request's query.
 
@@ -36,17 +36,17 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
   It puts one `merge_state` envelope in each subscribed session's existing inbox (`notifications.agent.<session>`), once for each head and session.
 
 - The queries spend the installation's GraphQL points under the rate limits every process shares (`github_rate_limits`).
-  The reader's App client counts its calls on the process's one counter for the rate reading, under the caller kind `other`.
+  The reader's App client counts its calls on the process's one counter for the rate reading, under the caller kind `merge_state`.
   The model's README gives the query budget for a number of subscribed pull requests and base pushes.
 
 - One notice for each head and session assumes that the listener recovers from a crash between a publication and its record within the notification stream's 72-hour duplicate window, that a subscribed session reads its notice within the stream's 72-hour retention, and that the listener renews a live subscription's interest within its 90-second lease.
   The model's README names the control that drops each of these assumptions and must fail.
 
 - Deploy in this order, all from `main`.
-  First the NATS permissions from `packages/envoy/infra`: the nine ordinary permissions of the `envoy_merge_state` bucket, which Dispatch's grant takes from the listener's, and `$JS.API.STREAM.PURGE.KV_envoy_merge_state` for the listener that receives GitHub's webhook alone.
-  Update that listener's grant, not only Dispatch's user.
+  First the NATS permissions, from `packages/envoy/infra` or, on a hub whose auth service admits the clients, from the secrets broker's own build: the nine ordinary permissions of the `envoy_merge_state` bucket, which Dispatch's grant takes from the listener's, and `$JS.API.STREAM.PURGE.KV_envoy_merge_state` for each listener with a NATS user of its own, except an edge one.
+  Update the listeners' grants, not only Dispatch's user.
   Then the listener, and then Dispatch, since a Dispatch that runs before any upgraded listener finds no bucket and logs that at every pass.
-  A listener whose new permissions lag keeps its webhook routes open, accepts the merge-state triggers and retries its store in the background; once the store opens, it owes a fresh read of every retained record with a live subscriber.
+  A listener whose new permissions lag keeps its webhook routes open, accepts the webhooks that ask for a merge-state read and retries its store in the background; once the store opens, it owes a fresh read of every retained record whose live subscriber its interest cache then holds.
   A grant that lacks only the purge delays the retirement of closed records and loses no sent identity.
   Notices need both the listener's store and this reader.
 

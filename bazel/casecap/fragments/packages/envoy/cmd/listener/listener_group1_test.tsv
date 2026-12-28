@@ -494,7 +494,6 @@
 ["TestTheDefaultSessionReapIntervalMeetsTheTwoMinuteAdoption"]	270
 ["TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt"]	270
 ["TestTheDriftCorrectionWritesADurableOnlyWhenThePolicyChangesIt"]	270
-["TestTheEdgeAndTheRelayReadAFramesFieldsAlike"]	270
 ["TestTheEdgeRefusesToStartWithoutTheStream"]	270
 ["TestTheFanoutRecordsARecipientItCannotReachBeforeItsException"]	270
 ["TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublishedIt"]	270

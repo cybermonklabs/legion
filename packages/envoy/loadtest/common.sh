@@ -996,7 +996,7 @@ seed_writes() {
   if [ "$corpus" = dispatch-seed ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
     seed_step stop-dispatch
-    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, cmd/dispatch/README.md); log $ROOT/logs/dispatch-seed-corpus.log"
+    note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, docs/site/src/content/docs/dispatch/server/large-test-database.md); log $ROOT/logs/dispatch-seed-corpus.log"
     run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
     seed_step start-dispatch
