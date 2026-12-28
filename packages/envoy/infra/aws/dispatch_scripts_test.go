@@ -33,6 +33,10 @@ type renderedContainer struct {
 		Name  string `json:"name"`
 		Value string `json:"value"`
 	} `json:"environment"`
+	Secrets []struct {
+		Name      string `json:"name"`
+		ValueFrom string `json:"valueFrom"`
+	} `json:"secrets"`
 }
 
 func (c renderedContainer) env() map[string]string {
@@ -148,6 +152,14 @@ func TestATaskOverTheWholeDatabaseHasThirtyMinutes(t *testing.T) {
 	}
 }
 
+func TestTheDatabaseClientTasksWaitForTheCredentialsTheyRead(t *testing.T) {
+	t.Parallel()
+	children := renderedDispatch(t)
+	for _, task := range []string{"dispatch-backup-task", "dispatch-restore-task"} {
+		requireWaitsFor(t, children, task, "dispatch-database-credentials-value")
+	}
+}
+
 func TestTheStartCommandStartsOnlyAStoppedDispatchWithNothingHoldingIt(t *testing.T) {
 	children := renderedDispatch(t)
 	start, ok := children["dispatch-start-if-stopped"]
@@ -182,6 +194,24 @@ func TestTheStartCommandStartsOnlyAStoppedDispatchWithNothingHoldingIt(t *testin
 			require.Len(t, updates, 1)
 			require.Contains(t, updates[0], "--service dispatch-service --desired-count 1 --force-new-deployment")
 			require.Len(t, callsTo(calls, "ecs", "list-tasks"), 2, "both holding families are read first")
+		})
+	}
+}
+
+func TestDispatchGetsItsMachineIDOnlyWithItsOwnReplyInbox(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"dispatch", "example-dispatch"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := func(on bool) map[string]string {
+				m := newDispatchMocks(t, "oracle/dispatch.values.json")
+				args := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+				args.OwnReplyInbox = on
+				require.NoError(t, runDispatchNamed(t, name, m, args, true))
+				return renderedContainerOf(t, componentChildrenNamed(t, name, m), name+"-task", name).env()
+			}
+			require.NotContains(t, env(false), "ENVOY_MACHINE_ID")
+			require.Equal(t, name, env(true)["ENVOY_MACHINE_ID"], "the component runs as the machine of its own name")
 		})
 	}
 }

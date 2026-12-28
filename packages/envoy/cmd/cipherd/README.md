@@ -193,7 +193,8 @@ cluster ranges.
 On a file it would serve it prints every field of each kind and each profile the file adds and
 removes against the file `--against` names, and each field one both files hold changes: a kind's
 hosts, headers, variables, ways, `allow` rows, `placeholder_prefix` and `max_grant`; a profile's
-source, tier, requesters and `maxGrant`, the kind its `proxy` key names as a string, its own `allow`
+source, whether it is a login alias and whether it takes its source's name (`loginAlias`), tier,
+requesters and `maxGrant`, the kind its `proxy` key names as a string, its own `allow`
 rows, its GitHub accounts, repositories, permissions and value, its Google scopes, and a `dpop`
 block's hosts, headers, `allow` and `kind`.
 It prints each namespace of the file's `namespaces` list that the file adds or removes, one line
@@ -654,7 +655,8 @@ go test ./internal/cipher/... ./cmd/cipherd/...
 Postgres-backed tests use `BROKER_TEST_DATABASE_URL`.
 They skip outside CI and fail in GitHub Actions when it is unset.
 `packages/envoy/scripts/dev-postgres.sh` starts a local Postgres for them.
-`FuzzAirlock` skips unless `AIRLOCK_MODEL` names a built Lean model (`internal/cipher/proxyrules/airlock_fuzz_test.go`).
+`FuzzAirlock` and `TestModelAgreesOnHostShapes` fail unless `AIRLOCK_MODEL` names a built Lean model
+(`internal/cipher/proxyrules/airlock_fuzz_test.go`).
 The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate.md` and
 `guides/`) say how its packages, policy, enrollment and CLI work; `cmd/cipher-refgen` writes their
 reference pages from the code's doc comments at the docs build, not in `go test`.
