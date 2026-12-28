@@ -4,14 +4,12 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (d decorator) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
 	cut, ok := CutFrom(ctx)
 	if !ok || batch.Len() == 0 {
-		return d.inner.SendBatchInOneTrip(ctx, batch)
+		return d.inner.SendBatch(ctx, batch)
 	}
 	bound, err := bindOneTrip(batch, cut)
 	if err != nil {
@@ -21,7 +19,7 @@ func (d decorator) SendBatchInOneTrip(ctx context.Context, batch *pgx.Batch) pgx
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	return &ownReadResults{BatchResults: d.inner.SendTxBatchInOneTrip(store.WithNewTexts(ctx), tx, bound), ctx: ctx, tx: tx}
+	return &ownReadResults{BatchResults: d.inner.SendTxBatchInOneTrip(ctx, tx, bound), ctx: ctx, tx: tx}
 }
 
 func (d decorator) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch) pgx.BatchResults {
@@ -30,13 +28,13 @@ func (d decorator) SendTxBatchInOneTrip(ctx context.Context, tx pgx.Tx, batch *p
 		if cut, past := CutFrom(ctx); past {
 			return errBatchResults{err: &RefusedAtCutError{Method: "SendTxBatchInOneTrip on a transaction opened with no cut", Cut: cut}}
 		}
-		return d.inner.SendTxBatchInOneTrip(ctx, tx, batch)
+		return tx.SendBatch(ctx, batch)
 	}
 	bound, err := bindOneTrip(batch, t.cut)
 	if err != nil {
 		return errBatchResults{err: err}
 	}
-	return d.inner.SendTxBatchInOneTrip(store.WithNewTexts(ctx), t.Tx, bound)
+	return d.inner.SendTxBatchInOneTrip(ctx, t.Tx, bound)
 }
 
 func bindOneTrip(batch *pgx.Batch, cut Cut) (*pgx.Batch, error) {
