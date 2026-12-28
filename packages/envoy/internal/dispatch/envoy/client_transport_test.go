@@ -10,9 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/listenerconn"
-	"github.com/sjawhar/envoy/internal/sockettest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerconn/listenerconntest"
 )
 
 func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
@@ -87,7 +86,7 @@ func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 }
 
 func TestTheListenerClientClosesAnUnusedConnectionBeforeTheListenerDoes(t *testing.T) {
-	sockettest.RequireUnusedConnectionClosed(t, listenerconn.FirstRequestLimit, func(baseURL string) (*http.Client, func(context.Context) error) {
+	listenerconntest.RequireUnusedConnectionClosed(t, func(baseURL string) (*http.Client, func(context.Context) error) {
 		client := New(baseURL)
 		return client.httpClient, func(ctx context.Context) error {
 			_, err := client.Sessions(ctx)

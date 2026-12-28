@@ -2,10 +2,7 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "sockettest",
-    srcs = [
-        "sockettest.go",
-        "unused.go",
-    ],
+    srcs = ["sockettest.go"],
     importpath = "github.com/sjawhar/envoy/internal/sockettest",
     visibility = ["//packages/envoy:__subpackages__"],
 )

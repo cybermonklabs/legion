@@ -944,7 +944,7 @@ func TestAResendThatFailsLeavesTheAnswerToAnEarlierRequest(t *testing.T) {
 			}
 			flushConn(t, "the responder's subscription", responder)
 			clk := clocktest.New(time.Now())
-			client := sharedServerClient(t, WithClock(clk), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+			client := testServerClient(t, WithClock(clk), WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
 			type ownRequest struct{}
 			ctx, end := context.WithCancel(context.WithValue(testnats.Context(t), ownRequest{}, true))
 			defer end()

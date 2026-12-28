@@ -114,10 +114,6 @@ It priced that selection alone at 4 points with two suites and two runs in each,
 GitHub's review aggregate, effective rules and check rollup can lag a delivered change, so after one the readiness reader can keep the affected facts unread although its reads succeed.
 A readiness repair or sweep that writes late can clear the retry mark that a newer read set.
 This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
-To roll back the reader, redeploy the previous image and keep its tables and migration record.
-For a database rollback, deploy the previous image first, since a step-off start, `migrate` or a migrating subcommand of this build applies the migration again.
-Then stop every process of this build, and run the [readiness down migration](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261223121654_window_github_readiness.down.sql) with [the command for every down file](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#migration-guardrails).
-The file removes its migration record in the same transaction as the storage, so a later release can recreate it.
 
 ### The `merge-window` check run
 
@@ -145,6 +141,7 @@ On a public repository, issue-link advice must read the same for a pull request 
 The merge bot's view keeps an answer only while the CI records that it rests on keep their version (`mergebot.TakeCache`, `cistore.RecordRevisions`).
 A spelling leaves the version once it is the bucket's MaxAge old, even before the server removes it, and the settler's read of the head leaves it out of its fold from the same moment.
 In the event serving mode an answer that rests on CI is not kept: no version guards it there, so each pass that judges the repository reads it again.
+Nor is an answer kept that rests on the pull request's own `ci` stopped at its limit: the kept answer's digest holds `ci`'s name and conclusion, not its run or attempt, so that stop and a later attempt's failure at the same head read the same, and each pass reads the fact again.
 For a snapshot read in the legacy serving mode, the view keeps an answer only if the watch's local generation stays unchanged across its results read; unrelated writes after that read do not invalidate it.
 
 A fact of the bot's that the pass cannot read, an issue's results or design gate whose read failed among them, makes each verdict it could change not judged.

@@ -7,8 +7,8 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/ciphertoken",
-        "//packages/envoy/internal/listenerconn",
         "//packages/envoy/internal/redact",
+        "//packages/envoy/listenerconn",
         "//packages/envoy/listenerwire",
     ],
 )
@@ -19,10 +19,9 @@ go_test(
     srcs = ["envoy_test.go"],
     embed = [":wake"],
     deps = [
-        "//packages/envoy/internal/listenerconn",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/sockettest",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/listenerconn/listenerconntest",
         "//packages/envoy/listenerwire",
     ],
 )
