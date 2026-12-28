@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+# shellcheck shell=bash
 
 case ${BASH_SOURCE[0]} in */*) leftovers_dir=${BASH_SOURCE[0]%/*} ;; *) leftovers_dir=. ;; esac
 # shellcheck source-path=SCRIPTDIR source=process-tree.sh
