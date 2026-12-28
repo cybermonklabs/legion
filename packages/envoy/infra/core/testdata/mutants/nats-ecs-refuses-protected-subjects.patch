@@ -1,0 +1,21 @@
+# nats-ecs-refuses-protected-subjects: aws:NatsService's validation refuses an authorization user whose publish admits a stream barrier or a flow-control form of the context records, a refusal only the hub components hold.
+# package: ./infra/aws/
+# must fail: TestTheNatsServiceHoldsNoHubRefusal/hold-barrier
+# must fail: TestTheNatsServiceHoldsNoHubRefusal/mailbox-hold-barrier
+# must fail: TestTheNatsServiceHoldsNoHubRefusal/first-form
+# must fail: TestTheNatsServiceHoldsNoHubRefusal/second-form
+# must fail: TestTheNatsServiceHoldsNoHubRefusal/every-subject
+--- a/packages/envoy/infra/aws/natsservice.go
++++ b/packages/envoy/infra/aws/natsservice.go
+@@ -467,6 +467,11 @@
+ 	configPath := ""
+ 	if args.Authorization != nil {
+ 		authorization, configPath = args.Authorization.core(), *args.ConfigPath
++		for i, u := range authorization.Users {
++			if admitted := core.AdmittedRequiredDenySubjects(u.Publish); u.NKey != "" && len(admitted) > 0 {
++				return rendering.Launch{}, core.InputErrorf("authorization", "authorization: users[%d]: its publish rules admit %v", i, admitted)
++			}
++		}
+ 	}
+ 	serverArgs := args.ServerArgs
+ 	if serverArgs == nil {
