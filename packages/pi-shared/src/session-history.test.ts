@@ -1,7 +1,13 @@
 import { expect, mock, test } from "bun:test";
-import { hostAgentRegistryMock, TestSessionHistoryNotLoadedError } from "../test/host-registry";
+import {
+  hostSessionHistoryErrorMock,
+  TestSessionHistoryNotLoadedError,
+} from "../test/host-registry";
 
-mock.module("@oh-my-pi/pi-coding-agent", () => hostAgentRegistryMock);
+mock.module(
+  "@oh-my-pi/pi-coding-agent/session/session-history-error",
+  () => hostSessionHistoryErrorMock
+);
 const history = await import("./session-history");
 const { historyFence, isHistoryNotLoaded, readHistory } = history;
 

@@ -12,10 +12,15 @@ import type {
 import type { ExecFn } from "@legion/envoy-client/dispatch-cwd";
 import type { TmuxPlaceReading } from "@legion/envoy-client/tmux-place";
 import { resetEnvoyPluginInterfaceForTests } from "@legion/pi-shared/interface";
-import { hostAgentRegistryMock, testAgentRoster } from "@legion/pi-shared/test/host-registry";
+import {
+  hostAgentRegistryMock,
+  hostSessionHistoryErrorMock,
+  testAgentRoster,
+} from "@legion/pi-shared/test/host-registry";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { realTimeDeadline } from "@legion/test-fixtures/deadline";
 import { captureEnvironment, restoreEnvironment } from "@legion/test-fixtures/environment";
+import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { holdRefusedPort, type RefusedPort } from "@legion/test-fixtures/refused-port";
 import { settled, until } from "@legion/test-fixtures/wait";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
@@ -46,13 +51,17 @@ const clipboardState = {
   error: undefined as Error | undefined,
 };
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
+mock.module("@oh-my-pi/pi-coding-agent/utils/clipboard", () => ({
   copyToClipboard: async (text: string) => {
     if (clipboardState.error !== undefined) throw clipboardState.error;
     clipboardState.copiedSessionIDs.push(text);
   },
-  ...hostAgentRegistryMock,
 }));
+mock.module("@oh-my-pi/pi-coding-agent/registry/agent-registry", () => hostAgentRegistryMock);
+mock.module(
+  "@oh-my-pi/pi-coding-agent/session/session-history-error",
+  () => hostSessionHistoryErrorMock
+);
 export const hostBuiltins: UserInputBuiltinCommand[] = [];
 mock.module("@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler", () => ({
   listUserInputBuiltinCommands: () => hostBuiltins,
@@ -615,6 +624,12 @@ export interface PassClock {
     withinMs: number,
     stepMs?: number
   ) => Promise<T>;
+  readonly steppingUntil: (
+    what: string,
+    done: () => boolean,
+    withinMs: number,
+    stepMs?: number
+  ) => Promise<void>;
   readonly now: () => number;
 }
 
@@ -701,6 +716,20 @@ export async function onPassClock<T>(body: (clock: PassClock) => Promise<T>): Pr
         throw new Error(`${what} did not settle within ${withinMs} ms of the test's clock`);
       }
       return await watch.promise;
+    },
+    steppingUntil: async (what, done, withinMs, stepMs = 10) => {
+      const at = `stepping the test's clock for ${what}`;
+      stillOn(ownRow, at);
+      await settleFor(at);
+      let moved = 0;
+      while (!done() && moved < withinMs) {
+        await advanceFor(at, stepMs);
+        moved += stepMs;
+      }
+      await turnsUntil(what, done, {
+        state: () => `the test's clock stepped ${moved} ms, then stood still`,
+        each: () => stillOn(ownRow, at),
+      });
     },
     now: () => Date.now(),
   };

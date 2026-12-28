@@ -13,7 +13,7 @@ import {
 } from "@legion/pi-shared/phase-stall";
 import type { HistoryFence, SessionReducer } from "@legion/pi-shared/pi-types";
 import { readOnce } from "@legion/pi-shared/read-once";
-import { hasPreparedTrialPolicy } from "./arm-prompt-exposure";
+import { hasPreparedTrialPolicy, isVendorBaseRecord } from "./arm-prompt-exposure";
 import { STALL_RESTART_MESSAGE } from "./stall-abort";
 import { STALL_WATCH_ENTRY } from "./stall-evidence";
 import {
@@ -225,10 +225,33 @@ export function trialJournalReducer(
   };
 }
 
+/** Whether the vendor base record the branch journaled last holds the exposure given: that trial
+ *  journals an exposure only when it differs from the last one. One key, so never bounded. */
+export const VENDOR_BASE_RECORD: SessionReducer<{ key: string | null }, boolean, unknown> = {
+  id: "pi-legion.vendor-base-record",
+  version: 1,
+  scope: "path",
+  retains:
+    "the key (the SHA-256 of the record's JSON with sorted object keys) of the vendor base trial record on the branch journaled last",
+  init: () => ({ key: null }),
+  step(state, entry) {
+    if (entry.type !== "custom" || entry.customType !== "experiments") return;
+    const data = journalData(entry)?.data;
+    if (isVendorBaseRecord(data)) state.key = trialRecordKey(data);
+  },
+  read: (state, _now, record) => state.key === trialRecordKey(record),
+  validate: (state): state is { key: string | null } =>
+    typeof state === "object" &&
+    state !== null &&
+    "key" in state &&
+    (state.key === null || (typeof state.key === "string" && /^[0-9a-f]{64}$/.test(state.key))),
+};
+
 export function legionSessionReducers(fence: HistoryFence) {
   return {
     stall: PHASE_STALL,
     notices: workspaceNoticesReducer(fence),
     trialJournal: trialJournalReducer(fence),
+    vendorBase: VENDOR_BASE_RECORD,
   };
 }

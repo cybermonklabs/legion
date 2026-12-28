@@ -4,7 +4,7 @@ import { PHASE_STALL_ENTRY, restorePhaseStallEntry } from "@legion/pi-shared/pha
 import type { HostEntry, SessionReducer } from "@legion/pi-shared/pi-types";
 import { foldReducer, readReducer } from "@legion/pi-shared/session-reducers";
 import {
-  hostAgentRegistryMock,
+  hostSessionHistoryErrorMock,
   TestSessionHistoryNotLoadedError,
 } from "@legion/pi-shared/test/host-registry";
 import {
@@ -19,6 +19,7 @@ import {
   type TrialJournalQuery,
   trialJournalReducer,
   trialRecordKey,
+  VENDOR_BASE_RECORD,
   workspaceNoticesReducer,
 } from "./session-reducers";
 import {
@@ -26,10 +27,10 @@ import {
   WORKSPACE_RECREATED_MESSAGE,
 } from "./workspace-recreated";
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
-  copyToClipboard: async () => undefined,
-  ...hostAgentRegistryMock,
-}));
+mock.module(
+  "@oh-my-pi/pi-coding-agent/session/session-history-error",
+  () => hostSessionHistoryErrorMock
+);
 const { historyFence, readHistory } = await import("@legion/pi-shared/session-history");
 
 const START = Date.parse("2026-12-01T00:00:00.000Z");
@@ -369,6 +370,57 @@ function resumedTrial(
   }
   return trialJournal.read(state, START, query);
 }
+
+const vendorRecord = (status: string, detail?: string) => ({
+  v: 1,
+  live: {
+    experiment: "vendor-base",
+    arm: "vendor",
+    issueKey: "REPO-43",
+    status,
+    detail,
+    surface: "system_prompt",
+    transform: "vendor-base",
+  },
+});
+
+test("a vendor base exposure is journaled only against the branch's newest one, across cuts and abandoned branches", () => {
+  const vendor = [vendorRecord("applied"), vendorRecord("failed", "module"), vendorRecord("ended")];
+  const answers = new Set<boolean>();
+  for (let seed = 1; seed <= 32; seed++) {
+    const { entries, branch, cuts, now } = generatedHistory(
+      seed,
+      200,
+      START,
+      60_000,
+      (index, random) => {
+        switch (random(8)) {
+          case 0:
+            return journal(reordered(vendor[random(vendor.length)], random(2) === 0));
+          case 1:
+          case 2:
+            return journal(childRecord(index));
+          case 3:
+            return { type: "custom", customType: "other", data: vendor[random(vendor.length)] };
+          default:
+            return { type: "message", message: { role: "assistant", content: `reply ${index}` } };
+        }
+      }
+    );
+    const newest = branch.findLast(
+      (entry) =>
+        entry.customType === "experiments" &&
+        vendor.some((record) => Bun.deepEquals(entry.data, record))
+    )?.data;
+    for (const record of [...vendor, vendorRecord("inactive")]) {
+      const expected = newest !== undefined && Bun.deepEquals(newest, record);
+      answers.add(expected);
+      expect(resumedAcross(VENDOR_BASE_RECORD, entries, branch, record, cuts, now)).toBe(expected);
+      expect(fullAnswer(VENDOR_BASE_RECORD, entries, branch, now, record)).toBe(expected);
+    }
+  }
+  expect([...answers].sort()).toEqual([false, true]);
+});
 
 test("generated trial-journal answers equal the full read across repeated cuts and abandoned branches", () => {
   const prepared = Array.from({ length: 4 }, (_, arm) => preparedRecord(arm));

@@ -35,9 +35,9 @@ export function testAgentRoster(): TestAgentRef[] {
 
 /**
  * The host's fence of a session read from its newest compaction on (`SessionHistoryNotLoadedError`,
- * which `@legion/pi-shared/session-history` reads from the host package): one class for the whole
- * test process, since every suite's mock spreads this object in, so a fence a stand-in manager
- * throws is the one the plugin under test recognizes, whichever mock won.
+ * which `@legion/pi-shared/session-history` reads from the host's own module): one class for the
+ * whole test process, since every suite mocks that module with `hostSessionHistoryErrorMock`, so a
+ * fence a stand-in manager throws is the one the plugin under test recognizes, whichever mock won.
  */
 export class TestSessionHistoryNotLoadedError extends Error {
   readonly pastBound: boolean;
@@ -51,5 +51,8 @@ export class TestSessionHistoryNotLoadedError extends Error {
 
 export const hostAgentRegistryMock = {
   AgentRegistry: { global: () => ({ list: () => testAgentRoster() }) },
+};
+
+export const hostSessionHistoryErrorMock = {
   SessionHistoryNotLoadedError: TestSessionHistoryNotLoadedError,
 };

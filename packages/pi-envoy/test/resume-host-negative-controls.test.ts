@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
-import { fullAnswer, resumedAcross } from "@legion/pi-shared/test/session-reducers";
+import { resumedAcross } from "@legion/pi-shared/test/session-reducers";
 import { CARD_DELIVERED_ENTRY, cardTimes, cardTimesReducer } from "../src/card-age";
 import { handledAttemptsReducer } from "../src/session-records";
 

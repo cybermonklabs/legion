@@ -24,10 +24,8 @@ import (
 	"github.com/sjawhar/legion/tools/models/internal/verdict"
 )
 
-var (
-	goVersion  = regexp.MustCompile(`(?m)^go\s+(\S+)`)
-	literalRun = regexp.MustCompile(`^\^(?:(` + manifest.Ident + `)|\((` + manifest.Ident + `(?:\|` + manifest.Ident + `)*)\))\$$`)
-)
+var goVersion = regexp.MustCompile(`(?m)^go\s+(\S+)`)
+var literalRun = regexp.MustCompile(`^\^(?:(` + manifest.Ident + `)|\((` + manifest.Ident + `(?:\|` + manifest.Ident + `)*)\))\$$`)
 
 func (s *session) goTests(ctx context.Context, m manifest.Model, exe, warm string, depth manifest.Depth, fuzz bool, tasks faultTasks) error {
 	type result struct {
@@ -257,6 +255,9 @@ func (s *session) runDeclaredGoTest(ctx context.Context, m manifest.Model, test 
 			return row, nil
 		}
 		delete(env, "LEGION_MODELS_GO_EXEC")
+		delete(env, "LEGION_GO_CASE_ADAPTER")
+		row.Cases = filepath.Join(s.work, m.ID+"."+test.Name+".xml")
+		env["XML_OUTPUT_FILE"] = row.Cases
 		argv = append(argv, filepath.Join(root, runner))
 	}
 	argv = append(argv, declared.Binary, "-test.v=test2json", "-test.count=1", "-test.paniconexit0", "-test.run="+test.Run)
@@ -319,13 +320,13 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 		return row, nil
 	}
 	goArgs := func(subcommand string, args ...string) []string { return goCommand(test, subcommand, args...) }
-	imported := capture(goArgs("list", "-f", "{{.ImportPath}}", pkg), 0, true)
+	imported := capture(goArgs("list", "-f", "{{.ImportPath}}", pkg), manifest.GoMetadataBound, true)
 	importPath := strings.TrimSpace(imported.Text)
 	if imported.Incomplete() || imported.Code != 0 || importPath == "" || strings.Contains(importPath, "\n") {
 		return noresult(imported, "go list did not report the package import path", false)
 	}
 	var expected []string
-	if match := literalRun.FindStringSubmatch(pattern); match != nil {
+	if match := manifest.LiteralGoRun.FindStringSubmatch(pattern); match != nil {
 		expected = strings.Split(match[1]+match[2], "|")
 	} else {
 		listing := capture(goTestCommand(test, "-list", pattern, pkg), 0, false)
@@ -354,7 +355,7 @@ func (s *session) goInTree(ctx context.Context, m manifest.Model, test manifest.
 	var corpus string
 	var before []string
 	if fuzz != "" {
-		cache := capture([]string{"go", "env", "GOCACHE"}, 0, false)
+		cache := capture([]string{"go", "env", "GOCACHE"}, manifest.GoMetadataBound, false)
 		dir := strings.TrimSpace(cache.Text)
 		if cache.Incomplete() || cache.Code != 0 || !filepath.IsAbs(dir) {
 			return noresult(cache, "go env did not report GOCACHE", false)

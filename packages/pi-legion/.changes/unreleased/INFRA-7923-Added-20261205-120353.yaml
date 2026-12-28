@@ -6,7 +6,8 @@ body: |-
     branch semantics when failed-turn recovery moves the branch. On reducer-enabled hosts, and
     on hosts with carry rules and no reducers, where the extension keeps full-history admission,
     no Legion custom entries are copied into the resume record; older hosts use the same reducers
-    over full history. A history-fence load retries only a pure read, never a claim or other hook
+    over full history. The vendor base prompt trial compares its exposure with the branch's newest
+    journaled one through a reducer too. A history-fence load retries only a pure read, never a claim or other hook
     effect.
 time: 2026-12-05T12:03:53Z
 custom:

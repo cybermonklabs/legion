@@ -46,6 +46,7 @@ const reducerIds = [
   "pi-envoy.user-turn-origins",
   "pi-legion.phase-stall",
   "pi-legion.trial-journal",
+  "pi-legion.vendor-base-record",
   "pi-legion.workspace-notices",
 ];
 

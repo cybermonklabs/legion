@@ -84,19 +84,26 @@ the daemon API contract the plugin was built against into the manifest's `legion
 `released-contracts.json` plus the checkout's count of entry fixtures), and the
 bundle inlines it. The committed manifest declares none, so a plugin linked from the checkout
 declares no contract and the boot gate refuses it.
+The packaging check executes the declared-contract bundle and reads both its registration body and contract header.
+
+The prepack builds `extensions/legion.ts` with `bun run build`, so a local build and a pack use the
+same flags: the bundle's whitespace is minified (`--minify-whitespace`) and no source map ships.
+Every identifier, function name and literal stays, so a stack trace from the plugin still names
+each function, but its line and column point into the minified `dist/legion.js`.
 
 ## Session history on resume
 
 The extension registers its phase-stall, workspace-notice and trial-journal reducers synchronously at factory load on hosts with `registerSessionReducer`.
-The first copy registers each id once per process and stores the registered object on interface version 12 in `@legion/pi-shared`.
+The first copy registers each id once per process and stores the registered object on interface version 13 in `@legion/pi-shared`.
 Later factory bindings and same-interface copies, including independent bundles, hand the host the first copy's object instead of registering their own, add no carry rule, and read through the first copy's objects with their own session managers.
 A copy that finds another interface version declares nothing; the existing interface refusal still decides whether a Legion pane may run.
-Version-11 objects may lack the reducer contract; a version-11/version-12 pair is refused before a worker claims or exposes the `legion` tool.
+Version-12 objects may lack the reducer contract; a version-12/version-13 pair is refused before a worker claims or exposes the `legion` tool.
 The host's owner and digest checks remain unchanged: it registers the object again for a later binding of its owner and, where it has the join, for a copy at another path; an older host refuses that copy, which catches only that refusal and keeps full-history admission, having registered no reducer.
 The stall reducer reads the branch's newest record this build understands, with legacy-state normalization and the existing report fields.
 The notice reducer keeps notice ids on the active branch, so recovery that leaves a copy on an abandoned branch still resends the current process's notice.
 The trial-journal reducer answers whether the active branch journals a prepared trial policy and whether it journals a given `experiments` record; it keeps the SHA-256 keys of the 16 records journaled last and a filter of the keys that window displaced.
 A record whose key that filter may hold fences the read, so a false match in the filter never leaves a trial record unwritten.
+The vendor-base reducer keeps the key of the branch's newest vendor base trial record, so a request journals an exposure only when it changed.
 These readers do not walk pre-cut entries on a partial resume.
 A missing-history fence loads full history and retries only the pure read, before a claim or other effect.
 Older hosts use the same reducers over full history.

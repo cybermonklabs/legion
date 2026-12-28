@@ -40,7 +40,6 @@ function foreignInterface(version: number, from: string): EnvoyPluginInterface {
       instances: [],
       managedSessions: new Set(),
       regained: undefined,
-      slackRoleOwned: false,
       controllerProcess: false,
     },
     injectedUserTurns: new Map(),
@@ -190,15 +189,15 @@ describe("the Envoy plugin interface", () => {
     expect(foreign.startupTurn).toEqual({ session: "ses_controller", sentAt: undefined });
   });
 
-  test("refuses a deployed v10 publisher without reducer declarations without changing its object", () => {
-    const from = "file:///plugins/pi-envoy-v10/dist/envoy.js";
-    const foreign = { ...foreignInterface(10, from) };
+  test("refuses a deployed v12 publisher without reducer declarations without changing its object", () => {
+    const from = "file:///plugins/pi-envoy-v12/dist/envoy.js";
+    const foreign = { ...foreignInterface(12, from) };
     Reflect.deleteProperty(foreign, "sessionReducers");
     store[ENVOY_PLUGIN_INTERFACE_KEY] = foreign;
 
     expect(readEnvoyPluginInterface()).toEqual({
       kind: "mismatch",
-      found: 10,
+      found: 12,
       expected: ENVOY_PLUGIN_INTERFACE_VERSION,
       from,
     });

@@ -4,7 +4,7 @@ import type { OpenAsk, OpenAsksResponse } from "@legion/contracts";
 import type { PiApi, SessionContext, SessionReducer } from "@legion/pi-shared/pi-types";
 import { foldReducer } from "@legion/pi-shared/session-reducers";
 import {
-  hostAgentRegistryMock,
+  hostSessionHistoryErrorMock,
   TestSessionHistoryNotLoadedError,
 } from "@legion/pi-shared/test/host-registry";
 import {
@@ -15,10 +15,10 @@ import {
 import { STALE_ASKS_PROMPTED_ENTRY } from "./stale-ask-ledgers";
 import type { StaleAsksRead, StaleAsksStopDeps } from "./stale-asks-stop";
 
-mock.module("@oh-my-pi/pi-coding-agent", () => ({
-  copyToClipboard: async () => undefined,
-  ...hostAgentRegistryMock,
-}));
+mock.module(
+  "@oh-my-pi/pi-coding-agent/session/session-history-error",
+  () => hostSessionHistoryErrorMock
+);
 const { registerStaleAsksStop } = await import("./stale-asks-stop");
 
 const HOUR_SECONDS = 3_600;

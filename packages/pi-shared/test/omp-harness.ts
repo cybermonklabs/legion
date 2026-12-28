@@ -30,11 +30,18 @@ import {
   seedParseCache,
   switchParseCache,
 } from "./omp-parse-cache";
+import {
+  parseSendOrder,
+  SEND_ORDER_HEADER,
+  SEND_ORDER_LAUNCH_ENV,
+  type SendOrder,
+} from "./standin-send-order";
 import { ompScratch } from "./test-paths";
 
 export interface Request {
   readonly path: string;
   readonly body: Record<string, unknown>;
+  readonly sendOrder?: SendOrder;
 }
 
 export type Block =
@@ -106,9 +113,20 @@ export function serveStandin(
     ...serveOptions,
     fetch: keyedLayer(async (request: globalThis.Request) => {
       const url = new URL(request.url);
+      const sent = request.headers.get(SEND_ORDER_HEADER);
+      const sendOrder = sent === null ? undefined : parseSendOrder(sent);
+      if (sent !== null && sendOrder === undefined) {
+        const error = `the stand-in at ${url.origin} refused ${request.method} ${url.pathname}: its ${SEND_ORDER_HEADER} header ${JSON.stringify(sent)} is no send order`;
+        console.error(error);
+        return Response.json({ error }, { status: 400 });
+      }
       const { body, refusal } = await readStandinBody(request);
       if (refusal !== undefined) return refusal;
-      requests.push({ path: url.pathname, body });
+      requests.push({
+        path: url.pathname,
+        body,
+        ...(sendOrder === undefined ? {} : { sendOrder }),
+      });
       if (responseHeaders === undefined) return answer(url, body, request);
       const response = await answer(url, body, request);
       for (const [name, value] of Object.entries(responseHeaders()))
@@ -1305,6 +1323,7 @@ export async function runLegionPane(
     options.providers === undefined ? {} : { providers: options.providers }
   );
 
+  let launches = 0;
   const live = async (
     prompts: readonly (string | PaneStep)[],
     args: readonly string[],
@@ -1312,6 +1331,8 @@ export async function runLegionPane(
   ): Promise<void> => {
     let runEnded = Promise.withResolvers<void>();
     let endedAtTurns = -1;
+    const launch = launches;
+    launches += 1;
     const lifeBinary = life.binary ?? binary;
     if (lifeBinary !== nativesOf) {
       await rm(path.join(home, ".omp", "natives"), { recursive: true, force: true });
@@ -1327,6 +1348,7 @@ export async function runLegionPane(
       lifeBinary,
       {
         extensions: [
+          path.resolve(import.meta.dir, "standin-send-order-extension.ts"),
           ...(options.extensions ?? []),
           options.entries?.envoy ??
             path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
@@ -1361,6 +1383,7 @@ export async function runLegionPane(
             : {}),
           ...options.env,
           ...life.env,
+          [SEND_ORDER_LAUNCH_ENV]: String(launch),
         },
         onFrame: (frame) => {
           options.onFrame?.(frame);

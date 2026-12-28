@@ -1,11 +1,11 @@
-import * as host from "@oh-my-pi/pi-coding-agent";
 import type { HistoryFence, SessionContext } from "./pi-types";
 
-function fenceClass(): (new (operation: string, pastBound?: boolean) => Error) | undefined {
-  const fence: typeof host.SessionHistoryNotLoadedError | undefined =
-    host.SessionHistoryNotLoadedError;
-  return fence;
-}
+// Static import would fail plugin loading on hosts without this module, and the package index
+// makes the host load most of itself.
+const Fence = await import("@oh-my-pi/pi-coding-agent/session/session-history-error").then(
+  (module) => module.SessionHistoryNotLoadedError,
+  () => undefined
+);
 
 /**
  * The fence's error for a read past what a reducer's stored state retains, `operation` naming what
@@ -15,7 +15,6 @@ function fenceClass(): (new (operation: string, pastBound?: boolean) => Error) |
  * without the class never reaches here; one that did is told so rather than handed another error.
  */
 export const historyFence: HistoryFence = (operation, pastBound = true) => {
-  const Fence = fenceClass();
   if (Fence === undefined) {
     throw new Error(
       `${operation} needs the session's older entries, and this Oh My Pi build has no SessionHistoryNotLoadedError to say so`
@@ -26,7 +25,6 @@ export const historyFence: HistoryFence = (operation, pastBound = true) => {
 
 /** Whether `error` is the fence's: Oh My Pi's `SessionHistoryNotLoadedError`. */
 export function isHistoryNotLoaded(error: unknown): boolean {
-  const Fence = fenceClass();
   return Fence !== undefined && error instanceof Fence;
 }
 

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from "bun:test";
+import { settled } from "@legion/test-fixtures/wait";
 import { decode } from "@toon-format/toon";
 import { z } from "zod";
 import {
@@ -167,7 +168,7 @@ describe("the frames a session was shown", () => {
     };
 
     const earlier = ledger.recordDelivered({ event_id: "evt-first" });
-    await writing.promise;
+    await settled("first delivery-ledger write to start", writing.promise);
     const queued = ledger.recordDeliveredFor(SESSION, { event_id: "evt-left-in-the-queue" });
     host.writeSession = "ses-other";
     landing.resolve();

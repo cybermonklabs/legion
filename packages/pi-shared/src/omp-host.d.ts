@@ -1,10 +1,26 @@
 declare module "@oh-my-pi/pi-coding-agent" {
-  export function copyToClipboard(text: string): Promise<void>;
-
-  export class SessionHistoryNotLoadedError extends Error {
-    constructor(operation: string);
+  export interface ExtensionAgent {
+    readonly id: string;
   }
 
+  export interface ExtensionAgentsApi {
+    list(): readonly ExtensionAgent[];
+    get(agentId: string): ExtensionAgent | undefined;
+    ensureLive(
+      agentId: string,
+      options: { readonly parentSessionFile: string }
+    ): Promise<ExtensionAgent>;
+    prompt(agentId: string, content: string): Promise<void>;
+  }
+}
+
+declare module "@oh-my-pi/pi-coding-agent/session/session-history-error" {
+  export class SessionHistoryNotLoadedError extends Error {
+    constructor(operation: string, pastBound?: boolean);
+  }
+}
+
+declare module "@oh-my-pi/pi-coding-agent/registry/agent-registry" {
   export type AgentKind = "main" | "sub" | "advisor";
   export interface AgentRef {
     readonly id: string;
@@ -45,25 +61,19 @@ declare module "@oh-my-pi/pi-coding-agent" {
     list(): AgentRef[];
     onChange?(listener: (event: { type: string; ref: AgentRef }) => void): () => void;
   }
+}
 
-  export interface ExtensionAgent {
-    readonly id: string;
-  }
+declare module "@oh-my-pi/pi-coding-agent/utils/clipboard" {
+  export function copyToClipboard(text: string): Promise<void>;
+}
 
-  export interface ExtensionAgentsApi {
-    list(): readonly ExtensionAgent[];
-    get(agentId: string): ExtensionAgent | undefined;
-    ensureLive(
-      agentId: string,
-      options: { readonly parentSessionFile: string }
-    ): Promise<ExtensionAgent>;
-    prompt(agentId: string, content: string): Promise<void>;
-  }
-
+declare module "@oh-my-pi/pi-coding-agent/task/discovery" {
   export function discoverAgents(
     cwd: string
   ): Promise<{ readonly agents: readonly { readonly name: string }[] }>;
+}
 
+declare module "@oh-my-pi/pi-coding-agent/web/search/index" {
   export function runSearchQuery(
     args: { readonly query: string; readonly limit: number },
     options: { readonly sessionId?: string; readonly signal: AbortSignal }
@@ -71,16 +81,20 @@ declare module "@oh-my-pi/pi-coding-agent" {
     readonly content?: readonly { readonly type: string; readonly text?: string }[];
     readonly details?: unknown;
   }>;
+}
 
+declare module "@oh-my-pi/pi-coding-agent/mcp/loader" {
   export interface MCPServerManager {
     waitForPendingConnections(): Promise<void>;
     getConnectionStatus(name: string): string;
     disconnectAll(): Promise<void>;
   }
-  export function discoverMCPServers(
+  export function discoverAndLoadMCPTools(
     cwd: string
   ): Promise<{ readonly manager: MCPServerManager; readonly errors: readonly unknown[] }>;
+}
 
+declare module "@oh-my-pi/pi-coding-agent/extensibility/skills" {
   export function loadSkills(options: {
     readonly cwd: string;
     readonly disabledExtensions: readonly string[];

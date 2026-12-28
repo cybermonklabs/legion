@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import { appendFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import type { PiApi, SessionReducer } from "@legion/pi-shared/pi-types";
-import * as sdk from "@oh-my-pi/pi-coding-agent";
+import * as host from "@oh-my-pi/pi-coding-agent/registry/agent-registry";
 import { type ContextDigest, contextDigest } from "./resume-host-context-digest";
 
 interface HostManager {
@@ -45,11 +45,11 @@ function requireHostManager(manager: unknown): asserts manager is HostManager {
 function liveMessages(session: string): readonly unknown[] {
   const member = (value: unknown, key: string): unknown =>
     typeof value === "object" && value !== null ? Reflect.get(value, key) : undefined;
-  const registry: unknown = sdk.AgentRegistry;
+  const registry: unknown = host.AgentRegistry;
   if (typeof registry !== "function" || typeof Reflect.get(registry, "global") !== "function") {
     throw new Error("the actual host exports no AgentRegistry");
   }
-  const roster: unknown = sdk.AgentRegistry.global();
+  const roster: unknown = host.AgentRegistry.global();
   const list = member(roster, "list");
   if (typeof list !== "function") throw new Error("the actual host's AgentRegistry has no list()");
   const refs: unknown = Reflect.apply(list, roster, []);

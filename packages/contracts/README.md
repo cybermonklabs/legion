@@ -1,8 +1,16 @@
 # @legion/contracts
 
-This package has no release of its own, so nothing renders its changelog entries:
-each stays readable as the fragment file that holds it, under `.changes/unreleased/`.
-`CHANGELOG.md` is the history before that and stops where the fragments begin.
+This package has no release of its own, so it takes no changelog entries.
+`CHANGELOG.md` is history.
+
+## Browser imports
+
+Import Going constants and event types from `@legion/contracts/going`; the root exports remain available.
+The Going subpath loads no schemas or CLI specifications.
+`@legion/contracts/dispatch-api-constants` exports `AGENT_INTERRUPT_NO_ANSWER_CAUSES` and the synchronous `readAgentInterruptNoAnswerCause(payload)`.
+The reader returns a known cause only when `code` is `AGENT_NO_ANSWER` and `error` is a string.
+It accepts extra fields and an empty error string, and returns `undefined` for malformed responses, absent or unknown causes, arrays, null and primitives.
+Callers that need full response validation can still use `AgentInterruptNoAnswerResponseSchema`.
 
 ## Commands
 
@@ -37,9 +45,9 @@ Change the source and regenerate; never edit these by hand.
   `src/dispatch-api-history-absent.ts`, which only the api package's tests compile),
   `listenerwire/legion_project_token_generated.go` (`LegionProjectToken` and
   `ProjectWakeSubject`, from `src/legion-roles.ts` and `src/envoy-native-subjects.ts`) and
-  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go` and
-  `role_chain_generated.go` (the words and bounds of `src/envoy-native-*.ts`, whose vectors are in
-  `fixtures/envoy-native/`),
+  `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
+  `role_chain_generated.go` and `marks_generated.go` (the words and bounds of
+  `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
   and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route
@@ -271,6 +279,18 @@ When `every_repository` is true, the array is empty and every repository is affe
 This ownerless event wakes no agent, changes no document and grants no access.
 A page built before the type existed reads it as an unknown event and offers a reload.
 `GitHubRepositoryInvalidatedPayloadSchema` accepts additional fields for rolling releases.
+
+### Pull request bodies
+
+A `pull_request` payload carries the body's first 2,048 characters as `body`, with `body_truncated: "true"` where the body is longer.
+A cut body comes with `body_inputs`, a JSON object the listener read from the whole body: `version`, the version of the parser that read it (1), then `keys`, the issue keys it names, `cites`, the GitHub issue URLs it cites, and `trailers`, its `Dispatch:` lines, each a list in body order and each present, empty or not.
+Dispatch attributes the pull request from these as from the whole body, and reads inputs of another version as none.
+Two envelopes of a cut body carry no `body_inputs`, and Dispatch reads each from GitHub as it did before the field, through its reconcile:
+- the listener sends none where the object would pass 49,152 characters (48K, the cap of a carried body), which no body Dispatch has measured comes near; this read is permanent;
+- a listener of an earlier release sends none; this read lasts only while the listener and Dispatch images of different releases run side by side during a rollout, and ends once both carry the field.
+An envelope whose `body_inputs` is within the cap is read from them alone, with no read of GitHub.
+A session's card does not show `body_inputs`.
+`head_repo_deleted: "true"` says GitHub named the head repository null, as it does for a deleted fork; the payload then carries no `head_repo`.
 
 ### CI check settlement
 

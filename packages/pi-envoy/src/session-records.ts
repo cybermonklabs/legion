@@ -30,6 +30,9 @@ export interface RoleClaimEntry {
     /** The client instance that wrote the record: one Oh My Pi Envoy extension instance, the
      *  same id its registrations carry. Absent on a record a build before it wrote. */
     readonly client_instance_id?: string;
+    /** The launch role the session held another role over: a later process launched with the same
+     *  role keeps this record's role rather than claiming its launch role again. */
+    readonly launch_role?: string;
   };
 }
 
@@ -44,6 +47,7 @@ export function isRoleClaimEntry(entry: unknown): entry is RoleClaimEntry {
   if ("client_instance_id" in entry.data && typeof entry.data.client_instance_id !== "string") {
     return false;
   }
+  if ("launch_role" in entry.data && typeof entry.data.launch_role !== "string") return false;
   return true;
 }
 
