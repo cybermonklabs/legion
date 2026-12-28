@@ -43,7 +43,7 @@ func readyzHandler(database *store.Store, release *readiness.Build) http.Handler
 			return
 		}
 		if !prerequisitesDone.Load() {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), readyzTimeout)
+			ctx, cancel := context.WithTimeout(r.Context(), readyzTimeout)
 			report, err := readiness.Check(ctx, database.Pool, *release)
 			cancel()
 			switch {

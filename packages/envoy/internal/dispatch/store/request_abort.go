@@ -58,9 +58,7 @@ const AbortedStatementBound = 3 * time.Second
 const requestAbortKey = "dispatch.request_abort"
 
 func cancelOnRequestAbort(config *pgxpool.Config) {
-	config.ConnConfig.BuildContextWatcherHandler = requestAbortHandler
-	config.ConnConfig.OnPgError = noteCancelAcknowledged(config.ConnConfig.OnPgError)
-	config.ConnConfig.DialFunc = confirmCancelDelivery(config.ConnConfig.DialFunc)
+	closeWhenContextEnds(config)
 }
 
 func closeWhenContextEnds(config *pgxpool.Config) {
