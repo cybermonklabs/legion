@@ -153,6 +153,8 @@ _WEBSOCKET_BOUND = "TestTheBinaryEndsARevokedGrantsWebSocketWithinFifteenSeconds
 
 _HOLDER_BOUND = "TestARevocationStopsEveryHolderWithinTenSeconds"
 
+_SEPARATE_PROCESSES = "TestAWithdrawalAtOneBrokerEndsTheUseAtAnother"
+
 _CIPHERD_BINARIES = [
     {
         "binaries": [{
@@ -336,6 +338,7 @@ go_test(
         "revocation_bound_live_test.go",
         "revoke_dispatch_signins_test.go",
         "second_prefix_test.go",
+        "separate_processes_test.go",
         "service_account_scope_test.go",
         "service_accounts_test.go",
         "service_enrollers_test.go",
@@ -729,12 +732,25 @@ go_tagged_test(
     of = "cipherd_test",
     args = [
         "-test.skip",
-        anchored(_ROLLOUT_TESTS.values()),
+        anchored(_ROLLOUT_TESTS.values() + [_SEPARATE_PROCESSES]),
     ],
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 60,
     shards = 6,
     tag = "multiprocess",
+)
+
+# keep
+go_test_part(
+    name = "cipherd_separate_processes_test",
+    size = "small",
+    of = "cipherd_multiprocess_test",
+    args = [
+        "-test.run",
+        anchored([_SEPARATE_PROCESSES]),
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
 )
 
 # keep
