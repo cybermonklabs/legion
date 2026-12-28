@@ -1,12 +1,17 @@
 import { dirname } from "node:path";
 import { placeArming, recordTimers } from "@legion/test-fixtures/timer-record";
-import { delay, timeout } from "nats/lib/nats-base-client/util";
+import { delay, timeout } from "@nats-io/nats-core/internal";
 
-export const NATS_ROOT = dirname(Bun.resolveSync("nats", import.meta.dir));
+/** The roots of nats.js's own code, its core and its Node transport, as the frames of its stacks
+ *  name them. */
+export const NATS_ROOTS: readonly string[] = [
+  dirname(Bun.resolveSync("@nats-io/nats-core/package.json", import.meta.dir)),
+  dirname(Bun.resolveSync("@nats-io/transport-node/package.json", import.meta.dir)),
+];
 
 export function natsUtilTimer(name: "timeout" | "delay"): string {
   const places: string[] = [];
-  const stop = recordTimers([NATS_ROOT], (step) => {
+  const stop = recordTimers(NATS_ROOTS, (step) => {
     if ("timer" in step) places.push(step.from);
   });
   try {
@@ -34,7 +39,10 @@ export function holdNatsTimers(): HeldNatsTimers {
   const ownFrame = (line: string) => line.includes(import.meta.path);
   globalThis.setTimeout = ((handler: TimerHandler, delay?: number, ...args: unknown[]) => {
     const stack = (new Error().stack ?? "").split("\n").filter((line) => !ownFrame(line));
-    const place = placeArming(stack.join("\n"), [`${NATS_ROOT}/`]);
+    const place = placeArming(
+      stack.join("\n"),
+      NATS_ROOTS.map((root) => `${root}/`)
+    );
     if (typeof handler !== "function" || typeof place !== "object") {
       return real.setTimeout(handler, delay, ...args);
     }
