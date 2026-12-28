@@ -73,3 +73,17 @@ func TestALookReleasesALeaseThatTheHostDoesNotWant(t *testing.T) {
 		}
 	}
 }
+
+func TestTheAnswerToAnOldReleaseLeavesTheNewOne(t *testing.T) {
+	t.Parallel()
+	h, now := loneHolder(), time.Now()
+	h.held, h.epoch = true, 7
+	h.release(7, now)
+	old := h.nextAsk(now)
+	h.asking = old
+	h.giveUp(8, now)
+	old.react(verdict{do: settled})
+	if h.releasing != 8 || !h.held || h.epoch != 8 {
+		t.Errorf("after the answer for epoch 7 the release of epoch %d is owed, and the role is held %t under epoch %d, want both for 8", h.releasing, h.held, h.epoch)
+	}
+}

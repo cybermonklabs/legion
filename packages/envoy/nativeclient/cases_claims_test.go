@@ -2741,3 +2741,57 @@ func TestCase_K5_TheReceiptWaitsToo(t *testing.T) {
 		}
 	})
 }
+
+func TestCase_K9_TheHostHandedTheRoleBack(t *testing.T) {
+	t.Parallel()
+	back, release := native.RoleReleaseModeHandBack, native.RoleReleaseModeRelease
+	for _, run := range []struct {
+		name string
+		then func(*testing.T, *rig)
+		want []string
+	}{
+		{"and said no more", func(*testing.T, *rig) {}, []string{back, back}},
+		{"wanted it again, and released it", func(t *testing.T, r *rig) {
+			tenureClaim(t, r, reviewer, false)
+			after(10 * time.Second)
+			r.Release(reviewer)
+		}, []string{back, release, release}},
+		{"wanted it again, and handed it back again", func(t *testing.T, r *rig) {
+			tenureClaim(t, r, reviewer, false)
+			after(10 * time.Second)
+			r.HandBack(reviewer)
+		}, []string{back, back, back}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.svc.treat = func(q request, n int) *treatment {
+					if q.Verb == native.RoleCallVerbClaim && n == 1 {
+						return &treatment{delay: 5 * time.Minute}
+					}
+					return nil
+				}
+				began := time.Now()
+				r.start(t)
+				after(7 * time.Second)
+				r.HandBack(reviewer)
+				after(30 * time.Second)
+				run.then(t, r)
+				after(time.Until(began.Add(5*time.Minute + time.Second)))
+				late := r.svc.leaseOf(reviewer)
+				if !tenureMine(late) || late.handedBack || late.free {
+					t.Fatalf("the late claim did not make this process the holder: %+v", late)
+				}
+				after(10 * time.Minute)
+				releases := r.svc.sent(native.RoleCallVerbRelease, reviewer)
+				var modes []string
+				for _, q := range releases {
+					modes = append(modes, q.release.Mode)
+				}
+				if !slices.Equal(modes, run.want) || releases[len(releases)-1].release.HolderEpoch != late.epoch {
+					t.Errorf("the releases are %+v, want them by %q, and the last one of the late epoch %d", releases, run.want, late.epoch)
+				}
+			})
+		})
+	}
+}

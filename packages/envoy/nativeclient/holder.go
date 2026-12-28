@@ -789,6 +789,8 @@ func (h *holder) connected(l *link, changed bool) {
 			if c.looks() {
 				delete(h.silent, c.key)
 			}
+		case c.verb == native.RoleCallVerbRelease && len(h.ends) > 0:
+			h.asking = nil
 		default:
 			c.again(now)
 		}
@@ -796,6 +798,7 @@ func (h *holder) connected(l *link, changed bool) {
 	h.askLoss = h.stopLosing() || h.askLoss
 	for _, c := range h.ends {
 		c.again(now)
+		c.went = time.Time{}
 	}
 	switch {
 	case h.ending || h.force || h.askBlind || h.claims():

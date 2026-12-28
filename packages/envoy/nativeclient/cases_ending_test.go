@@ -1250,3 +1250,47 @@ func TestAReceiptOutlivesTheReleaseOfALostLease(t *testing.T) {
 		})
 	}
 }
+
+func TestCase_E3_TheReceiptGoesFirstOnANewConnection(t *testing.T) {
+	t.Parallel()
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("under new rights %t", changed), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer)
+				r.host.answers = func(*given) *nativeclient.Answer { return nil }
+				r.svc.store(reviewer, "one")
+				dead, slow := false, false
+				r.svc.treat = func(q request, _ int) *treatment {
+					switch {
+					case dead:
+						return &treatment{loseRequest: true}
+					case slow && q.Verb == native.RoleCallVerbReceipt:
+						return &treatment{delay: time.Second}
+					}
+					return nil
+				}
+				r.start(t)
+				after(10 * time.Second)
+				r.svc.with(func() { dead = true })
+				r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+				after(time.Second)
+				r.Release(reviewer)
+				r.svc.await(native.RoleCallVerbRelease, reviewer, 1, 10*time.Millisecond)
+				after(10 * time.Second)
+				r.svc.with(func() { dead, slow = false, true })
+				if changed {
+					r.SetRights(rights("other"))
+				} else {
+					r.svc.lose(nil)
+				}
+				after(time.Minute)
+				if n := r.svc.unread(reviewer); n != 0 {
+					t.Errorf("the host handled its message before it gave the role up, and %d are left for the next holder", n)
+				}
+				if l := r.svc.leaseOf(reviewer); !l.free {
+					t.Errorf("the lease is %+v, want a free one", l)
+				}
+			})
+		})
+	}
+}
