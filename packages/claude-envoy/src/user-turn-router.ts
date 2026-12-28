@@ -1,5 +1,4 @@
 import { comparableLines } from "@legion/contracts"
-import { mayHaveReachedServer } from "@legion/contracts/http-status"
 import type {
   DeliveryReplyArgs,
   DispatchDelivery,
@@ -7,14 +6,14 @@ import type {
 } from "@legion/envoy-client/delivery"
 import {
   type DispatchClient,
-  DispatchServiceError,
   DispatchWriteLandedError,
-  DispatchWriteUnsettledError,
   stillRunningText,
+  writeOutcomeUnknown,
   writeStillRunning,
 } from "@legion/envoy-client/dispatch-http"
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
+import { lostAnswers } from "@legion/envoy-client/lost-answer"
 import {
   type AcceptedUserTurnDelivery,
   acceptUserTurn,
@@ -28,17 +27,21 @@ import {
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn"
 import type { ContentBlock } from "@legion/pi-shared/pi-types"
-import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol"
+import {
+  type ModContentBlock,
+  type ModEffort,
+  type ModEvent,
+  WITHDRAWABLE_MESSAGE_LIMIT,
+} from "../hooks/mod-protocol"
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER, listedModels } from "./agent-stream-claude"
 import { AGENT_STREAM_CALL_TIMEOUT_MS } from "./agent-stream-runner"
 import { rememberBounded } from "./bounded-set"
+import { claudeMidTurnMessage } from "./claude-rows"
 import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
 import { ModRequestNotSentError, ModRequestUnansweredError } from "./mod-link"
 import { ComposerSendRefused, type ModSession } from "./mod-session"
 import type { TakenMessage } from "./taken-messages"
 import type { UserTurnState } from "./user-turn-state"
-
-const ACCEPT_TIMEOUT_MS = 10_000
 
 const PICTURES_TIMEOUT_MS = 20_000
 
@@ -46,7 +49,7 @@ export const COMMAND_WAITING_MS = 10_000
 
 export const COMMAND_WAITING_VARIABLE = "CLAUDE_ENVOY_COMMAND_WAITING_MS"
 
-const AWAITED_ROWS_MAX = 16
+const AWAITED_ROWS_MAX = WITHDRAWABLE_MESSAGE_LIMIT + 1
 
 const ANSWERED_DELIVERIES_MAX = 64
 
@@ -93,11 +96,19 @@ export function acceptLanded(messageId: string, error: DispatchWriteLandedError)
   return `Dispatch recorded this session's accept of message ${messageId} and gave no copy of its answer (${error.message}), so no turn follows; it arrives as a card`
 }
 
-function mayHaveBeenPosted(error: unknown): boolean {
-  return (
-    error instanceof DispatchWriteUnsettledError ||
-    (error instanceof DispatchServiceError && mayHaveReachedServer(error.status))
-  )
+export function takeWithdrawn(messageId: string): string {
+  return `Dispatch refused the take of message ${messageId} because a Stop of this session withdrew it; it is dropped, neither a turn nor a card`
+}
+
+/** The handoff of a post whose take Dispatch refused because a Stop of this session withdrew it:
+ *  the session dropped the post at that Stop, so nothing reaches Claude Code or Codex. */
+export function withdrawnTurn(startHandoff: () => void): PreparedUserTurn {
+  return {
+    handoff: () => {
+      startHandoff()
+      return Promise.resolve("withdrawn" as const)
+    },
+  }
 }
 
 export function replyWarning(messageId: string, error: unknown): string {
@@ -107,7 +118,7 @@ export function replyWarning(messageId: string, error: unknown): string {
   if (error instanceof DispatchWriteLandedError) {
     return `a reply to message ${messageId} landed on Dispatch, which gave no copy of its answer — ${error.message}`
   }
-  if (mayHaveBeenPosted(error)) {
+  if (writeOutcomeUnknown(error)) {
     return `a reply to message ${messageId} may or may not have been posted — ${messageFor(error)}`
   }
   return `a reply to message ${messageId} was not posted — ${messageFor(error)}`
@@ -120,7 +131,7 @@ export function btwAnswerWarning(messageId: string, error: unknown): string {
   if (error instanceof DispatchWriteLandedError) {
     return `a BTW answer to message ${messageId} landed on Dispatch, which gave no copy of its answer — ${error.message}`
   }
-  if (mayHaveBeenPosted(error)) {
+  if (writeOutcomeUnknown(error)) {
     return `a BTW answer to message ${messageId} may or may not have been posted — ${messageFor(error)}`
   }
   return `a BTW answer to message ${messageId} was not posted — ${messageFor(error)}`
@@ -178,7 +189,10 @@ export function answerBtw(
 interface AwaitedRow {
   readonly body: string
   readonly messageId: string
+  readonly end: PromiseWithResolvers<PersonWriteEnd>
 }
+
+export type TellSession = (notice: string, sessionId: string) => void
 
 export interface UserTurnRouterOptions {
   readonly sessionId: () => string
@@ -193,6 +207,7 @@ export interface UserTurnRouterOptions {
   readonly inbox?: (input: ChannelNotification) => Promise<ChannelNotificationOutcome>
   readonly refreshSettings: () => void
   readonly warn: (text: string) => void
+  readonly tell?: TellSession
   readonly commandWaitingMs?: number
 }
 
@@ -201,10 +216,12 @@ export interface UserTurnMod<Effort> {
   readonly deliver: (turn: {
     readonly text: string
     readonly messageId: string
+    readonly attempt: number
     readonly content: readonly ModContentBlock[]
     readonly eventId?: string
     readonly failed: (error: unknown) => void
     readonly recordRecovered: (uuid: string) => Promise<void>
+    readonly waits: () => void
   }) => Promise<string | undefined>
   readonly turnRefused: (error: unknown) => error is Error
   readonly fork: (question: string) => Promise<string>
@@ -217,7 +234,13 @@ export interface UserTurnMod<Effort> {
   readonly errorOutcome: (error: unknown) => DeliveryReplyArgs["command_outcome"]
 }
 
-type PersonWriteOutcome = ChannelNotificationOutcome | "withdrawn" | "refused"
+type PersonWriteEnd = "taken" | "withdrawn"
+
+type PersonWriteOutcome =
+  | ChannelNotificationOutcome
+  | "withdrawn"
+  | "refused"
+  | { readonly settlement: Promise<PersonWriteEnd> }
 
 type GuardPersonWrite = (write: () => Promise<PersonWriteOutcome>) => Promise<PersonWriteOutcome>
 
@@ -294,6 +317,10 @@ export function routerWrites(
   }
 }
 
+function notKept(error: unknown): string {
+  return `could not keep a Dispatch message that waits for the running turn; if the session ends before it reads the message, it comes again as a card — ${messageFor(error)}`
+}
+
 function rowText(content: readonly ModContentBlock[]): string {
   const pieces: string[] = []
   for (const block of content) {
@@ -333,11 +360,19 @@ export function createModUserTurnRouter<Effort>(
   const shownPictures = new Set<string>()
   const awaited: AwaitedRow[] = []
   const answered = new Set<string>()
+  const lost = lostAnswers((notice, sessionId) => options.tell?.(notice, sessionId))
 
   const expectRow = (body: string, messageId: string): AwaitedRow => {
-    const row = { body, messageId }
+    const row = { body, messageId, end: Promise.withResolvers<PersonWriteEnd>() }
     awaited.push(row)
-    while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()
+    while (awaited.length > AWAITED_ROWS_MAX) awaited.shift()?.end.resolve("taken")
+    return row
+  }
+
+  const endRow = (index: number, end: PersonWriteEnd): AwaitedRow | undefined => {
+    if (index < 0) return undefined
+    const [row] = awaited.splice(index, 1)
+    row?.end.resolve(end)
     return row
   }
 
@@ -359,16 +394,36 @@ export function createModUserTurnRouter<Effort>(
     )
   }
 
-  const accepted = (
+  const endWait = (messageId: string): void => {
+    void writes.track(
+      state
+        .endWait(messageId)
+        .catch((error: unknown) =>
+          warn(
+            `could not drop the kept text of Dispatch message ${messageId}, which may come again — ${messageFor(error)}`,
+          ),
+        ),
+    )
+  }
+
+  const waitingPost = (rendered: RenderInboundResult): AcceptedUserTurnDelivery | undefined => {
+    if (!isUserTurnCandidate(rendered)) return undefined
+    const { delivery } = rendered
+    const turn = state.waiting(handledAttemptKey(delivery.id, delivery.attempt))
+    return turn === undefined ? undefined : { delivery, turn }
+  }
+
+  const accepted = async (
     rendered: RenderInboundResult,
     actorId: string,
     checkRecipient: () => void,
     frame: UserTurnAcceptFrame | undefined,
-  ): Promise<AcceptedUserTurnDelivery | undefined> =>
-    acceptUserTurn({
+  ): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> =>
+    waitingPost(rendered) ??
+    (await acceptUserTurn({
       actorId,
       checkRecipient,
-      dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+      dispatch: options.dispatch,
       frame,
       handle: state.handle,
       handled: state.handled,
@@ -379,6 +434,10 @@ export function createModUserTurnRouter<Effort>(
           warn(
             `a frame names the Dispatch attempt ${delivery.attempt} of message ${delivery.id}, which this session has already delivered; it arrives as a card`,
           )
+          return
+        }
+        if (refusal.reason === "withdrawn") {
+          warn(takeWithdrawn(delivery.id))
           return
         }
         if (refusal.reason === "no-body") {
@@ -395,7 +454,7 @@ export function createModUserTurnRouter<Effort>(
           `Dispatch did not accept message ${delivery.id} as this session's turn (${messageFor(refusal.error)}); it arrives as a card`,
         )
       },
-    })
+    }))
 
   const inject = async (
     delivery: DispatchDelivery,
@@ -416,13 +475,23 @@ export function createModUserTurnRouter<Effort>(
       startHandoff()
       const blocks = claudeContentBlocks(pictures.content)
       const expected = expectRow(turn.body, turn.messageId)
+      let waits = false
       if (!inPane) {
         let row: string | undefined
         try {
           row = await mod.deliver({
+            waits: () => {
+              waits = true
+              if (!awaited.includes(expected)) return
+              const key = handledAttemptKey(delivery.id, delivery.attempt)
+              void writes.track(
+                state.wait(key, turn).catch((error: unknown) => warn(notKept(error))),
+              )
+            },
             content: blocks,
             ...(eventId === undefined ? {} : { eventId }),
             messageId: turn.messageId,
+            attempt: delivery.attempt,
             text: turn.body,
             recordRecovered: async (uuid) => {
               forgetRow(expected)
@@ -437,12 +506,14 @@ export function createModUserTurnRouter<Effort>(
             },
             failed: (error) => {
               forgetRow(expected)
+              endWait(turn.messageId)
               void answer(delivery, typedInputReply(turn.body, { error: messageFor(error) }))
             },
           })
         } catch (error) {
           forgetRow(expected)
           if (!mod.turnRefused(error)) throw error
+          endWait(turn.messageId)
           try {
             await post(delivery, { error: error.message })
           } catch (replyError) {
@@ -466,7 +537,7 @@ export function createModUserTurnRouter<Effort>(
         void writes.take({ sessionId: acceptingSessionId, messageId: turn.messageId })
       }
       for (const address of pictures.shown) shownPictures.add(address)
-      return "taken"
+      return waits ? { settlement: expected.end.promise } : "taken"
     }
     return guardWrite === undefined ? write() : guardWrite(write)
   }
@@ -508,6 +579,7 @@ export function createModUserTurnRouter<Effort>(
           ))
     } catch (error) {
       warn(replyWarning(delivery.id, error))
+      if (final !== undefined) lost.tell(delivery, { body }, final.acceptingSessionId, error)
     }
   }
 
@@ -573,7 +645,8 @@ export function createModUserTurnRouter<Effort>(
         if (!mod.connected()) throw new Error("this session has no link to Claude Code")
         return mod.fork(question)
       },
-      (target, result) => reply(target, result, acceptingSessionId),
+      (target, result) =>
+        lost.watch(target, result, acceptingSessionId, reply(target, result, acceptingSessionId)),
       warn,
       () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
     )
@@ -583,7 +656,8 @@ export function createModUserTurnRouter<Effort>(
     withdrawalCandidate(rendered) {
       if (!isUserTurnCandidate(rendered)) return undefined
       const { delivery } = rendered
-      return state.handled(handledAttemptKey(delivery.id, delivery.attempt)) ? undefined : delivery
+      const key = handledAttemptKey(delivery.id, delivery.attempt)
+      return state.handled(key) && state.waiting(key) === undefined ? undefined : delivery
     },
     async prepare(rendered, checkRecipient, startHandoff, frame, guardWrite) {
       const acceptingSessionId = options.sessionId()
@@ -598,6 +672,7 @@ export function createModUserTurnRouter<Effort>(
       }
       const accept = await accepted(rendered, acceptingSessionId, checkRecipient, frame)
       if (accept === undefined) return undefined
+      if (accept === "withdrawn") return withdrawnTurn(startHandoff)
       const { delivery, turn } = accept
       if (turn.body.startsWith("/")) {
         return {
@@ -624,20 +699,28 @@ export function createModUserTurnRouter<Effort>(
     },
     idle: writes.idle,
     observe(event) {
+      const awaitedAt = (id: string): number =>
+        awaited.findIndex(({ messageId }) => messageId === id)
+      if (event.kind === "turn-complete") {
+        for (const id of event.stop?.withdrawn ?? []) {
+          endRow(awaitedAt(id), "withdrawn")
+          endWait(id)
+        }
+      }
       if (event.kind !== "append") return
       if (event.dispatchMessageId !== undefined) {
         record(event.uuid, event.dispatchMessageId)
+        endRow(awaitedAt(event.dispatchMessageId), "taken")
         return
       }
       if (awaited.length === 0 || (!inPane && event.origin.kind === "composer")) return
       const { message } = event
       if (message.type !== "user" && message.role !== "user") return
-      const said = comparableLines(rowText(message.content)).join("\n")
+      const text = rowText(message.content)
+      const said = comparableLines(claudeMidTurnMessage(text) ?? text).join("\n")
       const index = awaited.findIndex((row) => comparableLines(row.body).join("\n") === said)
-      const row = awaited[index]
-      if (row === undefined) return
-      awaited.splice(index, 1)
-      record(event.uuid, row.messageId)
+      const row = endRow(index, "taken")
+      if (row !== undefined) record(event.uuid, row.messageId)
     },
   }
 }

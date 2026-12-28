@@ -178,6 +178,13 @@ export const issueFieldWrites = ({
         "Reopening an issue also moves its closed ancestors in projects with that rule to in_progress. " +
         "In a protected Legion tree, a proven managing architect may move an unstarted, unpaused child to todo. " +
         "A person or the child's proven project controller can reopen a closed child. " +
+        "Where the project's proven sessions are on, an agent other than the project's controller cannot " +
+        "move work in a Legion tree to triage, icebox, backlog or done, or change its parent (a clear, each " +
+        "open child unlink_children would take off, or any move): Dispatch refuses the write with " +
+        "STATUS_WRITE_NOT_PERMITTED, and a " +
+        "person or the controller can make it. The managing architect has two exceptions: in a project the " +
+        "parent-status rule does not list, it can move its child in todo or in flight to backlog; and it can " +
+        "move work under another issue of its own tree. " +
         "If Dispatch refuses a status change with STATUS_WRITE_NOT_PERMITTED, use the authorized person, controller, or daemon. " +
         "On LEGION_LABEL_NOT_PERMITTED, ask a person or the project's proven controller to remove the legion label.",
       arguments: (z) => ({
@@ -297,7 +304,7 @@ export const issueFieldWrites = ({
         expected_sequence: z
           .number({ int: true, min: 1 })
           .describe(
-            "Copy last_seq from your own dispatch api --path /api/v1/issues/<KEY> read. " +
+            "Copy last_seq from your own dispatch api --path '/api/v1/issues/<KEY>?referenced_by_count=none' read. " +
               "If the sequence is already stale, Dispatch changes nothing and returns ISSUE_CHANGED. Read the issue again before retrying. " +
               "With include_children or unlink_children, Dispatch checks the sequence again before each step. " +
               "Omit the sequence when closing an issue: posting reason changes it."

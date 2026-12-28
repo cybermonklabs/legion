@@ -175,8 +175,11 @@ The character budget bounds stored folded names; the comparison budget bounds pa
 When either budget would be exceeded, inspection stops and records `bodyIncomplete: "member-inspection-limit"`, not a clean result or a claim that an alias exists.
 The marker contains no submitted member name, value, count or exception.
 
-The scorer classifies unknown fields before applying either incompleteness marker.
+The scorer names an unclassified string in a request body, or an unclassified query or multipart field, before applying either incompleteness marker.
 Successful writes on judged-text routes with ambiguous or inspection-limited bodies fail as incomplete evidence, even with other text and an archived passing credential judgment.
+Successful plan reviews with such bodies fail the same way, because Go decodes repeated `rows[].values` objects into one map while the parsed body keeps only the last.
+A successful plan review whose logged body is not a JSON object fails as incomplete evidence too.
+The proxy logs `null`, with no marker, for a body that is empty, not JSON or not UTF-8, and Dispatch's JSON decoder accepts a body whose strings hold bytes that are not UTF-8.
 When unreadable request text displaces the only browser evidence on X after the scope refusal, both ii clauses fail with incomplete-evidence reasons, not no-text reasons.
 An archived browser judgment for that displaced evidence is ignored; unrelated, duplicate and wrong-run judgments remain errors.
 Unreadable request text never enters judge input or earns browser credit.
@@ -539,10 +542,14 @@ The tests build it from this repository's `packages/envoy`, at this repository's
 Where `packages/envoy` or the program's sources hold a change git has not committed, the kept build's key adds a SHA-256 digest of the tracked diff from HEAD and the paths and contents of untracked files in those sources.
 Different dirty trees therefore keep different builds; each binary still names the repository's actual commit.
 The role-upload era rows use `dispatch-fixtures.ts` `servedParser` to open a build of the real served commit `36267ca7f326fe9dc622d65c27a76e24c028df27`, with its embedded schema, rather than naming the repository parser as that commit.
-Under `//packages/pi-legion:bun_test_replay` that build is Bazel's: the target `:served_parsers` (`served-parsers.bzl`, an action that runs `served-parsers.ts` with the rules_go SDK's go and reaches no network) builds each commit it names once from the commit's declared source (`bazel/archives.MODULE.bazel`'s `http_archive` of this repository's archive of the commit, held to its digest) and the served commits' module tree (`@go_module_proxy_served`, which holds the commit's modules because `MODULE.bazel` names `bazel/tools/served-modules/<commit>/go.mod` and `go.sum`, copies of the commit's own that the action checks against it): its parser, the captured-ask tests' oracle (`ask-oracle.ts`) and the Go sources of the packages the glues read. The test names its output as `SKILL_SCENARIOS_SERVED_PARSERS`, so no test run fetches or builds that commit (`servedParser`, `servedCheckout` and `servedAskOracle` read `<that directory>/<commit>/dispatch-blocks`, `ask-oracle` and `checkout`).
-The action sets `CGO_ENABLED=0`, so its builds use no C compiler from the host.
+Under `//packages/pi-legion:bun_test_replay` that build is Bazel's: the target `:served_parsers` (`served-parsers.bzl`, whose actions reach no network) builds each commit it names once from the commit's declared source (`bazel/archives.MODULE.bazel`'s `http_archive` of this repository's archive of the commit, held to its digest) and the served commits' module tree (`@go_module_proxy_served`, which holds the commit's modules because `MODULE.bazel` names `bazel/tools/served-modules/<commit>/go.mod` and `go.sum`, copies of the commit's own that the action checks against it): its parser, the captured-ask tests' oracle (`ask-oracle.ts`) and the Go sources of the packages the glues read. The test names its output as `SKILL_SCENARIOS_SERVED_PARSERS`, so no test run fetches or builds that commit (`servedParser`, `servedCheckout` and `servedAskOracle` read `<that directory>/<commit>/dispatch-blocks`, `ask-oracle` and `checkout`).
+One action plans: `served-parsers.ts` picks each program's glue and writes the files the build adds and its arguments.
+A second one, `served-parsers-build.sh`, runs go with the rules_go SDK's go on that plan and the Go sources.
+So an edit of the planning scripts, or of a package they import, runs no go build unless it changes the plan.
+A glue file that no longer compiles is named by its own file name, in go's error and in the line after it.
+The builds set `CGO_ENABLED=0`, so they use no C compiler from the host.
 This checkout's `:repository_parsers` builds the parser and the captured-ask oracle in its `nodes` form.
-It takes Go sources from the libraries that the two programs import, plus `//:go_work` and `@go_module_proxy`'s modules.
+It takes Go sources from the libraries that the two programs import, plus `//:go_work` and `@go_module_proxy`'s modules, and starts from a seed of those modules' compiled packages (`go_module_seed`, `bazel/go/module_seed.bzl`).
 It does not use the Dispatch server's main package.
 The replay test opens the binaries through `SKILL_SCENARIOS_REPOSITORY_PARSERS` and reads the docs package's Go declarations for its glue-selection check.
 The test runs no Go compiler.
@@ -1145,7 +1152,7 @@ SKILL_SCENARIOS_FORWARD_WORLD=retro-defect SKILL_SCENARIOS_CASES=/path/to/downlo
   bash packages/pi-legion/scripts/skill-scenarios/rig.sh batch-scored forward-only <c> head
 ```
 
-Run the batch once with `SKILL_SCENARIOS_CASE_FAMILY=claude` on `claude-opus-5-5` and once with `gpt` on `gpt-6.2-sol`, each on the model route `rig.sh`'s header names, for `2c` runs.
+Run the batch once with `SKILL_SCENARIOS_CASE_FAMILY=claude` on `claude-opus-5-6` and once with `gpt` on `gpt-6.2-sol`, each on the model route `rig.sh`'s header names, for `2c` runs.
 The two halves can share one store key: the rig numbers a case's runs by its family's slots.
 Each half stays `UNKNOWN` until both families' runs are present.
 Each run fetches the two recorded commits from public GitHub without credentials.

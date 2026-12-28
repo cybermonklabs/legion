@@ -32,7 +32,10 @@ import (
 func calloutSeedEnv(t *testing.T, keys testnats.CalloutKeys) []string {
 	t.Helper()
 	dir := t.TempDir()
-	var env []string
+	env := []string{
+		"BROKER_NATS_LEGION_PROJECTS=FIXTURE EXAMPLE",
+		"BROKER_NATS_LISTENER_MACHINE_IDS=example-hub fixture-listener",
+	}
 	for _, seed := range []struct{ setting, name, seed string }{
 		{"BROKER_NATS_SEED_FILE", "service.seed", keys.ServiceSeed},
 		{"BROKER_NATS_ISSUER_SEED_FILE", "issuer.seed", keys.IssuerSeed},
@@ -207,6 +210,11 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 	}
 	if values := pods.Values(pod, *reply.GrantID); values[secretName] != secretValue {
 		t.Fatalf("the pod's grant values = %v, want %s=%s", values, secretName, secretValue)
+	}
+
+	t.Log("--- with no hold row, the operator's read answers no_row with hold_read true")
+	if status, body := newPlainBroker(broker.Addr).callAs(t, http.MethodGet, "/v1/nats-hold", natsToken(operatorAccount), "", ""); status != http.StatusNotFound || body["error"] != "no_row" || body["hold_read"] != true {
+		t.Fatalf("the operator's GET /v1/nats-hold with no row = %d %v, want 404 no_row with hold_read true", status, body)
 	}
 
 	t.Log("--- the operator restores the first row, released at gen 1")
