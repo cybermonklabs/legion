@@ -11,6 +11,7 @@ accounts {
       {"accounts": ["CLIENTS"], "service": "$JS.FC.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.agent.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.dispatch.>"}
+      {"accounts": ["CLIENTS"], "service": "private.*.notifications.dispatch.record.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.github.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.slack.>"}
       {"accounts": ["CLIENTS"], "service": "notifications.legion.wake"}
@@ -101,6 +102,7 @@ accounts {
       {"service": {"account": "JETSTREAM", "subject": "$JS.FC.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.agent.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.dispatch.>"}}
+      {"service": {"account": "JETSTREAM", "subject": "private.*.notifications.dispatch.record.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.github.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.slack.>"}}
       {"service": {"account": "JETSTREAM", "subject": "notifications.legion.wake"}}

@@ -118,6 +118,11 @@ clickhouse_state(
 )
 
 clickhouse_state(
+    name = "state_before_private_records",
+    before = "20261226033946",
+)
+
+clickhouse_state(
     name = "state_ci_wait_volume",
     fill = "//packages/envoy/internal/dispatch/telemetry:testdata/ci-wait-volume/fill.sql",
 )
@@ -192,7 +197,7 @@ clickhouse_state(
     for name, memory, replica, state, shm_mib in [
         ("server", "858993459", "", "", ""),
         ("server_volume", "1717986918", "", "", ""),
-        ("server_claims", "3435973836", "", "", ""),
+        ("server_claims", "3435973836", "", ":state_migrated", ""),
         ("server_migrated", "858993459", "", ":state_migrated", "24"),
         ("server_migrated_in_memory", "858993459", "", ":state_migrated", "24"),
         ("server_volume_migrated", "1717986918", "", ":state_migrated", "48"),
@@ -201,6 +206,7 @@ clickhouse_state(
         ("server_before_starting_state", "858993459", "", ":state_before_starting_state", "24"),
         ("server_before_unknown_intervals", "858993459", "", ":state_before_unknown_intervals", "24"),
         ("server_volume_before_check_attempts", "1717986918", "", ":state_before_check_attempts", "24"),
+        ("server_before_private_records", "858993459", "", ":state_before_private_records", "256"),
         ("replica_1", "858993459", "clickhouse-1", "", ""),
         ("replica_2", "858993459", "clickhouse-2", "", ""),
         ("server_volume_timeline", "1717986918", "", ":state_migrated", "256"),

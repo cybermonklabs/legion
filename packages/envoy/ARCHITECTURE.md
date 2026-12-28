@@ -226,10 +226,21 @@ The three share one module, which pins their dependency versions, and one image;
   The worker silently re-shows the newer one when the tags match.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, each Dispatch process whose roles include `worker` applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.
-  Only `worker` needs the schema login and writes migration versions and each project's visibility, which the public views use to hide private projects' rows.
+  Only `worker` needs the schema login and writes migration versions, project-visibility snapshots and exact public-release proofs for stored private records.
   An `api` process reads the store's views with the URL and read login alone, without a schema login.
+  Public record views and record-derived issue events use one physical-record eligibility rule: canonical public records, or validated private records with their exact publication proof.
+  Stage derivation applies that rule before choosing each run's latest payload, merging launches or calculating intervals, using one audience-aware calculation for authorized and public reads.
+  The heavy rule views carry the audience as a grouping key in one plain calculation, so a bounded refresh computes both arrays without nested parameterized-view analysis.
+  Shared inputs feed both audiences; reader wrappers and stored tuple fields omit the discriminator.
+  Existing bounded refreshes store public visits, intervals and visit-segment cuts separately from authorized arrays; missing public arrays read empty, never as authorized data.
+  Proof insertion marks the affected issue through the existing timeline change source, so a fresh observation can release stored derivatives without another record.
+  Current public-project, repository and check-result gates remain read-time restrictions.
+  A proof certifies only an identity captured before a fresh source visibility read that finds its project public; neither a delayed snapshot insert nor a new record inherits another record's proof.
+  Candidate capture and proof failures leave visibility refresh running, and neither reader role may select the proof table or the internal audience helpers.
   Every other row is the reader's: Redpanda Connect, on the configuration the schema ships, reads the owners' subjects of the bus through a JetStream durable for each stream, and the typed tables keep one row for each event under its owner's id, because the bus delivers at least once.
   The schema is the repository's, forward only, applied once per version, and records each version in `events.legion_schema_versions`.
+  The designated listener migrates the existing notification reader durable additively in place; its create-only ensure never replaces a deployed durable.
+  Private record publication requires compatible deployed readers and the applied typed-view migration, not merely updated declarations.
 
 ### The NATS account layout
 
@@ -342,7 +353,7 @@ The three share one module, which pins their dependency versions, and one image;
   The listener reads that header back only on the three-token agent subject and its own kept, resume and takeover lanes, and takes the stored subject everywhere else, so a publisher's own header proves nothing (`bus.KeepOf`).
   An edge listener's NATS user can publish on those subjects too (`natsgrant`), and so can Dispatch, whose grant builds on the listener's `notifications.>` (`natsgrant.Dispatch`) and which stores a person's message on the three-token agent subject, so the header proves where a message was first published only against publishers that are neither listeners nor Dispatch.
   The header alone stops no copy: where only it takes a copy past the server's max payload, the listener stores the copy without it, with a WARN line and a count.
-  The one exception is a header that a reader could withhold the copy for and that nothing else in the copy stands in for (`bus.OriginNamesMore`): one that names a project or repository that the copy's own role and topic do not, as the private-project rule reads them, or one on the merge-state form, whose repository the edge rule reads from the payload.
+  The one exception is a header that a reader could withhold the copy for and that nothing else in the copy stands in for (`bus.OriginNamesMore`): one that names a project or repository that the copy's own role and topic do not, as the private-project rule reads them, one on the merge-state form, whose repository the edge rule reads from the payload, or a private one, whatever the copy names, since it holds the copy to the rule of a private record.
   The bus decides that, and the private-project rule and the edge rule judge the copy by code of their own, so one test runs both rules over every subject family and refuses a header that the bus would drop and a reader needs.
   For such a header the listener stores no copy, tells the session the message names as its sender, and holds back no message behind it.
   In the same way the relay sends a frame without its scope subject where only that line makes it too large, but it keeps the line for such a header and for a copy stored on a per-session form, so the session gets the too-large notice instead.
@@ -381,7 +392,11 @@ The three share one module, which pins their dependency versions, and one image;
   The relay holds a session by its registration entry in the session registry, which every replica reads through its own watch-fed cache, never by what the replica that took the registration remembers, since one task relays every session consumer of a machine; a credential another replica writes takes effect on a replica once its cache receives it, and the registry is eventually consistent by design rather than fenced to the leader for each frame.
   An entry or a known-session record that records no scope, one an earlier build wrote or rewrote, is held as a private project's the token does not name while such a project exists, so a rolling deploy fails closed rather than open: each carries the time of the write that recorded its credential, which an earlier build's write leaves behind.
   A role claim records its credential only once it lands, on the entry and, for a broker token, on the known-session record, so a stopped session is judged by the token that last claimed with it; both writes land only while the entry carries the admission token and registration time of the claim's own refresh.
-  A registration refused for a private project's topic while the leader confirms the session's interest row missing narrows the entry's projects to those its token names before it answers, so every relay withholds such a project while the hold keeps its topic in the consumer's filter, and an entry it leaves with none reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
+  Three gates decide who gets a private record, each in its own process: an ordinary listener's relay by the session's entry, an edge listener's by its own admission, while that entry names the same projects, and a relay socket by the token that opened it.
+  While the two differ, or name no project, an edge gives every frame of the session back, since a frame it drops never comes again.
+  One function answers all three for a record on a private subject; for a public one each keeps its own rule, since an edge passes only its sessions' own projects and holds no list of private ones.
+  A registration that the session's recorded key or proof allows, and whose token leaves out a project that the entry or an edge's admission names, narrows both once, before its topics are judged, so neither a refusal nor a failure leaves the access of an earlier token in place, whatever the consumer's filter still matches.
+  An entry left with no project reads as one whose scope nothing recorded, never as a token of no project's, which every token is shown; the write lands only while the entry carries the admission token, broker-token mark and projects its first read found, so a registration admitted since, or a role claim's credential naming other projects recorded since, keeps its own token's projects.
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete lands only where the record names its registration's token, so a newer registration keeps its own credential.
   Two Dispatch processes whose roles include `worker` write the bucket at once with no lease; a write that deleted a key reads the private projects again, lists the bucket after that read, and puts each key of that read the bucket lacks, so a project private at a write's last read holds its key once that write and every write that deleted it before that read have ended.
 
@@ -418,6 +433,11 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
   Go code tells a per-session form and its session only through `contracts.PerSessionFormOf`; a statement or configuration that reads one builds its pattern from the form's native prefix, or a test holds its literal to that prefix.
+  Private routing is no `TopicForms` synonym: a session consumer's filter expands canonical record interests statically into their private physical forms, independent of current visibility or authorized projects, and the relay validates the wrapper, inner record subject and carried project, issue and type before enforcing the per-message private-project gate.
+  A record on a private subject needs no listing: its validated lane names the project, whether or not the private-project listing does, and the three gates above judge it by the session's projects.
+  A copy that was first published on a private subject is judged as that record, whatever subject it arrives on.
+  The relay names no private origin to an edge listener's socket, which judges such a copy by the project that the record carries.
+  An aggregate listener durable filters on the narrow private record family because the declared stream subjects hold it, and acknowledges private-prefixed copies with no fan-out.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.
 

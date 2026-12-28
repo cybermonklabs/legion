@@ -113,13 +113,15 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 	}
 
 	type storedRow struct {
-		Project      string           `json:"project"`
-		IssueKey     string           `json:"issue_key"`
-		Visits       []map[string]any `json:"visits"`
-		Segments     []map[string]any `json:"segments"`
-		Life         map[string]any   `json:"life"`
-		PullRequests []map[string]any `json:"pull_requests"`
-		ComputedAt   string           `json:"computed_at"`
+		Project        string           `json:"project"`
+		IssueKey       string           `json:"issue_key"`
+		Visits         []map[string]any `json:"visits"`
+		Segments       []map[string]any `json:"segments"`
+		PublicVisits   []map[string]any `json:"public_visits"`
+		PublicSegments []map[string]any `json:"public_segments"`
+		Life           map[string]any   `json:"life"`
+		PullRequests   []map[string]any `json:"pull_requests"`
+		ComputedAt     string           `json:"computed_at"`
 	}
 	rows := []storedRow{
 		{Project: readsProject, IssueKey: "DR-1", ComputedAt: at("12-15 11:00"),
@@ -164,6 +166,7 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 	}
 	var stored strings.Builder
 	for _, row := range rows {
+		row.PublicVisits, row.PublicSegments = row.Visits, row.Segments
 		line, err := json.Marshal(row)
 		if err != nil {
 			t.Fatal(err)
@@ -171,7 +174,7 @@ func readsStore(t *testing.T) (*telemetrytest.Store, *telemetry.Reader) {
 		stored.Write(line)
 		stored.WriteByte('\n')
 	}
-	exec("INSERT INTO events.issue_timeline_rows (project, issue_key, visits, segments, life, pull_requests, computed_at) FORMAT JSONEachRow\n" + stored.String())
+	exec("INSERT INTO events.issue_timeline_rows (project, issue_key, visits, segments, public_visits, public_segments, life, pull_requests, computed_at) FORMAT JSONEachRow\n" + stored.String())
 
 	// Each run attempt's rows: its repository, id, attempt, action (with its rank), conclusion,
 	// workflow, event, start and end.
