@@ -17,14 +17,14 @@ import {
   timingFileWithoutProject,
   verifiedGithubSpecs,
 } from "./configurations";
-import { previousPgTemplateVariable } from "./cross-build-channel";
+import { supervisedStackVariable } from "./cross-build-channel";
 import { expectTimeout } from "./expect-timeout";
 import { baseUrlOf } from "./harness-ports";
 import { binaryB, harnessProcessCount } from "./harness-processes";
 import { harnessSignIn } from "./harness-signin";
 import { measuring } from "./measure";
 import { plainHttpHost, plainHttpOrigin } from "./plain-http-origin";
-import { stubOrigin } from "./stub/origin";
+import { stubListening, stubOrigin } from "./stub/origin";
 import { stubSelection } from "./stub/selection";
 
 const plainHttpSpecs = /\/plain-http-origin\.e2e\.ts$/;
@@ -396,7 +396,7 @@ function shardWeightsFile(): string | undefined {
 }
 
 export default defineConfig({
-  build: process.env[previousPgTemplateVariable]
+  build: process.env[supervisedStackVariable]
     ? { external: ["**/packages/contracts/dist/**"] }
     : undefined,
   captureGitInfo: { commit: false, diff: false },
@@ -463,10 +463,9 @@ export default defineConfig({
       : {
           command: "bun e2e/stub/static-server.ts",
           cwd: fileURLToPath(new URL("..", import.meta.url)),
-          reuseExistingServer: false,
           stdout: "pipe",
           timeout: 60_000,
-          url: `${stubOrigin()}/index.html`,
+          wait: { stdout: stubListening },
         },
   projects: heldFromHostNetwork(
     harnessProcessCount === 2
