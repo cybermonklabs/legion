@@ -54,7 +54,9 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 	if slices.Contains(readsOfANamedNode, mount.name()) && want.Status == http.StatusOK {
 		if issue, ok := backlinks(kind.id); ok && issue.Status == http.StatusNotFound {
 			missing := want.reply().refusedAs(callerReply{status: http.StatusNotFound, code: mount.codeName(apicode.NotFound)})
-			missing.cacheControl = ""
+			if want.NamedCaller == "" {
+				missing.cacheControl = ""
+			}
 			return decisionNodeHidden, missing, true
 		}
 	}
