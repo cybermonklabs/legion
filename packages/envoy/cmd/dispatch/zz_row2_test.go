@@ -16,9 +16,15 @@ import (
 
 func TestZZTesterLostRowForms(t *testing.T) {
 	database, corpus := seedV1Lists(t, issuelistseed.Production)
-	writeV1Priority(t, database, "zz-every")
-	execV1(t, database, "every issue advances it", `insert into priority_members (priority_id, issue_key, own, inherited, project_key, status, closed_at, claimed, last_seq, last_event_at, last_event_at_seq, rank, created_at)
-		select 'zz-every', key, true, false, project_key, status, closed_at, claimed_by is not null, last_seq, last_event_at, last_event_at_seq, rank, created_at from issues`)
+	var every []string
+	if err := database.Pool.QueryRow(t.Context(), `select array_agg(key) from issues`).Scan(&every); err != nil {
+		t.Fatal(err)
+	}
+	writeV1Priority(t, database, "zz-every", every...)
+	var members int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from priority_members where priority_id = 'zz-every' and own`).Scan(&members); err != nil || members != len(every) {
+		t.Fatalf("zz-every has %d members of %d: %v", members, len(every), err)
+	}
 	execV1(t, database, "analyze", `analyze`)
 	roster := startV1Roster(t, v1SessionRoutes(t, database))
 	pair := startV1ListPair(t, database.Pool.Config().ConnString(), os.Getenv(v1CompareBaseServerEnv), roster, corpus.PinnedBy)
@@ -61,7 +67,13 @@ func TestZZTesterLostRowForms(t *testing.T) {
 			for _, q := range []string{filter, page} {
 				head, base := read(pair.head, q), read(pair.base, q)
 				if head.status != 200 || !bytes.Equal(head.body, base.body) {
-					t.Errorf("%s: differs once the row is back", q)
+					at := 0
+					for at < min(len(head.body), len(base.body)) && head.body[at] == base.body[at] {
+						at++
+					}
+					t.Errorf("%s: differs once the row is back, at byte %d: head %q, base %q", q, at, head.body[max(0, at-80):min(len(head.body), at+80)], base.body[max(0, at-80):min(len(base.body), at+80)])
+				} else {
+					fmt.Printf("ZL with the row back, %s: the same %d bytes\n", q, len(head.body))
 				}
 			}
 			var value string
@@ -74,8 +86,8 @@ func TestZZTesterLostRowForms(t *testing.T) {
 				head, base := read(pair.head, q), read(pair.base, q)
 				same := head.status == base.status && head.cut == nil && base.cut == nil && bytes.Equal(head.body, base.body)
 				fmt.Printf("ZL at a cut, %s lost, %s: base %d %d bytes, head %d %d bytes, holds it: %v, same %v\n", key, q, base.status, len(base.body), head.status, len(head.body), bytes.Contains(head.body, []byte(`"key":"`+key+`"`)), same)
-				if !same {
-					t.Errorf("%s: differs at a cut", q)
+				if !same || len(head.body) < 1000 {
+					t.Errorf("%s: differs at a cut, or lists nothing there", q)
 				}
 			}
 			give()
