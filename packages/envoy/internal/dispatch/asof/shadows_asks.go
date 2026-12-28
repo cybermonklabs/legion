@@ -1,6 +1,9 @@
 package asof
 
-import "slices"
+import (
+	"slices"
+	"sync/atomic"
+)
 
 var askStateTypes = []string{
 	"ask.opened", "ask.answered", "ask.edited", "ask.resolved",
@@ -43,10 +46,21 @@ func AskCandidatesSince(cut, since, scope string) string {
 
 const askCandidateMargin = `interval '1 hour'`
 
+// ZZAskLookup is the trial's switch: 0 joins both tables, 1 looks a document up for its ask, 2 its issue too.
+var ZZAskLookup atomic.Int32
+
 func askCandidates(cut, scope string) string {
+	issue := `left join public.issues i on i.key = a.issue_key`
+	document := `left join public.artifacts ar on ar.id = a.artifact_id`
+	if ZZAskLookup.Load() > 0 {
+		document = `left join lateral (select d.project_key, d.session_id from public.artifacts d where d.id = a.artifact_id offset 0) ar on true`
+	}
+	if ZZAskLookup.Load() > 1 {
+		issue = `left join lateral (select d.project_key from public.issues d where d.key = a.issue_key offset 0) i on true`
+	}
 	return `select a.id from public.asks a
-		left join public.issues i on i.key = a.issue_key
-		left join public.artifacts ar on ar.id = a.artifact_id
+		` + issue + `
+		` + document + `
 		where ` + scope + `
 			and a.created_at <= ` + cut + ` + ` + askCandidateMargin
 }
