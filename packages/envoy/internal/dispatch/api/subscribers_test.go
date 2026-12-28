@@ -47,6 +47,8 @@ type fakeListener struct {
 	requests        []string
 	// refuseList, when set, answers a list read (its path: /v1/interests/ or /v1/sessions) in
 	refuseList func(w http.ResponseWriter, path string) bool
+	// lacks, when set, says which subjects' reads of one session's interests answer 404.
+	lacks func(subject string) bool
 }
 
 type unsubscribeCall struct {
@@ -135,7 +137,7 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			return
 		}
 		topics, ok := state.interests[sessionID]
-		if !ok {
+		if !ok || (state.lacks != nil && state.lacks(subject)) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -927,6 +929,31 @@ func TestUnsubscribeIssueSessionReportsNotFoundWhenNotSubscribed(t *testing.T) {
 	response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, "alice")
 	if response.Code != http.StatusNotFound || !strings.Contains(response.Body.String(), `"code":"SUBSCRIBER_NOT_FOUND"`) {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+}
+
+// A removal reads the session's interests once for each of the issue's two subjects. When one of
+// the reads answers 404, the removal still removes the topic the other read found and answers 204,
+// not SUBSCRIBER_NOT_FOUND, whichever of the two it was.
+func TestARemovalActsOnTheTopicOneReadFoundWhenTheOtherAnswersNotFound(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	key := createTestIssue(t, newSubscribersHandler(t, database, ""), "TEST", "Issue")
+	bases := issueSubscriberBases("TEST", key)
+	for index, found := range bases {
+		topic, lacking := found+".>", bases[1-index]+subscriberSubjectSuffix
+		envoyURL, listener := newFakeListener(t, map[string][]string{"follower": {topic}}, nil)
+		listener.lacks = func(subject string) bool { return subject == lacking }
+
+		response := dispatchRequest(t, newSubscribersHandler(t, database, envoyURL), http.MethodDelete,
+			"/api/v1/issues/"+key+"/subscribers/follower", nil, "alice")
+		if response.Code != http.StatusNoContent {
+			t.Errorf("removing a follower of %s while the read of %s answers 404: status=%d body=%s, want 204",
+				topic, lacking, response.Code, response.Body.String())
+		}
+		if calls := listener.unsubscribeCalls(); len(calls) != 1 || !slices.Equal(calls[0].topics, []string{topic}) {
+			t.Errorf("removing a follower of %s while the read of %s answers 404 unsubscribed %+v, want that one topic", topic, lacking, calls)
+		}
 	}
 }
 
