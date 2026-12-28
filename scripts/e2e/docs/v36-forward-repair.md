@@ -15,7 +15,7 @@ bash scripts/e2e/v36-forward-repair.sh --old-commit 6ca8f1c4 --repair-commit 8b1
 ```
 
 Tools: `bash`, `git`, `go`, `jq`, `curl`, `tmux`, `python3`, `bun`, `sha256sum`, `tar`, `find`, `awk`, `basename`, `cat`, `chmod`, `cp`, `cut`, `date`, `dirname`, `env`, `grep`, `head`, `id`, `mkdir`, `mktemp`, `mv`, `od`, `paste`, `pgrep`, `ps`, `rm`, `sed`, `seq`, `sh`, `sleep`, `sort`, `stat`, `tail`, `tee`, `touch`, `tr`, `wc`, `xargs`.
-Cases: `contracts`, `normal-start`, `released-control`, `preserve`, `stopped-claim`, `census`, `already-applied`, `old-writer`, `interrupt`, `downgrade-refused`.
+Cases: `contracts`, `normal-start`, `released-control`, `preserve`, `stopped-claim`, `census`, `already-applied`, `old-writer`, `interrupt`, `downgrade-refused`, `old-clients`.
 
 The driver prints one line for each case it ran, `PASS`, `FAIL` or `UNKNOWN`, then the case and the reason.
 It exits 0 only when every selected case passed, 1 when any case failed or is UNKNOWN, and 2 for a usage error.
@@ -418,6 +418,13 @@ A case fails when any check fails, and is UNKNOWN when none fails but one is UNK
   On one copy with no pause, `legion store retire-writer` and then `legion store downgrade --to 6ca8f1c4` must exit 0 with status `downgraded` (`control-downgrades`), which shows the command can succeed here.
   On a second copy the repair opens a new operator pause (`legion project pause`) and stops; the same two commands then run, and the downgrade must exit 2 with status `refused`, naming the open pause that holds the controller (`downgrade-refuses`, `packages/daemon/internal/store/upgrade_inverse.go:285-290`), and the logical dump, the version rows and the leader epochs must be unchanged (`downgrade-writes-nothing`).
   Expected on the bare candidate (`loss`): FAIL, as it has no `retire-writer` and no `downgrade`.
+
+- `old-clients` ([`lib/v36-case-old-clients.sh`](lib/v36-case-old-clients.md); needs `--workflow`)
+
+  In a second workflow world of `--repair-commit` (Dispatch, the Envoy listener, NATS, the fake broker and the GitHub fixture, built once by `workflow_rollout_build`; Dispatch on a fresh database), the unchanged `--old-commit` daemon opens a step on `OLDC-1` and its implementer reports through `POST /legion/v1/handoff/complete`.
+  It passes when the rollout's Dispatch holds the daemon's keyed `implement` handoff (author `legion-daemon:OLDC`, the claim's session as `step_session`, the report as body), the old commit's `@sjawhar/pi-envoy` registers on the rollout's listener with consumer delivery, holds its claim's role and receives a message on that role's lane, and the rollout refuses a `@sjawhar/pi-envoy` 14.0.2 registration that asks for no consumer (`409 not_requested`).
+  Its controls: the report judge says false on the read taken before the report, and the client judge says false on the refused registration.
+  Expected on the bare candidate: the same checks, run against Dispatch and the listener of the bare candidate.
 
 ## Evidence
 
