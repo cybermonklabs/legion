@@ -421,10 +421,11 @@ func (s *service) storeCopy(r nativeclient.Role, body, origin string, push bool)
 }
 
 func (s *service) push(r nativeclient.Role) {
+	l := s.leaseOf(r)
 	s.mu.Lock()
-	l, c := s.leases[r], s.conn
+	c := s.conn
 	s.mu.Unlock()
-	if l == nil || l.free || l.session != mySession {
+	if l.free || l.session != mySession {
 		return
 	}
 	raw := must(native.EncodeRolePush(native.RolePush{Role: r.Name, HolderEpoch: l.epoch}))
