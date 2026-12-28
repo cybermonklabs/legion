@@ -25,7 +25,7 @@ def _listing(ctx, name, files):
     return listing
 
 def _build_resources(_os, _inputs_size):
-    return {"cpu": 2, "memory": 2000}
+    return {"cpu": 1, "memory": 2000}
 
 def _parsers_actions(ctx, plans, plan_files, builds, build_files, go_srcs, mnemonic):
     planned = ctx.files.srcs + ctx.files._install_inputs + go_srcs

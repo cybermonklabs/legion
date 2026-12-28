@@ -16,61 +16,18 @@ Two things follow from that:
 The repository rule has no label as an attribute: bazel-diff follows one of the main repository. No
 target's hash holds this file, so an edit of it selects every target (ci-selection-inputs.py names it),
 and it loads no other file, whose edit nothing would see.
-
-The program does not depend on the fault that a control plants (//bazel/control), but its binary names
-the output directory it is built in. lint_program builds it once for all controls, so the lint of a
-package that a control does not change has one key in all of them (.bazelrc, experimental_output_paths).
 """
 
-def _without_control_impl(_settings, _attr):
-    return {
-        "//bazel/control:library": "",
-        "//bazel/control:patch": Label("//bazel/control:no_patch"),
-    }
-
-_without_control = transition(
-    implementation = _without_control_impl,
-    inputs = [],
-    outputs = [
-        "//bazel/control:library",
-        "//bazel/control:patch",
-    ],
-)
-
-def _lint_program_impl(ctx):
-    program = ctx.attr.program[0][DefaultInfo]
-    if not program.files_to_run.executable:
-        # The program's own packages, which nothing lints: rules_go gives them no program.
-        return [DefaultInfo()]
-    executable = ctx.actions.declare_file("%s_/%s" % (ctx.label.name, program.files_to_run.executable.basename))
-    ctx.actions.symlink(output = executable, target_file = program.files_to_run.executable, is_executable = True)
-    return [DefaultInfo(
-        files = depset([executable]),
-        executable = executable,
-        runfiles = program.default_runfiles.merge(ctx.runfiles(files = [executable])),
-    )]
-
-lint_program = rule(
-    implementation = _lint_program_impl,
-    attrs = {"program": attr.label(cfg = _without_control, mandatory = True)},
-    doc = "The lint program, built outside every control.",
-)
-
 _BUILD = """\
-load("{rules}", "lint_program")
-
-lint_program(
+alias(
     name = "nogo",
-    program = "{program}",
+    actual = "{program}",
     visibility = ["//visibility:public"],
 )
 """
 
 def _lint_repository_impl(rctx):
-    rctx.file("BUILD.bazel", _BUILD.format(
-        program = Label("//bazel/go:nogo"),
-        rules = Label("//bazel/go:lint_repository.bzl"),
-    ))
+    rctx.file("BUILD.bazel", _BUILD.format(program = Label("//bazel/go:nogo")))
 
 lint_repository = repository_rule(
     implementation = _lint_repository_impl,
