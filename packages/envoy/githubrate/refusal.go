@@ -241,5 +241,5 @@ func (r *AnswerReading) Class() (class string, gap bool) {
 		}
 		return "", r.status == http.StatusOK
 	}
-	return r.result.kind.RefusalClass(), !r.result.inspected
+	return r.result.kind.RefusalClass(), false
 }
