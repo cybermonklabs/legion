@@ -6906,7 +6906,7 @@ describe("envoy OMP extension", () => {
     const client = join(dir, "agent-secrets");
     writeFileSync(
       client,
-      '#!/bin/sh\nwhile [ "$1" != "--" ]; do shift; done\nshift\nLEGION_SLACK_BOT_TOKEN=xoxb-granted exec "$@"\n'
+      '#!/bin/sh\nvariable=$(echo "$1" | cut -d= -f2)\nwhile [ "$1" != "--" ]; do shift; done\nshift\nexec env "$variable=xoxb-granted" "$@"\n'
     );
     chmodSync(client, 0o755);
     const posts: { authorization: string | null; body: unknown }[] = [];
@@ -6923,6 +6923,8 @@ describe("envoy OMP extension", () => {
     });
     process.env.PATH = `${dir}${delimiter}${process.env.PATH ?? ""}`;
     process.env.SLACK_POST_API_URL = `http://127.0.0.1:${slack.port}/api`;
+    const secretName = process.env.SLACK_POST_SECRET_NAME;
+    process.env.SLACK_POST_SECRET_NAME = "ACME_SLACK_BOT_TOKEN";
     globalThis.fetch = standInFetch(async (input, init) =>
       responseWithRegistration(input, init, {})
     );
@@ -6940,6 +6942,8 @@ describe("envoy OMP extension", () => {
       stop() {
         slack.stop(true);
         delete process.env.SLACK_POST_API_URL;
+        if (secretName === undefined) delete process.env.SLACK_POST_SECRET_NAME;
+        else process.env.SLACK_POST_SECRET_NAME = secretName;
         rmSync(dir, { recursive: true, force: true });
       },
     };

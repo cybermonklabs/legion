@@ -1,6 +1,6 @@
 # Legion's event store in ClickHouse
 
-Dispatch's server applies the store's migrations (`schema/`) in the background when `DISPATCH_CLICKHOUSE_URL` is set: a step-off server once its Postgres migrations have run, a step-on server once its readiness gate has opened.
+Each Dispatch server process whose roles include `worker` applies the store's migrations (`schema/`) in the background when `DISPATCH_CLICKHOUSE_URL` is set: a step-off process once its Postgres migrations have run, a step-on process once its readiness gate has opened.
 `envoy-dispatch migrate` does not apply them, and no ClickHouse fact is a readiness prerequisite.
 The reader, Redpanda Connect, reads the bus and inserts each message into `events.bus_in`, whose materialized view writes it into `events.bus`.
 It drops, before the insert, each copy a writer stores for one session on Dispatch's form (`notifications.dispatch.agent.`) or the merge-state form (`notifications.github._._.merge_state.`), which its durable's filters take, so the store counts each event from its owners' subjects alone; `infra/eventstore` renders the same configuration for a deployed store.
@@ -1644,6 +1644,8 @@ It reads `events.timeline_changes`, a log of each insert of a new event of an is
 An issue is stale when a row of the log from the mark on is later than 10 seconds before its stored row was computed (the margin covers an insert that landed while the refresh read), or it has no stored row; only those issues' stored rows are read, by key.
 The refresh takes the stale issues in the order of their first stale row, the first 250, and moves the mark to the next stale issue's first stale row, or, where none is left, to 10 seconds before now; a refresh that finds no stale issue stores nothing.
 Each stale issue gets a row, empty where a live view gives it nothing, so no issue stays stale.
+A migration that changes the type of a stored column that a refreshable view fills, such as `visits`, and only then replaces the view leaves a moment between the two statements: a refresh that runs there fails with `TYPE_MISMATCH` and stores nothing, and the next ones after the view is replaced catch up, because the mark has not moved.
+The migration runner does not guard that moment, so the test of such a migration has to run the refresh between the two statements and show four things: the refresh fails with `TYPE_MISMATCH`, the mark does not advance, the migration's next statement succeeds, and the refreshes after it succeed and catch up.
 
 In the Replicated events database one replica runs each refresh and reads its own copy of each input, so a change whose rows reached that replica more than 10 seconds late (a replica restarted, a fetch stalled, two replicas' clocks apart) is read by no refresh.
 Every 10 minutes the reconcile (`events.timeline_changes_reconcile`) writes a row of the log again, at its own time and `reconciled` 1, for each issue with a change 10 to 25 minutes old, and the next refresh computes that issue again from what the replica holds by then; a reconciled row is never reconciled again, so each change is reconciled once or twice, the last time 15 to 25 minutes after it.
@@ -1688,6 +1690,10 @@ After Dispatch applies migration `20261222030200_tree_facts`, an agent fills the
 
 `TestTheTimelineReadsOneIssueInUnderASecond` holds one issue's timeline (`events.issue_timeline`) to INFRA-979 R6's bound, 1 s for one issue, each live per-issue view to `legion_dispatch_reader`'s limits, and each window view over a whole project to those limits and R6's 10 s, on the store the test fills and names.
 **R6's one issue's timeline is `events.issue_timeline`**: a reader of R6 reads no live per-issue view, and R6 does not bound them.
+`legion_dispatch_reader`'s 5 s are elapsed time, so other work on the machine stretches a read towards them.
+Where Bazel runs the tests on its own machine, such as a CI leg or a developer's machine, it therefore runs the targets of `_RUNS_ALONE` (this package's `BUILD.bazel`) with no other test beside them: a live read of theirs as that login takes about 1 s or more on a calm machine.
+`telemetry_containers_10_test` is in that list because its cases run two or three live reads at once.
+On a remote executor the tags of that list hold nothing back (`bazel/remote/README.md`).
 
 The migration fills none of the timeline's tables from rows already stored: one-time data work is an agent's task. (It copies `events.project_visibility`'s stored rows into `events.project_visibility_ranked`, so that which projects are public does not change at the migration.)
 After Dispatch applies the migration to a store that already holds events, an agent runs these once; each insert also marks every issue it reaches as changed, so the next refresh stores every issue:

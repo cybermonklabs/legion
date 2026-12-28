@@ -1068,6 +1068,11 @@ while `HostPermissions`, `SessionPermissions` and `DaemonPermissions` gain nothi
 rendered users of every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user
 and replaces such a hub's VM once, and a hub with none of them keeps its VM. A clustered hub
 reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+The release that grants Dispatch its reply prefix adds the subscribe
+`_INBOX_envoy.dispatch.<machine id>.>` (`natsgrant.DispatchReplyPrefix`) to `DispatchPermissions`
+alone; it changes the rendered user of every hub with a `dispatchMachineId` user and replaces such
+a hub's VM once, with the outage below, and a hub without one keeps its VM. A clustered hub reloads
+its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
@@ -1765,9 +1770,10 @@ without a callout: the 2-minute default capped at `routeMaxPingInterval`, 30 s
 (`const.go:123`; a route falls back to the top-level value, `client.go:5983-5986`). Only client
 connections get the 20 s ping. Without a callout the cluster block is as it was. `gcp:NatsHub` and
 the AWS service run one server each, with no routes. `gcp/clusteredhub_ping_live_test.go` runs two
-servers on the rendered configuration, the route through a proxy limited to 0.4 MB/s: with the pin,
-a 40 MB burst does not close the route as stale within 60 s of the burst's start, and without it
-the top-level 20 s ping does, within 60.5 s of the moment the sending server has queued the burst.
+servers on the rendered configuration, the route through a proxy limited to 0.4 MB/s, and gives the
+sending server a top-level ping of 1 s and `ping_max` 3: with the pin, a 4 MiB burst crosses before a
+server closes the route as stale, and without it a server closes the route while a 32 MiB burst,
+which needs 84 s, is still crossing.
 
 The session listener's `/v1` on 9020 is the second port a policy guards. Declared as
 `tailnet.listener` with no `clientNamespaces`, that listener carries

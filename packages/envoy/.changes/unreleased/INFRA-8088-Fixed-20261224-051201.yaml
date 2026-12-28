@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  TestApplyReportsInterruptedWrites runs its three rows on one cleared NATS cluster instead of
-  starting one for each row. The shared topology clusters delete a stream with one request and
-  confirm its removal before the name is made again, and each row of the declared-topology test
-  checks the whole topology after it puts its store back, so a leftover fails the row that left it.
-time: 2026-12-24T05:12:01Z
-custom:
-  Issue: INFRA-8088

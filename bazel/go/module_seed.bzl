@@ -111,7 +111,7 @@ echo "go_module_seed: $(find "$out" -type f | wc -l) files, $(du -sm -- "$out" |
 """
 
 def _resources(_os, _inputs_size):
-    return {"cpu": 4, "memory": 4000}
+    return {"cpu": 1, "memory": 4000}
 
 def _go_module_seed_impl(ctx):
     packages = {}

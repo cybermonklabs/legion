@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -209,6 +210,15 @@ func controllerSpawns(rt *fake.Runtime, token claim.Token) int {
 	return spawns
 }
 
+func sendKeeperTick(t *testing.T, ticks chan<- time.Time) {
+	t.Helper()
+	select {
+	case ticks <- time.Now():
+	case <-testwait.Context(t).Done():
+		t.Fatal("the controller keeper's loop took no tick before the wait for it ended")
+	}
+}
+
 func awaitSweeps(t *testing.T, rt *fake.Runtime, sweeps int) {
 	t.Helper()
 	swept := func() int {
@@ -305,7 +315,8 @@ func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) 
 	cfg := testConfig(t)
 	cfg.ControllerLaunch = config.ControllerLaunchDaemon
 	rt := fake.NewRuntime()
-	o := fakeRuntime(rt, &built{})
+	var record built
+	o := fakeRuntime(rt, &record)
 	o.orphanSweep = 50 * time.Millisecond
 	d := startDaemon(t, cfg, o)
 	project, err := claim.ProjectToken(cfg.Project)
@@ -320,11 +331,27 @@ func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) 
 	d.stop()
 
 	rebindHeldPorts(t, &cfg)
+	ticks := make(chan time.Time)
+	o.keeperTicks = ticks
 	d = startDaemon(t, cfg, o)
 	testwait.Eventually(t, "the restarted daemon to supervise its controller's claim", func() bool {
 		return claimHeldIn(d.claim(token), supervise.StateLaunching, d.stored(token))
 	})
-	awaitSweeps(t, rt, 5)
+	record.mu.Lock()
+	listener := record.conns.(*stream.Listener)
+	record.mu.Unlock()
+	drain := func() {
+		t.Helper()
+		testwait.Receive(t, "the controller's machine to decide every event posted to it", listener.Drain(token))
+	}
+	for range 5 {
+		awaitSweeps(t, rt, 1)
+		sendKeeperTick(t, ticks)
+	}
+	drain()
+	sendKeeperTick(t, ticks)
+	sendKeeperTick(t, ticks)
+	drain()
 	if spawns := controllerSpawns(rt, token); spawns != 1 {
 		t.Fatalf("the controller was spawned %d times across the restart, want once", spawns)
 	}
