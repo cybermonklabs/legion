@@ -161,6 +161,12 @@ func TestTheContentCutoverCensusMatchesTheMainBuildBesideAHiddenProject(t *testi
 	seeds.checkout.requireTree(t, seeds.head, "after the content comparison")
 }
 
+// TestTheContentCutoverCensusAsksEachMountedRouteOnTheDayOfTheRelease makes the census for the release day's own run,
+// since a test belongs to one Bazel target.
+func TestTheContentCutoverCensusAsksEachMountedRouteOnTheDayOfTheRelease(t *testing.T) {
+	storetest.OpenBuilt(t, contentCutoverCensus(t).built).Pool.Close()
+}
+
 // TestTheContentCutoverMatchesTheMainBuildOnTheDayOfTheRelease compares the two builds on the database that a release
 // meets: rows at the main build's own schema, which the candidate migrates and which have no keys while the key fill
 // waits for an operator. Row security is off, and no project can be private then.
