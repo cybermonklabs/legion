@@ -534,12 +534,14 @@ func TestAShiftFollowsAlsoWhenItsFirstPassIsLong(t *testing.T) {
 	require.Equal(t, p.epoch, p.claim(t, "ses_holder", acme, &acme).HolderEpoch, p.logs.String())
 }
 
+var loseOne = map[string]func(p *heldPass){
+	"the calls":  func(p *heldPass) { p.calls.Close() },
+	"the stores": func(p *heldPass) { p.first.Close() },
+}
+
 func TestAFirstPassEndsWithTheConnectionsThatServedBeside(t *testing.T) {
 	t.Parallel()
-	for name, lose := range map[string]func(p *heldPass){
-		"the calls":  func(p *heldPass) { p.calls.Close() },
-		"the stores": func(p *heldPass) { p.first.Close() },
-	} {
+	for name, lose := range loseOne {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p := startHeldPass(t, 16*time.Second)
@@ -559,15 +561,20 @@ func TestAFirstPassEndsWithTheConnectionsThatServedBeside(t *testing.T) {
 	}
 }
 
-func TestNobodyWaitsForAPassAfterTheCallsWereLost(t *testing.T) {
+func TestNobodyWaitsForAPassAfterAConnectionWasLost(t *testing.T) {
 	t.Parallel()
-	p := startHeldPass(t, time.Hour)
-	lost := time.Now()
-	p.calls.Close()
-	awaitReady(t, p.base, http.StatusOK)
-	require.Less(t, time.Since(lost), firstPass/2, "the callers waited until the pass of the next shift was cut")
-	close(p.open)
-	require.Equal(t, p.epoch, p.holds(t, "ses_holder"), p.logs.String())
+	for name, lose := range loseOne {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			p := startHeldPass(t, time.Hour)
+			lost := time.Now()
+			lose(p)
+			awaitReady(t, p.base, http.StatusOK)
+			require.Equal(t, p.epoch, p.holds(t, "ses_holder"), p.logs.String())
+			require.Less(t, time.Since(lost), firstPass/2, "the callers waited until the pass of the next shift was cut")
+			close(p.open)
+		})
+	}
 }
 
 func TestCallsAreAnsweredWhereTheNextShiftHasNoStores(t *testing.T) {

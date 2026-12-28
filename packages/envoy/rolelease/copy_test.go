@@ -23,9 +23,13 @@ var (
 	fromOperator = rolelease.Sender{Kind: rolelease.CallerOperator, Principal: "sam"}
 )
 
+func answers(known map[string]rolelease.Answer) rolelease.Public {
+	return func(project string) rolelease.Answer { return known[project] }
+}
+
 func message(from rolelease.Sender, projects ...string) rolelease.Message {
 	return rolelease.Message{
-		To: architect, From: from, ID: "m1", Origin: origin, Mentions: rolelease.Mentions{Projects: projects, Placed: true},
+		To: architect, Public: answers(nil), From: from, ID: "m1", Origin: origin, Mentions: rolelease.Mentions{Projects: projects, Placed: true},
 		NoticeID: nonce, NoticeEventID: event, DaemonLane: "notifications.legion.ACME.reports",
 	}
 }
@@ -68,9 +72,18 @@ func TestWhatACopyKeeps(t *testing.T) {
 	outside := message(fromSession)
 	outside.To = rolelease.Role{Project: "_", Name: "reviewer"}
 	open, openOperator := message(fromSession), message(rolelease.Sender{Kind: rolelease.CallerOperator, Principal: "sam", Session: "s7"})
-	open.Public, openOperator.Public = rolelease.Yes, rolelease.Yes
+	open.Public = answers(map[string]rolelease.Answer{"ACME": rolelease.Yes})
+	openOperator.Public = open.Public
 	private := message(fromSession)
-	private.Public = rolelease.No
+	private.Public = answers(map[string]rolelease.Answer{"ACME": rolelease.No})
+	toNoSession := func(from rolelease.Sender) rolelease.Message {
+		m := message(from)
+		m.Public = func(project string) rolelease.Answer {
+			t.Errorf("a message of %+v waits for an answer about %s", from, project)
+			return rolelease.Unknown
+		}
+		return m
+	}
 	operatorFor := fromOperator
 	operatorFor.Session = "s7"
 	for _, row := range []struct {
@@ -85,9 +98,9 @@ func TestWhatACopyKeeps(t *testing.T) {
 		{"one to a role of a public project", open, []string{"ACME"}, "notifications.envoy.notice._.s9"},
 		{"an operator's for a session, to one of a public project", openOperator, []string{"ACME"}, "notifications.envoy.notice._.s7"},
 		{"one to a role of a private project", private, []string{"ACME"}, "notifications.envoy.notice.ACME.s9"},
-		{"Dispatch's", message(fromDispatch), []string{"ACME"}, "notifications.envoy.kept.expired.legion-acme-acme-12-architect"},
-		{"a daemon's", message(fromDaemon), []string{"ACME"}, "notifications.legion.ACME.reports"},
-		{"an operator's", message(fromOperator), []string{"ACME"}, ""},
+		{"Dispatch's", toNoSession(fromDispatch), []string{"ACME"}, "notifications.envoy.kept.expired.legion-acme-acme-12-architect"},
+		{"a daemon's", toNoSession(fromDaemon), []string{"ACME"}, "notifications.legion.ACME.reports"},
+		{"an operator's", toNoSession(fromOperator), []string{"ACME"}, ""},
 		{"an operator's for a session", message(operatorFor), []string{"ACME"}, "notifications.envoy.notice.ACME.s7"},
 	} {
 		c, err := rolelease.NewCopy(row.m)
@@ -143,9 +156,6 @@ func TestCopiesAreReadWholeOrNotAtAll(t *testing.T) {
 }
 
 func TestWhoSeesACopy(t *testing.T) {
-	answers := func(known map[string]rolelease.Answer) rolelease.Public {
-		return func(project string) rolelease.Answer { return known[project] }
-	}
 	service := rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch", SeesAll: true}
 	for _, row := range []struct {
 		what   string
