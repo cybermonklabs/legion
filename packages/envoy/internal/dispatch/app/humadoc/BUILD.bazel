@@ -6,6 +6,7 @@ go_library(
         "against.go",
         "humadoc.go",
         "join.go",
+        "key_order.go",
         "places.go",
         "sets.go",
     ],

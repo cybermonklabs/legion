@@ -1,8 +1,11 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,6 +14,35 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
+
+// movedFrom is the module operation that a row of the table becomes, with the stamps that the table
+// gave it.
+func movedFrom(route apiRoute) StampedOperation {
+	body := route.Body
+	body.WritesContent = route.WritesContent
+	return StampedOperation{ApproveStates: route.ApproveStates, Facts: routing.Operation[struct{}, struct{}]{
+		Huma:   huma.Operation{Method: route.Method, Path: strings.TrimPrefix(route.Pattern, versionPrefix(route.Version)), Description: route.Description},
+		Policy: route.policy(), Query: route.Query, Body: body, Answers: answerSetOf(route.Shape),
+	}.Facts()}
+}
+
+func humaPartOf(t *testing.T, version int, operations []StampedOperation) humadoc.Part {
+	t.Helper()
+	sets, err := SchemaSets(version, operations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := humadoc.Inputs{Names: SchemaNames(), Sets: sets}
+	for _, operation := range operations {
+		extensions, answers := operation.Document(version)
+		inputs.Operations = append(inputs.Operations, humadoc.Operation{Facts: operation.Facts, Extensions: extensions, Responses: answers})
+	}
+	part, err := humadoc.Build(version, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return part
+}
 
 // TestAMovedOperationKeepsItsIDNamesAndExtensions states each /api/v2 row of the table as the module operation
 // it will become, with the stamps the table gave it, and holds it to the operation the old emitter
@@ -27,30 +59,13 @@ func TestAMovedOperationKeepsItsIDNamesAndExtensions(t *testing.T) {
 		if !route.columns || hooks[name] {
 			continue
 		}
-		body := route.Body
-		body.WritesContent = route.WritesContent
-		operations = append(operations, StampedOperation{ApproveStates: route.ApproveStates, Facts: routing.Operation[struct{}, struct{}]{
-			Huma:   huma.Operation{Method: route.Method, Path: strings.TrimPrefix(route.Pattern, versionPrefix(apiV2)), Description: route.Description},
-			Policy: route.policy(), Query: route.Query, Body: body, Answers: answerSetOf(route.Shape),
-		}.Facts()})
+		operations = append(operations, movedFrom(route))
 		names[name] = true
 	}
 	if len(operations) == 0 {
 		t.Fatal("the table holds no /api/v2 row")
 	}
-	sets, err := SchemaSets(2, operations)
-	if err != nil {
-		t.Fatal(err)
-	}
-	inputs := humadoc.Inputs{Names: SchemaNames(), Sets: sets}
-	for _, operation := range operations {
-		extensions, answers := operation.Document(2)
-		inputs.Operations = append(inputs.Operations, humadoc.Operation{Facts: operation.Facts, Extensions: extensions, Responses: answers})
-	}
-	part, err := humadoc.Build(2, inputs)
-	if err != nil {
-		t.Fatal(err)
-	}
+	part := humaPartOf(t, 2, operations)
 	files, err := RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
@@ -82,4 +97,71 @@ func TestAMovedOperationKeepsItsIDNamesAndExtensions(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestAMovedEntryOfV1KeepsItsBytes states each /api/v1 route that a module takes, a row of both
+// versions or a test hook, as the operation it becomes, and holds its entry to the bytes that the
+// old emitter writes.
+func TestAMovedEntryOfV1KeepsItsBytes(t *testing.T) {
+	t.Parallel()
+	hooks := openAPIHookRoutes(apiV1)
+	var operations []StampedOperation
+	names := map[string]bool{}
+	for _, route := range openAPIRoutes(apiV1) {
+		name := route.Method + " " + route.Pattern
+		switch {
+		case hooks[name]:
+			operations = append(operations, movedFromHook(route))
+		case route.columns:
+			operations = append(operations, movedFrom(route))
+		default:
+			continue
+		}
+		names[name] = true
+	}
+	if len(operations) == len(hooks) || len(hooks) == 0 {
+		t.Fatalf("the table holds %d test hooks and %d rows of both versions", len(hooks), len(operations)-len(hooks))
+	}
+	part := humaPartOf(t, 1, operations)
+	files, err := RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var today struct {
+		Paths map[string]map[string]json.RawMessage `json:"paths"`
+	}
+	if err := json.Unmarshal(files[0].Bytes, &today); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		method, path, _ := strings.Cut(name, " ")
+		moved := part.Paths[path][strings.ToLower(method)]
+		var row bytes.Buffer
+		if err := json.Compact(&row, today.Paths[path][strings.ToLower(method)]); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if differences := routing.OperationDiff(row.Bytes(), moved); len(differences) > 0 {
+			t.Errorf("%s changes a value when it moves: %q", name, differences)
+		} else if !bytes.Equal(row.Bytes(), moved) {
+			t.Errorf("%s is written as\n%s\nwant the bytes\n%s", name, moved, row.Bytes())
+		}
+	}
+}
+
+// movedFromHook is movedFrom for a test hook, whose declaration states its query and its body in its
+// shape.
+func movedFromHook(route apiRoute) StampedOperation {
+	shape := route.shape()
+	route.Query, route.Body = shape.Params, routing.RequestBody{Optional: shape.OptionalRequest}
+	switch {
+	case shape.OpaqueRequest != "":
+		route.Body.Kind, route.Body.Opaque = routing.BodyBytes, shape.OpaqueRequest
+	case shape.Multipart:
+		route.Body.Kind, route.Body.Type = routing.BodyUpload, shape.Request
+	case shape.Request != nil:
+		route.Body.Kind, route.Body.Type = routing.BodyJSON, shape.Request
+	}
+	moved := movedFrom(route)
+	moved.Facts.Policy.TestHook = true
+	return moved
 }

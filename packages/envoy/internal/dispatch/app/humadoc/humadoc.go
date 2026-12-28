@@ -206,7 +206,7 @@ func (b *builder) state(item *huma.PathItem, operation Operation) (json.RawMessa
 		}
 	}
 	stated["responses"] = responses
-	return encode(stated)
+	return encodeEntry("", stated)
 }
 
 func (b *builder) requestBody(facts routing.OperationFacts) (map[string]any, error) {
