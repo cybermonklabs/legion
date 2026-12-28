@@ -84,6 +84,36 @@ func TestAReleaseConsumesOnlyThePersonHoldsCapturedBeforeItsEvent(t *testing.T) 
 	}
 }
 
+func TestAReleaseLeavesStandingExactlyThePersonHoldsItDoesNotConsume(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	seedPersonHolds(t, st)
+	execAll(t, st, `update person_holds set captured_seq = case task when '' then 5 else 6 end where issue = 'TEST-7'`)
+	var standing []CapturedPersonHold
+	var consumed []PersonHold
+	if err := Transact(t.Context(), st.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := takeExclusiveForTest(ctx, tx); err != nil {
+			return err
+		}
+		var err error
+		if standing, err = PersonHoldsCapturedSinceTx(ctx, tx, "TEST-7", 6); err != nil {
+			return err
+		}
+		consumed, err = ConsumePersonHoldsTx(ctx, tx, "TEST-7", "the person alice", "dispatch-6", 6)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, h := range standing {
+		left = append(left, h.Issue+"/"+h.Task)
+	}
+	if got := personHoldTasks(consumed); !slices.Equal(got, []string{"TEST-7/"}) || !slices.Equal(left, []string{"TEST-7/a"}) {
+		t.Fatalf("a release of event 6 consumed %q and left %q standing, want it to consume the hold captured at event 5 alone and leave task a's, captured at event 6",
+			got, left)
+	}
+}
+
 func TestAReleaseConsumesTheIssuesStandingPersonHoldsOnce(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
