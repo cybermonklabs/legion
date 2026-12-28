@@ -66,9 +66,6 @@ The client sends a person's review straight to Dispatch when the box sign-in's t
 For every other box sign-in, the client names Cipher's proxy itself (`reviewArtifact`, `via`) if the broker serves the approve capability.
 Otherwise the broker refuses the placeholder trade, and the client sends no review.
 The refusal names `agent-secrets login --approve` and confirmation in Dispatch.
-Bun skips the proxy that the client names for a host that `no_proxy` covers, or `NO_PROXY` when `no_proxy` is unset, empty, `""` or `''`, so such a review goes to Dispatch directly and fails there: Dispatch takes no placeholder, and the review trusts only the proxy's certificate authority.
-Its transport failure then names the entry that covered Dispatch's host, not a failure of the proxy (`noProxyEntry`, which follows Bun 1.4.4's reading of the lists), and says to change both lists so that no entry of either covers the host, since Bun reads `NO_PROXY` once `no_proxy` is empty.
-When nothing reached Dispatch, it also says that the review reaches Dispatch only through that proxy, and to send the review again; when an attempt may have reached Dispatch, it says that the review went to Dispatch directly, and the unsettled error around it says to read the write back.
 The proxy can refuse the write itself, and then the write reached no service and stored nothing.
 Every write reads the proxy's own answers by one rule (`proxyOwnAnswer`, `proxyEvent`), whichever names the proxy: before any byte of the write left the proxy, an outage (`outage`: a 408, a 429 or a 5xx) is asked again, and every other status ends the write at once.
 

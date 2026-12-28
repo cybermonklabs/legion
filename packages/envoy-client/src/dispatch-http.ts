@@ -188,7 +188,6 @@ import {
 } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
-import { noProxyEntry } from "./no-proxy";
 import { rfc3339Millis } from "./rfc3339";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
@@ -3875,22 +3874,6 @@ export class DispatchClient {
     failure: DispatchUnreachableError,
     state: WriteState
   ): DispatchUnreachableError {
-    const dispatch = urlForText(this.#baseUrl, DISPATCH_URL_SETTING);
-    const proxy = originOf(via.init.proxy);
-    const target = new URL(this.#baseUrl);
-    const skipped = noProxyEntry(target);
-    if (skipped !== undefined) {
-      const covers = `no_proxy and NO_PROXY so that no entry of either covers ${target.hostname}`;
-      const route =
-        state === "nothing-sent"
-          ? `, and the review reaches Dispatch only through that proxy. Nothing reached Dispatch: change ${covers}, then send the review again.`
-          : `, so the review went to Dispatch directly. Change ${covers}.`;
-      return new DispatchUnreachableError(
-        `Dispatch at ${dispatch} is unreachable: ${failure.failure}. Bun sends nothing to ${target.hostname} through Cipher's proxy at ${proxy}, since ${skipped.variable} holds ${JSON.stringify(skipped.entry)}${route}`,
-        failure.reachedNothing,
-        failure.failure
-      );
-    }
     const again =
       state !== "nothing-sent"
         ? ""
@@ -3898,7 +3881,7 @@ export class DispatchClient {
           ? " Nothing reached Dispatch."
           : " The review can be sent again once the broker answers.";
     return new DispatchUnreachableError(
-      `Dispatch at ${dispatch}, through Cipher's proxy at ${proxy}, is unreachable: ${failure.failure}. The proxy is the secrets broker's.${again}`,
+      `Dispatch at ${urlForText(this.#baseUrl, DISPATCH_URL_SETTING)}, through Cipher's proxy at ${originOf(via.init.proxy)}, is unreachable: ${failure.failure}. The proxy is the secrets broker's.${again}`,
       failure.reachedNothing,
       failure.failure
     );

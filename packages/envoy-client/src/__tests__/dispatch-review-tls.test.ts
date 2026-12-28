@@ -163,35 +163,6 @@ test("a review whose TLS handshake refused Dispatch's certificate sent nothing, 
   }
 });
 
-test("a review that skipped Cipher's proxy names the no_proxy entry that sent it to Dispatch directly, and blames no proxy", async () => {
-  const certificate = certificates();
-  const dispatch = resettingDispatch(certificate.dispatch);
-  const proxy = startStubProxy(() => ({ status: 403, reason: "Forbidden", code: "NOT_ASKED" }));
-  try {
-    const ended = await review(
-      dispatch.port,
-      { proxyUrl: proxy.url, caCertificate: certificate.proxyAuthority.cert },
-      "example.com, .LOCALHOST"
-    );
-    expect(proxy.connects).toEqual([]);
-    const message = (ended as Error).message;
-    expect(message).not.toContain(", through Cipher's proxy at");
-    expect(message).not.toContain("broker");
-    expect(message).toContain(
-      `Bun sends nothing to localhost through Cipher's proxy at ${proxy.url}`
-    );
-    expect(message).toContain('since no_proxy holds ".LOCALHOST"');
-    expect(message).toContain("Nothing reached Dispatch");
-    expect(message).toContain(
-      "change no_proxy and NO_PROXY so that no entry of either covers localhost"
-    );
-    expect(message).toContain("send the review again");
-  } finally {
-    proxy.stop();
-    dispatch.stop();
-  }
-});
-
 test("a review through Cipher's proxy whose TLS handshake refused the certificate sent nothing, and names the proxy", async () => {
   const certificate = certificates();
   const dispatch = resettingDispatch(certificate.dispatch);
@@ -211,7 +182,6 @@ test("a review through Cipher's proxy whose TLS handshake refused the certificat
     expect(message).toContain("unreachable: DEPTH_ZERO_SELF_SIGNED_CERT");
     expect(message).toContain("Nothing reached Dispatch.");
     expect(message).not.toContain("once the broker answers");
-    expect(message).not.toContain("no_proxy");
   } finally {
     proxy.stop();
     dispatch.stop();
@@ -234,28 +204,6 @@ test("a review reset after its request went out may have reached Dispatch, so it
     expect(writeOutcomeUnknown(ended)).toBe(true);
     expect((ended as Error).message).toContain("ECONNRESET");
     expect((ended as Error).message).toContain("may or may not have taken effect");
-  } finally {
-    proxy.stop();
-    dispatch.stop();
-  }
-});
-
-test("a review that skipped Cipher's proxy and reset after its request went out says one thing: it went to Dispatch directly and may have reached it", async () => {
-  const certificate = certificates();
-  const dispatch = resettingDispatch(certificate.dispatch);
-  const proxy = startStubProxy(() => ({ status: 403, reason: "Forbidden", code: "NOT_ASKED" }));
-  try {
-    const ended = await review(
-      dispatch.port,
-      { proxyUrl: proxy.url, caCertificate: certificate.dispatch.cert },
-      "localhost"
-    );
-    expect(proxy.connects).toEqual([]);
-    expect(dispatch.received()).toBeGreaterThan(0);
-    expect(ended).toBeInstanceOf(DispatchWriteUnsettledError);
-    expect((ended as Error).message).toBe(
-      `POST https://localhost/api/v1/artifacts/artifact-1/versions/3/reviews failed on its last attempt (Dispatch at https://localhost is unreachable: ECONNRESET. Bun sends nothing to localhost through Cipher's proxy at ${proxy.url}, since no_proxy holds "localhost", so the review went to Dispatch directly. Change no_proxy and NO_PROXY so that no entry of either covers localhost.) (the last of ${ATTEMPTS} attempts), and an attempt of the write may have reached Dispatch, so it may or may not have taken effect. Dispatch finishes an attempt it received whatever this command does, so read the write back before you send it again: a new command sends it under a new key.`
-    );
   } finally {
     proxy.stop();
     dispatch.stop();
