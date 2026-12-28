@@ -88,14 +88,16 @@ function personSends(
     readonly mode?: "aside" | "steer" | "btw"
     readonly attempt?: number
     readonly eventId?: string
+    readonly id?: string
   } = {},
 ): string {
+  const id = overrides.id ?? MESSAGE
   return JSON.stringify({
     event_id: overrides.eventId ?? "evt-send",
     source: "dispatch",
     source_event_id: "src-send",
     topic: DIRECT,
-    dedupe_key: `agent.${SESSION}.${MESSAGE}:${overrides.mode ?? "steer"}`,
+    dedupe_key: `agent.${SESSION}.${id}:${overrides.mode ?? "steer"}`,
     issued_at: 1_760_000_000_000,
     payload_summary: body,
     payload: JSON.stringify({
@@ -107,7 +109,7 @@ function personSends(
           body,
           created_at: "2026-09-30T00:00:00Z",
           deliveries: [],
-          id: MESSAGE,
+          id,
           in_reply_to: null,
           issue_key: null,
           target: `session:${SESSION}`,
@@ -162,7 +164,7 @@ function fakeMod(answers: { [N in ModCallName]?: Answer<N> } = {}): FakeMod {
 
 interface Harness {
   readonly router: Pick<UserTurnRouter, "prepare" | "idle"> & {
-    route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused">
+    route(rendered: RenderInboundResult): Promise<boolean | "withdrawn" | "refused" | "waits">
   }
   readonly close: () => Promise<void>
   readonly session: ModSession
@@ -298,7 +300,7 @@ async function harness(input: {
         )
         if (write === undefined) return false
         const outcome = await write.handoff()
-        if (typeof outcome === "object") return "withdrawn"
+        if (typeof outcome === "object") return "settlement" in outcome ? "waits" : "withdrawn"
         return outcome === "withdrawn" || outcome === "refused" ? outcome : true
       },
     },
@@ -1736,6 +1738,54 @@ test("a recovered Dispatch Send does not answer the delivery before the exact Cl
     )
   } finally {
     await session.close()
+  }
+})
+
+test("a later post with the words of one that a Stop withdrew, or that became a row, is recorded as itself", async () => {
+  const LATER = "77777777-7777-4777-8777-777777777777"
+  for (const end of ["withdrawn", "row"] as const) {
+    let waits = true
+    const mod = fakeMod({
+      "session.message": () => (waits ? { as: "prompt", waits: true } : { as: "prompt" }),
+    })
+    const session = await harness({
+      link: mod.link,
+      accept: (id) => ({ ...accepted("continue"), message_id: id }),
+    })
+    const row = (uuid: string, id: string): ModEvent => ({
+      kind: "append",
+      uuid,
+      door: "prompt",
+      origin: { kind: "plugin", name: "claude-envoy", asUser: true },
+      message: { type: "user", role: "user", content: [{ type: "text", text: "continue" }] },
+      wrote: "message",
+      dispatchMessageId: id,
+    })
+    try {
+      expect(await session.router.route(frame(personSends("continue")))).toBe("waits")
+      session.observe(
+        end === "row"
+          ? row("first-row", MESSAGE)
+          : {
+              kind: "turn-complete",
+              turnId: "turn",
+              stopReason: "aborted",
+              stop: { token: "stop", withdrawn: [MESSAGE] },
+            },
+      )
+      waits = false
+      expect(await session.router.route(frame(personSends("continue", { id: LATER })))).toBe(true)
+      const { dispatchMessageId: _, ...unstamped } = row("later-row", LATER) as Extract<
+        ModEvent,
+        { kind: "append" }
+      >
+      session.observe(unstamped)
+      await session.close()
+      expect(session.state.messageOf("later-row")).toBe(LATER)
+      expect(session.state.messageOf("first-row")).toBe(end === "row" ? MESSAGE : undefined)
+    } finally {
+      await session.close()
+    }
   }
 })
 

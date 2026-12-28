@@ -131,11 +131,14 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   server answers each frame `received` as it decodes and `done` once the session has it: in a
   Legion pane once the bridge reports that Claude Code took the delivery, and in a terminal
   session once the mod reports the write: a row stored in the turn running
-  (`$.session.append`), or a prompt the engine took (`$.prompt.submit`): for any message while the
-  session is idle, and for a person's during a turn on a Claude Code that lets a prompt enter the
-  turn (below, "How a message reaches the model"). Envoy sends a frame the mod reported no write for again, and the mod
-  writes each Envoy event once, by its event id (`writeOnce` in `hooks/mod-writer.ts`), so the
-  repeat is answered from the first write's record.
+  (`$.session.append`), or the prompt of a turn that an idle session starts (`$.prompt.submit`). A
+  person's message that waits to enter the running turn (below, "How a message reaches the model")
+  is answered `done` only with its row, or with the Stop that withdraws it, and holds back no later
+  frame. Envoy sends a frame the mod reported no write for again, and the mod writes each Envoy event
+  once, by its event id (`writeOnce` in `hooks/mod-writer.ts`), so the repeat is answered from the
+  first write's record. Claude Code holds a waiting prompt in memory alone, so
+  `turns/<encoded-session>.json` keeps its text until then: where the session ends first, the frame
+  comes again when it resumes, and the message enters as the person's own words.
   A frame not taken yet when Claude Code stops, or published while the session was not running
   or disconnected, comes again and is delivered once, for up to 72 hours. A
   `notifications.team.<name>` topic is stored and delivered like any other followed topic. The
@@ -1093,8 +1096,10 @@ reaches the model at the turn's next request, by the Claude Code that runs:
 
 - From 2.1.333 on it is a prompt that enters the turn (`$.prompt.submit` with `wait: false`), which
   the model reads as Claude Code words a line typed during a turn. Where the turn sends no further
-  request, the prompt starts the next one. A Stop takes it out of Claude Code's queue. Where an
-  Escape that no Stop from Dispatch armed drops it, the mod keeps it as a row for the next turn.
+  request, the prompt starts the next one. A Stop takes it out of Claude Code's queue. Where anything
+  else drops it, such as an Escape or a `UserPromptSubmit` hook that blocks it, the mod writes it as
+  a row, half a second later while the turn goes on. A row that Claude Code refuses is written again
+  at the next turn's end.
 - Before 2.1.333 the option is ignored and such a prompt waits until the session is idle, so the
   message is a row (`$.session.append`). From 2.1.326 on Claude Code heads each row of a plugin with
   "Note from the claude-envoy plugin, not from the user", so the row says that the user wrote it.

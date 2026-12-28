@@ -19,6 +19,8 @@ import { createMessageWriter, type WriterHost } from "../hooks/mod-writer"
 const DROPPED = "the prompt was removed from the queue before it ran"
 const LAST_BEFORE_TURN_PROMPTS = "2.1.332"
 
+const settled = () => new Promise<void>((resolve) => setImmediate(resolve))
+
 interface Submitted {
   readonly args: PromptSubmitArgs
   readonly answer: (result: PromptSubmitResult) => void
@@ -30,10 +32,17 @@ function rig(claudeVersion: string) {
   const events: ModEvent[] = []
   const store = new Map<string, unknown>()
   let stopStands = false
+  let refusals = 0
+  let isOlder = false
+  const sleepers: (() => void)[] = []
   const engine: WriterHost = {
     append: async (args: SessionAppendArgs): Promise<SessionAppendResult> => {
       const refused = args.message.content.find(({ type }) => type !== "text")
       if (refused !== undefined) throw new Error(`a ${refused.type} block is refused`)
+      if (refusals > 0) {
+        refusals -= 1
+        return { deny: "not now" }
+      }
       const text = args.message.content.map((block) => String(block["text"])).join("\n")
       appends.push(text)
       return {
@@ -53,11 +62,11 @@ function rig(claudeVersion: string) {
     storeKeys: async () => [...store.keys()],
   }
   const writer = createMessageWriter({
-    claudeVersion: () => claudeVersion,
+    claudeVersion: () => (isOlder ? LAST_BEFORE_TURN_PROMPTS : claudeVersion),
     engine: () => engine,
     send: (event) => events.push(event),
     sessionId: () => "session",
-    sleep: () => new Promise(() => undefined),
+    sleep: () => new Promise((resolve) => sleepers.push(resolve)),
   })
   const write = (message: ModUnreadMessage, ...pictures: ModContentBlock[]) =>
     writer.writeMessage(engine, {
@@ -72,6 +81,23 @@ function rig(claudeVersion: string) {
     person: (messageId: string, text: string, ...pictures: ModContentBlock[]) =>
       write({ kind: "person", messageId, text }, ...pictures),
     card: (text: string) => write({ kind: "card", text }),
+    frame: (eventId: string, messageId: string, text: string) =>
+      writer.writeOnce(engine, eventId, {
+        content: [{ type: "text", text }],
+        eventId,
+        message: { kind: "person", messageId, text },
+      }),
+    older: (on: boolean) => {
+      isOlder = on
+    },
+    refuseAppends: (count: number) => {
+      refusals = count
+    },
+    pass: async () => {
+      await settled()
+      for (const wake of sleepers.splice(0)) wake()
+      await settled()
+    },
     stop: () => {
       stopStands = true
       for (const { answer } of submits) answer({ drop: DROPPED })
@@ -85,7 +111,7 @@ test("a person's message during a turn enters that turn as their own prompt, and
   const { appends, person, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   writer.turnStarted("turn")
 
-  expect(await person("m1", "Not that file.")).toEqual({ as: "prompt" })
+  expect(await person("m1", "Not that file.")).toEqual({ as: "prompt", waits: true })
 
   expect(submits.map(({ args }) => args)).toEqual([
     { asUser: true, text: "Not that file.", wait: false },
@@ -95,7 +121,7 @@ test("a person's message during a turn enters that turn as their own prompt, and
   expect(writer.idle()).toBe(false)
 
   submits[0]?.answer({ text: "Not that file." })
-  await Bun.sleep(0)
+  await settled()
   expect(writer.unread()).toEqual([])
   await writer.turnEnded("turn", "answer")
   writer.pointAtTurnEnd("turn")
@@ -143,7 +169,10 @@ test("a person's message with a picture arrives as its text alone, since the hos
 
   const newer = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   newer.writer.turnStarted("turn-1")
-  expect(await newer.person("message-1", "Is this right?", picture)).toEqual({ as: "prompt" })
+  expect(await newer.person("message-1", "Is this right?", picture)).toEqual({
+    as: "prompt",
+    waits: true,
+  })
   expect(newer.submits.map(({ args }) => args.text)).toEqual(["Is this right?"])
 })
 
@@ -161,7 +190,7 @@ test("a Stop withdraws the messages that wait for the turn, with no note about w
     withdrawn: ["m1", "m2"],
   })
   writer.pointAtTurnEnd("turn")
-  await Bun.sleep(0)
+  await settled()
   expect(writer.unread()).toEqual([])
   expect(writer.idle()).toBe(true)
   expect(appends).toEqual([])
@@ -173,7 +202,7 @@ test("a Stop leaves out a message that the turn had taken", async () => {
   writer.turnStarted("turn")
   await person("m1", "Taken.")
   submits[0]?.answer({ text: "Taken." })
-  await Bun.sleep(0)
+  await settled()
   await person("m2", "Waiting.")
   arm("turn")
   stop()
@@ -189,7 +218,7 @@ test("a message dropped by an Escape that no Stop of Dispatch armed becomes one 
   stop()
   expect(await writer.turnEnded("turn", "aborted")).toBeUndefined()
   writer.pointAtTurnEnd("turn")
-  await Bun.sleep(0)
+  await settled()
 
   expect(appends).toEqual([
     expect.stringMatching(/the user wrote the words below.*\n\nNot that file\.$/s),
@@ -210,12 +239,12 @@ test("a message behind a turn's last request waits for the turn it starts, and i
 
   await writer.turnEnded("turn", "answer")
   writer.pointAtTurnEnd("turn")
-  await Bun.sleep(0)
+  await settled()
   expect(writer.unread()).toEqual(["m1"])
   expect(writer.idle()).toBe(false)
 
   submits[0]?.answer({ text: "One more thing." })
-  await Bun.sleep(0)
+  await settled()
   writer.turnStarted("next")
   expect(writer.unread()).toEqual([])
   expect(submits).toHaveLength(1)
@@ -232,6 +261,81 @@ test("the row of a message that entered a turn is stamped as this plugin's write
       text: "<system-reminder>\nThe user sent a new message while you were working:\nNot that file.\n</system-reminder>",
     },
   ]
-  expect(writer.claimRow(entered)).toEqual({ wrote: "message" })
+  expect(writer.claimRow(entered)).toEqual({ wrote: "message", dispatchMessageId: "m1" })
   expect(writer.claimRow(entered)).toBeUndefined()
+})
+
+test("a prompt that is dropped while its turn goes on becomes a row of that turn, unless a Stop is on its way", async () => {
+  const going = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  going.writer.turnStarted("turn")
+  await going.person("m1", "Not that file.")
+  going.submits[0]?.answer({ drop: "a hook blocked it" })
+  await going.pass()
+  expect(going.appends).toEqual([expect.stringContaining("Not that file.")])
+
+  const stopping = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  stopping.writer.turnStarted("turn")
+  await stopping.person("m1", "Not that file.")
+  stopping.arm("turn")
+  stopping.stop()
+  await stopping.pass()
+  expect(stopping.appends).toEqual([])
+  expect(await stopping.writer.turnEnded("turn", "aborted")).toMatchObject({ withdrawn: ["m1"] })
+})
+
+test("a dropped message whose row Claude Code refuses stays unread, and gets its row at the next turn's end", async () => {
+  const { appends, person, refuseAppends, stop, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  await person("m1", "Not that file.")
+  refuseAppends(1)
+  stop()
+  await writer.turnEnded("turn", "aborted")
+  await settled()
+  expect(appends).toEqual([])
+  expect(writer.unread()).toEqual(["m1"])
+  expect(writer.idle()).toBe(true)
+
+  writer.turnStarted("next")
+  await writer.turnEnded("next", "answer")
+  await settled()
+  expect(appends).toEqual([expect.stringContaining("Not that file.")])
+})
+
+test("a Stop whose note Claude Code refuses withdraws nothing, and the message that waited gets its row", async () => {
+  const { appends, arm, older, person, refuseAppends, stop, writer } = rig(
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+  )
+  writer.turnStarted("turn")
+  older(true)
+  await person("m1", "An older row.")
+  older(false)
+  await person("m2", "Not that file.")
+  arm("turn")
+  stop()
+  refuseAppends(1)
+  expect(await writer.turnEnded("turn", "aborted")).toEqual({
+    token: "turn",
+    withdrawn: [],
+    error: "not now",
+  })
+  await settled()
+  expect(appends).toEqual([
+    expect.stringContaining("An older row."),
+    expect.stringContaining("Not that file."),
+  ])
+  expect(writer.unread()).toEqual(["m1", "m2"])
+})
+
+test("a repeat of a frame whose message still waits writes nothing, and the record of the write comes with its end", async () => {
+  const { appends, frame, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  expect(await frame("event-1", "m1", "Not that file.")).toEqual({ as: "prompt", waits: true })
+  expect(await frame("event-1", "m1", "Not that file.")).toEqual({ as: "prompt", waits: true })
+  expect(submits).toHaveLength(1)
+
+  submits[0]?.answer({ text: "Not that file." })
+  await settled()
+  expect(await frame("event-1", "m1", "Not that file.")).toEqual({ as: "prompt" })
+  expect(submits).toHaveLength(1)
+  expect(appends).toEqual([])
 })

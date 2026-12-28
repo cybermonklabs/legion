@@ -709,14 +709,11 @@ function createLink(): SessionLink {
     const submitted =
       prompt !== undefined &&
       arrived.message.content.some((part) => part.type === "text" && part["text"] === prompt)
-    const ownDelivery =
-      arrived.door === "delivery" &&
+    const isOwnPrompt =
+      (arrived.door === "prompt" || arrived.door === "delivery") &&
       arrived.origin.kind === "plugin" &&
       arrived.origin.name === MOD_PLUGIN_NAME
-    const stamp =
-      arrived.door === "prompt" || ownDelivery
-        ? writer.claimRow(arrived.message.content)
-        : undefined
+    const stamp = isOwnPrompt ? writer.claimRow(arrived.message.content) : undefined
     send({
       kind: "append",
       at: Date.now(),
