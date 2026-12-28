@@ -18,8 +18,8 @@ import (
 // project, in each field that can name one, in a member and in a field that Dispatch does not know, and in a known field with
 // another form. While both projects are public every reader gets each value as it is stored. Once the other project is private,
 // a reader outside it finds neither its issue nor its ask, and still finds the visible issue in the same values. The number of
-// P0 holders is left out of both admissions for them, also of the one that names nothing hidden. A member of both keeps the
-// answer.
+// P0 holders is left out of both admissions for them, also of the one that names nothing hidden, and the daemon's reason for having
+// no rank, which names the other project, is one fixed sentence. A member of both keeps the answer.
 func TestLegionObservationsNameNothingHidden(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -31,7 +31,8 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 	for index, row := range []struct{ issue, field, value string }{
 		{legion.AdmissionKey, legion.FieldAdmission, fmt.Sprintf(`{"cap": 2, "p0Holders": 2, "active": [%[1]q, %[2]q], "waiting": [%[1]q, %[2]q], "trees": [%[1]q],
 			"blocked": [{"issue": %[2]q, "blockedBy": [%[1]q]}], "held": [{"issue": %[1]q, "reason": "design_gate"}],
-			"rank": {"order": [%[1]q, %[2]q], "readAt": null, "unread": null}, "unknownMember": %[1]q}`, hidden, seen)},
+			"rank": {"order": [%[1]q, %[2]q], "readAt": null, "unread": {"reason": "The Dispatch consumer cannot hear rank updates for [%[3]s] yet.",
+			"since": "2026-12-20T08:30:00Z"}}, "unknownMember": %[1]q}`, hidden, seen, privateTestProject)},
 		{legion.AdmissionKey, legion.FieldAdmission, fmt.Sprintf(`{"cap": 2, "p0Holders": 1, "active": [%q]}`, seen)},
 		{legion.AdmissionKey, legion.FieldSettings, `{"marker": "a setting"}`},
 		{hidden, legion.FieldPhase, `"implementing"`},
@@ -93,7 +94,7 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 			t.Errorf("%s changes the answer of a member of both projects: %s, want %s", version, body, public[version])
 		}
 		body, answer := read(version, "", false)
-		for _, named := range []string{hidden, hiddenAsk} {
+		for _, named := range []string{hidden, hiddenAsk, "[" + privateTestProject + "]"} {
 			if strings.Contains(body, named) {
 				t.Errorf("%s names %s to a reader outside its project: %s", version, named, body)
 			}
@@ -106,7 +107,7 @@ func TestLegionObservationsNameNothingHidden(t *testing.T) {
 			got[index] = item.Field + " " + string(item.Value)
 		}
 		want := []string{
-			fmt.Sprintf(`admission {"cap":2,"active":[%[1]q],"waiting":[%[1]q],"blocked":[{"issue":%[1]q}],"rank":{"order":[%[1]q],"readAt":null,"unread":null}}`, seen),
+			fmt.Sprintf(`admission {"cap":2,"active":[%[1]q],"waiting":[%[1]q],"blocked":[{"issue":%[1]q}],"rank":{"order":[%[1]q],"readAt":null,"unread":{"reason":"The daemon has no current delivery rank.","since":"2026-12-20T08:30:00Z"}}}`, seen),
 			fmt.Sprintf(`admission {"cap":2,"active":[%q]}`, seen),
 			`settings {"marker":"a setting"}`, `phase "testing"`, `phase null`, `tree null`, fmt.Sprintf(`tree %q`, seen), `tree null`, `slot 1`,
 			`waiting_on null`, fmt.Sprintf(`waiting_on {"kind":"ask","ask":%q}`, seenAsk), `claim.implementer "running"`, `in_turn.implementer true`, `unknown_field null`,
