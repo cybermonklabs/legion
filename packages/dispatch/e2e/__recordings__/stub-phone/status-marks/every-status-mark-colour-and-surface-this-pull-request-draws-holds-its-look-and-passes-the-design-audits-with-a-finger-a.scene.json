@@ -6,10 +6,10 @@
     "low": "CORE-14"
   },
   "asks": {
-    "blocking": "aff92c77-8f1c-4acd-8b2e-f2e72b45c3eb",
-    "high": "1005ad77-2281-4d64-ac1c-a6117cd8fd1b",
-    "med": "a6266934-8bf6-49eb-aa37-1c2c51dc40e0",
-    "low": "d76e6d6d-e8a5-4453-994a-10143bbcc7fb"
+    "blocking": "430c222b-f4b5-463f-b08d-41e229937f36",
+    "high": "0bd2f54c-b9ba-4c50-9511-c5a9b8f2675d",
+    "med": "8bc77e74-dce7-4eb8-a26e-80a8c6ebfecc",
+    "low": "d4787310-523f-4787-987d-151b9012ae83"
   },
   "popover": {
     "issue": "POP-1",
@@ -18,20 +18,20 @@
   },
   "project": "CORE",
   "records": {
-    "blocking": "b2b064ea-6252-4c8f-a0a5-23ad815fbdd2",
-    "high": "792fa899-3258-4838-adb6-57b9e94450c3"
+    "blocking": "27bf35fb-47f8-43c9-93bf-f6c9e468f8f6",
+    "high": "aafd485c-7b28-478e-880e-4af01cc5dfda"
   },
   "settled": "CORE-15",
   "source": "CORE-10",
   "targets": {
-    "triage": "CORE-1",
-    "icebox": "CORE-2",
-    "backlog": "CORE-3",
-    "todo": "CORE-4",
-    "in_progress": "CORE-5",
-    "testing": "CORE-6",
-    "needs_review": "CORE-7",
-    "retro": "CORE-8",
-    "done": "CORE-9"
+    "backlog": "CORE-1",
+    "done": "CORE-2",
+    "icebox": "CORE-3",
+    "in_progress": "CORE-4",
+    "needs_review": "CORE-5",
+    "retro": "CORE-6",
+    "testing": "CORE-7",
+    "todo": "CORE-8",
+    "triage": "CORE-9"
   }
 }
