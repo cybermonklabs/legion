@@ -207,11 +207,11 @@ class EnvTokenTests(unittest.TestCase):
 class DeclaredSkipTests(unittest.TestCase):
     def test_reads_the_real_database_skips(self):
         rows = {(row["test"], row["import_path"]): row for row in evidence.read_declared_skips(DATABASE_SKIPS)}
-        timing = rows[("TestPrioritiesReadTimeOnTheClock", "github.com/sjawhar/envoy/internal/dispatch/api")]
-        self.assertEqual(timing["configuration"], ["DISPATCH_BENCH_TIMING"])
-        self.assertEqual(timing["line"], 12)
-        counted = rows[("TestCountedWorkOfOneWalkOfTheList", "github.com/sjawhar/envoy/internal/dispatch/api")]
-        self.assertEqual(counted["configuration"], ["DISPATCH_COUNTED_WALK"])
+        model = rows[("FuzzAirlock", "github.com/sjawhar/envoy/internal/cipher/proxyrules")]
+        self.assertEqual(model["configuration"], ["AIRLOCK_MODEL"])
+        self.assertEqual(model["line"], 9)
+        helper = rows[("TestHelperProcessStormService", "github.com/sjawhar/envoy/internal/cipher/natscallout")]
+        self.assertEqual(helper["configuration"], ["NATSCALLOUT_STORM_SERVICE_DIR"])
 
     def test_missing_assignment_is_unknown(self):
         with TemporaryDirectory() as temp:
@@ -341,9 +341,10 @@ def canonical(*words):
 
 # The command line one real run of this repository recorded, word for word: the build Job
 # 20261226T161820Z-cf7dcda96836-d0c2, `bazel test --config=ci //tools/testkeys:testkeys_test`
-# at cf7dcda9683. The parsed command line and the canonical one together, the four words the
-# parsed one does not hold last: Bazel records a Starlark setting in the canonical section
-# alone, and writes two of the options in their other spelling there.
+# at cf7dcda9683, a target that INFRA-9656 later removed. The parsed command line and the
+# canonical one together, the four words the parsed one does not hold last: Bazel records a
+# Starlark setting in the canonical section alone, and writes two of the options in their other
+# spelling there.
 REAL_RUN = (
     "--enable_platform_specific_config",
     "--repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1",
