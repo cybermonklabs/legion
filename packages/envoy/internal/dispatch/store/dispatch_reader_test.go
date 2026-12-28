@@ -32,10 +32,17 @@ var dispatchReaderNeverRead = []string{
 	"push_subscriptions.auth",
 	"push_subscriptions.endpoint",
 	"push_subscriptions.p256dh",
+	"user_agent_thread_dismissed.muted",
+	"user_threads.muted",
 	"workflow_run_launches.binding_id",
 }
 
-var withheldAfterTheCutover = []string{"passkey_links.token_sha256", "workflow_run_launches.binding_id"}
+var withheldAfterTheCutover = []string{
+	"passkey_links.token_sha256",
+	"user_agent_thread_dismissed.muted",
+	"user_threads.muted",
+	"workflow_run_launches.binding_id",
+}
 
 const readerColumnBeforeTheCutover = "pull_request_heads.ci_read_whole_sha"
 
@@ -315,6 +322,16 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			const binding = "select binding_id from public.workflow_run_launches limit 1"
 			if err := readAs(t, tx, role, binding); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 				t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", binding, err)
+			}
+			for _, table := range []string{"public.user_agent_thread_dismissed", "public.user_threads"} {
+				known := "select dismissed_at from " + table + " limit 1"
+				if err := readAs(t, tx, role, known); err != nil {
+					t.Errorf("%s as a member of dispatch_reader: %v", known, err)
+				}
+				muted := "select muted from " + table + " limit 1"
+				if err := readAs(t, tx, role, muted); !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
+					t.Errorf("%s as a member of dispatch_reader: %v, want permission denied", muted, err)
+				}
 			}
 			t.Run("missing safe-column grant", func(t *testing.T) {
 				child, err := tx.Begin(t.Context())
