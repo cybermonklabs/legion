@@ -21,10 +21,12 @@ import (
 )
 
 const (
-	oracleRequestLimit = 2 << 20
-	oracleResultLimit  = 4 << 20
-	oracleCaseDeadline = 5 * time.Second
+	oracleRequestLimit   = 2 << 20
+	oracleResultLimit    = 4 << 20
+	oracleAnswerDeadline = 30 * time.Second
 )
+
+var oracleParsers = []string{"Parse", "ParseWithChecks"}
 
 type oracleFile struct {
 	Name string
@@ -36,14 +38,14 @@ type oracleLink struct {
 }
 
 type oracleRequest struct {
-	Version             int
-	Mode, Phase, Parser string
-	Text                []byte
-	Files               []oracleFile
-	Env                 map[string]string
-	Paths               []string
-	Links               []oracleLink
-	Address             string
+	Version     int
+	Mode, Phase string
+	Texts       [][]byte
+	Files       []oracleFile
+	Env         map[string]string
+	Paths       []string
+	Links       []oracleLink
+	Address     string
 }
 
 type oracleEntry struct {
@@ -84,19 +86,23 @@ type oracleProbe struct {
 	PID               int
 	FDLimit           uint64
 	OpenFDs           []int
-	FDErrors          []string
 	Paths             []oraclePath
 	Entries           []string
 	Connected         bool
 	ConnectError      string
 }
 
+type oracleParse struct {
+	Parser, Status string
+	Tree           *oracleNode
+	Error          []byte
+}
+
 type oracleResult struct {
-	Version               int
-	Phase, Parser, Status string
-	Tree                  *oracleNode
-	Error                 []byte
-	Probe                 *oracleProbe
+	Version       int
+	Phase, Status string
+	Parses        [][]oracleParse
+	Probe         *oracleProbe
 }
 
 func oracleProgram(variable string) (string, error) {
@@ -136,23 +142,21 @@ func checkOracleStaticHelper(path string) error {
 	return nil
 }
 
-func launchConfOracle(request oracleRequest, frame []byte, deadline time.Duration) ([]byte, int, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), deadline)
-	defer cancel()
+func launchConfOracle(ctx context.Context, request oracleRequest, frame []byte, stdout *oracleBoundedOutput) (int, error) {
 	bwrap, err := oracleProgram("LEGION_TEST_BWRAP")
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	helper, err := oracleProgram("LEGION_TEST_CONFORACLE")
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	if err := validateOracleFixtures(request); err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	dir, err := os.MkdirTemp("", "conforacle-input-")
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	defer os.RemoveAll(dir)
 	var files []*os.File
@@ -163,7 +167,7 @@ func launchConfOracle(request oracleRequest, frame []byte, deadline time.Duratio
 	}()
 	static, err := os.Open(helper)
 	if err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	files = append(files, static)
 	args := []string{
@@ -173,15 +177,15 @@ func launchConfOracle(request oracleRequest, frame []byte, deadline time.Duratio
 	}
 	for index, fixture := range request.Files {
 		if err := ctx.Err(); err != nil {
-			return nil, 0, err
+			return 0, err
 		}
 		path := filepath.Join(dir, fixture.Name)
 		if err := os.WriteFile(path, fixture.Data, 0o600); err != nil {
-			return nil, 0, err
+			return 0, err
 		}
 		file, err := os.Open(path)
 		if err != nil {
-			return nil, 0, err
+			return 0, err
 		}
 		files = append(files, file)
 		args = append(args, "--perms", "0400", "--file", strconv.Itoa(index+4), "/work/"+fixture.Name)
@@ -195,7 +199,6 @@ func launchConfOracle(request oracleRequest, frame []byte, deadline time.Duratio
 	command.Env = []string{}
 	command.ExtraFiles = files
 	command.Stdin = bytes.NewReader(frame)
-	stdout := &oracleBoundedOutput{limit: oracleResultLimit + 4}
 	stderr := &oracleBoundedOutput{limit: 64 << 10}
 	command.Stdout, command.Stderr = stdout, stderr
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
@@ -208,7 +211,7 @@ func launchConfOracle(request oracleRequest, frame []byte, deadline time.Duratio
 		return err
 	}
 	if err := markOracleDescriptorsCloseOnExec(); err != nil {
-		return nil, 0, err
+		return 0, err
 	}
 	err = command.Run()
 	pid := 0
@@ -217,18 +220,18 @@ func launchConfOracle(request oracleRequest, frame []byte, deadline time.Duratio
 		syscall.Kill(-pid, syscall.SIGKILL)
 	}
 	if ctx.Err() != nil {
-		return stdout.Bytes(), pid, fmt.Errorf("oracle setup-plus-parse deadline: %w", ctx.Err())
+		return pid, fmt.Errorf("oracle ended before it answered: %w", ctx.Err())
 	}
 	if stdout.overflow || stderr.overflow {
-		return stdout.Bytes(), pid, fmt.Errorf("oracle output exceeded its protocol bound")
+		return pid, fmt.Errorf("oracle output exceeded its protocol bound")
 	}
 	if err != nil {
-		return stdout.Bytes(), pid, fmt.Errorf("confined helper/setup failed: %w; stderr: %s", err, stderr.Bytes())
+		return pid, fmt.Errorf("confined helper/setup failed: %w; stderr: %s", err, stderr.Bytes())
 	}
 	if stderr.Len() != 0 {
-		return stdout.Bytes(), pid, fmt.Errorf("confined helper/setup wrote stderr: %s", stderr.Bytes())
+		return pid, fmt.Errorf("confined helper/setup wrote stderr: %s", stderr.Bytes())
 	}
-	return stdout.Bytes(), pid, nil
+	return pid, nil
 }
 
 func markOracleDescriptorsCloseOnExec() error {
@@ -263,6 +266,7 @@ type oracleBoundedOutput struct {
 	buffer   bytes.Buffer
 	limit    int
 	overflow bool
+	written  func(output []byte)
 }
 
 func (output *oracleBoundedOutput) Write(data []byte) (int, error) {
@@ -270,7 +274,11 @@ func (output *oracleBoundedOutput) Write(data []byte) (int, error) {
 		output.overflow = true
 		return 0, fmt.Errorf("oracle output exceeds %d bytes", output.limit)
 	}
-	return output.buffer.Write(data)
+	output.buffer.Write(data)
+	if output.written != nil {
+		output.written(output.buffer.Bytes())
+	}
+	return len(data), nil
 }
 
 func (output *oracleBoundedOutput) Bytes() []byte {
@@ -286,7 +294,10 @@ func validateOracleFixtures(request oracleRequest) error {
 		return fmt.Errorf("too many oracle fixtures")
 	}
 	names := make(map[string]bool)
-	total := len(request.Text)
+	total := 0
+	for _, text := range request.Texts {
+		total += len(text)
+	}
 	for _, file := range request.Files {
 		if !validOracleName(file.Name) || names[file.Name] {
 			return fmt.Errorf("invalid or duplicate oracle fixture name %q", file.Name)
@@ -301,7 +312,7 @@ func validateOracleFixtures(request oracleRequest) error {
 		names[link.Name] = true
 	}
 	if total > 1<<20 {
-		return fmt.Errorf("oracle text and fixtures exceed 1 MiB")
+		return fmt.Errorf("oracle texts and fixtures exceed 1 MiB")
 	}
 	return nil
 }
@@ -310,12 +321,20 @@ func validOracleName(name string) bool {
 	return name != "" && name != "." && name != ".." && len(name) <= 128 && filepath.Base(name) == name && !strings.ContainsAny(name, "/\\\x00")
 }
 
-func runConfOracle(request oracleRequest, deadline time.Duration) (oracleResult, error) {
+func answerConfOracle(request oracleRequest, frame []byte) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), oracleAnswerDeadline)
+	defer cancel()
+	stdout := &oracleBoundedOutput{limit: oracleResultLimit + 4}
+	_, err := launchConfOracle(ctx, request, frame, stdout)
+	return stdout.Bytes(), err
+}
+
+func runConfOracle(request oracleRequest) (oracleResult, error) {
 	frame, err := encodeOracleFrame(request, oracleRequestLimit)
 	if err != nil {
 		return oracleResult{}, err
 	}
-	output, _, err := launchConfOracle(request, frame, deadline)
+	output, err := answerConfOracle(request, frame)
 	if err != nil {
 		return oracleResult{}, err
 	}
@@ -323,30 +342,53 @@ func runConfOracle(request oracleRequest, deadline time.Duration) (oracleResult,
 	if err := decodeOracleFrame(output, oracleResultLimit, &result); err != nil {
 		return oracleResult{}, fmt.Errorf("oracle response framing: %w", err)
 	}
-	if result.Version != 1 || result.Phase != request.Phase || result.Parser != request.Parser {
-		return oracleResult{}, fmt.Errorf("oracle response version/phase/parser mismatch")
+	if result.Version != 1 || result.Phase != request.Phase {
+		return oracleResult{}, fmt.Errorf("oracle response version/phase mismatch")
 	}
 	switch result.Status {
-	case "tree":
-		if request.Mode != "parse" || result.Tree == nil || result.Tree.Kind != "map" || len(result.Error) != 0 || result.Probe != nil {
-			return oracleResult{}, fmt.Errorf("malformed oracle tree response")
+	case "parsed":
+		if request.Mode != "parse" || result.Probe != nil || len(result.Parses) != len(request.Texts) {
+			return oracleResult{}, fmt.Errorf("malformed oracle parse response")
 		}
-		count := 0
-		if err := validateOracleTree(*result.Tree, 0, &count); err != nil {
-			return oracleResult{}, err
-		}
-	case "error", "panic":
-		if request.Mode != "parse" || len(result.Error) == 0 || result.Tree != nil || result.Probe != nil {
-			return oracleResult{}, fmt.Errorf("malformed oracle refusal/panic response")
+		for _, parses := range result.Parses {
+			if len(parses) != len(oracleParsers) {
+				return oracleResult{}, fmt.Errorf("oracle answered %d parsers for a text", len(parses))
+			}
+			for index, parsed := range parses {
+				if err := validateOracleParse(parsed, oracleParsers[index]); err != nil {
+					return oracleResult{}, err
+				}
+			}
 		}
 	case "probe":
-		if request.Mode != "probe" || result.Probe == nil || result.Tree != nil || len(result.Error) != 0 {
+		if request.Mode != "probe" || result.Probe == nil || len(result.Parses) != 0 {
 			return oracleResult{}, fmt.Errorf("malformed oracle probe response")
 		}
 	default:
 		return oracleResult{}, fmt.Errorf("unknown oracle response status %q", result.Status)
 	}
 	return result, nil
+}
+
+func validateOracleParse(parsed oracleParse, parser string) error {
+	if parsed.Parser != parser {
+		return fmt.Errorf("oracle answered for parser %q in the place of %q", parsed.Parser, parser)
+	}
+	switch parsed.Status {
+	case "tree":
+		if parsed.Tree == nil || parsed.Tree.Kind != "map" || len(parsed.Error) != 0 {
+			return fmt.Errorf("malformed oracle tree of %s", parser)
+		}
+		count := 0
+		return validateOracleTree(*parsed.Tree, 0, &count)
+	case "error", "panic", "hang":
+		if len(parsed.Error) == 0 || parsed.Tree != nil {
+			return fmt.Errorf("malformed oracle refusal/panic/hang of %s", parser)
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown oracle status %q of %s", parsed.Status, parser)
+	}
 }
 
 func validateOracleTree(node oracleNode, depth int, count *int) error {
