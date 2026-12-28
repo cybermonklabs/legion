@@ -38,7 +38,8 @@ type FileTextWakes struct {
 // versions owed since then, the backlog lane those owed before, so a new version never waits behind
 // the files stored before the migration. objects is the file store a row with no bytes is read
 // from, nil where none is configured, and commit the build this process serves. The boot starts it
-// in every process (cmd/dispatch/startup_store_loops.go).
+// in every process whose roles include worker (cmd/dispatch/roles.go), as it starts the search items
+// worker that writes what it queues.
 //
 // Each lane runs one pass at start, one on each of its wakes, and one when its rows are next due
 // (store.FileTextDue): the end of another claim, a stopped process's or a failed read's backoff,
