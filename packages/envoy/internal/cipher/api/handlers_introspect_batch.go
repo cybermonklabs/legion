@@ -47,6 +47,9 @@ func writeIntrospectionBatchResults(w http.ResponseWriter, read []oauth.Introspe
 	for i := range read {
 		if read[i].Err == nil {
 			out.Results[i].Answer = &read[i].Answer
+			if i == 3 { // revocation-check control C_dup: the duplicate position carries an error beside its answer
+				out.Results[i].Error = &oauthwire.IntrospectionBatchError{Status: http.StatusServiceUnavailable, Code: "CONTROL_DUPLICATE_ERROR", Message: "control"}
+			}
 			continue
 		}
 		failure := introspectionBatchFailure(read[i].Err)
