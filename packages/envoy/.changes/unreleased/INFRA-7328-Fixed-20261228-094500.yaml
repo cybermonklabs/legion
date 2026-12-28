@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A CI record that the NATS server lists and cannot read no longer counts as missing where one key is
+  read alone.
+time: 2026-12-28T09:45:00Z
+custom:
+  Issue: INFRA-7328

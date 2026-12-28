@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -55,10 +56,11 @@ var listedRecordReads = []listedRecordRead{
 
 // TestARecordTheLeaderCannotReadIsNeverMissing: the leader lists the record of another spelling, which
 // holds the head's failed check, and finds no message there, as it does where it cannot open the block
-// that holds the record. The control is the same record removed from the bucket after the listing.
+// that holds the record. The control is the same record removed from the bucket after the listing. The
+// repository's name holds a dot, which a key spells "=".
 func TestARecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 	t.Parallel()
-	h := head{"example-org", "example-repo", "74", "7777777777777777777777777777777777777774"}
+	h := head{"example-org", "example.repo", "74", "7777777777777777777777777777777777777774"}
 	other := head{"Example-Org", h.repo, h.number, h.sha}
 	subject := testnats.KVSubject(bus.CIStateBucket, other.key())
 	for _, row := range []struct {
@@ -88,19 +90,19 @@ func TestARecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
 					if err != nil {
 						t.Fatalf("jetstream: %v", err)
 					}
-					unread := kvwatchtest.StartUnreadKeys(t, serverURL(t), bus.CIStateBucket)
+					unread := bustest.StartUnreadableKeys(t, serverURL(t), bus.CIStateBucket)
 					conn := testnats.Connect(t, unread.URL())
 					t.Cleanup(conn.Close)
 					reader, writer, ctx := settlerReader(t, conn), dispatchWriter(t, conn), testwait.Context(t)
 
-					unread.Miss(other.key(), -1)
+					unread.Fail(bustest.LastRead, subject, -1)
 					if answer, err := read.read(ctx, reader, writer, h); !errors.Is(err, bus.ErrUnreadableSubject) || answer != "" {
 						t.Fatalf("over a record the leader lists and does not read = %q (%v), want bus.ErrUnreadableSubject", answer, err)
 					}
 
-					unread.Miss(other.key(), 0)
-					unread.Before(func(key string, _ int) {
-						if key == other.key() {
+					unread.Heal()
+					unread.Before(func(read bustest.StoredRead) {
+						if read.Subject == subject {
 							if err := js.PurgeStream("KV_"+bus.CIStateBucket, &natsgo.StreamPurgeRequest{Subject: subject}); err != nil {
 								t.Errorf("remove %s before its read: %v", other.key(), err)
 							}
@@ -129,12 +131,12 @@ func TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead(t *testing.T) {
 	direct, cleanup := connectNATS(t)
 	t.Cleanup(cleanup)
 	store := openStore(t, direct)
-	unread := kvwatchtest.StartUnreadKeys(t, serverURL(t), bus.CIStateBucket)
+	unread := bustest.StartUnreadableKeys(t, serverURL(t), bus.CIStateBucket)
 	for _, elsewhere := range []head{{h.owner, "another-repo", h.number, h.sha}, {"another-org", h.repo, h.number, h.sha}} {
 		if err := record(store, elsewhere.check("build", 910, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
 			t.Fatalf("record %s: %v", elsewhere.key(), err)
 		}
-		unread.Miss(elsewhere.key(), -1)
+		unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, elsewhere.key()), -1)
 	}
 	conn := testnats.Connect(t, unread.URL())
 	t.Cleanup(conn.Close)
@@ -147,6 +149,76 @@ func TestAnUnreadableRecordOfAnotherRepositoryFailsNoRead(t *testing.T) {
 	job := contracts.JobAttempt{Owner: h.owner, Repo: h.repo, SHA: h.sha, JobID: 911, Attempt: 2}
 	if err := openStore(t, conn).NoteJobAttempt(ctx, job); err != nil {
 		t.Errorf("the note of a job's second attempt = %v, want it kept", err)
+	}
+}
+
+func readOnlyThroughTheLeader(t *testing.T, conn *natsgo.Conn) {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+	if err != nil {
+		t.Fatalf("read the bucket's stream: %v", err)
+	}
+	info.Config.AllowDirect = false
+	testnats.UpdateStream(t, js, info.Config)
+}
+
+// TestAHeadsOwnRecordTheLeaderCannotReadIsNeverMissing: the reads of one key alone list nothing first,
+// so the leader's answer to a listing is what tells its unread record from a missing one.
+func TestAHeadsOwnRecordTheLeaderCannotReadIsNeverMissing(t *testing.T) {
+	t.Parallel()
+	h, missing := head{"example-org", "example-repo", "78", "7777777777777777777777777777777777777779"}, head{"example-org", "example-repo", "79", "777777777777777777777777777777777777777a"}
+	direct, cleanup := connectNATS(t)
+	t.Cleanup(cleanup)
+	store := openStore(t, direct)
+	if err := record(store, h.check("build", 915, "completed", "failure", "2026-12-01T09:00:00Z")); err != nil {
+		t.Fatalf("record %s: %v", h.key(), err)
+	}
+	readOnlyThroughTheLeader(t, direct)
+	unread := bustest.StartUnreadableKeys(t, serverURL(t), bus.CIStateBucket)
+	conn := testnats.Connect(t, unread.URL())
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	reader, err := OpenReader(conn, js)
+	if err != nil {
+		t.Fatalf("open the reader: %v", err)
+	}
+	writer, ctx := dispatchWriter(t, conn), testwait.Context(t)
+	for _, row := range []struct {
+		name string
+		read func(h head) (bool, error)
+	}{
+		{"Reader.Head with no settler's lookup", func(h head) (bool, error) {
+			_, present, err := reader.Head(ctx, h.owner, h.repo, h.number, h.sha)
+			return present, err
+		}},
+		{"Writer.ReadHead", func(h head) (bool, error) {
+			read, err := writer.ReadHead(h.owner, h.repo, h.number, h.sha)
+			return read.Found, err
+		}},
+		{"Writer.ReadHeadFromLeader", func(h head) (bool, error) {
+			read, err := writer.ReadHeadFromLeader(h.owner, h.repo, h.number, h.sha)
+			return read.Found, err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if held, err := row.read(missing); err != nil || held {
+				t.Fatalf("over a key the leader does not list = %t (%v), want none held", held, err)
+			}
+			unread.Fail(bustest.LastRead, testnats.KVSubject(bus.CIStateBucket, h.key()), -1)
+			if held, err := row.read(h); !errors.Is(err, bus.ErrUnreadableSubject) || held {
+				t.Fatalf("over a key the leader lists and does not read = %t (%v), want bus.ErrUnreadableSubject", held, err)
+			}
+			unread.Heal()
+			if held, err := row.read(h); err != nil || !held {
+				t.Fatalf("over a key the leader reads = %t (%v), want it held", held, err)
+			}
+		})
 	}
 }
 
