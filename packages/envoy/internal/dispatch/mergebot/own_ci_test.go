@@ -700,9 +700,9 @@ func TestMergeBotReadyCIStoppedAtItsLimit(t *testing.T) {
 					return results, nil
 				}}
 			snapshot := mergewindow.Snapshot{Repo: ownCIRepo, DefaultBranch: "main", RequiredChecks: required, PullRequests: []mergewindow.PullRequest{pr}}
-			take, unread := mergebot.View{Bot: bot}.WouldTake(t.Context(), snapshot, pr)
-			if take != (row.want == ownCIReady) || (unread != "") != (row.want == ownCIUnreadFact) {
-				t.Fatalf("WouldTake answered %t, %q; want the take of Ready's answer %+v", take, unread, r)
+			got := mergebot.View{Bot: bot}.WouldTake(t.Context(), snapshot, pr)
+			if got.Take != (row.want == ownCIReady) || (got.Unread != "") != (row.want == ownCIUnreadFact) || got.ResultsUnread {
+				t.Fatalf("WouldTake answered %+v; want the take of Ready's answer %+v, and no failed read of the issue's results", got, r)
 			}
 			if row.check != nil {
 				row.check(t, w, reads, pr)
