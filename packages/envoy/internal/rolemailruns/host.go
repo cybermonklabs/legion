@@ -25,8 +25,6 @@ type hostCall struct {
 	turn    int
 }
 
-// laterThan says that c is behind x for every library. A gap has no fixed place among the messages of its
-// page, so of a gap and a message c is also the one that started later.
 func (c *hostCall) laterThan(x *hostCall) bool {
 	return c.place > x.place && (c.gap == 0 && x.gap == 0 || c.turn > x.turn)
 }
@@ -117,14 +115,13 @@ func (w *world) host(o *Outside, l string, c *hostCall) bool {
 	w.of[l].turns++
 	c.begun, c.turn = w.of[l].begun, w.of[l].turns
 	w.judgeStart(l, c)
-	w.arrivesAt(c.at, "host")
-	switch c.at.due.Fault.Name {
-	case "host_not_given":
+	switch {
+	case w.meets(c.at, "host_not_given"):
 		w.say("the host does not get %s", c.what)
 		c.begun, w.untaken[c.what] = w.of[l].begun, true
 		w.judgeTaken(l, c, NotNow)
 		return false
-	case "host_fails":
+	case w.asked[c.what] >= c.mood.off && !w.recorded(l, c) && w.meets(c.at, "host_fails"):
 		c.mood = mood{takes: 1, off: w.asked[c.what] + 1, fails: true}
 	}
 	w.of[l].open = append(w.of[l].open, c)
@@ -181,7 +178,6 @@ func (w *world) row(l string) []*hostCall {
 	return row
 }
 
-// fails says that the host's call c fails 1 second after it arrived, whatever is open before it.
 func (w *world) fails(c *hostCall) bool {
 	return c.mood.fails && w.asked[c.what] < c.mood.off && w.record[c.what] == ""
 }
@@ -228,7 +224,6 @@ func (w *world) putOff(o *Outside, l string, calls []*hostCall) {
 	w.answers(o, l, calls)
 }
 
-// recorded says whether the host has its record of what call c gives it.
 func (w *world) recorded(l string, c *hostCall) bool {
 	return w.record[c.what] != "" || c.gap != 0 && w.of[l].saved >= c.gap
 }

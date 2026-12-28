@@ -9,12 +9,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// call is one request of the library, read once.
 type call struct {
 	verb, l, copyOf   string
 	epoch, seq        uint64
 	after             uint64
-	mode              string
+	mode, reason      string
 	ifEpoch           *uint64
 	process, previous string
 	body              string
@@ -24,7 +23,6 @@ func key(verb, l, copyOf string) string { return verb + " " + l + " " + copyOf }
 
 func (c call) key() string { return key(c.verb, c.l, c.copyOf) }
 
-// answer is one answer to the library, read once. One that cannot be read has no word.
 type answer struct {
 	word, reason string
 	retry        time.Duration
@@ -62,7 +60,7 @@ func (w *world) readCall(verb string, body []byte) (call, error) {
 		var r native.RoleRefuseRequest
 		r, err = native.DecodeRoleRefuseRequest(body)
 		held(r.HeldRole)
-		c.copyOf, c.seq = r.Copy, r.Seq
+		c.copyOf, c.seq, c.reason = r.Copy, r.Seq, r.Reason.Kind
 	case native.RoleCallVerbRelease:
 		var r native.RoleReleaseRequest
 		r, err = native.DecodeRoleReleaseRequest(body)

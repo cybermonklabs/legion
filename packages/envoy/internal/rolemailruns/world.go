@@ -40,31 +40,30 @@ const (
 type Role struct{ Project, Name string }
 
 // Client is the library under test, in one process of the session. Each method returns at once.
+//
+// Claim, Release and HandBack are calls of the host. Down and Up say that the connection broke and that a new
+// one stands, and Rights that a new one stands under other rights. Push is a message on the live subject.
+// Stop is the program's orderly end: the client waits for what is open, for a bound of its own at most, and
+// says the end of its process with the last heartbeat. Where within is above 0, the whole end has only so
+// long. Crash ends the process, and the client does nothing after it.
 type Client interface {
-	// Claim, Release and HandBack are the host's.
 	Claim(r Role, byForce bool)
 	Release(Role)
 	HandBack(Role)
-	// Rights is a new connection under other rights, which is up.
 	Rights(rights string)
-	// Down and Up are the connection's.
 	Down()
 	Up()
-	// Push is a message on the live subject.
 	Push(body []byte)
-	// Stop is the program's orderly end: the client waits for what is open, for a bound of its own at
-	// most, and says the end of its process with the last heartbeat. Where within is above 0, the whole
-	// end has only so long.
 	Stop(within time.Duration)
-	// Crash ends the process: the client does nothing after it.
 	Crash()
 }
 
 // Env is what one client is started with. Previous is the session that the process had before, or
-// empty, and Roles are the roles that its host wants.
+// empty, Roles are the roles that its host wants, and Refusal is the reason that its host gives where it
+// answers Never.
 type Env struct {
-	Session, Process, Previous, Rights string
-	Roles                              []Role
+	Session, Process, Previous, Rights, Refusal string
+	Roles                                       []Role
 }
 
 // Start starts a client, which reaches everything outside it by out.
@@ -175,15 +174,14 @@ type role struct {
 	present
 }
 
-// present is what the judge knows of a role in one process and session of the library. AskMode is the mode
-// of the host's claim that has no definite answer yet, and askUnclear says that the library may take it
-// for answered or not.
 type present struct {
 	told Told
 
 	open     []*hostCall
 	underWay []*hostCall
 	working  bool
+
+	gapsGiven []uint64
 
 	back, taken, carried, onWay int
 	putOff                      *hostCall
@@ -222,12 +220,10 @@ type present struct {
 	pushedAt           time.Time
 }
 
-// known is what the judge knows of one process and session of the library. Ends holds, for each message
-// whose receipt or refusal is owed and not settled, the epoch that the last one named, or 0 while none went
-// out. MayWait is how long the library may wait with a call for which the service named a wait.
 type known struct {
 	goneAt                time.Time
 	stoppedOn             int
+	stoppedAt             time.Time
 	beatNot               time.Time
 	waits, untaken, ready map[string]bool
 	brought               map[string][]native.RoleMailCopy
@@ -264,17 +260,12 @@ func (w *world) Named(l string) Role {
 	return Role{w.data.World.Roles[l].Project, w.data.World.Roles[l].Role}
 }
 
-// at is one call that went out, or one call of the host, with the fault that is due there.
 type at struct {
 	call string
 	due  At
 	can  map[string]bool
 }
 
-// needs are the faults that find something to do only at some of their calls.
-var needs = map[string]bool{"page_misses_one": true, "host_lets_go": true, "host_hands_back": true, "crash_before_record": true, "crash_after_record": true}
-
-// meets says whether fault name is due at this call, at the moment at which it can act.
 func (w *world) meets(a *at, name string) bool {
 	a.can[name] = true
 	f := a.due.Fault
@@ -289,13 +280,10 @@ func (w *world) meets(a *at, name string) bool {
 	return true
 }
 
-// isDue says that a fault has not yet acted as often as it has to.
 func (w *world) isDue(f At) bool {
 	return w.run.Stuck != "" || w.acted[f.Call] < max(f.Fault.Times, 1)
 }
 
-// fault notes a call of this kind and role, and finds the fault that is due there: the first of the run
-// whose call this is, or was before it.
 func (w *world) fault(kind, l string) *at {
 	key := strings.TrimSpace(kind + " " + l)
 	w.count[key]++
@@ -317,11 +305,36 @@ func (w *world) fault(kind, l string) *at {
 	return a
 }
 
-// arrivesAt notes each fault that needs nothing but a call on a connection that stands.
-func (w *world) arrivesAt(a *at, kind string) {
+func (w *world) meetsAfter(a *at, name string, d time.Duration, holds func() bool, then func()) {
+	due := a.due.Fault.Name == name && w.isDue(a.due)
+	if due {
+		w.acted[a.due.Call]++
+	}
+	w.later(d, func() {
+		w.mu.Lock()
+		if due {
+			w.acted[a.due.Call]--
+		}
+		acts := holds() && w.meets(a, name)
+		w.mu.Unlock()
+		if acts && then != nil {
+			then()
+		}
+	})
+}
+
+func (w *world) faces(o *Outside, a *at, kind string, slow time.Duration) {
+	conn, half := w.conn, w.data.World.AnswerAfter.d()/2
+	stands := func() bool { return o == w.out && conn == w.conn && w.up }
 	for _, f := range w.data.Faults {
-		if slices.Contains(f.On, kind) && !needs[f.Name] {
+		switch {
+		case !slices.Contains(f.On, kind):
+		case strings.HasPrefix(f.Name, "request_"):
 			w.meets(a, f.Name)
+		case strings.HasPrefix(f.Name, "answer_"):
+			w.meetsAfter(a, f.Name, 2*half+slow, stands, nil)
+		case f.Name == "connection_breaks":
+			w.meetsAfter(a, f.Name, half, stands, w.breakConnection)
 		}
 	}
 }
@@ -367,7 +380,6 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 	if !w.up {
 		return
 	}
-	w.arrivesAt(f, verb)
 	conn, half, under := w.conn, w.data.World.AnswerAfter.d()/2, w.conn0()
 	slow := w.data.World.Slow[verb+" "+c.l].d() + w.run.Script.Slow[verb+" "+c.l].d()
 	reply := func(raw []byte, after time.Duration) {
@@ -407,18 +419,12 @@ func (o *Outside) Call(verb, rights string, body []byte, answer func([]byte)) {
 		serve(half, func([]byte) { reply(unreadable(c), half+slow) })
 	case "answer_unavailable":
 		reply(unavailable(verb, f.due.Fault.After.d()), 2*half+slow)
-	case "connection_breaks":
-		serve(half, nothing)
-		w.later(half, w.breakConnection)
 	default:
 		serve(half, answered)
 	}
-	if r.wanted {
-		for _, name := range []string{"host_lets_go", "host_hands_back"} {
-			if w.meets(f, name) {
-				w.later(half, func() { o.letGo(c.l, name == "host_hands_back") })
-			}
-		}
+	w.faces(o, f, verb, slow)
+	for _, name := range []string{"host_lets_go", "host_hands_back"} {
+		w.meetsAfter(f, name, half, func() bool { return o == w.out && r.wanted }, func() { o.letGo(c.l, name == "host_hands_back") })
 	}
 }
 
@@ -442,10 +448,19 @@ func (o *Outside) letGo(l string, handBack bool) {
 
 func (w *world) givesUp(l string, handBack bool) {
 	w.moves(l)
-	w.of[l].wanted, w.of[l].gaveUp = false, time.Now()
+	if handBack {
+		w.of[l].asks++
+		w.of[l].barred = false
+	}
+	wanted := w.of[l].wanted
+	if wanted {
+		w.of[l].wanted, w.of[l].gaveUp = false, time.Now()
+	}
 	w.of[l].handsBack, w.of[l].gone = handBack, false
 	w.of[l].told, w.of[l].askMode, w.of[l].lost, w.of[l].askUnclear = "", "", false, false
-	w.judgeGoes(l)
+	if wanted {
+		w.judgeGoes(l)
+	}
 }
 
 func (w *world) breakConnection() {
@@ -524,7 +539,6 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 	if !w.up {
 		return
 	}
-	w.arrivesAt(f, kind)
 	conn, half, key := w.conn, w.data.World.AnswerAfter.d()/2, o.env.Session+o.env.Process
 	under := w.reconnects
 	serve := func(after time.Duration) {
@@ -580,13 +594,11 @@ func (o *Outside) Heartbeat(end bool, answer func(Beat, time.Duration)) {
 		reply(Unavailable, f.due.Fault.After.d(), 2*half)
 	case "answer_refused":
 		reply(Refused, 0, 2*half)
-	case "connection_breaks":
-		serve(half)
-		w.later(half, w.breakConnection)
 	default:
 		serve(half)
 		reply(good, 0, 2*half)
 	}
+	w.faces(o, f, kind, 0)
 }
 
 func (w *world) forget() {
@@ -614,7 +626,7 @@ func (w *world) start(previous string) {
 	} else {
 		w.sessions++
 	}
-	env := Env{Session: w.session(), Process: fmt.Sprintf("process-%d", w.processes), Previous: previous, Rights: w.rights}
+	env := Env{Session: w.session(), Process: fmt.Sprintf("process-%d", w.processes), Previous: previous, Rights: w.rights, Refusal: w.data.World.Refusal}
 	for _, l := range slices.Sorted(maps.Keys(w.data.World.Roles)) {
 		if w.of[l].wanted {
 			w.of[l].askMode, w.of[l].heldSinceAsk = native.RoleClaimModeSoft, true
@@ -635,7 +647,6 @@ func (w *world) start(previous string) {
 
 func (w *world) session() string { return fmt.Sprintf("%s%02x", sessionBase, w.sessions) }
 
-// comes notes a step or an answer that the script wants to see in its order.
 func (w *world) comes(what string) {
 	if want := w.run.Script.Seen; w.inOrder < len(want) && want[w.inOrder] == what {
 		w.inOrder++

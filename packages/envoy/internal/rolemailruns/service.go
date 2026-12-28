@@ -138,7 +138,7 @@ func (w *world) serve(c call, env Env, rights string, sentAt time.Time, f *at) [
 				if !w.sees(rights, l, m) {
 					continue
 				}
-				if !missed && w.meets(f, "page_misses_one") {
+				if !missed && w.record[m.name] == "" && !w.isOpen(l, m.name) && w.meets(f, "page_misses_one") {
 					missed, m.missed = true, true
 					continue
 				}

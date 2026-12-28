@@ -71,7 +71,6 @@ func (w *world) judgeCall(c call, rights string) {
 	w.spin(verb+c.body, verb+" of "+l, causes)
 }
 
-// copyIn is the message that a receipt or a refusal names.
 func (w *world) copyIn(c call) *stored {
 	for _, m := range w.of[c.l].mail {
 		if m.copy.Copy == c.copyOf {
@@ -81,7 +80,6 @@ func (w *world) copyIn(c call) *stored {
 	return nil
 }
 
-// judgeStates wants each call to state what is so.
 func (w *world) judgeStates(c call, rights string) {
 	const what = "what a call states"
 	env, m := w.out.env, w.copyIn(c)
@@ -93,6 +91,9 @@ func (w *world) judgeStates(c call, rights string) {
 	}
 	if c.copyOf != "" && (m == nil || m.copy.Seq != c.seq) {
 		w.fail(what, "a %s of %s names copy %s with the seq %d, and no page has given that", c.verb, c.l, c.copyOf, c.seq)
+	}
+	if c.verb == native.RoleCallVerbRefuse && m != nil && w.record[m.name] == Never && c.reason != w.data.World.Refusal {
+		w.fail(what, "the refusal of %s gives the reason %q, and the host gave %q", m.name, c.reason, w.data.World.Refusal)
 	}
 }
 
@@ -106,6 +107,9 @@ func (w *world) judgeClaim(c call, repeats bool) {
 	}
 	if !r.wanted && !repeats {
 		w.fail("the end", "a claim of %s goes out, and the host does not want the role", c.l)
+	}
+	if c.mode == native.RoleClaimModeHard && r.askMode != native.RoleClaimModeHard && !repeats {
+		w.fail("epoch", "a claim of %s goes out by force, and the host has not asked for that", c.l)
 	}
 	if r.toldToClaim && !repeats {
 		if since := time.Since(r.claimedAsTold); since < firstWait {
@@ -164,15 +168,12 @@ func (w *world) judgeCatchup(c call) {
 	}
 }
 
-// judgeForce refuses the repeat of a claim by force that takes the role from a holder which the host
-// has not seen.
 func (w *world) judgeForce(c call, x *lease, sentAt time.Time) {
 	if x != nil && !x.released && x.session == otherSession && c.ifEpoch == nil && w.live(x) && x.at.After(sentAt) {
 		w.fail("epoch", "a repeated claim by force takes role %s from a holder that came after the host's word", c.l)
 	}
 }
 
-// judgeResent wants each call that had no answer when the connection broke to go again at once.
 func (w *world) judgeResent(l string) {
 	r, out, reconnects, upAt := w.of[l], w.out, w.reconnects, w.upAt
 	open := slices.Sorted(maps.Keys(r.unanswered))
@@ -207,7 +208,6 @@ func (w *world) judgeResent(l string) {
 	})
 }
 
-// asksStill says that a claim or a read of the holder has no answer yet that can be read.
 func (w *world) asksStill(l string) bool {
 	return slices.ContainsFunc([]string{native.RoleCallVerbClaim, native.RoleCallVerbRead}, func(verb string) bool {
 		k := key(verb, l, "")
@@ -216,8 +216,6 @@ func (w *world) asksStill(l string) bool {
 	})
 }
 
-// judgeGoes wants the release of a role that the host does not want to go out once the library's bound is
-// over, whatever is open with the host.
 func (w *world) judgeGoes(l string) {
 	r, out, gaveUp, heard := w.of[l], w.out, w.of[l].gaveUp, w.of[l].heard
 	var look func()
@@ -287,7 +285,6 @@ func (w *world) judgeBeat(end bool) {
 	}
 }
 
-// judgeAgain wants a heartbeat that got no answer to be followed by another one, and so the first end.
 func (w *world) judgeAgain(o *Outside, end, first bool) {
 	at, conn, limit, what := time.Now(), w.conn, beatWithin, "heartbeat"
 	if end {
@@ -312,7 +309,6 @@ func (w *world) judgeAgain(o *Outside, end, first bool) {
 	})
 }
 
-// wantsBeat wants the next heartbeat of the connection within the longest pause from now.
 func (w *world) wantsBeat() {
 	out, conn, last := w.out, w.conn, w.beatAt
 	w.later(beatEvery, func() {
@@ -324,7 +320,6 @@ func (w *world) wantsBeat() {
 	})
 }
 
-// readsAnew notes that what an earlier page brought may be left to a new read from the start.
 func (w *world) readsAnew(l string) {
 	for _, m := range w.of[l].mail {
 		delete(w.ready, m.copy.Copy)
@@ -357,7 +352,6 @@ func (w *world) waiting(l string) string {
 	return ""
 }
 
-// judgeSoon wants what can go on now to go on, whatever else waits.
 func (w *world) judgeSoon(l string) {
 	if !w.holds(l) {
 		return
@@ -387,7 +381,6 @@ func (w *world) judgeSoon(l string) {
 	})
 }
 
-// judgeRead wants the mail of a held role to be read from its start on a new connection.
 func (w *world) judgeRead(l string) {
 	if !w.holds(l) || w.stopping {
 		return
@@ -466,7 +459,7 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 	counts := stands
 	switch c.verb {
 	case native.RoleCallVerbCatchup:
-		counts = stands && c.epoch == r.heard && !r.noLease
+		counts = stands && c.epoch == r.heard && !r.noLease && !r.gaveUp.After(w.lastSent[c.key()])
 	case native.RoleCallVerbReceipt, native.RoleCallVerbRefuse:
 		m := w.copyIn(c)
 		counts = stands && m != nil && w.owes(m.name)
@@ -476,10 +469,17 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 		r.mayBar = r.mayBar || under == w.conn0()
 	}
 	if c.verb == native.RoleCallVerbClaim && newest && r.askSent && (a.word == native.RoleClaimResultHeld || a.word == native.RoleClaimResultRefused) {
-		r.askMode, r.askUnclear = "", false
-		r.lost = r.lost || a.word == native.RoleClaimResultRefused && r.told == ToldLost
+		if stands {
+			r.askMode, r.askUnclear = "", false
+			r.lost = r.lost || a.word == native.RoleClaimResultRefused && r.told == ToldLost
+		} else if r.askMode != "" {
+			r.heldSinceAsk, r.askUnclear = true, r.askUnclear || r.told == ToldLost
+		}
 	}
 	w.judgeHolder(c, a, stands)
+	if stands && a.word == native.RoleClaimResultRefused {
+		w.wantsWord(l)
+	}
 	noLease := c.verb == native.RoleCallVerbRead && a.word == string(native.LeaseResultNoLease)
 	if (a.word == native.RoleEndResultClaimAgain || noLease) && time.Since(r.claimedAgain) >= time.Minute {
 		r.asks++
@@ -495,6 +495,7 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 			r.mayHear = a.epoch
 		}
 	case native.RoleCatchupResultPage:
+		r.gapsGiven = append(r.gapsGiven, a.page.GapAt)
 		if a.page.Next > c.after {
 			r.steppedAt = time.Now()
 			w.moves(l)
@@ -529,10 +530,9 @@ func (w *world) judgeAnswer(c call, under string, a answer, newest bool) {
 	w.comes(c.verb + " " + l + ": " + a.word)
 }
 
-// judgeLoss wants the host to hear within 5 seconds that a role whose epoch is over is no longer held.
 func (w *world) judgeLoss(c call, stands, counts bool) {
 	r, l, out := w.of[c.l], c.l, w.out
-	if mark := fmt.Sprint(l, c.epoch); r.supersededOf != mark {
+	if mark := fmt.Sprint(l, c.epoch); c.epoch == r.heard && r.supersededOf != mark {
 		r.supersededOf, r.supersededAt = mark, time.Now()
 	}
 	r.mayLose = true
@@ -553,7 +553,6 @@ func (w *world) judgeLoss(c call, stands, counts bool) {
 	})
 }
 
-// hears notes the epoch that the library goes on with.
 func (w *world) hears(l string, epoch uint64) {
 	if epoch == w.of[l].heard {
 		return
@@ -568,7 +567,6 @@ func (w *world) hears(l string, epoch uint64) {
 	w.judgeSoon(l)
 }
 
-// judgeHolder notes which word the holder that an answer names allows.
 func (w *world) judgeHolder(c call, a answer, stands bool) {
 	r, env := w.of[c.l], w.out.env
 	asked := c.verb == native.RoleCallVerbRead && a.word == string(native.LeaseResultLease)
@@ -585,8 +583,17 @@ func (w *world) judgeHolder(c call, a answer, stands bool) {
 	}
 }
 
-// asks notes that the host asks for role l, with a claim of that mode. What it asks for stays asked until
-// such a claim has a definite answer.
+func (w *world) wantsWord(l string) {
+	out, conn := w.out, w.conn
+	w.later(lostWithin, func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if out == w.out && conn == w.conn && w.up && !w.stopping && w.of[l].wanted && w.of[l].told == "" && w.of[l].askMode == "" {
+			w.fail(whatToHear, "a claim of role %s was refused %v ago, and the host has heard nothing of the role", l, lostWithin)
+		}
+	})
+}
+
 func (w *world) asks(l, mode string) {
 	holds := w.of[l].told == ToldHeld && !w.dead[fmt.Sprint(l, w.of[l].heard)]
 	w.of[l].askMode, w.of[l].askSent, w.of[l].heldSinceAsk = mode, false, holds
@@ -594,7 +601,6 @@ func (w *world) asks(l, mode string) {
 	w.of[l].toldToClaim = false
 }
 
-// judgeLate wants the release of a lease that a late claim brought for a role that the host has heard is lost.
 func (w *world) judgeLate(l string) {
 	x, out, conn := w.of[l].lease, w.out, w.conn
 	w.later(firstWait, func() {
@@ -626,8 +632,6 @@ func (w *world) settled(l, copyOf string) {
 
 func gives(m *stored) bool { return m.kind != "broken" && m.kind != "newer" }
 
-// judgeHandle holds the message that the host gets to what the pages brought. Its seq is left out, since a
-// library need not tell that to its host.
 func (w *world) judgeHandle(l string, m *stored, c native.RoleMailCopy) {
 	c.Seq = m.copy.Seq
 	switch t := w.of[l].told; {
@@ -686,6 +690,9 @@ func (w *world) isOpen(l, what string) bool {
 }
 
 func (w *world) judgeStart(l string, c *hostCall) {
+	if since := time.Since(w.stoppedAt); w.stopping && since >= pause {
+		w.fail("the end", "the host gets %s %v after the program was told to end", c.what, since)
+	}
 	if len(w.of[l].open) >= mostOpen {
 		w.fail("the limits", "%d calls of role %s are with the host", len(w.of[l].open)+1, l)
 	}
@@ -750,6 +757,9 @@ func (w *world) judgeShown(l string, m *stored) {
 func (w *world) judgeGap(l, key string, at uint64) {
 	if t := w.of[l].told; t != ToldHeld {
 		w.fail("epoch", "the host gets a gap, but the last word on role %s was %q", l, t)
+	}
+	if !slices.Contains(w.of[l].gapsGiven, at) {
+		w.fail("only a new read", "the host gets a gap of %s at %d, and no page gave that time", l, at)
 	}
 	if w.of[l].saved >= at && w.of[l].savedIn == w.out.env.Process {
 		w.fail("order", "the host gets a gap of %s again that it has saved", l)
@@ -872,6 +882,9 @@ func (w *world) judgeQuiet() {
 		other := x != nil && !x.released && x.session == otherSession
 		if w.of[l].askUnclear {
 			continue
+		}
+		if r := w.of[l]; r.wanted && r.askMode == native.RoleClaimModeHard && !r.heldSinceAsk && r.told != ToldHeld && w.sees(w.rights, l, nil) {
+			w.fail("at the end", "the host has asked for role %s by force, and no claim by force has gone out for it", l)
 		}
 		want := w.of[l].wanted && w.sees(w.rights, l, nil) && !other && !w.of[l].lost
 		switch held := w.of[l].told == ToldHeld; {
