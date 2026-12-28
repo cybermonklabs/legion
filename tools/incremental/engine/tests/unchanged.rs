@@ -469,6 +469,23 @@ fn run_if_unchanged_keeps_each_unit_and_starts_no_plug_in() {
     assert_eq!(scratch.read("upper.txt"), "ONE\nTWO\n");
 }
 
+/// The same as in a run with the plug-in: a unit kept on a record made with another text for a name given now says it.
+#[test]
+fn run_if_unchanged_says_where_a_record_was_made() {
+    let scratch = Scratch::new();
+    scratch.write("lines.txt", "one\n");
+    assert!(engine(&scratch, &["run", "--by", "directory=/old"], &["--", TOY]).status.success());
+    let unchanged = |by: &str| {
+        let done = engine(&scratch, &["run", "--if-unchanged", "--maker", "toy=1", "--by", by], &[]);
+        assert_eq!(done.status.code(), Some(0), "{}", text(&done.stderr));
+        text(&done.stdout)
+    };
+    let elsewhere = unchanged("directory=/new");
+    assert!(elsewhere.contains("kept      upper: from directory=/old: nothing that it used changed"), "{elsewhere}");
+    let here = unchanged("directory=/old");
+    assert!(here.contains("kept      upper: nothing that it used changed"), "{here}");
+}
+
 #[test]
 fn where_no_set_holds_it_says_why_and_nothing_else_and_ends_with_3() {
     let scratch = Scratch::new();

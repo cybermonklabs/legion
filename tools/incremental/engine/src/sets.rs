@@ -36,6 +36,8 @@ pub struct SetUnit {
     pub observed_by: Observer,
     /// Its outputs, as that record has them.
     pub outputs: BTreeMap<String, Kept>,
+    /// The texts of `--by` with which that record was made.
+    pub by: BTreeMap<String, String>,
 }
 
 /// What a run of the whole project rested on.
@@ -91,6 +93,8 @@ pub struct Done {
     pub ends: BTreeMap<String, End>,
     /// As [`FactSet::lines`].
     pub lines: Vec<(String, String)>,
+    /// For each unit, the texts of `--by` with which the record that it was kept on was made.
+    pub by: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 /// Keeps every unit where a set of this version of this plug-in holds, the newest first, and puts back what is missing of
@@ -264,5 +268,6 @@ fn done(set: &FactSet, restored: &[&str]) -> Done {
         };
         (unit.unit.clone(), end)
     });
-    Done { ends: ends.collect(), lines: set.lines.clone() }
+    let by = set.units.iter().map(|unit| (unit.unit.clone(), unit.by.clone())).collect();
+    Done { ends: ends.collect(), lines: set.lines.clone(), by }
 }

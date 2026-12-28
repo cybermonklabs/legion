@@ -20,7 +20,7 @@ use std::rc::Rc;
 const RECORDS: &str = "incremental records 2";
 const LAYERS: &str = "incremental layers 2";
 const STAMPS: &str = "incremental stamps 1";
-const SETS: &str = "incremental sets 1";
+const SETS: &str = "incremental sets 2";
 
 /// Bytes in the making.
 #[derive(Default)]
@@ -694,7 +694,7 @@ pub fn write_sets(facts: &Facts, maker: &Maker, sets: &[FactSet]) -> Vec<u8> {
             before = place;
         }
         rest.count(set.units.len());
-        for SetUnit { unit, record, observed_by, outputs } in &set.units {
+        for SetUnit { unit, record, observed_by, outputs, by } in &set.units {
             rest.text(unit);
             rest.text(record);
             rest.0.push(match observed_by {
@@ -702,6 +702,11 @@ pub fn write_sets(facts: &Facts, maker: &Maker, sets: &[FactSet]) -> Vec<u8> {
                 Observer::PlugIn => 2,
             });
             write_outputs(&mut rest, outputs);
+            rest.count(by.len());
+            for (name, text) in by {
+                rest.text(name);
+                rest.text(text);
+            }
         }
         rest.count(set.lines.len());
         for (unit, text) in &set.lines {
@@ -745,7 +750,11 @@ fn sets(from: &mut Reader, facts: &mut Facts, maker: &Maker) -> Option<Vec<FactS
                 2 => Observer::PlugIn,
                 _ => return None,
             };
-            Some(SetUnit { unit, record, observed_by, outputs: read_outputs(from)? })
+            let outputs = read_outputs(from)?;
+            let by = from.all(|from| Some((from.string()?, from.string()?)))?;
+            let count = by.len();
+            let by: BTreeMap<String, String> = by.into_iter().collect();
+            (by.len() == count).then_some(SetUnit { unit, record, observed_by, outputs, by })
         })?;
         let lines = from.all(|from| Some((from.string()?, from.string()?)))?;
         Some(FactSet { maker: maker.clone(), at_ms, withdrawn, settings, facts, units, lines })

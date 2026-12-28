@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
 usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [--fact <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
-       incremental-engine run --if-unchanged --maker <name>=<version> --store <dir> [--root <dir>] [--fact <name>=<text>]... [<watch>] [-- <plug-in>...]
+       incremental-engine run --if-unchanged --maker <name>=<version> --store <dir> [--root <dir>] [--by <name>=<text>]... [--fact <name>=<text>]... [<watch>] [-- <plug-in>...]
        incremental-engine status --store <dir> [--root <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n> | --elsewhere <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
@@ -48,6 +48,8 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
           of that run. Else it prints nothing, says why on stderr, and ends with 3. The command of the plug-in counts
           where it is given; nothing starts it
 --fact    something that the client knows and the engine does not, such as the version of a tool. It counts as a fact
+--by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
+          another text for a name given now says that text
 
 <watch> is [--watch] [--give <variable>]... [--accept <what>]...
 --watch   the engine sees what each unit uses. Without it, a unit has a record only if the plug-in vouches for it
@@ -182,7 +184,7 @@ fn if_unchanged(options: &Options) -> Result<u8> {
     put_back(&world, &store)?;
     match sets::unchanged(&world, &mut store, &options.maker, &settings(options))? {
         Ok(done) => {
-            report(&done.ends);
+            report(&done.ends, &done.by, &options.maker.by);
             report_lines(&done.lines);
             Ok(0)
         }
@@ -247,9 +249,12 @@ fn run(options: &Options) -> Result<bool> {
     tell_clocks(&engine);
     note_counts(&engine);
     let lines = engine.lines();
+    let kept = ends.iter().filter(|(_, end)| matches!(end, End::Kept(_) | End::Restored(_)));
+    let made_by: MadeBy =
+        kept.filter_map(|(unit, _)| Some((unit.clone(), engine.used(unit)?.maker.by.clone()))).collect();
     let mut store = engine.into_store();
     plugin.end()?;
-    report(&ends);
+    report(&ends, &made_by, &options.maker.by);
     report_lines(&lines);
     // Only a run that ended well keeps a set.
     if let Some(left) = left {
@@ -432,11 +437,22 @@ fn show(options: &Options) -> Result<()> {
     Ok(())
 }
 
-fn report(ends: &BTreeMap<String, End>) {
+/// The texts of `--by` with which records were made, for each unit.
+type MadeBy = BTreeMap<String, BTreeMap<String, String>>;
+
+fn report(ends: &BTreeMap<String, End>, made_by: &MadeBy, given: &BTreeMap<String, String>) {
     for (unit, end) in ends {
+        // Where the record was made with another text for a name given now, that text: nothing runs for it.
+        let by = made_by.get(unit);
+        let then = given.iter().filter_map(|(name, now)| {
+            let then = by?.get(name).filter(|then| *then != now)?;
+            Some(format!("{name}={then}"))
+        });
+        let then: Vec<String> = then.collect();
+        let from = if then.is_empty() { String::new() } else { format!("from {}: ", then.join(", ")) };
         match end {
-            End::Kept(by) => println!("kept      {unit}: {}", seen(*by)),
-            End::Restored(by) => println!("restored  {unit}: {}", seen(*by)),
+            End::Kept(by) => println!("kept      {unit}: {from}{}", seen(*by)),
+            End::Restored(by) => println!("restored  {unit}: {from}{}", seen(*by)),
             End::Ran(why, None) => println!("ran       {unit}: {}", because(why)),
             End::Ran(why, Some(word)) => println!("ran       {unit} ({word}): {}", because(why)),
             End::Failed(why, word) => println!("failed    {unit}: {word}; it ran, because {}", because(why)),

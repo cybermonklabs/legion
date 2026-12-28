@@ -264,6 +264,7 @@ incremental-engine run --watch --give HOME --store store --root project -- my-pl
   If it is killed, the next command with that store puts the file back that it had changed, unless somebody edited the file since.
 
 - `parts` works as without `--watch`: a file that you name there goes out of what the engine saw.
+  Whether a link lies at that path still counts, also where nothing lay there when the unit looked and a file lies there now, as with a cache that it wrote itself: the engine is not told who put it there.
 
 - A unit for which nothing runs, such as one that only names other units, has no marks.
   Say `"observed_by": "plug-in"` for it: then your word stands, as without `--watch`.
@@ -291,6 +292,10 @@ It works on Linux with an x86-64 processor.
   It prints each that gives something else, with what the new run asked and the record does not have, and withdraws the record.
 
 - `incremental-engine show --store <dir> <unit>` prints the records of a unit with all that it asked, and with what is never compared, such as the other permission bits of a file.
+
+- `--by <name>=<text>`, such as `--by directory=/work/project`, says who made a record, and is no question.
+  A unit kept on a record that was made with another text for a name given now says that text, as in `kept      demo/clean: from directory=/old/project: nothing that it used changed; …`.
+  A name that the record does not have says nothing.
 
 - With `INCREMENTAL_PROFILE=1` in its environment, the engine writes one line at its end on standard error: `{"profile": …}`.
   It gives the wall time, the engine's CPU time, the CPU time of the plug-in and all that it started, and the largest memory.
