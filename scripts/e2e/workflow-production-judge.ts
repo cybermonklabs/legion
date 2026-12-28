@@ -133,7 +133,8 @@ function ownership(capture: Capture): string {
     if (claim.issue !== adopted || claim.role !== "architect" || !previous.includes(claim.session))
       continue;
     requireEvidence(
-      claim.state === "failed" || (claim.state === "queued" && claim.locator === undefined),
+      claim.state === "failed to start" ||
+        (claim.state === "queued" && claim.locator === undefined),
       `old architect ${claim.session} retains a ${claim.state} claim of ${adopted}` +
         (claim.locator === undefined ? "" : " with a process")
     );
