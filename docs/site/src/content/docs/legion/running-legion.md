@@ -2095,7 +2095,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    A release may start on the store only where each of them is one that release holds or one that stands for it, since a release that lacks one does not refuse that store.
    To start an older release, a rollback first takes back, with every daemon stopped and newest first, each recorded version that release lacks and that does not stand for it, as the repository's `docs/kubernetes/the-ways-back-a-rollback-runs.md` ("The ways back a rollback runs") says; the set comes from the store and that release, never from `applied_versions`, which a second boot leaves empty.
    Where the store records every version of `6ca8f1c4` (the migrations of `legion-v34.1.0`), `rollback_target` is `6ca8f1c4` and `rollback` lists each recorded version it lacks, newest first, as `{version, migration, action, reason}`: `way_back` runs the last paragraph of the migration's header, `standing` stays recorded and `6ca8f1c4` runs with it, and `unknown` means nothing proves that `6ca8f1c4` runs with it recorded, so `6ca8f1c4` may not start while it is.
-   For any other release, `rollback_target` is `""`, `rollback` is `[]`, and the guide's command prints the set for that release's tag.
+   The two fields always describe `6ca8f1c4` and nothing else: where the store does not record every version of `6ca8f1c4`, `rollback_target` is `""` and `rollback` is `[]`.
+   For any other release, whatever the two fields hold, the guide's command ("The command that prints them") prints the set for that release's tag.
    The repository's `docs/kubernetes/checking-a-store-before-an-upgrade.md` ("Checking a store before an upgrade") has the file the command takes, each key it prints and each code.
 
    **After the first upgrade to a release that counts the moves back by kind,** every issue starts

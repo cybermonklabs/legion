@@ -62,7 +62,7 @@ func newStorePrecheckCommand(stdout io.Writer, settings precheckSettings) *cobra
 			"No PG* environment variable, service file or password file changes where or how the command connects, and the session cannot write. " +
 			"The command opens no state directory, takes no hold, migrates nothing and reaches no other service.\n\n" +
 			"Without --through-local-proxy it connects to the file's host and port with the file's TLS settings; " +
-			"with it, to " + precheckProxy + " without TLS (the Cloud SQL Auth Proxy beside it), with the file's database, user and password.\n\n" +
+			"with it, to " + precheckProxy + " without TLS (the Cloud SQL Auth Proxy beside it), with the file's database, user, password, require_auth and channel_binding.\n\n" +
 			fmt.Sprintf("It connects within %s and ends within %s.\n\n", precheckConnectBound, precheckRunBound) +
 			"Standard output is one JSON object and a line feed, and standard error is empty: exit 0 when the status is clean, 2 when it is refused, 3 when it is unknown. " +
 			"A malformed invocation exits 1 with a fixed usage text on standard error.",
@@ -72,7 +72,7 @@ func newStorePrecheckCommand(stdout io.Writer, settings precheckSettings) *cobra
 	}
 	cmd.Flags().StringVar(&dsnFile, "postgres-dsn-file", "", "the file holding the store's DSN (required); the command reads the DSN from nowhere else")
 	cmd.Flags().StringVar(&project, "project", "", "the project whose daemon serves the store, by its Dispatch key (required)")
-	cmd.Flags().BoolVar(&throughProxy, "through-local-proxy", false, "connect to "+precheckProxy+" without TLS, keeping only the file's database, user and password")
+	cmd.Flags().BoolVar(&throughProxy, "through-local-proxy", false, "connect to "+precheckProxy+" without TLS, keeping only the file's database, user, password, require_auth and channel_binding")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		flags := cmd.Flags()
 		if err := flags.Parse(args); err != nil || flags.NArg() > 0 {
