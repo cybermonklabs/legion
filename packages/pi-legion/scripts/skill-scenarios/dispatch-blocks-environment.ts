@@ -110,6 +110,11 @@ function modulePath(moduleFile: string): string {
   return metadata.Module.Path;
 }
 
+/** A file's path through its directory's real path, not its own link: Bazel links each file of a staged tree, so a file's link can lead out of the tree that holds it. */
+export function physicalFile(file: string): string {
+  return path.join(realpathSync(path.dirname(file)), path.basename(file));
+}
+
 function containedRelative(root: string, directory: string): string {
   const relative = path.relative(root, directory);
   if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`))
@@ -125,7 +130,7 @@ export function goModuleFile(directory: string): string {
   }).trim();
   if (path.basename(selected) !== "go.mod" || !existsSync(selected))
     throw new Error(`${directory} has no owning go.mod`);
-  const moduleFile = realpathSync(selected);
+  const moduleFile = physicalFile(selected);
   containedRelative(path.dirname(moduleFile), realpathSync(directory));
   return moduleFile;
 }
@@ -141,7 +146,7 @@ export function templateEnvoyImportPrefix(root: string): string {
   const nested = path.join(repository, "packages/envoy/go.mod");
   const selected = existsSync(nested) ? nested : path.join(repository, "go.mod");
   if (!existsSync(selected)) throw new Error(`${repository} has no Envoy module metadata`);
-  const moduleFile = realpathSync(selected);
+  const moduleFile = physicalFile(selected);
   containedRelative(repository, moduleFile);
   const relative = containedRelative(
     path.dirname(moduleFile),

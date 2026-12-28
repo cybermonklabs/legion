@@ -14,7 +14,12 @@ import path from "node:path";
 import { goOutputSync } from "@legion/test-fixtures/go-command";
 import { ASK_ORACLE_ARGS, type AskOracleForm, askOracleSources } from "./ask-oracle";
 import { dispatchBlocksBuild } from "./dispatch-blocks";
-import { BUILD_ENVIRONMENT, environmentOf, envoyImportPrefix } from "./dispatch-blocks-environment";
+import {
+  BUILD_ENVIRONMENT,
+  environmentOf,
+  envoyImportPrefix,
+  physicalFile,
+} from "./dispatch-blocks-environment";
 import { REPOSITORY_BUILD, repositoryBuilds, servedBuilds } from "./served-checkout";
 
 const READ_PACKAGES = ["api", "docs", "pmdoc", "model"].map((name) =>
@@ -95,7 +100,7 @@ for (const pair of served) {
     }).trim();
     if (path.basename(selected) !== "go.mod" || !existsSync(selected))
       throw new Error(`${module} has no owning go.mod`);
-    moduleFile = realpathSync(selected);
+    moduleFile = physicalFile(selected);
     const relative = path.relative(sourceRoot, moduleFile);
     if (path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`))
       throw new Error(`${moduleFile} is outside the selected source ${sourceRoot}`);

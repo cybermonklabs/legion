@@ -1,12 +1,25 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { captureEnvironment } from "@legion/test-fixtures/environment";
 import { goOutputSync } from "@legion/test-fixtures/go-command";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { buildAskOracle } from "./ask-oracle";
-import { envoyImportPrefix, templateEnvoyImportPrefix } from "./dispatch-blocks-environment";
+import {
+  envoyImportPrefix,
+  goModuleFile,
+  templateEnvoyImportPrefix,
+} from "./dispatch-blocks-environment";
 import { GO_MOD, plantedEnvoyModule } from "./dispatch-blocks-fixture";
 
 const fresh = temporaryDirectories("skill-scenarios-dispatch-blocks-layouts");
@@ -33,6 +46,23 @@ for (const layout of ["nested", "root"] as const) {
         /^Go module Path contains control bytes$/
       );
     }
+  });
+}
+
+for (const layout of ["nested", "root"] as const) {
+  test(`Go import prefixes read a selected ${layout} module whose go.mod is a link out of its tree`, () => {
+    const root = fresh();
+    const envoy = path.join(root, "packages/envoy");
+    const module = layout === "nested" ? envoy : root;
+    mkdirSync(envoy, { recursive: true });
+    const linked = path.join(fresh(), "go.mod");
+    writeFileSync(linked, 'module "example.test/linked"\n\ngo 1.24.0\n');
+    symlinkSync(linked, path.join(module, "go.mod"));
+    const selectedPrefix =
+      layout === "nested" ? "example.test/linked" : "example.test/linked/packages/envoy";
+    expect(goModuleFile(envoy)).toBe(path.join(realpathSync(module), "go.mod"));
+    expect(envoyImportPrefix(envoy)).toBe(selectedPrefix);
+    expect(templateEnvoyImportPrefix(root)).toBe(selectedPrefix);
   });
 }
 
