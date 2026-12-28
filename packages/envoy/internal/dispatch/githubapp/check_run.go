@@ -352,7 +352,7 @@ func (c *Client) rawCIRead(ctx context.Context, token, path string, limit int64)
 		return nil, 0, err
 	}
 	if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
-		return nil, 0, limited
+		return body, status, nil
 	}
 	return body, status, nil
 }
