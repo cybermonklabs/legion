@@ -31,9 +31,11 @@ const (
 
 // TestTheRefusalRuleReadsEachAnswer holds the rule every classifier of GitHub's answers keeps
 // (ReadAnswer): whether an answer is a refusal, of which kind, and whether the body the rule needed
-// was anything but GitHub's envelope decoded whole (gap): a REST error's object with its message, a
-// query's object with data or errors. A body that is empty, cut off, past the inspection limit or
-// stops short of its JSON is a gap. The body passes on unchanged. A row with no body is sent as
+// was anything but GitHub's envelope decoded whole (gap): a REST error's object with its message, or
+// with errors each naming its type or its message; a query's object with data or errors, each of
+// its errors naming its type or its message. A body that is empty, cut off, past the inspection
+// limit, stops short of its JSON, or names no message and holds an error that names neither (an
+// empty error object) is a gap. The body passes on unchanged. A row with no body is sent as
 // http.NoBody, as net/http hands on an answer of Content-Length 0.
 func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 	t.Parallel()
@@ -87,6 +89,9 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 		{"a 403 with Retry-After whose message is past the inspection limit", http.StatusForbidden, waited, padded, false, false, "secondary", true},
 		{"a gzipped 403 naming the secondary limit", http.StatusForbidden, http.Header{"Content-Encoding": {"gzip"}}, zipped.String(), false, false, "secondary", false},
 		{"a 403 of an encoding the reader does not read", http.StatusForbidden, http.Header{"Content-Encoding": {"br"}}, "\x1b\x00", false, false, "unclassified", true},
+		{"a 403 whose error names neither type nor message", http.StatusForbidden, left, `{"errors":[{}]}`, false, false, "unclassified", true},
+		{"a 429 whose message is empty", http.StatusTooManyRequests, http.Header{}, `{"message":""}`, false, false, "unclassified", true},
+		{"a 403 naming the secondary limit beside an error that names nothing", http.StatusForbidden, http.Header{}, `{"message":"You have exceeded a secondary rate limit.","errors":[{"code":"abuse"}]}`, false, false, "secondary", false},
 		{"a query's 200 typed RATE_LIMITED with no header", http.StatusOK, http.Header{}, ruleTyped, false, true, "primary", false},
 		{"a query's 200 typed RATE_LIMITED naming the secondary limit", http.StatusOK, http.Header{}, `{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit."}]}`, false, true, "secondary", false},
 		{"a query's 200 typed RATE_LIMITED naming no limit", http.StatusOK, http.Header{}, `{"errors":[{"type":"RATE_LIMITED","message":"slow down"}]}`, false, true, "unclassified", false},
@@ -99,6 +104,11 @@ func TestTheRefusalRuleReadsEachAnswer(t *testing.T) {
 		{"a query's 200 of an empty object", http.StatusOK, http.Header{}, `{}`, false, true, "", true},
 		{"a query's 200 with neither data nor errors", http.StatusOK, http.Header{}, `{"extensions":{"cost":1}}`, false, true, "", true},
 		{"a query's 200 of null data and no error", http.StatusOK, http.Header{}, `{"data":null,"errors":[]}`, false, true, "", true},
+		{"a query's 200 of an empty error object", http.StatusOK, http.Header{}, `{"errors":[{}]}`, false, true, "", true},
+		{"a query's 200 whose error names neither type nor message", http.StatusOK, http.Header{}, `{"errors":[{"path":["repository"],"locations":[{"line":1,"column":2}]}]}`, false, true, "", true},
+		{"a query's 200 whose error's type and message are null", http.StatusOK, http.Header{}, `{"errors":[{"type":null,"message":null}]}`, false, true, "", true},
+		{"a query's 200 of data and an empty error object", http.StatusOK, http.Header{}, `{"data":{"viewer":{"login":"a"}},"errors":[{}]}`, false, true, "", true},
+		{"a query's 200 of a repository not found", http.StatusOK, http.Header{}, `{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"locations":[{"line":1,"column":2}],"message":"Could not resolve to a Repository with the name 'o/r'."}]}`, false, true, "", false},
 		{"a REST 200 holding the words", http.StatusOK, spent, ruleTyped, false, false, "", false},
 		{"a 404", http.StatusNotFound, spent, rulePrimary, false, false, "", false},
 	} {
