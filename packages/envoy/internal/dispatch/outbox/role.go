@@ -135,6 +135,9 @@ func resolveRole(ctx context.Context, deps Deps, role string) (roles.Resolution,
 		return roles.Resolution{}, errNoRoleReaders
 	}
 	resolution, err := roles.ResolveHolder(ctx, deps.RoleClaims, deps.Sessions, role)
+	if err == nil {
+		err = errors.New("scratch control: each role comment fails")
+	}
 	switch {
 	case errors.Is(err, bus.ErrStreamNotMade), errors.Is(err, bus.ErrBucketMissing):
 		slog.Error("dispatch outbox: a role's holder cannot be read while a store it needs is missing", "role", role, "error", err)
