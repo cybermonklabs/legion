@@ -54,6 +54,8 @@ pub struct Engine<'a> {
     turn: u64,
     /// The units that run whatever holds.
     forced: BTreeSet<String>,
+    /// Whether all do.
+    forces_all: bool,
     /// The units whose result was given out, each under a withdrawal number.
     out: BTreeMap<String, u64>,
     open: HashMap<u64, Vec<String>>,
@@ -274,6 +276,7 @@ impl<'a> Engine<'a> {
             made: BTreeMap::new(),
             turn: 0,
             forced: BTreeSet::new(),
+            forces_all: false,
             out: BTreeMap::new(),
             open: HashMap::new(),
             next: 0,
@@ -653,6 +656,11 @@ impl<'a> Engine<'a> {
     /// Makes these units run, also where a record holds.
     pub fn force(&mut self, units: impl IntoIterator<Item = String>) {
         self.forced = units.into_iter().collect();
+    }
+
+    /// The same for each unit, also one that another unit makes.
+    pub fn force_all(&mut self) {
+        self.forces_all = true;
     }
 
     /// The record that [`Engine::hold`] found to hold.
@@ -1242,9 +1250,6 @@ impl<'a> Engine<'a> {
     /// The verdict, and the record that holds.
     fn decide(&self, candidate: &Candidate, looks: &Map<*const NoteNo, Look>) -> (Verdict, Option<Rc<Record>>) {
         let Candidate { unit, asker, records, .. } = candidate;
-        if self.forced.contains(*unit) {
-            return (Verdict::Run(Why::Excluded("it was asked to run".to_owned())), None);
-        }
         let entries = records.iter().map(|(record, excluded)| Entry {
             excluded: excluded.clone(),
             changed: || {
@@ -1261,6 +1266,10 @@ impl<'a> Engine<'a> {
             },
         });
         let verdict = match decide(entries) {
+            // Where something changed, it says that.
+            Decision::Reuse(_) if self.forces_all || self.forced.contains(*unit) => {
+                Verdict::Run(Why::Excluded("it was asked to run".to_owned()))
+            }
             Decision::Reuse(place) => return (self.in_place(&records[place].0), Some(records[place].0.clone())),
             Decision::Run(None) => Verdict::Run(Why::NoRecord),
             Decision::Run(Some(Failure::Excluded(why))) => Verdict::Run(Why::Excluded(why)),

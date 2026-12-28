@@ -337,6 +337,11 @@ A file whose times changed and whose bytes, kind, permissions and target did not
 `status` looks at each path once as well, since it runs nothing, and so do the reruns of `check`, which the engine starts itself.
 `host` looks anew for each decision: the host runs the units itself.
 
+## Running all again
+
+`incremental-engine run --force` runs each unit that it settles, whatever holds, and `status --force` says so of each.
+Do not answer `may_keep` with null for this: null means that the unit can never be kept, so it goes into the record of that run, and the next run cannot use that record.
+
 ## A run without your program
 
 A run of all units in which each has a result keeps what they rested on: each question that the engine answers itself, with the answer then.

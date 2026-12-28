@@ -19,9 +19,9 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--by <name>=<text>]... [--fact <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
+usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--by <name>=<text>]... [--fact <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine run --if-unchanged --maker <name>=<version> --store <dir> [--root <dir>] [--by <name>=<text>]... [--fact <name>=<text>]... [<watch>] [-- <plug-in>...]
-       incremental-engine status --store <dir> [--root <dir>] [<watch>] [<unit>...] -- <plug-in>...
+       incremental-engine status --store <dir> [--root <dir>] [--force] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n> | --elsewhere <dir>] [<watch>] [<unit>...] -- <plug-in>...
        incremental-engine show --store <dir> <unit>...
        incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [<watch>] [-- <plug-in>...]
@@ -47,6 +47,7 @@ collect   removes records that nobody used for 30 days or that were replaced 16 
           and so are the options, it keeps each unit, puts back what is missing of their outputs, and prints the lines
           of that run. Else it prints nothing, says why on stderr, and ends with 3. The command of the plug-in counts
           where it is given; nothing starts it
+--force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it
 --fact    something that the client knows and the engine does not, such as the version of a tool. It counts as a fact
 --by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
           another text for a name given now says that text
@@ -78,6 +79,7 @@ struct Options {
     beside: usize,
     watch: Watch,
     if_unchanged: bool,
+    is_forced: bool,
     facts: BTreeMap<String, String>,
 }
 
@@ -102,6 +104,7 @@ fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
             }
             Some("--drop-refused") => options.drop_refused = true,
             Some("--if-unchanged") => options.if_unchanged = true,
+            Some("--force") => options.is_forced = true,
             Some("--fact") => {
                 let (name, text) = pair(text(value()?)?)?;
                 options.facts.insert(name, text);
@@ -170,6 +173,9 @@ fn settings(options: &Options) -> Settings {
 fn if_unchanged(options: &Options) -> Result<u8> {
     if !options.units.is_empty() {
         return Err(Error::new("--if-unchanged is for all units, and takes none by name"));
+    }
+    if options.is_forced {
+        return Err(Error::new("--if-unchanged runs nothing, and --force runs each unit"));
     }
     if options.maker.plugin.is_empty() {
         return Err(Error::new("--if-unchanged needs --maker <name>=<version>: no plug-in starts that could say it"));
@@ -268,7 +274,13 @@ fn run(options: &Options) -> Result<bool> {
         eprintln!("the plug-in is {name} {version}, and --maker says {} {}", named.plugin, named.version);
     }
     let (load, root) = (plugin.load().cloned(), world.place(""));
+    if options.is_forced {
+        store.forget_sets()?;
+    }
     let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    if options.is_forced {
+        engine.force_all();
+    }
     let loader = load.and_then(|load| start_load(options, &mut engine, &load, root));
     let ends = drive(&mut engine, &options.units, options.jobs)?;
     let left = if options.units.is_empty() { Some(engine.left(&ends, settings(options))?) } else { None };
@@ -323,6 +335,9 @@ fn say_status(options: &Options) -> Result<()> {
     // Nothing runs here, so no load program starts: an answer that rests on the load holds only where its record does.
     if let Some(load) = load {
         engine.hold_load(&load)?;
+    }
+    if options.is_forced {
+        engine.force_all();
     }
     for (unit, now) in status(&mut engine, &options.units)? {
         match now {

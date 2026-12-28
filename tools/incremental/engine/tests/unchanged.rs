@@ -538,3 +538,45 @@ fn run_if_unchanged_is_for_the_whole_project_and_needs_the_maker() {
     assert_eq!(engine(&scratch, &["run", "--if-unchanged", "--maker", "toy=1", "upper"], &[]).status.code(), Some(2));
     assert_eq!(engine(&scratch, &["run", "--if-unchanged"], &[]).status.code(), Some(2));
 }
+
+/// The edit goes before the forced run, so that no older record holds after it.
+#[test]
+fn run_force_runs_each_unit_and_the_next_run_keeps_what_it_made() {
+    let scratch = Scratch::new();
+    let is_each = |done: &Output, how: &str| {
+        let said = text(&done.stdout);
+        done.status.success() && said.lines().count() == 3 && said.lines().all(|line| line.starts_with(how))
+    };
+    scratch.write("lines.txt", "one\n");
+    assert!(engine(&scratch, &["run"], &["--", TOY]).status.success());
+    scratch.write("lines.txt", "two\n");
+    for says in ["lines.txt", "it was asked to run"] {
+        let status = engine(&scratch, &["status", "--force"], &["--", TOY]);
+        assert!(text(&status.stdout).contains(says), "{}{}", text(&status.stdout), text(&status.stderr));
+        let done = engine(&scratch, &["run", "--force"], &["--", TOY]);
+        assert!(is_each(&done, "ran "), "{}{}", text(&done.stdout), text(&done.stderr));
+    }
+    let next = engine(&scratch, &["run"], &["--", TOY]);
+    assert!(is_each(&next, "kept "), "{}{}", text(&next.stdout), text(&next.stderr));
+    let unchanged = engine(&scratch, &["run", "--if-unchanged", "--maker", "toy=1"], &[]);
+    assert!(is_each(&unchanged, "kept "), "{}{}", text(&unchanged.stdout), text(&unchanged.stderr));
+    let both = engine(&scratch, &["run", "--if-unchanged", "--force", "--maker", "toy=1"], &[]);
+    assert_eq!(both.status.code(), Some(2));
+}
+
+/// The set of the run before it names what each unit gave then. A forced run of one unit, or one with another setting,
+/// leaves no set that would come before that one.
+#[test]
+fn after_run_force_no_older_set_puts_an_older_result_back() {
+    for forced in [&["run", "--force", "--fact", "option=1"][..], &["run", "--force", "upper"]] {
+        let scratch = Scratch::new();
+        scratch.write("lines.txt", "one\n");
+        let bare = ["run", "--if-unchanged", "--maker", "toy=1"];
+        assert!(engine(&scratch, &["run"], &["--", TOY]).status.success());
+        assert_eq!(engine(&scratch, &bare, &[]).status.code(), Some(0));
+        assert!(engine(&scratch, forced, &["--", TOY]).status.success());
+        assert_eq!(engine(&scratch, &bare, &[]).status.code(), Some(3), "{forced:?}");
+        assert!(engine(&scratch, &["run"], &["--", TOY]).status.success());
+        assert_eq!(engine(&scratch, &bare, &[]).status.code(), Some(0), "{forced:?}");
+    }
+}

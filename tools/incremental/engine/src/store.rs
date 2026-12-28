@@ -243,6 +243,16 @@ impl Store {
         self.replace(&self.dir.join(load_of(maker, load)), &bytes)
     }
 
+    /// Forgets all sets. One from before a forced run names the results that this run replaces, and holds as well.
+    pub fn forget_sets(&self) -> Result<()> {
+        let dir = self.dir.join("sets");
+        for entry in fs::read_dir(&dir).on(dir.display())? {
+            let path = entry.on(dir.display())?.path();
+            fs::remove_file(&path).on(path.display())?;
+        }
+        Ok(())
+    }
+
     /// Notes that the result of the record with this name was used.
     pub fn uses_id(&self, id: &str) {
         self.used.borrow_mut().insert(id.split(':').next().unwrap_or_default().to_owned());
