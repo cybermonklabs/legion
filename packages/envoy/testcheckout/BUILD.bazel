@@ -2,7 +2,11 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testcheckout",
-    srcs = ["testcheckout.go"],
+    srcs = [
+        "tags_nohooks.go",
+        "tags_testhooks.go",
+        "testcheckout.go",
+    ],
     data = ["testcheckout.go"],  # keep
     importpath = "github.com/sjawhar/envoy/testcheckout",
     visibility = ["//visibility:public"],
