@@ -1,3 +1,5 @@
+//go:build !race
+
 package api
 
 import (
@@ -14,35 +16,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/specform"
 )
 
-// approvedOnce answers the reads of definitionJoins from memory: each document was approved once, at
-// its latest version, and no issue ever had a parent.
-type approvedOnce struct{}
-
-func (approvedOnce) QueryRow(context.Context, string, ...any) pgx.Row { return emptyRows{} }
+type approvedOnce struct{ queryer }
 
 func (approvedOnce) Query(_ context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if sql != definitionJoinsQuery {
-		return emptyRows{}, nil
+	switch sql {
+	case definitionJoinsQuery:
+		return &approvalRows{ids: args[0].([]string), versions: args[1].([]int)}, nil
+	case parentHistoryQuery:
+		return &approvalRows{}, nil
 	}
-	return &approvalRows{ids: args[0].([]string), versions: args[1].([]int)}, nil
+	return nil, fmt.Errorf("approvedOnce holds no answer to %s", sql)
 }
 
-func (approvedOnce) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults { return nil }
-
-type emptyRows struct{ pgx.Rows }
-
-func (emptyRows) Close()                        {}
-func (emptyRows) Err() error                    { return nil }
-func (emptyRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
-func (emptyRows) Next() bool                    { return false }
-func (emptyRows) Scan(...any) error             { return pgx.ErrNoRows }
-
 type approvalRows struct {
-	emptyRows
+	pgx.Rows
 	ids      []string
 	versions []int
 	read     int
 }
+
+func (*approvalRows) Close()                        {}
+func (*approvalRows) Err() error                    { return nil }
+func (*approvalRows) CommandTag() pgconn.CommandTag { return pgconn.CommandTag{} }
 
 func (r *approvalRows) Next() bool {
 	r.read++
@@ -56,7 +51,17 @@ func (r *approvalRows) Scan(into ...any) error {
 	return nil
 }
 
-// No row measures time. Each n is large enough that a walk whose work grows with n squared runs past
+func approvedJoins(t *testing.T, joins map[definitionOf]joinOrder) int {
+	t.Helper()
+	for definition, order := range joins {
+		if order.approved.event == 0 {
+			t.Fatalf("the join of %+v carries no approval", definition)
+		}
+	}
+	return len(joins)
+}
+
+// No row measures time. Each n is large enough that a linear search at each step of the walk runs past
 // the deadline of api_term_list_walks_test. The rows run one at a time, since some hold hundreds of MB.
 func TestTheWalksOfTheListOfTermsEndAtALargeSize(t *testing.T) {
 	t.Parallel()
@@ -102,7 +107,7 @@ func TestTheWalksOfTheListOfTermsEndAtALargeSize(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return len(joins), n
+			return approvedJoins(t, joins), n
 		}},
 		{"the parents of many issues", 400_000, func(_ *testing.T, n int) (int, int) {
 			history := parentHistory{}
@@ -113,7 +118,7 @@ func TestTheWalksOfTheListOfTermsEndAtALargeSize(t *testing.T) {
 			}
 			return len(history.above(keys)), n
 		}},
-		{"one issue that moved many times inside the root", 400_000, func(_ *testing.T, n int) (int, int) {
+		{"one issue that moved many times inside the root", 1_000_000, func(_ *testing.T, n int) (int, int) {
 			const arrival = 11
 			history := parentHistory{
 				"ACME-4": {{event: 1, parent: root}},
@@ -140,6 +145,9 @@ func TestTheWalksOfTheListOfTermsEndAtALargeSize(t *testing.T) {
 			joins, _, err := definitionJoins(t.Context(), approvedOnce{}, root, roots, documents, contestedOf(documents, definers, keys))
 			if err != nil {
 				t.Fatal(err)
+			}
+			if joined := approvedJoins(t, joins); joined != len(documents)*n {
+				t.Fatalf("%d definitions have %d joins", len(documents)*n, joined)
 			}
 			listed := 0
 			for _, definitions := range orderDefinitions(documents, definers, keys, joins) {

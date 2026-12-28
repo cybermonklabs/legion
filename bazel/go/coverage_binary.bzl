@@ -1,6 +1,6 @@
 """go_coverage_test_binary: a package's test binary with coverage counters, built by one action.
 
-A test that counts the statements a walk runs (packages/envoy/internal/dispatch/delivery/distinct's
+A test that counts the blocks its code runs (packages/envoy/internal/dispatch/delivery/distinct's
 distinct_test.go) runs a test binary of its own package that `go test -c` builds with
 -covermode=atomic and -coverpkg over the packages it counts, the standard library's slices among
 them. rules_go builds no such binary: its coverage instruments a go_library's own sources under
@@ -21,7 +21,7 @@ SDK's go test -c in the package's directory there: that SDK as GOROOT, the decla
 file or toolchain switch, without cgo, and with -trimpath. The declared action runner stages those
 files and turns go list's output into the comma-separated -coverpkg argument without host tools.
 
-An explicit coverpkg selects packages such as the standard-library walks above. Alternatively,
+An explicit coverpkg selects packages such as the standard-library packages above. Alternatively,
 modules emits the go list mapping of every non-standard dependency to its module. The same
 list selects the instrumented packages, so counts grouped by module cannot drift from the build.
 

@@ -236,7 +236,6 @@ go_test(
             _TEST_MEMBERSHIP["references_access_backlinks"] +
             _TEST_MEMBERSHIP["references_access_hidden_nodes"] +
             _TEST_MEMBERSHIP["references_access_reserved"] +
-            _TEST_MEMBERSHIP["term_list_walks"] +
             _TEST_MEMBERSHIP["unreadable_rows"],
         ),
     ],  # keep
