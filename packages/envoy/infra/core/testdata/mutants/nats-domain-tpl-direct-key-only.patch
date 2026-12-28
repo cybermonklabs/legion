@@ -32,7 +32,7 @@
  	if err != nil {
  		return err
  	}
-@@ -92,6 +89,19 @@
+@@ -88,6 +85,19 @@
  	return keys
  }
  
@@ -49,6 +49,6 @@
 +	return merge, nil
 +}
 +
- // chartTemplateKey refuses a key of value, or of a map or list within it, that starts with $tpl,
- // at path: the first it meets, depth first in sorted key order. Before the bundled chart (2.15.1)
- // reads config, it runs each one-key $tplYaml or $tplYamlSpread map anywhere in its values as a
+ func chartTemplateKey(value any, path string) error {
+ 	switch value := value.(type) {
+ 	case map[string]any:
