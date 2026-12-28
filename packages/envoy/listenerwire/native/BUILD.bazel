@@ -60,6 +60,7 @@ go_test(
         "context_vectors_test.go",
         "dead_letter_vectors_test.go",
         "digest_vectors_test.go",
+        "envelope_number_test.go",
         "envelope_vectors_test.go",
         "fanout_marker_vectors_test.go",
         "frames_vectors_test.go",
@@ -113,8 +114,8 @@ go_test(
         "//packages/envoy:docker/Dockerfile",  # keep
         "//packages/envoy:image_targets.bzl",  # keep
     ],
+    embed = [":native"],
     deps = [
-        ":native",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",

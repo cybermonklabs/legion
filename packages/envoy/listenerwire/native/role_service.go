@@ -423,37 +423,23 @@ func ValidateRoleAuthority(caller RoleServiceCaller, authority RoleRequestAuthor
 // member for a field whose name differs in case, so a program that decodes an envelope into a struct
 // decodes this text. It is nil for a body that is no supported envelope.
 func StatedEnvelope(envelope []byte) []byte {
-	fields := statedEnvelopeFields(envelope)
-	if fields == nil {
+	fields, err := ReadEnvelope(envelope)
+	if err != nil {
 		return nil
 	}
-	text, err := json.Marshal(ownMembers(envelopeWireShape, fields))
+	text, err := json.Marshal(fields)
 	if err != nil {
 		return nil
 	}
 	return text
 }
 
-func ownMembers(shape envelopeShape, fields map[string]json.RawMessage) map[string]any {
-	own := make(map[string]any, len(fields))
-	for name, value := range fields {
-		member, known := shape.properties[name]
-		if !known {
-			continue
-		}
-		own[name] = value
-		if member.properties != nil {
-			nested, _ := jsObjectMembers(value)
-			own[name] = ownMembers(member, nested)
-		}
-	}
-	return own
-}
-
 func readRoleEnvelope(r *recordReader) []byte {
 	var envelope string
-	if r.decode("envelope", &envelope, "a string") && statedEnvelopeFields([]byte(envelope)) == nil {
-		r.fail("envelope is not a supported envelope")
+	if r.decode("envelope", &envelope, "a string") {
+		if _, err := ReadEnvelope([]byte(envelope)); err != nil {
+			r.fail("envelope is not a supported envelope")
+		}
 	}
 	return []byte(envelope)
 }

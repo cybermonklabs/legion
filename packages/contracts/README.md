@@ -35,8 +35,8 @@ Change the source and regenerate; never edit these by hand.
 
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
   envelope's types and format-first decoder, from `schemas/envelope.schema.json`),
-  `listenerwire/native/envelope_generated.go` (only the schema's raw-field reading that
-  `StatedSender` uses), `internal/contracts/generated.go` (the aliases and shared constants),
+  `listenerwire/native/envelope_generated.go` (the schema's one Go reader, which `DecodeEnvelope`
+  and `StatedSender` use), `internal/contracts/generated.go` (the aliases and shared constants),
   `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
@@ -118,22 +118,36 @@ The daemon composes a worker row's message from the row alone, so every try publ
 An absent format means 1; a JSON integer spelling such as `1.0` or `1e0` also means 1.
 An invalid format or supported body throws a malformed-body error.
 A higher format throws `UnsupportedEnvelopeFormatError`, whose `format` tells the caller which reader it needs.
-Supported delivered envelopes still ignore unknown keys, including keys nested in `sender`.
 The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generated into `listenerwire`.
+`decodeEnvelope`, `statedSender` and their Go twins take and refuse the same bodies, by the rules `schemas/envelope.schema.json` states and the rows of `fixtures/envoy-native/envelope.json` and `fixtures/envelope-blank-fields.json` pin:
+
+- a declared key counts only in its own case, the last of a repeated key counts, and an unknown key is ignored, one nested in `sender` included;
+
+- a text field with the schema of `$defs.text` holds a character that Go's `strings.TrimSpace` keeps, and a minimum length counts characters, not bytes or UTF-16 units;
+
+- an integer is any JSON number whose double is whole and within the field's bounds, so `0`, `1.0` and `1e3` are integers, however many digits its exponent cancels, and none is past ±(2^53 − 1), `format` apart;
+
+- JSON nested more than 10,000 levels deep is no envelope;
+
+- `null` is no value of an optional field;
+
+- `expects_reply` is `false`, `"optional"` or `"required"`, and a reader also takes the two old forms a stored message can hold: `"none"`, read as `false`, and `null`, read as an absent field.
+  A sender writes neither: `EXPECTS_REPLY_VALUES` holds the words it may write.
+
+`EnvelopeSchema` judges every field by the same rules, but takes a `format` above 1, which `decodeEnvelope` refuses.
+`EnvelopeSchema.parse` leaves an `expects_reply` of `null` as a key with no value, which `decodeEnvelope` removes.
 `listenerwire.Envelope` takes `format` only by that exact key, leaves case variants as unknown fields, and still encodes the lowercase field when it is set.
 `EnvelopeSchema` and its inferred TypeScript type come from the same schema; no handwritten envelope validator remains.
 
 `statedSender(body)` and `native.StatedSender(body)` return `sender.session_id`, unchanged, only from a supported envelope as the generated `EnvelopeSchema` reads it.
 They return the empty string for any other body and for an envelope with no sender.
-Fan-out and the role service hash that string, so both readers apply the schema's runtime rules rather than the legacy Go `Validate`:
-a timestamp is any JSON number whose double is whole and within ±(2^53 − 1), `0`, `1.0` and `1e3` included;
-a nonempty string may be white space;
-known keys match by case, unknown keys are ignored, and the last of a repeated key counts;
-and `expects_reply` is `false`, `"optional"` or `"required"`.
-The Go reader validates the raw fields with code that the generator writes from the schema into `listenerwire/native`, which holds no typed envelope.
-A body that is not UTF-8, or that opens more than 10,000 objects and arrays, is no envelope, and a sender with no UTF-8 encoding gives the empty string.
+Fan-out and the role service hash that string, so a message must give one sender in both languages.
+In Go one generated reader, `native.ReadEnvelope`, serves both `StatedSender` and `DecodeEnvelope`.
+`Envelope.ValidateSend` holds a new message to the bounds that this reader holds on its fields, and passes a `format` that no reader takes yet; the listener's send and publish routes call it.
+`Envelope.Validate` holds none of the integer bounds, so the live listener still delivers a message that was stored before a send held them.
+A body that is not UTF-8 is no envelope, and a sender with no UTF-8 encoding gives the empty string.
 `statedSender` takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate.
-An envelope's sender id remains any nonempty envelope string, not a native session-id token.
+An envelope's sender id remains any envelope text that is not blank, not a native session-id token.
 `sourcePublicationId(msgId, sourceStreamId, sourceSeq)` returns `{ publicationId, msgIdRefused }`.
 Its Go twin is `SourcePublicationID(msgID, sourceStreamID string, sourceSeq uint64) (PublicationID, bool)`.
 An absent or empty message id selects the position with no refusal; invalid UTF-8 selects the position with the refusal flag set for `msg_id_refused`.
