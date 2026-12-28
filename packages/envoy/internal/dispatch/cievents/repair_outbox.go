@@ -41,7 +41,7 @@ func (s *RepairStep) storeAnswers(ctx context.Context, d receiptDebt, through in
 			ids, answers, subject, o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, stream, through); err != nil {
 			return err
 		}
-		_, err := tx.Exec(write, `update ci_receipt_debts set claimed_at = 'infinity'
+		_, err := tx.Exec(write, `update ci_receipt_debts set claimed_at = claimed_at
 			where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 				and stream_epoch = $7 and claimed_through = $8 and raw_stream = $9`,
 			o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, through, stream)
