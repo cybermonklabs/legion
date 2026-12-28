@@ -10,9 +10,15 @@ The daemon never tries the other side after a call that failed.
 1. Run the auth service on a release that gives a daemon its three rights to the role service, and that knows the daemon's consumer of stored notices, `legion-go-<PROJECT>-kept`.
    Give no project the entry of step 3 before that: the auth service would refuse the daemon that consumer, and the daemon would not start.
 
-2. Run the daemon on this release with `scoped_nats_intake: true`, while its entry in the auth service's `BROKER_NATS_SERVICES` is still `daemon/-/*`.
+2. On a hub with static NATS users, deny each of them the consumers that a daemon opens with `scoped_nats_intake: true`, and `legion-go-<PROJECT>-kept`.
+   A user without that deny could take or delete what is stored for the daemon.
+   The auth service and the hubs of `packages/envoy/infra` add the denies for the consumers that their own release knows.
+   A hub user with `permissions` of its own gets none of them, and neither does a hub that keeps a list of its own: add them there.
+   Then run the daemon on this release with `scoped_nats_intake: true`, while its entry in the auth service's `BROKER_NATS_SERVICES` is still `daemon/-/*`.
 
-3. Change the entry to `daemon/-/-`, and let the daemon connect again.
+3. Let the daemon sign in to NATS with its own service token, `nats_daemon_service_token_file` ([Configuration](configuration.md#configuration)).
+   The auth service reads the daemon's entry only for that token, never for a daemon that signs in with a seed.
+   Then change the entry to `daemon/-/-`, and let the daemon connect again.
    The entry `daemon/-/*` gives none of the three rights.
 
 4. Run every replica of the role service on a release that answers who holds a role, and put the daemon's row into its `ENVOY_ROLE_TRUSTED_SCOPES`.
@@ -26,7 +32,8 @@ The daemon never tries the other side after a call that failed.
    The scope names that token in upper case.
    The daemon states the same scope from its project alone, so nothing else has to be set there.
 
-5. Set `role_service: true`, before the group of roles that holds the Legion roles moves to the role service.
+5. Send the `LEGION FLEET ALERT` lines of the three cases below to a person, since the daemon only writes them to its log.
+   Then set `role_service: true`, before the group of roles that holds the Legion roles moves to the role service.
 
 | Right of the daemon | Subject |
 | --- | --- |
@@ -64,4 +71,5 @@ It names the fault, how many roles wait and the oldest of them, and closes once 
 Go through the list above from its end.
 Take `role_service` out first, also before the role service goes back to a release that does not answer who holds a role.
 A daemon sends to the listener again only while the listener serves the Legion roles on the stack.
+Before `scoped_nats_intake` goes off, its consumers have to be empty, with nothing new coming in, or private events and wakes stay unread ([Configuration](configuration.md#configuration)).
 [Rolling back below the release that sends role messages through the role service](../rollbacks/20261227210444_role_epochs.md) has the rest, and says when to delete the epoch of a role.
