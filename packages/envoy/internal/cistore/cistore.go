@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 const recordBudget = 2 * time.Second
@@ -186,11 +187,14 @@ type SuiteFacts struct {
 	Listed   bool      `json:"listed,omitempty"`
 }
 
-// Attempt is one attempt of a suite's workflow run: its number (run_attempt) and the first start
-// any write gave it (run_started_at), empty until a write gives one.
+// Attempt is one attempt of a suite's workflow run: its number (run_attempt), the first start any
+// write gave it (run_started_at), empty until a write gives one, and the first completion any write
+// gave it (contracts.SuiteEventObservation.RunCompletedAt), empty until GitHub completed it. A
+// listener of an earlier release drops the completion when it writes the record again.
 type Attempt struct {
-	Number    int    `json:"number"`
-	StartedAt string `json:"started_at,omitempty"`
+	Number      int    `json:"number"`
+	StartedAt   string `json:"started_at,omitempty"`
+	CompletedAt string `json:"completed_at,omitempty"`
 }
 
 // Known reports whether the record holds the suite's facts: its event, which a write gives only
@@ -470,6 +474,7 @@ type Store struct {
 	ownBotApp       string
 	verdictApp      string
 	summaryObserver SummaryObserver
+	readAsks        *metrics.FixedCounter
 	ttl             time.Duration
 	maxAge          atomic.Int64
 	casHook         func(key string)
@@ -484,6 +489,7 @@ type openOpts struct {
 	clock           clock.Clock
 	verify          bool
 	summaryObserver SummaryObserver
+	readAsks        *metrics.FixedCounter
 	mergeWindowApp  string
 	mergeBotApp     string
 	verdictApp      string
@@ -570,6 +576,13 @@ func WithSummaryObserver(observer SummaryObserver) Option {
 	return func(o *openOpts) { o.summaryObserver = observer }
 }
 
+// WithReadAsks counts each read request the summary loop asks Dispatch for (read_requests.go) on
+// asks, a counter NewReadAsks made, by the reason that set the ask's time and by what the write
+// did. nil, the default, counts none.
+func WithReadAsks(asks *metrics.FixedCounter) Option {
+	return func(o *openOpts) { o.readAsks = asks }
+}
+
 // Open connects the CI-state KV bucket and starts the WatchAll cache. The bucket is one a
 // listener copies, which bus.EnsureKeyValue creates only through a test fixture's connection
 // (bus.CreateCopiedBucketsOn), and otherwise answers bus.ErrBucketMissing. Mirrors store.Open:
@@ -602,6 +615,7 @@ func Open(ctx context.Context, nc *nats.Conn, logger *logging.Logger, opts ...Op
 		clock:           o.clock,
 		verify:          o.verify,
 		summaryObserver: o.summaryObserver,
+		readAsks:        o.readAsks,
 		ttl:             o.ttl,
 		mergeWindowApp:  o.mergeWindowApp,
 		mergeBotApp:     o.mergeBotApp,
@@ -2056,7 +2070,7 @@ func applySuiteEvent(st *State, observation contracts.SuiteEventObservation) boo
 		Attempts: held.Attempts,
 	}
 	if observation.Attempt > 0 {
-		next.Attempts = withAttempt(held.Attempts, Attempt{Number: observation.Attempt, StartedAt: observation.RunStartedAt})
+		next.Attempts = withAttempt(held.Attempts, Attempt{Number: observation.Attempt, StartedAt: observation.RunStartedAt, CompletedAt: observation.RunCompletedAt})
 	}
 	if !held.Listed && next.Path == held.Path && next.Event == held.Event && next.RunID == held.RunID && slices.Equal(next.Attempts, held.Attempts) {
 		return false
@@ -2073,12 +2087,15 @@ func withAttempt(attempts []Attempt, attempt Attempt) []Attempt {
 		return cmp.Compare(held.Number, number)
 	})
 	if found {
-		if attempts[i].StartedAt != "" || attempt.StartedAt == "" {
+		kept := attempts[i]
+		kept.StartedAt = cmp.Or(kept.StartedAt, attempt.StartedAt)
+		kept.CompletedAt = cmp.Or(kept.CompletedAt, attempt.CompletedAt)
+		if kept == attempts[i] {
 			return attempts
 		}
-		started := slices.Clone(attempts)
-		started[i].StartedAt = attempt.StartedAt
-		return started
+		filled := slices.Clone(attempts)
+		filled[i] = kept
+		return filled
 	}
 	added := slices.Insert(slices.Clip(attempts), i, attempt)
 	return added[max(len(added)-maxSuiteAttempts, 0):]
@@ -2372,13 +2389,21 @@ func mergeAttempts(a, b []Attempt) []Attempt {
 			merged, b = append(merged, b[0]), b[1:]
 		default:
 			attempt := a[0]
-			if start := b[0].StartedAt; attempt.StartedAt == "" || (start != "" && cmp.Or(observedOrder(start, attempt.StartedAt), strings.Compare(start, attempt.StartedAt)) < 0) {
-				attempt.StartedAt = start
-			}
+			attempt.StartedAt = earlierTime(attempt.StartedAt, b[0].StartedAt)
+			attempt.CompletedAt = earlierTime(attempt.CompletedAt, b[0].CompletedAt)
 			merged, a, b = append(merged, attempt), a[1:], b[1:]
 		}
 	}
 	return merged[max(len(merged)-maxSuiteAttempts, 0):]
+}
+
+// earlierTime answers the earlier of two times a record kept for one attempt, either where the
+// other is empty, so a merge keeps the first any write gave.
+func earlierTime(a, b string) string {
+	if a == "" || (b != "" && cmp.Or(observedOrder(b, a), strings.Compare(b, a)) < 0) {
+		return b
+	}
+	return a
 }
 
 func identityOrder(a, b State) int {

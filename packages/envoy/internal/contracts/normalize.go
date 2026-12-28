@@ -526,8 +526,8 @@ func normalizeStatus(obs StatusObservation) (StatusObservation, bool) {
 // SuiteEventObservation is what one workflow_run delivery says of its GitHub Actions check suite
 // at one pull request's head: the event that started the suite's workflow run, which decides
 // whether GitHub counts the suite's check runs for the pull request (CountedWorkflowEvent), the
-// workflow file, the run's id, the attempt with its start, and the ids of the delivery's
-// repository.
+// workflow file, the run's id, the attempt with its start and, once GitHub completed it, its
+// completion (RunCompletedAt), and the ids of the delivery's repository.
 type SuiteEventObservation struct {
 	Repository               RepositoryIDs
 	Owner, Repo, Number, SHA string
@@ -537,12 +537,33 @@ type SuiteEventObservation struct {
 	RunID                    string
 	Attempt                  int
 	RunStartedAt             string
+	RunCompletedAt           string
+}
+
+// WorkflowRunCompletedAt answers when GitHub completed the attempt a workflow run names, from the
+// run's status, conclusion and updated_at: its updated_at, an RFC 3339 time, where its status is
+// completed. It answers "" while the attempt runs, for an updated_at that is no such time, and for
+// a run that waits for a person to approve it, which GitHub reports completed with the conclusion
+// action_required although none of its jobs has run.
+func WorkflowRunCompletedAt(status, conclusion, updatedAt string) string {
+	if status != "completed" || conclusion == "action_required" {
+		return ""
+	}
+	if _, err := time.Parse(time.RFC3339, updatedAt); err != nil {
+		return ""
+	}
+	return updatedAt
+}
+
+func runCompletedAt(run map[string]any) string {
+	return WorkflowRunCompletedAt(stringValue(run["status"]), stringValue(run["conclusion"]), stringValue(run["updated_at"]))
 }
 
 // GithubSuiteEventObservations maps a workflow_run webhook body to one observation for each pull
 // request it lists (workflow_run.pull_requests[].number). When it lists none, the observation has
 // no number and applies only to existing records of its commit. Other events and bodies missing
-// the suite id, event or head SHA yield no observation.
+// the suite id, event or head SHA yield no observation. Only a delivery whose action is completed
+// names the attempt's completion.
 func GithubSuiteEventObservations(event string, body map[string]any) []SuiteEventObservation {
 	if event != "workflow_run" {
 		return nil
@@ -555,6 +576,9 @@ func GithubSuiteEventObservations(event string, body map[string]any) []SuiteEven
 		Path:         stringValue(run["path"]),
 		RunID:        nestedNumberString(run, "id"),
 		RunStartedAt: truncateWithEllipsis(stringValue(run["run_started_at"]), maxEnvelopeTextRunes),
+	}
+	if stringValue(body["action"]) == "completed" {
+		observation.RunCompletedAt = runCompletedAt(run)
 	}
 	if observation.SHA == "" || observation.SuiteID == "" || observation.Event == "" {
 		return nil

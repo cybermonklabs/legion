@@ -70,6 +70,7 @@ go_test(
         "missed_delivery_test.go",
         "open_listener_test.go",
         "pending_jobs_test.go",
+        "read_asks_test.go",
         "read_plan_test.go",
         "read_requests_test.go",
         "reader_request_bound_test.go",
