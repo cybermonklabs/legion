@@ -125,7 +125,7 @@ func runIndexBuildOverdueCheckOn(ctx context.Context, c clock.Clock, reads []fun
 }
 
 func owedIndexBuildReads(database *store.Store) []func(context.Context) ([]store.OwedIndex, error) {
-	return []func(context.Context) ([]store.OwedIndex, error){database.OwedIndexes, database.DeclaredIndexes}
+	return []func(context.Context) ([]store.OwedIndex, error){database.OwedIndexes}
 }
 
 func writeOverdueLines(owed []store.OwedIndex, after time.Duration) {
