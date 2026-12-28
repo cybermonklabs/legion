@@ -3891,6 +3891,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
 
       // Create launcher client when ENVOY_LAUNCHER_SOCKET is set (agent session)
       const launcherSocketPath = configuredValue(process.env[LAUNCHER_SOCKET_VARIABLE])
+      serverStderr(`envoy-channel: launcher socket ${launcherSocketPath === undefined ? "not configured" : `at ${launcherSocketPath}`}\n`)
       if (launcherSocketPath !== undefined) {
         launcherClient = createLauncherClient({
           socketPath: launcherSocketPath,
@@ -3978,13 +3979,13 @@ export async function runEnvoyChannelServer(): Promise<void> {
                   if (code === "stopped") return
                   activeTurnDeliveries.delete(key)
                   otherConvPending.delete(key)
-                  pending.resolve(code === "closing" ? "nak" : "fallthrough")
+                  pending.resolve("nak")
                 },
                 onError: (err: Error) => {
                   activeTurnDeliveries.delete(key)
                   otherConvPending.delete(key)
                   serverStderr(`envoy-channel: launcher delivery error (re-eval): ${err.message}\n`)
-                  pending.resolve("fallthrough")
+                  pending.resolve("nak")
                 },
                 signal: booting.signal,
               })
@@ -4000,13 +4001,19 @@ export async function runEnvoyChannelServer(): Promise<void> {
         // to the person turn routing — they are not turn requests.
         live.setLauncherDeliver?.(async (frame, _claim) => {
           const identityOf = deliveryIdentity(frame.data)
-          if (identityOf === undefined) return "fallthrough"
+          if (identityOf === undefined) {
+            serverStderr("envoy-channel: launcher deliver: no identity, fallthrough\n")
+            return "fallthrough"
+          }
 
           // Extract the message content. Only actual Dispatch message deliveries
           // go to the launcher. Shell commands, context injections and other
           // non-message frames skip the launcher entirely.
           const rendered = renderInbound(frame.data, identity.id, frame.subject)
-          if (rendered.skip || rendered.delivery === undefined) return "fallthrough"
+          if (rendered.skip || rendered.delivery === undefined) {
+            serverStderr(`envoy-channel: launcher deliver: skip=${rendered.skip} delivery=${rendered.delivery !== undefined}, fallthrough\n`)
+            return "fallthrough"
+          }
 
           const messageId = rendered.delivery.id
           const blocks: readonly { type: "text"; text: string }[] = [
@@ -4058,17 +4065,20 @@ export async function runEnvoyChannelServer(): Promise<void> {
                 })
                 return
               }
-              // not-open: fall through, the channel will retry
-              resolve("fallthrough")
+              // not-open: nak so NATS redelivers when the session opens.
+              // Do NOT fall through to person-turn routing — the launcher
+              // is wired and the message must wait for it.
+              resolve("nak")
             },
             onError: (err: Error) => {
               activeTurnDeliveries.delete(replyKey)
               serverStderr(`envoy-channel: launcher delivery error: ${err.message}\n`)
-              resolve("fallthrough")
+              resolve("nak")
             },
             signal: booting.signal,
           })
           activeTurnDeliveries.set(replyKey, delivery)
+          serverStderr(`envoy-channel: launcher deliver: turn request for ${messageId}\n`)
           void delivery.request()
           return promise
         })
