@@ -247,6 +247,11 @@ func (c *Branches) readCommitOnBranch(
 		answer, err = askGitHubCommitOnBranch(ctx, client, repoFull, branch, sha)
 	}
 	if err != nil {
+		if errors.Is(err, githubapp.ErrCompareNotFound) && errors.Is(err, githubapp.ErrRepositoryUnreadable) {
+			if held, fresh := c.get(carry, repoFull, now); fresh && held.read == RepositoryReadable && held.branch != branch {
+				return branchRead{answer: BranchDoesNotCarry}
+			}
+		}
 		if !cannotSeeRepository(err) {
 			slog.Warn("dispatch: ask whether a commit is on a branch", "repo", repoFull, "branch", branch, "commit", sha, "error", err)
 			return branchRead{answer: BranchUnknown}

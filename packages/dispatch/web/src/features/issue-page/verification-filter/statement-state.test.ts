@@ -513,6 +513,76 @@ test("a check reads one state on its row, in the fold, in the filter row and in 
   });
 });
 
+test("a current result on the merge base is not a passing check or a met statement", () => {
+  const intermediate = result({
+    commit_sha: OTHER_COMMIT,
+    commit_stands: {
+      answer: "at_basis",
+      basis: { branch: "maintenance", kind: "branch", merge_commit: OTHER_COMMIT },
+    },
+    id: "pass-on-base",
+  });
+  const pending = check({
+    block_id: "c-one",
+    compared_nothing: "not_merged",
+    compared_with: [],
+    pass_stands: { answer: "no", reason: "no_result" },
+    results: [intermediate],
+    when: "after_merge",
+  });
+  const tree = issueTree([pending]);
+  const statement = blockNodeId(SPEC_SLUG, "r1");
+  const row = tree.children.find((child) => child.id === statement)?.children[0];
+  expect(row?.state).toBe("no-result");
+  const read = verificationReading({ checks: [pending], view: tree });
+  const shown = read.statements[0]?.checks[0];
+  expect(shown?.latest?.id).toBe(intermediate.id);
+  expect(shown?.standsOn).toBeUndefined();
+  expect(statementStandings(tree, [pending]).get(statement)?.state).toBe("unknown");
+
+  const delivered = result({
+    created_at: "2026-11-13T09:00:00Z",
+    failed: 1,
+    id: "fail-on-main",
+    verdict: "fail",
+  });
+  const failed = check({
+    block_id: "c-one",
+    compared_with: [{ branch: "main", kind: "branch", merge_commit: COMMIT }],
+    pass_stands: { answer: "no", commit: COMMIT, reason: "fail", results: [delivered.id] },
+    results: [intermediate, delivered],
+    when: "after_merge",
+  });
+  expect(namedCommit([failed])).toBe(COMMIT);
+  expect(statementStandings(issueTree([failed]), [failed]).get(statement)?.state).toBe("not_met");
+});
+
+test("a newer failure off the delivery branch leaves the requirement met on main", () => {
+  const delivered = result({ created_at: "2026-11-13T09:00:00Z", id: "pass-on-main" });
+  const other = result({
+    commit_sha: OTHER_COMMIT,
+    commit_stands: { answer: "other_commit" },
+    failed: 1,
+    id: "fail-elsewhere",
+    verdict: "fail",
+  });
+  const passed = check({
+    block_id: "c-one",
+    compared_with: [{ branch: "main", kind: "branch", merge_commit: COMMIT }],
+    pass_stands: { answer: "yes", commit: COMMIT, results: [delivered.id] },
+    results: [other, delivered],
+    when: "after_merge",
+  });
+  const tree = issueTree([passed]);
+  const statement = blockNodeId(SPEC_SLUG, "r1");
+  expect(namedCommit([passed])).toBe(COMMIT);
+  expect(statementStandings(tree, [passed]).get(statement)?.state).toBe("met");
+  const read = verificationReading({ checks: [passed], view: tree });
+  const drawn = read.statements[0]?.checks[0];
+  expect(drawn?.latest?.id).toBe(delivered.id);
+  expect(drawn?.earlier.map((result) => result.id)).toEqual([other.id]);
+});
+
 test("a before_merge pass at the head reads Passed beside another check's newer result elsewhere", () => {
   const atHead = check({
     block_id: "c-one",

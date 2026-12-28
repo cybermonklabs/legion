@@ -26,22 +26,27 @@ type serverResultsState struct {
 	commitPulls            delivery.CommitPullReads
 	checkStatesSchedule    checkStatesSchedule
 	checkStatesHooks       checkStatesHooks
-	resultsReads           chan struct{}
-	resultsReadsOnce       sync.Once
+	resultsReads           resultsReadLimit
+	checkReads             resultsReadLimit
 }
 
 const resultsReadConcurrency = ciHeadReadConcurrency
 
 const resultsComputationConcurrency = 8
 
-func (s *server) takeResultsRead(ctx context.Context) error {
-	s.resultsReadsOnce.Do(func() {
-		s.resultsReads = make(chan struct{}, resultsComputationConcurrency)
+type resultsReadLimit struct {
+	once  sync.Once
+	slots chan struct{}
+}
+
+func (l *resultsReadLimit) take(ctx context.Context) error {
+	l.once.Do(func() {
+		l.slots = make(chan struct{}, resultsComputationConcurrency)
 	})
 	select {
-	case s.resultsReads <- struct{}{}:
+	case l.slots <- struct{}{}:
 		if err := ctx.Err(); err != nil {
-			<-s.resultsReads
+			<-l.slots
 			return err
 		}
 		return nil

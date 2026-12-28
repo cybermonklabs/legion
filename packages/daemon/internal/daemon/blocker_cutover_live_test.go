@@ -320,6 +320,56 @@ func (r *blockerCutoverLive) startAtDoneAndReopen(t *testing.T, number int) (blo
 	return blocker, dependent
 }
 
+func TestAMergeStepIntoAnIntermediateBranchKeepsADependentWaitingLive(t *testing.T) {
+	t.Parallel()
+	r := newBlockerCutoverLive(t, true)
+	blocker := r.blocker(t, "selected task", 0)
+	r.putPlan(t, blocker)
+	started := r.startUnblocked(t, "previously started")
+	generation := r.readState(cutoverContext(t), t).Issues[started].Generation
+	r.linkStarted(t, started, blocker)
+	fresh := r.dependent(t, "new", []string{blocker})
+	r.bindMerge(t, blocker, 91)
+	r.github.mu.Lock()
+	pull := r.github.pulls[91]
+	pull.Base.Ref = "maintenance"
+	r.github.pulls[91] = pull
+	r.github.mu.Unlock()
+	r.github.merge(91, r.dispatchTime(t))
+	r.tick(t)
+	var read record.BlockerMerge
+	err := r.st.Pool().QueryRow(cutoverContext(t), `
+		select evidence from blocker_merge_reads where project = $1 and issue = $2
+	`, r.cfg.Project, blocker).Scan(&read)
+	observed := slices.ContainsFunc(read.Pulls, func(p record.BlockerPull) bool {
+		return p.Number == 91 && p.Repo == "acme/widgets" && p.Base == "maintenance" && p.DefaultBranch == "main" &&
+			p.State == record.PullRequestMerged && !p.MergedAt.IsZero()
+	})
+	if err != nil || !read.Known || !read.RequiresPlan() || len(read.Merges) != 1 || read.Merges[0].Number != 91 || !observed {
+		t.Fatalf("missing evidence of the selected task's intermediate merge: %+v, %v", read, err)
+	}
+	r.wantWaiting(t, started, blocker)
+	r.wantAcceptance(t, started, blocker, "")
+	r.wantHeld(t, fresh, blocker)
+	r.wantBlockerOpen(t, blocker)
+
+	r.bindMerge(t, blocker, 92)
+	r.tick(t)
+	r.wantWaiting(t, started, blocker)
+	r.wantHeld(t, fresh, blocker)
+	r.github.merge(92, r.dispatchTime(t))
+	r.tick(t)
+	r.wantStarted(t, fresh)
+	r.wantSlot(t, started)
+	r.wantAcceptance(t, started, blocker, "merge")
+	r.wantAcceptance(t, fresh, blocker, "merge")
+	r.wantBlockerOpen(t, blocker)
+	state := r.readState(cutoverContext(t), t)
+	if waits, listed := blockedOn(state, started); listed || state.Issues[started].Generation != generation {
+		t.Fatalf("%s did not resume generation %d, got %d and waits %v", started, generation, state.Issues[started].Generation, waits)
+	}
+}
+
 func TestBlockerMergeStartedDependentRegainsSlotAfterMissedWindowLive(t *testing.T) {
 	t.Parallel()
 	r := newBlockerCutoverLive(t, true)

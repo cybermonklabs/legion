@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch shows after-merge results on the recorded merge base and preserves the original merge after a squash. A current result on an intermediate branch does not authorize closing the issue.
+time: 2026-12-27T05:43:29.340240812Z
+custom:
+  Issue: INFRA-1691

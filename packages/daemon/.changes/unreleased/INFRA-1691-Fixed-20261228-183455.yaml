@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch issue closure can read check verdicts while result history comparisons are in progress.
+time: 2026-12-28T18:34:55.707907503Z
+custom:
+  Issue: INFRA-1691

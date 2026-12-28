@@ -473,9 +473,15 @@ stop working at once.
   read Dispatch made did not answer; or, for an after-merge check, the issue's work has not
   reached a repository's default branch through a merge. After-merge checks use the newest such
   merge in each repository. A newer merge into a side branch does not change the comparison until
-  a pull request lands that work on the default branch. Each result carries the whole commit, the
-  reading its role recorded, whether that commit is one of the compared commits, and whether the
-  check's words moved after the result was recorded. Adding, changing or removing only the check's
+  a pull request lands that work on the default branch.
+  If a complete read finds no landing, a result can be current at the newest recorded merge or a
+  descendant on its base or the default branch. A verified landing also keeps descendant placement
+  on the recorded branches of its proven sources. If Dispatch cannot resolve delivery or read an
+  unrelated result's pull requests, the exact stored merge can still read current on its recorded
+  non-default branch, including after deletion or a squash. That exact match alone establishes no
+  descendant's currency. Closing the issue requires a pass at the default-branch landing or at a
+  commit on that branch that contains it. Each result shows its commit, the reading its role recorded, where
+  that commit stands and whether the check's words moved. Adding, changing or removing only the check's
   `branches` does not move its words.
   A retracted result shows as retracted with its reason, and counts as no evidence.
   If the project requires approval and Verification has an approved version, the list uses the latest approved version. Checks in a later draft count only after approval.

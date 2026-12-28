@@ -57,13 +57,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"pass_and_fail; each subject keeps its own state and each result no basis names is unknown for " +
 			"read_failed, except a result of an unreadable linked repository keeps repository_unreadable. " +
 			"For a branch check with no known eligible merge, a failed discovery in a repository used for " +
-			"merge selection leaves every result and pass_stands unknown for read_failed, except that " +
-			"an unreadable linked repository keeps repository_unreadable. An after_merge check gives " +
+			"merge selection leaves its results and pass_stands unknown for read_failed. An exact after_merge result on its recorded " +
+			"non-default base can still read at_basis as described below. An unreadable linked repository keeps repository_unreadable. An after_merge check gives " +
 			"compared_nothing read_failed instead of not_merged in this case. An after_merge check scoped " +
 			"with ci_repo uses only its named repository. A default_branch check scoped to the issue's own " +
 			"repository counts only that repository's merges and failed discoveries. " +
-			"With a known merge, only results of a repository whose discovery failed become unknown for " +
-			"read_failed, while other repositories' results and checks with none in the failed repository keep " +
+			"With a known merge, the same exact-result exception applies. Other results of a repository whose discovery failed become " +
+			"unknown for read_failed, while other repositories' results and checks with none in the failed repository keep " +
 			"their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes " +
 			"it (not_placed). A result left unknown for read_failed by a failed discovery names a linked " +
 			"repository in repo only where the result is of that repository and its discovery failed, " +
@@ -71,7 +71,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"Each result carries commit_stands " +
 			"(at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked " +
 			"repository is decided by that repository: a before_merge one by the pull request heads compared with, and " +
-			"an after_merge or default_branch one by that repository's default branch and required merge. " +
+			"an after_merge or default_branch one by that repository's branches and required merge. " +
+			afterMergeCurrencyText +
 			"A linked basis, or an other_commit or unknown answer decided there, names that repository as repo, so a reader can " +
 			"tell it from the issue's own repository, which carries none. The basis of a pull request of a fork's " +
 			"parent that Dispatch read through the fork names the parent as repo, while its commit is the fork's, so a " +

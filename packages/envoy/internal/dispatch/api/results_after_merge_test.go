@@ -5,13 +5,17 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const afterMergeChecks = ":::check{#k5 when=\"after_merge\"}\n" +
@@ -159,6 +163,828 @@ func TestAnAfterMergePassStaysOnTheDefaultBranchAfterASideMerge(t *testing.T) {
 		}
 		check(t)
 	})
+}
+
+func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
+	t.Parallel()
+	const (
+		repo       = "acme/widgets"
+		baseBranch = "maintenance"
+		before     = "1010101010101010101010101010101010101010"
+		head       = "2020202020202020202020202020202020202020"
+		merge      = "3030303030303030303030303030303030303030"
+		descendant = "4040404040404040404040404040404040404040"
+		offBranch  = "5050505050505050505050505050505050505050"
+		unrelated  = "6060606060606060606060606060606060606060"
+		onDefault  = "7070707070707070707070707070707070707070"
+		unread     = "8080808080808080808080808080808080808080"
+	)
+	for _, route := range []struct {
+		name string
+		read func(*testing.T, http.Handler, string) issueResults
+	}{
+		{"v1", readResults},
+		{"v2", readChecksV2},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			ancestors := map[string][]string{
+				before:     {},
+				head:       {before},
+				merge:      {before, head},
+				descendant: {before, head, merge, unrelated},
+				offBranch:  {before, head, merge},
+				unrelated:  {before},
+				onDefault:  {before, head, merge},
+				unread:     {before, head, merge},
+			}
+			tips := map[string]string{baseBranch: descendant, "main": onDefault}
+			commits := make(map[string]bool, len(ancestors))
+			for commit := range ancestors {
+				commits[commit] = true
+			}
+			var deleted atomic.Bool
+			var unreadBranchReads atomic.Int32
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, commits, "main",
+				func(base, commit string) (int, string) {
+					if base == baseBranch && commit == unread {
+						return http.StatusForbidden, ""
+					}
+					if base == baseBranch && commit == offBranch {
+						unreadBranchReads.Add(1)
+					}
+					if base == baseBranch && deleted.Load() {
+						return http.StatusNotFound, ""
+					}
+					if tip, branch := tips[base]; branch {
+						base = tip
+					}
+					switch {
+					case base == commit:
+						return http.StatusOK, "identical"
+					case slices.Contains(ancestors[base], commit):
+						return http.StatusOK, "behind"
+					case slices.Contains(ancestors[commit], base):
+						return http.StatusOK, "ahead"
+					default:
+						return http.StatusOK, "diverged"
+					}
+				})
+			issue := issueInRepository(t, handler, afterMergeProject, repo, "Work merged into a non-default base").Key
+			uploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", afterMergeChecks)
+			mergedAt := mergedHeadsAt
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+				Repo: repo, Number: 70, HeadSHA: head, HeadRef: "work/70", BaseRef: baseBranch, State: "merged",
+				IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+				MergedAt: &mergedAt, MergeCommitSHA: merge,
+			}); err != nil {
+				t.Fatalf("store the merge: %v", err)
+			}
+			current := func(t *testing.T, read issueResults, result, branch string) {
+				t.Helper()
+				stands := standsAt(t, read, "k5", result, "the after-merge result", model.CommitAtBasis, false)
+				if stands.Basis == nil || *stands.Basis != (model.CheckBasis{Kind: "branch", Branch: branch, MergeCommit: merge}) {
+					t.Errorf("the result stands at %+v, want %s at %s", stands.Basis, branch, merge)
+				}
+				if route.name == "v1" && resultRead(t, read, "k5", result).Currency != model.CurrencyCurrent {
+					t.Error("v1 did not mark the result current")
+				}
+				comparedNothing(t, read, "k5", model.ReasonNotMerged, model.PassStandsNo)
+			}
+
+			atMerge := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", merge)
+			t.Run("exact merge", func(t *testing.T) {
+				read := route.read(t, handler, issue)
+				current(t, read, atMerge, baseBranch)
+			})
+			later := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", descendant)
+			defaultLater := recordAfterMerge(t, handler, issue, "k6", "tester", "pass", descendant)
+			unrelatedResult := recordAfterMerge(t, handler, issue, "k5", "tester", "fail", unrelated)
+			t.Run("descendant and default-only control", func(t *testing.T) {
+				read := route.read(t, handler, issue)
+				if got := checkOf(t, read, "k6"); len(got.ComparedWith) != 1 || got.ComparedWith[0].Branch != "main" || got.PassStands.Answer != "no" {
+					t.Fatalf("default_branch used the non-default base: %+v", got)
+				}
+				standsAt(t, read, "k6", defaultLater, "a default_branch pass only on the base", model.CommitOtherCommit, false)
+				current(t, read, later, baseBranch)
+				standsAt(t, read, "k5", unrelatedResult, "a same-branch result that does not hold the merge", model.CommitOtherCommit, false)
+			})
+			t.Run("a refusal is not a deleted branch", func(t *testing.T) {
+				result := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", unread)
+				read := route.read(t, handler, issue)
+				standsAt(t, read, "k5", result, "forbidden comparison", model.CommitUnknown, false)
+			})
+			t.Run("deleted base", func(t *testing.T) {
+				var stored, carried bool
+				if err := database.Pool.QueryRow(t.Context(), `select
+					exists(select 1 from branch_commits where repo = $1 and branch = $2 and sha = $3 and on_branch),
+					exists(select 1 from branch_commits where repo = $1 and branch = $2 and sha = $4)`,
+					repo, baseBranch, merge, offBranch).Scan(&carried, &stored); err != nil {
+					t.Fatalf("read the stored delivery membership: %v", err)
+				}
+				if !carried || stored || unreadBranchReads.Load() != 0 {
+					t.Fatalf("before deletion: exact merge carried=%v, off-branch descendant stored=%v, reads=%d",
+						carried, stored, unreadBranchReads.Load())
+				}
+				deleted.Store(true)
+				onNeither := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", offBranch)
+				onMain := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", onDefault)
+				read := route.read(t, handler, issue)
+				current(t, read, atMerge, baseBranch)
+				current(t, read, onMain, "main")
+				standsAt(t, read, "k5", onNeither, "the descendant on neither branch", model.CommitOtherCommit, false)
+				if route.name == "v1" && resultRead(t, read, "k5", onNeither).Currency != model.CurrencyOlder {
+					t.Error("v1 did not mark the descendant on neither branch older")
+				}
+				if unreadBranchReads.Load() == 0 {
+					t.Error("the results read did not ask about the previously unread descendant on the deleted branch")
+				}
+			})
+		})
+	}
+}
+
+func TestAForbiddenLandingComparisonRetainsTheRecordedMerge(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/widgets", "maintenance"
+	for _, route := range []struct {
+		name string
+		read func(*testing.T, http.Handler, string) issueResults
+	}{
+		{"v1", readResults},
+		{"v2", readChecksV2},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			var refused atomic.Int32
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+				func(base, commit string) (int, string) {
+					if base == afterMergeH1 && commit == baseMergeCommit {
+						refused.Add(1)
+						return http.StatusForbidden, ""
+					}
+					return http.StatusOK, "diverged"
+				})
+			issue := issueInRepository(t, handler, afterMergeProject, repo, "A possible landing with unreadable ancestry").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k5", `when="after_merge"`))
+			writeKnownMergeOnBase(t, database, repo, 70, headCommit, issue, branch, baseMergeCommit)
+			pass := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", baseMergeCommit)
+			at, err := time.Parse(time.RFC3339, afterMergeT)
+			if err != nil {
+				t.Fatal(err)
+			}
+			landed := at.Add(time.Hour)
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+				Repo: repo, Number: 71, HeadRef: branch, HeadSHA: afterMergeH1, BaseRef: "main", State: "merged",
+				MergedAt: &landed, MergeCommitSHA: afterMergeM,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			var cached bool
+			if err := database.Pool.QueryRow(t.Context(), `select exists(select 1 from commit_holds
+				where repo = $1 and commit_sha = $2 and merge_sha = $3)`, repo, afterMergeH1, baseMergeCommit).Scan(&cached); err != nil || cached {
+				t.Fatalf("carrier comparison already cached=%v, error=%v", cached, err)
+			}
+			before := refused.Load()
+			read := route.read(t, handler, issue)
+			check := checkOf(t, read, "k5")
+			if refused.Load() == before || check.PassStands.Answer != "no" || check.PassStands.Reason != "no_result" ||
+				len(check.ComparedWith) != 1 || check.ComparedWith[0].Branch != "main" || check.ComparedWith[0].MergeCommit != "" {
+				t.Fatalf("carrier refusals %d, verdict %+v", refused.Load()-before, check.PassStands)
+			}
+			response := closeCheckPatch(t, handler, issue, "done")
+			closeCheckRefusal(t, response, http.StatusConflict, closeCheckNotPassing, "k5")
+			closeCheckStatus(t, database, issue, "triage", false)
+			stands := standsAt(t, read, "k5", pass, "the recorded merge with unreadable carrier ancestry", model.CommitAtBasis, false)
+			if stands.Basis == nil || stands.Basis.Branch != branch || stands.Basis.MergeCommit != baseMergeCommit {
+				t.Fatalf("the recorded merge lost its base: %+v", stands)
+			}
+			if route.name == "v1" && resultRead(t, read, "k5", pass).Currency != model.CurrencyCurrent {
+				t.Error("the exact merge lost its current currency")
+			}
+		})
+	}
+}
+
+func TestAnUnreadableAttributedSquashKeepsTheRecordedSource(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/widgets", "maintenance"
+	for _, route := range []struct {
+		name string
+		read func(*testing.T, http.Handler, string) issueResults
+	}{
+		{"v1", readResults},
+		{"v2", readChecksV2},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			var refusals atomic.Int32
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+				func(base, commit string) (int, string) {
+					switch {
+					case base == afterMergeH1 && commit == baseMergeCommit:
+						refusals.Add(1)
+						return http.StatusForbidden, ""
+					case base == "main" && commit == afterMergeM:
+						return http.StatusOK, "identical"
+					case base == branch:
+						return http.StatusNotFound, ""
+					default:
+						return http.StatusOK, "diverged"
+					}
+				})
+			issue := issueInRepository(t, handler, afterMergeProject, repo, "A recorded source of a directly attributed squash").Key
+			closeCheckDocument(t, handler, issue, afterMergeChecks)
+			writeKnownMergeOnBase(t, database, repo, 70, headCommit, issue, branch, baseMergeCommit)
+			source := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", baseMergeCommit)
+			wrongTrunk := recordAfterMerge(t, handler, issue, "k6", "tester", "pass", baseMergeCommit)
+
+			mergedAt, err := time.Parse(time.RFC3339, afterMergeT)
+			if err != nil {
+				t.Fatal(err)
+			}
+			landedAt := mergedAt.Add(time.Hour)
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+				Repo: repo, Number: 71, HeadRef: branch, HeadSHA: afterMergeH1, BaseRef: "main", State: "merged",
+				IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+				MergedAt: &landedAt, MergeCommitSHA: afterMergeM,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k5", "k6")
+			closeCheckStatus(t, database, issue, "triage", false)
+			landing := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeM)
+			trunk := recordAfterMerge(t, handler, issue, "k6", "tester", "pass", afterMergeM)
+
+			var cached bool
+			err = database.Pool.QueryRow(t.Context(), `select exists(select 1 from commit_holds
+				where repo = $1 and commit_sha = $2 and merge_sha = $3)`, repo, afterMergeH1, baseMergeCommit).Scan(&cached)
+			if err != nil || cached {
+				t.Fatalf("carrier comparison already cached=%v, error=%v", cached, err)
+			}
+			before := refusals.Load()
+			read := route.read(t, handler, issue)
+			if refusals.Load() == before {
+				t.Fatal("the read never reached the forbidden carrier comparison")
+			}
+			for _, expected := range []struct{ check, decidingResult string }{{"k5", landing}, {"k6", trunk}} {
+				got := checkOf(t, read, expected.check)
+				if len(got.ComparedWith) != 1 || got.ComparedWith[0].Branch != "main" || got.ComparedWith[0].MergeCommit != afterMergeM ||
+					got.PassStands.Answer != "yes" || !slices.Equal(got.PassStands.Results, []string{expected.decidingResult}) {
+					t.Errorf("%s lost the verified main decision: comparison=%+v pass=%+v", expected.check, got.ComparedWith, got.PassStands)
+				}
+			}
+			standsAt(t, read, "k6", wrongTrunk, "the original maintenance merge on a default-only check", "other_commit", false)
+			requireTaken(t, "close with both verified main results", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+			closeCheckStatus(t, database, issue, "done", true)
+
+			got := standsAt(t, read, "k5", source, "the exact recorded source of the unreadable attributed squash", "at_basis", false)
+			if got.Basis == nil || got.Basis.Branch != branch || got.Basis.MergeCommit != baseMergeCommit {
+				t.Errorf("the exact recorded source lost %s at %s: %+v", branch, baseMergeCommit, got)
+			}
+			if route.name == "v1" && resultRead(t, read, "k5", source).Currency != "current" {
+				t.Error("v1 did not mark the exact recorded source current")
+			}
+		})
+	}
+}
+
+func TestInconclusiveDeliveryKeepsTheExactRecordedMerge(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/widgets", "maintenance"
+	for _, scenario := range []string{"complete", "mixed carriers", "unordered landings", "unreadable winner", "unread only carrier"} {
+		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+			var refused atomic.Int32
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+				func(base, commit string) (int, string) {
+					switch {
+					case scenario == "unread only carrier" && base == afterMergeH1 && commit == baseMergeCommit:
+						refused.Add(1)
+						return http.StatusBadGateway, ""
+					case base == afterMergeC0 && commit == baseMergeCommit:
+						refused.Add(1)
+						return http.StatusBadGateway, ""
+					case base == afterMergeH1 && commit == baseMergeCommit,
+						base == "main" && commit == afterMergeM,
+						base == branch && commit == afterMergeC1,
+						base == afterMergeC1 && commit == baseMergeCommit,
+						base == "other" && commit == nearHeadCommit,
+						base == nearHeadCommit && commit == integrationCommit:
+						return http.StatusOK, "behind"
+					default:
+						return http.StatusOK, "diverged"
+					}
+				}, gitHubRoute{"GET /repos/acme/widgets/pulls/71", func(w http.ResponseWriter, _ *http.Request) {
+					refused.Add(1)
+					w.WriteHeader(http.StatusBadGateway)
+				}})
+			issue := issueInRepository(t, handler, afterMergeProject, repo, "A stored merge with incomplete delivery evidence").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k5", `when="after_merge"`))
+			writeKnownMergeOnBase(t, database, repo, 70, headCommit, issue, branch, baseMergeCommit)
+			writeKnownBranchLanding(t, database, 71, branch, "main", afterMergeH1, afterMergeM)
+			switch scenario {
+			case "mixed carriers":
+				writeKnownBranchLanding(t, database, 72, branch, "release", afterMergeC0, strayCommit)
+			case "unordered landings":
+				writeKnownMergeOnBase(t, database, repo, 72, newHeadCommit, issue, "main", strayCommit)
+				if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set merged_at = null where repo = $1 and number = 72`, repo); err != nil {
+					t.Fatal(err)
+				}
+			case "unreadable winner":
+				if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set merge_commit_sha = '' where repo = $1 and number = 71`, repo); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeKnownMergeOnBase(t, database, repo, 73, mergeCommit, issue, "other", integrationCommit)
+			if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set merged_at = merged_at + interval '1 hour' where repo = $1 and number = 73`, repo); err != nil {
+				t.Fatal(err)
+			}
+			exact := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", baseMergeCommit)
+			descendant := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeC1)
+			landed := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeM)
+			later := recordAfterMerge(t, handler, issue, "k5", "tester", "fail", integrationCommit)
+			laterDescendant := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", nearHeadCommit)
+
+			for _, route := range []struct {
+				name string
+				read func(*testing.T, http.Handler, string) issueResults
+			}{
+				{"v1", readResults},
+				{"v2", readChecksV2},
+			} {
+				t.Run(route.name, func(t *testing.T) {
+					before := refused.Load()
+					read := route.read(t, handler, issue)
+					check := checkOf(t, read, "k5")
+					if (scenario == "mixed carriers" || scenario == "unreadable winner" || scenario == "unread only carrier") && refused.Load() == before {
+						t.Fatal("the route did not reach the GitHub refusal")
+					}
+					if scenario == "complete" {
+						if !slices.Equal(check.PassStands.Results, []string{landed}) || check.PassStands.Answer != "yes" || check.PassStands.Commit != afterMergeM {
+							t.Fatalf("complete delivery decided %+v, want the main pass", check.PassStands)
+						}
+						standsAt(t, read, "k5", descendant, "descendant on the verified source", "at_basis", false)
+					} else {
+						if check.PassStands.Answer != "unknown" || check.PassStands.Reason != "not_placed" ||
+							!slices.Equal(check.PassStands.Results, []string{landed}) ||
+							len(check.ComparedWith) != 1 || check.ComparedWith[0].Branch != "main" || check.ComparedWith[0].MergeCommit != "" {
+							t.Fatalf("incomplete delivery compared with %+v and decided %+v", check.ComparedWith, check.PassStands)
+						}
+						standsAt(t, read, "k5", descendant, "descendant without a verified source", "other_commit", false)
+					}
+					stands := standsAt(t, read, "k5", exact, "the exact recorded merge", "at_basis", false)
+					if stands.Basis == nil || stands.Basis.Branch != branch || stands.Basis.MergeCommit != baseMergeCommit {
+						t.Errorf("the recorded merge lost its basis: %+v", stands)
+					}
+					if route.name == "v1" && resultRead(t, read, "k5", exact).Currency != "current" {
+						t.Error("v1 did not mark the exact recorded merge current")
+					}
+					standsAt(t, read, "k5", laterDescendant, "the descendant of the later unrelated merge", "other_commit", false)
+					if scenario == "complete" {
+						standsAt(t, read, "k5", later, "a later merge outside the verified landing", "other_commit", false)
+					} else {
+						stands := standsAt(t, read, "k5", later, "a later merge on its own recorded branch", "at_basis", false)
+						if stands.Basis == nil || stands.Basis.Branch != "other" || stands.Basis.MergeCommit != integrationCommit {
+							t.Errorf("the unrelated merge is shown at %+v, want its own branch at %s", stands.Basis, integrationCommit)
+						}
+					}
+				})
+			}
+
+			response := closeCheckPatch(t, handler, issue, "done")
+			if scenario == "complete" {
+				requireTaken(t, "close after the verified main pass", response, http.StatusOK)
+				closeCheckStatus(t, database, issue, "done", true)
+			} else {
+				closeCheckRefusal(t, response, http.StatusServiceUnavailable, closeCheckUnreadable, "k5 (unknown, read_failed)")
+				closeCheckStatus(t, database, issue, "triage", false)
+			}
+		})
+	}
+}
+
+func TestAnUnreadSquashSourceStaysCurrentInEitherMergeOrder(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/widgets", "maintenance"
+	for _, route := range []struct {
+		name string
+		read func(*testing.T, http.Handler, string) issueResults
+	}{
+		{"v1", readResults},
+		{"v2", readChecksV2},
+	} {
+		for _, order := range []struct {
+			name          string
+			held, refused int
+		}{
+			{"held source first", 70, 69},
+			{"refused source first", 69, 70},
+		} {
+			t.Run(route.name+"/"+order.name, func(t *testing.T) {
+				t.Parallel()
+				var refusals atomic.Int32
+				handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+					func(base, commit string) (int, string) {
+						switch {
+						case base == afterMergeH1 && commit == strayCommit:
+							refusals.Add(1)
+							return http.StatusForbidden, ""
+						case base == afterMergeH1 && commit == baseMergeCommit,
+							base == "main" && commit == afterMergeM:
+							return http.StatusOK, "behind"
+						case base == branch:
+							return http.StatusNotFound, ""
+						default:
+							return http.StatusOK, "diverged"
+						}
+					})
+				issue := issueInRepository(t, handler, afterMergeProject, repo, "Two recorded sources of one squash").Key
+				closeCheckDocument(t, handler, issue, ciCheckBlock("k5", `when="after_merge"`))
+				writeKnownMergeOnBase(t, database, repo, order.held, headCommit, issue, branch, baseMergeCommit)
+				writeKnownMergeOnBase(t, database, repo, order.refused, newHeadCommit, issue, branch, strayCommit)
+				writeKnownBranchLanding(t, database, 71, branch, "main", afterMergeH1, afterMergeM)
+				held := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", baseMergeCommit)
+				unread := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", strayCommit)
+				closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k5")
+				landed := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeM)
+
+				before := refusals.Load()
+				read := route.read(t, handler, issue)
+				check := checkOf(t, read, "k5")
+				if refusals.Load() == before || check.PassStands.Answer != "yes" ||
+					!slices.Equal(check.PassStands.Results, []string{landed}) || check.PassStands.Commit != afterMergeM {
+					t.Fatalf("carrier refusals %d, delivery verdict %+v, want the main pass", refusals.Load()-before, check.PassStands)
+				}
+				requireTaken(t, "close after the verified squash pass", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+				closeCheckStatus(t, database, issue, "done", true)
+				standsAt(t, read, "k5", held, "the exact merge of the held source", "at_basis", false)
+				stands := standsAt(t, read, "k5", unread, "the exact merge of the unread source", "at_basis", false)
+				if stands.Basis == nil || stands.Basis.Branch != branch || stands.Basis.MergeCommit != strayCommit {
+					t.Errorf("the unread source lost its recorded basis: %+v", stands)
+				}
+			})
+		}
+	}
+}
+
+func TestAnUnreadLastSquashKeepsTheRecordedMergeThroughAnIntermediate(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/widgets", "maintenance"
+	for _, route := range []struct {
+		name string
+		read func(*testing.T, http.Handler, string) issueResults
+	}{
+		{"v1", readResults},
+		{"v2", readChecksV2},
+	} {
+		t.Run(route.name, func(t *testing.T) {
+			t.Parallel()
+			var refusals atomic.Int32
+			handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+				func(base, commit string) (int, string) {
+					switch {
+					case base == afterMergeC0 && commit == integrationCommit:
+						refusals.Add(1)
+						return http.StatusForbidden, ""
+					case base == afterMergeH1 && commit == baseMergeCommit,
+						base == "main" && commit == afterMergeM,
+						base == branch && commit == afterMergeC1,
+						base == afterMergeC1 && commit == baseMergeCommit:
+						return http.StatusOK, "behind"
+					default:
+						return http.StatusOK, "diverged"
+					}
+				})
+			issue := issueInRepository(t, handler, afterMergeProject, repo, "An attributed squash after a verified intermediate merge").Key
+			closeCheckDocument(t, handler, issue, ciCheckBlock("k5", `when="after_merge"`))
+			writeKnownMergeOnBase(t, database, repo, 70, headCommit, issue, branch, baseMergeCommit)
+			writeKnownBranchLanding(t, database, 71, branch, "release", afterMergeH1, integrationCommit)
+			writeKnownBranchLanding(t, database, 72, "release", "main", afterMergeC0, afterMergeM)
+			if _, err := database.Pool.Exec(t.Context(), `update pull_request_heads set issue_key = $2 where repo = $1 and number = 72`, repo, issue); err != nil {
+				t.Fatal(err)
+			}
+			source := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", baseMergeCommit)
+			descendant := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeC1)
+			closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k5")
+			landed := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeM)
+
+			before := refusals.Load()
+			read := route.read(t, handler, issue)
+			check := checkOf(t, read, "k5")
+			if refusals.Load() == before || check.PassStands.Answer != "yes" ||
+				!slices.Equal(check.PassStands.Results, []string{landed}) || check.PassStands.Commit != afterMergeM {
+				t.Fatalf("carrier refusals %d, delivery verdict %+v, want the attributed main pass", refusals.Load()-before, check.PassStands)
+			}
+			requireTaken(t, "close after the verified squash pass", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+			closeCheckStatus(t, database, issue, "done", true)
+			standsAt(t, read, "k5", descendant, "the descendant across the unread comparison", "other_commit", false)
+			stands := standsAt(t, read, "k5", source, "the exact source behind the intermediate landing", "at_basis", false)
+			if stands.Basis == nil || stands.Basis.Branch != branch || stands.Basis.MergeCommit != baseMergeCommit {
+				t.Errorf("the intermediate landing lost the source's recorded basis: %+v", stands)
+			}
+			if route.name == "v1" && resultRead(t, read, "k5", source).Currency != "current" {
+				t.Error("v1 did not mark the exact source current")
+			}
+		})
+	}
+}
+
+func TestOneCommitHasSeparateMembershipOnMaintenanceAndMain(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/widgets", "maintenance"
+	var branchReads atomic.Int32
+	handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+		func(base, commit string) (int, string) {
+			if base == afterMergeC1 && commit == baseMergeCommit {
+				return http.StatusOK, "behind"
+			}
+			if commit == afterMergeC1 && (base == branch || base == "main") {
+				branchReads.Add(1)
+			}
+			return http.StatusForbidden, ""
+		})
+	issue := issueInRepository(t, handler, afterMergeProject, repo, "A descendant only on maintenance").Key
+	closeCheckDocument(t, handler, issue, afterMergeChecks)
+	writeKnownMergeOnBase(t, database, repo, 70, headCommit, issue, branch, baseMergeCommit)
+	writeKnownBranchLanding(t, database, 71, branch, "main", baseMergeCommit, afterMergeM)
+	writeBranchAnswer(t, database, repo, branch, afterMergeC1, true)
+	writeBranchAnswer(t, database, repo, "main", afterMergeC1, false)
+	after := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeC1)
+	trunk := recordAfterMerge(t, handler, issue, "k6", "tester", "pass", afterMergeC1)
+	for _, read := range []issueResults{readResults(t, handler, issue), readChecksV2(t, handler, issue)} {
+		result := standsAt(t, read, "k5", after, "the cached maintenance descendant", model.CommitAtBasis, false)
+		if result.Basis == nil || result.Basis.Branch != branch || result.Basis.MergeCommit != baseMergeCommit {
+			t.Fatalf("the maintenance descendant lost its base: %+v", result)
+		}
+		standsAt(t, read, "k6", trunk, "the same commit on main", model.CommitOtherCommit, false)
+		if got := checkOf(t, read, "k5"); len(got.ComparedWith) != 1 || got.ComparedWith[0].MergeCommit != afterMergeM || got.PassStands.Answer != "no" {
+			t.Fatalf("the maintenance descendant displaced the squash: %+v", got)
+		}
+		if got := checkOf(t, read, "k6"); len(got.ComparedWith) != 1 || got.ComparedWith[0].Branch != "main" || got.ComparedWith[0].MergeCommit != afterMergeM || got.PassStands.Answer != "no" {
+			t.Fatalf("the default-only check used maintenance: %+v", got)
+		}
+	}
+	if branchReads.Load() != 0 {
+		t.Errorf("%d branch comparisons despite warm membership on both branches", branchReads.Load())
+	}
+}
+
+func TestAfterMergeCurrencyDoesNotAuthorizeClose(t *testing.T) {
+	t.Parallel()
+	t.Run("unattributed landing", func(t *testing.T) { checkSquashClose(t, false) })
+	t.Run("same issue landing", func(t *testing.T) { checkSquashClose(t, true) })
+}
+
+func checkSquashClose(t *testing.T, attributed bool) {
+	t.Helper()
+	const repo, branch = "acme/widgets", "maintenance"
+	var deleted atomic.Bool
+	var missing atomic.Int32
+	handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+		func(base, commit string) (int, string) {
+			if base == branch && deleted.Load() {
+				missing.Add(1)
+				return http.StatusNotFound, ""
+			}
+			if base == "main" && (commit == afterMergeM || commit == afterMergeC1) ||
+				base == afterMergeC1 && commit == afterMergeM {
+				return http.StatusOK, "behind"
+			}
+			return http.StatusOK, "diverged"
+		})
+	issue := issueInRepository(t, handler, afterMergeProject, repo, "An intermediate merge followed by a squash").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k5", `when="after_merge"`))
+	recordMerge(t, database, repo, 70, issue, branch)
+	early := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", baseMergeCommit)
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k5")
+	closeCheckStatus(t, database, issue, "triage", false)
+
+	landed := mergedHeadsAt.Add(time.Hour)
+	carrier := delivery.PullRequestHead{
+		Repo: repo, Number: 71, HeadRef: branch, HeadSHA: baseMergeCommit, BaseRef: "main", State: "merged",
+		MergedAt: &landed, MergeCommitSHA: afterMergeM,
+	}
+	if attributed {
+		carrier.IssueKey, carrier.AttributionSource, carrier.AttributionComplete = &issue, "title", true
+	}
+	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, carrier); err != nil {
+		t.Fatal(err)
+	}
+	deleted.Store(true)
+	closeCheckRefusal(t, closeCheckPatch(t, handler, issue, "done"), http.StatusConflict, closeCheckNotPassing, "k5")
+	pass := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeC1)
+	later := landed.Add(time.Hour)
+	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+		Repo: repo, Number: 72, HeadRef: "another-part", HeadSHA: newHeadCommit, BaseRef: "other", State: "merged",
+		IssueKey: &issue, AttributionSource: "title", AttributionComplete: true, MergedAt: &later, MergeCommitSHA: strayCommit,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	side := recordAfterMerge(t, handler, issue, "k5", "tester", "fail", strayCommit)
+	for _, read := range []issueResults{readResults(t, handler, issue), readChecksV2(t, handler, issue)} {
+		original := standsAt(t, read, "k5", early, "the recorded merge after a squash", model.CommitAtBasis, false)
+		if original.Basis == nil || original.Basis.Branch != branch || original.Basis.MergeCommit != baseMergeCommit {
+			t.Errorf("the original merge lost its base: %+v", original)
+		}
+		standsAt(t, read, "k5", side, "a later unrelated merge", model.CommitOtherCommit, false)
+		check := checkOf(t, read, "k5")
+		if len(check.ComparedWith) != 1 || check.ComparedWith[0].Branch != "main" || check.ComparedWith[0].MergeCommit != afterMergeM ||
+			check.PassStands.Answer != "yes" || !slices.Equal(check.PassStands.Results, []string{pass}) {
+			t.Errorf("the later side failure displaced the pass on main: %+v", check)
+		}
+	}
+	if missing.Load() == 0 {
+		t.Error("the recorded base was not checked after deletion")
+	}
+	requireTaken(t, "close with a pass at the verified landing", closeCheckPatch(t, handler, issue, "done"), http.StatusOK)
+	closeCheckStatus(t, database, issue, "done", true)
+}
+
+type knownLanding struct {
+	handler              http.Handler
+	database             *store.Store
+	issue, first, second string
+	pass                 string
+	entered              <-chan string
+	release              func()
+}
+
+func holdLandingSources(t *testing.T) knownLanding {
+	t.Helper()
+	const repo, branch = "acme/widgets", "maintenance"
+	entered, release := make(chan string), make(chan struct{})
+	handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+		func(base, commit string) (int, string) {
+			switch {
+			case base == afterMergeH1 && (commit == baseMergeCommit || commit == integrationCommit):
+				select {
+				case entered <- commit:
+					<-release
+				case <-release:
+				}
+				return http.StatusOK, "behind"
+			case base == "main" && commit == afterMergeM:
+				return http.StatusOK, "identical"
+			}
+			return http.StatusOK, "diverged"
+		})
+	issue := issueInRepository(t, handler, afterMergeProject, repo, "Two changes and their attributed squash").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k5", `when="after_merge"`))
+	writeKnownMergeOnBase(t, database, repo, 69, headCommit, issue, branch, baseMergeCommit)
+	writeKnownMergeOnBase(t, database, repo, 70, newHeadCommit, issue, branch, integrationCommit)
+	landed, err := time.Parse(time.RFC3339, afterMergeT)
+	if err != nil {
+		t.Fatal(err)
+	}
+	landed = landed.Add(time.Hour)
+	if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+		Repo: repo, Number: 71, HeadRef: branch, HeadSHA: afterMergeH1, BaseRef: "main", State: "merged",
+		MergedAt: &landed, MergeCommitSHA: afterMergeM, IssueKey: &issue, AttributionSource: "title", AttributionComplete: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", baseMergeCommit)
+	second := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", integrationCommit)
+	pass := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeM)
+
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
+	return knownLanding{handler, database, issue, first, second, pass, entered, unblock}
+}
+
+func (r knownLanding) checkSources(t *testing.T, read issueResults) {
+	t.Helper()
+	standsAtBranch(t, read, "k5", r.first, "maintenance")
+	standsAtBranch(t, read, "k5", r.second, "maintenance")
+	if stands := checkOf(t, read, "k5").PassStands; stands.Answer != "yes" || !slices.Equal(stands.Results, []string{r.pass}) {
+		t.Fatalf("the squash pass did not decide the check: %+v", stands)
+	}
+}
+
+func TestCloseDoesNotWaitForTheSourcesOfAKnownLanding(t *testing.T) {
+	t.Parallel()
+	r := holdLandingSources(t)
+	ctx := testwait.Context(t)
+	closes := startJSONRequest(t, ctx, r.handler, http.MethodPatch, "/api/v1/issues/"+r.issue, map[string]any{"status": "done"})
+	select {
+	case commit := <-r.entered:
+		r.release()
+		response := testwait.Receive(t, "close after releasing the source comparison", closes)
+		t.Fatalf("close waited for the display-only comparison of %s with %s and returned %d after release", afterMergeH1, commit, response.Code)
+	case response := <-closes:
+		r.release()
+		requireTaken(t, "close with the attributed landing pass", response, http.StatusOK)
+	case <-ctx.Done():
+		t.Fatal("close did not answer")
+	}
+	closeCheckStatus(t, r.database, r.issue, "done", true)
+	r.checkSources(t, readResults(t, r.handler, r.issue))
+	r.checkSources(t, readChecksV2(t, r.handler, r.issue))
+}
+
+func TestCloseWhileEightResultsReadsWaitForDisplayAncestry(t *testing.T) {
+	t.Parallel()
+	r := holdLandingSources(t)
+	ctx := testwait.Context(t)
+	path := "/api/v1/issues/" + r.issue
+	var reads [8]<-chan *httptest.ResponseRecorder
+	for i := range reads {
+		reads[i] = startJSONRequest(t, ctx, r.handler, http.MethodGet, path+"/results", nil)
+	}
+	for range reads {
+		testwait.Receive(t, "a display read reached the held comparison", r.entered)
+	}
+	closes := startJSONRequest(t, ctx, r.handler, http.MethodPatch, path, map[string]any{"status": "done"})
+	response, before := testwait.Within(closes, 2*time.Second)
+	r.release()
+	if !before {
+		response = testwait.Receive(t, "close after releasing eight comparisons", closes)
+		t.Errorf("eight display reads held close until release, then close returned %d", response.Code)
+	}
+	requireTaken(t, "close during eight results reads", response, http.StatusOK)
+	closeCheckStatus(t, r.database, r.issue, "done", true)
+	for _, read := range reads {
+		reply := testwait.Receive(t, "results after releasing the comparison", read)
+		requireTaken(t, "results with both sources", reply, http.StatusOK)
+		r.checkSources(t, decodeBody[issueResults](t, reply))
+	}
+}
+
+func TestCheckVerdictsKeepDeliveryWithoutReadingDisplayAncestry(t *testing.T) {
+	t.Parallel()
+	r := holdLandingSources(t)
+	ctx := testwait.Context(t)
+	path := "/api/v1/issues/" + r.issue + "/results?exclude=results"
+	read := startJSONRequest(t, ctx, r.handler, http.MethodGet, path, nil)
+	select {
+	case <-r.entered:
+		r.release()
+		testwait.Receive(t, "checks after releasing the comparison", read)
+		t.Fatal("a read excluding the result rows waited for display ancestry")
+	case reply := <-read:
+		requireTaken(t, "read the check without its results", reply, http.StatusOK)
+		check := checkOf(t, decodeBody[issueResults](t, reply), "k5")
+		if len(check.Results) != 0 || len(check.ComparedWith) != 1 || check.ComparedWith[0].MergeCommit != afterMergeM ||
+			check.PassStands.Answer != "yes" || !slices.Equal(check.PassStands.Results, []string{r.pass}) {
+			t.Fatalf("want the deciding pass and landing without result rows, got %+v", check)
+		}
+	case <-ctx.Done():
+		t.Fatal("the checks did not answer")
+	}
+	r.release()
+	r.checkSources(t, readResults(t, r.handler, r.issue))
+}
+
+func TestAfterMergeKeepsEverySourceOfASquash(t *testing.T) {
+	t.Parallel()
+	const repo, branch = "acme/widgets", "maintenance"
+	handler, database, _ := resultsGitHubServed(t, map[string]bool{repo: true}, nil, "main",
+		func(base, commit string) (int, string) {
+			switch {
+			case base == "main" && commit == baseMergeCommit:
+				return http.StatusForbidden, ""
+			case base == afterMergeH1 && (commit == baseMergeCommit || commit == integrationCommit),
+				base == branch && commit == afterMergeC1, base == afterMergeC1 && commit == integrationCommit:
+				return http.StatusOK, "behind"
+			default:
+				return http.StatusOK, "diverged"
+			}
+		})
+	issue := issueInRepository(t, handler, afterMergeProject, repo, "Two changes delivered in one squash").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k5", `when="after_merge"`))
+	writeKnownMergeOnBase(t, database, repo, 69, headCommit, issue, branch, baseMergeCommit)
+	writeKnownMergeOnBase(t, database, repo, 70, newHeadCommit, issue, branch, integrationCommit)
+	writeKnownBranchLanding(t, database, 71, branch, "main", afterMergeH1, afterMergeM)
+	first := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", baseMergeCommit)
+	second := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", integrationCommit)
+	descendant := recordAfterMerge(t, handler, issue, "k5", "tester", "pass", afterMergeC1)
+	for _, read := range []issueResults{readResults(t, handler, issue), readChecksV2(t, handler, issue)} {
+		for id, merge := range map[string]string{first: baseMergeCommit, second: integrationCommit, descendant: integrationCommit} {
+			stands := standsAt(t, read, "k5", id, "a result on the original base", model.CommitAtBasis, false)
+			if stands.Basis == nil || stands.Basis.MergeCommit != merge || stands.Basis.Branch != branch {
+				t.Errorf("result %s stands at %+v, want %s at %s", id, stands.Basis, branch, merge)
+			}
+		}
+		check := checkOf(t, read, "k5")
+		if check.PassStands.Answer == "yes" || len(check.ComparedWith) != 1 || check.ComparedWith[0].MergeCommit != afterMergeM {
+			t.Fatalf("the source displaced the required squash: %+v", check)
+		}
+	}
+}
+
+func TestAnUnreadMergeCannotPlaceACommitOnNeitherBranch(t *testing.T) {
+	t.Parallel()
+	rig := newAfterMergeRig(t)
+	issue := rig.issue(t, "A merge without a recorded commit", afterMergeChecks)
+	writeHeadOnBase(t, rig.database, "acme/widgets", 70, headCommit, "merged", issue, "maintenance")
+	rig.github.carry("maintenance", integrationCommit)
+	onBase := rig.record(t, issue, "k5", "tester", "pass", integrationCommit)
+	neither := rig.record(t, issue, "k5", "tester", "pass", strayCommit)
+	for _, read := range []issueResults{readResults(t, rig.handler, issue), readChecksV2(t, rig.handler, issue)} {
+		standsAt(t, read, "k5", onBase, "an unknown required merge", model.CommitUnknown, false)
+		standsAt(t, read, "k5", neither, "a commit on neither branch", model.CommitOtherCommit, false)
+	}
 }
 
 func TestAnAfterMergePassBeforeALandingDoesNotStand(t *testing.T) {

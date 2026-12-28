@@ -66,6 +66,30 @@ func TestBlockerMergeUsesThePlanAndStepInForceAtTheMoment(t *testing.T) {
 	}
 }
 
+func TestAnIntermediateMergeDoesNotEndAWholeIssueWait(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	start := time.Unix(100, 0).UTC()
+	merged := start.Add(time.Second)
+	read := merged.Add(time.Second)
+	blocker := BlockerMerge{
+		Known: true, Repo: repo, CreatedAt: start, ReadAt: read,
+		Plans:  []BlockerPlan{{Generation: 1, MadeAt: start, NeedsKnown: true, Merging: []string{"ship"}}},
+		Merges: []BlockerTaskMerge{{Generation: 1, Task: "ship", Repo: repo, Number: 70, StartedAt: start}},
+		Pulls: []BlockerPull{{
+			Repo: repo, Number: 70, HeadRepo: repo, Branch: "work/70", Base: "maintenance", DefaultBranch: "main",
+			State: PullRequestMerged, Attributed: true, CreatedAt: start, MergedAt: merged, ClosedAt: merged,
+		}},
+	}
+	if blocker.MergedAt(read) || blocker.MergedSince(start) {
+		t.Fatal("the task's verified merge into an intermediate branch released a dependent")
+	}
+	blocker.Pulls[0].Base = "main"
+	if !blocker.MergedAt(read) || !blocker.MergedSince(start) {
+		t.Fatal("the same task's merge into the required branch did not release a dependent")
+	}
+}
+
 func TestBlockerMergeWaitsForTheNewGenerationPlan(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"

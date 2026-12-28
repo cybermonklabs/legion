@@ -174,25 +174,34 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 		read.callsNone(t)
 	})
 
-	t.Run("7 an after_merge check does not compare against a deleted side branch", func(t *testing.T) {
+	t.Run("7 a deleted merge base retains the recorded merge but cannot authorize delivery", func(t *testing.T) {
 		t.Parallel()
-		pair := newParityPair(t, appKey)
-		issue := pair.issue(t, "ROD", parityAfterMergeCheck)
-		pair.each(func(stack *parityStack) { recordMerge(t, stack.rig.database, parityRepo, 52, issue, "integration/x") })
-		pair.github.answersCompare(func(base, head string) (int, string) {
-			if base == "integration/x" {
-				return http.StatusNotFound, ""
-			}
-			return http.StatusOK, "diverged"
-		})
-		pair.record(t, issue, "m1", strayCommit)
-		pair.record(t, issue, "m1", integrationCommit)
-		read := pair.read(t, issue, "the read after a side-only merge")
-		comparedNothing(t, read.writer, "m1", model.ReasonNotMerged, model.PassStandsNo)
-		for _, id := range pair.writer.ids {
-			standsAt(t, read.writer, "m1", id, "a result with no default-branch merge", model.CommitOtherCommit, false)
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(version, func(t *testing.T) {
+				pair := newParityPair(t, appKey)
+				issue := pair.issue(t, "ROD", parityAfterMergeCheck)
+				pair.each(func(stack *parityStack) {
+					stack.checksV2 = version == "v2"
+					recordMerge(t, stack.rig.database, parityRepo, 52, issue, "integration/x")
+				})
+				pair.github.answersCompare(func(base, head string) (int, string) {
+					if base == "integration/x" {
+						return http.StatusNotFound, ""
+					}
+					return http.StatusOK, "diverged"
+				})
+				pair.record(t, issue, "m1", strayCommit)
+				pair.record(t, issue, "m1", integrationCommit)
+				pair.record(t, issue, "m1", baseMergeCommit)
+				read := pair.read(t, issue, "the read after a side-only merge")
+				comparedNothing(t, read.writer, "m1", model.ReasonNotMerged, model.PassStandsNo)
+				for _, id := range pair.writer.ids[:2] {
+					standsAt(t, read.writer, "m1", id, "a result on neither branch", model.CommitOtherCommit, false)
+				}
+				standsAtBranch(t, read.writer, "m1", pair.writer.ids[2], "integration/x")
+				read.calls(t, parityCompare, 4)
+			})
 		}
-		read.calls(t, parityCompare, 0)
 	})
 
 	t.Run("8 a default_branch check whose repository's own read is unreadable", func(t *testing.T) {
@@ -739,7 +748,7 @@ func TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter(t *testing.T) {
 		read := pair.read(t, issue, "the first read")
 		standsAtBasis(t, read.writer, "k1", pair.writer.ids[0], fmt.Sprintf("pull request 10 at %.7s of %s", toolsHead, parityLinkedRepo))
 		comparedNothing(t, read.writer, "k4", model.ReasonNotMerged, model.PassStandsNo)
-		standsAt(t, read.writer, "k4", pair.writer.ids[1], "a linked side merge", model.CommitOtherCommit, false)
+		standsAt(t, read.writer, "k4", pair.writer.ids[1], "a linked side merge", model.CommitAtBasis, false)
 		want := []string{"branch main", "branch main of " + parityLinkedRepo}
 		if bases := parityBases(checkOf(t, read.writer, "k5")); !slices.Equal(bases, want) {
 			t.Errorf("the writer's k5 compared with %v, want %v", bases, want)
@@ -1253,6 +1262,7 @@ type parityStack struct {
 	counter       *githubtest.Counter
 	record        *ciRecordRig
 	token         string
+	checksV2      bool
 	ids           []string
 	documentClock *clocktest.Fake
 }
@@ -1400,7 +1410,11 @@ func (s parityRead) callsNone(t *testing.T) {
 func (s *parityStack) serve(t *testing.T, caller *brokerCaller, issueKey, token, what string) (string, map[string]int) {
 	t.Helper()
 	before := s.calls.snapshot()
-	response := s.rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/issues/"+issueKey+"/results", token, nil))
+	path := "/api/v1/issues/" + issueKey + "/results"
+	if s.checksV2 {
+		path = "/api/v2/issues/" + issueKey + "/checks"
+	}
+	response := s.rig.serve(caller.presenting(t, http.MethodGet, path, token, nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s, on the stack of %s: status=%d body=%s", what, s.who, response.Code, response.Body.String())
 	}
@@ -1410,7 +1424,13 @@ func (s *parityStack) serve(t *testing.T, caller *brokerCaller, issueKey, token,
 func (s *parityStack) answered(t *testing.T, raw string, calls map[string]int, what string) parityRead {
 	t.Helper()
 	read := parityRead{writerBody: s.normalized(t, raw), writerCalls: calls}
-	if err := json.Unmarshal([]byte(raw), &read.writer); err != nil {
+	if s.checksV2 {
+		var checks page[displaymodel.CheckBlock]
+		if err := json.Unmarshal([]byte(raw), &checks); err != nil {
+			t.Fatalf("decode %s, on the stack of %s: %v", what, s.who, err)
+		}
+		read.writer.Checks = checks.Items
+	} else if err := json.Unmarshal([]byte(raw), &read.writer); err != nil {
 		t.Fatalf("decode %s, on the stack of %s: %v", what, s.who, err)
 	}
 	return read
@@ -1451,10 +1471,7 @@ func (p *parityPair) read(t *testing.T, issueKey, what string) parityRead {
 	read := p.writer.answered(t, writerRaw, writerCalls, what)
 	t.Logf("%s: the writer answered %s, with the GitHub calls %v", what, p.writer.summary(read.writer), writerCalls)
 	if got := p.readOnly.normalized(t, readOnlyRaw); got != read.writerBody {
-		var readOnly issueResults
-		if err := json.Unmarshal([]byte(readOnlyRaw), &readOnly); err != nil {
-			t.Fatalf("decode %s, the read-only read's: %v", what, err)
-		}
+		readOnly := p.readOnly.answered(t, readOnlyRaw, readOnlyCalls, what).writer
 		t.Errorf("%s: the read-only read answered %s, and the writer %s; in whole, the read-only read answered\n%s\nwant the writer's answer\n%s",
 			what, p.readOnly.summary(readOnly), p.writer.summary(read.writer), got, read.writerBody)
 	}
