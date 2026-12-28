@@ -210,6 +210,31 @@ test("the pane opens with the session's first to-do list, closes to a pill and o
   }
 });
 
+// SLOW(>=2s): a live view opened on a long turn, scrolled three times, and a frame waited on
+test("the pane that opens with the session's first to-do list, while the reader's middle is in a gap, keeps the paragraph below the gap in its place", async ({
+  browser,
+}) => {
+  const [agent] = await seedWorkspaceAgents(1);
+  if (agent === undefined) throw new Error("no agent was seeded");
+  await publishLongTurn(agent.id);
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 900, width: 1_440 });
+    await page.goto(liveAddress(agent));
+    const view = frontLiveView(page);
+    const thread = view.getByTestId("agent-thread");
+    await readAcrossAGap(page, view);
+    const reading = await middleParagraph(thread);
+
+    await publishPlan(agent.id);
+    await expect(view.getByRole("complementary", { name: "Activity" })).toBeVisible();
+    await expectInPlace(thread, reading);
+  } finally {
+    await context.close();
+  }
+});
+
 // SLOW(>=2s): two live views opened side by side, each on a long turn, and the panes closed
 test("Activity pressed in one of two views closes the pane in both, and each keeps the paragraph being read in its place", async ({
   browser,

@@ -215,15 +215,16 @@ export function AgentConversationPage({
     (stored) => stored !== "closed",
     (open) => (open ? "open" : "closed")
   );
-  const paneWanted = width === null ? null : paneFits && paneOpen;
-  const [paneDrawn, setPaneDrawn] = useState<boolean | null>(null);
+  const listsIn = paneFits && paneOpen ? "pane" : "pills";
+  const listsWanted = width === null ? null : seenActive ? listsIn : "nowhere";
+  const [listsDrawn, setListsDrawn] = useState<typeof listsWanted>(null);
   useLayoutEffect(() => {
-    if (!front || paneWanted === paneDrawn) return;
-    const release = paneDrawn === null ? undefined : lineHold.current?.();
-    setPaneDrawn(paneWanted);
+    if (!front || listsWanted === listsDrawn) return;
+    const release = listsDrawn === null ? undefined : lineHold.current?.();
+    setListsDrawn(listsWanted);
     if (release !== undefined) afterResize(release);
-  }, [front, paneDrawn, paneWanted]);
-  const paneShown = paneDrawn === true;
+  }, [front, listsDrawn, listsWanted]);
+  const paneShown = listsDrawn === "pane";
   const paneId = useId();
   let stopUnavailable: string | undefined;
   if (status === "live") {
@@ -502,7 +503,7 @@ export function AgentConversationPage({
     <>
       <ErrorBoundary region="this conversation" resetKey={sessionId}>
         <AgentRuntimeThread
-          activityShown={paneShown}
+          activityShown={listsDrawn !== "pills"}
           commands={commands}
           conversation={conversation}
           empty={texts?.empty ?? NOTHING_YET_TEXT}
