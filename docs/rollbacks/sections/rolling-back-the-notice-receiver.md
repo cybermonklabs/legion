@@ -19,6 +19,8 @@ Do not replace the row or key to avoid that wait: marker recovery first finds a 
 
 Rolling Dispatch back removes availability of the new route but requires no database change.
 Already stored escaped comments remain inert and readable by the earlier receiver.
+The earlier receiver's search is the exception: it ranks a block by its whole text, so a stored notice with one very long block can make a whole search page fail there.
+To end that failure, deploy a Dispatch with this change again.
 The daemon can still shorten or delete one that exceeds the ordinary limits: an edit keeps those limits, and a deletion has no body-size bound.
 
 Rolling the daemon back to a comment-posting build without the notice route restores ordinary comment sending and its size-refusal risk for enlarged queued bodies.
