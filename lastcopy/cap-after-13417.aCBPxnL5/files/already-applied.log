@@ -1,0 +1,12 @@
+error: patch failed: go/tools/builders/generate_test_main.go:132
+error: go/tools/builders/generate_test_main.go: patch does not apply
+error: patch failed: go/tools/bzltestutil/BUILD.bazel:3
+error: go/tools/bzltestutil/BUILD.bazel: patch does not apply
+error: go/tools/bzltestutil/caprunner/BUILD.bazel: already exists in index
+error: go/tools/bzltestutil/caprunner/main.go: already exists in index
+error: go/tools/bzltestutil/casecap.go: already exists in index
+error: go/tools/bzltestutil/casecap_test.go: already exists in index
+error: patch failed: go/tools/bzltestutil/test2json.go:66
+error: go/tools/bzltestutil/test2json.go: patch does not apply
+error: patch failed: go/tools/bzltestutil/wrap.go:72
+error: go/tools/bzltestutil/wrap.go: patch does not apply
