@@ -748,9 +748,37 @@ func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration
 	pooled.Release()
 }
 
+// freeKeyThenClose frees key on pooled's connection (freeKey), then closes that connection out of
+// the pool whatever the unlock answered.
 func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key int64, name string) error {
 	defer closeAndDrop(ctx, pooled, s.lockTimeout())
-	conn := pooled.Conn()
+	return s.freeKey(pooled.Conn(), key, name)
+}
+
+// freeKeyThenRelease gives back the connection of a non-transactional step that succeeded, as
+// unlockSessionKey gives back a transactional step's: it frees key (freeKey), resets the session
+// (pgmigrate.ResetSession), which ends the settings PinSession and the step left on it, and
+// returns the connection to the pool. A connection whose unlock fails is closed and the unlock's
+// error returned, as freeKeyThenClose does. A connection whose reset fails after the key was
+// freed is closed, and the step's own result stands.
+func (s *Store) freeKeyThenRelease(ctx context.Context, pooled *pgxpool.Conn, key int64, name string) error {
+	if err := s.freeKey(pooled.Conn(), key, name); err != nil {
+		closeAndDrop(ctx, pooled, s.lockTimeout())
+		return err
+	}
+	reset, cancel := duty.LeaseCallOn(s.clk())
+	defer cancel()
+	if err := pgmigrate.ResetSession(reset, pooled.Conn()); err != nil {
+		slog.Warn("dispatch: the reset after "+name+" was freed failed; its connection leaves the pool",
+			"key", key, "error", err)
+		closeAndDrop(ctx, pooled, s.lockTimeout())
+		return nil
+	}
+	pooled.Release()
+	return nil
+}
+
+func (s *Store) freeKey(conn *pgx.Conn, key int64, name string) error {
 	if conn.IsClosed() {
 		return fmt.Errorf("%s %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", name, key)
 	}
@@ -914,7 +942,11 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return false, err
 	}
 	defer func() {
-		if keyErr := s.freeKeyThenClose(ctx, pooled, key, keyName); keyErr != nil {
+		free := s.freeKeyThenClose
+		if err == nil {
+			free = s.freeKeyThenRelease
+		}
+		if keyErr := free(ctx, pooled, key, keyName); keyErr != nil {
 			err = errors.Join(err, keyErr)
 		}
 	}()
