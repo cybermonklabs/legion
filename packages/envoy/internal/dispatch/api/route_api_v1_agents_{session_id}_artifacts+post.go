@@ -4,10 +4,10 @@ import (
 	"net/http"
 )
 
-var _ = declareRoute(routeDecl{
+var routePostV1AgentsSessionIdArtifacts = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/agents/{session_id}/artifacts",
-	Auth:    authAny,
+	Caller:  callerRule{Kind: callerOwnSession},
 	Sight:   sightPath,
 	Description: "Upload a file or image to an agent's conversation (multipart, as an issue upload, its kind read from " +
 		"its bytes): ref_key agent/<session_id>/<slug>, addressed " +
@@ -34,6 +34,8 @@ var _ = declareRoute(routeDecl{
 		"session_id's shape; every read of a conversation's files answers such a caller 403 " +
 		"RESTRICTED_MEMBER until a later slice holds its rows to that caller.",
 	Handler:    (*server).uploadAgentArtifact,
+	Replay:     uploadReplayV1,
+	BodyLimit:  uploadBodyLimit,
 	Successor:  successorIs(http.MethodPost, "/agents/{session_id}/artifacts"),
 	WriteClass: scopeSession,
 	Shape: routeShape{

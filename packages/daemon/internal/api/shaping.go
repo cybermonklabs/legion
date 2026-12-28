@@ -1,20 +1,17 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
-	"net/netip"
 	"slices"
 	"strconv"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -34,7 +31,6 @@ func statedContract(r *http.Request) (int, bool) {
 
 type placement struct {
 	restore, strip int
-	pod            string
 	contract       int
 }
 
@@ -43,59 +39,20 @@ func ownBody() placement {
 	return placement{restore: own, strip: own}
 }
 
-func (s *server) contractsFor(r *http.Request, claims []supervise.Claim) placement {
-	if stated, ok := statedContract(r); ok {
-		restore, strip := s.servedContracts(r, stated, stated, "")
-		return placement{restore: restore, strip: strip, contract: stated}
-	}
-	if len(claims) == 0 {
+func (s *server) contractsFor(r *http.Request) placement {
+	stated, ok := statedContract(r)
+	if !ok {
 		return ownBody()
 	}
-	pod, inPod := s.podOfCaller(r)
-	if !inPod {
-		return ownBody()
+	if stated < ServingFloor {
+		s.log.Warn("api: serving a caller below the lowest contract this daemon shapes an answer for",
+			"pluginContract", stated, "servingFloor", ServingFloor, "caller", r.RemoteAddr)
 	}
-	lowest, highest, recorded := podContracts(claims, pod.UID)
-	if lowest == 0 {
-		return ownBody()
-	}
-	restore, strip := s.servedContracts(r, lowest, highest, recorded)
-	return placement{restore: restore, strip: strip, pod: pod.UID, contract: highest}
-}
-
-func (s *server) podOfCaller(r *http.Request) (runtime.CallerPod, bool) {
-	if s.callerPod == nil {
-		return runtime.CallerPod{}, false
-	}
-	caller, err := netip.ParseAddrPort(r.RemoteAddr)
-	if err != nil {
-		return runtime.CallerPod{}, false
-	}
-	return s.callerPod(caller.Addr().Unmap())
-}
-
-func (s *server) podOfUnstatedCaller(r *http.Request) (runtime.CallerPod, bool) {
-	if _, stated := statedContract(r); stated {
-		return runtime.CallerPod{}, false
-	}
-	return s.podOfCaller(r)
-}
-
-func (s *server) servedContracts(r *http.Request, lowest, highest int, recorded claim.Token) (restore, strip int) {
-	if lowest < ServingFloor {
-		args := []any{"pluginContract", lowest, "servingFloor", ServingFloor}
-		if recorded == "" {
-			args = append(args, "caller", r.RemoteAddr)
-		} else {
-			args = append(args, "claim", string(recorded))
-		}
-		s.log.Warn("api: serving a caller below the lowest contract this daemon shapes an answer for", args...)
-	}
-	if highest > DaemonAPIVersion() {
+	if stated > DaemonAPIVersion() {
 		s.log.Warn("api: serving a caller above this daemon's own contract",
-			"pluginContract", highest, "daemonApiVersion", DaemonAPIVersion(), "caller", r.RemoteAddr)
+			"pluginContract", stated, "daemonApiVersion", DaemonAPIVersion(), "caller", r.RemoteAddr)
 	}
-	return restoreContract(lowest), stripContract(highest)
+	return placement{restore: restoreContract(stated), strip: stripContract(stated), contract: stated}
 }
 
 func restoreContract(n int) int {
@@ -160,9 +117,6 @@ func shapeAnswer(id AnswerID, body any, restore, strip int) (any, tookOff) {
 		case claim.Refusal, Failure:
 			return body, took
 		case PauseFailure:
-			if strip < pauseContract {
-				return refusal.Failure, took
-			}
 			return refusal, took
 		case PlanRefusal:
 			if strip < OwnerPlanContract {
@@ -351,42 +305,6 @@ type stateNarrowing struct {
 func stateNarrowings() []stateNarrowing { return registry().stateNarrowings }
 
 var frozenStateNarrowings = []stateNarrowing{
-	{contract: supervise.PodUpdateContract, issue: withoutUpdateRounds,
-		dropped: "the claim views' updateRound and updateHead"},
-	{contract: memoryContract, issue: withoutMemory,
-		dropped: "the issues' memoryGroup, memoryDrawMode and memoryDrawnAt"},
-	{contract: treeContract, state: withoutTrees, issue: withoutTree,
-		dropped: "admission.trees and the issues' tree"},
-	{contract: wakesWaitingContract, state: withoutWakesWaiting, dropped: "wakesWaiting"},
-	{contract: checkRoleContract, issue: withoutCheckRole, dropped: "the issues' check role"},
-	{contract: gatedStepsContract, issue: withoutGatedSteps, dropped: "the issues' gatedSteps"},
-	{contract: stallRecordContract, issue: withoutStallRecord, dropped: "the claim views' step"},
-	{contract: waitingLineContract, issue: withoutWaitingLine, dropped: "the issues' waitingLine"},
-	{contract: backwardMovesContract, issue: withoutBackwardMoves, dropped: "the workers' backwardMoves"},
-	{contract: claimsToRefreshContract, state: withoutClaimsToRefresh, dropped: "claimsToRefresh"},
-	{contract: recordFieldsContract, state: withoutContractMark, issue: withoutRecordFields,
-		dropped: "the claim views' servingGeneration, " +
-			"updateReasons, providerErrorRun, pendingTask, failure and pendingCause, the issues' heldFrom, " +
-			"lingerUntil and ancestry, and the contract mark"},
-	{contract: whyAndLineFieldsContract, issue: withoutWhyAndLineFields,
-		dropped: "the issues' why and " +
-			"every field of the waiting line beside place and length"},
-	{contract: stateMachineContract, issue: withoutStateMachineFields,
-		dropped: "the issues' pullRequest.mergeState, the workers' pass, and the claim " +
-			"views' lastTurnStart, lastTurnEnd, lastDeathCause, lastStartFailure and lastReady"},
-	{contract: leakCheckCauseContract, issue: withoutLeakCheckCause, dropped: "the claim views' leakCheckCause"},
-	{contract: phaseEntriesContract, issue: withoutPhaseEntries, dropped: "the issues' phaseEntry and givenEntry"},
-	{contract: heldContract, state: withoutHeld, dropped: "admission.held"},
-	{contract: quietTimeContract, issue: withoutQuietTime, dropped: "the issues' treeMovedAt and quietHours"},
-	{contract: mergeWaitContract, issue: withoutMergeWait, dropped: "the issues' mergeWait"},
-	{contract: assignmentsContract, issue: withoutAssignments, dropped: "the issues' assignments"},
-	{contract: entryTimesContract, issue: withoutEntryTimes,
-		dropped: "the issues' entryQueuedAt, entryConfirmedAt and architectStalls"},
-	{contract: repositoryAppsContract, state: withoutRepositoryApps,
-		dropped: "the apps of repositories.mapped and repositories.refused"},
-	{contract: pauseContract, state: withoutPause, dropped: "paused and lastPause"},
-	{contract: shapedAnswersContract, state: withoutLowestPluginContract, issue: withoutClaimRoundReport,
-		dropped: "lowestPluginContract and the claim views' updateState and wake"},
 	{contract: repositoriesLiveContract, state: withoutRepositoriesLive,
 		dropped: "repositories.live, served as contract 152's owners, mapped, refused and withoutWebhookApp"},
 	{contract: assignmentPlanContract, issue: withoutAssignmentPlans, dropped: "the issues' assignments' plan"},
@@ -407,8 +325,6 @@ func valueStrips() []valueStrip { return registry().valueStrips }
 
 func frozenValueStrips() []valueStrip {
 	return []valueStrip{
-		{issue: withoutUnadmittedWaitAnswer, dropped: droppedWaitAnswer},
-		{issue: withoutWaitingOnIssue, dropped: droppedLineKind},
 		{state: withoutUnadmittedCapabilitySources, dropped: droppedCapabilitySource},
 		{issue: withoutUnadmittedHoldReason, dropped: droppedHoldReason},
 		{state: withoutUnadmittedHeldWords, dropped: droppedHeldWord},
@@ -423,10 +339,6 @@ type standIn struct {
 
 func standIns() []standIn { return registry().standIns }
 
-var frozenStandIns = []standIn{
-	{contract: fixAttemptsContract, state: withMaxFixAttempts, issue: withFixAttempts},
-}
-
 func (s *server) recordShaping(r *http.Request, id AnswerID, at placement, took tookOff) {
 	if id != AnswerState {
 		return
@@ -436,10 +348,10 @@ func (s *server) recordShaping(r *http.Request, id AnswerID, at placement, took 
 			continue
 		}
 		for _, left := range took.left[place] {
-			s.log.Info(leftAClaimOut, "caller", r.RemoteAddr, "pod", at.pod,
+			s.log.Info(leftAClaimOut, "caller", r.RemoteAddr,
 				"pluginContract", at.contract, "claim", left)
 		}
-		s.log.Info(narrowedTheState, "caller", r.RemoteAddr, "pod", at.pod,
+		s.log.Info(narrowedTheState, "caller", r.RemoteAddr,
 			"pluginContract", at.contract, "daemonApiVersion", DaemonAPIVersion(),
 			"dropped", narrowing.dropped)
 	}
@@ -447,17 +359,15 @@ func (s *server) recordShaping(r *http.Request, id AnswerID, at placement, took 
 		if !took.value(place) {
 			continue
 		}
-		s.log.Info(narrowedTheState, "caller", r.RemoteAddr, "pod", at.pod,
+		s.log.Info(narrowedTheState, "caller", r.RemoteAddr,
 			"pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(),
 			"follows", followsRestore, "dropped", row.dropped)
 	}
 }
 
-const followsRestore = "the contract the caller states, else its pod's lowest, which a value follows where a key follows the stated contract, else the pod's highest"
+const followsRestore = "the contract the caller states, raised to the serving floor where it is below it, which a value follows where a key follows the contract as stated"
 
 const (
-	droppedWaitAnswer       = "the answeredAt and answeredBy of each wait answered by a value this caller does not admit"
-	droppedLineKind         = "the waiting line's kind of every member of a kind this caller does not admit"
 	droppedCapabilitySource = "the source of every capability row of a source this caller does not admit"
 	droppedStepStatus       = "the gatedSteps of every issue a step of which reads a status this caller does not admit"
 	droppedPhase            = "every phase this caller does not admit: an issue's phase served as the older phase that stands in for it (merging for verifying, else admitted), and its heldFrom and its claim views' pendingTask phase left off"
@@ -465,59 +375,9 @@ const (
 	droppedHeldWord         = "the word of every row of admission.held whose word this caller does not admit, served as the older word that stands in for it with its heldBy, else as unclassified with no heldBy"
 )
 
-const memoryContract = 49
-
-const treeContract = 51
-
-const wakesWaitingContract = 53
-
-const gatedStepsContract = 55
-
-const retiredStrandedContract = 56
-
-const stallRecordContract = 57
-
-const waitingLineContract = 58
-
-const checkRoleContract = 54
-
-const fixAttemptsContract = 59
-
-const backwardMovesContract = 62
-
-const claimsToRefreshContract = 73
-
-const recordFieldsContract = 75
-
-const whyAndLineFieldsContract = 85
-
-const stateMachineContract = 86
-
-const leakCheckCauseContract = 87
-
-const phaseEntriesContract = 94
-
-const heldContract = 98
-
-const processReadContract = 104
-
-const quietTimeContract = 111
-
 const shapedAnswersContract = 193
 
 const dispatchCredentialContract = 275
-
-const waitingOnIssueContract = 132
-
-const mergeWaitContract = 133
-
-const assignmentsContract = 141
-
-const entryTimesContract = 146
-
-const repositoryAppsContract = 152
-
-const pauseContract = 178
 
 const repositoriesLiveContract = 202
 
@@ -737,42 +597,6 @@ func heldReasonStandIn(reason record.HeldReason) (record.HeldReason, bool) {
 	return "", false
 }
 
-func withoutGatedSteps(issue Issue) (Issue, bool) {
-	moved := len(issue.GatedSteps) > 0
-	issue.GatedSteps = nil
-	return issue, moved
-}
-
-func withoutPhaseEntries(issue Issue) (Issue, bool) {
-	moved := issue.PhaseEntry != 0 || issue.GivenEntry != 0
-	issue.PhaseEntry, issue.GivenEntry = 0, 0
-	return issue, moved
-}
-
-func withoutQuietTime(issue Issue) (Issue, bool) {
-	moved := issue.TreeMovedAt != nil || issue.QuietHours != nil
-	issue.TreeMovedAt, issue.QuietHours = nil, nil
-	return issue, moved
-}
-
-func withoutMergeWait(issue Issue) (Issue, bool) {
-	moved := issue.MergeWait != nil
-	issue.MergeWait = nil
-	return issue, moved
-}
-
-func withoutAssignments(issue Issue) (Issue, bool) {
-	moved := len(issue.Assignments) > 0
-	issue.Assignments = nil
-	return issue, moved
-}
-
-func withoutEntryTimes(issue Issue) (Issue, bool) {
-	moved := issue.EntryQueuedAt != nil || issue.EntryConfirmedAt != nil || len(issue.ArchitectStalls) > 0
-	issue.EntryQueuedAt, issue.EntryConfirmedAt, issue.ArchitectStalls = nil, nil, nil
-	return issue, moved
-}
-
 func withoutAssignmentPlans(issue Issue) (Issue, bool) {
 	if !slices.ContainsFunc(issue.Assignments, func(row AssignmentView) bool { return row.Plan != "" }) {
 		return issue, false
@@ -799,62 +623,13 @@ func withoutCauseTimes(issue Issue) (Issue, bool) {
 	})
 }
 
-func withoutRepositoryApps(state State) (State, bool) {
-	moved := slices.ContainsFunc(state.Repositories.Live, func(entry LiveRepositoryView) bool { return entry.Apps != nil })
-	state.Repositories.appsHidden = true
-	return state, moved
-}
-
 func withoutRepositoriesLive(state State) (State, bool) {
 	state.Repositories.narrowed = true
 	return state, true
 }
 
-func withoutWaitingLine(issue Issue) (Issue, bool) {
-	moved := issue.WaitingLine != nil
-	issue.WaitingLine = nil
-	return issue, moved
-}
-
-func withoutBackwardMoves(issue Issue) (Issue, bool) {
-	if !issueCarriesBackwardMoves(issue) {
-		return issue, false
-	}
-	workers := make(map[claim.Role]PhaseView, len(issue.Workers))
-	for role, worker := range issue.Workers {
-		worker.BackwardMoves = nil
-		workers[role] = worker
-	}
-	issue.Workers = workers
-	return issue, true
-}
-
-func issueCarriesBackwardMoves(issue Issue) bool {
-	for _, worker := range issue.Workers {
-		if len(worker.BackwardMoves) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 func recordsContract(c supervise.Claim) bool {
 	return c.Locator != nil && c.Locator.Sandbox != nil && c.PluginContract != 0
-}
-
-func podContracts(claims []supervise.Claim, pod string) (lowest, highest int, recorded claim.Token) {
-	for _, c := range claims {
-		if !recordsContract(c) || c.Locator.Sandbox.PodUID != pod || c.PluginContract >= shapedAnswersContract {
-			continue
-		}
-		if lowest == 0 || c.PluginContract < lowest {
-			lowest, recorded = c.PluginContract, c.Token
-		}
-		if c.PluginContract > highest {
-			highest = c.PluginContract
-		}
-	}
-	return lowest, highest, recorded
 }
 
 func lowestPluginContract(claims []supervise.Claim) *int {
@@ -911,72 +686,6 @@ func withEachClaimView(issue Issue, change func(ClaimView) ClaimView) (Issue, bo
 		issue.Claims, moved = claims, true
 	}
 	return issue, moved
-}
-
-func withoutUpdateRounds(issue Issue) (Issue, bool) {
-	return withEachClaimView(issue, func(view ClaimView) ClaimView {
-		view.UpdateRound, view.UpdateHead = "", ""
-		return view
-	})
-}
-
-func withoutMemory(issue Issue) (Issue, bool) {
-	moved := issue.MemoryGroup != "" || issue.MemoryDrawMode != "" || issue.MemoryDrawnAt != nil
-	issue.MemoryGroup, issue.MemoryDrawMode, issue.MemoryDrawnAt = "", "", nil
-	return issue, moved
-}
-
-func withoutTrees(state State) (State, bool) {
-	state.Admission.Trees, state.Admission.treesHidden = nil, true
-	return state, true
-}
-
-func withoutHeld(state State) (State, bool) {
-	state.Admission.Held, state.Admission.heldHidden = nil, true
-	return state, true
-}
-
-func withoutTree(issue Issue) (Issue, bool) {
-	moved := issue.Tree != ""
-	issue.Tree = ""
-	return issue, moved
-}
-
-func withoutWakesWaiting(state State) (State, bool) {
-	state.WakesWaiting, state.wakesWaitingHidden = nil, true
-	return state, true
-}
-
-func withoutClaimsToRefresh(state State) (State, bool) {
-	state.ClaimsToRefresh, state.claimsToRefreshHidden = 0, true
-	return state, true
-}
-
-func withoutUnadmittedWaitAnswer(issue Issue, restore int) (Issue, bool) {
-	if issue.WaitingOn == nil || issue.WaitingOn.AnsweredBy == "" {
-		return issue, false
-	}
-	if !arrivalsAt(issueKeyPath+"waitingOn.answeredBy").heldBack(string(issue.WaitingOn.AnsweredBy), restore) {
-		return issue, false
-	}
-	wait := *issue.WaitingOn
-	wait.AnsweredAt, wait.AnsweredBy = nil, ""
-	issue.WaitingOn = &wait
-	return issue, true
-}
-
-func withoutWaitingOnIssue(issue Issue, restore int) (Issue, bool) {
-	line := issue.WaitingLine
-	if line == nil || line.Kind == "" {
-		return issue, false
-	}
-	if !arrivalsAt(issueKeyPath+"waitingLine.kind").heldBack(line.Kind, restore) {
-		return issue, false
-	}
-	member := *line
-	member.Kind = ""
-	issue.WaitingLine = &member
-	return issue, true
 }
 
 func withoutUnadmittedCapabilitySources(state State, restore int) (State, bool) {
@@ -1057,64 +766,6 @@ func arrivalsOf(values []EnumeratedValue) fieldArrivals {
 		}
 	}
 	return arrivals
-}
-
-func withoutStallRecord(issue Issue) (Issue, bool) {
-	return withEachClaimView(issue, func(view ClaimView) ClaimView {
-		view.Step = nil
-		return view
-	})
-}
-
-func withoutContractMark(state State) (State, bool) {
-	moved := state.Contract != nil
-	state.Contract = nil
-	return state, moved
-}
-
-func stripRecordFields(view ClaimView) ClaimView {
-	view.ServingGeneration = 0
-	view.UpdateReasons = ""
-	view.ProviderErrorRun = 0
-	view.PendingTask = nil
-	view.Failure = nil
-	view.PendingCause = ""
-	return view
-}
-
-func withoutRecordFields(issue Issue) (Issue, bool) {
-	moved := issue.HeldFrom != "" || issue.LingerUntil != nil || len(issue.Ancestry) > 0
-	issue.HeldFrom = ""
-	issue.LingerUntil = nil
-	issue.Ancestry = nil
-	issue, viewsMoved := withEachClaimView(issue, stripRecordFields)
-	return issue, moved || viewsMoved
-}
-
-func lineFieldsCarried(view WaitingLineView) bool {
-	return view != WaitingLineView{Place: view.Place, Length: view.Length}
-}
-
-func withoutWhyAndLineFields(issue Issue) (Issue, bool) {
-	moved := issue.Why != nil
-	issue.Why = nil
-	if line := issue.WaitingLine; line != nil && lineFieldsCarried(*line) {
-		issue.WaitingLine = &WaitingLineView{Place: line.Place, Length: line.Length}
-		moved = true
-	}
-	return issue, moved
-}
-
-func withoutLowestPluginContract(state State) (State, bool) {
-	moved := state.LowestPluginContract != nil
-	state.LowestPluginContract = nil
-	return state, moved
-}
-
-func withoutPause(state State) (State, bool) {
-	moved := state.Paused != nil || state.LastPause != nil
-	state.Paused, state.LastPause = nil, nil
-	return state, moved
 }
 
 func withoutStateSeq(state State) (State, bool) {
@@ -1226,48 +877,6 @@ func withoutNeedsOrAdded(taken PlanRegisterResponse) PlanRegisterResponse {
 	return taken
 }
 
-func withoutClaimRoundReport(issue Issue) (Issue, bool) {
-	return withEachClaimView(issue, func(view ClaimView) ClaimView {
-		view.UpdateState, view.Wake = "", nil
-		return view
-	})
-}
-
-func withoutLeakCheckCause(issue Issue) (Issue, bool) {
-	return withEachClaimView(issue, func(view ClaimView) ClaimView {
-		view.LeakCheckCause = ""
-		return view
-	})
-}
-
-func withoutCheckRole(issue Issue) (Issue, bool) {
-	if issue.Check == nil {
-		return issue, false
-	}
-	check := *issue.Check
-	check.roleHidden = true
-	issue.Check = &check
-	return issue, true
-}
-
-const fixAttemptsStandIn = 0
-
-const maxFixAttemptsStandIn = 3
-
-func withFixAttempts(issue Issue) Issue {
-	if issue.PullRequest != nil {
-		pullRequest := *issue.PullRequest
-		pullRequest.fixAttemptsShown = true
-		issue.PullRequest = &pullRequest
-	}
-	return issue
-}
-
-func withMaxFixAttempts(state State) State {
-	state.Settings.maxFixAttemptsShown = true
-	return state
-}
-
 const roundsStandIn = 0
 
 const reviewRoundCapStandIn = 3
@@ -1296,37 +905,6 @@ func withReviewRoundCap(state State) State {
 	return state
 }
 
-func withoutStateMachineFields(issue Issue) (Issue, bool) {
-	moved := len(issue.Workers) > 0
-	if issue.PullRequest != nil {
-		moved = moved || issue.PullRequest.MergeState != ""
-		pullRequest := *issue.PullRequest
-		pullRequest.MergeState = ""
-		issue.PullRequest = &pullRequest
-	}
-	if issue.Architect != nil {
-		if architect := stripTurnRecord(*issue.Architect); architect != *issue.Architect {
-			issue.Architect, moved = &architect, true
-		}
-	}
-	if len(issue.Workers) > 0 {
-		workers := make(map[claim.Role]PhaseView, len(issue.Workers))
-		for role, worker := range issue.Workers {
-			worker.Claim = stripTurnRecord(worker.Claim)
-			worker.passHidden = true
-			workers[role] = worker
-		}
-		issue.Workers = workers
-	}
-	return issue, moved
-}
-
-func stripTurnRecord(view ClaimView) ClaimView {
-	view.LastTurnStart, view.LastTurnEnd, view.LastReady = nil, nil, nil
-	view.LastDeathCause, view.LastStartFailure = "", ""
-	return view
-}
-
 const answerUnparsed AnswerID = "unparsed"
 
 const AnswerObservedState AnswerID = "observed-state"
@@ -1334,73 +912,10 @@ const AnswerObservedState AnswerID = "observed-state"
 var answerWritten func(pattern string, id AnswerID)
 
 func (s *server) writeAnswer(w http.ResponseWriter, r *http.Request, id AnswerID, status int, body any) {
-	var claims []supervise.Claim
-	if placedByPod(id, body) {
-		claims = s.placingClaims(r)
-	}
-	s.writeAnswerFrom(w, r, id, status, body, claims)
-}
-
-func placedByPod(id AnswerID, body any) bool {
-	switch id {
-	case AnswerOwed:
-		return true
-	case AnswerRefusal:
-		switch body.(type) {
-		case PauseFailure, PlanRefusal:
-			return true
-		default:
-			return false
-		}
-	case AnswerRegister:
-		registration, isRegistration := body.(claim.RegisterResponse)
-		return isRegistration && registration.Replaces != ""
-	case AnswerRegisterController:
-		registration, isRegistration := body.(ControllerRegisterResponse)
-		return isRegistration && (registration.Replaces != "" || len(registration.WatchedWorkflows) > 0 || len(registration.RepositorySkills) > 0)
-	case AnswerAgentAction:
-		action, isAction := body.(AgentActionResponse)
-		return isAction && (action.PhaseNotRestarted != "" || action.Claim != "")
-	default:
-		return false
-	}
-}
-
-func (s *server) placingClaims(r *http.Request) []supervise.Claim {
-	if s.supervisor == nil {
-		return nil
-	}
-	pod, inPod := s.podOfUnstatedCaller(r)
-	if !inPod {
-		return nil
-	}
-	claims, err := s.claimsOfPod(r.Context(), pod)
-	if err != nil {
-		s.logRequestFailure(r, err, "api: read the claims that place the caller of an answer")
-		return nil
-	}
-	return claims
-}
-
-func (s *server) claimsOfPod(ctx context.Context, pod runtime.CallerPod) ([]supervise.Claim, error) {
-	switch {
-	case pod.Issue != "":
-		return s.supervisor.IssueClaims(ctx, pod.Issue)
-	case pod.Controller:
-		c, found, err := s.supervisor.ReadClaim(ctx, claim.ControllerToken(s.project))
-		if err != nil || !found {
-			return nil, err
-		}
-		return []supervise.Claim{c}, nil
-	}
-	return nil, nil
-}
-
-func (s *server) writeAnswerFrom(w http.ResponseWriter, r *http.Request, id AnswerID, status int, body any, claims []supervise.Claim) {
 	if answerWritten != nil {
 		answerWritten(r.Pattern, id)
 	}
-	at := s.contractsFor(r, claims)
+	at := s.contractsFor(r)
 	shaped, took := shapeAnswer(id, body, at.restore, at.strip)
 	s.recordShaping(r, id, at, took)
 	encoded, err := json.Marshal(shaped)

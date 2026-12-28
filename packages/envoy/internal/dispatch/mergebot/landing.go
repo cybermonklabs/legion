@@ -36,6 +36,7 @@ type landing struct {
 	s         Staging
 	merged    map[string]bool
 	restReady bool
+	restsOnCI map[int]bool
 }
 
 func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
@@ -48,7 +49,7 @@ func (b *Bot) landStaging(ctx context.Context, s Staging) (bool, error) {
 		if err != nil || !found || current.ID != s.ID {
 			return err
 		}
-		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current}).step(ctx)
+		return (&landing{b: b, store: store, reads: reads, writes: writes, s: current, restsOnCI: map[int]bool{}}).step(ctx)
 	})
 	return false, err
 }
@@ -300,22 +301,26 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 	if err != nil || input != seen.evaluation.InputFingerprint {
 		return false, "", err
 	}
-	if !l.restReady {
-		wait := false
-		for _, m := range rest {
-			if err := l.b.landingMemberReady(ctx, l.s, seen, m); err != nil {
-				if errors.Is(err, errPeerReadPending) {
-					wait = true
-					continue
-				}
-				return false, "", l.failFor(ctx, m, err.Error())
-			}
-		}
-		if wait {
-			return false, "", nil
-		}
-		l.restReady = true
+	members := rest
+	if l.restReady {
+		members = slices.DeleteFunc(slices.Clone(unit), func(m Member) bool { return !l.restsOnCI[m.Number] })
 	}
+	wait := false
+	for _, m := range members {
+		restsOnCI, err := l.b.landingMemberReady(ctx, l.s, seen, m)
+		if err != nil {
+			if errors.Is(err, errPeerReadPending) {
+				wait = true
+				continue
+			}
+			return false, "", l.failFor(ctx, m, err.Error())
+		}
+		l.restsOnCI[m.Number] = restsOnCI
+	}
+	if wait {
+		return false, "", nil
+	}
+	l.restReady = true
 	head, err := l.reads.BranchHead(ctx, l.s.Repo, seen.snapshot.DefaultBranch)
 	if err != nil {
 		return false, "", err

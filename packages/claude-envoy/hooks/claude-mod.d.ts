@@ -188,6 +188,7 @@ declare module "claude-code" {
   export type PromptSubmitArgs = {
     readonly text: string
     readonly asUser?: true
+    readonly wait?: boolean
   }
 
   export type PromptSubmitResult =

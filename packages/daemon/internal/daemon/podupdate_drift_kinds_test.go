@@ -78,7 +78,7 @@ func (r *stalledOpeningCacheRuntime) IssueRepositoryCacheWait(issue string, _ gh
 	return r.wait
 }
 
-func TestABreakingRoundWaitingForACacheTellsTheControllerWithoutAWaitingRole(t *testing.T) {
+func TestABreakingRoundWaitingForACacheTellsTheControllerWhereItNamesNoWaitingRole(t *testing.T) {
 	t.Parallel()
 	role := claim.RoleImplementer
 	rig := newPodUpdateRig(t, readyWorker(role))
@@ -97,7 +97,7 @@ func TestABreakingRoundWaitingForACacheTellsTheControllerWithoutAWaitingRole(t *
 	rig.wantNoRound("the cache has not become ready")
 	notices := rig.podWaitHeldReasons()
 	if len(notices) != 1 {
-		t.Fatalf("the breaking drift held before opening queued %d notices, want one even without a waiting role", len(notices))
+		t.Fatalf("the breaking drift held before opening queued %d notices, want one even where no waiting role can be named", len(notices))
 	}
 	for _, want := range []string{podUpdatePod, string(runtime.DriftFloor), first.Error()} {
 		if !strings.Contains(notices[0], want) {
@@ -129,7 +129,7 @@ func TestADrainingDriftOpensNoRound(t *testing.T) {
 	}
 }
 
-func TestABreakingDriftOpensARoundAtOnce(t *testing.T) {
+func TestABreakingDriftOpensARoundAtOnceWhereARoleWaits(t *testing.T) {
 	t.Parallel()
 	for _, kind := range kindsThat(false) {
 		t.Run(string(kind), func(t *testing.T) {

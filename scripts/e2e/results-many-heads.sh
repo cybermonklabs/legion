@@ -291,6 +291,7 @@ start_stack() {
     DISPATCH_PORT="$dispatch_port"
     DISPATCH_SERVER_URL="$dispatch_url"
     DISPATCH_TEST_HOOKS=1
+    DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=720h
     DISPATCH_WEB_DIST="$dir/web-dist"
     ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
     ENVOY_URL="http://127.0.0.1:$stack_envoy_port"
@@ -323,7 +324,8 @@ start_stack() {
 driver_db=''
 driver() {
   RESULTS_MANY_HEADS_AGENT_TOKEN=$agent_token \
-    RESULTS_MANY_HEADS_DATABASE_URL=$driver_db \
+    RESULTS_MANY_HEADS_DATABASE_URL=$database_url \
+    RESULTS_MANY_HEADS_DATABASE=$driver_db \
     RESULTS_MANY_HEADS_WEBHOOK_SECRET=$webhook_secret \
     RESULTS_MANY_HEADS_WORK=$work \
     RESULTS_MANY_HEADS_EVIDENCE=$evidence_root \
@@ -335,7 +337,7 @@ admin_sql "drop database if exists $seed_db with (force)" || fail "could not dro
 admin_sql "create database $seed_db" || fail "could not create the seed database $seed_db"
 seed_created=1
 start_stack "$evidence_root/seed" "$base_bin" "$seed_url"
-driver_db=$seed_url
+driver_db=$seed_db
 status=0
 driver seed "$evidence_root/seed/stack.json" || status=$?
 stop_stack
@@ -344,7 +346,7 @@ pass
 
 mapfile -t cells < <(bun "$root/scripts/e2e/results-many-heads.ts" cells)
 [ "${#cells[@]}" -gt 0 ] || fail "the driver listed no cells"
-driver_db=$cell_url
+driver_db=$cell_db
 for line in "${cells[@]}"; do
   read -r id server <<<"$line"
   check=$id

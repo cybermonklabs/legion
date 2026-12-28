@@ -128,6 +128,7 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	if issuesAfter-issues < 10*issues {
 		t.Fatalf("the noise added %d issues, fewer than ten times the %d before it", issuesAfter-issues, issues)
 	}
+	requireLastEventsCurrent(t, database)
 	headAfter, _ := sharedBlocks(t, database, head, args...)
 	oracleAfter, _ := sharedBlocks(t, database, oracle, args...)
 	t.Logf("after the noise: %d issues; the listing read %.0f shared blocks, the grouped oracle %.0f", issuesAfter, headAfter, oracleAfter)
@@ -135,7 +136,9 @@ func TestTheListingAtACutReadsBlocksInProportionToItsPage(t *testing.T) {
 	requireSameAnswers(t, "the listing of "+project+" at the cut after the noise",
 		atCutListingRows(t, database, head, args), atCutListingRows(t, database, oracle, args))
 
-	bound := func(before float64) float64 { return before*2 + 1500 }
+	// The allowance is under a third of what a sequential scan of the issues heap gains over the
+	// noise: at a seed of 1,500 issues the heap grows from 307 blocks to 828.
+	bound := func(before float64) float64 { return before + boundedSeedIssues/10 }
 	hold := func(tb testing.TB, name string, blocksBefore, blocksAfter float64) {
 		tb.Helper()
 		if limit := bound(blocksBefore); blocksAfter > limit {

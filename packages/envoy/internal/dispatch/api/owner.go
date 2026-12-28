@@ -211,3 +211,36 @@ func (s *server) refuseOwnerBeforeResolving(ctx context.Context, owner owner, wr
 	}
 	return refuseClosed(open, write)
 }
+
+func refuseMissingIssue(ctx context.Context, q queryer, key string) error {
+	var found bool
+	if err := q.QueryRow(ctx, `select exists (select 1 from issues where key = $1)`, key).Scan(&found); err != nil {
+		return fmt.Errorf("read whether %s exists: %w", key, err)
+	}
+	if !found {
+		return pgx.ErrNoRows
+	}
+	return nil
+}
+
+func (s *server) refuseMissingIssueOnPool(ctx context.Context, key string) error {
+	pool, err := s.readyPool()
+	if err != nil {
+		return err
+	}
+	return refuseMissingIssue(ctx, pool, key)
+}
+
+func lockFoundIssueAndRead(ctx context.Context, tx pgx.Tx, key, read string, dest ...any) error {
+	if err := refuseMissingIssue(ctx, tx, key); err != nil {
+		return err
+	}
+	return store.LockOwnerAndRead(ctx, tx, store.IssueOwner(key), read, []any{key}, dest...)
+}
+
+func issueNotFoundOf(err error, key string) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return errorf(apicode.IssueNotFound, "no issue %s", key)
+	}
+	return err
+}

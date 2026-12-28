@@ -474,15 +474,158 @@ func race[T any](fleet *brokerFleet, step func(client *ciphertest.Client) T) []T
 	return answers
 }
 
-// TestTwoBrokers drives real broker processes on one database. Most of its rows share one pair,
-// because what each of them races is a record of its own; the rows that cannot share say why and
-// start what they need. Two processes migrating a database neither has migrated yet take a pair
-// of their own on a fresh database; the reread row retags the pair's shared secret store and
-// leaves it retagged, which only the reread rate-limit row after it reads, and that row reads
-// the buckets rather than the tags; and the two drain rows each take processes and a database of
-// their own. What a pod derives from the pods it counts is in none of them: a pair is two pods
-// for ever, so TestABrokerFleetDerivesItsRereadRate drives that at fleets of its own. The binary
-// is built once for every row here.
+func TestTwoProcessesMigratingAtOnce(t *testing.T) {
+	t.Parallel()
+	binary, giveUp := brokerGivingUp(t)
+	fresh := startBrokerFleetOn(t, binary, storetest.DatabaseURL(t), make([]time.Duration, 2), giveUp)
+	for i, process := range fresh.Processes {
+		if process.Addr == "" {
+			t.Fatalf("process %d never logged the address it bound:\n%s", i, process.Log())
+		}
+		requireHealthy(t, process.Addr)
+	}
+
+	freshConn := fresh.database(t)
+	embedded := countMigrations(t)
+	versions := countRows(t, freshConn, `select count(*) from broker_schema_migrations`)
+	if versions != embedded {
+		t.Fatalf("two brokers booted together on an empty database and broker_schema_migrations holds %d rows, want the %d migrations the binary embeds",
+			versions, embedded)
+	}
+}
+
+// TestADrainingProcessFailsReadinessAndServesOn holds a release for a real 12 s. It is a test of
+// its own because Go starts a parallel row only once all the serial rows of its test are done.
+func TestADrainingProcessFailsReadinessAndServesOn(t *testing.T) {
+	t.Parallel()
+	binary, giveUp := brokerGivingUp(t)
+	const (
+		drain                     = 120 * time.Second
+		oldShutdownBudget         = 10 * time.Second
+		holdFor                   = 12 * time.Second
+		releaseMargin             = 5 * time.Second
+		host                      = "draining-broker"
+		secondSignalEndedTheDrain = "broker: a second signal ended the drain early"
+	)
+	if holdFor+releaseMargin >= wire.ReleaseDeadline {
+		t.Fatalf("the test holds its release %s into the shutdown, with %s beside that, and POST /v1/grants/{id}/values works for at most %s (wire.ReleaseDeadline); want holdFor and releaseMargin below that bound, which otherwise ends the release before the hold does",
+			holdFor, releaseMargin, wire.ReleaseDeadline)
+	}
+	solo := startSoloBroker(t, binary, drain, giveUp)
+	t.Cleanup(func() { _ = solo.Process.Cmd.Process.Kill() })
+	machineKey := ciphertest.NewSigningKey(t)
+	authorization := solo.Client.DeviceLogin(t, machineKey, multiprocessPerson, host)
+	credentialID := solo.Client.ApproveMachineLogin(t, multiprocessPerson, authorization.UserCode)
+	if _, err := solo.Client.DeviceToken(t, machineKey, authorization); err != nil {
+		t.Fatalf("exchange %s's device code: %s", host, describeRefusal(err))
+	}
+	enrollmentID, sessionKey := solo.Client.EnrollSession(t, machineKey, credentialID, host+"-session")
+	grantID := solo.Client.RequestAgentSecret(t, sessionKey, enrollmentID, "the draining broker's held release", multiprocessSecret)
+
+	ctx := testwait.Context(t)
+	holder, err := connectToBroker(t, solo.DatabaseURL).Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the transaction that holds the grant's row: %v", err)
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare())
+		defer cancel()
+		_ = holder.Rollback(cleanup)
+	}()
+	locked, err := holder.Exec(ctx, `select 1 from grants where id=$1 for update`, grantID)
+	if err != nil || locked.RowsAffected() != 1 {
+		t.Fatalf("lock grant %s's row: %d rows locked, %v", grantID, locked.RowsAffected(), err)
+	}
+	watch := connectToBroker(t, solo.DatabaseURL)
+
+	releaseCtx := testwait.Context(t)
+	released := make(chan releaseAnswer, 1)
+	releaseSent := time.Now()
+	go func() { released <- releaseValues(releaseCtx, solo.Client, sessionKey, enrollmentID, grantID) }()
+	storetest.AwaitLockWaiters(t, watch, holder, 1)
+
+	signalled := solo.Process.Terminate(t)
+
+	var healthBody string
+	health := testwait.Until(t, fmt.Sprintf("GET /healthz at %s to stop answering 200 once the SIGTERM began its drain", solo.Process.Addr),
+		func() (int, bool) {
+			var status int
+			status, healthBody = mustRequest(t, solo.Process.Addr, "/healthz")
+			return status, status != http.StatusOK
+		})
+	if health != http.StatusServiceUnavailable || errorCode(t, healthBody) != "SHUTTING_DOWN" {
+		t.Fatalf("GET /healthz at %s after the SIGTERM = %d %s; want 503 SHUTTING_DOWN",
+			solo.Process.Addr, health, healthBody)
+	}
+	if status, body := mustRequest(t, solo.Process.Addr, "/v1/settings"); status != http.StatusOK {
+		t.Fatalf("GET /v1/settings at %s, %s into its drain, = %d %s; want 200 — a draining broker serves every route but its health check",
+			solo.Process.Addr, time.Since(signalled).Round(time.Millisecond), status, body)
+	}
+	if err := solo.Process.Cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		t.Fatalf("send the broker at %s its second SIGTERM: %v", solo.Process.Addr, err)
+	}
+	solo.Process.AwaitRecord(t, "broker shutting down", nil)
+	shutdownBegan := time.Now()
+	if len(recordsWith(solo.Process.Log(), secondSignalEndedTheDrain, nil)) == 0 {
+		t.Fatalf("the broker at %s began its shutdown without logging %q: the second SIGTERM, which the test sent once GET /healthz had answered 503 and GET /v1/settings 200, did not end its %s drain:\n%s",
+			solo.Process.Addr, secondSignalEndedTheDrain, drain, solo.Process.Log())
+	}
+
+	time.Sleep(time.Until(shutdownBegan.Add(holdFor)))
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let go of grant %s's row: %v", grantID, err)
+	}
+
+	answer := testwait.Receive(t, "the release held in flight across the drain to be answered", released)
+	answered := time.Since(releaseSent)
+	if answer.err != nil {
+		t.Fatalf("the release held in flight across the drain got no answer (%v); want the broker to finish it:\n%s",
+			answer.err, solo.Process.Log())
+	}
+	var release struct {
+		Values map[string]string `json:"values"`
+	}
+	if answer.status != http.StatusOK || json.Unmarshal(answer.body, &release) != nil || release.Values[multiprocessSecret] != multiprocessSecretValue {
+		t.Fatalf("the release held in flight across the drain was answered %d %s; want 200 releasing %s=%s, the broker finishing it:\n%s",
+			answer.status, answer.body, multiprocessSecret, multiprocessSecretValue, solo.Process.Log())
+	}
+	if err := solo.Process.AwaitExit(t); err != nil {
+		t.Fatalf("the broker exited with %v after draining; want 0:\n%s", err, solo.Process.Log())
+	}
+	t.Logf("the broker exited 0 %s after its first SIGTERM and %s after its shutdown began, having finished the release it was holding, which it answered %s after it was sent, inside its route's %s",
+		time.Since(signalled).Round(time.Millisecond), time.Since(shutdownBegan).Round(time.Millisecond), answered.Round(time.Millisecond), wire.ReleaseDeadline)
+	if gaveUp := recordsWith(solo.Process.Log(), "broker: shutdown", nil); len(gaveUp) != 0 {
+		t.Fatalf("the broker's shutdown gave up on the request it held (%v), which it held %s into the shutdown; want a shutdown budget that outlasts the old %s:\n%s",
+			gaveUp[0]["error"], holdFor, oldShutdownBudget, solo.Process.Log())
+	}
+
+	control := startSoloBroker(t, binary, 0, giveUp)
+	if status, body := mustRequest(t, control.Process.Addr, "/v1/settings"); status != http.StatusOK {
+		t.Fatalf("GET /v1/settings at the control broker %s before its signal = %d %s; want 200",
+			control.Process.Addr, status, body)
+	}
+	controlSignalled := control.Process.Terminate(t)
+	draining := control.Process.AwaitRecord(t, "broker draining", nil)
+	if draining["drain"] != "0s" {
+		t.Fatalf("the control broker at %s, with BROKER_DRAIN_SECONDS=0, began a drain of %v; want 0s:\n%s",
+			control.Process.Addr, draining["drain"], control.Process.Log())
+	}
+	if err := control.Process.AwaitExit(t); err != nil {
+		t.Fatalf("the control broker exited with %v after its SIGTERM; want 0:\n%s", err, control.Process.Log())
+	}
+	if controlLog := control.Process.Log(); len(recordsWith(controlLog, "broker shutting down", nil)) == 0 {
+		t.Fatalf("the control broker at %s exited without logging its shutdown:\n%s", control.Process.Addr, controlLog)
+	}
+	t.Logf("the control broker exited 0 %s after its one SIGTERM, having begun a drain of 0s",
+		time.Since(controlSignalled).Round(time.Millisecond))
+}
+
+// TestTwoBrokers drives real broker processes on one database. Its rows share one pair, because
+// what each of them races is a record of its own. The reread row retags the pair's shared secret
+// store and leaves it retagged, which only the reread rate-limit row after it reads, and that row
+// reads the buckets rather than the tags. The drain row stops a process, so it takes a pair and a
+// database of its own. What a pod derives from the pods it counts is in none of them: a pair is
+// two pods for ever, so TestABrokerFleetDerivesItsRereadRate drives that at fleets of its own.
 //
 // If this test fails because it is brittle, delete it.
 func TestTwoBrokers(t *testing.T) {
@@ -574,25 +717,6 @@ func TestTwoBrokers(t *testing.T) {
 			where record_id = (select record_id from launcher_credentials where id::text = $1)`, credentialID)
 		if credentials != 1 {
 			t.Fatalf("the machine login's record holds %d launcher credentials, want the 1 its approval minted", credentials)
-		}
-	})
-
-	t.Run("3_TwoProcessesMigratingAtOnce", func(t *testing.T) {
-		t.Parallel()
-		fresh := startBrokerFleetOn(t, binary, storetest.DatabaseURL(t), make([]time.Duration, 2), giveUp)
-		for i, process := range fresh.Processes {
-			if process.Addr == "" {
-				t.Fatalf("process %d never logged the address it bound:\n%s", i, process.Log())
-			}
-			requireHealthy(t, process.Addr)
-		}
-
-		freshConn := fresh.database(t)
-		embedded := countMigrations(t)
-		versions := countRows(t, freshConn, `select count(*) from broker_schema_migrations`)
-		if versions != embedded {
-			t.Fatalf("two brokers booted together on an empty database and broker_schema_migrations holds %d rows, want the %d migrations the binary embeds",
-				versions, embedded)
 		}
 	})
 
@@ -699,129 +823,6 @@ func TestTwoBrokers(t *testing.T) {
 		}
 	})
 
-	t.Run("6_ADrainingProcessFailsReadinessAndServesOn", func(t *testing.T) {
-		t.Parallel()
-		const (
-			drain                     = 120 * time.Second
-			oldShutdownBudget         = 10 * time.Second
-			holdFor                   = 12 * time.Second
-			releaseMargin             = 5 * time.Second
-			host                      = "draining-broker"
-			secondSignalEndedTheDrain = "broker: a second signal ended the drain early"
-		)
-		if holdFor+releaseMargin >= wire.ReleaseDeadline {
-			t.Fatalf("the row holds its release %s into the shutdown, with %s beside that, and POST /v1/grants/{id}/values works for at most %s (wire.ReleaseDeadline); want holdFor and releaseMargin below that bound, which otherwise ends the release before the hold does",
-				holdFor, releaseMargin, wire.ReleaseDeadline)
-		}
-		solo := startSoloBroker(t, binary, drain, giveUp)
-		t.Cleanup(func() { _ = solo.Process.Cmd.Process.Kill() })
-		machineKey := ciphertest.NewSigningKey(t)
-		authorization := solo.Client.DeviceLogin(t, machineKey, multiprocessPerson, host)
-		credentialID := solo.Client.ApproveMachineLogin(t, multiprocessPerson, authorization.UserCode)
-		if _, err := solo.Client.DeviceToken(t, machineKey, authorization); err != nil {
-			t.Fatalf("exchange %s's device code: %s", host, describeRefusal(err))
-		}
-		enrollmentID, sessionKey := solo.Client.EnrollSession(t, machineKey, credentialID, host+"-session")
-		grantID := solo.Client.RequestAgentSecret(t, sessionKey, enrollmentID, "the draining broker's held release", multiprocessSecret)
-
-		ctx := testwait.Context(t)
-		holder, err := connectToBroker(t, solo.DatabaseURL).Begin(ctx)
-		if err != nil {
-			t.Fatalf("open the transaction that holds the grant's row: %v", err)
-		}
-		defer func() {
-			cleanup, cancel := context.WithTimeout(context.Background(), testwait.CleanupShare())
-			defer cancel()
-			_ = holder.Rollback(cleanup)
-		}()
-		locked, err := holder.Exec(ctx, `select 1 from grants where id=$1 for update`, grantID)
-		if err != nil || locked.RowsAffected() != 1 {
-			t.Fatalf("lock grant %s's row: %d rows locked, %v", grantID, locked.RowsAffected(), err)
-		}
-		watch := connectToBroker(t, solo.DatabaseURL)
-
-		releaseCtx := testwait.Context(t)
-		released := make(chan releaseAnswer, 1)
-		releaseSent := time.Now()
-		go func() { released <- releaseValues(releaseCtx, solo.Client, sessionKey, enrollmentID, grantID) }()
-		storetest.AwaitLockWaiters(t, watch, holder, 1)
-
-		signalled := solo.Process.Terminate(t)
-
-		var healthBody string
-		health := testwait.Until(t, fmt.Sprintf("GET /healthz at %s to stop answering 200 once the SIGTERM began its drain", solo.Process.Addr),
-			func() (int, bool) {
-				var status int
-				status, healthBody = mustRequest(t, solo.Process.Addr, "/healthz")
-				return status, status != http.StatusOK
-			})
-		if health != http.StatusServiceUnavailable || errorCode(t, healthBody) != "SHUTTING_DOWN" {
-			t.Fatalf("GET /healthz at %s after the SIGTERM = %d %s; want 503 SHUTTING_DOWN",
-				solo.Process.Addr, health, healthBody)
-		}
-		if status, body := mustRequest(t, solo.Process.Addr, "/v1/settings"); status != http.StatusOK {
-			t.Fatalf("GET /v1/settings at %s, %s into its drain, = %d %s; want 200 — a draining broker serves every route but its health check",
-				solo.Process.Addr, time.Since(signalled).Round(time.Millisecond), status, body)
-		}
-		if err := solo.Process.Cmd.Process.Signal(syscall.SIGTERM); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			t.Fatalf("send the broker at %s its second SIGTERM: %v", solo.Process.Addr, err)
-		}
-		solo.Process.AwaitRecord(t, "broker shutting down", nil)
-		shutdownBegan := time.Now()
-		if len(recordsWith(solo.Process.Log(), secondSignalEndedTheDrain, nil)) == 0 {
-			t.Fatalf("the broker at %s began its shutdown without logging %q: the second SIGTERM, which the row sent once GET /healthz had answered 503 and GET /v1/settings 200, did not end its %s drain:\n%s",
-				solo.Process.Addr, secondSignalEndedTheDrain, drain, solo.Process.Log())
-		}
-
-		time.Sleep(time.Until(shutdownBegan.Add(holdFor)))
-		if err := holder.Rollback(ctx); err != nil {
-			t.Fatalf("let go of grant %s's row: %v", grantID, err)
-		}
-
-		answer := testwait.Receive(t, "the release held in flight across the drain to be answered", released)
-		answered := time.Since(releaseSent)
-		if answer.err != nil {
-			t.Fatalf("the release held in flight across the drain got no answer (%v); want the broker to finish it:\n%s",
-				answer.err, solo.Process.Log())
-		}
-		var release struct {
-			Values map[string]string `json:"values"`
-		}
-		if answer.status != http.StatusOK || json.Unmarshal(answer.body, &release) != nil || release.Values[multiprocessSecret] != multiprocessSecretValue {
-			t.Fatalf("the release held in flight across the drain was answered %d %s; want 200 releasing %s=%s, the broker finishing it:\n%s",
-				answer.status, answer.body, multiprocessSecret, multiprocessSecretValue, solo.Process.Log())
-		}
-		if err := solo.Process.AwaitExit(t); err != nil {
-			t.Fatalf("the broker exited with %v after draining; want 0:\n%s", err, solo.Process.Log())
-		}
-		t.Logf("the broker exited 0 %s after its first SIGTERM and %s after its shutdown began, having finished the release it was holding, which it answered %s after it was sent, inside its route's %s",
-			time.Since(signalled).Round(time.Millisecond), time.Since(shutdownBegan).Round(time.Millisecond), answered.Round(time.Millisecond), wire.ReleaseDeadline)
-		if gaveUp := recordsWith(solo.Process.Log(), "broker: shutdown", nil); len(gaveUp) != 0 {
-			t.Fatalf("the broker's shutdown gave up on the request it held (%v), which it held %s into the shutdown; want a shutdown budget that outlasts the old %s:\n%s",
-				gaveUp[0]["error"], holdFor, oldShutdownBudget, solo.Process.Log())
-		}
-
-		control := startSoloBroker(t, binary, 0, giveUp)
-		if status, body := mustRequest(t, control.Process.Addr, "/v1/settings"); status != http.StatusOK {
-			t.Fatalf("GET /v1/settings at the control broker %s before its signal = %d %s; want 200",
-				control.Process.Addr, status, body)
-		}
-		controlSignalled := control.Process.Terminate(t)
-		draining := control.Process.AwaitRecord(t, "broker draining", nil)
-		if draining["drain"] != "0s" {
-			t.Fatalf("the control broker at %s, with BROKER_DRAIN_SECONDS=0, began a drain of %v; want 0s:\n%s",
-				control.Process.Addr, draining["drain"], control.Process.Log())
-		}
-		if err := control.Process.AwaitExit(t); err != nil {
-			t.Fatalf("the control broker exited with %v after its SIGTERM; want 0:\n%s", err, control.Process.Log())
-		}
-		if controlLog := control.Process.Log(); len(recordsWith(controlLog, "broker shutting down", nil)) == 0 {
-			t.Fatalf("the control broker at %s exited without logging its shutdown:\n%s", control.Process.Addr, controlLog)
-		}
-		t.Logf("the control broker exited 0 %s after its one SIGTERM, having begun a drain of 0s",
-			time.Since(controlSignalled).Round(time.Millisecond))
-	})
-
 	t.Run("7_ADrainingPodStillTakesAPeersReread", func(t *testing.T) {
 		const drain = 30 * time.Second
 		stopping := startBrokerFleet(t, binary, []time.Duration{0, drain}, giveUp)
@@ -863,6 +864,7 @@ func TestABrokerFleetDerivesItsRereadRate(t *testing.T) {
 		)
 		for _, replicas := range []int{api.MinReplicas, 3, api.MaxSupportedReplicas} {
 			t.Run(fmt.Sprintf("%dPods", replicas), func(t *testing.T) {
+				t.Parallel()
 				fleet := startBrokerFleet(t, binary, make([]time.Duration, replicas), fastSweep)
 				every := awaitFleetRereadRate(t, fleet)
 				before := storeReadsPerPod(t, fleet)

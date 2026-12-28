@@ -164,8 +164,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 		}
 		mark := trace.mark()
 		record := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
-			state, _, err := src.Record(ctx, tx, key, nil)
-			return state, err
+			return src.Record(ctx, tx, key)
 		})
 		if len(record.Issues) != 1 {
 			t.Errorf("the record of %s projects %d issues, want one", key, len(record.Issues))
@@ -242,8 +241,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	}
 	mark := trace.mark()
 	missing := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
-		state, _, err := src.Record(ctx, tx, "LEGION-999999", nil)
-		return state, err
+		return src.Record(ctx, tx, "LEGION-999999")
 	})
 	if len(missing.Issues) != 0 {
 		t.Errorf("the missing issue projected %d entries, want none", len(missing.Issues))
@@ -260,8 +258,7 @@ func TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims(t *testing.T) {
 	withoutRoot := *src
 	withoutRoot.records = omitRecordIssue{Store: src.records, key: root}
 	control := snapshot(func(ctx context.Context, tx pgx.Tx) (api.State, error) {
-		state, _, err := withoutRoot.Record(ctx, tx, withRecords, nil)
-		return state, err
+		return withoutRoot.Record(ctx, tx, withRecords)
 	})
 	if got := control.Issues[withRecords].RootRank; got == whole.Issues[withRecords].RootRank {
 		t.Fatalf("control omitted root %s but the record still has its rank %q", root, got)
@@ -326,7 +323,7 @@ func TestRecordMatchesStateForCarriedAndEndedClaims(t *testing.T) {
 			if !ok {
 				t.Fatalf("state has no %s", key)
 			}
-			got, _, err := r.src.Record(ctx, tx, key, nil)
+			got, err := r.src.Record(ctx, tx, key)
 			if err != nil {
 				return err
 			}

@@ -127,14 +127,14 @@ func TestEveryWakeReportCrossesTheBusAsAValidEnvelope(t *testing.T) {
 				now := time.Now()
 				report.At = now.UnixMilli()
 				key = followedWakeID(report.Session, report.Topic, now)
-				stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
+				stored = wakeStore{}.storeKeyedWake(context.Background(), reportClock, client, logger, report, key, project)
 				return
 			case wakeKindAgent:
 				key = agentWakeID(report.Session, bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()}))
 			default:
 				key = freshWakeID()
 			}
-			publishWakeReport(context.Background(), reportClock, client, logger, report, key, project)
+			wakeStore{}.publishWakeReport(context.Background(), reportClock, client, logger, report, key, project)
 		})
 		if stored != nil {
 			t.Fatalf("store the followed-topic wake: %v", stored)
@@ -204,8 +204,9 @@ func TestAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T) {
 	reported := make(chan struct{})
 	go func() {
 		defer close(reported)
-		publishWakeReport(lifetime, reportClock, client, logging.NewWithWriter("test", logs),
-			wakeReport{Kind: wakeKindAgent, Session: "session-released"}, agentWakeID("session-released", bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()})), wakeProject{})
+		wakeStore{}.publishWakeReport(lifetime, reportClock, client, logging.NewWithWriter("test", logs),
+			wakeReport{Kind: wakeKindAgent, Session: "session-released"},
+			agentWakeID("session-released", bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()})), wakeProject{})
 	}()
 
 	testwait.Next(t, "the report's first attempt to fail and say it is retried", logs.Stream(), func(line string) bool {
@@ -259,8 +260,9 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	t.Cleanup(stopListener)
 	started := time.Now()
 	testwait.Returns(t, "the refused report to be given up", func() {
-		publishWakeReport(lifetime, clocktest.New(time.Unix(0, 0)), client, logging.NewWithWriter("test", logs),
-			wakeReport{Kind: wakeKindAgent, Session: "session-denied"}, agentWakeID("session-denied", bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()})), wakeProject{})
+		wakeStore{}.publishWakeReport(lifetime, clocktest.New(time.Unix(0, 0)), client, logging.NewWithWriter("test", logs),
+			wakeReport{Kind: wakeKindAgent, Session: "session-denied"},
+			agentWakeID("session-denied", bus.MsgIDKey(contracts.Envelope{DedupeKey: id.New()})), wakeProject{})
 	})
 	elapsed := time.Since(started)
 	output := logs.String()

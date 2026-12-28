@@ -284,6 +284,9 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			environment("DISPATCH_LEGION_ENVOY_CONFIG", config),
 			environment("ENVOY_URL", str("envoyUrl")),
 			environment("ENVOY_ALLOW_REMOTE_NATS", "1"))
+		if args.OwnReplyInbox {
+			env = append(env, environment("ENVOY_MACHINE_ID", s.name))
+		}
 		reads := args.EventStore != nil && args.EventStore.ReadUser != nil
 		if args.EventStore != nil {
 			storeURL, storeUser := str("eventStoreUrl"), str("eventStoreUser")

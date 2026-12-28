@@ -59,6 +59,7 @@ It depends on `@legion/contracts`, `jose` and `openid-client`.
 
 It is private and never published, and has no build of its own: the plugins inline it in their bundles.
 `bun run test` runs its suite under the row-deadline preload; Bazel gives it the Go corpora it replays (`BUILD.bazel`).
+Bazel runs the device-login and renewal-cycle cases in separate small targets so that their local brokers do not add to the general suite's deadline.
 
 ## Where to start
 

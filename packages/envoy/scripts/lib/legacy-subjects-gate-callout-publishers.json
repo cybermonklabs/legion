@@ -10,7 +10,7 @@
     "jsread": false,
     "listener": true,
     "measure": false,
-    "operator": false,
+    "operator": true,
     "ossv-find": false,
     "ossv-find-consumers": false,
     "probe": false,

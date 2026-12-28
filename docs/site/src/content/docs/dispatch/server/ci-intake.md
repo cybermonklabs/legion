@@ -2,7 +2,7 @@
 title: CI intake
 ---
 
-Dispatch reads CI copies from `ENVOY_CI_COPIES` through the `dispatch-ci` durable consumer, the listener's receipt of each copy from `ENVOY_CI_RECEIPTS` through `dispatch-ci-receipts`, and Dispatch's repair messages on GitHub's lane from `ENVOY_NOTIFICATIONS` through `dispatch-ci-notifications`.
+A Dispatch process whose roles include `worker` reads CI copies from `ENVOY_CI_COPIES` through the `dispatch-ci` durable consumer, the listener's receipt of each copy from `ENVOY_CI_RECEIPTS` through `dispatch-ci-receipts`, and Dispatch's repair messages on GitHub's lane from `ENVOY_NOTIFICATIONS` through `dispatch-ci-notifications`.
 The copies cover GitHub workflow jobs, workflow runs, check runs, check suites, commit statuses, merge groups, and pull requests that enter or leave a merge queue (`enqueued`, `dequeued`).
 Check runs, check suites, workflow runs, commit statuses and workflow jobs update Dispatch's CI record; a workflow job keeps its latest state in `ci_workflow_jobs`, one row a job, never deleted.
 A repair answer with no body about an object the record lacks leaves a stub row of its read facts, which the reader leaves out and the next delivery or answer with a body replaces whole ([CI repair](/legion/dispatch/server/ci-repair/)).
@@ -12,10 +12,11 @@ Undecodable or poison messages are parked with their payload and error and are n
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
 So the check states settler reads that head's record again once the batch commits, and reads it committed;
 a batch that changes nothing a reader serves marks nothing.
-Three writes change what every open head reads with no fact of a head, and each marks every issue that holds an open pull request owed in its own transaction (`cievents.MarkOpenHeadsOwed`):
+Three events change what every open head reads with no fact of a head, and each marks every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`), the first two in their own transaction:
 a lane control that applies, since an activation or a suspension decides whether any head reads whole;
 a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
-and the intake's bind under its hold, before it applies a message, which covers a record write a build before made with no mark.
+and each bind of the intake, which covers a record write a build before made with no mark.
+The intake applies messages while that marking runs, and the marking runs again until it commits or the hold ends.
 After `envoy-dispatch ci-lane serve`, the results routes, the settler and the merge bot's gate read CI from this record instead of querying GitHub for check runs, suites or statuses,
 and the dashboard's GitHub proxy answers a commit's check runs and workflow runs from it where the record knows the head and reads it whole.
 Until the switch, or after `ci-lane legacy`, they keep their legacy readers.
@@ -50,6 +51,7 @@ The intake creates `dispatch-ci-notifications` on `ENVOY_NOTIFICATIONS` when it 
 Both dedicated streams keep a message after it is acknowledged until their age limit expires it, 12 hours on `ENVOY_CI_COPIES` and 72 hours on `ENVOY_CI_RECEIPTS`; at their size limit they refuse new messages and drop none they hold, and neither allows the delete of one message.
 Where `ENVOY_NOTIFICATIONS` runs under interest retention, deleting a consumer can remove unread messages that no other consumer needs.
 A change to a consumer's filters is therefore an operator action that must record a gap before the consumer is replaced, and a census or cleanup of consumers must keep all three.
+Of the CI durables, the operator's held grant keeps only the delete of a `dispatch-ci` on `ENVOY_NOTIFICATIONS`, and refuses the delete of these three.
 
 The intake creates `dispatch-ci-notifications` to deliver every repair answer the stream holds.
 If it is missing after Dispatch has recorded its position on the same stream epoch, and that position is not past the stream's last sequence, it is recreated from the next fetched sequence, or the stream's first sequence when that is later; otherwise it starts with every repair answer the stream holds.
@@ -59,6 +61,7 @@ The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
 A gap is a row of `ci_event_gaps`.
 A row the intake writes stays open until the next quiet check closes it; while it is open, each further finding extends it.
+A retention prefix that a `ci-purge` row of the same stream epoch fully covers is that row's loss: the intake writes no row for it and extends none.
 `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
 the intake, `envoy-dispatch ci-purge`, or an operator.
 A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.

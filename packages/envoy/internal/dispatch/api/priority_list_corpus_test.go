@@ -26,7 +26,6 @@ const (
 	listCorpusLargestStated    = 366
 	listCorpusParentedPercent  = 75
 	listCorpusFanout           = 5
-	listCorpusParentTree       = 10
 	listCorpusLeafTree         = 6
 	listCorpusRestatedTree     = 3
 	listCorpusUnadvancedStated = 25
@@ -127,8 +126,6 @@ type listCorpus struct {
 	database   *store.Store
 	priorities []string
 	gone       string
-	parents    []string
-	start      time.Time
 	done       int
 	parented   int
 	stating    int
@@ -196,7 +193,7 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 	holdSpeedCorpusStill(t, database)
 
 	start := time.Now().UTC().Add(-30 * 24 * time.Hour).Truncate(time.Second)
-	corpus := listCorpus{gone: "priority-gone", start: start}
+	corpus := listCorpus{gone: "priority-gone"}
 	for index := range listCorpusPriorities {
 		corpus.priorities = append(corpus.priorities, fmt.Sprintf("priority-%02d", index+1))
 	}
@@ -282,9 +279,6 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 				}
 				corpus.depth = max(corpus.depth, level)
 			}
-			if priority == 0 && size >= listCorpusParentTree && len(corpus.parents) == 0 {
-				corpus.parents = append(corpus.parents, root)
-			}
 			if priority >= 1 && priority <= doubled && !stated && size >= listCorpusLeafTree {
 				leaf := heap[size-1]
 				tuples = append(tuples, seededAdvancesTuple(keys[leaf], corpus.priorities[0], at))
@@ -331,7 +325,6 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 	for order := roots; order < len(unadvanced); order++ {
 		parents[unadvanced[order]] = unadvanced[order-roots]
 	}
-	corpus.parents = append(corpus.parents, keys[unadvanced[0]])
 	for order := range listCorpusUnadvancedStated {
 		gone, retracted := keys[unadvanced[2*order*roots/(2*listCorpusUnadvancedStated)]], keys[unadvanced[(2*order+1)*roots/(2*listCorpusUnadvancedStated)]]
 		live := corpus.priorities[order%listCorpusPriorities]
@@ -440,8 +433,7 @@ func writeListCorpus(t *testing.T, database *store.Store) error {
 			return fmt.Errorf("re-enable the projections' triggers after bulk seed: %w", err)
 		}
 	}
-	fillPriorityMembers(t, database)
-	fillIssueResolved(t, database)
+	recomputePriorityProjections(t, database)
 
 	if err := storetest.WithoutStatementTimeout(ctx, database.Pool, func(tx pgx.Tx) error {
 		for _, statement := range []string{

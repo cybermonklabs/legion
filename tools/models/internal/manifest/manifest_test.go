@@ -3,6 +3,7 @@ package manifest
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -22,6 +23,7 @@ type fixture struct {
 	t           *testing.T
 	root        string
 	model, data fields
+	named       []string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -41,6 +43,75 @@ func newFixture(t *testing.T) *fixture {
 	f.write(fixtureMain, fixtureSource)
 	f.write(fixturePatch, "--- a/"+fixtureMain+"\n+++ b/"+fixtureMain+"\n@@ -1,3 +1,3 @@\n module fixture {\n-  invariant mutex = true\n+  invariant mutex = false\n   val bothEntered = false\n")
 	return f
+}
+
+func TestALoadOfNamedModelsChecksThoseAlone(t *testing.T) {
+	f := newFixture(t)
+	broken := maps.Clone(f.model)
+	broken["id"] = "broken"
+	broken["faults"] = []fields{{"name": "no-guard", "patch": fixtureDir + "/stale.patch", "violates": "mutex"}}
+	f.write(fixtureDir+"/stale.patch", "--- a/"+fixtureMain+"\n+++ b/"+fixtureMain+"\n@@ -1,1 +1,1 @@\n-no such line\n+another\n")
+	f.data["models"] = []fields{f.model, broken}
+	f.save()
+	for name, tc := range map[string]struct {
+		named []string
+		kept  []string
+	}{
+		"every model":           {nil, nil},
+		"the broken one":        {[]string{"broken"}, nil},
+		"both":                  {[]string{"broken", "fixture"}, nil},
+		"the sound one":         {[]string{"fixture"}, []string{"fixture"}},
+		"one that is not there": {[]string{"absent"}, []string{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			catalog, err := Load(t.Context(), f.root, tc.named...)
+			if tc.kept == nil {
+				if err == nil || !strings.Contains(err.Error(), "patch does not apply") {
+					t.Fatalf("got %v, want the refusal of the stale patch", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			kept := []string{}
+			for _, m := range catalog.Models() {
+				kept = append(kept, m.ID)
+			}
+			if !slices.Equal(kept, tc.kept) {
+				t.Fatalf("the catalog holds %q, want %q", kept, tc.kept)
+			}
+		})
+	}
+	f.data["models"] = []fields{f.model, broken, broken}
+	f.save()
+	if _, err := Load(t.Context(), f.root, "fixture"); err == nil || !strings.Contains(err.Error(), "models[2] (broken).id: duplicate name") {
+		t.Fatalf("got %v, want the refusal of an ID that two other models have", err)
+	}
+}
+
+func TestAnImportFromAnotherModelIsFollowed(t *testing.T) {
+	const shared, further = "tests/models/other/shared.qnt", "tests/models/third/further.qnt"
+	for name, named := range map[string][]string{"every model": nil, "the named one": {"fixture"}} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.named = named
+			f.write(fixtureDir+"/uses.qnt", "module uses {\n  import shared.* from \"../other/shared\"\n}\n")
+			f.write(shared, "module shared {}\n")
+			f.refused("inputs", "no inputs entry names "+shared)
+
+			f.model["inputs"] = []fields{{"path": shared, "depth": "ci", "use": "quint-test"}}
+			f.valid(1)
+
+			f.write(shared, "module shared {\n  import further.* from \"../third/further\"\n}\n")
+			f.refused("inputs", "no inputs entry names "+further)
+
+			if err := os.Remove(filepath.Join(f.root, shared)); err != nil {
+				t.Fatal(err)
+			}
+			f.refused("inputs[0].path", "does not exist")
+		})
+	}
 }
 
 func (f *fixture) write(path, data string) {
@@ -66,7 +137,7 @@ func (f *fixture) save() {
 func (f *fixture) load() Manifest {
 	f.t.Helper()
 	f.save()
-	m, err := Load(f.t.Context(), f.root)
+	m, err := Load(f.t.Context(), f.root, f.named...)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -83,7 +154,7 @@ func (f *fixture) valid(count int) {
 func (f *fixture) refused(field, reason string, model ...string) {
 	f.t.Helper()
 	f.save()
-	_, err := Load(f.t.Context(), f.root)
+	_, err := Load(f.t.Context(), f.root, f.named...)
 	var refusal *Error
 	if !errors.As(err, &refusal) {
 		f.t.Fatalf("expected a manifest refusal, got %v", err)

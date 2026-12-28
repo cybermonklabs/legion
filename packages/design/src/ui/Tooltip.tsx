@@ -1,7 +1,6 @@
 import { Tooltip as BaseTooltip } from "@base-ui/react/tooltip";
 import { cloneElement, type ReactElement, useId, useState } from "react";
-import { Kbd } from "./Kbd";
-import { usePopupLayer } from "./layers";
+import { TooltipPopup } from "./TooltipPopup";
 import { useTooltipsOn } from "./TooltipsOff";
 
 type Trigger = ReactElement<{
@@ -21,7 +20,6 @@ export function Tooltip({ label, shortcut, children }: TooltipProps) {
   const on = useTooltipsOn();
   const popupId = useId();
   const [open, setOpen] = useState(false);
-  const placement = usePopupLayer();
   const trigger = children.props;
   if (!on) {
     const named =
@@ -41,18 +39,7 @@ export function Tooltip({ label, shortcut, children }: TooltipProps) {
           "aria-describedby": description === "" ? undefined : description,
         })}
       />
-      <BaseTooltip.Portal container={placement.container}>
-        <BaseTooltip.Positioner className={placement.layer} sideOffset={4}>
-          <BaseTooltip.Popup
-            className="flex items-center gap-2 rounded-lg border border-border bg-surface px-2 py-1 text-xs text-text"
-            id={popupId}
-            role="tooltip"
-          >
-            {label}
-            {shortcut === undefined ? null : <Kbd>{shortcut}</Kbd>}
-          </BaseTooltip.Popup>
-        </BaseTooltip.Positioner>
-      </BaseTooltip.Portal>
+      <TooltipPopup id={popupId} label={label} shortcut={shortcut} />
     </BaseTooltip.Root>
   );
 }

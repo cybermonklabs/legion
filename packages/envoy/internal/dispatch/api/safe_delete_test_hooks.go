@@ -3,13 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -19,9 +17,6 @@ import (
 type safeDeleteSwitchesInput safedeletehooks.Settings
 
 func (s *server) setSafeDeleteSwitches(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	if s.deps.SafeDeleteHooks == nil {
 		writeError(w, r, apicode.TestHooksOff, "this server holds no switches of the safe delete")
 		return
@@ -79,9 +74,8 @@ const deleteMarkHookStatement = `
 const clearMarkHookStatement = `update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1`
 
 func (s *server) writeDeleteMarkHook(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input deleteMarkInput
@@ -170,9 +164,8 @@ const (
 )
 
 func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, _, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	var input testEventInput
@@ -202,11 +195,12 @@ func (s *server) appendTestEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, _, err := issueStatus(ctx, key, lockedOwnerRead(tx)); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			err = errorf(apicode.IssueNotFound, "no issue %s", key)
-		}
-		s.writeHandlerError(w, r, err)
+	err = refuseMissingIssue(ctx, tx, key)
+	if err == nil {
+		_, _, err = issueStatus(ctx, key, lockedOwnerRead(tx))
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, issueNotFoundOf(err, key))
 		return
 	}
 	event, err := s.appendEvent(ctx, tx, issueOwner(key).event(eventType, actor, payload))

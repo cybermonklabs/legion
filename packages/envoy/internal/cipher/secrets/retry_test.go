@@ -57,6 +57,14 @@ func (c *retryClock) slept() []time.Duration {
 	return slices.Clone(c.waits)
 }
 
+func oneTryToTheGiveUp(t *testing.T) *secrets.Retry {
+	giveUp := testwait.Context(t)
+	return &secrets.Retry{
+		Bound: func(_ time.Duration, end func()) func() bool { return context.AfterFunc(giveUp, end) },
+		Sleep: func(context.Context, time.Duration) error { return context.Canceled },
+	}
+}
+
 func testRetry(draw func(time.Duration) time.Duration) (*secrets.Retry, *retryClock, *metrics.Registry) {
 	clock := &retryClock{now: time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)}
 	registry := metrics.New()

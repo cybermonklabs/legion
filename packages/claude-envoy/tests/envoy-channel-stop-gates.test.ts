@@ -8,6 +8,7 @@ import { createEnvoyClient, EnvoyApiError } from "@legion/envoy-client/transport
 import { createLegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { turnsUntil } from "@legion/test-fixtures/fake-clock"
+import { settled as waitSettled } from "@legion/test-fixtures/wait"
 import pkg from "../package.json" with { type: "json" }
 import { LIVE_VIEW_READ_FAILED } from "../src/agent-stream-runner"
 import {
@@ -392,7 +393,7 @@ test("a delivery queued before the stop that fails after the stop began says not
     const delivered = channel.delivery
       .enqueue({ subject: directSubject, raw: deliveryRaw }, openDelivery)
       .catch(() => false)
-    await writing.promise
+    await waitSettled("the delivery reaching the failing notifier", writing.promise)
     booting.abort()
     failing.resolve()
     expect(await delivered).toBe(false)
@@ -412,7 +413,7 @@ test("control: a delivery that fails with no stop begun says so on stderr", asyn
     const delivered = channel.delivery
       .enqueue({ subject: directSubject, raw: deliveryRaw }, openDelivery)
       .catch(() => false)
-    await writing.promise
+    await waitSettled("the delivery reaching the failing notifier", writing.promise)
     failing.resolve()
     expect(await delivered).toBe(false)
     await settled()
@@ -471,7 +472,7 @@ async function heldFrameSession() {
         { subject: directSubject, raw: deliveryRaw },
         openDelivery,
       )
-      await writing.promise
+      await waitSettled("the first frame entering the held notifier", writing.promise)
       refusing = true
       await channel.follow(["notifications.team.r24-queued-notice"]).catch(() => [])
       return { delivered }

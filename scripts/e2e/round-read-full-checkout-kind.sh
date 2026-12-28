@@ -66,7 +66,11 @@ have=$(df -B1 --output=avail "$volumes" | tail -n 1 | tr -d ' ')
 [[ $have =~ ^[0-9]+$ ]] || fail "df gives no free space of $volumes: $have"
 [ "$have" -ge "$volume_bytes" ] || void "the run's volumes need $volume_bytes bytes free in $volumes, and it has $have"
 note "the kind node's local-path volumes go to $volumes, which has $have bytes free"
-kind_sandbox_install_kind "$work"
+if [ -n "${LEGION_E2E_KIND:-}" ]; then
+  command -v "$kind_bin" >/dev/null || fail "LEGION_E2E_KIND names $kind_bin, which is not on PATH"
+else
+  kind_sandbox_install_kind "$work"
+fi
 kind_sandbox_create "round-read-$$" "$work" "$volumes"
 kind_sandbox_install_agent_sandbox "$work"
 kind_sandbox_install_gvisor "$work"
@@ -77,10 +81,10 @@ docker run -d --init --name "$pg" --network kind --cpus 2 --memory 2g --shm-size
   ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
   postgres -c max_connections=400 >/dev/null
 for _ in {1..90}; do
-  if docker exec "$pg" pg_isready -U postgres >/dev/null 2>&1; then break; fi
+  if docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then break; fi
   sleep 1
 done
-docker exec "$pg" pg_isready -U postgres >/dev/null
+docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null || fail "Postgres $pg did not accept TCP connections within 90s"
 host=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
 kubectl_bin=$(command -v kubectl)

@@ -178,6 +178,9 @@ func validateControllerShape(spec SpawnSpec, refuse func(string, ...any) error) 
 	if !claim.IsController(spec.Role, spec.Issue, spec.Tree) {
 		return refuse("the controller's claim is on no issue and no tree (issue %q, tree %q)", spec.Issue, spec.Tree)
 	}
+	if spec.KeepIssueVolume {
+		return refuse("the controller has no issue volume to retain")
+	}
 	if token := claim.ControllerToken(spec.Project); token != spec.Claim {
 		return refuse("the controller's claim token of project %s is %s", spec.Project, token)
 	}

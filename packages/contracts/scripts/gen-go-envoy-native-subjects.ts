@@ -11,9 +11,11 @@ import {
   AGENT_INPUT_REFUSED,
   AGENT_INPUT_SEGMENT,
   AGENT_INPUT_VERSION,
+  DISPATCH_AGENT_PREFIX,
   ENVOY_AUTHORITY_INDEX_SUBJECT,
   ENVOY_AUTHORITY_PASS_SUBJECT,
   ENVOY_AUTHORITY_RECORD_PREFIX,
+  ENVOY_BROKER_WAKE_PREFIX,
   ENVOY_CATCHUP_PREFIX,
   ENVOY_CATCHUP_VERB_MAX_BYTES,
   ENVOY_CATCHUP_VERB_PATTERN,
@@ -30,14 +32,17 @@ import {
   ENVOY_MARK_OWNER_PREFIX,
   ENVOY_NATIVE_REPLY_SUFFIX_MAX_BYTES,
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
+  ENVOY_NOTICE_PREFIX,
   ENVOY_OWNER_WAKE_PREFIX,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
   ENVOY_RETIRE_PREFIX,
+  ENVOY_ROLE_CALL_VERBS,
   ENVOY_ROLE_CHAIN_CALLERS,
   ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES,
   ENVOY_ROLE_CHAIN_VERB,
   ENVOY_ROLE_DEAD_LETTER_PREFIX,
+  ENVOY_ROLE_HOLDERS_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_ROLE_SERVICE_PREFIX,
   ENVOY_SESSION_ID_MAX_BYTES,
@@ -46,11 +51,12 @@ import {
   ENVOY_SESSION_LIVE_PREFIX,
   ENVOY_SESSION_MAILBOX_PREFIX,
   ENVOY_TRANSFERS_BUCKET,
+  GITHUB_MERGE_STATE_PREFIX,
   JETSTREAM_DIRECT_GET_PREFIX,
   KV_STREAM_PREFIX,
 } from "../src/envoy-native-subjects";
 import { LEGION_NOTICE_TOPIC_PREFIX, NO_PROJECT, SUBJECT_SEGMENT_REPLACED } from "../src/subject";
-import { goNamedValues, goRegexp, goWordList } from "./gen-go-words";
+import { goNamedValues, goRegexp, goRegexpShape, goWordList } from "./gen-go-words";
 
 export function renderEnvoyNativeSubjectsGo(): string {
   const replaced = SUBJECT_SEGMENT_REPLACED.map((character) => JSON.stringify(character)).join(
@@ -63,11 +69,12 @@ package native
 
 import "regexp"
 
-// The prefixes and literal subjects of the native families, the catch-up, role service and reply
-// prefixes, the sync token and subject of the context records, and the KV buckets. Generated from
-// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, ENVOY_AUTHORITY_INDEX_SUBJECT,
-// AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
-// ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
+// The prefixes and literal subjects of the native families, the prefixes of the four forms that
+// carry a copy for one session, the catch-up, role service and reply prefixes, the sync token and
+// subject of the context records, and the KV buckets. Generated from ENVOY_*_PREFIX,
+// DISPATCH_AGENT_PREFIX, GITHUB_MERGE_STATE_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT,
+// ENVOY_AUTHORITY_INDEX_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CATCHUP_VISIBILITY_SUBJECT,
+// ENVOY_CONTEXT_SYNC_TOKEN, ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix = ${JSON.stringify(ENVOY_SESSION_MAILBOX_PREFIX)}
 	RoleMailboxPrefix = ${JSON.stringify(ENVOY_ROLE_MAILBOX_PREFIX)}
@@ -87,10 +94,15 @@ const (
 	RoleDeadLetterPrefix = ${JSON.stringify(ENVOY_ROLE_DEAD_LETTER_PREFIX)}
 	CatchupPrefix = ${JSON.stringify(ENVOY_CATCHUP_PREFIX)}
 	RoleServicePrefix = ${JSON.stringify(ENVOY_ROLE_SERVICE_PREFIX)}
+	RoleHoldersPrefix = ${JSON.stringify(ENVOY_ROLE_HOLDERS_PREFIX)}
 	SessionInboxPrefix = ${JSON.stringify(ENVOY_SESSION_INBOX_PREFIX)}
 	DaemonInboxPrefix = ${JSON.stringify(ENVOY_DAEMON_INBOX_PREFIX)}
 	AgentInputCutSubject = ${JSON.stringify(AGENT_INPUT_CUT_SUBJECT)}
 	CatchupVisibilitySubject = ${JSON.stringify(ENVOY_CATCHUP_VISIBILITY_SUBJECT)}
+	BrokerWakePrefix = ${JSON.stringify(ENVOY_BROKER_WAKE_PREFIX)}
+	NoticePrefix = ${JSON.stringify(ENVOY_NOTICE_PREFIX)}
+	DispatchAgentPrefix = ${JSON.stringify(DISPATCH_AGENT_PREFIX)}
+	GithubMergeStatePrefix = ${JSON.stringify(GITHUB_MERGE_STATE_PREFIX)}
 	PresenceBucket = ${JSON.stringify(ENVOY_PRESENCE_BUCKET)}
 	PositionsBucket = ${JSON.stringify(ENVOY_POSITIONS_BUCKET)}
 	TransfersBucket = ${JSON.stringify(ENVOY_TRANSFERS_BUCKET)}
@@ -127,9 +139,13 @@ const (
 	LegacySessionIDMaxBytes = ${ENVOY_SESSION_ID_MAX_BYTES}
 )
 
-// sessionIDPattern is the characters of a session id of either path, which a NATS KV key token
-// holds. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives its derivation.
-var sessionIDPattern = ${goRegexp(ENVOY_SESSION_ID_PATTERN)}
+// SessionIDShape is the characters of a session id of either path, which a NATS KV key token
+// holds, unanchored, and sessionIDPattern a whole session id of them. Go's regular expressions and
+// Postgres's read the shape alike. Generated from ENVOY_SESSION_ID_PATTERN, whose comment gives
+// its derivation.
+const SessionIDShape = ${goRegexpShape(ENVOY_SESSION_ID_PATTERN)}
+
+var sessionIDPattern = regexp.MustCompile(\`^\` + SessionIDShape + \`$\`)
 
 // CatchupVerbMaxBytes is the most bytes a catch-up verb holds, so that no session service subject
 // is longer than the presence key subject that sets NativeSessionIDMaxBytes, and catchupVerbPattern
@@ -138,6 +154,10 @@ var sessionIDPattern = ${goRegexp(ENVOY_SESSION_ID_PATTERN)}
 const CatchupVerbMaxBytes = ${ENVOY_CATCHUP_VERB_MAX_BYTES}
 
 var catchupVerbPattern = ${goRegexp(ENVOY_CATCHUP_VERB_PATTERN)}
+
+// The role service's verbs of a session that holds a role or claims one, each a token of its request
+// subject, envoy.roles.v1.<verb>.session.<sid>.<ctx>. Generated from ENVOY_ROLE_CALL_VERBS.
+${goWordList("RoleCallVerb", "roleCallVerbs", "verb", "ENVOY_ROLE_CALL_VERBS", ENVOY_ROLE_CALL_VERBS)}
 
 // RoleChainVerb is the role service's verb of the chain endpoint, whose request subject is
 // envoy.roles.v1.successors.<caller>.<identity>. Generated from ENVOY_ROLE_CHAIN_VERB.
@@ -156,11 +176,11 @@ const inboxRoot = ${JSON.stringify(ENVOY_INBOX_ROOT)}
 // identity for which the reply subject of a chain request fits SubjectMaxBytes, and the PUB and
 // HPUB lines a caller sends with its request subject and that reply subject, measured whole (the
 // verb, spaces and closing CRLF), fit NatsMaxControlLineBytes. The HPUB line sets it:
-// HPUB <subject> <reply> <header size> <total size>\\r\\n with the request subject, 34 bytes besides
-// the identity (envoy.roles.v1.successors.catchup.), the reply subject, 87
-// besides it (_INBOX_envoy.catchup. and NativeReplySuffixMaxBytes), and both sizes at
-// NatsSizeFieldMaxDigits: 4 + 1 + (34 + id) + 1 + (87 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 149 ≤
-// 4,096, so id ≤ 1,973. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
+// HPUB <subject> <reply> <header size> <total size>\\r\\n with the request subject, 35 bytes besides
+// the identity (envoy.roles.v1.successors.listener.), the reply subject, 88
+// besides it (_INBOX_envoy.listener. and NativeReplySuffixMaxBytes), and both sizes at
+// NatsSizeFieldMaxDigits: 4 + 1 + (35 + id) + 1 + (88 + id) + 1 + 9 + 1 + 9 + 2 = 2·id + 151 ≤
+// 4,096, so id ≤ 1,972. Generated from ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES.
 const RoleChainIdentityMaxBytes = ${ENVOY_ROLE_CHAIN_IDENTITY_MAX_BYTES}
 
 // AgentInputSegment and AgentInputVersion open an agent input after its daemon's project token:

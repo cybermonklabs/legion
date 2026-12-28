@@ -20,7 +20,7 @@ await_within() {
 stack_start() {
 	echo "${CHECK_NAME:-${0##*/}}: starting the stack (dev-airlock.sh $*)..." >&2
 	: >"$STACK_LOG"
-	bash "$SCRIPT_DIR/dev-airlock.sh" "$@" >"$STACK_LOG" 2>&1 &
+	bash "$SCRIPT_DIR/dev-airlock.sh" "$@" >>"$STACK_LOG" 2>&1 &
 	STACK_PID=$!
 	await_within "the stack" 900 "$STACK_LOG" "$STACK_PID" grep -qsE "^${DEV_AIRLOCK_BANNER[1]//./\\.}\$" "$STACK_LOG"
 	rig_banner_export "$STACK_LOG" "${DEV_BROKER_BANNER[@]}"
@@ -30,15 +30,6 @@ stack_start() {
 	mapfile -t BROKER_PIDS < <(sed -n 's/^  broker [0-9]*:.*pid \([0-9]*\),.*/\1/p' "$STACK_LOG")
 	mapfile -t BROKER_LOGS < <(sed -n 's/^  broker [0-9]*:.*, pid [0-9]*, log \(.*\)$/\1/p' "$STACK_LOG")
 	BROKER_BIN="$DEV_BROKER_DIR/bin/broker"
-}
-
-stack_stop() {
-	[ -n "$STACK_PID" ] || return 0
-	if kill -0 "$STACK_PID" 2>/dev/null; then
-		kill "$STACK_PID" 2>/dev/null || true
-		wait "$STACK_PID" 2>/dev/null || true
-	fi
-	await_inner_stop_lines "$STACK_LOG"
 }
 
 broker_env() {

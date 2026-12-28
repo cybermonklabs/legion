@@ -173,6 +173,7 @@ function createLink(): SessionLink {
   let submitting: string | undefined
   const personWrites = new Set<Promise<unknown>>()
   let currentSessionId: string | undefined
+  let claudeVersion: string | undefined
   let effort: ModEffort | null = null
   const queued: ModEvent[] = []
   let wakeEvents: (() => void) | undefined
@@ -277,6 +278,7 @@ function createLink(): SessionLink {
   }
 
   const writer = createMessageWriter({
+    claudeVersion: () => claudeVersion,
     engine: () => host,
     send,
     sleep,
@@ -627,6 +629,7 @@ function createLink(): SessionLink {
         finished = true
         return
       }
+      claudeVersion = version.version
       const sessionId = await engine.sessionId()
       currentSessionId = sessionId
       const resolved = resolveModSocketPath(sessionId, {
@@ -706,7 +709,11 @@ function createLink(): SessionLink {
     const submitted =
       prompt !== undefined &&
       arrived.message.content.some((part) => part.type === "text" && part["text"] === prompt)
-    const stamp = arrived.door === "prompt" ? writer.claimRow(arrived.message.content) : undefined
+    const isOwnPrompt =
+      (arrived.door === "prompt" || arrived.door === "delivery") &&
+      arrived.origin.kind === "plugin" &&
+      arrived.origin.name === MOD_PLUGIN_NAME
+    const stamp = isOwnPrompt ? writer.claimRow(arrived.message.content) : undefined
     send({
       kind: "append",
       at: Date.now(),

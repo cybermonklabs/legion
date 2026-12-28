@@ -350,13 +350,17 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 	return keptNotice(issue, claims, work, failed, opening, "The read failed",
 		keptEnded("The pod and its disk stay, and the roles keep working in the pod on its old image and settings.", reasons),
 		"The daemon does not push this work and does not save it. "+
-			"The daemon opens an update round of its own over the pod for a change that stops each role from working in it. "+
-			"It also opens one for a role that must start in the pod but that the pod does not have. "+
+			"The daemon opens an update round of its own over the pod when the issue's repository is corrected. "+
+			"It also opens one for a role that waits for a new pod: a role that the pod does not have, or one whose start or review task the pod cannot take. "+
 			"If such a role waited before this read, the daemon opens that round again only after a role of the issue starts or runs a turn, "+
 			"one hour after the read if the read failed, or when the pod moves. "+
+			"If the pod also differs from the settings in a way that breaks it, that round opens at once. "+
 			"If no role waited before this read, a role that starts to wait after it opens that round at once. "+
 			"The project's controller can also ask for a round. "+
-			"Each round, the daemon's or the controller's, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
+			"The round that the controller asks for keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
+			"So does the round for a waiting role, but not if the pod also differs from the settings in a way that breaks it, such as another ServiceAccount. "+
+			"That round, and the round for a corrected repository, ask the roles to push and then replace the pod, whatever the read finds. "+
+			"Work that origin does not hold is then lost with the pod's disk, unless the disk is a kept volume. "+
 			"If a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases a pod that no claim can use.",
 		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs in this pod, ask the project's controller with the `legion` tool's `escalate` to start one in this pod. "+
 			"You are told this once for this pod.", issue, issue, issue))
@@ -366,7 +370,7 @@ func keptEnded(stays, reasons string) string {
 	return "The round ended with no replacement. " + stays + " " + roundOpenedFor(reasons)
 }
 
-func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.Claim, told recordedRead, kept bool, moved repositoryMove) string {
+func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.Claim, told recordedRead, recovery *runtime.IssueVolumeRecovery, moved repositoryMove) string {
 	unpushed := "Work that is not on a branch " + podOrigin(moved)
 	why := "The round was over a drift that breaks the pod, so no role could keep working in the pod."
 	switch {
@@ -378,9 +382,21 @@ func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.
 			podOrigin(moved) + ", so the round replaced the pod. The read that this notice tells of was made for another act on the same pod."
 	}
 	gone, lost := "The pod and its disk are gone.", unpushed+" is lost."
-	if kept {
+	pushed := pushedWorkMessage(moved)
+	switch {
+	case recovery == nil:
+		gone = "The pod is gone."
+		lost = "The daemon cannot determine whether its disk survived because neither the replacement record nor the claims give the opening time for the round."
+	case recovery.Kept || recovery.BlockedBy != "":
 		gone = "The pod is gone. Its disk is a kept volume, and the volume is still there."
-		lost = keptDiskMessage(issue, unpushed, moved)
+		if recovery.BlockedBy != "" {
+			lost = keptDiskLocation(issue, unpushed, moved) + " " + blockedVolumeRestart(recovery.BlockedBy)
+			if !moved.from.IsZero() {
+				pushed = pushedWorkLocation(moved)
+			}
+		} else {
+			lost = keptDiskMessage(issue, unpushed, moved)
+		}
 	}
 	parts := []string{fmt.Sprintf("The daemon replaced the pod of %s (pod %s) for the update round %s. %s %s %s", issue, pod, round, roundOpenedFor(reasons), why, gone)}
 	if len(named) > 0 {
@@ -390,7 +406,7 @@ func workspaceTakenMessage(issue, round, pod, reasons string, named []supervise.
 	if told.confirmed != nil {
 		parts = append(parts, confirmedWords(*told.confirmed))
 	}
-	parts = append(parts, lost, pushedWorkMessage(moved)+" You are told this once for this replacement.")
+	parts = append(parts, lost, pushed+" You are told this once for this replacement.")
 	return strings.Join(parts, " ")
 }
 

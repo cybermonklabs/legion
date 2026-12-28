@@ -251,6 +251,17 @@ func TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon(t *testing.T) {
 	}
 	wantStatus(t, "refuse the same owner's other session replaying the first HTTP key",
 		rig.serve(reportRequest(other, "other-worker", path, report, key)), http.StatusForbidden)
+	for _, repeat := range []string{key, uuid.NewString()} {
+		owner := newDispatchRequest(t, http.MethodPut, path, report, brokerTestPerson)
+		owner.Header.Set(contracts.IdempotencyKeyHeader, repeat)
+		refused := wantStatus(t, "refuse the worker's owner at a browser under the key "+repeat, rig.serve(owner), http.StatusForbidden)
+		if code := decodeBody[refusalAnswer](t, refused).Code; code != "RUN_REPORT_FORBIDDEN" || replayed(refused) || refused.Header().Get(contracts.IdempotencyKeyHeader) != "" {
+			t.Fatalf("the owner's repeat of a worker's report = %q, replayed = %t, want RUN_REPORT_FORBIDDEN naming no key", code, replayed(refused))
+		}
+	}
+	if got := countRows(t, rig.database, `select count(*) from request_keys where path = $1`, path); got != 1 {
+		t.Fatalf("the refused repeats left %d request keys, want the worker's one", got)
+	}
 	lost, err := rig.database.Pool.Exec(t.Context(), `
 		update request_keys set status = null, headers = null, response = null, leased_at = now() - interval '1 hour'
 		where idempotency_key = $1 and committed_at is not null

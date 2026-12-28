@@ -339,7 +339,10 @@ func TestASeedStoppedByItsContextLogsNoError(t *testing.T) {
 			var logs logtest.Buffer
 			service := New(Deps{Store: database, Events: events.NewBroker(), Origins: testOrigins, Settle: time.Hour,
 				Logger: slog.New(slog.NewJSONHandler(&logs, nil))})
-			testcleanup.Add(t, func() { _ = service.Shutdown(context.Background()) })
+			testcleanup.Add(t, func() {
+				drainToGiveUp(t, service)
+				_ = service.Shutdown(context.Background())
+			})
 			storeCodeComments(t, database)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()

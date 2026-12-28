@@ -308,14 +308,16 @@
 // changes the bound for its statements, not the first lock.
 //
 // [RetryLockTimeouts] tries again only on a lock timeout. [Locking.ForRun] shares one
-// [LockTimeoutRetryBudget] across the run's steps. Each timed-out attempt, including its
-// diagnosis, and each pause spends its elapsed time; a successful attempt spends none.
-// Dispatch rolls back or closes the attempt's connection and releases the advisory key
-// before diagnosis and the pause, so queued work can run. The pause doubles from
-// [LockTimeoutRetryPause] up to [LockTimeoutRetryPauseMax]. The next attempt runs only
-// while the spent budget plus the pause fits; a pause that wakes past the budget ends
-// the step with its last error. Each timed-out attempt is logged at WARN with its number,
-// spent time and budget.
+// [LockTimeoutRetryBudget] across the run's steps. Dispatch's creation of the extension
+// pg_textsearch, before those steps, has a budget of its own: a boot goes on without the
+// extension, so a creation that waits spends none of the retries that a migration needs. Each
+// timed-out attempt, including its diagnosis, and each pause spends its elapsed time; a
+// successful attempt spends none. Dispatch rolls back or closes the attempt's connection and
+// releases the advisory key before diagnosis and the pause, so queued work can run. The pause
+// doubles from [LockTimeoutRetryPause] up to [LockTimeoutRetryPauseMax]. The next attempt runs
+// only while the spent budget plus the pause fits; a pause that wakes past the budget ends the
+// step with its last error. Each timed-out attempt is logged at WARN with its number, spent time
+// and budget.
 //
 // Each attempt's cut is its start plus the run's remaining budget. From that cut on,
 // while the lock watch can read, it cancels only the runner's backend waiting for
@@ -370,9 +372,9 @@
 // first statement (-- pgmigrate:statement-timeout <Go duration>, [Migration.StatementTimeout]),
 // which [Locking.Exec] sets for the migration's statements alone. [PinSession] leaves the
 // session's statement_timeout unchanged. For a concurrent drop, [ExecNonTransactional] sets the
-// session's statement_timeout to the migration's declared bound, or [IndexBuildStatementTimeout]
-// where it declares none. For a concurrent build, it sets the session's statement_timeout to 0
-// and, on a server that has it, transaction_timeout to 0 (indexBuildSettings in lock.go), and
+// session's statement_timeout to the migration's declared bound, then Locking.StatementTimeout,
+// or [IndexBuildStatementTimeout] where neither declares one. For a concurrent build, it sets the
+// session's statement_timeout to 0 and, on a server that has it, transaction_timeout to 0 (indexBuildSettings), and
 // [Load] and [ExecNonTransactional] refuse a build that declares a bound. Either restores the
 // earlier values on return. transaction_timeout alone is optional because PostgreSQL 16 has no
 // such setting.

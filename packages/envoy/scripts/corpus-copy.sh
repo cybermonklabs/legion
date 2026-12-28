@@ -81,7 +81,10 @@ done
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
 admin_url="postgresql://postgres@127.0.0.1:$port/postgres?sslmode=disable"
 database_url="postgresql://postgres@127.0.0.1:$port/dispatch_corpus?sslmode=disable"
-psql_copy() { "$pg_bin/psql" -XqAt --no-password --set=ON_ERROR_STOP=1 --set=VERBOSITY=terse "$database_url" "$@"; }
+psql_copy() {
+  PGOPTIONS='-c statement_timeout=0' "$pg_bin/psql" -XqAt --no-password --set=ON_ERROR_STOP=1 --set=VERBOSITY=terse \
+    "$database_url" "$@"
+}
 json() { jq -cn "$@" >> "$report"; }
 : > "$report"
 reporting=true
@@ -306,10 +309,18 @@ report_copy_refusal() {
 }
 
 read_versions() {
+  local version
+  local -a lacking=()
   if ! filter_dump schema_migrations versions > "$work/versions"; then
     report_copy_refusal
     return 1
   fi
+  for version in 20261101182501 20261109120100 20261117100016 20261124011834 20261201082431 \
+    20261203101734 20261204124952 20261205103102 20261206010102 20261206095644; do
+    grep -qx "$version" "$work/versions" || lacking+=("$version")
+  done
+  ((${#lacking[@]} == 0)) ||
+    fail "schema_migrations.sql.gz lacks ${lacking[*]}: a server would create their tables after the copy and fill none of them; use a later night"
 }
 
 apply_migrations() {
@@ -499,13 +510,29 @@ COMMIT;
 SQL
 }
 
-reset_backfill() {
+refuse_unlabelled_vectors() {
+  local unlabelled
+  unlabelled=$(psql_copy <<'SQL'
+SELECT count(*) FROM public.embeddings
+WHERE project_key IS NULL AND public.embeddings_owner_project_key(kind, id) IS NOT NULL;
+SQL
+  )
+  ((unlabelled == 0)) ||
+    fail "$unlabelled row(s) of embeddings lack their owner's project_key: this night is from before the labels were complete"
+}
+
+rebuild_projections() {
   psql_copy >/dev/null <<'SQL'
 BEGIN;
-TRUNCATE public.search_term_queue, public.embedding_window_states, public.block_index_event_cursors;
-INSERT INTO public.document_search_backfill (singleton, done) VALUES (true, true)
-ON CONFLICT (singleton) DO UPDATE SET done = true;
+SELECT public.priority_members_recompute(array_agg(key), NULL, false) FROM public.issues;
+SELECT public.issue_resolved_recompute(array_agg(key), false) FROM public.issues;
 COMMIT;
+SQL
+}
+
+reset_state() {
+  psql_copy >/dev/null <<'SQL'
+TRUNCATE public.search_term_queue, public.embedding_window_states, public.block_index_event_cursors;
 SQL
 }
 
@@ -523,7 +550,7 @@ UPDATE public.embeddings SET model = :'identity'
 WHERE model = (SELECT identity FROM public.embedder_active) AND model <> :'identity';
 UPDATE public.embedder_active SET identity = :'identity';
 TRUNCATE public.search_coverage_counts, public.search_coverage_deltas,
-  public.search_coverage_issues, public.search_coverage_filled;
+  public.search_coverage_issues;
 COMMIT;
 VACUUM public.embeddings;
 SQL
@@ -550,13 +577,11 @@ restart_postgres() {
 probe_textsearch() {
   psql_copy >> "$report" <<'SQL'
 BEGIN;
-CREATE EXTENSION pg_textsearch;
+CREATE EXTENSION IF NOT EXISTS pg_textsearch;
 CREATE INDEX copy_run_probe_bm25 ON public.issues USING bm25 (title) WITH (text_config = 'english');
 SELECT jsonb_build_object('kind','textsearch','extension',extname,'version',extversion,
   'index','copy_run_probe_bm25') FROM pg_extension WHERE extname = 'pg_textsearch';
-DROP INDEX public.copy_run_probe_bm25;
-DROP EXTENSION pg_textsearch;
-COMMIT;
+ROLLBACK;
 SQL
 }
 
@@ -569,7 +594,9 @@ run_stage prepare prepare_tables
 run_stage load load_rows
 run_stage sequences reset_sequences
 run_stage keys prune_and_validate
-run_stage state reset_backfill
+run_stage labels refuse_unlabelled_vectors
+run_stage projections rebuild_projections
+run_stage state reset_state
 run_stage rewrite rewrite_vectors
 run_stage indexes rebuild_indexes
 run_stage analyze psql_copy -c 'VACUUM ANALYZE'

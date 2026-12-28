@@ -127,9 +127,18 @@ func rebuildWatcher(t *testing.T, owner watcherOwner, kv bus.KeyValue, cache kvw
 	rebuilt := kvwatch.New(previous.Name(), kv, cache, append([]kvwatch.Option{kvwatch.WithRequestWait(previous.RequestWait())}, options...)...)
 	owner.installWatcher(rebuilt)
 	rebuilt.Start()
-	if err := rebuilt.WaitFollowing(testwait.Context(t)); err != nil {
-		t.Fatalf("the rebuilt watcher's first read: %v", err)
+	awaitFollowing(t, "the rebuilt watcher's first read to complete", rebuilt)
+	if err := rebuilt.WaitReady(testwait.Context(t)); err != nil {
+		t.Fatalf("the rebuilt watcher to report that its first read ended: %v", err)
 	}
+}
+
+func awaitFollowing(t *testing.T, what string, w *kvwatch.Watcher) {
+	t.Helper()
+	if err := w.WaitFollowing(testwait.Context(t)); err != nil {
+		t.Fatalf("wait for %s: %v", what, err)
+	}
+	waitFor(t, what+", and Following to answer true", w.Following)
 }
 
 func (r *SessionRegistry) watch() *kvwatch.Watcher {

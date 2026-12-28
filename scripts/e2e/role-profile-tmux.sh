@@ -66,8 +66,10 @@ transcript_to "$evidence/run.log"
 export LEGION_E2E_RUN=$prep
 
 sweep_marked() {
-  local proc
+  local proc last=''
   for proc in /proc/[0-9]*; do
+    [ "$proc" != "$last" ] || continue
+    last=$proc
     [ "${proc#/proc/}" != "$$" ] || continue
     grep -qzxF -- "LEGION_E2E_RUN=$prep" "$proc/environ" 2>/dev/null || continue
     kill -KILL "${proc#/proc/}" 2>/dev/null || true

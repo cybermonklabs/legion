@@ -1,9 +1,12 @@
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
+import gc
 import gzip
 import hashlib
 import io
 import json
 import os
+import socket
+import struct
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import subprocess
@@ -13,6 +16,7 @@ from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
+import warnings
 
 
 PROMPT = '# Work\n- Read the actual result.\n'
@@ -366,6 +370,112 @@ class LoadedLedgerTest(unittest.TestCase):
                             ledger.load_passages(path, endpoint, token_file)
                         self.assertEqual(str(refused.exception), message)
                         self.assertEqual(plan, [])
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_a_refused_insert_closes_the_refusal_response(self):
+        ledger = module(self)
+
+        class Writer(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                body = b'Code: 497. DB::Exception: ACCESS_DENIED'
+                self.send_response(403)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Writer) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                root = Path(tmp)
+                ledger.build_ledger(planted(), root, start='2026-01-01', end='2026-01-02')
+                token_file = root / 'transcript-store-token'
+                token_file.write_text('fixture-job-token\n')
+                endpoint = f'http://127.0.0.1:{server.server_port}/v2/passages-write/'
+                gc.collect()
+                with warnings.catch_warnings(record=True) as caught:
+                    warnings.simplefilter('always', ResourceWarning)
+                    with self.assertRaises(ledger.SourceError) as refused:
+                        ledger.load_passages(root / 'passages.jsonl', endpoint, token_file)
+                    self.assertTrue(refused.exception.__context__.fp.closed)
+                    del refused
+                    gc.collect()
+                self.assertEqual([str(w.message) for w in caught if w.category is ResourceWarning], [])
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_a_broken_answer_body_is_a_refusal_not_a_crash(self):
+        ledger = module(self)
+        statuses = []
+
+        class Writer(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                self.send_response(statuses.pop(0))
+                self.send_header('Transfer-Encoding', 'chunked')
+                self.end_headers()
+                self.wfile.write(b'40\r\nCode: 252')
+                self.close_connection = True
+
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Writer) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                root = Path(tmp)
+                ledger.build_ledger(planted(), root, start='2026-01-01', end='2026-01-02')
+                token_file = root / 'transcript-store-token'
+                token_file.write_text('fixture-job-token\n')
+                endpoint = f'http://127.0.0.1:{server.server_port}/v2/passages-write/'
+                for status, message in ((403, 'Passage writer refused the insert (HTTP 403)'),
+                                        (200, 'Passage writer did not confirm the insert')):
+                    with self.subTest(status=status):
+                        statuses.append(status)
+                        with self.assertRaises(ledger.SourceError) as refused:
+                            ledger.load_passages(root / 'passages.jsonl', endpoint, token_file)
+                        self.assertEqual(str(refused.exception), message)
+            finally:
+                server.shutdown()
+                worker.join()
+
+    def test_a_reset_answer_is_not_a_confirmation(self):
+        ledger = module(self)
+
+        class Writer(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']))
+                self.send_response(200)
+                self.send_header('Content-Length', '100')
+                self.end_headers()
+                self.wfile.write(b'partial')
+                self.wfile.flush()
+                self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+                self.connection.close()
+
+        with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Writer) as server:
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                root = Path(tmp)
+                ledger.build_ledger(planted(), root, start='2026-01-01', end='2026-01-02')
+                token_file = root / 'transcript-store-token'
+                token_file.write_text('fixture-job-token\n')
+                endpoint = f'http://127.0.0.1:{server.server_port}/v2/passages-write/'
+                with self.assertRaises(ledger.SourceError) as refused:
+                    ledger.load_passages(root / 'passages.jsonl', endpoint, token_file)
+                self.assertEqual(str(refused.exception), 'Passage writer did not confirm the insert')
             finally:
                 server.shutdown()
                 worker.join()

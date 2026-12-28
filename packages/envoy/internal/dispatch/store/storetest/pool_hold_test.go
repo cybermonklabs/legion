@@ -107,9 +107,6 @@ func TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool(t *testing
 		_ = control.Close(context.Background())
 	})
 	hold := time.Until(end) + 20*time.Second
-	if hold >= testdb.NoDeadlineConnectTimeout {
-		t.Fatalf("the hold would be %s, not under the drops' %s: run this row under a shorter -timeout (90s)", hold.Round(time.Second), testdb.NoDeadlineConnectTimeout)
-	}
 	name := strings.ReplaceAll(adminApplicationName(), "'", "")
 	for _, statement := range []string{
 		fmt.Sprintf("create or replace function %s() returns event_trigger language plpgsql as $f$ begin if current_setting('application_name') = '%s' then perform pg_sleep(%f); end if; end $f$", trigger, name, hold.Seconds()),

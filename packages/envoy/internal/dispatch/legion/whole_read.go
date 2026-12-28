@@ -18,6 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion/statetoken"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -318,8 +321,9 @@ func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason s
 // refused record records that read rather than reading the daemon again. It answers the read as it
 // was recorded, failed or good, and nil where it was not recorded: when the setting moved or went
 // meanwhile (recordWhole). It answers an error only for a write the database refused, the record
-// or the write of the read's start, which empties the skipped sequences, and for a stop that cut
-// the read short.
+// or the write of the read's start, which empties the skipped sequences, for either write refused
+// because the hold's generation has moved past this subscription's (duty.ErrFenced), and for a stop
+// that cut the read short.
 func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeRead) (*wholeRead, error) {
 	read := *pending
 	if read == nil || read.stateURL != owed.setting.StateURL {
@@ -367,7 +371,9 @@ func (in *Intake) reads(project string, started *time.Time) {
 // `record: <why>` and none of its observations, so the last good observations stand and the read
 // is owed rather than its project's runner held on a value the database will never take. An error
 // is answered only when that record is refused too: the database itself is failing, and the caller
-// tries the record again in place.
+// tries the record again in place. A record refused because the hold's generation has moved past
+// this subscription's (duty.ErrFenced) ends ctx, so nothing is recorded and its error is answered
+// at once.
 func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRead) (*wholeRead, error) {
 	project := owed.setting.Project
 	recorded, written, err := recordWhole(ctx, in.pool, owed, read)
@@ -429,7 +435,7 @@ func wholeReadAttributes(owed owedRead, read *wholeRead, written int64) []any {
 // ReadRetryAfter after it.
 func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *wholeRead) (recorded bool, written int64, err error) {
 	project := owed.setting.Project
-	tx, err := pool.Begin(ctx)
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return false, 0, fmt.Errorf("open the transaction of the Legion state read of %s: %w", project, err)
 	}

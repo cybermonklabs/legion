@@ -1,1 +1,5 @@
+// Package envoybus is Dispatch's access to Envoy's NATS bus: named operations, each type on a
+// connection of its own, and no nats.go type in its API. Rooms carries the frames of a document's
+// room, PrivateProjects writes the list of private projects, and RoleService asks Envoy's role
+// service under a reply prefix of Dispatch's own.
 package envoybus

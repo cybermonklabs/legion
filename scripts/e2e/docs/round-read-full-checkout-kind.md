@@ -27,9 +27,11 @@ Each step prints `== <step>`, what it read, and `ok <step>` or `FAIL <step>: <wh
 5. `restart-small-budget`: the driver stops the daemon and boots it again with the small setting, on the same held API and worker-stream sockets.
    The implementer keeps its pod, its process generation and its held turn; no adoption, refused adoption or stale pod address is logged (at a commit with no adoption, the first two hold trivially); the snapshot is timed again.
 
-6. `the-plan-names-a-slot-the-pod-lacks`: the driver applies plan version 2, which gives task b the implementer's role under a key of its own, named `implementer-2`, then the reviewer, and the daemon opens a round over the pod whose reasons are one reason alone: the slot `implementer-2` that the pod was built without.
-   Task a carries a tester step after its implementer in both versions, and b's `implementer-2` a reviewer after it, because `main` refuses a version in which no step attests an implementation task's work (a tester or a reviewer after its implementer); `fbb92462` and `00f58e2a` take both versions all the same.
-   That does not change the slot the round opens over: the tester and the reviewer keep their roles' own names, which the pod was built with.
+6. `the-plan-names-a-slot-the-pod-lacks`: the driver applies plan version 2, in which task b needs nothing and has the implementer's role under a key of its own, named `implementer-2`.
+   Its start waits for the pod, so the daemon opens a round over the pod whose reasons are two alone: the slot `implementer-2` that the pod was built without, and the start that waits for it.
+   On the two older arms the slot alone opens the round, so the driver also takes a round whose one reason is that slot.
+   Task a carries a tester step after its implementer in both versions, and version 2 adds task c, which needs a and b and joins their work with an implementer under b's key and a reviewer: `main` refuses a task that reviews with no implementer before it to prepare its branch.
+   That does not change the slot the round opens over: c's implementer is `implementer-2` too, and the tester and the reviewer keep their roles' own names, which the pod was built with.
 
 7. `the-round-reads-the-full-checkout`: the run waits up to the round's bound and 35 minutes for the round's outcome for the pod.
    Until the outcome is logged, every read of the stand-in finds the implementer's turn held, but where the replacement is already deleting the pod.
@@ -56,7 +58,7 @@ The same script and driver run at three commits, each on the worker image of its
 
 Run `fbb92462`'s arm first and record its verdict before running either other arm.
 For each arm, check out the commit with this proof's changes and make that checkout's worker image available by digest.
-If the image is absent, run `gh workflow run release.yaml --repo cybermonklabs/legion --ref <branch>` on a non-main branch at that checkout's commit and wait for its test image publisher.
+If the image is absent, run `gh workflow run release.yaml --repo cybermonklabs/legion --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
 Then run the script as shown below, following the [on-demand proof guide](running-proofs.md).
 
 ## What is not claimed
@@ -87,6 +89,7 @@ LEGION_E2E_IMAGE='<head image>@sha256:<digest>' \
 
 Without `LEGION_E2E_IMAGE`, the script names the head worker image of the checkout's commit.
 The proof runs in a container of that image on the kind network, beside the run's PostgreSQL, with a test timeout of 190 minutes.
+If `LEGION_E2E_KIND` names another kind binary, the proof uses that binary's default node image.
 The kind node's local-path volumes go to `/mnt/legion-e2e`, made with sudo, on a GitHub-hosted runner, and under the run's work directory, in `RUNNER_TEMP` or `/tmp`, elsewhere.
 The run creates its own kind cluster and PostgreSQL container and removes both, and its volumes, at exit.
 Set `ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR` to choose the evidence directory, a fresh one: the run refuses a directory that holds `void`, `report.json` or `transcript.log` of an earlier run.

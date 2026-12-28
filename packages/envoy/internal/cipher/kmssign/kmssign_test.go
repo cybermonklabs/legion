@@ -104,19 +104,42 @@ func TestARefusedOrLateSignatureNamesCloudKMSAndItsCode(t *testing.T) {
 			server.Refuse(row.refusal)
 			server.SetFault(row.fault)
 			client := server.Client()
-			client.Timeout = row.timeout
-			started := time.Now()
-			signature, err := client.Signer(row.version).SignRS256(t.Context(), sha256.Sum256([]byte("header.claims")))
+			if row.timeout > 0 {
+				client.Timeout = row.timeout
+			}
+			var signature []byte
+			var err error
+			testwait.Returns(t, "SignRS256, bounded by the client's timeout, to answer", func() {
+				signature, err = client.Signer(row.version).SignRS256(t.Context(), sha256.Sum256([]byte("header.claims")))
+			})
 			namesWhy := func(err error) bool {
 				return strings.Contains(err.Error(), row.code) || row.timeout > 0 && errors.Is(err, context.DeadlineExceeded)
 			}
 			if signature != nil || !errors.Is(err, kmssign.ErrSign) || !strings.Contains(err.Error(), row.version) || !namesWhy(err) {
 				t.Fatalf("SignRS256 = %d bytes, %v; want no signature, ErrSign naming %s and %s", len(signature), err, row.version, row.code)
 			}
-			if took := time.Since(started); took > 20*time.Second {
-				t.Fatalf("SignRS256 answered after %s; want it bounded by the client's timeout", took)
-			}
 		})
+	}
+}
+
+func TestEachCallEndsAtItsClientsTimeout(t *testing.T) {
+	t.Parallel()
+	for name, call := range map[string]func(*kmssign.Client){
+		"SignRS256":   func(c *kmssign.Client) { _, _ = c.Signer(version).SignRS256(t.Context(), [32]byte{}) },
+		"Fingerprint": func(c *kmssign.Client) { _, _ = c.Fingerprint(t.Context(), version) },
+		"Seal":        func(c *kmssign.Client) { _, _ = c.Sealer(version).Seal(t.Context(), nil, nil) },
+		"Open":        func(c *kmssign.Client) { _, _ = c.Sealer(version).Open(t.Context(), nil, nil) },
+	} {
+		client := &kmssign.Client{}
+		takeDeadline := kmssign.DeadlineForTest(client)
+		for timeout, want := range map[time.Duration]time.Duration{0: 10 * time.Second, 200 * time.Millisecond: 200 * time.Millisecond} {
+			client.Timeout = timeout
+			earliest := time.Now().Add(want)
+			call(client)
+			if end := takeDeadline(); end.Before(earliest) || end.After(time.Now().Add(want)) {
+				t.Errorf("%s of a client whose Timeout is %s ends at %v, want %s after its start, which is %v or just after", name, timeout, end, want, earliest)
+			}
+		}
 	}
 }
 
@@ -143,7 +166,7 @@ func TestASignatureWaitingForItsClientEndsAtItsTimeout(t *testing.T) {
 func TestCloseClosesTheClientAndOneAMakeFinishesAfterIt(t *testing.T) {
 	t.Parallel()
 	digest := sha256.Sum256([]byte("header.claims"))
-	made := &kmssign.Client{Timeout: time.Second}
+	made := &kmssign.Client{Timeout: testwait.PastTheRun}
 	closed, _ := kmssign.FakeClientForTest(made, false)
 	if _, err := made.Signer(version).SignRS256(t.Context(), digest); !errors.Is(err, kmssign.ErrSign) {
 		t.Fatalf("SignRS256 at the fake = %v; want ErrSign", err)

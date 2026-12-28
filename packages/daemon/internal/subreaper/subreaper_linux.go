@@ -81,7 +81,7 @@ func (g *Guard) pass() ([]int, error) {
 	}
 	self := os.Getpid()
 	var reaped []int
-	for _, entry := range entries {
+	for _, entry := range fault.ProcEntries(entries) {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil || pid <= 1 || pid == self || g.pids[pid] > 0 {
 			continue
@@ -136,7 +136,12 @@ func killEachChild(proc, tasks string, fail func(error)) {
 	for _, thread := range threads {
 		children, err := os.ReadFile(tasks + "/" + thread.Name() + "/children")
 		if errors.Is(err, os.ErrNotExist) {
-			killEachProcessThatIsAChild(proc, fail)
+			entries, err := os.ReadDir(proc)
+			if err != nil {
+				fail(err)
+				return
+			}
+			killEachProcessThatIsAChild(entries, killChild, fail)
 			return
 		}
 		if err != nil {
@@ -156,18 +161,13 @@ func killEachChild(proc, tasks string, fail func(error)) {
 	}
 }
 
-func killEachProcessThatIsAChild(proc string, fail func(error)) {
-	entries, err := os.ReadDir(proc)
-	if err != nil {
-		fail(err)
-		return
-	}
-	for _, entry := range entries {
+func killEachProcessThatIsAChild(entries []os.DirEntry, kill func(int) error, fail func(error)) {
+	for _, entry := range fault.ProcEntries(entries) {
 		pid, err := strconv.Atoi(entry.Name())
 		if err != nil {
 			continue
 		}
-		if err := killChild(pid); err != nil {
+		if err := kill(pid); err != nil {
 			fail(fmt.Errorf("kill worker child %d: %w", pid, err))
 		}
 	}

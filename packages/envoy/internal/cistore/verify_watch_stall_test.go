@@ -217,6 +217,7 @@ func assertNatsGoHeartbeatBound(t *testing.T) {
 
 // If this test fails because it is brittle, delete it.
 func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
+	t.Parallel()
 	assertNatsGoHeartbeatBound(t)
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
@@ -224,7 +225,7 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 	creates := testnats.FollowConsumerCreates(t, conn, "KV_"+bus.CIStateBucket)
 	verifyFilter := ".$KV." + bus.CIStateBucket + "." + verifyRequestKeys
 
-	relayed := testnats.Connect(t, droppingDeliveries(t, testnats.URL(t)))
+	relayed := testnats.Connect(t, droppingDeliveries(t, serverURL(t)))
 	t.Cleanup(relayed.Close)
 	base := dispatchWriter(t, relayed).store.kv()
 	watches := &watchCount{KeyValue: base.WatchHandle()}
@@ -340,10 +341,11 @@ func TestAStalledVerifyReadMakesNoConsumerUntilItsReread(t *testing.T) {
 var stalledRequestSHA = strings.Repeat("a", 40)
 
 func TestAListingRepairsAWatchWhoseConnectionClosedWhileItsRereadWaited(t *testing.T) {
+	t.Parallel()
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	writeVerifyRequest(t, openVerifyingStore(t, conn, verifyFake()), stalledRequestSHA)
-	relayed := testnats.Connect(t, droppingDeliveries(t, testnats.URL(t)))
+	relayed := testnats.Connect(t, droppingDeliveries(t, serverURL(t)))
 	t.Cleanup(relayed.Close)
 	waits := &fakeWaits{}
 	clock := &fakeClock{now: time.Unix(1_800_000_000, 0)}

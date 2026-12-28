@@ -277,7 +277,7 @@ const writeCopiedVersionsPrefix = `
 		delete from pg_temp.artifact_versions_copied returning *
 	), written as (
 		insert into artifact_versions (id, artifact_id, number, markdown, authors, named, created_at)
-		select id, artifact_id, number, markdown, authors, named, created_at from copied
+		select id, artifact_id, number, markdown, authors, named, created_at from copied order by number desc
 		returning id
 	)`
 

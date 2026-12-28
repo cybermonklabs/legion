@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/checknames"
@@ -830,17 +831,34 @@ func (h *Harness) Done(key string) {
 
 // Dependents writes n open issues of project, <project>-1 to <project>-n, low on the board, each
 // blocked by issue: issue's unfinished dependency closure holds them all, so with n past
-// deliveryrank.MaxClosure the window reads no rank of issue.
+// deliveryrank.MaxClosure the window reads no rank of issue. Production writes one issue in a
+// statement, so these writes run without its statement_timeout and queue no search work. The
+// harness lifts the timeout itself, since a non-test file may not import storetest (textcheck).
+// PostgreSQL refuses to switch a trigger while the transaction's inserts still owe
+// task_progress_owe_issues, so the switches stand outside it.
 func (h *Harness) Dependents(issue, project string, n int) {
 	h.t.Helper()
 	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
-	h.Exec(`
-		insert into issues (key, project_key, number, title, status, created_by, rank)
-		select $1::text || '-' || n, $1::text, n, 'dependent ' || n, 'todo', '{"kind":"system","id":"merge-window-test"}', 'z' || lpad(n::text, 8, '0')
-		from generate_series(1, $2::int) n`, project, n)
-	h.Exec(`
-		insert into issue_links (issue_key, kind, target_key)
-		select $1::text || '-' || n, 'blocked_by', $3::text from generate_series(1, $2::int) n`, project, n, issue)
+	h.Exec(`alter table issues disable trigger issues_embeddings_enqueue, disable trigger search_coverage_issues_rows`)
+	ctx := h.t.Context()
+	if err := pgx.BeginFunc(ctx, h.Store.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into issues (key, project_key, number, title, status, created_by, rank)
+			select $1::text || '-' || n, $1::text, n, 'dependent ' || n, 'todo', '{"kind":"system","id":"merge-window-test"}', 'z' || lpad(n::text, 8, '0')
+			from generate_series(1, $2::int) n`, project, n); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			insert into issue_links (issue_key, kind, target_key)
+			select $1::text || '-' || n, 'blocked_by', $3::text from generate_series(1, $2::int) n`, project, n, issue)
+		return err
+	}); err != nil {
+		h.t.Fatalf("write %d dependents of %s: %v", n, issue, err)
+	}
+	h.Exec(`alter table issues enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`)
 }
 
 // Deliver records one envelope payload of Repo as the intake does: a pr payload first writes the

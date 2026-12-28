@@ -34,7 +34,7 @@ type carryCheckResultInput struct {
 }
 
 func (s *server) recordResultCarry(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	if write, ok := s.readResultCarry(w, r); ok {
@@ -43,7 +43,7 @@ func (s *server) recordResultCarry(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) dryRunResultCarry(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) || !s.requireIssueV2(w, r, r.PathValue("key")) {
+	if !s.requireIssueV2(w, r, r.PathValue("key")) {
 		return
 	}
 	if write, ok := s.readResultCarry(w, r); ok {

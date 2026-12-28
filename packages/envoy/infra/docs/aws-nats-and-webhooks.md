@@ -44,7 +44,7 @@ secrets broker run their database clients by digest and, on a tailnet, alarm whe
 runs no task. To retain the previous settings, set `databaseTls: "require"`,
 `databaseMasterSecretProtection: "none"` on a database Dispatch makes, and `ecsExec: true` on each
 service; `alarmTopicEncryption: "none"` on each component that makes its alarm topic;
-`databaseClientImage: "postgres:16.11-alpine"` on Dispatch and `"postgres:17.11-alpine"` on the
+`databaseClientImage: "postgres:17.12-alpine"` on Dispatch and `"postgres:17.11-alpine"` on the
 broker; and `runningTaskAlarm: false` on Dispatch and the broker. For a made task group in a named
 network, set `ingressFromVpcCidr: true` to retain the VPC CIDR rule. Do not pass
 `databaseMasterSecretProtection` with `existingDatabaseServer`, `alarmTopicEncryption` with
@@ -95,12 +95,14 @@ deployment. Every stack with Exec off rolls once at its first apply of this vers
 the label, as does every later change of `ecsExec`. NATS, and Dispatch on a tailnet, stop the old
 task before starting the new one, so each such roll is a short outage for them.
 
-Dispatch's database bootstrap and restore run `postgres:16.11-alpine`, and the broker's bootstrap
+Dispatch's database bootstrap and restore run `postgres:17.12-alpine`, and the broker's bootstrap
 `postgres:17.11-alpine`, by the digest each component's nightly dump already runs. ECS resolves a
 tag to a digest only for a service, so a task run once by a tag runs whatever the tag names when it
 starts. `databaseClientImage` takes another image for the bootstrap and the restore, a tag
 included; the dumps keep their digests. For Dispatch the image must be Alpine-based: the restore
-runs `apk add aws-cli`, and its installed package is not pinned by the image digest. At the first
+runs `apk add aws-cli`, and its installed package is not pinned by the image digest. Dispatch also
+refuses the official `postgres` image below 17, whose `pg_restore` cannot read the dumps that its
+backup writes ([The PostgreSQL version](aws-dispatch.md#the-postgresql-version)). At the first
 apply of this version each bootstrap runs once more, and the restore's task definition takes a new
 revision; no service restarts.
 
@@ -252,7 +254,7 @@ system), `logGroupName`, `taskDefinitionArn`, `metricNamespace`, `internalUrl`,
 
 | Input | Default | What it is |
 | --- | --- | --- |
-| `authorization` | unset | The server's nkey authorization, an [`aws:Authorization`](nats-authorization.md): `users`, `noAuthUser`, the auth service's `callout`, a `nats:AuthCallout` (`issuer`, `xkey`, `serviceUser`, each required), and `privateProjects`, refused without `callout`, beside `noAuthUser`, beside any user but `callout.serviceUser`, and when `callout.serviceUser` is granted more than the auth service's grant. With `privateProjects` the start script binds nats-server's monitoring to `127.0.0.1`, whatever port `serverArgs` open it on: the port answers `/connz`, `/subsz` and `/jsz` with no authentication, naming every client's subjects, connections and consumers, and the task's port mapping and the consumer's security group would otherwise let a peer in the VPC read them. Beside `privateProjects` the container's health check reads `127.0.0.1:8222` (`core.PrivateMonitorHost`), since busybox `wget` on the image takes `::1` for `localhost` whenever the task's loopback has IPv6, and nothing listens there; without it the check reads `localhost:8222`. Unset, NATS runs with no authorization block. |
+| `authorization` | unset | The server's nkey authorization, an [`aws:Authorization`](nats-authorization.md): `users`, `noAuthUser`, the auth service's `callout`, a `nats:AuthCallout` (`issuer`, `xkey`, `serviceUser`, each required), and `privateProjects`, refused without `callout`, beside `noAuthUser`, beside any user but `callout.serviceUser`, and when `callout.serviceUser` is granted more than the auth service's grant. With `callout` the rendered `authorization` block also holds `timeout: 2`, the two seconds nats-server gives a client to be authorized. The line changes the start script, which is the task's command, so ECS deploys a new task once at the stack's first apply of this version, stopping the old task before it starts the new one. With `privateProjects` the start script binds nats-server's monitoring to `127.0.0.1`, whatever port `serverArgs` open it on: the port answers `/connz`, `/subsz` and `/jsz` with no authentication, naming every client's subjects, connections and consumers, and the task's port mapping and the consumer's security group would otherwise let a peer in the VPC read them. Beside `privateProjects` the container's health check reads `127.0.0.1:8222` (`core.PrivateMonitorHost`), since busybox `wget` on the image takes `::1` for `localhost` whenever the task's loopback has IPv6, and nothing listens there; without it the check reads `localhost:8222`. Unset, NATS runs with no authorization block. |
 | `configHeader` | with `authorization` | The rendered configuration's header lines, each written as a `# ` comment; `[]` for none. Required with `authorization` and refused without it, since only its start script writes a configuration. |
 | `serverArgs` | JetStream on `/data`, ports 4222 and 8222 | `nats-server`'s arguments: JetStream, its store directory, the ports. With `authorization` they follow `--config <configPath>`. |
 | `configPath` | with `authorization` | Where the start script writes the configuration in the container. Required with `authorization` and refused without it. |
@@ -351,9 +353,10 @@ refused its durable consumer, or whose NATS grant refused the durable's read, cr
 interest row missing while the session is not gone, so the consumer keeps the filter it had and
 skips no followed-topic message; the hold ends within two heartbeats, or when the session is
 gone), `<N>-handover-pending` (a role handover that copies nothing because the replaced
-session has no known-session record while its subject holds unread messages: those messages wait
-until the handover record ends after the stream's retention or the replaced session registers
-again as the successor's principal, and the successor was told once) and
+session has no known-session record while its subject holds unread messages, or its mail check
+times out or returns `bus.ErrUnreadableSubject` while the parent context remains active:
+messages wait until the handover record ends after the stream's retention or the replaced
+session registers again as the successor's principal, and the successor was told once) and
 `<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
 holds until the operator creates it with [`envoy-infra buckets create`](buckets.md)).
 For `envoy_known_sessions`, a WARN is logged once per start:
@@ -373,12 +376,10 @@ session such a listener deregistered holds its rebuilds on a listener of this bu
 registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
 `<N>-handover-pending` stays raised while the handover waits: each five-minute handover pass that
 finds the mail waiting logs the line again, naming `role`, `previous_session_id`, `session_id`,
-`record_ends_at`, when the handover record ends, and `mail_check`, `found mail`; a pass whose
-check for mail did not finish in time logs the line too, with `mail_check` `did not finish`, since
-mail may wait; a subject too long to read in time logs that line at every pass until the handover
-record ends, whether or not it holds mail. Find why `envoy_known_sessions` lost the
-replaced session's record, and write no known-session record by hand: nothing verifies that a
-written copy is the session's last registration.
+`record_ends_at`, when the handover record ends, and `mail_check`, `found mail`.
+A pass whose mail check times out or returns `bus.ErrUnreadableSubject` while the parent context remains active logs the line too, with `mail_check` `did not finish`, since mail may wait.
+Each five-minute pass repeats the line on either check failure while its parent remains active, whether or not the subject holds mail; other immediate read errors return without that alert.
+Find why `envoy_known_sessions` lost the replaced session's record, and write no known-session record by hand: nothing verifies that a written copy is the session's last registration.
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged

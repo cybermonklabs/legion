@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -85,7 +84,7 @@ func TestTheEventFeedClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 	next := resolvedThrough(t, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
 
 	person.ended.Store(true)
-	closesAtTheNextLookup(t, fake, next, logins, "the event feed's socket", client.ended, func() string { return fmt.Sprint(client.err) }, func() {
+	closesAtTheNextLookup(t, fake, next, logins, "the event feed's socket", liveSocketOpen(client), func() {
 		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
 			t.Fatalf("the event feed's socket closed with %d %q once its person stopped resolving, want 1008", closed.Code, closed.Text)
 		}
@@ -121,7 +120,7 @@ func TestAgentStreamClosesOnceItsViewerNoLongerResolves(t *testing.T) {
 	next := resolvedThrough(t, fake, opened.Add(lookupCheck), 1, lookupCheck, logins)
 
 	person.ended.Store(true)
-	closesAtTheNextLookup(t, fake, next, logins, "the agent view's socket", client.ended, func() string { return fmt.Sprint(client.err) }, func() {
+	closesAtTheNextLookup(t, fake, next, logins, "the agent view's socket", liveSocketOpen(client), func() {
 		if closed := client.closeError(t); closed.Code != gws.ClosePolicyViolation {
 			t.Fatalf("the agent view's socket closed with %d %q once its viewer stopped resolving, want 1008", closed.Code, closed.Text)
 		}
@@ -166,11 +165,9 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 			}
 
 			end(t, rig)
-			closesAtTheNextLookup(t, fake, next, rig.logins, "the document socket", peer.connection().Ended,
-				func() string { return fmt.Sprintf("close frame %d", peer.connection().CloseFrame()) },
-				func() {
-					testwait.Receive(t, "the document socket's close at the first heartbeat after its person's session ended", peer.connection().Ended)
-				})
+			closesAtTheNextLookup(t, fake, next, rig.logins, "the document socket", documentSocketOpen(peer), func() {
+				testwait.Receive(t, "the document socket's close at the first check after its person's session ended", peer.connection().Ended)
+			})
 			if generation, _, err := rig.sessions.CurrentSessionGeneration(context.Background(), rig.email); err != nil || generation != rig.generation+1 {
 				t.Fatalf("session generation after the session ended = %d (%v), want %d", generation, err, rig.generation+1)
 			}

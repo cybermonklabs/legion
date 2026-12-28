@@ -118,7 +118,8 @@ Each patch under `scripts/e2e/testdata/issue-create-receiver-*.patch` changes on
 The script restores that copy before applying the next patch.
 A control must fail the actual real-process test at its named assertion and retain the unrelated public-project read.
 A build failure, missing assertion, skip or harness error does not count.
-A pull request that changes a patch, this driver or the code a patch applies to applies and builds that patch in the build graph, with no run ([control patches](control-patches.md)).
+Only `backfill`, `pod-name` and `unknown-off` have a build-graph test: a pull request that changes one of their patches, this driver or the code a patch applies to applies and builds that patch, with no run ([control patches](control-patches.md)).
+Only the drivers apply the other patches, when they run.
 
 | Patch | Required failed assertion |
 | --- | --- |

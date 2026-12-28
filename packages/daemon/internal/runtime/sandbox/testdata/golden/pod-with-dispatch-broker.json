@@ -50,6 +50,7 @@
     "LEGION_STATE_DIR": "/var/run/legion/state",
     "LEGION_TREE": "LEGION-208",
     "LEGION_WORKSPACE": "/legion/workspaces/sjawhar/legion-smoke/legion-208",
+    "OMP_SESSION_EXCLUSIVE": "1",
     "OMP_SESSION_SQL_DSN_FILE": "/var/run/legion/providers/OMP_SESSION_SQL_DSN",
     "OMP_SESSION_STORAGE": "sql",
     "OTEL_RESOURCE_ATTRIBUTES": "legion.issue=LEGION-208,legion.role=tester",

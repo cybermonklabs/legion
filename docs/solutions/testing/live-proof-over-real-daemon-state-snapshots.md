@@ -80,8 +80,8 @@ happened to land inside the incident window. Two consequences for the plan:
 
 ## 3. Driver shape that worked
 
-The full driver is quoted verbatim in the plan for this issue,
-`docs/plans/2026-09-12-resync-queued-root-anomaly.md`, Task 2 Step 2. The parts that generalize:
+The full driver is quoted verbatim in [the plan for this issue](https://github.com/cybermonklabs/legion/blob/f59dc1e24506816aba29b447e6a9e231f7a5f0c1/docs/plans/2026-09-12-resync-queued-root-anomaly.md),
+Task 2 Step 2. The parts that generalize:
 
 - **One driver, two modules.** The module under test is selected at runtime from argv, so the same
   driver runs the pre-fix and the fixed `runResync`. The pre-fix module comes from history:
@@ -118,7 +118,7 @@ before implementation costs the planner one extra hour and saves every later pha
 
 ## Related
 
-- `docs/plans/2026-09-12-resync-queued-root-anomaly.md` Task 2: the driver, verbatim, and the
+- [The plan](https://github.com/cybermonklabs/legion/blob/f59dc1e24506816aba29b447e6a9e231f7a5f0c1/docs/plans/2026-09-12-resync-queued-root-anomaly.md), Task 2: the driver, verbatim, and the
   step-by-step staging and negative-control commands.
 - `docs/solutions/testing/race-regression-tests-that-fail-before-the-fix.md`: the unit-test half
   of the same discipline, proving the pre-fix failure mechanically and recording which assertion

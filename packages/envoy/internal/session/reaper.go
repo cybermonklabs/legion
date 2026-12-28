@@ -12,7 +12,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -220,7 +219,8 @@ func (reaper SessionReaper) storedAfterLastSeen(ctx context.Context, sessionID s
 	if reaper.Client == nil || stream.LastSeq == 0 || lastSeen <= 0 {
 		return 0, false
 	}
-	for _, subject := range contracts.TopicForms(contracts.LegacyAgentSubject(sessionID)) {
+	ctx = bus.WithStoredReadOwner(ctx, bus.AgentReadOwner, sessionID)
+	for _, subject := range bus.SessionOwnSubjects(sessionID) {
 		stored, partial := reaper.storedOnAfter(ctx, subject, lastSeen, stream, readsEnd)
 		count += stored
 		if partial {

@@ -26,7 +26,7 @@ var logLine = regexp.MustCompile(`time=\d{4}-\d\d-\d\dT[^\n]*\n`)
 
 func collections(output string) ([]collection, error) {
 	var found []collection
-	for _, match := range gctraceLine.FindAllStringSubmatch(logLine.ReplaceAllString(output, ""), -1) {
+	for _, match := range gctraceLine.FindAllStringSubmatch(collectedLine.ReplaceAllString(logLine.ReplaceAllString(output, ""), ""), -1) {
 		number, err := strconv.Atoi(match[1])
 		if err != nil {
 			return nil, fmt.Errorf("read collection %q: %w", match[1], err)
@@ -45,7 +45,7 @@ func (p *memoryServer) tryLiveHeapAboveIdle(during func() error) (int64, error) 
 		return 0, err
 	}
 	opened := time.Now()
-	idle, beforeIdleMarker, err := p.tryCollect()
+	idle, asked, reported, err := p.tryCollect()
 	if err != nil {
 		return 0, err
 	}
@@ -53,18 +53,17 @@ func (p *memoryServer) tryLiveHeapAboveIdle(during func() error) (int64, error) 
 		return 0, fmt.Errorf("the idle heap was read at GOGC=%d, want %d", idle.gcPercent, liveHeapGCPercent)
 	}
 	operationErr := during()
-	last, _, err := p.tryCollect()
+	last, _, _, err := p.tryCollect()
 	if err != nil {
 		return 0, errors.Join(operationErr, err)
 	}
 	if last.gcPercent != liveHeapGCPercent {
 		return 0, errors.Join(operationErr, fmt.Errorf("the final heap was read at GOGC=%d, want %d", last.gcPercent, liveHeapGCPercent))
 	}
-	window := p.outputFrom(beforeIdleMarker)
-	if err := noBlockIndexPass(window, opened); err != nil {
+	if err := noBlockIndexPass(p.outputFrom(reported), opened); err != nil {
 		return 0, errors.Join(operationErr, err)
 	}
-	held, err := liveHeapFromTrace(idle, last, window)
+	held, err := liveHeapFromTrace(idle, last, p.outputFrom(asked))
 	return held, errors.Join(operationErr, err)
 }
 

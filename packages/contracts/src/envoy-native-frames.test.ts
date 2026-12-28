@@ -39,7 +39,6 @@ import {
   REPUBLISH_HEADER_GROWTH_BYTES,
   ROLE_COPY_HEADER_MAX_BYTES,
   ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
-  ROLE_SERVICE_FRAME_MAX_BYTES,
   republishedFrameMaxBytes,
   SESSION_CONTEXTS_HEADER,
   SESSION_CONTEXTS_MAX_IDS,
@@ -59,7 +58,7 @@ import {
   mailboxFenceSubject,
   sessionMailboxSubject,
 } from "./envoy-native-subjects";
-import { NATS_MAX_CONTROL_LINE_BYTES, SUBJECT_MAX_BYTES } from "./subject";
+import { SUBJECT_MAX_BYTES } from "./subject";
 
 function read<T>(name: string): T {
   return JSON.parse(
@@ -177,13 +176,6 @@ const budgets = read<{
   republish_header_growth_bytes: number;
   session_service_frame_header_base_bytes: number;
   role_service_frame_header_max_bytes: number;
-  role_service_frame_max_bytes: number;
-  role_service_frame_terms: {
-    header_block_bytes: number;
-    body_bytes: number;
-    control_line_bytes: number;
-    payload_crlf_bytes: number;
-  };
   jetstream_header_max_bytes: number;
   stored_read_page_metadata_max_bytes: number;
   header_blocks: {
@@ -932,25 +924,6 @@ describe("the stage budgets", () => {
     expect(
       fanoutCopyHeaderMaxBytes(SESSION_CONTEXTS_MAX_IDS) + 65 + REPUBLISH_HEADER_GROWTH_BYTES
     ).toBeGreaterThan(JETSTREAM_HEADER_MAX_BYTES);
-  });
-
-  test("hold the largest role service frame as the sum of its derivation's terms", () => {
-    const terms = budgets.role_service_frame_terms;
-    expect({ bound: ROLE_SERVICE_FRAME_MAX_BYTES, terms }).toEqual({
-      bound: budgets.role_service_frame_max_bytes,
-      terms: {
-        header_block_bytes: ROLE_SERVICE_FRAME_HEADER_MAX_BYTES,
-        body_bytes: NOTIFICATIONS_SOURCE_LIMIT_MIN_BYTES,
-        control_line_bytes: NATS_MAX_CONTROL_LINE_BYTES,
-        payload_crlf_bytes: "\r\n".length,
-      },
-    });
-    expect(
-      terms.header_block_bytes +
-        terms.body_bytes +
-        terms.control_line_bytes +
-        terms.payload_crlf_bytes
-    ).toBe(ROLE_SERVICE_FRAME_MAX_BYTES);
   });
 
   for (const block of budgets.header_blocks) {

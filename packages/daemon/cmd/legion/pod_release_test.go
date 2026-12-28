@@ -148,3 +148,20 @@ func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 		t.Fatalf("pod-release-records after a later read printed\n%s\nwant\n%s", out, again)
 	}
 }
+
+func TestPodReleaseRecordsPrintAControllerNoticeOnlyWhereOneExists(t *testing.T) {
+	t.Parallel()
+	const answer = `{"observations":[` +
+		`{"podUid":"pod-newer","operation":"idle_release","architectNotice":{"outboxId":41,"queued":true}},` +
+		`{"podUid":"pod-older","operation":"update_round","architectNotice":{"outboxId":7,"queued":true},` +
+		`"controllerNotice":{"outboxId":8,"queued":true}}],"confirmations":[]}`
+	var output strings.Builder
+	if err := podReleaseRecordsPrinter(podReleaseIssue)(&output, []byte(answer)); err != nil {
+		t.Fatalf("print workspace history: %v", err)
+	}
+	got := output.String()
+	if strings.Count(got, "controller's notice") != 1 || !strings.Contains(got, "controller's notice (row 8): queued") ||
+		!strings.Contains(got, "architect's notice (row 41): queued") {
+		t.Fatalf("workspace history printed:\n%s\nwant a controller notice for row 8 only, and the newer architect's row 41", got)
+	}
+}

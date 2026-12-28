@@ -263,6 +263,8 @@ export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
     component: "component",
     issue: "issue",
     message: "message",
+    person: "person",
+    role: "role",
     session: "agent",
   },
   what_references: "What references this row",

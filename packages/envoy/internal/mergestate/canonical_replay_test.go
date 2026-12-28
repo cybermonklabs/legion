@@ -40,7 +40,7 @@ func TestMergeStateCanonicalDiscoveryAgreesWithTheModel(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		t.Run("extra-model-trace", func(t *testing.T) { replayCanonicalTrace(t, trace) })
+		replayCanonicalTrace(t, trace)
 	}
 }
 

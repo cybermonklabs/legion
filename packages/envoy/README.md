@@ -91,14 +91,17 @@ go test -timeout 20m ./...
 go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
-go run ./cmd/dispatch-modules lint
+bazel test //packages/envoy/checks/subject-order:subject_order_test
 bash scripts/code-rules-vet.sh
 ```
 
+The tests that run the query files of `docs/queries`, those of `internal/linequery` among them, use the DuckDB command-line program that `bazel/tools/pins.yaml` pins in its `duckdb` row (`duckdb-aarch64` on arm64).
+Set `DUCKDB` to that program's absolute path, or `go test ./...` fails there: such a test never skips.
+Take the program from the row's `primary` tarball and check its sha256 against the row's `digest`; under Bazel, `//bazel/tools:duckdb` declares the same file and the test's env sets `DUCKDB`.
+
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
-`go run ./cmd/dispatch-modules lint` checks the separate module-order rules.
-It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release.
-Pass `--exact` after changing inputs that can affect the output of `write`.
+`checks/subject-order/depguard.yml` holds the order of Dispatch's subjects, the wire families' imports, lib's, and the independent evaluation's, which golangci-lint's depguard checks over every tree of Dispatch's code, generated files included.
+CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
@@ -140,7 +143,7 @@ GitHub CI runs affected small Bazel tests. The merge bot runs the full Bazel sui
 
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
 `bazel test //packages/envoy/internal/smoke:smoke_test` runs the packaged listener and infrastructure tool against a declared JetStream service on loopback without Docker.
-The intake receiver checks its image archive on both Linux architectures. On amd64 the test also starts the packaged receiver and checks help, readiness and a signed delivery.
+An amd64 Linux host checks the intake receiver's image archives for amd64 and arm64. The amd64 test also starts the packaged receiver and checks help, readiness and a signed delivery.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in `pmdoc/gen`: they need `bun` and a `bun install` at the repository root.
 Without `bun` they skip, except where `CI` is set, where they fail.
@@ -327,6 +330,53 @@ Each run writes these tables:
 - `events.git_base_commits` records each new first-parent commit of the default branch: each one after the last `ok` run's tip, or on the first run each one committed at or after `backfill_from`.
   A row holds the commit's committer time, the pull request its subject names as `(#N)` or `Merge pull request #N` (0 for none), and the files it changed.
 
+- `events.git_merge_proofs` records the proof files that each of those new first-parent commits changed, in the repositories whose name starts `linux-exp-` alone.
+  A proof file is named exactly `Proof.lean`, at any depth, outside `LinuxProof/`.
+  The job compares the commit with its first parent, pairs renames over the whole difference with no limit on its size (`git diff-tree -M -l0`), and then keeps each entry whose old or new path is a proof file.
+  An entry in `files` holds both paths (`''` for a side that does not exist), the status (`added`, `modified`, `deleted` or `renamed`), and `before_count` and `after_count`: the `sorry` and `admit` tokens in the file at the first parent and at the commit, counted in Lean code, not in comments, strings or longer names.
+  The code inside the braces of an interpolated string, such as `s!"{sorry}"`, counts, and a string nested in it does not. Names end where Lean's own identifiers end, so `sorry℘`, `«sorry»` and the field `(f x).sorry` are not tokens.
+  Some of Lean's forms, such as `throwError` and `throwErrorAt`, interpolate their message string with no prefix on it. The job counts such a message only when it follows on the same line, right after the form's arguments, each an identifier that is not itself such a form. No line's end may stand between the form and the message, not even inside a name such as `«a b»`.
+  When anything else comes before the message, such as a line's end, a string or another form, the job cannot tell which string is the message. From there to the end of the file, a string with no prefix that holds a `{` leaves the file without a count, whatever clear message comes in between. The same holds for the code in a string's braces.
+  The text of an escaped name such as `«x] sorry»` is never read as code. A name that is left open leaves the file without a count.
+  In `(f x).sorry` the dot names a field, but a dot with a space, an operator or an opening bracket before it, as in `by .sorry`, can be a tactic's bullet or a constructor's name. The job cannot tell which, so that also leaves the file without a count. `. sorry` and `· sorry` count.
+  Lean also reads `sorry` as a name where its grammar takes a raw identifier: a constructor (`| sorry : T`, with or without modifiers and attributes before the name), an attribute to remove (`attribute [-sorry]`), a field (`(f x).sorry`, `x |>.sorry`), a name after a dot (`.sorry`), and the text of a documentation comment. Fields and documentation are not counted. A `|` also starts a match arm and a tactic's alternative, so a `sorry` right after a `|`, after a declaration's modifiers or attributes, or after a `-` that starts a list's item leaves the file without a count. `| x => sorry` and `x - sorry` count. The same holds in those places for a word that decides how the next one is read, such as `by` or `throwError`: in `| by admit : T` the constructor is named `by` and `admit` is its binder. A file that uses `raw⟦ … ⟧` or `html%{ … }` has no count either.
+  Lean reserves `sorry` but not `admit`, which is a placeholder only as a tactic and a plain identifier anywhere else. It counts right after `by` or `<;>`. In any other place, such as a later line of a tactic block, it leaves the file without a count.
+  Syntax that a file declares or imports can also read `sorry` as a name or as text. So the job follows the file's imports through the repository's tree at the side's commit, with git objects alone, and a side has a count only when all of these hold:
+  - **Toolchain:** `lean-toolchain` names a toolchain that the job's audit covers. `leantoolchain.txt` lists the modules it has under `Init`, `Lean`, `Std` and `Lake`. Such a name that is not on the list is an import like any other. If the repository or a package has a file for a module on the list, every file of the commit is without a count.
+  - **Imports:** the file's header is a list of plain `import` lines, and each module it reaches is in the tree, in the one source directory that the root's or a `path` package's lakefile gives it, or is the toolchain's. A module that is missing or ambiguous, a `git` package, and a manifest or lakefile that the job cannot parse leave the file without a count.
+  - **Packages outside the tree:** a `path` package whose directory is not in the tree is known only by an audit of it. `leanpackages.txt` holds the audit of the three packages that `vendor/fetch-packages.sh` fetches by commit. It counts only while that script and `lake-manifest.json` are the exact blobs that were audited. Any other blob leaves every file of the commit without a count.
+  - **Grammars:** neither the file nor a module it reaches declares a grammar that takes a `rawIdent` or reads its own text, or one that the job cannot tell. The job reads each `syntax`, `macro`, `elab`, `notation`, `infix`, `prefix`, `postfix` and `binder_predicate`, and leaves the file without a count for a `rawIdent`, for a parser written in Lean (below), for a declaration that a macro builds, and for a token that would change how the rest of a line is read, such as `"by"` or one with `--` or a quote in it. A name in `«…»` is read as Lean reads it, so `Lean.Parser.«rawIdent»` is `rawIdent`, and `«sorry»` is a name and no placeholder.
+  - **Parsers written in Lean:** neither the file nor a module it reaches names what such a parser is made of, in any place of its code: a type, an expression, an `open`, an `export`, an `abbrev` or a quoted name. That is `Lean.Parser.Parser` and the names in `leanparsers.txt`: the parser types, the functions that read text, such as `identFnAux` and `takeWhileFn`, and the functions that take or give a parser, such as `withAntiquot`. The same holds for `leading_parser`, for an attribute such as `@[term_parser]`, for a call that registers a parser, for a record that replaces another's `fn`, for `open private` and `export private`, which reach a parser that Lean keeps private, and for a macro that opens `Lean` or `Lean.Parser` where it is used. `Parser`, `many` and other plain words count only as Lean's: as `Lean.Parser.many`, or in a file that has opened `Lean` or `Lean.Parser`. The name of a syntax kind, as in `` ``Lean.Parser.Term.hole `` or `@[tactic Lean.Parser.Tactic.exact]`, and a part of a `syntax` declaration, such as `many1(ident)`, are no such name. Neither is a module's name in an `import`.
+  - **Rewriting:** neither the file nor a module it reaches holds code that can rewrite the placeholder, such as ``macro_rules | `(tactic| sorry) => `(tactic| rfl)``. The job runs no Lean, so it does not know what such code makes of a placeholder, only that it can rewrite it. The code is a syntax quotation of any form (below) that holds `sorry` or `admit` at any depth, or a name of a syntax kind that Lean gives them: `Lean.Parser.Term.sorry`, `Lean.Parser.Tactic.tacticSorry`, `Lean.Parser.Tactic.tacticAdmit`, `Lean.Parser.Tactic.Grind.sorry` and `Lean.Parser.Tactic.Grind.grindAdmit`, whole or by their last parts, as in `@[term_elab «sorry»]`, and with one or two backticks too, as in ``` mkNode ``Lean.Parser.Term.sorry ```. Only the side of a merge that reaches such code is without a count. The row keeps the merge and the other side's count, and the job's log gives the module and the reason.
+    A quotation is any number of backticks and a `(`, up to the `)` that closes it, whether Lean's grammar takes that form or not. These are the forms that the audited toolchain, theorem-labs/lean4 at 2a14131a, defines:
+
+    | Form | Holds | Defined at, under `src/` |
+    | --- | --- | --- |
+    | `` `(…) `` | a term | `Lean/Parser/Command.lean:20`, `Term.quot` |
+    | ``` ``(…) ``` | a term whose names are checked where it is written | `Lean/Parser/Command.lean:22`, `Term.precheckedQuot` |
+    | `` `(…) `` | commands | `Lean/Parser/Command.lean:50`, `Command.quot` |
+    | `` `(tactic\| …) `` | a tactic, or several | `Lean/Parser/Term.lean:1259` and `:1261`, `Tactic.quot` and `Tactic.quotSeq` |
+    | `` `(p\| …) `` | what the category or parser `p` reads, such as `command`, `level`, `doElem`, `stx`, `conv` or `tacticSeq` | `Lean/Parser/Term.lean:1164`, `Term.dynamicQuot` |
+    | `` `(c\| …) `` | what the category `c` reads, for each `declare_syntax_cat c` | `Lean/Elab/Syntax.lean:293`, `declareSyntaxCatQuotParser` |
+
+    The toolchain's other grammars that start with a backtick hold names alone: `` `x `` and ``` ``x ``` (`Lean/Parser/Term.lean:533` and `:540`), and Lake's `` `+x `` and `` `@x `` (`lake/Lake/DSL/Syntax.lean:427` and `:432`).
+  - **Interpolated strings:** a module can declare a form that interpolates its string, as `syntax "note " interpolatedStr(term) : term` does. That cannot read `sorry` as a name, so it leaves without a count only a file whose code holds the word that starts the form. Where the job cannot tell that word exactly, every file that reaches the module has no count.
+
+  To audit other packages or commits, run `vendor/fetch-packages.sh` in a checkout and then `event-jobs audit-lean-packages <checkout>`, after you update the blobs in `leanpackages.go`. Put what it prints below the header of `leanpackages.txt`, and read by hand each module it marks `raw`. Do the same after any change to `lean*.go`, `leanparsers.txt` or `leantoolchain.txt`: the first line it prints is a digest of those files and of the lines after it, and a test fails when either has changed. For another toolchain, replace `leantoolchain.txt` by the command in its header and `leanparsers.txt` by the names that its own header describes, and compare its uses of `rawIdent` and of raw-text parsers, its forms of quotation and its syntax kinds for `sorry` and `admit` with the audited one's.
+
+  The row's `first_parent` names the commit the `before_count` values were read at, and is empty for a commit with no parent.
+  A count is null, not 0, where the file does not exist on that side. It is also null where the job cannot read the file or cannot count it with certainty, and then the entry's `complete` is 0.
+  The row's `evidence` is `no_proof_path` for a commit that changes no proof file, `complete`, or `incomplete`: an entry is not complete, or git cannot compare the commit with its first parent, as for a commit with no parent. An `incomplete` row can hold no entries, so an empty `files` does not mean that no proof file changed.
+  `pr` and `merged_at` come from the stored `pr` items with action `closed` and `merged` true whose repository ID is the one the repository's newest stored item names, `repository_id`, and whose merge commit is this commit.
+  `pr_state` says what the stored closes give the commit, and `pr` and `merged_at` are null unless it is `matched`:
+  - `matched`: exactly one pull request was closed as merged on this commit, and on no other.
+  - `none`: no such close is stored.
+  - `conflict`: the closes contradict each other. One pull request was closed on more than one commit, with or without a merge time, and then each of those commits is a conflict; or two pull requests name the commit; or one pull request's closes give different times. A row once written as `conflict` stays `conflict`, whatever the store holds later.
+
+  In a `matched` row, `merged_at` is null when no close of the pull request on this commit carries a merge time. A time comes only from a close on the same commit, and no other time replaces it.
+  Each run joins the stored rows again, taking the pull request that a row holds as one more close, and writes a row again when the answer changes. So a close that the store came to hold after the commit's run still names its pull request, a second commit turns the first commit's row into a conflict, and a row keeps its pull request and time when the store no longer holds the item.
+  When the repository's ID changes, a row that names a pull request of the earlier ID is written again under the new one, with the pull request that the new ID's closes give, or `none`.
+
 - `events.git_merges` records each merge commit on a pull request head's first-parent chain down to its merge base with the default branch.
   For a head that the default branch already holds, the merge base is taken with the first parent of the first-parent commit that landed it, so a pull request that landed by its own merge commit, or through another's, keeps its forward merges.
   A row holds the second parent, whether that parent is on the default branch (`git merge-base --is-ancestor`), and whether a merge of the two parents conflicts and in which files (`git merge-tree --write-tree --name-only`).
@@ -401,6 +451,71 @@ The deployment constraints and address-limit caveat below remain outside those c
 A third holder is refused with status 409 and, where the caller may see it, the holder's session ID, with the `holder_epoch` of that holder's claim where the claim carries one.
 `POST /v1/roles/set` refuses `if_holder_session_id`, so the separate route lets a client identify an older listener that cannot enforce the condition.
 
+## Recovering a session whose registration key is lost
+
+A registration that presents a key the known-session record does not hold is refused `403 changing the registration principal requires its current key, its current proof, or a token of the person it names`.
+A session restored on another machine of the person whose own principal recorded the key registers again with no proof, and needs none of this.
+
+A record whose key a `named:` principal recorded is the case that needs an operator.
+That principal is what a project entry's token writes, and a machine configured to act for a project and a person writes the same string, so the listener cannot tell the two apart and keeps the key against both.
+The person's own token is therefore refused, and a session restored from a build that stored no proof has none to present.
+
+Recovery is an operator action, not a step the refused caller takes: the refusal establishes that a caller presented no key and no proof, and nothing in it establishes who owns the session.
+So the owner asks an operator, and the operator decides.
+
+Before deleting anything, establish two things: that the person asking owns the name, and that you can keep every other eligible registration out for the whole window below.
+The broker holds the session name against a principal of its own, with an expiry, and this delete touches neither: read both with `select principal, expires_at from oauth_session_bindings where session = '<session-id>'` against the broker's database.
+Go on only where that row is still live, `expires_at` in the future, **and** its principal is the person asking (`person:<login>`, or a `named:` or `consented:` principal of that login).
+An expired row names its last holder and holds nothing: `bindSession` lets any principal take a row whose `expires_at` has passed (`internal/cipher/oauthstore/session_bindings.go`), so a matching principal on an expired row is no evidence of ownership.
+Then stop every process that registers that id except the one being restored, the old machine's session among them: a client that is still retrying is eligible to register, and the delete gives it the same opening it gives the owner.
+
+The recovery is one command, run by an operator whose NATS user reaches the hub's `envoy_known_sessions` bucket:
+
+```sh
+nats kv del envoy_known_sessions <session-id>
+```
+
+The session's next registration then records its new key and returns a fresh proof, and rebuilds the record's topics and scope from that registration.
+Delete the record; never write one by hand, since nothing verifies that a written copy is the session's last registration.
+
+The delete removes the listener's key binding alone.
+The broker's own hold on the name stays, and the listener does not read it, so from the delete until the readback below agrees **any** caller whose broker token names that session id may take the key: the owner's restored process, the old machine still retrying, and a pod or box of another principal whose token names the id.
+A member's promotion leaves the session's old token and its new one both live, so either can register.
+Nothing in the code fences that window, and the first registration to land does not close it: a later registration of the same person takes the key again with no proof, and a different eligible caller that lands first leaves the owner refused `403`.
+So this reset belongs to an operator who can establish exclusive registration of that session id and hold it from the delete until the readback agrees.
+An operator who cannot establish that deletes nothing: the session waits for a recovery that fences the window.
+
+Then check what the bucket's **leader** holds, which is the only authority on what landed.
+`nats req` answers with the JetStream envelope rather than the record, and the record is base64 in `.message.data`, so decode it:
+
+```sh
+nats req --raw '$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions' \
+  '{"last_by_subj":"$KV.envoy_known_sessions.<session-id>"}' |
+  jq 'if .error.err_code == 10037 then {state:"no_record"}
+      elif .error then error(.error.description // "leader read failed")
+      elif .message.data then .message.data | @base64d | fromjson | {principal, key_thumbprint}
+      elif ((.message.hdrs // "") | @base64d | contains("KV-Operation: DEL\r\n")) then {state:"deleted_wait_for_registration"}
+      else error("leader reply has no registration record") end'
+```
+
+Judge nothing by the exit status: the CLI exits 0 on a leader reply that carries an error, `no message found` (`err_code` 10037) among them, so a shell that tests `$?` reads "this session has no record" as success.
+The branches above are the check.
+
+Read the leader, not `nats kv get`: that sends a direct get, which a copy that is behind answers, so it can still show the key from before the recovery after the recovery has landed.
+`internal/bus/kv_leader_read_test.go` holds the two apart, `Get` to the direct get and `GetFromLeader` to this stream message get, and says why: "a copy that is behind answers one".
+Where `nats kv get` is used for anything here it needs `--raw`, since without it the CLI prints `Showing first 120 bytes of <size>, use --raw for full data` and stops before both fields; it is still a direct get, so it decides nothing.
+
+`{"principal": ..., "key_thumbprint": ...}` is the answer to judge: `principal` must be the owner's and `key_thumbprint` the key the restored process now holds, and that process has the `registration_proof` its registration answered.
+`no_record` and `deleted_wait_for_registration` are neither success nor a taken window: the delete landed and the restored process has not registered yet.
+Hold the isolation, let it register, and read again; send no further delete for either.
+A recovery writes no `listener re-keyed a session's registration` line: that line records a key **replaced** on a record that held one, and this path leaves no record to replace.
+
+A record that names another principal or another key ends the procedure: stop, and delete nothing more.
+Never answer such a reading with another delete.
+Exclusivity was established before the first one, so this means either that assumption broke or this read came before the restored registration, and a delete on the second case throws away the key the owner has just restored.
+Wait for the restored process's next registration and read the leader again.
+Only where the leader then still names another principal is the window taken: find that process, stop it, and start this procedure again from the holder check.
+
 ## Private projects on a shared listener
 
 Every listener that is not an edge listener holds a request made with a broker token to the private projects that token names (`cmd/listener/private_projects.go`).
@@ -458,7 +573,11 @@ A token sees no private project unless it names it, whatever its project scope.
 - **Frames**: the relay acknowledges undelivered each frame of a private project to a session whose registration entry says a broker token registered it that does not name the project, counted in `envoy_private_frames_withheld_total{reason="private_project_not_named"}`, so a topic stored before the project became private, a wildcard among them, and a role claimed then, stop at once (`cmd/listener/private_frames.go`).
   The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, and which a registration refused for a private project's topic narrows, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
   The relay and the send judge a session by the replica's session cache, which the bucket's watcher feeds: a credential another replica writes takes effect on this replica once its cache receives it, and a frame or send judged a moment before that is judged by the credential the cache held.
-  A frame on the session's own agent subject is judged by what its envelope carries: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
+  A frame on the session's own agent subject or on one of its per-session forms is judged by what its envelope carries too: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
+  Both rules read one scope of a copy (`cmd/listener/copy_scope.go`): its session from the subject it is stored on, and its projects from the subject it was first read on, the stored subject or the `Envoy-Origin-Subject` of a listener's forward or keep where the listener trusts it; the private rule names no project of the session's own agent subject, and does name that of its own Dispatch form and of a trusted origin, so a successor's or a role holder's copy keeps its origin's rule.
+  An edge listener's relay socket reads the form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, or a role subject or kept role lane that names a project, from the `Envoy-Scope-Subject` header the relay writes, judges the copy by the socket's own token, and strips every case of that header before its host.
+  A frame whose `Envoy-Scope-Subject` is named twice or in another case, is empty, names no such subject, equals its `Envoy-Subject` or is one no relay writes beside that subject (`bus.RelayFrameCopy`) is answered `done` and counted in `envoy_edge_github_withheld_total{reason="scope_subject"}`, and a gap it marked is owed to the session's next frame.
+  A frame whose `Envoy-Subject` is itself a per-session form is answered the same way, under `reason="shown_form_subject"`.
   For `child.added`, `child.removed`, and `child.status` events, the listener also checks the project named by `child_key`.
   The edge requires the token to list that project. The shared listener applies its private-project rule to it.
   Both listeners remove issue relationships the session cannot read from delivered `issue.*` events.
@@ -473,6 +592,9 @@ A token sees no private project unless it names it, whatever its project scope.
   Any other such payload is one no read can place.
   A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.
   While the list cannot be read, a frame of any project the token does not name, and one the readers cannot place, is given back to the consumer unacknowledged and uncounted, and judged again at its redelivery.
+  A message stored on the broker's lane or the notice lane reaches its session only under its writer's id, judged by its raw header block as stored and before the private rule, on every listener: the relay and the durable path acknowledge every other undelivered, the takeover pass copies none, and an edge relay socket answers a notice of one done, each counted in `envoy_lane_messages_refused_total{reason, path}`, `reason` one of `lane_header_block`, `lane_direct_get` and `lane_message_id`, and `path` one of `relay`, `durable`, `handover` and `socket_notice` (`internal/bus/lane_rule.go`, `cmd/listener/lane_rule.go`).
+  The relay and the durable path read a lane message again by its sequence for that block, and give back one whose read fails to be judged at its redelivery.
+  That failure counts no lane refusal; the durable path counts its NAK as a delivery retry.
 
 - **Unknown scope**: a session entry an earlier build wrote naming no project carries no record of its credential, so it may be a broker token's of no project or a service's, and a known-session record an earlier build wrote names no scope at all.
   The rule holds such a session as one of a private project the token does not name while any such project exists: it is hidden from reads, sends to it are answered `404`, and a frame of a private project, or one the readers cannot place, is given back to its consumer until its next registration rewrites the entry; with no such project it is served as every session was before the rule.

@@ -148,8 +148,12 @@ export class Supervisor {
     return tracked;
   }
 
-  async run(argv: readonly string[], cwd: string): Promise<void> {
-    const step = this.#spawn(argv.join(" "), argv, cwd, process.env, "inherit");
+  async run(
+    argv: readonly string[],
+    cwd: string,
+    env: NodeJS.ProcessEnv = process.env
+  ): Promise<void> {
+    const step = this.#spawn(argv.join(" "), argv, cwd, env, "inherit");
     step.expectedStop = true;
     const code = await this.untilInterrupted(step.exited);
     const index = this.#children.indexOf(step);

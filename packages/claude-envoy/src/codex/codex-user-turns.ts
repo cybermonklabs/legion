@@ -1,6 +1,7 @@
 import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
+import { lostAnswers } from "@legion/envoy-client/lost-answer"
 import { acceptUserTurn, type UserTurnAcceptance } from "@legion/pi-shared/accept-user-turn"
 import { typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
 import {
@@ -9,8 +10,11 @@ import {
   postThenRecordTake,
   replyWarning,
   routerWrites,
+  type TellSession,
+  takeWithdrawn,
   type UserTurnRouter,
   type UserTurnRouterOptions,
+  withdrawnTurn,
 } from "../user-turn-router"
 import type { UserTurnState } from "../user-turn-state"
 import type { CodexInboxItem } from "./codex-inbox"
@@ -24,15 +28,18 @@ export interface CodexUserTurnOptions {
   readonly ask: (question: string) => Promise<string>
   readonly taken: UserTurnRouterOptions["taken"]
   readonly warn: (text: string) => void
-  readonly managedAcceptance?: ((sessionId: string) => (UserTurnAcceptance & {
-    readonly handoff: (
-      delivery: DispatchDelivery,
-      item: CodexInboxItem & { readonly dispatchMessageId: string },
-    ) => Promise<void>
-  }) | undefined) | undefined
+  readonly tell?: TellSession
+  readonly managedAcceptance?:
+    | ((sessionId: string) =>
+        | (UserTurnAcceptance & {
+            readonly handoff: (
+              delivery: DispatchDelivery,
+              item: CodexInboxItem & { readonly dispatchMessageId: string },
+            ) => Promise<void>
+          })
+        | undefined)
+    | undefined
 }
-
-const ACCEPT_TIMEOUT_MS = 10_000
 
 export const CODEX_COMMAND_REFUSAL =
   "a Codex session runs only the commands typed at its own terminal; nothing was sent"
@@ -40,6 +47,7 @@ export const CODEX_COMMAND_REFUSAL =
 export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTurnRouter {
   const { state, warn } = options
   const writes = routerWrites(options.taken, state, warn)
+  const lost = lostAnswers((notice, sessionId) => options.tell?.(notice, sessionId))
 
   return {
     async prepare(rendered, checkRecipient, startHandoff, frame) {
@@ -52,7 +60,13 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             answerBtw(
               btw,
               options.ask,
-              (target, result) => options.reply(target, result, acceptingSessionId),
+              (target, result) =>
+                lost.watch(
+                  target,
+                  result,
+                  acceptingSessionId,
+                  options.reply(target, result, acceptingSessionId),
+                ),
               warn,
               () => writes.take({ sessionId: acceptingSessionId, messageId: btw.id }),
             )
@@ -63,7 +77,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       const accepted = await acceptUserTurn({
         actorId: acceptingSessionId,
         checkRecipient,
-        dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+        dispatch: options.dispatch,
         frame,
         handle: state.handle,
         handled: state.handled,
@@ -74,12 +88,17 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
             warn(acceptLanded(refusal.delivery.id, refusal.error))
             return
           }
+          if (refusal.reason === "withdrawn") {
+            warn(takeWithdrawn(refusal.delivery.id))
+            return
+          }
           warn(
             `Dispatch message ${refusal.delivery.id} arrives as a card (${refusal.reason === "failed" ? messageFor(refusal.error) : refusal.reason})`,
           )
         },
       })
       if (accepted === undefined) return undefined
+      if (accepted === "withdrawn") return withdrawnTurn(startHandoff)
       const { delivery, turn } = accepted
       if (turn.body.startsWith("/")) {
         return {
@@ -98,6 +117,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
                 () => writes.take({ sessionId: acceptingSessionId, messageId: delivery.id }),
               ).catch((error: unknown) => {
                 warn(replyWarning(delivery.id, error))
+                lost.tell(delivery, { body: said }, acceptingSessionId, error)
               })
             }
           },
@@ -106,6 +126,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       const item = {
         content: turn.body,
         dispatchMessageId: turn.messageId,
+        dispatchAttempt: delivery.attempt,
         take: { sessionId: acceptingSessionId, messageId: turn.messageId },
         ...(rendered.envelope?.event_id === undefined
           ? {}

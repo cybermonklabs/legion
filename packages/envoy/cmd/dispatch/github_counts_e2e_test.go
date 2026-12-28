@@ -1,5 +1,3 @@
-//go:build e2e
-
 package main
 
 import (
@@ -29,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -154,9 +153,7 @@ func (s *e2eServer) dispatchCommand(t *testing.T, token string, args ...string) 
 		t.Fatal(err)
 	}
 	connect := s.serveConnect(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, bun, append([]string{cli}, args...)...)
+	cmd := exec.CommandContext(testwait.Context(t), bun, append([]string{cli}, args...)...)
 	cmd.Dir = home
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "XDG_CONFIG_HOME=" + home, "TMPDIR=" + home,
@@ -231,7 +228,7 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 	fake := githubtest.Serve(t, githubtest.Spec{Handle: github.serve})
 	settings := rig.settings(rig.atCanonical)
 	maps.Copy(settings, githubAppEnv(t, fake.URL))
-	server := rig.start(t, rig.dispatchBin, settings)
+	server := rig.start(t, settings)
 	var session *http.Cookie
 	const title = "Read by the results read and the GitHub proxy"
 
@@ -390,7 +387,7 @@ func TestGitHubQuotaOnRunningDispatch(t *testing.T) {
 	fake := githubtest.Serve(t, githubtest.Spec{Handle: github.serve})
 	settings := rig.settings(rig.atCanonical)
 	maps.Copy(settings, githubAppEnv(t, fake.URL))
-	server := rig.start(t, rig.dispatchBin, settings)
+	server := rig.start(t, settings)
 	session := server.signIn(t, "a.example.test").cookie
 	if session == nil {
 		t.Fatal("no person signed in")
@@ -465,7 +462,7 @@ func (r *e2eRig) holdsAccountEntry(account, token string, caller *ciphertokentes
 
 func TestGitHubCountsServerListsTheCoveredRepositoriesToAService(t *testing.T) {
 	rig := newE2ERig(t)
-	server := rig.start(t, rig.dispatchBin, rig.settings(rig.atCanonical))
+	server := rig.start(t, rig.settings(rig.atCanonical))
 
 	t.Run("a merged pull request head and a project's default repository stored in the process's database", func(t *testing.T) {
 		server.exec(t, "the project COV and its default repository", `
@@ -507,7 +504,7 @@ const e2eServiceCallerRequired = "403 SERVICE_CALLER_REQUIRED"
 
 func TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson(t *testing.T) {
 	rig := newE2ERig(t)
-	server := rig.start(t, rig.dispatchBin, rig.settings(rig.atCanonical))
+	server := rig.start(t, rig.settings(rig.atCanonical))
 	server.exec(t, "the merged head of "+coveredHeadRepo+"#7", `
 		insert into pull_request_heads (repo, number, head_sha, state) values ($1, 7, $2, 'merged')
 	`, coveredHeadRepo, fmt.Sprintf("%040d", 7))

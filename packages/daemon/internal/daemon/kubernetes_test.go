@@ -803,7 +803,8 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 		},
 		Virtual: &config.VirtualConfig{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: "128Gi", Listing: config.VirtualListingLazy, GitCache: "https://git-cache.example/mirror"},
 	}
-	opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(nil), quietLogger())
+	const label = "example.org/metadata"
+	opts, err := sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(map[string]string{sandbox.MetadataDenialLabelVariable: label}), quietLogger())
 	if err != nil {
 		t.Fatalf("sandboxOptions: %v", err)
 	}
@@ -816,7 +817,7 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 				IdentityProvider: "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster",
 			},
 		},
-		Virtual: &sandbox.Virtual{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: resource.MustParse("128Gi"), LazyListing: true, GitCache: "https://git-cache.example/mirror"},
+		Virtual: &sandbox.Virtual{Issues: []string{"TEST-8"}, Repositories: []string{"acme/widgets"}, DiskSize: resource.MustParse("128Gi"), LazyListing: true, GitCache: "https://git-cache.example/mirror", MetadataDenialLabel: label},
 	}
 	if !reflect.DeepEqual(opts.Sandbox, want) {
 		t.Errorf("Options.Sandbox = %+v, want %+v", opts.Sandbox, want)
@@ -824,6 +825,25 @@ func TestKubernetesSandboxReachesTheSandboxRuntime(t *testing.T) {
 	if opts.Sandbox.Of("TEST-7") != sandbox.SandboxGVisor || opts.Sandbox.Of("TEST-8") != sandbox.SandboxMicroVM {
 		t.Errorf("Options.Sandbox runs TEST-7 in %s and TEST-8 in %s, want the canary in gVisor and every other issue in a microVM",
 			opts.Sandbox.Of("TEST-7"), opts.Sandbox.Of("TEST-8"))
+	}
+
+	k.Sandbox.MicroVM.KeepVolume = false
+	k.Sandbox.MicroVM.BlockWork = &config.BlockWorkConfig{
+		Image:       "registry.example.com/workdisk@sha256:" + strings.Repeat("b", 64),
+		WorkerImage: "registry.example.com/worker@sha256:" + strings.Repeat("c", 64),
+		Issues:      []string{"TEST-9"},
+	}
+	opts, err = sandboxOptions(cfg, k, "test", sandbox.DispatchCredential{}, lookup(map[string]string{sandbox.MetadataDenialLabelVariable: label}), quietLogger())
+	if err != nil {
+		t.Fatalf("sandboxOptions with Block work: %v", err)
+	}
+	wantBlock := &sandbox.BlockWork{
+		Image:       "registry.example.com/workdisk@sha256:" + strings.Repeat("b", 64),
+		WorkerImage: "registry.example.com/worker@sha256:" + strings.Repeat("c", 64),
+		Issues:      []string{"TEST-9"},
+	}
+	if got := opts.Sandbox.MicroVM.BlockWork; !reflect.DeepEqual(got, wantBlock) {
+		t.Errorf("Options.Sandbox.MicroVM.BlockWork = %+v, want %+v", got, wantBlock)
 	}
 
 	k.Sandbox = config.SandboxConfig{}

@@ -82,6 +82,7 @@ func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 }
 
 func TestPrepareTmuxOnlyCopiesTheSharedDispatchBearerForLegacyOrClaude(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		backends       map[claim.Role]runtime.Backend
@@ -121,6 +122,7 @@ func TestPrepareTmuxOnlyCopiesTheSharedDispatchBearerForLegacyOrClaude(t *testin
 }
 
 func TestBrokerOnlyTmuxBootDoesNotReadTheConfiguredSharedDispatchBearer(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig(t)
 	cfg.DispatchURL, cfg.DispatchTokenBroker = "https://dispatch.example", true
 	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "absent-shared-bearer")
