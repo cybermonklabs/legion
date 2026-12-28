@@ -110,6 +110,7 @@ jobs:
             state=lost
             echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
           fi
+          { : >> "$marks"; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
           echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
       - name: github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}
         if: always()
@@ -170,6 +171,7 @@ jobs:
             state=lost
             echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
           fi
+          { : >> "$marks"; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
           echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
       - name: github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}
         if: always()
@@ -231,6 +233,7 @@ jobs:
             state=lost
             echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
           fi
+          { : >> "$marks"; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
           echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
       - name: github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}
         if: always()
@@ -272,6 +275,7 @@ jobs:
             state=lost
             echo "github-rate-refusal lost=marks answer=$GITHUB_RATE_REFUSAL_MARKS_LOST"
           fi
+          { : >> "$marks"; } 2> /dev/null || { state=lost; echo 'github-rate-refusal lost=marks'; }
           echo "receipt=$count $state" >> "$GITHUB_OUTPUT"
       - name: github-rate-refusals ${{ steps.github_rate_refusals.outputs.receipt || 'unknown' }}
         if: always()
