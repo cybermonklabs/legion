@@ -1,9 +1,11 @@
 package daemon
 
 import (
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -11,7 +13,9 @@ import (
 
 // TestTheBootAppliesAPersonsAnswerThatWaitedInDispatch boots the daemon through run over a root that waits on a
 // person's answer to its question, while Dispatch holds the answer that the daemon missed while it was down. No event
-// arrives after the boot, so only the boot can apply the answer: it ends the root's wait.
+// arrives after the boot, so only the boot can apply the answer: it ends the root's wait. Dispatch's task workflow
+// shows the root open, labeled, in progress and eligible, so the admission admits the answered root and its work moves
+// on: the daemon selects the root's default task plan.
 func TestTheBootAppliesAPersonsAnswerThatWaitedInDispatch(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
@@ -20,6 +24,8 @@ func TestTheBootAppliesAPersonsAnswerThatWaitedInDispatch(t *testing.T) {
 	r.caughtUpRoot(key, phase.AwaitingPerson, 1, &record.Awaiting{Ask: "ask-" + key, Since: record.EventMark{Seq: 6}}, 9)
 	r.openQuestion(key, "ask-"+key, 6)
 	r.store(r.askAnswered(key, "ask-"+key, 9, busPerson))
+	r.board.showWorkflow(key, dispatch.WorkflowSnapshot{Issue: key, Project: r.cfg.Project, Revision: 9, Open: true,
+		Labeled: true, Status: "in_progress", Admission: dispatch.WorkflowAdmission{Eligible: true}})
 
 	r.boot()
 	testwait.Eventually(t, "the daemon's boot to end", func() bool { return len(r.lines("legion daemon started", nil)) == 1 })
@@ -31,4 +37,7 @@ func TestTheBootAppliesAPersonsAnswerThatWaitedInDispatch(t *testing.T) {
 	if !r.processedAs(catchUpSource, catchUpMark(key, 1, 9)) {
 		t.Fatalf("processed_events holds no (%s, %s), want the boot's catch-up to have applied the answer", catchUpSource, catchUpMark(key, 1, 9))
 	}
+	testwait.Eventually(t, "the daemon's selection of the answered root's default task plan", func() bool {
+		return slices.ContainsFunc(r.board.taskPlansOf(key), func(plan dispatch.TaskPlanWrite) bool { return plan.Source == "default" })
+	})
 }
