@@ -1,5 +1,5 @@
 {
-  "description": "Whether a session that follows topic is handed a frame on subject. A subject under a kind of GitHub's lane a session gets only by naming it, the CI kind (notifications.github.<owner>.<repo>.ci.>) or GitHub's Event Streams events (notifications.github.<owner>.<repo>.stream.>), is followed only by a topic of GitHub's lane whose fifth token is that kind itself; a * there or before the owner's place, or a > at or before the kind's place, does not reach it, and a topic that names the other kind does not either. The listener's subject index (packages/envoy/internal/store/subject_index_test.go) and the client's follow filter (packages/envoy-client consumer-delivery reaches, through @legion/contracts githubNamedOnlyKind and topicNamesGithubKind) both run these rows.",
+  "description": "Whether a session that follows topic is handed a frame on subject. A subject under a kind of GitHub's lane a session gets only by naming it, the CI kind (notifications.github.<owner>.<repo>.ci.>), GitHub's Event Streams events (notifications.github.<owner>.<repo>.stream.>), a readiness invalidation (notifications.github.<owner>.<repo>.readiness) or a delivery's body copy (notifications.github.<owner>.<repo>.body), is followed only by a topic of GitHub's lane whose fifth token is that kind itself; a * there or before the owner's place, or a > at or before the kind's place, does not reach it, and a topic that names another kind does not either. The listener's subject index (packages/envoy/internal/store/subject_index_test.go) and the client's follow filter (packages/envoy-client consumer-delivery reaches, through @legion/contracts githubNamedOnlyKind and topicNamesGithubKind) both run these rows.",
   "cases": [
     {
       "topic": "notifications.github.acme.widgets.>",
@@ -154,6 +154,81 @@
     {
       "topic": "notifications.dispatch.issue.INFRA.>",
       "subject": "notifications.dispatch.issue.INFRA.INFRA-12.comment.created",
+      "follows": true
+    },
+    {
+      "topic": "notifications.github.acme.widgets.*",
+      "subject": "notifications.github.acme.widgets.repository",
+      "follows": true
+    },
+    {
+      "topic": "notifications.github.acme.widgets.*",
+      "subject": "notifications.github.acme.widgets.body",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.>",
+      "subject": "notifications.github.acme.widgets.body",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.*.*",
+      "subject": "notifications.github.acme.widgets.body",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.>",
+      "subject": "notifications.github.acme.widgets.body",
+      "follows": false
+    },
+    {
+      "topic": "notifications.>",
+      "subject": "notifications.github.acme.widgets.body",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.readiness",
+      "subject": "notifications.github.acme.widgets.body",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.body",
+      "subject": "notifications.github.acme.widgets.body",
+      "follows": true
+    },
+    {
+      "topic": "notifications.github.*.*.body",
+      "subject": "notifications.github.acme.widgets.body",
+      "follows": true
+    },
+    {
+      "topic": "notifications.github.acme.*.body",
+      "subject": "notifications.github.acme.widgets.body",
+      "follows": true
+    },
+    {
+      "topic": "notifications.github.acme.widgets.*",
+      "subject": "notifications.github.acme.widgets.readiness",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.>",
+      "subject": "notifications.github.acme.widgets.readiness",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.body",
+      "subject": "notifications.github.acme.widgets.readiness",
+      "follows": false
+    },
+    {
+      "topic": "notifications.github.acme.widgets.readiness",
+      "subject": "notifications.github.acme.widgets.readiness",
+      "follows": true
+    },
+    {
+      "topic": "notifications.github.*.*.readiness",
+      "subject": "notifications.github.acme.widgets.readiness",
       "follows": true
     }
   ]
