@@ -1707,7 +1707,9 @@ func checkTableAnchorRows(ctx context.Context, tx pgx.Tx, artifactID string, sna
 }
 
 func (s *Service) warmLiveDocument(ctx context.Context, artifactID string) error {
-	err := s.apply(ctx, artifactID, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {})
+	err := s.whileRoomLoads(ctx, artifactID, func() error {
+		return s.srv.Apply(ctx, artifactID, func(_ *crdt.Doc, _ func(func(*crdt.Transaction))) {})
+	})
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return err
 	}
@@ -2151,19 +2153,21 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 	var point roomPoint
 	if !fromStore {
 		var readErr error
-		err = s.apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
-			if s.closeStaleRoom(room, s.instanceOf(live), deletes) {
-				fromStore = true
-				return
-			}
-			if cursor := s.cursorOf(live); cursor != nil && (cursor.heldThrough() != head || cursor.droppedRefusal()) {
-				fromStore = true
-				return
-			}
-			read, point, _, readErr = s.readPoint(room, live)
-			if readErr == nil && point.cursor.droppedRefusal() {
-				read, point, fromStore = nil, roomPoint{}, true
-			}
+		err = s.whileRoomLoads(ctx, room, func() error {
+			return s.srv.Apply(ctx, room, func(live *crdt.Doc, _ func(func(*crdt.Transaction))) {
+				if s.closeStaleRoom(room, s.instanceOf(live), deletes) {
+					fromStore = true
+					return
+				}
+				if cursor := s.cursorOf(live); cursor != nil && (cursor.heldThrough() != head || cursor.droppedRefusal()) {
+					fromStore = true
+					return
+				}
+				read, point, _, readErr = s.readPoint(room, live)
+				if readErr == nil && point.cursor.droppedRefusal() {
+					read, point, fromStore = nil, roomPoint{}, true
+				}
+			})
 		})
 		if readErr != nil {
 			return renderedTree{}, authorCapture{}, readErr

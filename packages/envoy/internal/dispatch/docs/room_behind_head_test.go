@@ -175,7 +175,8 @@ func TestASettlementFromARoomBehindTheHeadCatchesItUpAndTheNextSettlesBoth(t *te
 // closes the room through ygo (CloseRoom), which moves none - finds the room gone (catchUpGone),
 // and no load of the document follows to arm its settlement again: the timer that ran it was its
 // only arming. It stops short (errRoomReplaced), its rollback lets the close finish, and its retry
-// loads the room at the head and settles both processes' text.
+// loads the room at the head and settles both processes' text. It counts as no failure of the
+// document, so its room does not fail though two settlements failed before.
 func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 	t.Parallel()
 	pair := newProcessPair(t)
@@ -189,6 +190,7 @@ func TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain(t *testing.T) {
 		if artifactID != pair.artifactID || !closed.CompareAndSwap(false, true) {
 			return
 		}
+		setSettleFailures(pair.taskA, artifactID, maxSettleFailures-1)
 		go func() { _ = pair.taskA.srv.CloseRoom(artifactID, true) }()
 		if !testwait.Holds(wait, testwait.Poll, func() bool { return pair.taskA.srv.GetDoc(artifactID) != room }) {
 			t.Error("task A's room was never closed")

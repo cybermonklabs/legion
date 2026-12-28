@@ -9,10 +9,11 @@ body: |-
   A transaction that waits for a document to load, for the document's previous writer, for a command
   run's calls or for another store has a limit for that work, 60 or 70 seconds in most places, and
   its session ends only after it. A document load or a write that passes such a limit answers `503`
-  and leaves the document's room open. A document whose room closes while its version is being
-  written no longer loads again under its lock, which held up its writes for up to 60 seconds. A
-  review of a command run's plan that passes its 60 seconds answers `503 TRANSACTION_TIMEOUT`, or
-  `503 TRANSACTION_OUTCOME_UNKNOWN` where its commit had begun.
+  and leaves the document's room open. A document whose room has closed before its version is
+  written no longer loads again under its lock, which held up its writes for up to 60 seconds. It
+  settles again instead, and its room no longer fails for it. A review of a command run's plan that
+  passes its 60 seconds answers `503 TRANSACTION_TIMEOUT`, or `503 TRANSACTION_OUTCOME_UNKNOWN`
+  where its commit had begun.
   `/metrics` counts the sessions that Postgres ended this way in
   `dispatch_db_idle_transaction_sessions_ended_total`, and the server logs each with its pool, its
   backend's process id and its place in the code. Work that its own limit ended logs its place too.

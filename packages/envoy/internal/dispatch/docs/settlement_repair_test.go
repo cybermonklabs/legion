@@ -102,17 +102,25 @@ func TestSettlementWhoseRoomWasReplacedLeavesTheDocumentToTheReplacement(t *test
 		if room != artifactID || !replaced.CompareAndSwap(false, true) {
 			return
 		}
+		setSettleFailures(service, room, maxSettleFailures-1)
 		go func() { _ = service.srv.Server.CloseRoom(room, true) }()
 		if !testwait.Holds(5*time.Second, testwait.Poll, func() bool { return service.srv.GetDoc(room) != held }) {
 			t.Error("the room was never closed")
 		}
 	}
-	settleCurrentGeneration(t, service, artifactID)
+	waitForLandedAppends(t, service, artifactID)
+	service.settle = 20 * time.Millisecond
+	service.scheduleSettle(artifactID)
+	waitFor(t, roomWait(t), "the document whose room closed before its settlement's repair to settle", func() bool {
+		owed, err := settlementPending(context.Background(), service.store.Pool, artifactID)
+		return err == nil && !owed
+	})
 	if !replaced.Load() {
 		t.Fatal("settlement never reached the window between its read and its repair")
 	}
-	service.afterSettleReconcile = nil
-	settleCurrentGeneration(t, service, artifactID)
+	if err := service.roomFailure(artifactID); err != nil {
+		t.Fatalf("the document's room failed: %v", err)
+	}
 
 	want := ":::ask{#ask-block urgency=\"med\" multiple=\"false\" state=\"answered\" answered_by=\"alice\" answered_at=\"" +
 		answer.At.Format(time.RFC3339Nano) + "\" selected=\"[]\"}\nShip it?\n:::\n\nContext after.\n"

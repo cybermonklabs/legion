@@ -238,12 +238,7 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 	restored := make(chan error, 1)
 	go func() { restored <- restoreDocument(context.Background(), database, "DOC-1", artifactID) }()
 	owner := store.IssueOwner("DOC-1")
-	testwait.Until(t, "the restore to wait on DOC-1's owner lock, which the close holds", func() (int, bool) {
-		select {
-		case err := <-restored:
-			t.Fatalf("the restore returned (%v) while the close for the delete was still closing the room: the close let go of the owner's lock it read the mark under", err)
-		default:
-		}
+	waiters := func() int {
 		var waiting int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from pg_locks
@@ -254,9 +249,21 @@ func TestARestoreWaitsForTheCloseOfItsDeletedDocumentsRoom(t *testing.T) {
 		`, owner.LockKey(), int64(store.OwnerLockNamespace)).Scan(&waiting); err != nil {
 			t.Fatalf("read the waiters on DOC-1's owner lock: %v", err)
 		}
+		return waiting
+	}
+	testwait.Until(t, "the restore to wait on DOC-1's owner lock, which the close holds", func() (int, bool) {
+		select {
+		case err := <-restored:
+			t.Fatalf("the restore returned (%v) while the close for the delete was still closing the room: the close let go of the owner's lock it read the mark under", err)
+		default:
+		}
+		waiting := waiters()
 		return waiting, waiting > 0
 	})
 	testwait.Quiet(t, "the restore", restored, 3*bound, "the close sits idle for that long with the owner's lock, past the limit of its session")
+	if waiting := waiters(); waiting != 1 {
+		t.Fatalf("%d transactions wait on DOC-1's owner lock after the close sat idle past the limit of its session, want the restore alone", waiting)
+	}
 	refused, response, err := documentDialer(t).Dial(countedSocketURL(server.URL, artifactID, "1"), http.Header{"X-Dispatch-User": []string{"alice"}})
 	if err == nil {
 		_ = refused.Close()
@@ -293,15 +300,13 @@ func TestACloseThatOutlivesItsLockLeavesTheRestoredDocumentsRoomOpen(t *testing.
 	let := sync.OnceFunc(func() { close(release) })
 	testcleanup.Add(t, let)
 	var park sync.Once
-	counted := service.srv.afterClose
-	service.srv.afterClose = func(room string) {
+	unload := service.srv.OnUnloadDocument
+	service.srv.OnUnloadDocument = func(ctx context.Context, room string) {
 		park.Do(func() {
 			close(parked)
 			<-release
 		})
-		if counted != nil {
-			counted(room)
-		}
+		unload(ctx, room)
 	}
 	closed := make(chan error, 1)
 	go func() { closed <- service.CloseDeletedRoom(context.Background(), artifactID) }()

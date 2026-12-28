@@ -457,11 +457,11 @@
 // A transaction that waits for work outside Postgres ends that work by a limit of its own, and may
 // then sit idle for that limit plus the 15 seconds (store.AllowIdle, store.AllowIdleDuring): 60
 // seconds for the load of a document, for a command run's calls, for the writes under a pull
-// request head's lock, for the merge window's read of a head's CI record and for the close of a
-// deleted document's room, 70 seconds for the document's previous writer, and 5 minutes for a
-// compaction's read. The commands census --store and stored-order compute over what they read, and
-// issue-records writes it out, so they have 5 minutes too. Neither they nor a compaction's read hold
-// a lock that a write waits for.
+// request head's lock, for the merge window's read of a head's CI record and for a deleted
+// document's room to be free to close, 70 seconds for the document's previous writer, and 5 minutes
+// for a compaction's read. The commands census --store and stored-order compute over what they read,
+// and issue-records writes it out, so they have 5 minutes too. Neither they nor a compaction's read
+// hold a lock that a write waits for.
 // Some transactions have a limit of their own in place of the 15 seconds: the streamed list of issues
 // (130 seconds, a setting), a batch of the search items worker (30 seconds), a write under a lease's
 // fence and the two passes over the text of versions (10 seconds each) and the task progress worker
@@ -469,9 +469,10 @@
 //
 // So a frozen process or a cut link still holds up a write for about 15 seconds for each of its
 // sessions that stands ahead in the lock's queue, and for up to 85 seconds for a session that froze
-// while it waited for other work. A batch of the search items worker holds the lock of the search
-// items for 30 seconds, which the fills of the search counts and a search's own drain wait for. A lock
-// that a session holds outside a transaction, such as a document room's, has no limit.
+// while it waited for other work. A batch of the search items worker that froze holds the lock of the
+// search items for about 30 seconds, which the fills of the search counts and a search's own drain
+// wait for. A lock that a session holds outside a transaction, such as a document room's, has no
+// limit.
 //
 // A process that goes on logs "dispatch: Postgres ended a session that sat idle in a transaction
 // past its limit" with the pool, the backend's process id and the place in the code. The log takes the

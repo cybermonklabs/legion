@@ -13,7 +13,6 @@ import (
 	"unsafe"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/crdt"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
@@ -105,13 +104,13 @@ func whileLoading(ctx context.Context, load func() error) error {
 	return nil
 }
 
-// apply is srv.Apply for a caller whose ctx can carry a write's transaction. srv.Apply loads a room that it does not hold.
-func (s *Service) apply(ctx context.Context, room string, use func(*crdt.Doc, func(func(*crdt.Transaction)))) error {
-	run := func() error { return s.srv.Apply(ctx, room, use) }
+// whileRoomLoads runs apply, a call of srv.Apply on room by a caller whose ctx can carry a write's transaction. srv.Apply
+// loads a room that it does not hold.
+func (s *Service) whileRoomLoads(ctx context.Context, room string, apply func() error) error {
 	if s.srv.GetDoc(room) != nil {
-		return run()
+		return apply()
 	}
-	return whileLoading(ctx, run)
+	return whileLoading(ctx, apply)
 }
 
 type documentRead struct {

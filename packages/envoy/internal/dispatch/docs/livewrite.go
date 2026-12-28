@@ -450,17 +450,19 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 	var treeErr error
 	var unstored []byte
 	behind, stale := false, false
-	err = s.apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
-		if s.closeStaleRoom(artifactID, s.instanceOf(doc), deletes) {
-			stale = true
-			return
-		}
-		if !s.roomHoldsHead(doc, head) {
-			behind = true
-			unstored, treeErr = s.unstoredShare(artifactID, doc)
-			return
-		}
-		tree, treeErr = s.liveTree(doc)
+	err = s.whileRoomLoads(ctx, artifactID, func() error {
+		return s.srv.Apply(ctx, artifactID, func(doc *crdt.Doc, _ func(func(*crdt.Transaction))) {
+			if s.closeStaleRoom(artifactID, s.instanceOf(doc), deletes) {
+				stale = true
+				return
+			}
+			if !s.roomHoldsHead(doc, head) {
+				behind = true
+				unstored, treeErr = s.unstoredShare(artifactID, doc)
+				return
+			}
+			tree, treeErr = s.liveTree(doc)
+		})
 	})
 	if treeErr != nil {
 		return nil, treeErr
