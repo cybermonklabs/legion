@@ -1280,7 +1280,8 @@ other clients' inboxes, `agentstream.*.control`. Treat the daemon's seed as a cr
 whole stream and of every subject a push consumer can deliver to. Its `_INBOX.>` subscription
 also receives every reply any client on the server gets, key-value reads and watch updates
 included, such as the listener's `envoy_roles` and `envoy_sessions` watchers. Under a `daemon/-/-`
-entry NATS itself refuses a daemon the stored notices of another project.
+entry NATS itself refuses a daemon the stored notices of a project outside its account's exchange
+projects.
 
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user,
 `daemon: true` selects `core.DaemonPermissions()`, the table without the earlier consumers'
