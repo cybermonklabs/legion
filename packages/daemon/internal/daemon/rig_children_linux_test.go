@@ -20,9 +20,8 @@ func TestTheRigFindsTheChildAProcessRunsWithOrWithoutTheKernelsChildrenLists(t *
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := t.TempDir()
-	start := func(name string) (string, int) {
-		path := filepath.Join(dir, name)
+	start := func() (string, int) {
+		path := filepath.Join(t.TempDir(), "sleep")
 		if err := execfile.Write(path, body, 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -36,8 +35,8 @@ func TestTheRigFindsTheChildAProcessRunsWithOrWithoutTheKernelsChildrenLists(t *
 		})
 		return path, child.Process.Pid
 	}
-	path, want := start("sleep")
-	otherPath, other := start("other-sleep")
+	path, want := start()
+	otherPath, other := start()
 	parent := os.Getpid()
 	if got := rigChildRunning(parent, path); got != want {
 		t.Errorf("rigChildRunning(%d, %s) = %d, want %d, the child this test started", parent, path, got, want)
