@@ -2540,7 +2540,7 @@ on another role's expiry subject, whose event was never routed to that role, or 
 name that event's copy: the notice's sequence is not below its own; the stream holds a message
 there on none of the role's kept lanes, one that no read can decode, or another copy than
 Dispatch's copy of that event under the notice's dedupe key; or the stream holds nothing there, and
-the sequence is at or past the first message it still holds, so the stream's retention did not
+the sequence is at or past the first message that the server can read, so the stream's retention did not
 remove a copy there: the
 stream removes kept-lane messages oldest first by their age alone, since it discards new messages at
 its byte limit and, under interest retention, the retention durable (`keep-to-max-age-g<stream
@@ -2553,8 +2553,10 @@ would hold every publish back until it met the lane's next copy. nats-server giv
 message it removed and for one it holds and cannot read, so the stream leader's state judges a miss
 between the stream's first and last sequence. With `num_deleted` at 0 the message is there and
 unreadable. Above 0, it is absent only if the leader lists its sequence among the removed ones
-(`deleted_details`). The server lists all of them or none, and none above 100,000. Then a sequence
-below the first message that the server can read is absent, and every other miss counts as unreadable.
+(`deleted_details`). nats-server lists all of them, however many, so the outbox asks for no list above
+100,000. Then it takes a sequence below the first message that the server can read as absent, and
+every other miss counts as unreadable. The stream's first message counts as unreadable too. The other
+damaged messages at the start of the stream count as absent, though the server still holds them.
 
 nats-server's removal by age passes over a message that it cannot read. That message stays the
 stream's first, and every later one that leaves by age counts as removed from inside the stream. So

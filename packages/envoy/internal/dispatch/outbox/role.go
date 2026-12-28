@@ -1110,7 +1110,8 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 // cursor alone that says what leads the lane, which is what the lane said before this record
 // existed.
 //
-// It is the batch's own, made in sendChains and dropped with it, because what it records is what
+// It is made in sendChains for a batch, and in the expiry pass and the fallback pass for their own
+// keeps, and dropped with the batch or pass that made it, because what it records is what
 // this batch delivered with no cursor behind it: the batch after this one resolves the role's
 // holder live and forwards to its agent subject with no keep at all, and a drain's cursor is the
 // authority again for whatever is left on the lane.
@@ -1119,9 +1120,9 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, role st
 // the batch stays open for them. A keep after the deadline is left to the listener. The keeps before
 // it can have used the time up with no failure, so the first such keep of a role says so (firstLate).
 //
-// Keeps of one role sit on one chain and are sent in turn, but the handover behind each keep runs
-// on a goroutine of its own (roleForward.keep) and the handovers of different roles run side by
-// side, so every read and write of the map takes the mutex.
+// In a batch the keeps of one role sit on one chain and are sent in turn. The expiry pass and the
+// fallback pass start theirs side by side. The handover behind each keep runs on a goroutine of its own
+// (roleForward.keep), so every read and write of the map takes the mutex.
 type keptHandovers struct {
 	mu    sync.Mutex
 	until time.Time

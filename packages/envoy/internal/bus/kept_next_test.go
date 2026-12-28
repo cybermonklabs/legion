@@ -587,7 +587,7 @@ func TestOneStaleNewestMessageEndsNoSearch(t *testing.T) {
 		stale func(ended uint64) uint64
 	}{
 		{name: "it names the ended message", stale: func(ended uint64) uint64 { return ended }},
-		{name: "it names none, which main's search passed too", stale: func(uint64) uint64 { return pastEverySequence }},
+		{name: "it names no message", stale: func(uint64) uint64 { return pastEverySequence }},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

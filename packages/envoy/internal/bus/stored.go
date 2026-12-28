@@ -412,10 +412,12 @@ const listedDeletedMax = 100_000
 // once more and then answers ErrUnreadableSubject.
 //
 // The server's removal by age passes over a message that it cannot read. That one stays the stream's
-// first, and those that leave after it count as removed from inside the stream. With more than
-// listedDeletedMax of them the server lists none, so a seq below the first message that it can read
-// has left too, unless it is the stream's first. Any other miss then answers ErrUnreadableSubject,
-// until the first readable message passes it.
+// first, and those that leave after it count as removed from inside the stream. The server lists them
+// all, however many they are, so with more than listedDeletedMax of them this read asks for no list. It
+// then takes a seq below the first message that the server can read as removed, unless it is the
+// stream's first. That is wrong for the other damaged messages at the start of the stream, which the
+// server still holds. Any other miss then answers ErrUnreadableSubject, until the first readable
+// message passes it.
 func (c *Client) StoredMessageAt(ctx context.Context, subject string, seq uint64) (StoredMessage, error) {
 	for reread := false; ; reread = true {
 		stored, err := c.storedMessage(ctx, struct {

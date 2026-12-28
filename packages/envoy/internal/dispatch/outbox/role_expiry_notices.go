@@ -380,13 +380,13 @@ func noticedCopy(ctx context.Context, reader KeptLaneReader, stored bus.StoredMe
 	first, firstErr := reader.NextStoredMessage(ctx, ">", 1)
 	switch {
 	case firstErr != nil && !errors.Is(firstErr, natsgo.ErrMsgNotFound):
-		return "", fmt.Errorf("read the first message the stream holds: %w", firstErr)
+		return "", fmt.Errorf("read the first message the server can read: %w", firstErr)
 	case firstErr != nil || notice.Sequence < first.Sequence:
 		return "", nil
 	case err != nil:
 		return "", err
 	}
-	return fmt.Sprintf("role %s's kept lane holds nothing at sequence %d, which is at or past the first message the stream holds (%d), so no copy of the lane's was dropped there",
+	return fmt.Sprintf("role %s's kept lane holds nothing at sequence %d, which is at or past the first message the server can read (%d), so no copy of the lane's was dropped there",
 		notice.Role, notice.Sequence, first.Sequence), nil
 }
 
