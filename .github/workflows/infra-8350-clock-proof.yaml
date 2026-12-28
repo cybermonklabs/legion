@@ -1,0 +1,97 @@
+name: INFRA-8350 native clock listed inputs
+'on':
+  push:
+    branches:
+    - scratch/INFRA-8350-listed-b2e1e877d2ce
+permissions:
+  contents: read
+jobs:
+  listed-inputs-only:
+    name: listed inputs only, ${{ matrix.arm }}
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arm:
+        - repaired
+        - without-repair
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        fetch-depth: 0
+        filter: blob:none
+    - name: Bind the source, and take the repair out in the control
+      env:
+        ARM: ${{ matrix.arm }}
+      run: |
+        set -euo pipefail
+        out=$RUNNER_TEMP/listed
+        mkdir -p "$out"
+        h=$(git rev-parse HEAD^)
+        [[ "$h" == b2e1e877d2ce4bcb3bbd284f00cee835da21dc0f ]]
+        [[ $(git diff --name-status HEAD^ HEAD) == $'A\t.github/workflows/infra-8350-clock-proof.yaml' ]]
+        if [[ "$ARM" == without-repair ]]; then
+          git checkout -q 7f6f57b1fd4058d9613914bdbd4cb361a7f9159c -- tools/moves/cmd/legion-carry/native_clock.bzl
+          [[ $(git diff --cached --name-only) == tools/moves/cmd/legion-carry/native_clock.bzl ]]
+        fi
+        { echo "arm $ARM"; git show -s --format='%H %P %T' HEAD "$h"; git diff --cached; } | tee "$out/source.txt"
+    - uses: ./.github/actions/setup-bazel
+      with:
+        export-go-env: 'true'
+        host-go: 'true'
+    - name: Run the action in ci's sandbox, then with its listed inputs alone
+      env:
+        ARM: ${{ matrix.arm }}
+      run: |
+        set -uo pipefail
+        out=$RUNNER_TEMP/listed
+        target=//tools/moves/cmd/legion-carry:native_clock_carried
+        echo "$(nproc) CPUs" | tee "$out/runner.txt"
+        bazel build --config=ci --execution_log_json_file="$out/normal.exec.json" "$target" 2>&1 | tee "$out/normal.log"
+        [[ ${PIPESTATUS[0]} == 0 ]] || { echo "the action fails in ci's own sandbox" | tee "$out/verdict.txt"; exit 1; }
+        bazel aquery --config=ci --output=text --include_artifacts "mnemonic(NativeClockCarry, $target)" > "$out/aquery.txt" 2> "$out/aquery.err" || exit 1
+        root=$(bazel info --config=ci execution_root) || exit 1
+        files=$(bazel cquery --config=ci --output=files "$target" 2> "$out/cquery.err") || exit 1
+        [[ $(wc -l <<< "$files") == 2 ]] || exit 1
+        while read -r file; do rm -f -- "$root/$file"; done <<< "$files"
+        mkdir -p "$RUNNER_TEMP/listed-sandbox"
+        bazel build --config=ci --sandbox_debug --verbose_failures --execution_log_json_file="$out/listed.exec.json" \
+          --sandbox_base="$RUNNER_TEMP/listed-sandbox" --experimental_use_hermetic_linux_sandbox --sandbox_add_mount_pair=/usr --sandbox_add_mount_pair=/bin \
+          --sandbox_add_mount_pair=/lib --sandbox_add_mount_pair=/lib64 --sandbox_add_mount_pair=/etc \
+          "$target" 2>&1 | tee "$out/listed.log"
+        rc=${PIPESTATUS[0]}
+        python3 - "$ARM" "$rc" "$out" <<'PY' | tee "$out/verdict.txt"
+        import json, pathlib, sys
+        arm, rc, out = sys.argv[1], int(sys.argv[2]), pathlib.Path(sys.argv[3])
+        def spawns(name):
+            text, dec, i, rows = (out / name).read_text(), json.JSONDecoder(), 0, []
+            while i < len(text):
+                while i < len(text) and text[i].isspace():
+                    i += 1
+                if i < len(text):
+                    row, i = dec.raw_decode(text, i)
+                    rows.append((row.get("mnemonic"), row.get("runner"), bool(row.get("cacheHit")), row.get("exitCode", 0)))
+            return rows
+        normal = [r for r in spawns("normal.exec.json") if r[0] == "NativeClockCarry"]
+        assert normal == [("NativeClockCarry", "linux-sandbox", False, 0)], normal
+        listed = spawns("listed.exec.json")
+        assert [r[:3] for r in listed] == [("NativeClockCarry", "linux-sandbox", False)], listed
+        log = (out / "listed.log").read_text(errors="replace")
+        loader = "pkg/musl/lib/ld-musl-x86_64.so.1: not found"
+        if arm == "repaired":
+            assert rc == 0 and listed[0][3] == 0, (rc, listed)
+            print("PASS: the action succeeds with its listed inputs alone")
+        else:
+            assert rc == 1 and listed[0][3] != 0 and loader in log, (rc, listed, loader in log)
+            print("INTENDED FAILURE: the same source passes in ci's sandbox and stops on the missing loader with its listed inputs alone")
+        PY
+        exit "${PIPESTATUS[0]}"
+    - if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: listed-inputs-${{ matrix.arm }}
+        path: ${{ runner.temp }}/listed
+        if-no-files-found: error
