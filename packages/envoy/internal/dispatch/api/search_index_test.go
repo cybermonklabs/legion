@@ -379,7 +379,7 @@ func (tree searchPlanTree) meaningArms(t *testing.T, catalog *planIndexCatalog) 
 		nodes := tree.throughCTEs(arm)
 		for _, at := range nodes {
 			relation := tree.relationOf(t, at, catalog)
-			if relation != "embeddings" {
+			if relation != "embeddings" && relation != "meaning_vectors" && !walkTwinPartition.MatchString(relation) {
 				continue
 			}
 			node := tree.nodes[at]

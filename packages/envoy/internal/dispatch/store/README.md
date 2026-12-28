@@ -271,6 +271,10 @@ Ship the contraction no earlier than the following release, once no running buil
 
 - An index the release before reads is dropped no earlier than the release after the one that stops reading it, and by the store, in a process whose roles include `worker` once it serves, rather than by a migration ([Retired indexes](#retired-indexes)).
 
+- The release whose issue, ask and message meaning arms read `meaning_vectors` keeps `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block` valid and maintained: the release before it walks those graphs of `embeddings`, and may still serve beside it during the roll or after a rollback.
+  Its own searches walk them too, of the present and at a past time, while `DISPATCH_MEANING_VECTOR_ARMS` is off or the `meaning_vectors` fill is not done ([The arms switch](#the-arms-switch)).
+  A later release retires them, no earlier than the one after the release that drops that mode ([Retired indexes](#retired-indexes)).
+
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
 See the headers of migrations [`0113`](migrations/0113_repo_projects_default_and_issue_repo.up.sql), [`0117`](migrations/0117_architecture_sources_per_repo.up.sql) and [`20261111210103`](migrations/20261111210103_projects_default_assignee_not_null.up.sql) for the stop-the-world upgrade requirements when crossing them.
 
@@ -328,7 +332,7 @@ The later grant migrations grant the rest, `20261226015608_dispatch_reader_task_
 A fresh database and a deployed one end with the same access, except where a migration with a lower number than `20261224052013` merges after it: a deployed database runs it after the cutover, and the columns it adds stay unreadable there until a later migration grants them.
 The cutover grants a table only where it stands, so a release that first drops a table does not stop it. A column needs its own check in the cutover only where a migration with a higher number that drops it merges before the cutover does.
 A rollback that runs the down files of `20261224090108_issue_folds` and `20261224163837_issues_never_appended` also deletes the `schema_migrations` row of `20261226015608`: that migration grants the columns of both tables, each of its grants can be repeated, and while its row stays the next deploy makes the tables unreadable to the role.
-A rollback that runs the down file of `20261223070200` or `20261223070300` deletes the row of `20261228150500` for the same reason.
+A rollback that runs the down file of any of `20261221080933`, `20261222230001`, `20261222230009`, `20261223070000`, `20261223070001`, `20261223070200` and `20261223070300` deletes the row of `20261228150500` for the same reason.
 
 See [migration `20261130131125`](migrations/20261130131125_pull_request_texts.up.sql) for the database encoding and collation requirements.
 
@@ -463,7 +467,7 @@ So a read that takes a time bound of its own goes through `asof.SendBoundedRead`
 The first error of a statement stops the batch, and `Close` runs the callbacks of the statements not read yet, as pgx does.
 Under a cut the pool refuses each connection that it hands out and each copy, because a connection sends statements that nothing binds, and a copy writes: the pool asks its decorators first (`Conn.CheckContext`), and the cut decorator answers `asof.RefusedAtCutError`.
 `Acquire`, `AcquireFunc`, `Listener`, `Dedicated`, `CopyFrom`, `BeginTx` with a begin query of the caller's own (`pgx.TxOptions.BeginQuery`, which sets its own access mode) and a transaction's `CopyFrom` and `Prepare` return that error, a transaction's `Conn` and `LargeObjects` panic with it, and `AcquireAllIdle` takes no connection.
-One transaction at a cut reads another transaction's snapshot: the one that `asof.BeginImport` opens.
+One transaction at a cut reads another transaction's snapshot: `asof.BeginImport`, which each helper connection of a search's meaning queue at a cut opens (`meaningQueue.openHelper` in `../api/search_meaning_vectors_parallel.go`), so that every connection of one search reads the same rows.
 It waits for a connection for at most the time its caller gives.
 It then sends, in one round trip under the caller's own context, the `begin` of a read-only REPEATABLE READ transaction, the import of the snapshot another transaction exported (`set transaction snapshot`) as its first statement, and the caller's settings, and binds every later statement of the transaction to the cut, as in any transaction `BeginTx` opens at a cut.
 It alone sends an import at a cut: `Bind` refuses a `set transaction`, the import among them, and `BeginTx` refuses a begin query at a cut, since such a query could set its own access mode.
@@ -728,7 +732,10 @@ The worker stores nothing while the triggers and the functions they and the coun
 Rolled back past the release that added them, the triggers stay and write marks no worker takes.
 
 **The search indexes are built after the migrations, not by one.**
-The eleven indexes a search of the present reads on `search_items`, the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, are a list in Go (`search_indexes.go`, `searchIndexes`), each index with its definition as `pg_get_indexdef` writes it, from which the builder writes its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds them.
+The eleven indexes a search of the present reads on `search_items`, the nine `bm25` indexes, the GIN index `search_items_search` and the btree index `search_items_kind_written_at`, and the three btree indexes the count pass of a filtered document or comment search reads there, `search_items_project_kind_author`, `search_items_project_kind_written_at` and `search_items_project_kind_issue_key` (Meaning vectors, "Filtered document and comment slices"), are two lists in Go (`search_indexes.go`, `searchIndexesOfThePresent` and `searchFilteredPassIndexes`), each index with its definition as `pg_get_indexdef` writes it, from which the builder writes its `create index concurrently if not exists` statement, and `store.BuildSearchIndexes` builds all fourteen (`searchIndexes`).
+`store.SearchIndexesReady` reads all fourteen, but `store.MissingSearchIndexes` and the bits of a `store.SearchIndexSet` read the eleven alone, so a pass index that is missing marks no search `indexes_building`: the pass reads whether its indexes are valid, ready and live in its own statement (`store.FilteredPassIndexesCurrentSQL`).
+The pass's fourth index, `issues_project_status` on `issues (project_key, status)`, is built by migration `20261223213700_issues_project_status`, since the builder builds indexes of `search_items` alone.
+Postgres takes `issues_project_list_order`, keyed by the project and including the status, in its place for a status that many of a project's issues hold.
 `search_items_search` is `gin (project_key, kind, search)` (`btree_gin`, migration `20261125125703`), so a lookup of a word in one project's rows of one kind, as the near-copy gate and the related-item check make, reads that project's entries alone.
 Its `fastupdate` is off, so no search reads a pending list beside the index and no batch of the worker pays to empty one.
 A database that ranks with PostgreSQL's built-in text search needs the GIN and btree indexes alone, and builds only those.
@@ -745,14 +752,17 @@ the ten builds of the `bm25` and GIN indexes took 1.0 s on a test's table of 16 
 Past it, a process whose roles include `worker` logs `dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves`, serves at once, and builds them in a background task (`api.RunSearchIndexBuild`).
 A process of other roles logs `...; a worker process builds them in the background while this process serves` and serves at once, and a process whose roles include `worker`, where the deployment runs one, builds them.
 A read or a build that fails before serving leaves them to that task too, logged at ERROR, rather than stop the boot.
+A try that finds meaning graph builds running (`store.ErrMeaningGraphBuildsRunning`, below) leaves them to that task at once, logged at INFO as `dispatch: meaning graph builds are running; building the search indexes in the background`, or, in a process of other roles, `...; a worker process builds the search indexes in the background once they end`, since a graph build can run for hours.
 Under `DISPATCH_MIGRATE_STEP=on` a serving process builds none before it is ready.
 `envoy-dispatch migrate` makes the same reads and the same build after its release passes, logging `dispatch: built the search indexes in the migrate step` or, past the limit, `dispatch: search_items is too large to build the search indexes in the migrate step; the worker processes build them in the background once they are ready`.
+A try there that finds meaning graph builds running logs `dispatch: meaning graph builds are running; the worker processes build the search indexes in the background once they are ready`.
 A failed build is logged and does not fail `migrate`.
 Once its readiness opens, a step-on process whose roles include `worker` checks the indexes and starts that task if any is missing or not valid, whatever the table's size, logging `dispatch: the search indexes are missing; this process builds them in the background now that it is ready`.
 
 `store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
 There it first tries a session-level advisory lock of its own, `store.SearchIndexLockKey` (`SRCHIDXB`), and builds nothing where another session holds it.
 Then, one index at a time in the list's order, it skips an index the catalog reads valid, ready and live (`pg_index`) and that `pg_get_indexdef` writes as its definition, and builds one missing or not valid through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactional`).
+Before it builds, drops or swaps an index, it reads whether a session holds `store.MeaningGraphBuildsKey`, as each running meaning graph build's connection does, and while one does it changes nothing more and answers `store.ErrMeaningGraphBuildsRunning` with the indexes it built before (Meaning vectors, "Graph builds and the search index build keep out of each other").
 A `bm25` index's `text_config` is compared by the configuration it names, as a `regconfig`, since `pg_get_indexdef` writes the option as it was given: an index built with `text_config=english` and one built with `'pg_catalog.english'`, as the builder writes it, have one definition.
 An index valid under its name with another definition, as an earlier build left it where this build changes it, is replaced under that name, since a search of either build reads it by its name and reads around a name it finds missing:
 the builder builds the new definition under `<name>_next` while the old index serves, moves the old index to `<name>_old` and the new one onto the name in one transaction, and drops the old one with `DROP INDEX CONCURRENTLY`.
@@ -762,12 +772,13 @@ Those drops run under `store.SearchIndexLockKey` too, since a `DROP INDEX CONCUR
 The returned `SearchIndexBuildResult` names each completed index and its outcome: `built` for a fresh or repeated build, including one followed by a swap, and `swap_finished` when it reused a valid temporary index without building it again.
 Already-correct indexes and leftover-only cleanup add no result; a failure keeps the results completed before it.
 Two `bm25` indexes of one column stand valid together only between the new one's build and the swap's commit, where pg_textsearch refuses a read whose planner chose the other (SQLSTATE 42809).
-The list's order is the order a search of the present gets the indexes back in: the cheapest first, and last the `bm25` index over every kind's text.
+The order of the eleven is the order a search of the present gets them back in: the cheapest first, and last the `bm25` index over every kind's text.
+The three pass indexes follow them, since no search of the present reads them, so each of the eleven keeps its place and its bit in a `SearchIndexSet`.
 No two builds run at once: each takes `SHARE UPDATE EXCLUSIVE`, which conflicts with itself.
 Each build has the runner's build settings (`statement_timeout` and `transaction_timeout` at 0 among them, whatever a role or database default says), each lock wait bounded at 5 minutes, and an `INVALID` index of the same name dropped first with `DROP INDEX CONCURRENTLY`, the leftover of a build that failed.
 It logs `dispatch: building a search index` and `dispatch: built a search index` with how long the build took, and frees the lock before it closes the connection.
 A process that stops in mid-build leaves the build running, as a killed one does: when its context ends once the build's `CREATE INDEX CONCURRENTLY` is sent, as the shutdown ends it, the statement reads on with no `CancelRequest` sent (`pgmigrate.Locking.ExecNonTransactionalOutlivingCancel`), and its connection leaves the pool, so the shutdown waits for none of it (`buildOutlivingContext`); it logs `dispatch: the index build runs on past this process's stop; its backend finishes the index and then frees the build's advisory lock` with the index and the backend's pid.
-Until its backend ends or the process exits, such a build holds its connection above `store.ConnectionsPerProcess`: one for the search index build, and one for the meaning vector index build.
+Until its backend ends or the process exits, such a build holds its connection above `store.ConnectionsPerProcess`: one for the search index build, and one for each meaning graph build in flight, at most twice `DISPATCH_MEANING_GRAPH_BUILD_CPUS`.
 Only a process that is stopping passes that ceiling this way.
 A stop before the statement is sent, in the settings or the drop of a leftover, ends the call as any failed build does, and nothing runs on.
 An outlived build that answers an error while the process still runs reads its index's state on a connection of the pool and logs, with the error, `dispatch: the index build that ran on past this process's stop failed, and the index is not valid; the next build builds it again` at ERROR, or, where the index is valid and the error came after the build, as a failed restore of the session's settings does, `dispatch: the index build that ran on past this process's stop built the index, then ended with an error` at WARN (`logOutlivedBuildEnd`).
@@ -778,10 +789,15 @@ pg_textsearch 1.5.1 sends three NOTICEs as a `bm25` build begins and a WARNING f
 The kernel accepts the first message after the client has closed, and the next one ends the backend, so a `bm25` build that sends them can leave its index `INVALID`.
 A build is still lost, its index left `INVALID` for the next try to drop and build again, where the server stops, restarts or fails over before the build ends, an operator cancels or terminates its backend, one of its lock waits outlasts the 5 minutes, or the build fails with an error of its own.
 The lock is held on the builds' own connection, so it outlives the process: the backend finishes the index, then ends and frees the lock, and every other process's try finds it held until then.
-The background task logs `dispatch: another session holds the search index build's advisory lock` at INFO for such a try, or the error of a try that failed at ERROR, waits a minute (`api.SearchIndexBuildRetry`), reads whether another process built every index meanwhile, and tries again.
+The background task logs `dispatch: another session holds the search index build's advisory lock` at INFO for such a try, `dispatch: meaning graph builds are running; the search index build waits for them` at INFO for a try stopped while graph builds run, or the error of a try that failed at ERROR, waits a minute (`api.SearchIndexBuildRetry`), reads whether another process built every index meanwhile, and tries again.
 Once the backend has ended, the next try finds that index built.
 The task stops with the server, or once every index is valid, logging `dispatch: built the search indexes in the background; a search of the present now reads them`.
 A boot on a small table that finds the lock held waits for it, polling, since there the holder is another process building the same small table.
+
+**Only the meaning graph builds take memory and workers of their own.**
+Every concurrent index build of a migration (`pgmigrate.Locking.ExecNonTransactional`) and every build of `store.BuildSearchIndexes` runs with `maintenance_work_mem` at 1 GB or its session's own, whichever is larger, and with no parallel maintenance worker (`pgmigrate.IndexBuildMaintenanceWorkMem`).
+They keep these settings because pg_textsearch 1.5.1's parallel build has defects with HOT chains and partial indexes ("Repacking search_items after a bm25 index build", below), because a parallel build asks the host for a shared-memory segment that a container's 64 MB `/dev/shm` refuses, and because the migration runner and `store.BuildSearchIndexes` each run one build at a time under an advisory key of its own.
+Only the HNSW graphs of `store.BuildMeaningVectorIndexes` get memory and workers of their own (`pgmigrate.IndexBuild`'s `Settings`; Meaning vectors, "The graph build is sized"), and `pgmigrate` refuses either on a build that is not `using hnsw` (`pgmigrate.ErrBuildSettingsRefused`; `TestOnlyGraphBuildsGetSizedMemoryOrWorkers` in `store` and in `pgmigrate`).
 
 The search index build's lock watch, which reads what a build waits for from 12 s into its statement, and a holder's diagnosis after a lock timeout borrow a second connection of the shared pool (`pgmigrate.Locking.WatchConn`), close it and release it, so the pool drops it and a build holds no connection outside `store.ConnectionsPerProcess` however long it waits (`TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool`).
 A migration's own lock watch, given no such connection, still dials one of its own, outside every pool.
@@ -854,7 +870,7 @@ Migration `0072` still builds `embeddings_cosine` on a new database, and is not 
 
 **`embeddings_cosine` is retired.**
 It is the HNSW graph of the vectors of every kind in `embeddings`, which migration `0072` builds.
-No statement of this release reads it: the issue, ask and message meaning arms walk their kind's own graph (`embeddings_cosine_issue`, `embeddings_cosine_ask_part`, `embeddings_cosine_message_block`), and no meaning statement holds a comment or document arm, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
+No statement of this release reads it: the issue, ask and message meaning arms read `meaning_vectors`, or `embeddings` through the graph of their own kind or exactly ([Meaning vectors](#meaning-vectors)); no meaning statement holds a comment or document arm over `embeddings`'s graphs, since a search at a past time finds those kinds by their words alone ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md)) and a search of the present reads them from `meaning_vectors` ("The meaning queue").
 Once it is dropped, those three per-kind graphs are the only HNSW indexes of `embeddings`.
 
 The release that drops it deploys in this order:
@@ -881,6 +897,12 @@ create index concurrently embeddings_cosine on public.embeddings
 ```
 
 Run each statement on its own, such as one `psql -c` each: psql runs a `-c` string of several statements in one transaction, which a concurrent drop or build refuses.
+
+**`<partition>_hnsw` is retired.**
+It is the one HNSW graph of every kind on a partition of `meaning_vectors`, which no statement of this release reads: each meaning arm walks its partition's graph of its own kind ([Meaning vectors](#meaning-vectors)).
+It is retired in the release that stops reading it, against the rule above, since no deployed database holds one that a running release reads: the release before builds it only once the `meaning_vectors` fill is done, and reads none.
+Each process whose roles include `worker` drops it on every partition that holds it, with each verified leftover of a concurrent rebuild of it, once it serves (`retiredPartitionIndexes` in [`retired_indexes.go`](retired_indexes.go)).
+It is found through `pg_inherits` by its partition's name and never by a pattern on its own name: in `LIKE`, `_` matches any character, so `meaning_vectors_p_%_hnsw` would match each graph of one kind too.
 
 ### Retire the narrow Inbox indexes
 
@@ -959,35 +981,90 @@ Dispatch's own login may run it, since it owns the table.
 ## Meaning vectors
 
 `meaning_vectors` holds current vectors for issues, ask parts, message blocks, comment blocks and document blocks.
-Each row carries its project, owner, author kind, model, a `halfvec(1536)` vector, and `embedding_prefix`, a stored generated column with the vector's first 1,024 dimensions, which the graph indexes.
+Each row carries its project, owner, author kind, model and a `halfvec(1536)` vector, and three stored generated columns that the graphs index (migration `20261223070000`): `embedding_prefix`, the vector's first 1,024 dimensions, on issue, ask-part and message-block rows alone, and `document_bits` and `comment_bits`, the binary quantization of those dimensions (`binary_quantize`), each on its own kind's rows alone and null on a row marked `text_repeat` ("Windows that repeat another window of their owner", below).
 The table is list-partitioned by project.
 A background pass creates missing project partitions and moves their rows from the default partition before attaching them; project creation does not run partition DDL.
 `dispatch-seed` runs this pass after creating its projects and before writing vectors, so the seeded rows need no attach-time repairs.
 On an older schema without `meaning_vectors`, it skips the pass.
-A project move leaves its vectors in the previous partition until repair, so the new project misses them in the meantime.
-Moves are rare; repair normally runs on the next minute's maintenance pass after older transactions end, but a backlog or busy source can delay it.
-No search reads this table yet.
+A project's partition holds only copies every reader of that project may read: a write that hides an owner from the readers of its project deletes the owner's copies in its own transaction, not by a later repair (migration `20261222230001`, `meaning_vectors_owner_hidden`).
+A comment that Dispatch's status rule wrote names issues of other projects and is shown to a reader without the ones it may not read, while its vector is made from the whole text, so this release writes no copy of it (`meaning_vectors_owner`), and a search finds it by its words.
+Those writes are a comment's or a message's soft delete, a hard delete of an issue, a document, a comment, a message or an ask, and a document's deleted mark (`artifact_deletions`).
+No route of this build writes a mark: a document's delete removes the artifact row, and the mark's row goes with it (`on delete cascade`).
+The mark's triggers and the owner rule's mark test guard the two-build window and a database that still holds a mark an earlier build wrote.
+No route moves an item between projects, and no searchable kind holds a node reserved for its author (`api.TestNoMeaningVectorKindCoversANodeReservedForItsAuthor`), so those writes are every write that takes a copy from a reader of its partition.
+Each is a deferred constraint trigger: at the writer's commit it takes the owner's advisory key exclusively, the key the sync holds shared and the fill tries exclusively, and deletes the owner's copies through the owner index (`meaning_vectors_owner_idx (kind, owner_id)`) in the partition of the project the owner had, under a custom plan that prunes to that partition alone.
+The functions are migration `20261222230001`'s; each owner table's triggers are a migration of its own (`20261222230002` issues, `…003` artifacts, `…004` comments, `…005` messages, `…006` asks, `…007` artifact_deletions), so no migration holds SHARE ROW EXCLUSIVE on one owner table while it waits for another, and a write waits behind a migration for at most its 500 ms lock_timeout (`TestTheHidingTriggerMigrationsApplyBesideWritesInBothLockOrders`, a comment write and an ask write each beside an issue write in the other lock order; `TestEachHidingTriggerMigrationLocksItsOwnerTableAlone`).
+Deferred, the delete runs after a soft delete has also deleted the post's windows (`refs.TombstoneItem`), whose own trigger deletes their copies after the rows' locks, the order the embed worker takes them in; run inside the soft delete's UPDATE, it took a copy's lock first and deadlocked with a worker writing one of the post's vectors (`TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock`).
+For a comment's or a message's soft delete the windows' trigger has already deleted their copies, so the owner trigger finds none of its own to delete in production; it stays for documents and asks, and for a write made with the windows kept.
+A snapshot taken before the commit sees the owner and its copies, and one taken after sees neither (`TestAHidingWriteDeletesItsOwnersCopiesInItsOwnTransaction`, each hiding write, each with its trigger disabled as the control).
+The delete's cost, measured on 2026-12-18 (HideCost2, the production-shaped seeded corpus's INFRA partition): about 7.5 µs a copy with warm pages and 15 to 25 µs after a checkpoint; a committed hiding transaction took 33.8 ms at 1,000 copies, 43 to 68 ms at 2,000, 209 ms at 10,000 and 899 ms at 50,000.
+Production's largest owner, a document, holds 1,834 windows, so the worst hide there adds about 50 ms.
+Without the owner index every hide would read the whole partition: 40 to 95 ms on 271,000 rows, even for one copy.
+The owner repair queue stays for what hides nothing: a re-embed, an undelete, a document's cleared mark, and a move made by hand (`meaning_vectors_owner_changed`), each of which the repair copies where it belongs.
+Repair normally runs on the next minute's maintenance pass after older transactions end, but a backlog or busy source can delay it, and an undeleted owner's copies are missing from its partition in the meantime.
+A repair of this release copies at most 100 of the owner's windows a call (`meaning_vectors_repair_owner_batch`, migration `20261222230001`) and keeps its queue row until a call copies the rest, so an owner of thousands of windows copied into a partition with a graph is repaired over several transactions, each within the repair's 5-second statement bound, where one call over all of them could run past the bound on every pass and never finish; `TestALargeOwnersRepairFinishesInBatches` repairs a comment of 3,100 windows that way.
+The 100 (`meaningVectorOwnerRepairWindows`) rests on a measurement: 100 inserts into INFRA's graph took 1.75 to 1.82 s on a dedicated bed.
+A call that leaves windows to copy moves its repair behind the repairs queued after it (`order_at`, the queue's order), so a large owner does not take every pass's budget until it is done (`TestALargeRepairGoesBehindTheRepairsQueuedAfterIt`); `seen_at` keeps the first observation, so the wait for older transactions and the stall warning below still date the repair from then (`TestALargeRepairKeepsItsFirstObservation`).
+A repair that fails goes behind the others too, in a transaction of its own after the attempt's is rolled back, since an attempt that runs to the 5-second bound leaves its pass no time for another repair (`TestARepairEndedByItsStatementBoundGoesBehindTheOthers`).
+It keeps `queued_at` and `seen_at` and is tried again in its turn, and one that still fails 10 minutes after it was queued is logged at WARN at each attempt.
+`meaning_vectors_repair_owner(text, text)` still copies every window of the owner in one call: the release before this one calls it during a rolling deploy, or after a rollback that keeps this schema, and its worker deletes the queue row after each call, whatever was copied (`TestTheReleaseBeforesRepairCallStillCopiesALargeOwnerWhole`).
+Search's meaning arms read this table one slice at a time, a project's copies of the arm's kind, walking the project's graph of that kind or reading the slice exactly ("The meaning queue", below).
+The related-item check's issue, ask and message arms and its cross-project leg read it the same way.
+Until `meaning_vectors_fill` records itself done, this table lacks every vector written before its migration, so every arm reads `embeddings` instead, as it does while `DISPATCH_MEANING_VECTOR_ARMS` is off ("The arms switch", below).
+Its issue, ask and message arms then walk that table's graph of their kind, `embeddings_cosine_issue`, `embeddings_cosine_ask_part` or `embeddings_cosine_message_block`.
+The queue's exact read at a past time takes its rows from `embeddings` too, and orders them by the distance plus 0 (`meaningItemArm.statement`), since the planner can answer an order by the bare distance from the kind's graph, which is an approximate walk.
+A process reads the fill's record as it reads the server's other fills' records: a done record holds for the life of the process, and any other is read again at most once a second (`api.fillRecordRead`).
+A read that fails says nothing of the fill, so until one answers, a search and the related-item check leave their meaning half out, marked, and do not walk the graphs of `embeddings`, whose vectors are every project's (`api.TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone`).
 
-A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass removes it; deleting or replacing the table row does not.
-The delete trigger's removal of a deleted source's copy (a soft-deleted comment or message removes its windows' source rows, and the trigger takes their copies from the partition the rows' `project_key` names), an owner repair's move, and a re-embed's replacement of an older vector each leave the old entry in the graph.
-INFRA-8789's planned maintenance sets `vacuum_index_cleanup = off` on these partitions, so an entry then stays until the next rebuild of its graph.
-PostgreSQL returns no dead row from the index scan, but the walk still visits each stale entry, and each takes one of the walk's candidate places.
-A moved row also stays live in its old partition until repair.
-The final review's probe showed the effect: with `hnsw.ef_search = 10` and the iterative scan off, a walk returned 10 rows, then 0 once the 10 nearest rows were deleted, and 10 again after VACUUM.
+The copies an earlier release's repair queue left unreadable, each copy whose owner is not, as it is now, of its partition's project, go in a background sweep (`store.SweepStaleMeaningVectorCopies`, one bounded pass at each maintenance pass, its progress in `meaning_vectors_stale_sweep`, migration `20261222230009`).
+The sweep reads owners after its cursor in `(kind, owner_id)` order through the owner index, at most 2,000 copies a batch and 10 batches a pass, each batch a transaction of its own, so it holds no transaction open between batches; once a batch finds no owner after the cursor it marks itself done, and costs one read a pass after that (`TestTheStaleCopySweepDeletesUnreadableCopiesAndLeavesTheRest`).
+A batch tries its owners' keys and waits for none, since each write to an owner whose key it holds waits for the batch.
+It sweeps the owners before the first one whose key another session holds, and a pass that comes to such an owner first ends there, so the next pass goes on from that owner and none is passed over (`TestTheStaleCopySweepWaitsForNoOwnersKey`).
+A batch of 2,000 copies (`meaningVectorStaleSweepCopies`) takes about 90 ms, so its row locks hold no write for long.
+The sweep also deletes a status comment's copy that an earlier release made; until it does, no search finds the comment by the copy, since the comment arm and the own-window read each test the comment's author (`api.TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm`).
 
-Before the search arm (#9339) counts, ranks or re-ranks a graph hit, it must check the hit against its live table row: the row's owner's current `project_key` (`meaning_vectors_owner`) must be the walked partition's key, its source `embeddings` row must have `embedded_hash = content_hash`, and the arm's existing access and delete rules must admit it.
-These checks bound only what the arm returns: no row the reader may not read comes back.
-They do not stop a stale entry, such as a soft-deleted row's, a row moved to a project the reader cannot read, or a re-embedded row's older vector, from taking a candidate place in the walk and so changing which rows a reader sees and in what order.
-INFRA-6722's spec (v4, R5) requires that a hidden row change no count and no rank a reader sees.
-So #9339 must also keep walking past the entries its checks drop, so that a dropped entry takes no candidate place (pgvector's iterative index scan, `hnsw.iterative_scan`, with the checks inside the scan, is one way), and prove it with a test in which stale or hidden entries are nearest the query and the reader's results equal those without them; or bring the case to Sami for a ruling.
-Whether the walk's path through those entries alone changes which readable rows it finds is for that test to show; this pull request does not.
+Each meaning arm also checks each graph hit against its live rows inside its walk, before the walk's limit counts it: the owner's current project must be the walked partition's key, the owner must not be deleted (a document must not be marked deleted) nor be a comment that Dispatch's status rule wrote, the source `embeddings` row must exist with `embedded_hash = content_hash` under the query embedder's model, and the arm's existing access and visibility rules must admit it.
+The walk is an iterative index scan (`hnsw.iterative_scan = relaxed_order`), so a hit the checks drop takes none of the walk's places, and the walk reads on past it, within pgvector's `hnsw.max_scan_tuples` of 20,000 visited entries.
+That check is the defence for a write made with the hiding triggers disabled, and for a text change, which hides no owner: its copy stays walked, and left out, until its new vector replaces it.
+The arms write a test that compares two columns, and the document arm its deletion-mark test, as a null test of its value (`meaningVectorTestNeutral`), since the planner guesses that the bare test passes few rows and plans the read around that guess.
+Over an `artifact_deletions` with no statistics it took a bare `not exists`, which it plans as an anti join, to pass 80 of 17,490 document windows, and read and sorted every window in place of the graph walk: 798 ms of the arm's 1,328 ms (2026-12-09, the production-shaped seeded corpus).
 
-The default partition can hold multiple projects and has no HNSW index; a search routed there must use an exact project-filtered scan.
+A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass or a rebuild of the graph removes it; deleting or replacing the table row does not.
+So a hide's delete, a soft-deleted post's windows' delete, and a re-embed's replacement of an older vector each leave the old entry dead in the graph: an owner of N copies leaves exactly N dead entries, and no element is marked deleted (counted on every graph page with pageinspect, 2026-12-18).
+Each partition sets `vacuum_index_cleanup = on` (migration `20261223070000` gives it to the default partition, and the partition pass, `EnsureMeaningVectorPartitions`, to each other that lacks it), so every vacuum of it removes the dead entries of its graphs, but the HNSW freeze's, which runs with `INDEX_CLEANUP OFF`.
+By default a vacuum skips a table's indexes where dead rows stand on fewer than 2% of its pages, and would then leave them.
+A hidden row must change no count and no rank that a reader sees.
+A dead entry a hide leaves is the delete of a row every reader of the partition could read until then: a twin of the database that removed the same row by an ordinary delete at the same step carries the same dead entries, so it changes no reader's results by what that reader may not read.
+That is proved with a test in which hidden entries are nearest the query and each reader's results equal those of a twin without them (`api.TestAHiddenRowChangesNoReadersMeaningResults`): the twin is a file copy of the database taken before the hidden rows are written (`storetest.Twin`), since pgvector draws each element's level at random and only a copy of the graph's files holds the same graph; for a row that leaves the reader's access the twin removes it by an ordinary delete at the same step, and for a row added while the reader may not read it the twin never holds it; and its control leaves one hidden copy in the graph, which the test must see.
+
+Dead entries do cost recall near the deleted rows' topic, whoever may read them.
+PostgreSQL returns no dead row from the index scan, but pgvector's walk still visits each such entry, and a dense group of dead entries with no live member among them, as a deleted owner's copies are, traps the walk: their neighbour lists point at each other, and the walk finds no way out.
+Measured on 2026-12-18 and 2026-12-19 on the production-shaped seeded corpus's INFRA windows (149,457 with 200 readable document and 200 readable comment windows around one topic), graph at m 48 and ef_construction 400, with the arm's walk (`hnsw.ef_search` 400, `relaxed_order`, `hnsw.max_scan_tuples` 20,000, 3,000 deep, re-ranked by the full vector, top 100), 20 queries near the topic, and one hidden owner's N document copies each nearer the queries than every readable window, inserted through the graph and deleted in one committed transaction, against the same rows after a REINDEX:
+
+| dead copies near the queries | top-100 recall | rows the walk returns (of 100) |
+| --- | --- | --- |
+| 0 (control, 4 trials, one a CREATE INDEX graph) | 1.000 | 100 |
+| 10, 50, 100 (100 in 3 trials) | 1.000 | 100 |
+| 110 | 1.000 (comments), 0.994 (documents) | 100 |
+| 150 | 0.00 (comments), 0.01 (documents) | 0 and 1 |
+| 200 | 0.20 to 0.21 in one trial; 0.00 and 0.01 in another | about 20; 0 and 1 |
+| 500 (4 trials), 2,000 (3 trials) | 0.00 (comments), 0.01 (documents) | 0 and 1 |
+| 50 + 50 in two hides | 1.000 | 100 |
+| 4 x 50 in four hides | 0.00 (comments), 0.01 (documents) | 0 and 1 |
+
+At 500 the walk 20,000 deep, and pgvector alone with a plain `ORDER BY … LIMIT 100` and no arm code, with or without the kind filter, returned the same one row, the live window at the topic's centre; raising `hnsw.max_scan_tuples` to 200,000 and `hnsw.scan_mem_multiplier` to 20 changed nothing.
+Dead entries add up across hides: four hides of 50 near one topic trap the walk as one hide of 200 does.
+Re-embeds do not trap it: re-embedding all 200 topic windows to cosine 0.99 from their old vectors ten times over, 2,000 dead entries each beside its live near-duplicate, left top-100 recall at 1.000; churn at production's rate spread over the partition (2.29% of windows a day, 72% re-embeds and 28% deletes each with a replacement nearby) wore issue and ask recall to about 0.99 in a day and 0.95 in a week against a fresh graph, with no collapse.
+So a hide of a large owner, or several hides near one topic, costs the meaning hits near that topic, for every reader alike, until autovacuum's index pass over the partition or a rebuild of its graph removes the dead entries; no part of the server rebuilds a graph, and a change to the walk is no remedy.
+
+The default partition can hold multiple projects and has no HNSW graph; no search arm walks it: a slice of a project whose rows are there is read exactly where it is within its kind's exact-read bound, and where it is larger, read exactly by the issue, ask and message arms and left out, marked `meaning_partial` with the cause `graph_missing`, by the document and comment arms (`store.MeaningReachMissing`).
 The searchable document, comment, message and ask block kinds are registered as resolved kinds in `refs/visibility.go`; `graphstore/author.go`'s `CheckVisibilityAdmitted` does not admit author-only visibility for them.
+A server refuses to start where the store admits, for a node kind that a graph or the word counts hold, a visibility other than `project` (`api.indexesSplittingReaders`).
 
 The background fill walks existing embeddings in key order and records its cursor in `meaning_vectors_fill`.
 It locks no source row: a row lock marks the tuple and clears its page's all-frozen bit, which the next vacuum of `embeddings` would then read again.
 Each batch instead tries an exclusive transaction-level advisory lock on each source owner's key (the issue, or the document, comment, message or ask whose window it is; `hashtextextended('meaning_vectors:' || kind || '/' || split_part(id, '#', 1), 0)`).
+For a comment's window that first part of the id is `comment/` and the comment's id, while `owner_id` holds the id alone, so a key made from `owner_id` locks nothing that a writer holds (`markOwnerRepeats` adds the prefix).
 The source triggers' sync, and the statement-level delete and clear triggers, take the same key in shared mode before they read.
 A writer that deletes, clears or re-embeds a source while the fill's copy is uncommitted waits for the fill, then removes or replaces the copy.
 A batch that meets a key a writer holds yields without waiting and leaves its cursor unchanged; the leased fill logs `dispatch: meaning vector fill yielded to a writer; retrying` and retries after a jittered 60–66 seconds (`TestMeaningVectorFillRaceLeavesNoStaleCopy`, `TestMeaningVectorFillLeavesEmbeddingsFrozen`).
@@ -997,6 +1074,8 @@ The fill sleeps between batches under `DISPATCH_MEANING_FILL_DUTY` (default `0.2
 WAL is measured for the whole cluster, including other writers.
 A fresh database without existing vectors starts done.
 A database with existing vectors starts paused.
+Migration `20261223070000` empties `meaning_vectors` where the fill has never run (`done` is false and the cursor is empty), so it changes the layout of an empty table, and the fill then writes every vector from the start.
+It locks the fill's row before it reads the cursor, as a batch does, and keeps every row where the fill has begun (`TestTheBitsMigrationEmptiesTheVectorsOnlyWhereTheirFillNeverRan`).
 
 `meaning_vectors_fill.progress_at` is the database's time of the fill's last change.
 The trigger `meaning_vectors_fill_progress` sets it to `clock_timestamp()` before each update that changes the cursor (`kind`, `id`), `done` or `paused`, whatever writes the row: a batch, an operator's update or a command.
@@ -1016,6 +1095,14 @@ An embedded source without a visible owner, or an owner arriving after such a so
 Enqueue triggers take no owner-row locks and write no vectors.
 The maintenance pass records when it first sees each committed entry.
 It repairs that owner only after earlier transactions of the Dispatch login in this database end and no prepared transactions remain.
+The prewarm pass's own transactions are not counted: its partition and rows prewarms run under the application name `dispatch-maintenance:meaning-vector-pass` (`store.MeaningVectorPassApplicationName`, which `TestMaintenanceIdentitiesShareThePrefixAndFit` holds to the maintenance prefix), and none of them writes an embeddings row or a copy, while a prewarm of a large partition runs for minutes and would hold every repair observed after it began.
+No maintenance backend is counted: every session whose application name begins with `dispatch-maintenance:` (`store.MaintenanceApplicationPrefix`), the pass's and a server-side index build's, writes no embeddings row or copy; an operator who gives such a name to a session that writes vectors steps outside this, as with a vector write under another login.
+A backend running a command PostgreSQL refuses inside a transaction block is not counted either, found by what it runs, with its parallel workers: a `VACUUM` (`pg_stat_progress_vacuum`), and a `CREATE INDEX CONCURRENTLY` or `REINDEX CONCURRENTLY` (`pg_stat_progress_create_index`).
+Its transaction is the command's own and writes no embeddings row or copy, while a freeze `VACUUM` or a concurrent rebuild of a graph runs for minutes to hours and would hold every repair observed after it began; the stall warning names none of them (`TestVacuumsAndConcurrentIndexBuildsHoldNoRepair`).
+A plain `CREATE INDEX` or `REINDEX` is counted, since it can run in a transaction that wrote rows.
+A command still waiting for its table's lock has not begun its progress report, so it is counted for that wait, which the command's `lock_timeout` bounds where it sets one.
+A login needs neither superuser, which Cloud SQL's Dispatch login is not, nor `pg_read_all_stats` to read the command and the parallel workers of its own backends in these views, as it reads their `xact_start`.
+The repair reads `pg_stat_activity` and the progress views in one statement (`meaningVectorRepairWaitsFor`), so that both show the same copy of each backend: read apart, the two could show one backend at two moments.
 Repair takes source embedding locks without waiting and leaves a busy owner queued.
 It takes no owner-row locks and warns rather than repairing if transaction activity is hidden.
 When an observed entry has waited ten minutes, it logs a prepared transaction blocking repairs, or an older transaction blocking the drain when no entry is eligible.
@@ -1046,41 +1133,285 @@ To run the first fill:
 1. Read `select done, paused, requires_backup, backup_ref, kind, id from meaning_vectors_fill;`.
 
 2. Take a backup after the deployment, and note its identifier and time.
-   Before resuming the production fill, confirm the server log shows the shared index-maintenance pass line with a gauge reading.
 
 3. Record the backup and start the fill in one statement: `update meaning_vectors_fill set backup_ref = '<backup identifier and time>', paused = false;`.
    The table refuses an unpause when it requires a backup and no backup is recorded.
 
 4. Watch the `dispatch: meaning vector fill is running` log, replication lag and free storage.
-   To pause the paced fill and each partition's first index build, run `update meaning_vectors_fill set paused = true;`.
+   To pause the paced fill and the graph builds, run `update meaning_vectors_fill set paused = true;`.
    A batch stops at its next boundary; a sent concurrent index build runs to completion.
    Set `paused = false` to resume.
    The partition and owner-repair passes still run while paused.
 
-Once the fill is done, a background task builds one unqualified HNSW index per named partition, smallest partition first.
-It indexes `embedding_prefix` with cosine distance, `m = 48` and `ef_construction = 400`; a reader orders by `embedding_prefix <=> <the query's first 1,024 dimensions>::halfvec(1024)` to use it.
-The index is on a plain column with no predicate, so PostgreSQL marks its concurrent build safe, and no other concurrent index build in the database waits for it; an index on an expression would make every other one, such as a release's index migration or the search index build, wait for the whole graph build (`TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish`).
-The stored prefix takes 2,052 bytes a row beside the full vector's 3,076.
+Once the fill is done, a background task builds five HNSW graphs on each project's partition, one of each kind of `store.MeaningGraphKinds`, named for the partition and the kind (`store.MeaningGraphName`, such as `meaning_vectors_p_infra_issue_hnsw`), each at `m = 16` and `ef_construction = 64`, also where a slice is small enough to be read exactly; the default partition gets none.
+At `m = 48` and `ef_construction = 400` a build took about ten times as long and a walk was 1.6 to 2.3 times slower, at the same recall.
+The issue, ask-part and message-block graphs index `embedding_prefix` with cosine distance and are partial on their kind (`where kind = 'issue'`); a reader orders by `embedding_prefix <=> <the query's first 1,024 dimensions>::halfvec(1024)`, under a condition on the kind, to use one.
+The document- and comment-block graphs index `document_bits` and `comment_bits` with Hamming distance and no predicate; pgvector's HNSW skips a null at build and at insert, so each holds only its kind's rows not marked `text_repeat`, and a reader orders by `document_bits <~> <the query's bits>::bit(1024)` to use one.
+A search makes the query's bits in Go (`meaningWalkVector`), and they must follow pgvector's `binary_quantize`: a bit is one only where the value is above zero.
+A partial graph is not a safe concurrent build, so every other concurrent build in the database, a migration's among them, waits for one before it turns valid; that is accepted for the issue, ask and message graphs, whose builds take minutes.
+A graph on a plain column with no predicate is a safe build, so no other build waits for a document or comment graph's, which takes hours at ten times production's rows.
+The stored prefix takes 2,052 bytes a row beside the full vector's 3,076, and a bits column 136 bytes, in the row.
 A hash-only source update leaves the vector row and its graph entry untouched.
 A re-embed replaces the stored vector.
-Builds run concurrently, retry failed or invalid indexes, and keep checking for new project partitions.
-Each minute's pass first reads, on a pooled connection, whether the fill is done and unpaused and whether a partition awaits its graph, and takes its build session only then.
-The log `dispatch: meaning vector partitions awaiting indexes` names unready partitions before a build.
-Each build goes through the migration runner's concurrent build with the statement written from its parts (`pgmigrate.IndexBuild`), not read with libpg_query: the parser's first call compiles its WebAssembly module, about 60 MiB of heap the serving process would then hold for good.
+Each minute's pass first reads, on a pooled connection, whether the fill is done and unpaused and whether a project's partition lacks one of its graphs valid, ready and live, and goes on only then; it logs `dispatch: meaning vector graphs awaiting their builds` with the graphs it then builds, builds a failed or invalid graph again, and finds the partitions of projects created since.
 
-Once a partition's graph exists, every vector copied into it is also a graph insert inside the statement that writes its source, which holds the source rows' locks until it commits.
+**The graph build is sized.**
+Each graph build gets a `maintenance_work_mem` of its partition's rows of its kind times the bytes a row its graph was measured to need, 2,769 for a prefix graph and 845 for a bit graph, times 1.25, in whole MB and at least 64 MB (`store.MeaningGraphKind.BytesPerRow`, `meaningGraphNeed`).
+The factor 1.25 rests on the measured builds: each was given 1.25 to 1.33 times the memory it then used, and none outgrew it.
+A pass starts its builds side by side, largest need first, while four rules hold: no two build on one partition; the memory of the builds in flight stays within `DISPATCH_MEANING_GRAPH_BUILD_MEMORY` (default `1GB`); their CPUs, one and `DISPATCH_MEANING_GRAPH_BUILD_WORKERS` (default `0`) each, stay within `DISPATCH_MEANING_GRAPH_BUILD_CPUS` (default `1`); and at most twice those CPUs are in flight (`graphScheduler`).
+The largest goes first because a slice of issues, asks or messages is read exactly until its graph is built, and the largest slice costs the most to read so.
+So the defaults build one graph at a time, serially, at up to 1 GB.
+A build's CPU claim ends once `pg_stat_progress_create_index`, read every 10 s, shows it waiting for old snapshots or past that, and its memory, its partition and its place in flight end when its statement returns.
+The partition and the memory stay claimed until then because the build holds `SHARE UPDATE EXCLUSIVE` on its partition to its end, and nothing shows that its backend has given the graph's memory back to the system before that.
+A build that fails holds no other back: the pass builds the other graphs, then logs the failure with the names of the graphs it built, and the next pass tries the failed one again (`TestAGraphBuildThatFailsHoldsNoGraphBehindIt`).
+A graph that needs more than the memory budget builds last and alone, at the budget, and outgrows into pgvector's slower build on disk, logged at WARN (`dispatch: a meaning graph needs more memory than the graph builds' budget; it builds alone at the budget and outgrows into pgvector's slower build on disk`).
+Each build runs with `max_parallel_maintenance_workers` at the budget's workers, so a value above 0 says the database's dynamic shared memory holds the whole memory budget at once and `max_worker_processes` and `max_parallel_workers` have room for the workers; with workers above 0, a memory budget above 44 GiB refuses the boot.
+Set the memory to the smaller of a quarter of the database's memory and 7/12 of it less `shared_buffers`, and the CPUs to an eighth of its vCPUs; the configuration reference gives each setting's refusals.
+Each build goes through the migration runner's concurrent build with the statement written from its parts (`pgmigrate.IndexBuild`, its `Settings` the build's memory and workers), not read with libpg_query: the parser's first call compiles its WebAssembly module, about 60 MiB of heap the serving process would then hold for good.
+It logs `dispatch: building a meaning graph` with its memory and workers, and `dispatch: built a meaning graph` with how long it took.
+Each lock wait of a graph build is bounded at 24 hours (`meaningGraphLockTimeout`), past `pgmigrate.IndexBuildLockTimeout`'s 5 minutes: before it turns valid, a graph build waits for every partial graph build still in its build phase, the longest a project's message graph, about 16 minutes at ten times production's rows.
+Once its statement is sent, a build runs on in its backend past the stop of its process, as a search index build does (`buildOutlivingContext`, above).
+The pass holds one connection of the shared pool for its coordinator and one for each build in flight, and each build's lock watch borrows another; a pass that gets no connection for a build within the store's lock timeout starts nothing more and ends once its builds in flight return (`TestAGraphPassThatGetsNoConnectionEnds`).
+
+**Graph builds and the search index build keep out of each other.**
+A pass holds its coordinator key on a pinned connection for as long as it runs, so one pass runs at a time across processes and releases, and the connection of each of its builds holds `store.MeaningGraphBuildsKey` in shared mode from before its statement is sent until the connection closes, also past the stop of its process.
+A pass takes the coordinator key before it lists the graphs, counts their rows and marks repeats, so a pass that finds the key held reads no partition (`TestAGraphPassReadsNoPartitionWhileAnotherHoldsItsKey`).
+A pass that finds that key held, another process's builds running on, builds nothing and drops no leftover of theirs (`TestAPassStartsNothingBesideAnotherProcesssBuilds`).
+Before each build, the pass reads whether the search index build's key (`store.SearchIndexLockKey`) is held, and while it is, it starts nothing more and ends once its builds in flight return, logging `dispatch: the meaning graph pass starts no more builds; it ends once its builds in flight return` with the reason (`TestGraphPassStartsNothingWhileASearchIndexBuildRuns`).
+These reads look in `pg_locks` and never try the key (`advisoryKeyHeld`): a probe that took a key, even for a moment, would make another session's try of it fail.
+`store.BuildSearchIndexes` changes no index while `store.MeaningGraphBuildsKey` is held ("The search indexes are built after the migrations, not by one", above; `TestSearchIndexBuildStopsWhileGraphBuildsRun`): a concurrent build waits for a running partial graph build and fails at its own lock timeout.
+The search index build takes its key before it reads the graph builds', and a graph build takes `store.MeaningGraphBuildsKey` before it reads the search index build's, so of the two started together, one sees the other.
+Ship no index migration while graphs build: a migration's concurrent build waits for a running partial graph build up to `pgmigrate.IndexBuildLockTimeout`, 5 minutes, then fails, and the migrate run or the step-off boot fails with it.
+
+Once a partition's graphs exist, every vector copied into it is also an insert into its kind's graph inside the statement that writes its source, which holds the source rows' locks until it commits.
 The embedding queue therefore commits at most three rows per statement (`embedqueue.commitChunkRows`).
-On the CI Postgres image, with a partition of 149,057 random vectors and its graph (400 MB) built as above, on a loaded host, a statement of 96 rows took 26.5 s (median, 276 ms a vector) and one of three rows took 0.85 s (median; p90 0.91 s; one of 160 took 2.02 s).
+On the CI Postgres image, with a partition of 149,057 random vectors and its graph (400 MB) built at `m = 48` and `ef_construction = 400`, on a loaded host, a statement of 96 rows took 26.5 s (median, 276 ms a vector) and one of three rows took 0.85 s (median; p90 0.91 s; one of 160 took 2.02 s).
 Nothing in the code bounds a statement's time.
 The production-count prototype measured 59 ms a vector on the INFRA graph, about 0.18 s for three.
 Before any graph exists, the 32 statements of a batch of 96 took 1.02 s in all against 0.84 s for one statement.
 
-This release builds first indexes only; it runs no graph rebuild or index-cleanup tuning.
-The meaning arm must not read the graphs before a rebuilder exists.
-The builder logs partitions awaiting their first indexes and warns when the default partition contains rows.
+The builder builds graphs that are missing or not valid, and no part of the server rebuilds a valid one.
+Every autovacuum of a partition runs its index pass (`vacuum_index_cleanup = on`, above).
+A hiding write's copies leave the partition in its own transaction, and their dead entries stay in the graph until that index pass ("Dead entries do cost recall", above).
+The builder logs the graphs awaiting their builds, and warns `dispatch: meaning vector default partition contains rows; use an exact scan` while the default partition holds rows.
 Neither the fill nor initial index builds block server startup.
 
-Do not ship the meaning arm until the embeddings cleanup, 104 GiB database tier and startup prewarming are in place.
-Its pull request must demonstrate that the cold path meets the search bound, or keep the meaning half answering by keyword when that path would exceed it.
-In the one-graph measurement, two fully cold meaning-arm queries took 59.2 and 21.8 seconds after a preceding query hit its 60-second statement timeout; warm runs alone do not establish the bound.
+### Windows that repeat another window of their owner
+
+A document or comment window repeats where its source is current and an earlier window of the same owner and model, by id, has a current source with the same `content_hash`; current means that the source's vector is of its present text, under the copy's model (`meaning_vectors_set_repeats`, migration `20261223070001`).
+A search answers one window an item, so a repeat changes no answer, and in a graph it only takes a place in the walk.
+So `text_repeat` marks it, the bits columns are null on a marked row, and neither bit graph holds it; the row stays in the table.
+Whether a window repeats depends on its owner's other windows, which no index predicate can read, so the mark is a column.
+
+Before a partition's first graph build, the pass sets every mark of the partition over 256 ranges of owners, each in a REPEATABLE READ transaction of its own under a 2-second `lock_timeout` that also deletes those owners' queue rows, and logs `dispatch: marked a meaning vector partition's repeated windows before its first graph build` (`markPartitionRepeats`).
+After that, a row trigger on `meaning_vectors` queues the owner of each document or comment copy a write inserts, deletes or changes in its vector, model or owner, and one on `embeddings` (migration `20261223070002`) the owner of a window whose text changed, in `meaning_vectors_repeat_queue`, in the writer's transaction; the queue has no key on the owner, so two writers of one owner never wait on each other through it (`TestEachWriteThatCanMakeAWindowARepeatQueuesItsOwner`).
+Each maintenance pass, after the owner repair, runs the repeat pass (`store.MarkMeaningVectorRepeats`) for up to 50 s over the queued owners of each partition that has had its first graph build: one short transaction an owner, which tries the owner's key without waiting, as the fill does, and leaves an owner a writer holds queued (`TestTheRepeatPassMarksEachQueuedOwnerAndLeavesABusyOneQueued`).
+An owner whose marking fails stays queued with a warning, and the pass goes on with the owners after it (`TestAnOwnerWhoseMarkingKeepsFailingHoldsNoOwnerBehindIt`).
+`envoy_dispatch_meaning_vector_repeat_queue_rows` is the queue rows the last pass of the process left for a later one, with no sample before its first pass.
+A mark the pass changes leaves the row's old graph entry dead until a vacuum index pass or a rebuild of the graph removes it (above), and a new repeat stays in its graph until the next pass.
+The partition move carries each row's mark (`attachMeaningVectorPartitionInTx`): the new partition has no trigger yet, and a mark left out would put a repeat back in its bit graph.
+
+### The arms switch
+
+`DISPATCH_MEANING_VECTOR_ARMS` is one switch over every meaning arm of search, read once at boot and `off` by default; turning it on or off rolls the server's pods one at a time, with no rebuild of the image.
+With it `on` and the `meaning_vectors` fill done, every arm a search ranks runs as its meaning queue (below): the five at the present, and the issue, ask and message arms at a past time, which has no document or comment arm.
+With it `off`, or `on` before the fill, a search sends one meaning statement on one connection and exports no snapshot (`api.TestASearchBeforeTheVectorArmsRunAnswersMainsRows`, `api.TestTheArmsSettingOffDarkensTheReadSideAlone`).
+Its issue, ask and message arms, at the present and at a past time, walk the graphs of `embeddings` of their kind, `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block` (`internal/dispatch/api/search_meaning_before_arms.go`), under `hnsw.ef_search = 400` and `hnsw.iterative_scan = relaxed_order`.
+At the present a walk that hands up fewer rows than its depth and leaves out one that qualifies gives way to an exact read of the arm's scope; at a past time the arm keeps the rows its walk found.
+The document and comment arms do not run, and documents and comments are found by their keyword arms and, at the present, the meaning of their own windows.
+Each of those graphs holds every project's vectors of its kind, so a window the reader may not read is never returned or counted, but it can change which readable items a walk finds (`api.TestASearchBeforeTheVectorArmsRunNamesNoHiddenRow`).
+The related-item check of one project and its cross-project leg take the same test of the switch and the fill, and hold no document or comment arm: with the switch `on` and the fill done their arms run as a meaning queue (below), and otherwise walk the graphs of `embeddings` (`api.relatedMeaningSearch`, `api.relatedOtherProjects`).
+A deployment turns the switch on once its fill is done and its graphs are built and recorded warm, and can turn it off again.
+It turns the read side alone: the copies, a hiding write's delete of its owner's copies, the owner repair, the repeat pass, the stale-copy sweep, the graph builds and the prewarm run either way, so the partitions are current and their graphs warm when the arms are turned on.
+
+### The meaning queue
+
+A search's meaning arms run as a queue of small statements, one for each slice an arm reads, a project's copies of the arm's kind (`meaningQueue`, `internal/dispatch/api/search_meaning_vectors_parallel.go`).
+One statement over every partition would read them all under one plan, which the planner can turn into a sort of every row, and no limit in it would hold for one graph alone.
+The arms are one list (`meaningVectorArmKinds`), joined from two in its own initializer, and not a registry that other initializers append to: Go initializes a package variable only after each variable its initializer refers to, so a statement written at package initialization holds every arm.
+The projects are the search's own, each kept where its caller may read it, or for a search of every project each project the caller may read (`meaningVectorReadProjects`), so no item reads the partition of a project the caller may not read.
+Every statement of a search that reads `meaning_vectors` runs under `plan_cache_mode = force_custom_plan` and names its projects as values the plan can see: PostgreSQL then plans and locks those partitions alone, where a generic plan locks every partition and makes a rebuild of a graph the search does not walk wait for it.
+PostgreSQL prunes no partition by a value it takes from a row, nor by an `or` of two `= any` tests where one array is empty, so the candidate statement and the own-window probe (`meaningVectorArmFinds`) name the projects in one array beside the join's own project test, which looks redundant and is not.
+A search at a past time takes its projects the same way, so one that names a project reads that project alone.
+The reach read takes, for each of those projects and each kind the search ranks, the slice's copies and the state of its graph, in the search's own snapshot (`store.ReadMeaningReach`): the copies are the partition's statistics' estimate, which reads no row, or, for a partition never analyzed and for copies in the default partition, a count of them capped at the kind's bound and one more.
+The graph pass analyzes a partition before the partition's first graph build where one of its slices is past its kind's exact-read bound: the fill copies issues and messages last, too few of a partition's rows for an autovacuum to analyze it again, and by the older statistics a search would read such a slice exactly in place of walking its graph (`TestAPartitionsFirstGraphBuildRefreshesItsStatistics`).
+An analyze that fails is logged at WARN, and the pass goes on to its builds.
+Each slice is read by one item, or by none, and the small slices of a kind share theirs:
+
+- An exact read, of the slices within their kind's exact-read bound: below the kind's crossover, below which an exact read is the faster, 5,100 issue, 6,590 ask-part or 11,669 message-block copies, or at most 10,000 document- or comment-block copies (`store.MeaningGraphKind.ExactBound`).
+  One item reads as many of them as hold no more copies together than that bound (`meaningExactItems`), since a statement costs its planning and a round trip however few copies it reads, and a deployment has many small projects.
+  It orders its slices' copies by their full `halfvec(1536)` distance and keeps the arm's candidates of them that pass the arm's tests.
+
+- A walk, of a larger slice whose graph is recorded warm ("The prewarm", below), which hands up the slice's nearest L rows by its graph's distance: 150 issues, 150 ask parts, 200 message blocks, 1,000 document blocks or 3,000 comment blocks, or in a search of one project 400, 400, 1,000, 1,700 or 3,000 (`store.MeaningGraphKind`'s `L` and `OneProjectDepth`).
+  Its batch sets `hnsw.ef_search` to that depth, at most pgvector's 1,000, past which the iterative scan carries the walk on, and turns sorts off, so the walk is the plan whatever the planner's costs say, and sets both back after the walk.
+  After the walk, the batch reads whether the slice's graph is still the one the search's snapshot names: a `REINDEX CONCURRENTLY` can swap a new graph in under a search that holds its locks, and where one did, an issue, ask or message slice is read exactly instead, and a document or comment slice is left out, marked `graph_held`.
+  The walk's own statement makes the same test (`meaningGraphCurrentSQL`), and both are needed: a test in an earlier statement can still see the old graph once after a swap, and only the test after the walk sees a swap that landed once the walk was planned.
+
+- A short read, after an issue, ask or message walk that handed up fewer rows than its depth: a count of the rows that pass the walk's tests, at most one more than the walk handed up, which reads no vector, and where it finds more, the slice's exact read in the walk's place.
+  Near-duplicate vectors can end a graph's walk before its limit whatever its settings, so a short walk does not show that the slice holds no more rows.
+  The document and comment arms keep a short walk's rows: at ten times, a whole-slice read sorts tens of millions of copies.
+
+A slice whose graph is cold or missing is walked within a budget, read exactly or left out ("A cold or missing graph", below).
+Once every item has ended, Go merges each kind's walks by their walk distance and keeps D of them, 400 issues, ask parts or message blocks and 3,000 document or comment blocks, or the one-project depth, and keeps the exact reads' rows up to the arm's 1,000 candidates; one candidate statement for each kind then reads the kept walk rows by key in their own partitions for their full distance and projects the arm's rows, which the page statement binds as jsonb (`meaningQueue.merge`, `meaningArmsBoundSQL`).
+The rerank's distance is the stored vector's, at half precision: on the production-shaped seeded corpus (2026-12-09) it differed from the `vector(1536)` distance read off `embeddings`, as the own-window terms read it, by at most 1.7e-5, so both stand on the one scale that the fusion's meaning list and the meaning floor read.
+The candidate statement tests nothing again: each item tested every row on the same snapshot.
+At a past time the exact read takes its rows, and the candidate statement its vectors, from `embeddings`, so each distance is the full `vector(1536)`'s, as that search measured it then.
+The walk at a past time reads the present `meaning_vectors`, which holds every vector that a window at the cut may keep, so the fill's record is read as it stands now and not at the cut (`meaningVectorsFillOn`).
+Each statement that binds a parameter it does not use names it in a CTE that nothing reads (`meaning_arms_unread`): PostgreSQL gives a parameter its type where the statement names it, and refuses a statement that names a higher parameter and leaves a lower one out.
+
+The search fixes one deadline before its transaction begins, and its keyword read, every item on every connection and its page run within it, each item under a `statement_timeout` of the time left.
+It reads the fills' records and makes its helpers' marks (`meaningHelperMarks`) before that transaction opens, since each needs a pooled connection beside the search's own, and `poolguard` refuses one to a caller that already holds one.
+After it opens, a record not yet read as done would count as not done, and no helper would start.
+That bound and the item's savepoint (below) go in one round trip before the item's batch, and on conn 0 the lowering and restore of `lock_timeout` (below) go before both; the bound of the lock batch before the reach read goes ahead of it too (`meaningQueue.runItem`, `meaningQueue.conn0Lock`, `meaningQueue.readReach`).
+PostgreSQL takes a statement's locks as it parses it, and pgx parses every new statement of a batch before it runs the first, so an item can wait for a lock, and end there, before a setting or a savepoint queued in its own batch would stand.
+Its own connection, conn 0, and up to four helper connections, one in a search of one project, serve the queue, costliest item first by an estimate of each item's time (`meaningQueue.cost`), all under the search's one meaning slot, so a slot costs up to five of the pool's connections.
+The estimates (`meaningWalkCost` and the two beside it) are measured milliseconds; a document or comment item has no measured time and goes first.
+Every connection reads one snapshot: conn 0 exports it as its transaction's first statement (`pg_export_snapshot`), and each helper, once the query's vector exists, takes a connection within 5 ms (`meaningArmsAcquireWait`) and opens, in one round trip, a `REPEATABLE READ READ ONLY` transaction that imports it, under the meaning scan's settings and what is left of the bound; at a past time it opens through `asof.BeginImport` ("A read at a past time binds each statement to the cut", above).
+So every item, the keyword read and the page read one snapshot (`api.TestAHideBetweenTheExportAndAHelperChangesNoItem`).
+A helper that gets no connection stays out, and the search goes on with fewer: conn 0 serves the queue alone where none opens (`api.TestASearchWithNoHelperConnectionServesItsQueueAlone`), and where the export fails, after the search begins again (`api.TestASearchWhoseExportFailsServesItsQueueAlone`).
+The export comes first because a failed one aborts the transaction, which is cheap to begin again only before any read, and because PostgreSQL refuses an export inside a savepoint (SQLSTATE 25001), which a failed read can leave open.
+The 5 ms cannot be zero: `pgxpool` has no try-acquire, and it refuses a context that has already ended even while a connection is idle.
+Five milliseconds are ten times the p95 (0.50 ms) of the ping `pgxpool` sends on a connection idle for more than a second, the slowest part of an acquire from a pool with idle connections, and it keeps a helper from waiting in the pool's line beside other requests.
+The 5 ms bound the wait for a connection alone, at the present and at a past time: a context that ended during the opening round trip would make pgx close the connection.
+Conn 0 runs its keyword (BM25) read and its count first, holding no partition lock, and joins the queue once its count has answered and its vector is in hand.
+The first helper to open takes `ACCESS SHARE` on every partition the search reads, with each of its graphs, and on every other relation the items read, then reads the reach and builds the queue (`meaningQueueLocks`); where no helper opens, conn 0 does.
+Conn 0 takes that read only once every helper has opened or stayed out, since no helper joins after it: a search at a past time has no keyword read to do first, and without that wait it would serve its queue alone.
+A table that an arm's reads name stands in the arm's `relations` too: on a lock the first helper does not hold, an item can time out there as well, which ends every helper and leaves the rest of the queue to conn 0.
+While a helper holds a connection, every connection of the queue waits at most 50 ms for a lock (`meaningArmsLockWait`), and an item a lock wait ends elsewhere, in its parse or in its plan, runs on the first helper, which holds every lock an item takes: an exclusive request queued behind one connection of the search, such as a plain `REINDEX` of a graph or an `ALTER TABLE`, would otherwise hold another connection of the same search behind it while the first waits for the search in Go, a cycle Postgres cannot see (`api.TestATimedOutItemRunsOnTheFirstHelper`).
+Conn 0 and the first helper run each item in a savepoint, so a failed item rolls back and the connection goes on, and an item a helper fails runs on conn 0 (`api.TestItemsAHelperFailsRunOnConn0`).
+Where that rollback fails, the connection's transaction is lost (`meaningQueue.settle`): a helper ends and leaves its items to conn 0, and on conn 0 the search ends there and its keyword fallback answers, marked `meaning_timeout` (`api.TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords`).
+Where the first helper ends with items left, every helper ends, since its locks end with its transaction, and conn 0 takes the rest only once each has returned, under the lock wait it had before.
+A rollback to a savepoint and its release go as two statements (`meaningUndo`): in one batch PostgreSQL reads the release while the transaction still stands failed, and refuses it before the rollback runs.
+Where Postgres ends an item at the search's deadline, the search ends there and its keyword fallback answers, marked `meaning_timeout` (`api.TestAHelperEndedAtTheBoundEndsTheSearchThere`).
+A search whose embedding fails answers by its keyword statement, marked `embedder_unavailable`, and its helpers open no transaction (`api.TestASearchWhoseEmbeddingFailsAnswersByKeywordWithItsHelpersStarted`); one that ends while its helpers run cancels them and waits for them.
+The boot refuses `DISPATCH_SEARCH_HEDGE_AFTER` beside `DISPATCH_MEANING_VECTOR_ARMS=on`: the hedge's keyword read would repeat the meaning transaction's on another connection.
+A search's record and access-log line name its shape followed by `+vectors` where its arms ran as its queue (`searchShapeVectors`).
+
+The related-item check of one project, with the switch `on` and the fill done, runs its issue, ask and message arms as such a queue on the one connection of its meaning stage, with no helper, at the one-project depths, all within a search statement's bound from the queue's start, and its statement binds the rows their candidate statements answered (`api.runRelatedMeaningQueue`, `api.relatedMeaningBoundStatement`); its documents and comments take the meaning of their own windows.
+Its cross-project leg runs, on the leg's own connection, the ask items of each other project its caller may read, at the depths of a search of several projects, then reads back what their candidate statement answered (`api.relatedOtherProjectsQueued`, `api.relatedOtherProjectsBoundSQL`).
+
+The exact-read bound of the document and comment kinds is 10,000 copies: ordering that many of a project's comment copies by their full distance takes about 43 ms, and 20,000 about 194 ms.
+
+### Filtered document and comment slices
+
+A search of the present that sets `status`, `author` or a written-time window (`since` or `until`) and ranks documents or comments reads each slice of those kinds above the exact-read bound, 10,000 copies, through one count pass per kind (`internal/dispatch/api/search_meaning_filtered.go`); every such slice of the search, a dependent slice, shares its kind's pass.
+A walk with the filter inside it can end long before its limit where few windows pass, and no filter field is copied onto `meaning_vectors` for a graph to serve.
+An unfiltered search, and a slice within the bound, read as "The meaning queue" says.
+
+Each kind has a filtered allowance A_f, the fraction f of it that the pass takes, and two row bounds sized from the largest warm measured cost, rounded up, of a live row the pass reads (c_pass) and of a window the code read ranks (c_code): the pass reads at most R = ⌊f·A_f/c_pass⌋ live rows, and the code read ranks at most T = ⌊(1−f)·A_f/c_code⌋ windows, declared on the graph kind (`store.MeaningGraphKind`'s `FilteredPassRows` and `FilteredExactWindows`) and held to A_f, f and the costs by `api.TestTheFilteredKindsDeclareTheBoundsTheirAllowancesAndCostsGive`.
+A search of one project and a search of every project take the same values:
+
+| kind | A_f | f | c_pass | c_code | R | T |
+| --- | --- | --- | --- | --- | --- | --- |
+| document | 1 s | 3/4 | 404 µs | 5 µs | 1,856 | 50,000 |
+| comment | 4 s | 7/8 | 108 µs | 7 µs | 32,407 | 71,428 |
+
+**One place per process.**
+Before any pass, the search tries once, without waiting, to take the process's one extended-budget place (`meaningSlots.tryFilteredPlace`, from `meaningQueue.build`), and that one try serves both kinds; a search with no dependent slice tries none.
+A search that holds the place gives it back only once its meaning queue has stopped (`meaningQueue.stop`), after every helper has returned and given back its connection, whatever ended the search.
+A search refused the place runs no pass: each dependent slice whose graph is recorded warm takes a first-search walk (below) within its share of the time left, and a cold or missing one is left out, marked `graph_cold` or `graph_missing`.
+The place adds no meaning slot and no helper connection.
+It exists because a filtered search spends up to 1 s on documents and 4 s on comments while it holds a meaning slot and its helpers' connections, so a few such searches at once would otherwise hold every slot.
+
+**The pass.**
+A kind's pass is one item of the queue over its dependent slices' projects alone, in the search's snapshot (`meaningItemArm.passStatement`).
+It first reads whether each of its four indexes is valid, ready and live, the three on `search_items` and `issues_project_status` ("The search indexes are built after the migrations, not by one", above), and every later step runs only where they are.
+It reads the kind's rows of `search_items` that pass every filter the search sets, through the index of the first it sets of `status`, `author` and the written time, and tests the others on each row: for `status`, the projects' issues in that status through `issues_project_status`, or through `issues_project_list_order`, which includes the status, where many of a project's issues hold it, then their items through `search_items_project_kind_issue_key`; for `author`, `search_items_project_kind_author`; for the written time, `search_items_project_kind_written_at`.
+It keeps an item only where its owner is live as the arm tests it, a comment with no `deleted_at` and a document whose artifact has no deletion mark, so it reads a deleted passing row and does not count it, and it stops at R + 1 live rows, each issue a `status` pass reads counted among them.
+Within R, it reads each kept item's windows of the kind by `meaning_vectors_owner_idx (kind, owner_id)` in the dependent projects, and keeps each window that has a code, its kind's bits column not null, so a window marked `text_repeat` is not counted, and that passes every test of the walk.
+The lateral reads of the pass keep their `offset 0`, and the arms' owner reads their `limit 1`: without it PostgreSQL can flatten the read into a plain join, and then scans or hashes a whole table where each row needs one probe of a key.
+It answers each project's window count, with the windows' ids where the count is at most the larger of T and the walk's depth (`meaningQueue.recordPass`).
+It ends `ok`, a complete count; `row_bound`, its read passed R; `indexes_missing`, one of its indexes was not valid, ready and live; or `timed_out`, its deadline ended it (below), with its partial count discarded.
+Only a complete count proves a slice's windows.
+In a filtered search the first helper also takes `ACCESS SHARE` on `search_items` (`meaningQueue.lockRelations`).
+
+**The path of each slice.**
+Once its kind's pass has ended, each dependent slice takes one item (`meaningQueue.queueDependents`):
+
+- A code read, where the complete count is at most T, whatever the state of the slice's graph.
+  It reads the counted windows by the partition's primary key and keeps the walk's depth of them nearest the query's bits by Hamming distance, ordered by the distance plus 0, an expression no graph serves, so the read stays exact; it tests nothing again, since the pass tested every window on the same snapshot (`meaningItemArm.codeStatement`).
+  Its rows join the kind's walk rows, so the merge keeps D of them and the candidate statement reranks them by key.
+
+- A walk, where the complete count is above T, the pass stopped at R or one of its indexes was missing: the slice's graph walked with the filter before its limit, where the graph is recorded warm; a cold or missing graph leaves the slice out, marked `graph_cold` or `graph_missing`.
+
+- A fallback walk, where the pass timed out: the same walk, where the graph is recorded warm.
+
+Every filtered walk, a fallback and a first-search walk among them, sets `hnsw.max_scan_tuples` to its graph kind's `FilteredScanTuples`, 1, after any test's setting, so no test raises it, and back to pgvector's default of 20,000 after the walk in the same batch: the walk keeps what its graph's first search finds that passes the filter and scans no further, so its time bound, not a visit cap, limits it.
+Its `hnsw.ef_search`, L and D are an unfiltered walk's, and a walk whose graph a rebuild swapped is left out, marked `graph_held`.
+
+**Time.**
+Each item's work starts within its share of the search's time left: the time left less 1 s, divided by ⌈items not yet started, this one among them, ÷ connections taking items⌉, at most the time left (`meaningQueue.shareLocked`), read at every start.
+The 1 s (`meaningShareReserve`) is kept for the work after the items, the merge, the candidate statements and the page; it leaves them that time and does not promise that they end within it.
+The pass's statements, a retry among them, run to one deadline, fixed at its first start at f × min(A_f, share) from then and moved earlier, never later, by the share at each retry; its time P runs from its first statement's start to its end, and is 0 where none started.
+A dependent slice's statements, a retry, a hand-off to another connection and a fallback among them, run to one deadline, fixed at its first start at max(0, min(A_f − P, share)) from then, or at max(0, share) for a first-search walk, and moved earlier, never later, by the share at each later start (`meaningQueue.filteredTimeout`).
+So the pass's time counts once against each slice, and waiting before a slice's first start spends the search's time, not the slice's allowance.
+Work that finds no time left before its deadline starts nothing.
+Each statement runs under a `statement_timeout` of what is left to its deadline, in a savepoint on whichever connection runs it, and one that bound ends before the search's deadline rolls back to its savepoint while its connection goes on (`meaningQueue.filteredTimedOut`).
+A pass that ends so, or finds no time to start, ends `timed_out`, and each dependent slice takes a fallback walk, which starts only where its own deadline leaves it time.
+A slice's read that ends so, or finds no time to start, is discarded, and the slice is left out, marked `filter_budget`, with no fallback.
+A statement ended at the search's own deadline still ends the search, and a caller's cancellation ends it first.
+
+**The marks.**
+A completed code read is unmarked, also where the slice's graph is cold, missing or held.
+A completed filtered walk keeps its rows, and marks the answer `degraded: meaning_partial` with cause `filter_budget` (`meaningQueue.markFiltered`):
+
+- always after a pass that timed out, and in a search refused the place, whatever it finds;
+
+- after a complete count above T, a pass stopped at R or a missing pass index, only where it hands up fewer rows than its depth and no complete count proves that it holds every counted window: the test compares the ids the pass counted with the walk's, since equal counts prove no equal rows.
+  At the values above, T is larger than every walk's depth, so the pass keeps no ids for a count above T, and a short walk after one is marked.
+
+A walk the pass chose that fills its depth is unmarked.
+The page takes a marked walk's project as one the arm did not reach (`meaningQueue.reach`), so a document or comment that the walk missed and a keyword arm found keeps the meaning of its own windows.
+A search that held the place records one `filtered_pass` step for each kind whose pass ended, with its graph kind, P and its end ([Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md), "Search records").
+
+### The prewarm
+
+A walk is fast only while its graph and the relations it reads beside it are in shared buffers, so a search walks a graph above its kind's exact-read bound only once the prewarm has recorded it warm, and walks one it has not only within a budget ("A cold or missing graph", below).
+Each process that has an embedder and whose roles include `worker` runs the prewarm (`api.RunMeaningVectorPrewarm`) whatever `DISPATCH_MEANING_VECTOR_ARMS` says: it reads every minute whether the `meaning_vectors` fill is done, and once it is, runs a pass every minute, each bounded at 10 minutes (`api.TestThePrewarmStartsOnceTheFillIsDoneWithTheArmsOff`).
+A pass reads, for each graph the catalog holds valid, ready and live that the database does not record warm, the set `DISPATCH_MEANING_PREWARM_SCOPE` names into shared buffers with `pg_prewarm`, and then the graph itself:
+
+- `graphs`, the default: the primary keys of the tables a walk probes for each row it visits (`embeddings`, `artifacts`, `issues`, `projects`, `document_search`, `artifact_deletions`, `comments`, `messages`, `asks`, `graph_nodes` and `search_items`) and `artifacts_id_text`, and the partition's heap and btrees, its primary key among them; the owner rows those probes reach and the vectors' TOAST are read on demand.
+
+- `rerank`: also the partition's TOAST relation and its index, which the rerank and the exact reads detoast, and for a document or comment graph every row a walk of its kind probes, 2,000 windows a statement, each in a transaction of its own, with hash and merge joins off, so each row is reached by the probe a walk makes (`api.TestAPrewarmReadsTheRowsAWalkReads`).
+  Each batch is a transaction of its own so that no pass holds a snapshot for minutes, since a vacuum keeps every row version that an open snapshot may still read.
+  The read counts a column of every row it joins (`rowsCounted`), so that PostgreSQL drops no join as unused and leaves its rows unread.
+
+Its sessions, `DISPATCH_MEANING_PREWARM_SESSIONS` of them (default 1), each on a connection of its own held for the pass, take ranges of 2,048 blocks (16 MiB) and batches of rows from one queue, the graphs last and smallest first, so the graphs are the last pages read and stay in shared buffers wherever the set fits.
+A session gives its connection back only after its last read of the backend's statistics, since another caller's reads on that backend would count as the session's.
+Set the sessions to the largest count whose reads stay within a quarter of the database disk's read IOPS and a quarter of its read throughput; one session reads about 92 MB/s.
+A pass keeps its place in each relation, by its OID at its file node, and in each partition's rows, across passes under the epoch of the database server's current start, so a set larger than one pass is read over several (`api.TestAGraphLargerThanOnePassBecomesWalkable`); a new epoch, or a relation whose file node changed, starts over.
+
+It records a graph warm as soon as the graph's whole set has been read in this epoch (`store.RecordMeaningVectorResidency`): a row of `meaning_vectors_residency`, keyed by the graph's OID (migration `20261223070100`), with the graph's and its partition's current file nodes, under the epoch of the server's current start (`meaning_vectors_residency_epochs`), written only where that epoch still stands and both files are the ones the pass read, so a crash or a rebuild during the pass records nothing.
+In the same statement it removes each row of the partition whose graph is no longer one of its valid, ready and live indexes, such as the graph a `REINDEX INDEX CONCURRENTLY` replaced (`store.TestARebuiltGraphsResidencyRowReplacesItsOldOne`).
+Both tables are unlogged, so crash recovery truncates them as it empties shared buffers, and a clean restart leaves an epoch whose start no longer matches, which the next pass replaces: after either, every built graph is cold until a pass reads it again (`store.TestARecordedGraphGoesColdWhenItsFilesOrTheServersStartChange`).
+A recorded graph is read again only once its file changes, as after a rebuild (`api.TestARecordedGraphIsReadAgainOnlyOnceItsFileChanges`); a finished `REINDEX INDEX CONCURRENTLY` leaves every page of the new graph in shared buffers (GraphRebuilder: 584,670 of 584,670 pages of a 4.46 GiB graph, runs `20261218T200940Z-f70e66631bc1-ddd5` and `-5d5c`), so that read finds its pages there.
+After each pass, the prewarm reads, for each graph recorded warm, the blocks of the graph and of its partition's heap read from outside shared buffers since the reading before (`pg_statio_all_indexes`, `pg_statio_all_tables`), publishes the sum of each kind's graphs as `envoy_dispatch_meaning_graph_misses{kind}`, since a graph's name holds its project's key and `/metrics` asks for no credential, and logs the graphs that missed (`dispatch: recorded meaning vector graphs missed shared buffers since the last reading`); it reads nothing into shared buffers (`api.TestTheMissCheckSumsRecordedGraphsMissesByKindAndReadsNothing`).
+A graph that keeps missing is one that shared buffers, beside the rest of the working set, no longer hold.
+Each session logs one line at the end of each pass, also where it read nothing, `dispatch: meaning vector prewarm session read`: the pass, the session's ordinal from zero and the scope, the bytes and seconds of its `pg_prewarm` ranges (`sequential_bytes`, `sequential_seconds`) and of its row reads (`probe_bytes`, `probe_seconds`), what its backend read from storage over the pass (`read_bytes` and `read_ms`), the graphs the pass recorded (`graphs_recorded`) and how many slices above their kind's bound still have a graph built and not recorded warm (`graphs_left`).
+The same ordinal and scope label `envoy_dispatch_meaning_prewarm_bytes_total{read="sequential"|"probe"}`, `envoy_dispatch_meaning_prewarm_read_seconds_total` and `envoy_dispatch_meaning_prewarm_passes_total`.
+The byte counter accumulates the range and row-read bytes, the time counter accumulates backend I/O time, and the pass counter advances even for an idle or failed pass (`api.TestThePrewarmPassReportsEachSessionsBytesTimeAndScope`).
+With `track_io_timing` off, the backend reports zero I/O time.
+Where the backend statistics cannot be read, the line has `read_error` instead of `read_bytes` and `read_ms`, and the time counter does not advance for that missing measurement.
+
+`pg_prewarm` ships with PostgreSQL but is not a trusted extension.
+A pass creates it where it is missing, which Cloud SQL's `dispatch` login, a member of `cloudsqlsuperuser`, may do.
+Where the login may not, the pass logs `dispatch: meaning vector graphs cannot be prewarmed: pg_prewarm is not installed and this login may not create it; every graph above its kind's exact-read bound stays cold` once, and a superuser's `create extension pg_prewarm;` in the Dispatch database lets the next pass read them.
+There is no readiness gate: readiness is the server's `/healthz`, and a cold graph is the database's state, not the server's.
+
+### A cold or missing graph
+
+A slice above its kind's exact-read bound whose graph is valid, ready and live but not recorded warm is cold, and one whose graph is not built, or whose copies sit in the default partition, is missing (`store.MeaningReachCold`, `store.MeaningReachMissing`):
+
+- An issue, ask or message slice whose graph is cold is walked only within its item's share of the search's deadline, the time left less 1 s, divided by ⌈items not yet started, this one among them, ÷ connections taking items⌉, and within what is left of the search's cold budget, 1 s from the queue's start (`meaningQueue.coldTimeout`).
+  The cold walk runs in a savepoint under that bound, and one the bound ends, in its parse or later, or one not started within the budget, drops that slice alone, marked `graph_cold`, while its connection goes on (`api.TestAColdGraphsWalkEndsAtItsShare`).
+  Without the budget, a queue after a restart, every graph cold, would hold its meaning slot about 13.7 s, and the 4 slots would fill within about 2 s at 2 searches a second (`meaningColdBudget`).
+
+- An issue, ask or message slice whose graph is missing is read exactly, and the answer is not marked.
+
+- A document or comment slice whose graph is cold is left out, marked `graph_cold`, and one whose graph is missing is left out, marked `graph_missing`; its documents and comments take the meaning of their own windows where their keyword arms keep them.
+  A filtered slice whose complete count is at most T is read by its windows' codes whatever its graph's state, and that read, once completed, is unmarked ("Filtered document and comment slices", above).
+
+An exact read, and a short read after a cold walk, run under the time left, so a cold graph's budget does not bound them.
+A reach read that fails on the first helper is read again on conn 0, and one that fails there too leaves every slice out, marked `reach_failed`, and logs `dispatch search: reading how the meaning arms reach their projects failed, so the search ranks without them, marked degraded`.
+A slice left out marks the answer `degraded: meaning_partial` with its cause; [Search](../../../../../docs/site/src/content/docs/dispatch/server/search.md) says how the request line, the search record and `envoy_dispatch_search_degraded_total` name it.
 

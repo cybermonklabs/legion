@@ -489,6 +489,11 @@ func TestASearchsLineNamesItsDegradedReasonAndCause(t *testing.T) {
 		{"embedder_unavailable", "embed_failed", " search_fallback=keyword search_degraded=embedder_unavailable search_embedder_unavailable=embed_failed "},
 		{"meaning_timeout", "", " search_fallback=keyword search_degraded=meaning_timeout "},
 		{"indexes_building", "", " search_fallback=keyword search_degraded=indexes_building "},
+		{"meaning_partial", "graph_missing", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=graph_missing "},
+		{"meaning_partial", "graph_cold", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=graph_cold "},
+		{"meaning_partial", "reach_failed", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=reach_failed "},
+		{"meaning_partial", "graph_held", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=graph_held "},
+		{"meaning_partial", "filter_budget", " search_fallback=keyword search_degraded=meaning_partial search_meaning_partial=filter_budget "},
 		{"", "", " search_fallback=keyword "},
 	} {
 		t.Run(row.reason+"/"+row.cause, func(t *testing.T) {
@@ -513,7 +518,7 @@ func TestASearchsLineNamesItsDegradedReasonAndCause(t *testing.T) {
 			}
 			switch {
 			case row.reason == "":
-				for _, field := range []string{"search_degraded=", "search_embedder_unavailable="} {
+				for _, field := range []string{"search_degraded=", "search_meaning_partial=", "search_embedder_unavailable="} {
 					if strings.Contains(got, field) {
 						t.Errorf("access-log line %q of a search that noted no reason carries %q", got, field)
 					}

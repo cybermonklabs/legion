@@ -779,7 +779,7 @@ func (s *server) relatedKeywordSearch(
 	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, matches, excluded, trees)
+	return s.relatedSearch(ctx, tx, relatedKeywordStatement, project, viewer, picked, matches, excluded, trees, nil)
 }
 
 type relatedMatches struct {
@@ -838,6 +838,7 @@ func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, matches relatedMatches,
 	vector []float32, excluded []string, trees bool,
 ) (displaymodel.SearchResponse, model.Viewer, error) {
+	fill := s.meaningVectorArmsFill(ctx, s.deps.Store.Pool)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, model.Viewer{}, err
@@ -859,13 +860,44 @@ func (s *server) relatedMeaningSearch(
 	}
 	identity := s.deps.Embedder.Identity()
 	meaning := []any{embed.Literal(vector), searchMeaningFloor, identity}
-	response, err := s.relatedSearch(ctx, tx, relatedMeaningScopedStatement, project, viewer, picked, matches, excluded, trees, meaning...)
+	if fill != fillNotDone {
+		scope := searchParameters{project: project, viewer: viewer, clock: s.clock()}.withStatementArms()
+		queue, err := s.runRelatedMeaningQueue(ctx, tx, fill, scope, searchMeaningVectorArms, meaningVectorReadProjects(scope), vector, identity)
+		if err != nil {
+			return displaymodel.SearchResponse{}, model.Viewer{}, err
+		}
+		vectors := append(append(meaningVectorBindings(queue.reach()), true), queue.answers(searchMeaningVectorArms)...)
+		response, err := s.relatedSearch(ctx, tx, relatedMeaningBoundStatement, project, viewer, picked, matches, excluded, trees, vectors, meaning...)
+		return response, viewer, err
+	}
+	response, err := s.relatedSearch(ctx, tx, relatedMeaningScopedStatement, project, viewer, picked, matches, excluded, trees, nil, meaning...)
 	return response, viewer, err
+}
+
+func (s *server) runRelatedMeaningQueue(
+	ctx context.Context, tx pgx.Tx, fill fillState, parameters searchParameters, arms []*meaningVectorArmKind, projects []string, vector []float32, identity string,
+) (*meaningQueue, error) {
+	bound, _ := s.searchBounds(ctx)
+	clock := parameters.boundClock()
+	deadline := clock.Now().Add(bound)
+	queue := s.newMeaningQueue(parameters, arms, projects, deadline, identity, nil)
+	queue.fillUnread = fill == fillUnread
+	if err := queue.join(ctx, tx, vector); err != nil {
+		return nil, err
+	}
+	// The check has no word for a meaning half with a part left out, so it fails the half whole.
+	if causes := queue.degraded(); len(causes) > 0 {
+		return nil, fmt.Errorf("the meaning half left slices out: %s", strings.Join(causes, ", "))
+	}
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(clock.Now()))); err != nil {
+		return nil, err
+	}
+	return queue, nil
 }
 
 func (s *server) relatedSearch(
 	ctx context.Context, q queryer, statement relatedStatement, project string, viewer model.Viewer, picked relatedTerms,
-	matches relatedMatches, excluded []string, trees bool, meaning ...any,
+	matches relatedMatches, excluded []string, trees bool, vectors []any, meaning ...any,
 ) (displaymodel.SearchResponse, error) {
 	if err := requireSearchViewer(viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
@@ -883,6 +915,7 @@ func (s *server) relatedSearch(
 	}
 	args = append(args, refs.VisibilityArg(model.Actor{}), access.VisibilityArgument(viewer))
 	args = appendSearchOrigins(ctx, args, false)
+	args = append(args, vectors...)
 	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return displaymodel.SearchResponse{}, err

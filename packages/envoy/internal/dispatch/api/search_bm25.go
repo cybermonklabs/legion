@@ -38,13 +38,21 @@ const (
 const searchTotalCap = contracts.SearchTotalCap
 
 type searchBM25Params struct {
-	words, must, status, author, since, until, seen, viewer, top, addIssue, count int
+	words, must, status, author, since, until, seen, viewer, top, addIssue, count, vectors int
 }
 
 func searchBM25ParamsFor(base, seen int, window searchWindow) searchBM25Params {
 	p := searchBM25Params{status: base + 1, author: base + 2, since: base + 3, seen: seen, viewer: seen + 1, words: seen + 4, must: seen + 5, top: seen + 6, addIssue: seen + 10, count: seen + 11}
 	if window == searchUntil {
 		p.until = base + 4
+	}
+	return p
+}
+
+func (p searchBM25Params) withVectors(missing store.SearchIndexSet) searchBM25Params {
+	p.vectors = p.count + 1
+	if missing.Has(searchBM25CountIndex) {
+		p.vectors = p.count
 	}
 	return p
 }
@@ -780,7 +788,11 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
 	arms.WriteString(searchBM25Legs(projects, window, kinds))
 	for index, kind := range searchIndexedKinds {
 		if meaningKinds&(1<<index) == 0 {
-			arms.WriteString("\n  union all select *, null::jsonb as issue_author from meaning_")
+			author := "null::jsonb"
+			if index == searchDocumentKind {
+				author = "(select i.created_by from issues i where i.key = meaning_document.issue_key)"
+			}
+			arms.WriteString("\n  union all select *, " + author + " as issue_author from meaning_")
 			arms.WriteString(kind)
 		}
 	}
@@ -793,7 +805,7 @@ func searchBM25MeaningPage(projects searchProjectScope, window searchWindow, kin
                   where s.kind = k.kind and s.id = k.id
                     and s.search @@ ` + must + `::tsquery)
 ),
-` + searchOwnWindowLegs(kinds, p.seen, "issue_author") + searchBM25FusedPage(projects, window, kinds, p, missing)
+` + searchOwnWindowLegs(kinds, p.seen, p.vectors, "issue_author") + searchBM25FusedPage(projects, window, kinds, p, missing)
 }
 
 const searchFlagWordsText = `regexp_replace($1, '(?<=^[^"]*(?:"[^"]*"[^"]*)*)(^|[ \t\n\r\f\v(!&|<])(--[-]*[!&|()<]*[^- \t\n\r\f\v"!&|()<](?:[^ \t\n\r\f\v"]*[^ \t\n\r\f\v"!&|()<])?)([()!&|<]*)(?=[ \t\n\r\f\v"]|$)', '\1"\2"\3', 'g')`

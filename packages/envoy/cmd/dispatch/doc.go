@@ -308,11 +308,28 @@
 // client.
 //
 // envoy_dispatch_search_degraded_total{reason, cause} counts each search answer that carried a
-// degraded mark once: reason is embedder_unavailable, meaning_timeout or indexes_building, and
-// cause is slots_busy or the fallback reason (no_embedder, embed_timeout, embed_cancelled or
-// embed_failed) beside embedder_unavailable, and empty where the reason has none. The search's
-// request line and its search record name the same pair; a search abandoned while embedding has no
-// answer and is not counted.
+// degraded mark once: reason is embedder_unavailable, meaning_timeout, indexes_building or
+// meaning_partial, and cause the first in order of graph_missing, graph_cold, reach_failed,
+// graph_held or filter_budget beside meaning_partial, slots_busy or the fallback reason
+// (no_embedder, embed_timeout, embed_cancelled or embed_failed) beside embedder_unavailable, and
+// empty where the reason has none. The search's request line and its search record name the same
+// pair; a search abandoned while embedding has no answer and is not counted.
+//
+// envoy_dispatch_meaning_vector_repeat_queue_rows is the rows of meaning_vectors_repeat_queue the
+// last repeat pass of this process left for a later pass (store.MarkMeaningVectorRepeats), with no
+// sample before that process's first pass.
+//
+// envoy_dispatch_meaning_graph_misses{kind} is, for each graph kind, the blocks of the kind's meaning
+// graphs that the prewarm records warm read from outside shared buffers between the prewarm's last
+// two readings, a pass apart (api.RegisterMeaningGraphMisses). A kind that keeps missing has graphs
+// that shared buffers no longer hold. It names no graph: a graph's name holds its project's key, which
+// is private, and the prewarm's log line names the graphs.
+//
+// envoy_dispatch_meaning_prewarm_bytes_total{session, scope, read},
+// envoy_dispatch_meaning_prewarm_read_seconds_total{session, scope} and
+// envoy_dispatch_meaning_prewarm_passes_total{session, scope} count each prewarm session's
+// sequential and row-read bytes, backend I/O time and passes. session is the zero-based ordinal its
+// pass line names; a missing backend reading adds no time.
 //
 // envoy_dispatch_caller_database_seconds_total{caller_kind} counts the requests' db_ms charged by
 // caller kind: person, session, token or address. It has no series for an individual caller.
@@ -556,6 +573,9 @@
 //     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
+//   - 5 min, meaningPartitionAnalyzeBound: the graph pass's analyze of a meaning vector partition
+//     before its first graph build (store/meaning_vectors_indexes.go, analyzeMeaningPartition),
+//     the same runner's bound.
 //   - 55 s, textTreeDetachStatementTimeout: a detach of a partition of text_trees and its
 //     FINALIZE (store/text_tree_partitions.go, withDetachTimeouts), and the repair's attach of a
 //     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the
@@ -668,10 +688,11 @@
 //     subscription write's lock on its person's row (lockPerson).
 //   - In store: the search items lock of the worker and the BM25 counts fill (lockSearchItems); the
 //     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
-//     snippet cache's publication (lockSnippetCachePublication); a
-//     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
-//     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
-//     (Pool.TakeGraphQLSlot).
+//     snippet cache's publication (lockSnippetCachePublication); a pending GitHub link's row, which
+//     a completion holds to its commit (lockPendingLink); the stale meaning vector sweep's progress
+//     row (lockStaleSweepProgress); a meaning graph build's session-level lock on its own connection
+//     (readyMeaningGraphBuildSession); and a GitHub GraphQL lane's slot, a session-level lock on
+//     the lane's own connection (Pool.TakeGraphQLSlot).
 //   - In refs: an item's block state row (ItemIndexing.queueStateLock) and a document's mention rows
 //     that an owe of its excerpts takes (ClearExcerpts). In graphstore: the nodes a scope fill fills
 //     (lockScopeNodes), a run's interaction node (LockInteraction), the node whose pointer a
