@@ -701,17 +701,19 @@ export async function readManagedCodexHandoff(
   }
 }
 
-export async function readManagedCodexHandoffByMessage(
+/** The handoff that was made for this event. A Retry of the message is an event of its own. */
+export async function readManagedCodexHandoffOfEvent(
   source: PhaseSource,
   messageId: string,
+  eventId: string | undefined,
 ): Promise<ManagedCodexHandoff | null> {
   const database = await openPhaseNews(source)
   try {
     return database
-      .query<ManagedCodexHandoff, [string, number, string]>(
-        `${managedHandoffs} AND native.message_id = ?`,
+      .query<ManagedCodexHandoff, [string, number, string, string | null]>(
+        `${managedHandoffs} AND native.message_id = ? AND native.event_id IS ?`,
       )
-      .get(source.claimToken, source.generation, messageId)
+      .get(source.claimToken, source.generation, messageId, eventId ?? null)
   } finally {
     database.close()
   }

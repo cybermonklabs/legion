@@ -32,7 +32,11 @@ export interface CodexDeliveryOptions {
       ) => Promise<ManagedHandoff | undefined>)
     | undefined
   readonly resumeManagedHandoff?:
-    | ((inbox: string, messageId: string) => Promise<ManagedHandoff | undefined>)
+    | ((
+        inbox: string,
+        messageId: string,
+        eventId: string | undefined,
+      ) => Promise<ManagedHandoff | undefined>)
     | undefined
   readonly keepManagedHandoff?: ((handoff: CodexInboxHandoff) => Promise<boolean>) | undefined
   readonly managedHandoffTaken?: ((handoff: CodexInboxHandoff) => Promise<boolean>) | undefined
@@ -182,7 +186,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         plain && deliveryKey === undefined
           ? await options.prepareManagedHandoff?.(proposed, { ...item, dispatchMessageId })
           : cardMessageId !== undefined && take?.messageId === cardMessageId
-            ? await options.resumeManagedHandoff?.(directory, cardMessageId)
+            ? await options.resumeManagedHandoff?.(directory, cardMessageId, item.eventId)
             : undefined
       if (managed === undefined && (!running || deliveryKey !== undefined)) {
         await options.queue(item, deliveryKey)

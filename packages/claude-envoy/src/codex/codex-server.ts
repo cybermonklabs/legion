@@ -74,7 +74,7 @@ import {
   prepareManagedCodexHandoff,
   readCodexPhaseNews,
   readManagedCodexHandoff,
-  readManagedCodexHandoffByMessage,
+  readManagedCodexHandoffOfEvent,
   readPreparedCodexHandoffs,
   recordManagedCodexNativeTake,
   releaseCodexHookTake,
@@ -1632,10 +1632,14 @@ function startCodexThreadRuntime(
       resumeManagedHandoff:
         phaseRole === undefined
           ? undefined
-          : async (inbox, messageId) => {
+          : async (inbox, messageId, eventId) => {
               if (record.session_id !== managedSession || record.codex_home !== bound.codex_home)
                 return
-              const handoff = await readManagedCodexHandoffByMessage(await phaseRole(), messageId)
+              const handoff = await readManagedCodexHandoffOfEvent(
+                await phaseRole(),
+                messageId,
+                eventId,
+              )
               return handoff === null ? undefined : planHandoff(handoff, inbox)
             },
       managedHandoffTaken:
