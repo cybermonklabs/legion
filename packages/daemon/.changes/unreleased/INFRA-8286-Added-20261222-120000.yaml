@@ -2,7 +2,7 @@ kind: Added
 body: |-
   The daemon writes one structured line on standard error for each answer it sends on its
   `legion-go-<project>-*` durables (`envoy.durable_ack`: `ack`, `nak`, and `give_up` for a give-up,
-  which writes no term line), and for each JetStream API error answer it handles
+  which writes no term line), and for each JetStream API error answer its intake handles
   (`envoy.jetstream_api_error`, with the API family, the error code and the function that handled
   it). Each line is one JSON object in Cloud Logging's form with the process's stamp: the program
   `daemon`, its project as the replica, the lifetime id and start, and `line`, the next number of a

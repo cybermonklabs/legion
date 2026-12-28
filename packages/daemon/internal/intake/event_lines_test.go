@@ -89,6 +89,8 @@ func TestAScopedIntakeWritesOneLineForAnEventItSkipsAndForAPrivateOne(t *testing
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: notificationStream, Subjects: []string{"notifications.>", "private.*.notifications.>"}})
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Scoped = true
+	spec.HandlerLimit, _ = HandlerLimitFor(spec.AckWait)
+	spec.AckWait = testwait.Remaining(t)
 	stop := runConsumers(t, openIntake(t, js, pool, spec), handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, nil }))
 
 	projectSubject, projectEvent := capturedProjectEnvelope(t)
@@ -110,7 +112,8 @@ func TestAScopedIntakeWritesOneLineForAnEventItSkipsAndForAPrivateOne(t *testing
 }
 
 // Each of the two scoped reads asks again while an earlier probe still holds its probe's name, and
-// each such answer of the server writes one line.
+// each such answer of the server writes one line: every request to create the probe but the last,
+// which makes it.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.
 func TestAScopedReadWritesALineForEachAnswerThatItsProbesNameIsTaken(t *testing.T) {
@@ -142,6 +145,13 @@ func TestAScopedReadWritesALineForEachAnswerThatItsProbesNameIsTaken(t *testing.
 			}); err != nil {
 				t.Fatalf("create the earlier probe: %v", err)
 			}
+			creates, err := js.Conn().SubscribeSync("$JS.API.CONSUMER.CREATE." + notificationStream + "." + row.probe + ".>")
+			if err != nil {
+				t.Fatalf("watch the requests that create the probe: %v", err)
+			}
+			if err := js.Conn().FlushWithContext(ctx); err != nil {
+				t.Fatalf("register the watch: %v", err)
+			}
 			type answer struct {
 				seq uint64
 				err error
@@ -158,11 +168,17 @@ func TestAScopedReadWritesALineForEachAnswerThatItsProbesNameIsTaken(t *testing.
 			if got := testwait.Receive(t, "the read's answer", answered); got.err != nil || got.seq != stored.Sequence {
 				t.Fatalf("the read once the name was free = %+v, want message %d", got, stored.Sequence)
 			}
+			if err := js.Conn().FlushWithContext(ctx); err != nil {
+				t.Fatalf("receive every watched request: %v", err)
+			}
+			requests, _, err := creates.Pending()
+			if err != nil {
+				t.Fatalf("count the watched requests: %v", err)
+			}
 			taken := eventlinetest.APIError{Family: "CONSUMER.CREATE", Caller: row.caller, Code: int(jetstream.JSErrCodeConsumerExists)}
-			for _, line := range lines.APIErrors(t) {
-				if line != taken {
-					t.Errorf("the read wrote the API error line %+v, want %+v alone", line, taken)
-				}
+			want := slices.Repeat([]eventlinetest.APIError{taken}, requests-1)
+			if got := lines.APIErrors(t); !slices.Equal(got, want) {
+				t.Errorf("%d requests to create the probe wrote the API error lines %+v, want %d of %+v", requests, got, len(want), taken)
 			}
 		})
 	}
