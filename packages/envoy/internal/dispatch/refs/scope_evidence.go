@@ -7,7 +7,7 @@ func sourceEvidence(kind string) string {
 	case "ask":
 		return `row('ask'::text, scope_source.id, (select row(k.id, ` + askScope + `, s.id, s.ref_key, ` +
 			visibilityEvidence("ask", `k.id::text`) + `, ` + visibilityEvidence("artifact", `s.ref_key`) + `)::text
-			` + askScopeFrom(`scope_source.id`, nil) + `))::text`
+			` + askScopeFrom(`scope_source.id`, nil, scopeRelations{}) + `))::text`
 	case "comment":
 		return `row('comment'::text, scope_source.id, (with recursive ` + commentScopeWalk(`scope_source.id`, nil, scopeRelations{}) + `
 			select array_agg(row(w.id, w.own_doc, w.reply_to, ` + visibilityEvidence("comment", `w.id::text`) + `,
@@ -21,7 +21,7 @@ func sourceEvidence(kind string) string {
 	case "message":
 		return `row('message'::text, scope_source.id, (select row(m.id, s.id, s.ref_key, ` +
 			visibilityEvidence("message", `m.id::text`) + `, ` + visibilityEvidence("artifact", `s.ref_key`) + `)::text
-			` + messageScopeFrom(`scope_source.id`, nil) + `))::text`
+			` + messageScopeFrom(`scope_source.id`, nil, scopeRelations{}) + `))::text`
 	}
 	return `null::text`
 }
@@ -65,7 +65,7 @@ func sourceReaderBound(kind string) string {
 	switch kind {
 	case "ask":
 		return `coalesce((select ` + reservedNode("ask", `k.id::text`) + ` or ` + reservedNode("artifact", `s.ref_key`) + `
-			` + askScopeFrom(`scope_source.id`, nil) + `), false)`
+			` + askScopeFrom(`scope_source.id`, nil, scopeRelations{}) + `), false)`
 	case "comment":
 		return `coalesce((with recursive ` + commentScopeWalk(`scope_source.id`, nil, scopeRelations{}) + `
 			select bool_or(` + reservedNode("comment", `w.id::text`) + `
@@ -76,7 +76,7 @@ func sourceReaderBound(kind string) string {
 			from walk w), false)`
 	case "message":
 		return `coalesce((select ` + reservedNode("message", `m.id::text`) + ` or ` + reservedNode("artifact", `s.ref_key`) + `
-			` + messageScopeFrom(`scope_source.id`, nil) + `), false)`
+			` + messageScopeFrom(`scope_source.id`, nil, scopeRelations{}) + `), false)`
 	}
 	return `false`
 }

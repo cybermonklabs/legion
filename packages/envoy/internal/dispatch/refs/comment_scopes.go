@@ -25,10 +25,11 @@ import (
 // holding the block it quotes - is read from comments by its key, once.
 //
 // The value is ScopeOf's for that reader, by the same rules (scopeStep, commentScopeWalk), read
-// through the same expressions (commentOwnScope, askScope, issueSpecJoin, replyBlockHolder) and the
-// same predicates (VisibleKind), and the two must agree on every shape and for every reader
-// (TestScopesOfAgreesWithScopeOf). What differs is the order the walk is read in: from each comment
-// that ends a walk down, where commentScopeWalk reads from each comment up.
+// through the same expressions (commentOwnScope, askScope, scopeRelations.specJoin,
+// replyBlockHolder) and the same predicates (VisibleKind), and the two must agree on every shape
+// and for every reader (TestScopesOfAgreesWithScopeOf). What differs is the order the walk is
+// read in: from each comment that ends a walk down, where commentScopeWalk reads from each comment
+// up.
 //
 //   - Each comment of the list, and each comment read through one, is a node: what it names
 //     itself (commentOwnScope, with each ask its listed comments reply to read once), the comment
@@ -123,7 +124,7 @@ func commentScopes(rows, askIDs, param string) string {
 		specs as materialized (
 			select issue.issue_key, spec.id, ` + reservedOnly(visible.of("artifact", `spec.ref_key`)) + ` as visible
 			from (select distinct issue_key from nodes where own_doc is null and reply_to is null) issue
-			` + issueSpecJoin("join", "spec", "issue") + `
+			` + (scopeRelations{}).specJoin("join", "spec", "issue") + `
 		),
 		scoped as materialized (
 			select n.id, n.reply_to, n.own_doc, ` + reservedOnly(visible.of("comment", `n.id::text`)) + ` as visible,

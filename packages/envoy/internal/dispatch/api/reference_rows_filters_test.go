@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 var referenceRowsRoutes = []string{"/api/v1/reference-rows", "/api/v2/reference-rows", "/api/v1/reference-row-count", "/api/v2/reference-row-count"}
@@ -166,7 +167,7 @@ func TestReferencedByCountReadsTheIssuesRowAndNotItsNode(t *testing.T) {
 	handler, _, _, _ := referenceRowsParentFixture(t, testServerOptions{tracer: counter})
 	loadsTheIssuesNode := func(statements []string) bool {
 		return slices.ContainsFunc(statements, func(statement string) bool {
-			return strings.Contains(statement, "i.title, i.status") && strings.Contains(statement, "change.actor, change.created_at")
+			return strings.Contains(statement, "select "+refs.IssueNodesTag)
 		})
 	}
 	traced := func(target, login string) ([]string, int, string) {

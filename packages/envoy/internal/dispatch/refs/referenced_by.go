@@ -137,26 +137,14 @@ func (query ReferencedByQuery) readsProject(project string) bool {
 	return query.Viewer.All || slices.Contains(query.Viewer.Sees, project)
 }
 
-type edgeReadMode uint8
-
-const (
-	wholeEdgeRead edgeReadMode = iota
-	countedEdgeRead
-	checkedEdgeRead
-)
-
 type listRead struct {
-	mode   edgeReadMode
-	viewer model.Viewer
-	keys   []inEdgeKey
-}
-
-func countRead(viewer model.Viewer) listRead {
-	return listRead{mode: countedEdgeRead, viewer: viewer}
+	checked bool
+	viewer  model.Viewer
+	keys    []inEdgeKey
 }
 
 func checkRead(viewer model.Viewer, keys []inEdgeKey) listRead {
-	return listRead{mode: checkedEdgeRead, viewer: viewer, keys: keys}
+	return listRead{checked: true, viewer: viewer, keys: keys}
 }
 
 func (query ReferencedByQuery) reading(who model.Actor) model.Actor {
@@ -269,7 +257,7 @@ func ReferencedByCount(ctx context.Context, q BatchQueryer, who model.Actor, que
 }
 
 func referencedByCountStatement(who model.Actor, query ReferencedByQuery) (string, []any, error) {
-	rows, args, seen, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue, list: countRead(query.Viewer)})
+	rows, args, seen, err := edgeRowsStatement(who, Query{Direction: "in", Kind: "issue", ID: query.Issue})
 	if err != nil {
 		return "", nil, err
 	}
@@ -380,17 +368,16 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 		if len(structural.storedFrom) > 0 {
 			continue
 		}
-		alias := structural.from[strings.LastIndexByte(structural.from, ' ')+1:]
 		fromID, refKey := structural.fromID, `''`
 		if structural.fromKind == "artifact" {
-			fromID, refKey = alias+`.id::text`, structural.fromID
+			fromID, refKey = structural.alias+`.id::text`, structural.fromID
 		}
 		where := structural.toID + ` = ` + nodeIDParam
 		if structural.where != "" {
 			where = structural.where + ` and ` + where
 		}
 		add(referencedByArm{kind: `'` + structural.kind + `'`, fromKind: `'` + structural.fromKind + `'`, fromID: fromID, literalKind: structural.fromKind},
-			alias+`.created_at`, refKey, structural.from, where)
+			structural.alias+`.created_at`, refKey, structural.from, where)
 	}
 	add(referencedByArm{kind: `r.kind`, fromKind: `r.from_kind`, fromID: `r.from_id`},
 		`r.created_at`, `coalesce(case when r.from_kind = 'artifact' then `+artifactStoreAddress(`r.from_id`)+` end, '')`,

@@ -397,24 +397,23 @@ func visibleStoredKind(kind, address, param string) (join, columns, predicate st
 	return join, StoredColumnsOf(alias), `coalesce(` + alias + `.seen, true)`
 }
 
-func visibleStoredRows(kind, address, idsExpr, param string) (with, join, columns, predicate string) {
+func visibleStoredRows(kind, address, idsExpr, param string) (cte, join, columns, predicate string) {
 	if !rowAloneRefuses(kind) || StoredKindOf(kind) == BlockNodeKind {
 		join, columns, predicate = visibleStoredKind(kind, address, param)
 		return "", join, columns, predicate
 	}
 	const alias, row = "stored_visible", "stored_visible_node"
-	with = `with ` + alias + ` as materialized (
+	cte = alias + ` as materialized (
 			select jsonb_object_agg(listed.id, jsonb_build_array(listed.stored_state, listed.stored_visibility, listed.seen)) as rows
 			from (
 				select ` + row + `.id, ` + StoredRowOf(row) + `, ` + VisibleKindRow(kind, row, param) + ` as seen
 				from graph_nodes ` + row + `
 				where ` + row + `.kind = '` + StoredKindOf(kind) + `' and ` + row + `.id = any(` + idsExpr + `) and ` + unlikeAbsentRow(kind, row) + `
 			) listed
-		)
-		`
+		)`
 	lookup := `((select ` + alias + `.rows from ` + alias + `) -> ` + address + `)`
 	columns = lookup + ` ->> 0, ` + lookup + ` ->> 1`
-	return with, "", columns, `coalesce((` + lookup + ` ->> 2)::boolean, true)`
+	return cte, "", columns, `coalesce((` + lookup + ` ->> 2)::boolean, true)`
 }
 
 func unlikeAbsentRow(kind, alias string) string {

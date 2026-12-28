@@ -142,7 +142,7 @@ func TestBatchedScopeRowsAgreeWithSingleRootScopes(t *testing.T) {
 					listParent = list.messageParent("m")
 					singleParent = `case when m.in_reply_to is not null then ` + single("message", "m.in_reply_to") + ` end`
 				}
-				statement := list.withScopes("") + `select source.id::text, ` + list.column(kind, "source.id") + `, ` + single(kind, "source.id") + `,
+				statement := withClause(list.with) + `select source.id::text, ` + list.column(kind, "source.id") + `, ` + single(kind, "source.id") + `,
 						       ` + listParent + `, ` + singleParent + `
 						from (select distinct id from unnest($1::uuid[]) roots (id)) source` + from
 				rows, err := tx.Query(ctx, statement, args...)

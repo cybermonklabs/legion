@@ -42,7 +42,7 @@ func TestReferencedByCountIsTheRowsItsPagesHold(t *testing.T) {
 	})
 	t.Run("a test for each kind the registry resolves that writes a link to an issue", func(t *testing.T) {
 		writesNoLink := []string{"component", graphstore.KindInteraction, graphstore.KindLensBlock, graphstore.KindLensKind, graphstore.KindPage,
-			graphstore.KindPerson, graphstore.KindRisk, graphstore.KindRole, graphstore.KindSession}
+			graphstore.KindPerson, ResultNodeKind, graphstore.KindRisk, graphstore.KindRole, graphstore.KindSession}
 		want := slices.DeleteFunc(slices.Clone(nodeKinds), func(kind string) bool { return slices.Contains(writesNoLink, kind) })
 		if tested := registryKinds(func(entry nodeKind) bool { return entry.countTest != nil }); !slices.Equal(tested, want) {
 			t.Errorf("the count tests that a source resolves to a node for the kinds %v; want %v, the kinds nodeRegistry resolves but %v: "+

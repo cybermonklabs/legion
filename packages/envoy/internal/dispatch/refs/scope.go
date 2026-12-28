@@ -28,9 +28,9 @@ func commentOwnScopeOf(askDocument string) string {
 
 var commentScopeSelect = `select ` + commentOwnScope + `::text, c.reply_to::text, cs.id::text`
 
-var commentSpecJoin = issueSpecJoin("left join", "cs", "c")
+var commentSpecJoin = (scopeRelations{}).specJoin("left join", "cs", "c")
 
-var messageScopeJoin = issueSpecJoin("join", "s", "m")
+var messageScopeJoin = (scopeRelations{}).specJoin("join", "s", "m")
 
 func ScopeOf(ctx context.Context, q store.Queryer, who model.Actor, kind, id string) (ScopeMeta, error) {
 	return scopeOf(ctx, q, &who, kind, id)
@@ -53,19 +53,11 @@ func AskScopeColumn(ask, spec string) string {
 }
 
 func AskScopeJoin(ask, spec string) string {
-	return issueSpecJoin("left join", spec, ask)
-}
-
-func issueSpecJoin(join, spec, holder string) string {
-	return (scopeRelations{}).specJoin(join, spec, holder)
-}
-
-func issueSpecID(issueKey string) string {
-	return (scopeRelations{}).specID(issueKey)
+	return (scopeRelations{}).specJoin("left join", spec, ask)
 }
 
 func IssueSpec(issueKey string) string {
-	return issueSpecID(issueKey) + `::text`
+	return (scopeRelations{}).specID(issueKey) + `::text`
 }
 
 func AskScopeOf(ask model.Ask, spec string) string {
@@ -95,7 +87,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 	case "artifact":
 		return ScopeMeta{Document: id}, nil
 	case "ask":
-		askFrom := askScopeFrom(key, scopeVisibleTo(&args, who))
+		askFrom := askScopeFrom(key, scopeVisibleTo(&args, who), scopeRelations{})
 		row = q.QueryRow(ctx, `
 			select (`+askScope+`)::text,
 			       k.issue_key,
@@ -105,7 +97,7 @@ func scopeOf(ctx context.Context, q store.Queryer, who *model.Actor, kind, id st
 	case "comment":
 		return commentScope(ctx, q, who, id)
 	case "message":
-		messageFrom := messageScopeFrom(key, scopeVisibleTo(&args, who))
+		messageFrom := messageScopeFrom(key, scopeVisibleTo(&args, who), scopeRelations{})
 		row = q.QueryRow(ctx, `
 			select s.id::text,
 			       m.issue_key,

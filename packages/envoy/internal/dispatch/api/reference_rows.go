@@ -64,17 +64,9 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		if page, err = refs.ReferencedByRows(ctx, tx, who, listing, query.Offset, query.Limit); err != nil || page.Node.Kind == "" {
 			return err
 		}
-		if err = refs.SetDocumentMentionExcerpts(ctx, tx, who, refs.Query{Kind: "issue", ID: listing.Issue}, page.Edges); err != nil {
-			return err
-		}
 		list.edges, footnoted = page.Edges, page.Edges
-		if viewerHidesRows(ctx) {
-			if list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, page.Edges); err != nil {
-				return err
-			}
-		}
-		if !trees {
-			return nil
+		if err = list.readExcerpts(ctx, tx, who, refs.Query{Direction: "in", Kind: "issue", ID: listing.Issue}); err != nil || !trees {
+			return err
 		}
 		if footnoted, err = footnotedEdges(ctx, tx, who, listing, page.Edges); err != nil {
 			return err
@@ -90,16 +82,16 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, referencedByIssueMissing(query.To))
 		return
 	}
-	s.projectStatusReferences(ctx, &page.Node, page.Edges, list.statusCommentTexts)
-	var prefixes graphPrefixes
-	footnotes := s.readGraphFootnotes(ctx, page.Node, footnoted, trees, &prefixes)
-	reader := s.readDisplayTrees(ctx, trees)
-	items := graphEdgeReads(page.Edges, trees, footnotes.excerpts, s.graphExcerptsHidden(list, trees))
+	node, items, err := s.shapeGraphReads(ctx, page.Node, list, footnoted, trees)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if items == nil {
 		items = []graphEdgeRead{}
 	}
 	answer := referencedByRowsV2{
-		Node:    graphNodeRead{GraphNode: page.Node},
+		Node:    node,
 		Sources: make([]referencedBySourceRead, len(page.Sources)),
 		More:    page.More,
 		logPage: logPage[graphEdgeRead]{Items: items, Limit: query.Limit, Offset: query.Offset},
@@ -107,8 +99,6 @@ func (s *server) listReferenceRowsV2(w http.ResponseWriter, r *http.Request) {
 	for index, source := range page.Sources {
 		answer.Sources[index] = referencedBySourceRead{Key: source.Key, Nodes: source.Nodes, Rows: source.Rows}
 	}
-	answer.Node.shape(reader, footnotes, prefixes)
-	reader.resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -167,8 +157,7 @@ func (s *server) referencedByListing(w http.ResponseWriter, r *http.Request, fil
 	}
 	if credential := actor.Credential; credential != nil && credential.Session != "" {
 		if named := requestSession(r); named != "" && named != credential.Session {
-			writeError(w, r, apicode.ActorSessionMismatch,
-				"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
+			refuseAnotherSession(w, r)
 			return nil, refs.ReferencedByQuery{}, model.Actor{}, false
 		}
 	}

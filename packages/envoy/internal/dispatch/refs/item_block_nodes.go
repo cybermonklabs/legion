@@ -61,9 +61,6 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 	}
 	args := []any{ids, includeRemoved, VisibilityArg(who)}
 	scope := scopes.column(func() string { return itemBlockNodeScopes()[kind] })
-	// Planned for its values on every run: the generic plan that a kept connection's prepared
-	// statement may take from its sixth run is made without the list of ids, and on a long list it
-	// walks each block's scope several times slower.
 	rows, err := q.Query(ctx, `
 		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
 		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,

@@ -99,17 +99,23 @@ func loaderScopeSources(kind string) string {
 			where source.id is not null and source.kind in ('ask', 'comment', 'message')`
 }
 
-func (list loaderScopeList) withScopes(with string) string {
-	switch {
-	case list.with == "":
-		return with
-	case with == "":
-		return `with ` + list.with + `
-		`
+func withClause(ctes ...string) string {
+	var clause strings.Builder
+	for _, cte := range ctes {
+		if cte == "" {
+			continue
+		}
+		if clause.Len() == 0 {
+			clause.WriteString("with ")
+		} else {
+			clause.WriteString(",\n\t\t")
+		}
+		clause.WriteString(cte)
 	}
-	return strings.TrimRight(with, " \t\n") + `,
-		` + list.with + `
-		`
+	if clause.Len() > 0 {
+		clause.WriteString("\n\t\t")
+	}
+	return clause.String()
 }
 
 func (list loaderScopeList) column(kind, id string) string {

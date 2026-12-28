@@ -176,32 +176,34 @@ func (s *server) readReferences(
 		query.Through = &safe
 	}
 	trees := wantsDisplayTrees(r)
-	edges := []refs.Edge{}
-	var listed graphEdgeList
+	listed := graphEdgeList{edges: []refs.Edge{}}
 	if readEdges {
-		read, err := s.inReferencesListRead(r.Context(), who, query, trees)
-		if err != nil {
+		if listed, err = s.inReferencesListRead(r.Context(), who, query, trees); err != nil {
 			s.writeHandlerError(w, r, err)
 			return graphReferencesRead{}, false
 		}
-		listed, edges = read, read.edges
 	}
-	s.projectStatusReferences(r.Context(), &node, edges, listed.statusCommentTexts)
-	prefixes, err := s.readGraphPrefixes(r.Context(), node, trees)
+	read, edges, err := s.shapeGraphReads(r.Context(), node, listed, listed.edges, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return graphReferencesRead{}, false
 	}
-	footnotes := s.readGraphFootnotes(r.Context(), node, edges, trees, &prefixes)
-	reader := s.readDisplayTrees(r.Context(), trees)
-	answer := graphReferencesRead{
-		Node:         graphNodeRead{GraphNode: node},
-		Edges:        graphEdgeReads(edges, trees, footnotes.excerpts, s.graphExcerptsHidden(listed, trees)),
-		UnknownKinds: unknownKinds,
+	return graphReferencesRead{Node: read, Edges: edges, UnknownKinds: unknownKinds}, true
+}
+
+func (s *server) shapeGraphReads(ctx context.Context, node model.GraphNode, list graphEdgeList, footnoted []refs.Edge, trees bool) (graphNodeRead, []graphEdgeRead, error) {
+	s.projectStatusReferences(ctx, &node, list.edges, list.statusCommentTexts)
+	prefixes, err := s.readGraphPrefixes(ctx, node, trees)
+	if err != nil {
+		return graphNodeRead{}, nil, err
 	}
-	answer.Node.shape(reader, footnotes, prefixes)
+	footnotes := s.readGraphFootnotes(ctx, node, footnoted, trees, &prefixes)
+	reader := s.readDisplayTrees(ctx, trees)
+	edges := graphEdgeReads(list.edges, trees, footnotes.excerpts, s.graphExcerptsHidden(list, trees))
+	read := graphNodeRead{GraphNode: node}
+	read.shape(reader, footnotes, prefixes)
 	reader.resolve()
-	return answer, true
+	return read, edges, nil
 }
 
 func (s *server) projectStatusReferences(ctx context.Context, node *model.GraphNode, edges []refs.Edge, statusCommentTexts map[string]string) {
@@ -1015,27 +1017,32 @@ func referencesQueryFor(to, from, kinds string, origins text.Origins) (refs.Quer
 
 func (s *server) inReferencesListRead(ctx context.Context, who model.Actor, query refs.Query, trees bool) (graphEdgeList, error) {
 	list := graphEdgeList{edges: []refs.Edge{}}
-	err := s.inJITOffRead(ctx, func(tx pgx.Tx) error {
+	err := s.inSettingsRead(ctx, pgx.TxOptions{}, jitOff, func(tx pgx.Tx) error {
 		var err error
 		if list.edges, err = refs.Edges(ctx, tx, who, query); err != nil {
 			return err
 		}
-		if query.Direction == "in" {
-			if err = refs.SetDocumentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
-				return err
-			}
+		if err = list.readExcerpts(ctx, tx, who, query); err != nil || !trees {
+			return err
 		}
-		if viewerHidesRows(ctx) {
-			if list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, list.edges); err != nil {
-				return err
-			}
-		}
-		if trees {
-			list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
-		}
+		list.texts, err = graphExcerptBlockTexts(ctx, tx, who, list.edges)
 		return err
 	})
 	return list, err
+}
+
+func (list *graphEdgeList) readExcerpts(ctx context.Context, tx pgx.Tx, who model.Actor, query refs.Query) error {
+	if query.Direction == "in" {
+		if err := refs.SetDocumentMentionExcerpts(ctx, tx, who, query, list.edges); err != nil {
+			return err
+		}
+	}
+	if !viewerHidesRows(ctx) {
+		return nil
+	}
+	var err error
+	list.statusCommentTexts, err = statusReferenceBlockTexts(ctx, tx, list.edges)
+	return err
 }
 
 func statusReferenceBlockTexts(ctx context.Context, q store.Queryer, edges []refs.Edge) (map[string]string, error) {

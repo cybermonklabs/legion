@@ -3106,8 +3106,7 @@ func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (
 		named := strings.TrimSpace(sent)
 		if named != "" {
 			if session != "" && named != session {
-				writeError(w, r, apicode.ActorSessionMismatch,
-					"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
+				refuseAnotherSession(w, r)
 				return model.Actor{}, false
 			}
 			session = named
@@ -3119,6 +3118,11 @@ func actingPersonOf(w http.ResponseWriter, r *http.Request, actor model.Actor) (
 	}
 	personWithCredential.Credential = actor.Credential
 	return personWithCredential, true
+}
+
+func refuseAnotherSession(w http.ResponseWriter, r *http.Request) {
+	writeError(w, r, apicode.ActorSessionMismatch,
+		"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 }
 
 // personActor is the actor of the person caller's credential acts for, as actingPerson answers

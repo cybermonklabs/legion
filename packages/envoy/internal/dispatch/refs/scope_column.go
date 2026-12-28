@@ -34,28 +34,20 @@ func (visible scopeVisibility) and(kind, address string) string {
 	return ` and ` + visible(kind, address)
 }
 
-func askScopeFrom(id string, visible scopeVisibility) string {
-	return askScopeFromUsing(id, visible, scopeRelations{})
-}
-
-func askScopeFromUsing(id string, visible scopeVisibility, relations scopeRelations) string {
+func askScopeFrom(id string, visible scopeVisibility, relations scopeRelations) string {
 	return `from asks k ` + relations.specJoin("left join", "ks", "k") + `
-			` + relations.documentJoin("left join", "s", askScope, "") + `
+			` + relations.documentJoin("left join", "s", askScope) + `
 			where k.id = ` + id + visible.and("ask", `k.id::text`) + visible.and("artifact", `s.ref_key`)
 }
 
-func messageScopeFrom(id string, visible scopeVisibility) string {
-	return messageScopeFromUsing(id, visible, scopeRelations{})
-}
-
-func messageScopeFromUsing(id string, visible scopeVisibility, relations scopeRelations) string {
+func messageScopeFrom(id string, visible scopeVisibility, relations scopeRelations) string {
 	return `from messages m ` + relations.specJoin("join", "s", "m") + `
 			where m.id = ` + id + visible.and("message", `m.id::text`) + visible.and("artifact", `s.ref_key`)
 }
 
 func commentStepJoins(relations scopeRelations) string {
 	return relations.commentOwnJoin() + ` ` + relations.specJoin("left join", "cs", "c") + `
-		` + relations.documentJoin("left join", "own", commentOwnScope, "")
+		` + relations.documentJoin("left join", "own", commentOwnScope)
 }
 
 func commentStepTests(visible scopeVisibility) (own, spec, comment string) {
@@ -117,12 +109,12 @@ func sourceScope(kind string, visible scopeVisibility) string {
 func sourceScopeRows(kind, start string, visible scopeVisibility, relations scopeRelations) string {
 	switch kind {
 	case "ask":
-		return `select k.id as source_id, s.id as doc_id ` + askScopeFromUsing(start, visible, relations)
+		return `select k.id as source_id, s.id as doc_id ` + askScopeFrom(start, visible, relations)
 	case "comment":
 		return `with recursive ` + commentScopeWalk(start, visible, relations) + `
 			select source_id, doc_id from resolved`
 	case "message":
-		return `select m.id as source_id, s.id as doc_id ` + messageScopeFromUsing(start, visible, relations)
+		return `select m.id as source_id, s.id as doc_id ` + messageScopeFrom(start, visible, relations)
 	}
 	return ""
 }

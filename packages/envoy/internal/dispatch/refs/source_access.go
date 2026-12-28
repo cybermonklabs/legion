@@ -161,8 +161,6 @@ func loaderAdmits(block, document, address string) string {
 			and ` + document + `.ref_key = split_part(` + address + `, '#', 1)`
 }
 
-func referencedByResultTest(func() string, string, func() string) string { return `false` }
-
 func accessOf(kind, seen string, viewer func() string) string {
 	return ` and ` + nodeRegistry[kind].access("e.other_id", seen, viewer)
 }
