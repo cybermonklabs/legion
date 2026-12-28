@@ -1746,7 +1746,11 @@ func TestAReleaseOneAttemptOfAPostDeletedOnTheBaseIsSettledFailedUnsent(t *testi
 	}
 	sent := map[string]int{}
 	for post, path := range map[string]string{mentioned: "/api/v1/comments/" + mentioned, moved: "/api/v1/messages/" + moved} {
-		requireReleaseOneStatus(t, "the base's delete of "+post, releaseOneCall(t, base, http.MethodDelete, path, nil, asReleaseOnePerson()), http.StatusOK)
+		deletedOnBase := testwait.Until(t, "the base to delete "+post+" while its relay does not move the send", func() (httpAnswer, bool) {
+			answer := releaseOneCall(t, base, http.MethodDelete, path, nil, asReleaseOnePerson())
+			return answer, answer.code() != "DELETE_CONTENDED"
+		})
+		requireReleaseOneStatus(t, "the base's delete of "+post, deletedOnBase, http.StatusOK)
 		sent[post] = len(roll.listener.sendsOf(post, ""))
 	}
 	stopFailing()
