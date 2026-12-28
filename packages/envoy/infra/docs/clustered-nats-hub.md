@@ -243,7 +243,7 @@ input:
   would read as a wildcard, each naming `accountLayout` and every rule and subject it refuses;
 - with `heldRender`, a user whose kind the held render does not know, naming `heldRender` and the
   user; every user the hub builds carries its kind;
-- a user whose publish rules admit either stream barrier or either flow-control form of the context
+- a user whose publish rules admit a stream barrier or either flow-control form of the context
   records without an explicit deny of each, as
   `users[1]: its publish rules admit notifications.envoy.hold.barrier, …, which every static user of the hub must be refused: deny each explicitly in publish.deny`,
   naming the listener's input or `sessionUser` for those two users

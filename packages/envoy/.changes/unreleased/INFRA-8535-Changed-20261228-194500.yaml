@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `gcp:NatsHub` and `gcp:ClusteredNatsHub` refuse a static user whose publish rules admit the hold barrier of a
+  stream of role mail, `notifications.envoy.mailbox.role.<n>.hold.barrier` for `<n>` from 0 to 3, and
+  `envoy-infra barrier-read` and `step-read` refuse one too. Only the held operator publishes these barriers.
+  Give a hand-written `permissions` user that publishes `>` a deny of
+  `notifications.envoy.mailbox.role.*.hold.barrier` before you move the pin. Every user that a hub builds from a
+  kind passes as it is.
+time: 2026-12-28T19:45:00Z
+custom:
+  Issue: INFRA-8535

@@ -85,7 +85,7 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+bus.RoleGroupsBucket+".>", kindRoleStorage, writerRoleStorage),
 		family(kvSubjects+bus.RoleOutcomesBucket+".>", kindRoleStorage, writerRoleStorage),
 	}
-	for _, barrier := range roleMailBarriers() {
+	for _, barrier := range RoleMailBarriers() {
 		rows = append(rows, captured(barrier, mailboxes, writerHeldOperator, writerStoreOperator))
 	}
 	return rows

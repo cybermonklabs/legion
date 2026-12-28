@@ -10,7 +10,7 @@ import (
 )
 
 func operatorHeldRows() []string {
-	rows := append([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, roleMailBarriers()...)
+	rows := append([]string{bus.NotificationsHoldBarrier, bus.MailboxHoldBarrier}, RoleMailBarriers()...)
 	for n := range topology.RoleMailStreams {
 		rows = append(rows, jsAPI+"STREAM.PURGE."+n.Name())
 	}
@@ -21,7 +21,8 @@ func operatorHeldRows() []string {
 	)
 }
 
-func roleMailBarriers() []string {
+// RoleMailBarriers is the barrier of each stream of role mail, which the held operator alone publishes.
+func RoleMailBarriers() []string {
 	var barriers []string
 	for n := range topology.RoleMailStreams {
 		barriers = append(barriers, n.HoldBarrier())

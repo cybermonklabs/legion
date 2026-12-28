@@ -102,7 +102,7 @@ func TestTheReadRefusesAStaticUserThatCanPublishABarrier(t *testing.T) {
 	s := newStack(t, releaseRender(t, writer), mainRender(t))
 	result, err := s.read()
 	requireRefused(t, result, err, Refusal{Rule: RuleUserAdmitsRequiredDeny, Object: hubConfigMap,
-		Users: []AdmittingUser{{Name: "example-writer", Subjects: []string{holdBarrier, mailboxBarrier}}}})
+		Users: []AdmittingUser{{Name: "example-writer", Subjects: barriers()}}})
 }
 
 func handWritten(publish string) string {
@@ -110,7 +110,7 @@ func handWritten(publish string) string {
 		", subscribe: \"_INBOX.>\" } }\n  ]\n}\n"
 }
 
-// A user written by hand whose allow list overlaps none of the four subjects passes, with no
+// A user written by hand whose allow list overlaps none of the required subjects passes, with no
 // deny: the read judges the text nats-server reads, in each form it takes.
 func TestAHandWrittenUserWhoseAllowOverlapsNonePasses(t *testing.T) {
 	for name, publish := range map[string]string{
@@ -179,7 +179,7 @@ func TestAHandWrittenUserWhoseRulesOverlapADeniedSubjectFails(t *testing.T) {
 		name, publish string
 		admitted      []string
 	}{
-		{"barrier", `"notifications.envoy.>"`, []string{holdBarrier, mailboxBarrier}},
+		{"barrier", `"notifications.envoy.>"`, barriers()},
 		{"flow-control-form", `{ allow: "$JS.FC.>", deny: ["` + holdBarrier + `", "` + mailboxBarrier + `"] }`, []string{firstForm, secondForm}},
 		{"one-consumer", `"$JS.FC.KV_envoy_context_records.example-consumer.>"`, []string{firstForm}},
 	} {
@@ -192,11 +192,11 @@ func TestAHandWrittenUserWhoseRulesOverlapADeniedSubjectFails(t *testing.T) {
 	}
 }
 
-// A supported custom allow of everything passes with an explicit deny of each of the four
+// A supported custom allow of everything passes with an explicit deny of each of the required
 // subjects, and is refused, naming the user and the subject, with any one deny left out, or with a
 // deny that covers only part of a form. The users are core's render, which refuses none of them.
 func TestABroadCustomAllowPassesOnlyWithCompleteDenies(t *testing.T) {
-	t.Run("all-four-denies", func(t *testing.T) {
+	t.Run("every-deny", func(t *testing.T) {
 		s := newStack(t, releaseRender(t, operator(requiredSubjects()...)), mainRender(t))
 		result, err := s.read()
 		requirePassed(t, result, err)
@@ -760,7 +760,7 @@ func TestTheStepReadRefusesAnUnusableRenderRelease(t *testing.T) {
 const calloutOnly = "authorization {\n  auth_callout {\n    issuer: AB2TCXFBYSIN24KFPVJARBN5CHCL4ZCV5SBWSONTZ2WYXS3XTAEK6S3G\n    auth_users: [ example-auth ]\n  }\n}\n"
 
 // The step's read checks the render its apply writes, from the file --expected-render names, by
-// condition 1: an overlapping custom allow with all four denies passes; each deny left out alone
+// condition 1: an overlapping custom allow with every deny passes; each deny left out alone
 // is refused naming the user and the subject, as is a CLIENTS user of the step's accounts block
 // that lacks one; and no file, one it cannot read, text that does not parse, and text that is no
 // step's render, with no auth_callout or no user, are refused, naming the cause.
@@ -769,7 +769,7 @@ func TestTheStepReadChecksTheExpectedRender(t *testing.T) {
 		t.Helper()
 		require.NoError(t, os.WriteFile(s.in.ExpectedRender, []byte(text), 0o600))
 	}
-	t.Run("all-four-denies", func(t *testing.T) {
+	t.Run("every-deny", func(t *testing.T) {
 		s := releaseStack(t)
 		expected(t, s, stepRender(t, operator(append(requiredSubjects(), bus.CatchupSessionSubjects)...)))
 		result, err := s.stepRead()

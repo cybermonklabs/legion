@@ -63,7 +63,7 @@ func RoleStorage() Permissions {
 	return built(Permissions{
 		Publish:     publish,
 		Subscribe:   []string{RoleStorageInbox + ".>"},
-		PublishDeny: roleMailBarriers(),
+		PublishDeny: RoleMailBarriers(),
 	})
 }
 

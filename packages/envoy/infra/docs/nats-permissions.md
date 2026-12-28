@@ -248,7 +248,7 @@ other set built on these entries:
   either unless it denies it explicitly ([The hub's users](nats-hub.md#the-hubs-users)).
   The barriers of the four streams of role mail, `notifications.envoy.mailbox.role.<n>.hold.barrier`
   for `<n>` from 0 to 3, are the held operator's alone too: the protected families deny them with all
-  role mail.
+  role mail, and a hub refuses a static user that admits one, as with the other two.
 
 The Legion daemon trusts an event on Dispatch's lane as Dispatch's, and it applies a merge and a
 deciding review from an event on GitHub's lane. The deny refuses a direct publish on each lane by
@@ -1162,14 +1162,7 @@ The three grants:
 A `daemon` entry gets none of these grants, so a Legion daemon cannot send to the role service.
 Two `dispatch` entries may name one machine id, for example while Dispatch moves to another account: both accounts are that Dispatch, and each sends as it.
 
-To go back to a release from before the role service, go in this order:
-
-1. The callers, so that none sends to the role service.
-2. The role service.
-3. The listeners.
-4. `BROKER_NATS_SERVICES`: take the `role-service` and the `role-storage` entry out.
-5. The auth service.
-   An earlier release knows neither kind, and refuses to start on either.
+To go back to a release from before the role service, follow [the way back in its guide](../../cmd/role-service/README.md#move-to-the-role-service-and-back).
 
 ## Release and stream compatibility
 

@@ -15,7 +15,7 @@ import (
 const usageText = `usage: envoy-infra barrier-read --namespace <ns> --statefulset <name> --configmap <name> --auth-deployment <ns>/<name> --auth-floor <commit> [--role-lease-keys] [--context <kubeconfig context>] [--kubectl <path>]
        envoy-infra step-read --namespace <ns> --statefulset <name> --configmap <name> --auth-deployment <ns>/<name> --auth-floor <commit> --render-release <version> --expected-render <file> [--context <kubeconfig context>] [--kubectl <path>]
   barrier-read, just before an apply that captures a barrier subject: passes only when the auth.conf
-    in the hub's ConfigMap declares a static user, and every one refuses both barrier subjects and
+    in the hub's ConfigMap declares a static user, and every one refuses every barrier subject and
     both flow-control forms; on a stack with a callout, when every running pod of the auth
     service's Deployment, in its own namespace, runs --auth-floor, a full commit of main, or a
     later commit, once its rollout has ended; and when the hub's StatefulSet status is current and
@@ -29,7 +29,7 @@ const usageText = `usage: envoy-infra barrier-read --namespace <ns> --statefulse
   step-read, first in each layout step's apply, on a stack with a callout: passes only when the auth
     service passes the same floor rule, the release tag envoy-infra-v<version> of --render-release,
     the envoy-infra plugin the apply runs, names --auth-floor or a later commit, and every user of
-    --expected-render, the auth.conf the apply writes, refuses the same four subjects.
+    --expected-render, the auth.conf the apply writes, refuses the same subjects.
   Each reads the cluster through kubectl, writing nothing, the auth image's revision through docker
   buildx imagetools, and GitHub through gh api. Exit 0 when its prerequisites passed, which proves
   no effective flow-control protection; 1 when it refuses, naming the cause; 2 on a usage error.

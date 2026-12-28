@@ -547,8 +547,17 @@ const (
 )
 
 func requiredSubjects() []string {
-	return []string{holdBarrier, mailboxBarrier, firstForm, secondForm}
+	return append([]string{holdBarrier, mailboxBarrier, firstForm, secondForm}, roleMailBarriers()...)
 }
+
+func roleMailBarriers() []string {
+	return []string{
+		"notifications.envoy.mailbox.role.0.hold.barrier", "notifications.envoy.mailbox.role.1.hold.barrier",
+		"notifications.envoy.mailbox.role.2.hold.barrier", "notifications.envoy.mailbox.role.3.hold.barrier",
+	}
+}
+
+func barriers() []string { return append([]string{holdBarrier, mailboxBarrier}, roleMailBarriers()...) }
 
 func roleLeaseKeys() []string {
 	return []string{"$KV.envoy_role_leases.dropped.rebuilt.>", "$KV.envoy_role_leases.hold.barrier", "$KV.envoy_role_leases.accounts.moved"}
@@ -559,10 +568,11 @@ func without(drop string) []string {
 }
 
 var missingRows = map[string]string{
-	"missing-hold-barrier":     holdBarrier,
-	"missing-mailbox-barrier":  mailboxBarrier,
-	"missing-first-form-deny":  firstForm,
-	"missing-second-form-deny": secondForm,
+	"missing-hold-barrier":      holdBarrier,
+	"missing-mailbox-barrier":   mailboxBarrier,
+	"missing-first-form-deny":   firstForm,
+	"missing-second-form-deny":  secondForm,
+	"missing-role-mail-barrier": roleMailBarriers()[3],
 }
 
 func sortedRows[V any](m map[string]V) []string {
