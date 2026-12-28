@@ -8,6 +8,7 @@ go_library(
         "doc.go",
         "mount.go",
         "policy.go",
+        "problem.go",
         "schema_names.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/platform/routing",
@@ -16,6 +17,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/platform/absent",
+        "@com_github_danielgtaylor_huma_v2//:huma",
     ],
 )
 
@@ -24,8 +26,13 @@ go_test(
     srcs = [
         "client_shape_test.go",
         "mount_test.go",
+        "problem_test.go",
         "schema_names_test.go",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/platform/routing/routing_test.tsv",
     embed = [":routing"],
+    deps = [
+        "@com_github_danielgtaylor_huma_v2//:huma",
+        "@com_github_danielgtaylor_huma_v2//adapters/humago",
+    ],
 )
