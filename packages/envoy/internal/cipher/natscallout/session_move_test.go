@@ -17,9 +17,6 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// hubServiceKinds are the kinds whose entry has a grant at the hub: every kind config declares
-// (config.NATSServiceKinds) but session-move, whose entry this service refuses there
-// (TestASessionMoveEntryIsRefusedAtTheHub).
 func hubServiceKinds(t testing.TB) []config.NATSServiceKind {
 	t.Helper()
 	kinds := config.NATSServiceKinds()

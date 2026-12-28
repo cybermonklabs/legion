@@ -132,6 +132,14 @@ func TestAKeptRefusalHidesNoChangeThatTheMoveMade(t *testing.T) {
 	if got := move(t, s, offered, there); got.Change.Place != 1 {
 		t.Fatalf("the move's first request again = %+v, want the change that it made", got)
 	}
+
+	endTheWindow(t, s, session)
+	move(t, s, offered, change(session, 3, Legacy, Native))
+	endTheWindow(t, s, session)
+	if late := refuseChange(t, otherProcess(t, s), offered, back, RefusedOtherPath); !late.Before {
+		t.Fatalf("the refused way back after another move to native = %+v, want it refused as before", late)
+	}
+	stored(t, s, session, "native")
 }
 
 func TestARefusalOfOneSessionEndsNoMoveOfAnother(t *testing.T) {

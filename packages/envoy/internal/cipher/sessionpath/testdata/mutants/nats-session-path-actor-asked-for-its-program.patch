@@ -5,7 +5,7 @@
 # must fail: TestAnActorIsMovedWhateverItsProgramSaid/a-login
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -187,7 +187,7 @@
+@@ -276,7 +276,7 @@
  		return RefusedChangeOpen
  	case transfer.elsewhere:
  		return RefusedTransferUsed

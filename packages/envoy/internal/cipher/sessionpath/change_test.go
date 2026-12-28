@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"reflect"
 	"testing"
+	"testing/synctest"
 	"time"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 var restoring = Rules{Offer: Restoring}
@@ -95,6 +98,39 @@ func TestAChangeNamesWhenThePathBeforeItEnds(t *testing.T) {
 	endTheWindow(t, s, "example-session")
 	if got := move(t, s, offered, change("example-session", 1, Legacy, Native)); !got.FromPathEnded {
 		t.Fatalf("an hour later the same request = %+v, want the path before ended", got)
+	}
+}
+
+func TestTheDatabasesClockSaysWhetherThePathBeforeHasEnded(t *testing.T) {
+	const session = "example-session"
+	for name, year := range map[string]int{"behind": 2000, "ahead": 2200} {
+		t.Run("a-process-far-"+name, func(t *testing.T) {
+			database := fixture(t)
+			connect(t, database, session, Legacy)
+			synctest.Test(t, func(t *testing.T) {
+				time.Sleep(time.Until(time.Date(year, time.February, 1, 0, 0, 0, 0, time.UTC)))
+				s := otherProcess(t, database)
+				request := change(session, 1, Legacy, Native)
+				for _, ended := range []bool{false, true} {
+					if ended {
+						endTheWindow(t, s, session)
+					}
+					made := move(t, s, offered, request)
+					page, _, err := s.ChangedSince(t.Context(), time.Time{}, "", 1)
+					if err != nil || len(page) != 1 {
+						t.Fatalf("ChangedSince = %+v, %v; want the one session", page, err)
+					}
+					for asked, got := range map[string]bool{
+						"the change": made.FromPathEnded, "the same change again": move(t, s, offered, request).FromPathEnded,
+						"the session": read(t, s, session).Changes[0].FromPathEnded, "the changed sessions": page[0].FromPathEnded,
+					} {
+						if got != ended {
+							t.Errorf("%s: the path before has ended = %t, want %t as by the database's clock", asked, got, ended)
+						}
+					}
+				}
+			})
+		})
 	}
 }
 
@@ -209,7 +245,7 @@ func TestEachRefusalOfAChangeInTheOrderOfItsTable(t *testing.T) {
 		path    string
 		place   int64
 	}{
-		{"invalid-over-not-operator", nil, offered, senseless, RefusedInvalid, "", 0},
+		{"not-operator-over-invalid", nil, offered, senseless, RefusedNotOperator, "", 0},
 		{"not-operator-over-no-path", []func(*testing.T, Store){func(t *testing.T, s Store) { exec(t, s, `delete from session_paths`) }}, offered, nobody, RefusedNotOperator, "", 0},
 		{"no-path-over-transfer-used", []func(*testing.T, Store){func(t *testing.T, s Store) { exec(t, s, `delete from session_paths`) }, used}, Rules{}, there, RefusedNoPath, StoredNone, 0},
 		{"no-path-of-a-lapsed-one", []func(*testing.T, Store){func(t *testing.T, s Store) { away(t, s, session, "32 days") }}, Rules{}, there, RefusedNoPath, StoredNone, 0},
@@ -226,7 +262,9 @@ func TestEachRefusalOfAChangeInTheOrderOfItsTable(t *testing.T) {
 		}}, Rules{}, there, RefusedProgramTooOld, "legacy", 0},
 		{"program-too-old-where-it-said-nothing", []func(*testing.T, Store){noPrograms}, offered, there, RefusedProgramTooOld, "legacy", 0},
 		{"not-offered", nil, Rules{}, there, RefusedNotOffered, "legacy", 0},
-		{"a-restore-over-not-operator", nil, restoring, nobody, RefusedTryAgain, "", 0},
+		{"not-operator-over-a-restore", nil, restoring, nobody, RefusedNotOperator, "", 0},
+		{"invalid-over-a-restore", nil, restoring, change(session, 1, Native, Native), RefusedInvalid, "", 0},
+		{"a-restore-over-other-path", nil, restoring, back, RefusedTryAgain, "", 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := fixture(t)
@@ -289,7 +327,7 @@ func TestAfterARestoreEachRequestSetsThePathThatItNames(t *testing.T) {
 	legacy := func(t *testing.T, s Store) {
 		admit(t, s, offered, Login{Session: session, Holder: owner, Told: Told{Path: Legacy}, Programs: []Path{Legacy}})
 	}
-	native := func(t *testing.T, s Store) { connect(t, s, session, Native) }
+	onNative := func(t *testing.T, s Store) { connect(t, s, session, Native) }
 	moved := func(t *testing.T, s Store) {
 		connect(t, s, session, Legacy)
 		move(t, s, offered, change(session, 1, Legacy, Native))
@@ -306,7 +344,8 @@ func TestAfterARestoreEachRequestSetsThePathThatItNames(t *testing.T) {
 		{"began-and-moved", nil, restore(session, 1, 1, Native), Native, 1},
 		{"began-on-native", nil, restore(session, 0, 0, Native), Native, 0},
 		{"a-move-that-only-its-list-names", legacy, restore(session, 5, 3, Native), Native, 3},
-		{"began-on-native-and-away-for-40-days", func(t *testing.T, s Store) { native(t, s); away(t, s, session, "40 days") }, restore(session, 0, 0, Native), Native, 0},
+		{"at-the-highest-place", legacy, restore(session, 1, native.JSONSequenceMax, Native), Native, native.JSONSequenceMax},
+		{"began-on-native-and-away-for-40-days", func(t *testing.T, s Store) { onNative(t, s); away(t, s, session, "40 days") }, restore(session, 0, 0, Native), Native, 0},
 		{"there-and-back-and-there", moved, restore(session, 3, 3, Native), Native, 3},
 		{"there-and-back", legacy, restore(session, 1, 2, Legacy), Legacy, 2},
 		{"a-move-back-with-its-change-made", moved, restore(session, 2, 2, Legacy), Legacy, 2},
@@ -338,6 +377,11 @@ func TestAfterARestoreEachRequestSetsThePathThatItNames(t *testing.T) {
 				t.Fatalf("the same request again = %+v, %+v; want %+v and nothing changed", again, again.Change, got)
 			}
 			if got.Change != nil && !kept {
+				if again := move(t, s, offered, row.request); !reflect.DeepEqual(again, got) {
+					t.Fatalf("the same request after the setting went back = %+v, %+v; want %+v", again, again.Change, got)
+				}
+			}
+			if got.Change != nil && !kept {
 				usual := change(session, 0, got.Change.From, got.Change.To)
 				usual.Transfer = row.request.Transfer
 				if again := move(t, s, offered, usual); !reflect.DeepEqual(again, got) {
@@ -365,9 +409,9 @@ func TestAPlaceThatIsNotAboveTheStoredOneChangesNothing(t *testing.T) {
 	s := fixture(t)
 	connect(t, s, "example-session", Legacy)
 	stands := move(t, s, restoring, restore("example-session", 1, 5, Native))
-	for id, place := range map[int]int64{2: 4, 3: 5} {
+	for i, place := range []int64{4, 5} {
 		rows := everyRow(t, s)
-		if got := move(t, s, restoring, restore("example-session", id, place, Legacy)); !reflect.DeepEqual(got, stands) || everyRow(t, s) != rows {
+		if got := move(t, s, restoring, restore("example-session", i+2, place, Legacy)); !reflect.DeepEqual(got, stands) || everyRow(t, s) != rows {
 			t.Fatalf("a request with place %d = %+v, %+v; want the stored change and nothing changed", place, got, got.Change)
 		}
 	}
@@ -383,6 +427,37 @@ func TestARestoreStoresThePathWhateverWasStored(t *testing.T) {
 	stored(t, s, "example-session", "legacy")
 	move(t, s, restoring, restore("example-session", 0, 0, Native))
 	stored(t, s, "example-session", "native")
+}
+
+func TestAPathStoredOverOneThatLapsedIsANewSessions(t *testing.T) {
+	const session = "example-session"
+	for name, row := range map[string]struct {
+		rules   Rules
+		request ChangeRequest
+	}{
+		"the-operators-step":           {offered, ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true}},
+		"a-restores-request":           {restoring, restore(session, 0, 0, Legacy)},
+		"a-restores-request-of-a-move": {restoring, restore(session, 1, 2, Legacy)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for away, forgotten := range map[string]bool{"32 days": true, "30 days": false} {
+				s := fixture(t)
+				connect(t, s, session, Legacy)
+				exec(t, s, `update session_paths set actor = true, used_at = clock_timestamp() - $1::text::interval`, away)
+				move(t, s, row.rules, row.request)
+				var kept int
+				scan(t, s, &kept, `select count(holder) + count(programs) + count(nullif(actor, false)) from session_paths`)
+				if want := map[bool]int{true: 0, false: 3}[forgotten]; kept != want {
+					t.Errorf("after %s without a connection %d of the person, the programs and the actor's mark are kept, want %d", away, kept, want)
+				}
+			}
+		})
+	}
+	s := fixture(t)
+	connect(t, s, session, Legacy)
+	away(t, s, session, "32 days")
+	move(t, s, offered, ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true})
+	refuseChange(t, s, offered, change(session, 1, Legacy, Native), RefusedProgramTooOld)
 }
 
 func TestWhatRefusesARestoresRequest(t *testing.T) {
@@ -402,11 +477,12 @@ func TestWhatRefusesARestoresRequest(t *testing.T) {
 	}{
 		{"offered", offered, restore("example-session", 3, 1, Native), RefusedInvalid},
 		{"not-offered", Rules{}, restore("example-session", 3, 1, Native), RefusedInvalid},
-		{"the-tool-outside-a-restore", offered, tool, RefusedInvalid},
+		{"the-tool-outside-a-restore", offered, tool, RefusedNotOperator},
 		{"the-tool", restoring, tool, RefusedTryAgain},
 		{"a-transfer-without-a-place", restoring, restore("example-session", 3, 0, Native), RefusedInvalid},
 		{"a-place-without-a-transfer", restoring, restore("example-session", 0, 1, Native), RefusedInvalid},
 		{"a-place-below-one", restoring, restore("example-session", 3, -1, Native), RefusedInvalid},
+		{"a-place-that-the-tools-record-cannot-hold", restoring, restore("example-session", 3, native.JSONSequenceMax+1, Native), RefusedInvalid},
 		{"to-none", restoring, restore("example-session", 3, 1, StoredNone), RefusedInvalid},
 		{"another-sessions-transfer", restoring, restore("example-session", 1, 1, Native), RefusedTransferUsed},
 		{"legacy-without-a-change-over-a-change-to-native", restoring, restore("example-moved", 0, 0, Legacy), RefusedInvalid},

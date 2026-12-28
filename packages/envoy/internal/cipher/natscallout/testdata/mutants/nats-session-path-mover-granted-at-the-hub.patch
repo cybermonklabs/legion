@@ -4,7 +4,7 @@
 # must fail: TestTheMoveToolCannotConnectToTheHub
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -170,7 +170,7 @@
+@@ -188,7 +188,7 @@
  		return natsgrant.ConsumerAge()
  	case config.NATSConsumerDrill:
  		return natsgrant.ConsumerDrill()

@@ -11,7 +11,7 @@
  	"fmt"
  	"time"
  
-@@ -68,7 +67,7 @@
+@@ -61,7 +60,7 @@
  	case admission.Path == sessionpath.Legacy:
  		return today, nil
  	case deps.NativeGrant == nil:

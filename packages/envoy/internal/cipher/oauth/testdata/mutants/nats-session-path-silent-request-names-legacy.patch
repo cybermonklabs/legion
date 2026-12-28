@@ -3,8 +3,8 @@
 # must fail: TestAClientThatSendsNoPathFieldIsAnsweredAsWithoutTheQuestion/pod-entry
 --- a/packages/envoy/internal/cipher/oauth/session_path.go
 +++ b/packages/envoy/internal/cipher/oauth/session_path.go
-@@ -106,7 +106,7 @@
- // not say, and sessionpath.Legacy alone where it names no path that this release knows.
+@@ -83,7 +83,7 @@
+ 
  func programPaths(form url.Values) []sessionpath.Path {
  	if !form.Has(oauthwire.FormPaths) {
 -		return nil

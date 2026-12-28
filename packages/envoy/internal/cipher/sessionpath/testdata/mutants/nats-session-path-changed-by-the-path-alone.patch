@@ -3,7 +3,7 @@
 # must fail: TestTheChangedSessionsComeInPagesWithTheirNewestChange
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
 +++ b/packages/envoy/internal/cipher/sessionpath/change.go
-@@ -312,7 +312,7 @@
+@@ -402,7 +402,7 @@
  			return false, fmt.Errorf("sessionpath: wait for open changes: %w", err)
  		}
  		rows, err := tx.Query(ctx, `with changed as (

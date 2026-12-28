@@ -188,9 +188,8 @@ type Claims struct {
 	// PersonSignInID is the id of the person's sign-in on a machine that minted the token, ""
 	// for every other token.
 	PersonSignInID string `json:"person_signin_id,omitempty"`
-	// Registration is the registration that admitted the token's request: a pod's, as the pod's
-	// uid, a slash and its registrar, or a pane's, as its machine, a slash and its generation. ""
-	// for a token that rests on none.
+	// Registration is the registration that admitted the token's request, as the JSON list of its
+	// kind, what holds it and the session, or "" for a token that rests on none.
 	Registration string `json:"session_registration,omitempty"`
 	// BindingID is the id of the actor binding that minted the token, "" for every other token.
 	BindingID string `json:"binding_id,omitempty"`
