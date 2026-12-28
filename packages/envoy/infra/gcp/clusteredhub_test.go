@@ -209,7 +209,7 @@ func TestClusteredNatsHubSizingDefaults(t *testing.T) {
 	require.Equal(t, 9, s.MaxFileStoreGb)
 	require.Equal(t, "1", s.NatsCPU)
 	require.Equal(t, "2Gi", s.NatsMemory)
-	require.Equal(t, "1638MiB", s.GoMemLimit, "GOMEMLIMIT without streamMaxBytes: 80% of natsMemory")
+	require.Equal(t, "1638MiB", s.GoMemLimit, "GOMEMLIMIT without streamMaxBytes and maxFileStoreGb: 80% of natsMemory")
 	require.Equal(t, "", s.StorageClassName)
 	require.Equal(t, "", s.PriorityClassName)
 
@@ -282,6 +282,33 @@ func TestClusteredNatsHubSizingFollowsStreamMaxBytes(t *testing.T) {
 func TestClusteredNatsHubGoMemLimitWithStreamMaxBytesHoldsResidentMemoryAt70Percent(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, "20666MiB", gcp.ClusteredHubGoMemLimit(big.NewRat(32<<30, 1), true))
+}
+
+// agent-infra stops passing streamMaxBytes at a stack's cut to the streams operator and keeps
+// maxFileStoreGb, so a GOMEMLIMIT that followed streamMaxBytes alone would change at the cut and
+// restart every server. The memory floor refuses 48Gi with streamMaxBytes, so that size stands alone.
+func TestClusteredNatsHubKeepsItsGoMemLimitWithoutStreamMaxBytes(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, cpu, memory string
+		streamMaxBytes    *int
+		want              string
+	}{
+		{"85Gi with streamMaxBytes", sizedCPU, "85Gi", pulumi.IntRef(infra546StreamMaxBytes), "58657MiB"},
+		{"85Gi without it", sizedCPU, "85Gi", nil, "58657MiB"},
+		{"48Gi without it", "8", "48Gi", nil, "32135MiB"},
+		{"the least memory whose heap gets 2271 MiB", "2", "6489Mi", nil, "2271MiB"},
+		{"1 MiB less keeps 80%", "2", "6488Mi", nil, "5190MiB"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			args := clusteredArgs()
+			args.DiskSizeGb, args.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB+7), pulumi.IntRef(tableStoreGiB)
+			args.NatsCpu, args.NatsMemory, args.StreamMaxBytes = &row.cpu, &row.memory, row.streamMaxBytes
+			s, err := gcp.ResolveClusteredNatsHub(args)
+			require.NoError(t, err)
+			require.Equal(t, row.want, s.GoMemLimit)
+		})
+	}
 }
 
 // Each server's file store holds every byte limit the topology table declares, the CI state

@@ -53,9 +53,10 @@ var (
 )
 
 // clusteredHubResidentFraction is the part of natsMemory that the resident memory of a hub with
-// streamMaxBytes may take, and clusteredHubNonHeapMemory the most of it measured outside
-// nats-server 2.15.4's heap, at 32 GiB, so its GOMEMLIMIT is the first less the second.
-// clusteredHubGoMemLimitFraction is the GOMEMLIMIT of a hub without streamMaxBytes.
+// streamMaxBytes or maxFileStoreGb may take, and clusteredHubNonHeapMemory the most of it measured
+// outside nats-server 2.15.4's heap, at 32 GiB, so its GOMEMLIMIT is the first less the second.
+// clusteredHubGoMemLimitFraction is the GOMEMLIMIT of a hub with neither input, and of one so small
+// that the first rule would leave its heap less than clusteredHubNonHeapMemory.
 var (
 	clusteredHubIdleMemory         = new(big.Rat).SetInt64(38486016)
 	clusteredHubGoMemLimitFraction = big.NewRat(4, 5)
@@ -477,9 +478,10 @@ func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
 		memoryFloorGiB = new(big.Rat).Quo(memoryFloor, gibibyte)
 		defaultMemoryGi = max(defaultMemoryGi, ceilRat(memoryFloorGiB).Int64())
 	}
+	holdsTable := args.MaxFileStoreGb != nil || args.StreamMaxBytes != nil
 	var needGiB *big.Rat
 	var owed []string
-	if args.MaxFileStoreGb != nil || args.StreamMaxBytes != nil {
+	if holdsTable {
 		need, owedTerms, err := clusteredHubStoreNeed(args.StreamMaxBytes)
 		if err != nil {
 			return clusteredHubSize{}, err
@@ -528,7 +530,7 @@ func hubSizing(args *ClusteredNatsHubArgs) (clusteredHubSize, error) {
 	if memoryFloor != nil && memory.Cmp(memoryFloor) < 0 {
 		return clusteredHubSize{}, memoryBelowFloor(size.natsMemory, *args.StreamMaxBytes, memoryFloor, subjectIndex, subjectsOwed, defaultMemoryGi)
 	}
-	size.goMemLimit = clusteredHubGoMemLimit(memory, args.StreamMaxBytes != nil)
+	size.goMemLimit = clusteredHubGoMemLimit(memory, holdsTable)
 	return size, nil
 }
 
@@ -568,10 +570,11 @@ func clusteredHubMemoryFloor(limit, subjectIndex *big.Rat) *big.Rat {
 	return floor.Quo(floor, clusteredHubResidentFraction)
 }
 
-func clusteredHubGoMemLimit(memory *big.Rat, streamMaxBytes bool) string {
-	limit := new(big.Rat).Mul(memory, clusteredHubGoMemLimitFraction)
-	if streamMaxBytes {
-		limit.Mul(memory, clusteredHubResidentFraction).Sub(limit, clusteredHubNonHeapMemory)
+func clusteredHubGoMemLimit(memory *big.Rat, holdsTable bool) string {
+	limit := new(big.Rat).Mul(memory, clusteredHubResidentFraction)
+	limit.Sub(limit, clusteredHubNonHeapMemory)
+	if !holdsTable || limit.Cmp(clusteredHubNonHeapMemory) < 0 {
+		limit.Mul(memory, clusteredHubGoMemLimitFraction)
 	}
 	limit.Quo(limit, new(big.Rat).SetInt64(1<<20))
 	return new(big.Int).Quo(limit.Num(), limit.Denom()).String() + "MiB"
