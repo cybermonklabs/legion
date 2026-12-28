@@ -266,11 +266,9 @@ class TheLocalCommandRoute(unittest.TestCase):
     def _declared():
         """Every code the server declares, with every status it declares for it.
 
-        It reads the server's own files: apicode's codes.go and each file a code is declared in of
-        its own (*_code.go), and the contracts package. A declaration names its code as a quoted
-        word, as two quoted words where /api/v2 renamed it, or as a constant of the contracts
-        package. Missing any of those forms is how FILE_STORE_UNCONFIGURED and
-        CHECK_STATES_UNSETTLED went unseen.
+        It reads the server's own files: a declaration names its code as a quoted word, as two
+        quoted words where /api/v2 renamed it, or as a constant of the contracts package. Missing
+        any of those forms is how FILE_STORE_UNCONFIGURED and CHECK_STATES_UNSETTLED went unseen.
         """
         here = Path(__file__).resolve()
         def beside(name):
@@ -279,12 +277,9 @@ class TheLocalCommandRoute(unittest.TestCase):
                 raise AssertionError(f"{name} is not beside this test; it is this target's data, "
                                      f"so a missing file is a fault, not a silent pass")
             return found
-        listed = beside("packages/envoy/internal/dispatch/api/apicode/codes.go")
-        own = sorted(listed.parent.glob("*_code.go"))
-        if not own:
-            raise AssertionError("no code's file of its own (*_code.go) is beside this test; they "
-                                 "are this target's data, so a missing file is a fault")
-        codes = "\n".join(path.read_text() for path in [listed, *own])
+        package = beside("packages/envoy/internal/dispatch/api/apicode")
+        codes = "\n".join(path.read_text() for path in sorted(package.glob("*.go"))
+                          if not path.name.endswith("_test.go"))
         named = dict(re.findall(r'^\s*(?:const\s+)?(\w+)\s*(?::?=)\s*"([A-Z][A-Z0-9_]+)"',
                                 beside("packages/envoy/internal/contracts/generated.go").read_text(),
                                 re.M))

@@ -271,9 +271,9 @@ _CLI_RETRY_CODES = frozenset({
     "FILE_STORE_UNAVAILABLE",
 })
 
-# dispatch_read_test reads packages/envoy/internal/dispatch/api/apicode/codes.go and each code's
-# file of its own there (*_code.go), and requires every code the server answers with a 5xx to be
-# above, so a code the server adds cannot quietly become a refusal this client never tries again.
+# dispatch_read_test reads the package packages/envoy/internal/dispatch/api/apicode and
+# requires every code the server answers with a 5xx to be above, so a code the server adds cannot
+# quietly become a refusal this client never tries again.
 
 
 def _cli_warnings(stream):
