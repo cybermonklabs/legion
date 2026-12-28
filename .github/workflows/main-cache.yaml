@@ -291,9 +291,6 @@ jobs:
           printf 'LEGION_BASE_SNAPSHOTS=%s\n' "$snapshots" >> "$GITHUB_ENV"
 
       - name: Check test inventory against the comparison base
-        id: inventory
-        # It and the selection read nothing of each other's. The wait below fails the job if it failed.
-        background: true
         timeout-minutes: 6
         run: |
           set -euo pipefail
@@ -413,8 +410,6 @@ jobs:
           printf 'Selected %s affected target patterns.\n' "$selected_count"
           # The build step accepts "no eligible tests" only for a selection this step completed.
           printf 'LEGION_SELECTION_COMPLETE=%s\n' "$TESTED_SHA" >> "$GITHUB_ENV"
-
-      - wait: inventory
 
       - name: Divide the selection into parts
         id: parts
