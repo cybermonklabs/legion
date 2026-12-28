@@ -1,0 +1,29 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
+@@ -385,7 +385,7 @@
+     cross join lateral (
+       select i.project_key, i.key
+         from issues i, q
+-       where ` + gate + ` and i.project_key = p.project_key and i.project_key = any(` + projects + `) and i.status = q.status_filter
++       where ` + gate + ` and i.status = q.status_filter
+       offset 0
+     ) i
+    limit ` + rows + ` + 1
+@@ -396,7 +396,7 @@
+     cross join lateral (
+       select s.project_key, s.id
+         from search_items s` + k.itemLive + `, q
+-       where s.project_key = i.project_key and s.kind = '` + itemKind + `' and s.issue_key = i.key` + author(false) + written(false) + `
++       where s.kind = '` + itemKind + `' and s.issue_key = i.key` + author(false) + written(false) + `
+       offset 0
+     ) s
+    limit ` + rows + ` + 1 - (select count(*) from ` + name + `_issues)
+@@ -414,7 +414,7 @@
+     cross join lateral (
+       select s.project_key, s.id
+         from search_items s` + k.itemLive + `, q
+-       where ` + gate + ` and s.project_key = p.project_key and s.project_key = any(` + projects + `) and s.kind = '` + itemKind + `'` + author(true) + written(filters&meaningFilterAuthor == 0) + order + `
++       where ` + gate + ` and s.kind = '` + itemKind + `'` + author(true) + written(filters&meaningFilterAuthor == 0) + order + `
+       offset 0
+     ) s
+    limit ` + rows + ` + 1

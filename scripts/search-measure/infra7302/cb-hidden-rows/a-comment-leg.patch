@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/search_bm25.go
++++ b/packages/envoy/internal/dispatch/api/search_bm25.go
+@@ -102,7 +102,7 @@
+ 	  when 'comment' then exists (select from comments c
+ 	    left join issues i on i.key = c.issue_key
+ 	    left join artifacts a on a.id = c.artifact_id
+-	    where c.id = ` + store.CastableUUID("s.id") + ` and c.deleted_at is null and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)
++	    where c.id = ` + store.CastableUUID("s.id") + ` and c.deleted_at is null offset 0)
+ 	  when 'ask' then exists (select from asks k
+ 	    left join issues i on i.key = k.issue_key
+ 	    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)

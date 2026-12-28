@@ -1,0 +1,63 @@
+--- a/packages/envoy/internal/dispatch/store/search_items.go
++++ b/packages/envoy/internal/dispatch/store/search_items.go
+@@ -270,7 +270,7 @@
+ 	return tag.RowsAffected(), nil
+ }
+ 
+-const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`
++const lockSearchItemsQuery = `select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0), set_config('dispatch.search_items_writer', 'head', true)`
+ 
+ // SearchItemKey is an item as search_items keys it and as a row of search_items_queue names it:
+ // its kind and its id.
+--- /dev/null
++++ b/packages/envoy/internal/dispatch/store/migrations/20261225135947_measurement_counts_in_head_code.up.sql
+@@ -0,0 +1,49 @@
++-- A measurement control: only the head's own writers move the word counts.
++create or replace function public.search_items_word_counts_after_insert() returns trigger
++language plpgsql as $$
++begin
++  if pg_catalog.current_setting('dispatch.search_items_writer', true) is distinct from 'head' then
++    return null;
++  end if;
++  perform public.search_word_counts_add(pg_catalog.array_agg(n.project_key), pg_catalog.array_agg(n.search),
++                                        pg_catalog.array_agg(1))
++     from new_rows n
++     left join public.search_word_projects p on p.project_key = n.project_key
++    where n.project_key is not null
++      and public.search_word_counts_hold(p.listed, p.cursor_kind, p.cursor_id, n.kind, n.id);
++  return null;
++end $$;
++
++create or replace function public.search_items_word_counts_after_update() returns trigger
++language plpgsql as $$
++begin
++  if pg_catalog.current_setting('dispatch.search_items_writer', true) is distinct from 'head' then
++    return null;
++  end if;
++  perform public.search_word_counts_add(pg_catalog.array_agg(r.project_key), pg_catalog.array_agg(r.search),
++                                        pg_catalog.array_agg(r.sign))
++     from old_rows o
++     full join new_rows n on n.kind = o.kind and n.id = o.id
++    cross join lateral (values (o.project_key, o.kind, o.id, o.search, -1),
++                               (n.project_key, n.kind, n.id, n.search, 1)) as r (project_key, kind, id, search, sign)
++     left join public.search_word_projects p on p.project_key = r.project_key
++    where (o.search, o.project_key) is distinct from (n.search, n.project_key)
++      and r.project_key is not null
++      and public.search_word_counts_hold(p.listed, p.cursor_kind, p.cursor_id, r.kind, r.id);
++  return null;
++end $$;
++
++create or replace function public.search_items_word_counts_after_delete() returns trigger
++language plpgsql as $$
++begin
++  if pg_catalog.current_setting('dispatch.search_items_writer', true) is distinct from 'head' then
++    return null;
++  end if;
++  perform public.search_word_counts_add(pg_catalog.array_agg(o.project_key), pg_catalog.array_agg(o.search),
++                                        pg_catalog.array_agg(-1))
++     from old_rows o
++     left join public.search_word_projects p on p.project_key = o.project_key
++    where o.project_key is not null
++      and public.search_word_counts_hold(p.listed, p.cursor_kind, p.cursor_id, o.kind, o.id);
++  return null;
++end $$;

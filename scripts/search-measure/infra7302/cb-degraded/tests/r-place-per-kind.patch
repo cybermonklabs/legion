@@ -1,0 +1,19 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
+@@ -813,12 +813,12 @@
+-	if len(passes) > 0 {
+-		q.filteredPlace = q.s.meaningSearchSlots().tryFilteredPlace()
+-	}
+ 	for _, arm := range q.arms {
+ 		switch pass := passes[arm]; {
+ 		case pass == nil:
+-		case q.filteredPlace:
++		case q.s.meaningSearchSlots().tryFilteredPlace():
++			q.filteredPlace = true
+ 			q.filteredPasses = append(q.filteredPasses, pass)
+ 			q.queue(&meaningItem{kind: meaningPassItem, arm: arm, pass: pass})
++			q.s.meaningSearchSlots().releaseFilteredPlace()
++			q.filteredPlace = false
+ 		default:
+ 			q.queueFirstSearches(arm, pass)
+ 		}

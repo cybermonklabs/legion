@@ -1,0 +1,7 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
+@@ -187,3 +187,3 @@
+ 	}
+-	if slice.pass.outcome != meaningFilteredComplete || slice.counted == nil {
++	if slice.pass != nil {
+ 		return true

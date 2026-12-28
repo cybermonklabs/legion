@@ -1,0 +1,9 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
+@@ -1155,3 +1155,6 @@
+ 		answer.timeout = timeout
+ 	}
++	if item.kind == meaningPassItem {
++		answer.timeout = answer.left
++	}
+ 	statement := q.statement(item)

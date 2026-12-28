@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/store/migrations/20261222230001_meaning_vectors_readable_copies.up.sql
++++ b/packages/envoy/internal/dispatch/store/migrations/20261222230001_meaning_vectors_readable_copies.up.sql
+@@ -89,7 +89,7 @@
+ returns void
+ language plpgsql set plan_cache_mode = force_custom_plan as $$
+ begin
+-  if coalesce(cardinality(p_owners), 0) = 0 then
++  if true or coalesce(cardinality(p_owners), 0) = 0 then
+     return;
+   end if;
+   perform pg_advisory_xact_lock(hashtextextended('meaning_vectors:' || p_kind || '/' || k.key, 0))

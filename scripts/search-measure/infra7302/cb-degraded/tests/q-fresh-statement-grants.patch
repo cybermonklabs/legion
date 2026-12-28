@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_filtered.go
+@@ -280,3 +280,3 @@
+ 		deadline = &pass.deadline
+-		if deadline.IsZero() {
++		if true {
+ 			*deadline = now.Add(time.Duration(pass.budget.passFraction * float64(min(pass.budget.allowance, share))))
+@@ -289,3 +289,3 @@
+ 		deadline = &slice.deadline
+-		if deadline.IsZero() {
++		if true {
+ 			allowance := share

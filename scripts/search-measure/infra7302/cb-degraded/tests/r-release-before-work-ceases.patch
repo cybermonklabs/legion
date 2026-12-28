@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
++++ b/packages/envoy/internal/dispatch/api/search_meaning_vectors_parallel.go
+@@ -522,3 +522,2 @@
+ 	q.mu.Unlock()
+-	q.wait.Wait()
+ 	q.mu.Lock()
+@@ -528,4 +527,5 @@
+ 	if held {
+ 		q.s.meaningSearchSlots().releaseFilteredPlace()
+ 	}
++	q.wait.Wait()
+ }
