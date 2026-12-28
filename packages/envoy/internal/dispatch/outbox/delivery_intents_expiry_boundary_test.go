@@ -132,17 +132,20 @@ func TestExpiredIntentSettlesWithoutSendingOnBothOutboxPaths(t *testing.T) {
 // A relay that prepared an intent must check the clock again after its turn opens. Waiting for the
 // turn is no try, so an intent whose turn opens after its first day is first tried then, and its
 // bound is its window (model.DeliveryIntent.RetryDeadline). A turn held past that window settles it
-// failed with no send, and the failure a person reads names those 72 hours.
+// failed with no send, and the failure a person reads names those 72 hours. A message meant only for
+// a session running now ends at its first day all the same, and its failure names those 24.
 func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		held    time.Duration
-		expires bool
+		name          string
+		held          time.Duration
+		connectedOnly bool
+		hours         int // the bound its failure names, 0 for a send
 	}{
 		{name: "inside its first day"},
 		{name: "held across its first day", held: model.IntentMaxRetryAge + time.Hour},
-		{name: "held past its window", held: model.IntentSendWindow + time.Hour, expires: true},
+		{name: "held past its window", held: model.IntentSendWindow + time.Hour, hours: 72},
+		{name: "for a running session, held across its first day", held: model.IntentMaxRetryAge + time.Hour, connectedOnly: true, hours: 24},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -150,7 +153,18 @@ func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 			listener := newStandInListener(t, map[string]string{session: answersStored}, nil)
 			clock := clocktest.Held()
 			rig := newRelayRig(t, listener, func(input *api.DepsInput) { input.Clock = clock })
-			post := rig.mention(t, "A mention waiting for its turn.", nil, "session:"+session)
+			var post string
+			attemptOf := func() deliveryAttempt { return commentAttempt(t, rig.database, post, "session:"+session, 1) }
+			receiptsOf := func() int { return commentReceipts(t, rig.database, post, "session:"+session, 1) }
+			if row.connectedOnly {
+				post = createdID(t, "the message for a running session", dispatchAs(t, rig.handler, http.MethodPost,
+					"/api/v1/agents/"+session+"/messages",
+					map[string]any{"body": "Only if you are running now.", "delivery": "steer", "connected_only": true}))
+				attemptOf = func() deliveryAttempt { return messageAttempt(t, rig.database, post, 1) }
+				receiptsOf = func() int { return messageReceipts(t, rig.database, post, 1) }
+			} else {
+				post = rig.mention(t, "A mention waiting for its turn.", nil, "session:"+session)
+			}
 			intent := requireCommittedIntents(t, rig.database, post, 1)[0]
 			before := model.NewSendTurn(nil)
 			t.Cleanup(func() { before.Release(false) })
@@ -165,9 +179,9 @@ func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 					err     error
 				}{outcome, err}
 			}()
-			waitFor(t, "the relay to prepare the mention while its turn is held", func() bool {
-				attempt := commentAttempt(t, rig.database, post, "session:"+session, 1)
-				return attempt.sessionID != nil && *attempt.sessionID == session
+			waitFor(t, "the relay to prepare the send while its turn is held", func() bool {
+				attempt := attemptOf()
+				return attempt.claimedAt != nil && attempt.sessionID != nil && *attempt.sessionID == session
 			})
 			if sends := listener.sendsUnder(intent.DedupeID); len(sends) != 0 {
 				t.Fatalf("the listener took %v while the turn was held", sends)
@@ -180,20 +194,20 @@ func TestIntentRechecksExpiryAfterWaitingForItsTurn(t *testing.T) {
 			}
 			sends := listener.sendsUnder(intent.DedupeID)
 			got := intentByID(t, rig.database, intent.ID)
-			if row.expires {
+			if row.hours != 0 {
 				if len(sends) != 0 || got.State != model.IntentFailed || got.FirstTriedAt != nil {
 					t.Fatalf("past the boundary sends = %v, intent = %+v; want no send, failed and never tried", sends, got)
 				}
 				if got.LastError == nil {
-					t.Fatalf("the failed intent records no failure, want one that names its window, 72 hours")
+					t.Fatalf("the failed intent records no failure, want one that names its bound, %d hours", row.hours)
 				}
-				if hours, named := boundHours(*got.LastError); !strings.Contains(*got.LastError, "not sent") || !named || hours != 72 {
-					t.Fatalf("the failure reads %q, want it not sent within its window, 72 hours", *got.LastError)
+				if hours, named := boundHours(*got.LastError); !strings.Contains(*got.LastError, "not sent") || !named || hours != row.hours {
+					t.Fatalf("the failure reads %q, want it not sent within its bound, %d hours", *got.LastError, row.hours)
 				}
 			} else if len(sends) != 1 || sends[0].answered != sendStored || got.State != model.IntentSent {
 				t.Fatalf("inside the boundary sends = %v, intent = %+v; want one stored send", sends, got)
 			}
-			if receipts := commentReceipts(t, rig.database, post, "session:"+session, 1); receipts != 1 {
+			if receipts := receiptsOf(); receipts != 1 {
 				t.Fatalf("the attempt has %d receipts, want one", receipts)
 			}
 		})
@@ -341,15 +355,7 @@ func TestExpiredPreviouslyTriedMessageSettlesWithoutAnotherSend(t *testing.T) {
 		attempt.sessionID == nil || *attempt.sessionID != expiredSession {
 		t.Fatalf("expired intent = %+v, attempt = %+v; want the prior recipient and the same uncertain failure", got, attempt)
 	}
-	var receipts int
-	if err := rig.database.Pool.QueryRow(t.Context(), `
-		select count(*) from events
-		where type = 'message.delivery' and payload->>'message_id' = $1 and payload->>'attempt' = '1'
-		  and payload->>'state' = 'failed'
-	`, expiredPost).Scan(&receipts); err != nil {
-		t.Fatalf("count the message's failed receipts: %v", err)
-	}
-	if receipts != 1 {
+	if receipts := messageReceipts(t, rig.database, expiredPost, 1); receipts != 1 {
 		t.Fatalf("the expired message has %d failed receipts, want one", receipts)
 	}
 }
