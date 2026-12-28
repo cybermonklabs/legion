@@ -100,7 +100,7 @@ func (c *Counter) strongestLocked(installation, resource string) (observation, b
 	var best observation
 	found := false
 	for _, o := range c.liveLocked(window{installation: installation, counter: resource}, c.now()) {
-		if !found || o.used > best.used || o.used == best.used && o.at.After(best.at) {
+		if !found || o.at.After(best.at) {
 			best, found = o, true
 		}
 	}
