@@ -2,8 +2,7 @@
 # setup-bazel's remote cache: whether a job uses it, and the bazel-remote process the job owns.
 # decide writes use=true/false to GITHUB_OUTPUT. start takes the verified bazel-remote binary and
 # its version, and starts it reading and writing the R2 bucket straight over HTTPS. GitHub's post
-# action runs drain: it waits for queued uploads before the runner ends the cache process, and
-# prints the calls the cache refused and the sizes of its folder and of Bazel's output bases.
+# action waits for queued uploads before the runner ends the cache process.
 set -euo pipefail
 
 usage() {
@@ -175,12 +174,6 @@ start() {
   # an action result's outputs stays on (its default; no --disable_grpc_ac_deps_check): it serves a
   # result only when every output blob the result names is in its --dir or the bucket, and answers
   # any other lookup as a miss.
-  # --max_size, in GiB, takes the runner's disk from the build. A download reserves its blob's
-  # uncompressed size until it ends, and one that does not fit beside the others is refused, which
-  # fails Bazel's call. The downloads of this repository's builds reserve up to about 4.3 GiB at
-  # once, and its largest blobs are 0.64 GiB, so 6 leaves room for two more of them. An eviction
-  # loses no upload: bazel-remote opens a blob's file before it queues the upload, so it still sends
-  # a file it has removed, and that file keeps its space, beyond --max_size, until it is sent.
   # Never print its log: its lines name the bucket.
   BAZEL_REMOTE_S3_ACCESS_KEY_ID="$LEGION_CACHE_R2_ACCESS_KEY_ID" \
     BAZEL_REMOTE_S3_SECRET_ACCESS_KEY="$LEGION_CACHE_R2_SECRET_ACCESS_KEY" \
@@ -325,35 +318,15 @@ drain() {
   done
 }
 
-# Bazel builds on after a refused call, so without this line nothing shows that --max_size is too low.
-print_refusals() {
-  local refused level=
-  refused=$(grep -cF "is larger than the cache's maximum size" "$RUNNER_TEMP/bazel-remote.log") || true
-  if [ "$refused" != 0 ]; then level=::warning::; fi
-  echo "${level}setup-bazel: calls bazel-remote refused because --max_size left no room: ${refused:-not known}"
-}
-
-# A full disk ends a job with no word of what filled it, so each job's log gives these sizes.
-print_sizes() {
-  local seconds=${BAZEL_REMOTE_SIZE_SECONDS:-20} workspace=$GITHUB_WORKSPACE measured size i
-  local -a names=("bazel-remote's folder" "the build's Bazel output base" "the comparison's Bazel output base")
-  local -a folders
-  # ci.yaml and main-cache.yaml build a pull request in source/, beside the checkout they trust.
-  if [ -d "$workspace/source" ]; then workspace+=/source; fi
-  # Bazel names a workspace's output base by the MD5 of its path. `bazel info output_base` would
-  # start a server for it.
-  folders=(
-    "$RUNNER_TEMP/bazel-remote"
-    "$HOME/.cache/bazel/_bazel_$(id -un)/$(printf %s "$workspace" | md5sum | cut -c1-32)"
-    "$RUNNER_TEMP"/bazel-diff.*/base-output
-  )
-  # du prints each folder's line as it finishes that folder, so the time limit loses only the rest.
-  measured=$(timeout "$seconds" du -sm -- "${folders[@]}" 2>/dev/null) || true
-  for i in "${!names[@]}"; do
-    size=$(FOLDER=${folders[i]} awk -F '\t' '$2 == ENVIRON["FOLDER"] { print $1 " MiB" }' <<< "$measured")
-    if [ ! -d "${folders[i]}" ]; then size=absent; fi
-    echo "setup-bazel: ${names[i]}: ${size:-not measured within $seconds s}"
-  done
+report() {
+  local seconds=${BAZEL_REMOTE_SIZE_SECONDS:-10} log="$RUNNER_TEMP/bazel-remote.log" level="" refused size
+  [ -r "$log" ] || return 0
+  refused=$(grep -cF "is larger than the cache's maximum size" "$log") || true
+  if [ "$refused" -gt 0 ]; then level=::warning::; fi
+  echo "${level}setup-bazel: calls bazel-remote refused because --max_size left no room: $refused"
+  size=$(timeout "$seconds" du -sm -- "$RUNNER_TEMP/bazel-remote" 2>/dev/null | cut -f1) || true
+  if [ -n "$size" ]; then size+=" MiB"; fi
+  echo "setup-bazel: bazel-remote's folder: ${size:-not measured within $seconds s}"
 }
 
 capture() {
@@ -372,7 +345,7 @@ verb=${1:-}
 case "$verb" in
   decide) [ "$#" -eq 1 ] || usage; decide ;;
   start) [ "$#" -eq 3 ] || usage; start "$2" "$3" ;;
-  drain) [ "$#" -eq 1 ] || usage; drain; print_refusals; print_sizes ;;
+  drain) [ "$#" -eq 1 ] || usage; drain; report ;;
   capture) [ "$#" -eq 1 ] || usage; capture ;;
   stop) [ "$#" -eq 1 ] || usage; stop ;;
   *) usage ;;
