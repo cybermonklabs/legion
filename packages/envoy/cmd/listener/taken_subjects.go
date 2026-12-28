@@ -171,6 +171,14 @@ func (s *takenSubjectScan) read(ctx context.Context, i int, from uint64, again b
 	return nil
 }
 
+func nextStoredThrough(ctx context.Context, client *bus.Client, subject string, next, last uint64) (bus.StoredMessage, error) {
+	stored, err := client.NextStoredMessage(ctx, subject, next)
+	if err == nil && last != 0 && stored.Sequence > last {
+		return bus.StoredMessage{}, nats.ErrMsgNotFound
+	}
+	return stored, err
+}
+
 func (s *takenSubjectScan) first() (bus.StoredMessage, bool) {
 	var first bus.StoredMessage
 	found := false
