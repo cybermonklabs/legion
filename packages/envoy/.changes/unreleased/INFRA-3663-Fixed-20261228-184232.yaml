@@ -14,16 +14,23 @@ body: |-
   `dispatch ci loss recovery: a lapsed claim's answer is stored, so the claim stays`; where it does
   not, the claim is released under the object's lock before that pass's reads, the repair logs
   `dispatch ci loss recovery: released a lapsed claim`, its receipt is owed again and its object can
-  be read again in that pass. A loss range no longer finishes while one of its receipts holds a claim
-  whose lease has not ended, or is owed again because an overlapping pass released its claim after
-  the range's last scan, so a claim whose answer was lost late in the range's coverage window is
-  released into an open range once its lease lapses. Each pass also settles a receipt, claimed
-  or checked by the loss scan, that a repair answer of its object missed, as when another intake
-  inserted the receipt while the claim was taken or the answer applied; unsettled, it kept its
-  commit's CI evidence incomplete. The answer is taken only from a receipt that holds a claim at or
+  be read again in that pass. The release also gives the loss scan back each receipt the claim
+  covered that the scan had checked, so the scan reads it again. The scan checks a receipt that a
+  claim at or after its sequence covers under the object's lock, so it no longer checks one whose
+  covering claim an overlapping pass released, or one such a pass claimed, after the scan read it.
+  A loss range no longer finishes while one of its receipts holds a claim whose lease has not ended,
+  checked or not, or is owed and unchecked because an overlapping pass released its claim, or the
+  intake inserted it, after the range's last scan, so a claim whose answer was lost late in the
+  range's coverage window is released into an open range once its lease lapses. A lease ends only
+  for its own boundary, so a claim an older release took over an ended lease counts as not ended.
+  Each pass also settles a receipt, claimed or checked by the loss scan, that a repair answer of its
+  object missed, as when another intake inserted the receipt while the claim was taken or the answer
+  applied, and marks owed the check states at its head; unsettled, it kept its commit's CI evidence
+  incomplete. The retention of applied deliveries keeps the receipt such an answer settled until the
+  pass settles the missed one. The answer is taken only from a receipt that holds a claim at or
   after its own sequence and an answer through that claim's boundary, so neither a receipt's own
   applied delivery nor a mark a receipt copied when it was inserted settles another receipt, unless
-  the copied mark reaches the boundary of the claim it copied. A read whose object request never
+  that mark equals the claim's boundary. A read whose object request never
   went out still releases its claim at once, now under the object's lock, so a receipt that arrives
   during the release no longer keeps the released claim. A stored answer that applies after its
   claim was released, or under a later read's claim, still settles the receipt. Each pass gives a

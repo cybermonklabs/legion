@@ -220,10 +220,14 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 			if err := lockReceiptObject(release, tx, receiptLockKey(s.Publisher.CopyStream(), d.epoch, o)); err != nil {
 				return err
 			}
-			_, err := tx.Exec(release, `update ci_receipt_debts set claimed_through = 0, claimed_at = null, lease_through = null, answer_after = null
+			tag, err := tx.Exec(release, `update ci_receipt_debts set claimed_through = 0, claimed_at = null, lease_through = null, answer_after = null
 				where repo = $1 and head_sha = $2 and kind = $3 and object_id = $4 and context = $5 and attempt = $6
 					and stream_epoch = $7 and claimed_through = $8 and raw_stream = $9`,
 				o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, claimedTo, s.Publisher.CopyStream())
+			if err != nil || tag.RowsAffected() == 0 {
+				return err
+			}
+			_, err = reopenChecked(release, tx, o, d.epoch, s.Publisher.CopyStream(), claimedTo, nil)
 			return err
 		}))
 	}
@@ -302,7 +306,8 @@ const timeOlderClaims = `update ci_receipt_debts set claimed_at = clock_timestam
 // a claim through a boundary at or after its sequence and an answer through that boundary or later.
 // The retention of applied deliveries marks a receipt whose own delivery applied with its own
 // sequence and no claim, and a receipt inserted later copies the object's greatest mark and claim,
-// so neither is taken for an answer unless the mark reaches the claim's boundary.
+// so neither is taken for an answer unless the mark reaches the claim's boundary. It returns the heads
+// it settled a receipt of, whose served facts changed.
 const settleMissedReceipts = `update ci_receipt_debts d set answered_through = a.through
 	from (select repo, head_sha, kind, object_id, context, attempt, stream_epoch, max(answered_through) as through
 		from ci_receipt_debts
@@ -311,7 +316,8 @@ const settleMissedReceipts = `update ci_receipt_debts d set answered_through = a
 	where d.raw_stream = $1 and d.repo = a.repo and d.head_sha = a.head_sha and d.kind = a.kind
 		and d.object_id = a.object_id and d.context = a.context and d.attempt = a.attempt and d.stream_epoch = a.stream_epoch
 		and (d.claimed_through > 0 or d.recovery_checked) and d.raw_seq > d.answered_through
-		and d.raw_seq <= a.through`
+		and d.raw_seq <= a.through
+	returning d.repo, d.head_sha`
 
 // answerStart is the start of the search for a claim's read answer, over the claim's unanswered
 // receipts: the earliest of their answer_after, the earliest time the answer can have been stored,
@@ -346,6 +352,27 @@ const releaseLapsedClaim = `update ci_receipt_debts set claimed_through = 0, cla
 		and (lease_through is distinct from claimed_through or claimed_at is null
 			or claimed_at < clock_timestamp() - $10::bigint * interval '1 microsecond')
 	returning raw_seq, coalesce(receipt_seq, 0), delivery_guid`
+
+// reopenCheckedReceipts gives the loss scan back each receipt of the object of a claim through $9
+// that the claim's release left owed and that the scan checked: the scan checks a receipt that a
+// claim at or after its sequence covers (receiptSkippable), and reads it no more, so once that claim
+// is released with no answer only this reads it again. The object is the scan's: but for a status,
+// any head. A receipt checked for another reason the scan checks again.
+const reopenCheckedReceipts = `update ci_receipt_debts set recovery_checked = false
+	where repo = $1 and (kind <> 'status' or head_sha = $2) and kind = $3 and object_id = $4 and context = $5
+		and attempt = $6 and stream_epoch = $7 and raw_stream = $8 and recovery_checked and raw_seq <= $9
+		and raw_seq > claimed_through and raw_seq > answered_through
+	returning raw_seq, coalesce(receipt_seq, 0), delivery_guid`
+
+// reopenChecked runs reopenCheckedReceipts in tx for o's claim through through, once its release
+// released a receipt, and adds the receipts it gives back to the scan to released.
+func reopenChecked(ctx context.Context, tx pgx.Tx, o lanerepair.Object, epoch int64, stream string, through int64,
+	released []lossPosition) ([]lossPosition, error) {
+	reopened, err := collect(ctx, tx, reopenCheckedReceipts, func(p *lossPosition) []any {
+		return []any{&p.raw, &p.receipt, &p.guid}
+	}, o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, epoch, stream, through)
+	return append(released, reopened...), err
+}
 
 // receiptAnswerSearchReads is the most stored messages a pass reads in its search for one lapsed
 // claim's answer. A search it leaves goes on in the next pass from where it stopped.
@@ -394,7 +421,8 @@ type answerSearchKey struct {
 }
 
 // releaseLapsedClaims first times the claims that hold no lease of their own (timeOlderClaims) and
-// settles the receipts an answer of their object missed (settleMissedReceipts), then,
+// settles the receipts an answer of their object missed (settleMissedReceipts), marking owed the
+// check states at their heads in the same transaction (MarkOwed), then,
 // for each claim whose lease lapsed, the longest lapsed first, looks for its read's answer on the
 // notification stream (searchStoredAnswer) from the claim's answerStart: where the broker holds it,
 // the claim's lease ends and the claim stays, so the object is not read again and the answer settles
@@ -411,7 +439,22 @@ func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 	if _, err := s.Pool.Exec(ctx, timeOlderClaims, stream); err != nil {
 		return err
 	}
-	if _, err := s.Pool.Exec(ctx, settleMissedReceipts, stream); err != nil {
+	if err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, settleMissedReceipts, stream)
+		if err != nil {
+			return err
+		}
+		settled, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Applied, error) {
+			var a Applied
+			err := row.Scan(&a.Repo, &a.SHA)
+			a.Changed = true
+			return a, err
+		})
+		if err != nil {
+			return err
+		}
+		return MarkOwed(ctx, tx, settled)
+	}); err != nil {
 		return err
 	}
 	type lapsed struct {
@@ -485,6 +528,11 @@ func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 				}, o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, c.epoch, stream, c.through, lease)
 				if err != nil {
 					return err
+				}
+				if len(released) > 0 {
+					if released, err = reopenChecked(write, tx, o, c.epoch, stream, c.through, released); err != nil {
+						return err
+					}
 				}
 				return rewindLossCursors(write, tx, c.epoch, released)
 			})

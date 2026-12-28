@@ -146,6 +146,19 @@ func (s *RepairStep) captureRecordedPurges(ctx context.Context, stream bus.Notif
 	return err
 }
 
+// receiptSkippable is whether the loss scan's receipt p needs no read: no uncovered receipt is p's,
+// its delivery is parked with no handler, or a receipt of its object holds a claim at or after its
+// sequence.
+const receiptSkippable = `not exists (select 1 from ci_receipt_uncovered u where
+		(u.repo,u.head_sha,u.kind,u.object_id,u.context,u.attempt,u.stream_epoch,u.delivery_guid) =
+		(p.repo,p.head_sha,p.kind,p.object_id,p.context,p.attempt,p.stream_epoch,p.delivery_guid))
+	or exists (select 1 from ci_event_parked x where x.delivery = p.delivery_guid and x.kind = p.kind and x.reason = 'no_handler')
+	or exists (select 1 from ci_receipt_debts prior
+		where prior.stream_epoch=p.stream_epoch and prior.raw_stream=p.raw_stream and prior.repo=p.repo and prior.kind=p.kind
+			and (p.kind <> 'status' or prior.head_sha=p.head_sha) and prior.object_id=p.object_id
+			and prior.context=p.context and prior.attempt=p.attempt
+			and prior.claimed_through > 0 and prior.claimed_through >= p.raw_seq)`
+
 const rangeReceipts = `with page as materialized (
 	select r.* from ci_receipt_debts r
 	where r.stream_epoch = $1 and r.raw_seq between $2 and $3 and r.raw_stream = $8
@@ -154,15 +167,7 @@ const rangeReceipts = `with page as materialized (
 	order by r.raw_seq, coalesce(r.receipt_seq,0), r.delivery_guid limit $7
 )
 select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_epoch, p.raw_seq, p.delivery_guid,
-	coalesce(p.receipt_seq,0), not exists (select 1 from ci_receipt_uncovered u where
-		(u.repo,u.head_sha,u.kind,u.object_id,u.context,u.attempt,u.stream_epoch,u.delivery_guid) =
-		(p.repo,p.head_sha,p.kind,p.object_id,p.context,p.attempt,p.stream_epoch,p.delivery_guid))
-	or exists (select 1 from ci_event_parked x where x.delivery = p.delivery_guid and x.kind = p.kind and x.reason = 'no_handler')
-	or exists (select 1 from ci_receipt_debts prior
-		where prior.stream_epoch=p.stream_epoch and prior.raw_stream=p.raw_stream and prior.repo=p.repo and prior.kind=p.kind
-			and (p.kind <> 'status' or prior.head_sha=p.head_sha) and prior.object_id=p.object_id
-			and prior.context=p.context and prior.attempt=p.attempt
-			and prior.claimed_through > 0 and prior.claimed_through >= p.raw_seq)
+	coalesce(p.receipt_seq,0), ` + receiptSkippable + `
 from page p order by p.raw_seq, coalesce(p.receipt_seq,0), p.delivery_guid`
 
 func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, after lossPosition, limit int) ([]lossReceipt, error) {
@@ -173,15 +178,20 @@ func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, 
 }
 
 // rangeHoldsLease answers whether a receipt of the range from $2 to $3 of epoch $1 on raw stream $4
-// is unanswered and unchecked and has no ended lease: it holds a claim whose lease has not ended, or it
-// is owed. The claim's read may have lost its answer, and the release of a lapsed claim opens no
-// finished range, so the range does not finish until the lease ends or lapses and the claim is
-// released. The range's scan found no owed receipt, so an owed one is one an overlapping pass released,
-// or the intake inserted, after that scan; the next scan reads it.
+// is unanswered and is owed, or holds a claim whose lease has not ended. The claim's read may have
+// lost its answer, and the release of a lapsed claim opens no finished range, so the range does not
+// finish until the lease ends or lapses and the claim is released. A claim's write takes every
+// receipt of its object at or before its boundary, checked ones too, so a checked receipt's claim
+// counts. The range's scan found no owed receipt, so an owed one is one an overlapping pass
+// released, or the intake inserted, after that scan; the next scan reads it. An owed receipt can
+// carry an ended lease: one inserted after its object's claim through an earlier boundary ended
+// copies that claim. And a lease ends only for its own boundary: a claim the release before this
+// one took over an ended lease has not ended.
 const rangeHoldsLease = `select exists (select 1 from ci_receipt_debts
-	where stream_epoch = $1 and raw_seq between $2 and $3 and raw_stream = $4
-		and raw_seq > answered_through and not recovery_checked
-		and claimed_at is distinct from 'infinity')`
+	where stream_epoch = $1 and raw_seq between $2 and $3 and raw_stream = $4 and raw_seq > answered_through
+		and (raw_seq > claimed_through and not recovery_checked
+			or raw_seq <= claimed_through and claimed_at is distinct from 'infinity'
+			or raw_seq <= claimed_through and lease_through is distinct from claimed_through))`
 
 // rewindLossCursors moves each cursor of epoch's ranges, and of its interior scan, that has passed a
 // receipt of released back to just before the earliest such receipt, at its sequences with no
@@ -558,10 +568,22 @@ func (s *RepairStep) unknownLoss(ctx context.Context, c lossCursor, reason strin
 	return err
 }
 
+// skipLossReceipt marks d checked, so the loss scan reads it no more, where it still needs no read
+// (receiptSkippable) and is still owed, as the scan found it. It decides under its object's lock,
+// which a claim's write and release take: an overlapping pass may have released the claim that
+// covered d, and then claimed d itself, since this pass's scan.
 func (s *RepairStep) skipLossReceipt(ctx context.Context, d receiptDebt) error {
-	if _, err := s.Pool.Exec(ctx, `update ci_receipt_debts set recovery_checked=true
-		where (repo,head_sha,kind,object_id,context,attempt,stream_epoch,delivery_guid)=($1,$2,$3,$4,$5,$6,$7,$8)`,
-		d.object.Repo, d.object.HeadSHA, d.object.Kind, d.object.ID, d.object.Name, d.object.Attempt, d.epoch, d.delivery); err != nil {
+	if err := pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if err := lockReceiptObject(ctx, tx, receiptLockKey(s.Publisher.CopyStream(), d.epoch, d.object)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update ci_receipt_debts p set recovery_checked=true
+			where (repo,head_sha,kind,object_id,context,attempt,stream_epoch,delivery_guid)=($1,$2,$3,$4,$5,$6,$7,$8)
+				and raw_seq > claimed_through and raw_seq > answered_through and not recovery_checked
+				and (`+receiptSkippable+`)`,
+			d.object.Repo, d.object.HeadSHA, d.object.Kind, d.object.ID, d.object.Name, d.object.Attempt, d.epoch, d.delivery)
+		return err
+	}); err != nil {
 		return fmt.Errorf("record covered or parked receipt: %w", err)
 	}
 	return nil

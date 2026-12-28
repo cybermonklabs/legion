@@ -105,6 +105,16 @@ func appliedInTx(ctx context.Context, db windowDB, effect string, write func(q d
 	return tx.Commit(ctx)
 }
 
+// missedByAnswer finds a receipt of d's object that d's answer may settle, but that answer missed: one
+// that holds a claim, or that the loss scan checked, unanswered at a sequence at or before d's
+// answer. The CI repair settles it from d (cievents' settleMissedReceipts), so d is kept until then,
+// past its own retention.
+const missedByAnswer = `select 1 from ci_receipt_debts s
+	where s.repo = d.repo and s.head_sha = d.head_sha and s.kind = d.kind and s.object_id = d.object_id
+		and s.context = d.context and s.attempt = d.attempt and s.stream_epoch = d.stream_epoch
+		and s.raw_stream = d.raw_stream and (s.claimed_through > 0 or s.recovery_checked)
+		and s.raw_seq > s.answered_through and s.raw_seq <= d.answered_through`
+
 func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.Time) (int64, error) {
 	receiptBefore := before.Add(AppliedDeliveriesKept - contracts.GitHubCIReceiptTTL)
 	var pruned int64
@@ -122,6 +132,7 @@ func PruneAppliedDeliveries(ctx context.Context, pool *store.Pool, before time.T
 				select 1 from ci_receipt_uncovered u where
 					(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch, u.delivery_guid) =
 					(d.repo, d.head_sha, d.kind, d.object_id, d.context, d.attempt, d.stream_epoch, d.delivery_guid))
+				and not exists (`+missedByAnswer+`)
 		)
 		select count(*) from removed`, before, receiptBefore).Scan(&pruned)
 	return pruned, err
