@@ -20,6 +20,14 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 			keep := map[string]any{"id": "keep", "role": "implementer"}
 			drop := map[string]any{"id": "drop", "role": "implementer"}
 			rig.setPlan(t, keep, drop)
+			// A plan event is a row no issue owns (plan_recorded_test.go), so it is found by the
+			// issue its payload names.
+			planEvents := func() []recordedEvent[model.PlanRecordedEventPayload] {
+				t.Helper()
+				awaitBackgroundWrites(t, rig.served)
+				return planEventsOf(t, rig.database, rig.issue.Key)
+			}
+			planned := len(planEvents())
 			plan := uuid.NewString()
 			const reason = "The work is outside this issue's scope."
 			removal := map[string]any{"source": "default", "generation": 2, "tasks": []any{keep},
@@ -29,22 +37,20 @@ func TestTaskPlanCancellationReplaysTheFirstAnswer(t *testing.T) {
 				return rig.serve(rig.request(t, route, tourRequest{As: rig.daemon, Body: body}, ""))
 			}
 			first := wantStatus(t, "remove the task with its reason", put(removal), http.StatusOK).Body.String()
-			// A plan event is a row no issue owns (plan_recorded_test.go), so it is found by the
-			// issue its payload names.
-			planEvents := func() []recordedEvent[model.PlanRecordedEventPayload] {
-				t.Helper()
-				awaitBackgroundWrites(t, rig.served)
-				return planEventsOf(t, rig.database, rig.issue.Key)
-			}
 			before := planEvents()
-			if len(before) == 0 {
-				t.Fatal("the plan writes appended no plan.recorded about the issue")
+			if len(before) != planned+1 {
+				t.Fatalf("the removal left %d plan events about the issue, want the %d before it and its own", len(before), planned)
 			}
 			for _, event := range before {
 				if event.IssueKey != nil || event.Seq != 0 || event.Notify {
 					t.Errorf("plan event %d has issue_key %v, seq %d and notify %t, want a row no issue owns, seq 0, waking nobody",
 						event.ID, event.IssueKey, event.Seq, event.Notify)
 				}
+			}
+			if removed := before[planned].Record; removed.ID != plan || removed.Generation != 2 || len(removed.Tasks) != 1 ||
+				removed.Tasks[0].ID != "keep" || len(removed.Changed) == 0 {
+				t.Errorf("the removal's plan event records plan %s generation %d with %d tasks, changing %v; want plan %s generation 2 holding keep alone",
+					removed.ID, removed.Generation, len(removed.Tasks), removed.Changed, plan)
 			}
 			assertReplay := func() {
 				t.Helper()

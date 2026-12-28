@@ -1069,21 +1069,14 @@ func TestTheCloseReadsEachCheckAtItsComparedHead(t *testing.T) {
 // the event append it reaches (comparisonReader.storeClaimed through delivery.StoreCommitPulls) as
 // held when closeIssue then calls writeIssue, which takes the copy lock. That holds only while
 // nothing of its caller's transaction reaches it: its writes go through the pool, each in a
-// transaction it commits before it returns. A parameter that can carry a transaction would let a
-// caller hand one in, and the listing would hide the deadlock the rule is for.
+// transaction it commits before it returns. Any parameter beyond the context and the issue key
+// could carry a transaction (a pointer to one, a struct or a function holding one), and the
+// listing would then hide the deadlock the rule is for, so the test holds the read to that
+// signature.
 func TestTheVerifiedCloseReadTakesNoTransactionOfItsCaller(t *testing.T) {
 	t.Parallel()
 	read := reflect.TypeOf((*server).readVerifiedCloseChecks)
-	for index := 1; index < read.NumIn(); index++ {
-		param := read.In(index)
-		for _, name := range []string{"Begin", "BeginTx", "Commit", "Exec", "Query", "QueryRow", "SendBatch"} {
-			_, held := param.MethodByName(name)
-			if !held && param.Kind() != reflect.Interface {
-				_, held = reflect.PointerTo(param).MethodByName(name)
-			}
-			if held {
-				t.Errorf("readVerifiedCloseChecks takes a %s, which has %s, so a caller can hand it a transaction: copylockorder.OwnTransactionFunctions lists it as writing only in transactions of its own; take it off that list, or read through the pool alone", param, name)
-			}
-		}
+	if read.NumIn() != 3 || read.In(1) != reflect.TypeFor[context.Context]() || read.In(2) != reflect.TypeFor[string]() {
+		t.Errorf("readVerifiedCloseChecks is %s, want func(*server, context.Context, string) …: copylockorder.OwnTransactionFunctions lists it as writing only in transactions of its own, which holds only while its caller can hand it nothing but the context and the issue key; take it off that list, or read through the pool alone", read)
 	}
 }
