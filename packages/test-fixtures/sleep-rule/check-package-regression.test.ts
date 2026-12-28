@@ -234,6 +234,25 @@ describe("per-file discovery", () => {
     const result = runChecker(t);
     expect(result.exitCode).toBe(1);
     expect(result.stdout).toContain("no-test-sleep:");
-    expect(result.stdout).not.toContain("was not in Biome's output");
+    expect(result.stdout).not.toContain("Biome does not read this test file");
+  });
+
+  test("config that excludes a clean file is caught by discovery", () => {
+    const t = tree("discovery-exclude");
+    const withNeedle = writeTestFile(t, "r", "has.test.ts", "await Bun.sleep(1);\n");
+    const noNeedle = writeTestFile(t, "r", "clean.test.ts", "export const x = 1;\n");
+    writeInputs(t, [withNeedle, noNeedle], []);
+    patchPluginJson(t, (cfg) => {
+      (cfg["files"] as Record<string, unknown>)["includes"] = [
+        "**/*.test.ts",
+        "!**/clean.test.ts",
+      ];
+    });
+    const result = runChecker(t);
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain("packages/r/tests/clean.test.ts");
+    expect(result.stdout).toContain(
+      "Biome does not read this test file",
+    );
   });
 });
