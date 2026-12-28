@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { expect, setDefaultTimeout, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -20,9 +20,7 @@ import {
 } from "./deploys";
 import { githubRepository, nextPage } from "./deploys-github";
 
-// Each row builds a small repository and runs a few git processes over it, which take longer than
-// bun's default five seconds on a busy machine.
-setDefaultTimeout(30_000);
+// Each row builds a small repository and runs a few git processes over it.
 const temp = temporaryDirectories("activity-overview-deploys", {
   root: memoryRoot({ need: 8 * 1024 * 1024 }),
 });
