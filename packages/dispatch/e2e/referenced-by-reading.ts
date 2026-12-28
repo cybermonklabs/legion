@@ -107,17 +107,37 @@ export function figures(values: readonly number[]): Figures | undefined {
   };
 }
 
+function timedP90(values: readonly number[]): number | undefined {
+  const held = figures(values);
+  return held === undefined || values.some((ms) => !Number.isFinite(ms) || ms < 0)
+    ? undefined
+    : held.p90;
+}
+
 export function p90Failure(
   check: string,
   subject: string,
   values: readonly number[],
   limitMs: number
 ): string | undefined {
-  const held = figures(values);
-  if (held === undefined || values.some((ms) => !Number.isFinite(ms) || ms < 0)) {
+  const p90 = timedP90(values);
+  if (p90 === undefined) {
     return `${check}-UNTIMED ${subject} elapsed_ms=${values.join(",") || "none"}`;
   }
-  return held.p90 > limitMs ? `${check}-OVER-${limitMs} ${subject} p90=${held.p90}` : undefined;
+  return p90 > limitMs ? `${check}-OVER-${limitMs} ${subject} p90=${p90}` : undefined;
+}
+
+export function p90NotOverFailure(
+  check: string,
+  subject: string,
+  values: readonly number[],
+  floorMs: number
+): string | undefined {
+  const p90 = timedP90(values);
+  if (p90 === undefined) {
+    return `${check}-UNTIMED ${subject} elapsed_ms=${values.join(",") || "none"}`;
+  }
+  return p90 > floorMs ? undefined : `${check}-NOT-OVER-${floorMs} ${subject} p90=${p90}`;
 }
 
 export function readUserAgent(
@@ -230,9 +250,11 @@ class UsageError extends Error {}
 
 export const DEFAULT_READER = "reader";
 
-const USAGE = `usage: bun packages/dispatch/e2e/referenced-by-reading.ts <address> <KEY>... \\
+const USAGE = `usage: bun packages/dispatch/e2e/referenced-by-reading.ts <address> <KEY>... --control <KEY> \\
          [--warmups <n>] [--reads <n>] [--login <login> | --production-token] \\
          [--withheld-project <KEY>]... [--log-wait <seconds>] -- <access-log command>...
+  --control <KEY>      the control: one of the issues read, whose whole read today must take
+                       over ${SLOW_MS} ms at p90, else the reading fails
   --warmups <n>        warm-up reads of each surface and of today's whole read (default 5)
   --reads <n>          timed reads of each (default 30)
   --login <login>      read as the person a preview's development sign-in signs in
@@ -253,6 +275,7 @@ const USAGE = `usage: bun packages/dispatch/e2e/referenced-by-reading.ts <addres
 interface Options {
   readonly base: URL;
   readonly keys: readonly string[];
+  readonly control: string;
   readonly warmups: number;
   readonly reads: number;
   readonly login?: string;
@@ -306,6 +329,7 @@ function readArgs(args: string[]) {
       allowPositionals: true,
       args,
       options: {
+        control: { type: "string" },
         help: { short: "h", type: "boolean" },
         login: { type: "string" },
         "log-wait": { type: "string" },
@@ -338,6 +362,13 @@ function parseOptions(argv: readonly string[]): Options | "help" {
     if (!isIssueKey(key)) throw new UsageError(`${key} is no issue key`);
   }
   if (new Set(keys).size !== keys.length) throw new UsageError("name each issue once");
+  const { control } = values;
+  if (control === undefined) {
+    throw new UsageError("name the control issue: --control <KEY>, one of the issues read");
+  }
+  if (!keys.includes(control)) {
+    throw new UsageError(`--control ${control} is none of the issues read`);
+  }
   if (values.login !== undefined && values["production-token"] === true) {
     throw new UsageError("name one credential: --login <login> or --production-token");
   }
@@ -349,6 +380,7 @@ function parseOptions(argv: readonly string[]): Options | "help" {
   if (logCommand.length === 0) throw new UsageError("name the access-log command after --");
   return {
     base,
+    control,
     keys,
     logCommand,
     logWaitMs: count("--log-wait", values["log-wait"], 60, 1) * 1000,
@@ -804,6 +836,16 @@ async function main(argv: readonly string[]): Promise<number> {
     console.log(
       `WHOLE-READ ${key} ${figureWords(wholeElapsed)} answered_200=${wholeAnswered}/${wholeReads.length}`
     );
+    if (key === options.control) {
+      const controlFailure = p90NotOverFailure("WHOLE-READ", key, wholeElapsed, SLOW_MS);
+      console.log(
+        `WHOLE-READ-CONTROL ${key} p90=${figures(wholeElapsed)?.p90 ?? "none"} over-${SLOW_MS}=${controlFailure === undefined}`
+      );
+      if (controlFailure !== undefined) {
+        failed = true;
+        console.log(controlFailure);
+      }
+    }
     issueReport.count = { counts: [...wholeCounts], figures: countFigures ?? null };
     issueReport.whole = {
       answered_200: wholeAnswered,

@@ -6,7 +6,14 @@ import {
   refusalCode,
   sourceProject,
 } from "../referenced-by-reading";
-import { FIRST_STAND_IN, PRIVATE_STAND_IN, type SeedEntry, seedPlan } from "./plan";
+import {
+  FIRST_STAND_IN,
+  madeDocumentBlocks,
+  PRIVATE_STAND_IN,
+  type SeedEntry,
+  seedPlan,
+  withoutSpecAttachment,
+} from "./plan";
 import { type LinkCounts, type LinkSource, linkCounts, linkSources } from "./production";
 import { churnUntil, type TuplesLog, type TuplesReport, type TuplesRound } from "./tuples";
 
@@ -552,16 +559,16 @@ export async function seedStandIn(options: {
 }): Promise<StandInSeeding> {
   const { preview, standIn, target } = options;
   const before = linkCounts(await preview.references(standIn));
+  const sources = withoutSpecAttachment(options.sources);
   const blocks = new Map<string, number | null>();
-  for (const source of options.sources) {
-    const { links } = source;
-    if (source.document === undefined) continue;
-    if ((links["document block"] ?? 0) + (links["attached document"] ?? 0) > 0) {
-      blocks.set(source.key, await options.production.blocks(source.document));
-    }
+  for (const source of sources) {
+    const { document, links } = source;
+    if ((links["document block"] ?? 0) + (links["attached document"] ?? 0) === 0) continue;
+    if (document === undefined) blocks.set(source.key, madeDocumentBlocks(source) ?? null);
+    else blocks.set(source.key, await options.production.blocks(document));
   }
   const blocksOf = (source: LinkSource) => blocks.get(source.key) ?? 0;
-  const plan = seedPlan(options.sources, options.counts, before, blocksOf);
+  const plan = seedPlan(sources, options.counts, before, blocksOf);
   options.say(`${standIn} lacks ${plan.length} sources`);
   const seeding = await writePlan(preview, standIn, plan, options.sourceIssue, options.run);
   for (const refusal of seeding.refusals) options.say(`refused ${refusal}`);
@@ -583,7 +590,7 @@ export async function seedStandIn(options: {
         }
       : { before: null, last: null, rounds: [], target };
   const fresh = { "attached document": { [issueProject(standIn)]: 1 } };
-  const documents = seedPlan(options.sources, options.counts, fresh, blocksOf)
+  const documents = seedPlan(sources, options.counts, fresh, blocksOf)
     .filter(({ links }) => (links["document block"] ?? 0) + (links["attached document"] ?? 0) > 0)
     .map((entry) => ({
       blocks: blocks.get(entry.key) ?? null,

@@ -48,6 +48,8 @@ export function countsUnder(counts: LinkCounts, map: Readonly<Record<string, str
   return named;
 }
 
+const MADE_PRIVATE_DOCUMENT = `made:${PRIVATE_STAND_IN}`;
+
 export interface PrivateSources {
   readonly sources: readonly LinkSource[];
   readonly counts: LinkCounts;
@@ -67,7 +69,7 @@ export function withPrivateDocument(
       ...sources,
       {
         document: undefined,
-        key: `made:${PRIVATE_STAND_IN}`,
+        key: MADE_PRIVATE_DOCUMENT,
         links: { "document block": 1 },
         newest: new Date(0).toISOString(),
         own: false,
@@ -75,6 +77,22 @@ export function withPrivateDocument(
       },
     ],
   };
+}
+
+export function madeDocumentBlocks(source: Pick<LinkSource, "key">): number | undefined {
+  return source.key === MADE_PRIVATE_DOCUMENT ? 1 : undefined;
+}
+
+export function isOwnSpec(source: Pick<LinkSource, "key" | "own">): boolean {
+  return source.own && /^dispatch:\/\/[^/]+\/spec$/.test(source.key);
+}
+
+export function withoutSpecAttachment(sources: readonly LinkSource[]): LinkSource[] {
+  return sources.map((source) => {
+    if (!isOwnSpec(source)) return source;
+    const { "attached document": _, ...links } = source.links;
+    return { ...source, links };
+  });
 }
 
 export interface SeedEntry extends LinkSource {

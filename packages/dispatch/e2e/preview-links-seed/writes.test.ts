@@ -369,24 +369,26 @@ function attachedEdge(ref: string, id: string) {
   };
 }
 
+const COMMENT_EDGE = {
+  created_at: "2026-12-18T12:00:02Z",
+  kind: "mentions",
+  node: {
+    block_id: "b1",
+    id: "comment/c-1#b1",
+    issue_key: "ACME-90",
+    kind: "block",
+    parent: { id: "c-1", kind: "comment", ref: "dispatch://ACME-90/comment/c-1" },
+    project: "ACME",
+    ref: "dispatch://ACME-90/comment/c-1#b-b1",
+  },
+};
+
 const SEEDED_EDGES = [
   attachedEdge(OWN_DOCUMENT, "pv-plan"),
   blockEdge(OWN_DOCUMENT, "pv-plan", "b1", "ACME-12"),
   blockEdge(OWN_DOCUMENT, "pv-plan", "b2", "ACME-12"),
   blockEdge(PRIVATE_DOCUMENT, "pv-notes", "b1", "ACMEPRIV-1"),
-  {
-    created_at: "2026-12-18T12:00:02Z",
-    kind: "mentions",
-    node: {
-      block_id: "b1",
-      id: "comment/c-1#b1",
-      issue_key: "ACME-90",
-      kind: "block",
-      parent: { id: "c-1", kind: "comment", ref: "dispatch://ACME-90/comment/c-1" },
-      project: "ACME",
-      ref: "dispatch://ACME-90/comment/c-1#b-b1",
-    },
-  },
+  COMMENT_EDGE,
   blockEdge(ROUND_DOCUMENT, "pv-round", "b1", "ACME-90"),
   blockEdge(ROUND_DOCUMENT, "pv-round", "b2", "ACME-90"),
 ];
@@ -491,6 +493,62 @@ describe("the seeder's record of each stand-in against production", () => {
     expect(standInSummary(issue)).toBe(
       "stand-in ACME-12: links 4 of 4 met; documents 2 of 2 met; private excerpt mentions 1 of at least 1 met; tuples 5050 of target 4890 met, 0 rounds this run (0 block links written, 0 removed, 0 retargeted)"
     );
+  });
+
+  test("a stand-in that holds production's documents and the private project's made document is met, the made document held to the one block that links the stand-in", async () => {
+    const made = "dispatch://ACMEPRIV-1/artifact/seeded-acme-12-20261218t120000z-1-md";
+    const plan = "dispatch://ACME-12/artifact/seeded-acme-12-20261218t120000z-2-md";
+    const notes = "dispatch://ACMEPRIV-1/artifact/seeded-acme-12-20261218t120000z-3-md";
+    held.edges = [
+      blockEdge(made, "pv-made", "b1", "ACMEPRIV-1"),
+      attachedEdge(plan, "pv-plan"),
+      blockEdge(plan, "pv-plan", "b1", "ACME-12"),
+      blockEdge(plan, "pv-plan", "b2", "ACME-12"),
+      blockEdge(notes, "pv-notes", "b1", "ACMEPRIV-1"),
+      COMMENT_EDGE,
+    ];
+    held.blocks = { "pv-made": 1, "pv-notes": 4, "pv-plan": 6 };
+    const { counts, sources } = withPrivateDocument(RERUN_SOURCES, RERUN_COUNTS);
+    const seeded = await seedStandIn({
+      churn: 200,
+      counts,
+      decoy: "ACME-91",
+      log: undefined,
+      made: false,
+      preview: stand(),
+      production: { blocks: async (id) => PRODUCTION_BLOCKS[id] ?? null },
+      run: "20261219T030000Z",
+      say: () => undefined,
+      sourceIssue: async () => "ACME-90",
+      sources,
+      standIn: "ACME-12",
+      target: 0,
+    });
+    expect(seen.filter(({ method }) => method !== "GET")).toEqual([]);
+    const read = parseReferencesAnswer({ edges: held.edges });
+    const documents = await documentCounts(stand(), "ACME-12", seeded.documents, read);
+    expect(
+      documents.map(({ document, preview, production, verdict }) => [
+        document,
+        production,
+        preview,
+        verdict,
+      ])
+    ).toEqual([
+      [made, 1, 1, "met"],
+      [plan, 6, 6, "met"],
+      [notes, 4, 4, "met"],
+    ]);
+    const issue = {
+      documents,
+      kinds: compareCounts(counts, seeded.before, linkCounts(read)),
+      private_excerpt_mentions: privateExcerptMentions(read),
+      spec: null,
+      stand_in: "ACME-12",
+      topped_up: [],
+      tuples: seeded.tuples,
+    };
+    expect(allMet([issue])).toBe(true);
   });
 
   test("counts each private document the preview lists citing the stand-in from a block whose excerpt names that block, once", () => {
@@ -767,6 +825,78 @@ describe("the seeder's record of each stand-in against production", () => {
       [copy, 49, 49],
       [plan, 6, 6],
       [notes, 4, 4],
+    ]);
+  });
+
+  test("a first run whose spec, citing its issue, was edited after another document of the issue writes that document too and holds it to production's blocks", async () => {
+    held.edges = [SPEC_EDGE];
+    const design: LinkSource = {
+      document: "prod-design",
+      key: "dispatch://PRODA-481/artifact/design-md",
+      links: { "attached document": 1 },
+      newest: "2026-10-01T09:00:00Z",
+      own: true,
+      project: "ACME",
+    };
+    const spec: LinkSource = {
+      ...SPEC_SOURCE,
+      links: { "attached document": 1, "document block": 1 },
+      newest: "2026-11-20T09:00:00Z",
+    };
+    const seeded = await seedStandIn({
+      churn: 200,
+      counts: { "attached document": { ACME: 2 }, "document block": { ACME: 1 } },
+      decoy: "ACME-91",
+      log: undefined,
+      made: true,
+      preview: stand(),
+      production: {
+        blocks: async (id) => ({ "prod-design": 7, "prod-spec": 49 })[id] ?? null,
+      },
+      run: "20261219T030000Z",
+      say: () => undefined,
+      sourceIssue: async () => "ACME-90",
+      sources: [spec, design],
+      standIn: "ACME-12",
+      target: 0,
+    });
+    expect(
+      seen
+        .filter(({ method }) => method === "POST")
+        .map(({ body, path }) => [
+          path,
+          String(body?.name),
+          String(body?.content).split("\n\n").length,
+        ])
+    ).toEqual([
+      ["/api/v1/issues/ACME-12/artifacts", "seeded-acme-12-20261219t030000z-1.md", 7],
+      ["/api/v1/issues/ACME-12/artifacts", "seeded-acme-12-20261219t030000z-2.md", 49],
+    ]);
+    expect(seeded.documents).toEqual([
+      { blocks: 7, links: 0, own: true, project: "ACME" },
+      { blocks: 49, links: 1, own: true, project: "ACME" },
+    ]);
+    const first = "dispatch://ACME-12/artifact/seeded-acme-12-20261219t030000z-1-md";
+    const second = "dispatch://ACME-12/artifact/seeded-acme-12-20261219t030000z-2-md";
+    held.blocks = { "pv-copy": 49, "pv-design": 7 };
+    const documents = await documentCounts(
+      stand(),
+      "ACME-12",
+      seeded.documents,
+      parseReferencesAnswer({
+        edges: [
+          SPEC_EDGE,
+          attachedEdge(first, "pv-design"),
+          attachedEdge(second, "pv-copy"),
+          blockEdge(second, "pv-copy", "b1", "ACME-12"),
+        ],
+      })
+    );
+    expect(
+      documents.map(({ document, preview, production }) => [document, production, preview])
+    ).toEqual([
+      [first, 7, 7],
+      [second, 49, 49],
     ]);
   });
 

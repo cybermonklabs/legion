@@ -18,6 +18,7 @@ import {
   figures,
   linesByUserAgent,
   p90Failure,
+  p90NotOverFailure,
   parseAccessLogLine,
   parseReferencesAnswer,
   readUserAgent,
@@ -340,24 +341,51 @@ describe("the reading's timing verdict", () => {
     }
   });
 
+  test("holds the control to a p90 over its floor: just over it passes, at it fails despite a slower last read, and a missing timing fails", () => {
+    expect(
+      p90NotOverFailure("WHOLE-READ", "ACME-12", [10, 10, 10, 10, 10, 10, 10, 10, 201, 900], 200)
+    ).toBeUndefined();
+    expect(
+      p90NotOverFailure("WHOLE-READ", "ACME-12", [10, 10, 10, 10, 10, 10, 10, 10, 200, 900], 200)
+    ).toBe("WHOLE-READ-NOT-OVER-200 ACME-12 p90=200");
+    expect(p90NotOverFailure("WHOLE-READ", "ACME-12", [], 200)).toBe(
+      "WHOLE-READ-UNTIMED ACME-12 elapsed_ms=none"
+    );
+  });
+
   for (const row of [
-    { header: 200, details: 200, count: 200, failure: null },
+    { header: 200, details: 200, count: 200, whole: 201, failure: null },
     {
       header: 201,
       details: 200,
       count: 200,
+      whole: 201,
       failure: "FIRST-PAGE-OVER-200 ACME-12 header p90=201",
     },
     {
       header: 200,
       details: 201,
       count: 200,
+      whole: 201,
       failure: "FIRST-PAGE-OVER-200 ACME-12 details p90=201",
     },
-    { header: 200, details: 200, count: 201, failure: "COUNT-READ-OVER-200 ACME-12 p90=201" },
+    {
+      header: 200,
+      details: 200,
+      count: 201,
+      whole: 201,
+      failure: "COUNT-READ-OVER-200 ACME-12 p90=201",
+    },
+    {
+      header: 200,
+      details: 200,
+      count: 200,
+      whole: 200,
+      failure: "WHOLE-READ-NOT-OVER-200 ACME-12 p90=200",
+    },
   ]) {
     test(row.failure === null
-      ? "the command qualifies all required p90s at 200 ms and still names slower reads"
+      ? "the command qualifies all required p90s at 200 ms, the control's whole read over 200 ms and the other issue's not, prints the control's line, and still names slower reads"
       : `the command fails its aggregate verdict and exit for ${row.failure}`, async () => {
       const directory = mkdtempSync(join(tmpdir(), "referenced-by-reading-"));
       const logPath = join(directory, "access.log");
@@ -375,11 +403,15 @@ describe("the reading's timing verdict", () => {
           }
           const agent = request.headers.get("User-Agent") ?? "";
           const n = Number(agent.slice(agent.lastIndexOf("#") + 1));
-          const timed: Record<string, number> = {
-            "/api/v1/reference-row-count": row.count,
-            "/api/v1/reference-rows":
-              url.searchParams.get("surface") === "header" ? row.header : row.details,
-          };
+          const timed: Record<string, number> =
+            url.searchParams.get("to") === "dispatch://ACME-12"
+              ? {
+                  "/api/v1/reference-row-count": row.count,
+                  "/api/v1/reference-rows":
+                    url.searchParams.get("surface") === "header" ? row.header : row.details,
+                  "/api/v1/references": row.whole,
+                }
+              : {};
           const bound = timed[url.pathname];
           const elapsed = bound === undefined ? 10 : n === 10 ? 900 : n === 9 ? bound : 10;
           appendFileSync(
@@ -402,6 +434,9 @@ describe("the reading's timing verdict", () => {
             process.execPath,
             join(import.meta.dir, "referenced-by-reading.ts"),
             server.url.origin,
+            "ACME-13",
+            "ACME-12",
+            "--control",
             "ACME-12",
             "--warmups",
             "0",
@@ -430,6 +465,9 @@ describe("the reading's timing verdict", () => {
         expect(lines.filter((line) => line.includes("-OVER-"))).toEqual(
           row.failure === null ? [] : [row.failure]
         );
+        expect(lines.filter((line) => line.startsWith("WHOLE-READ-CONTROL "))).toEqual([
+          `WHOLE-READ-CONTROL ACME-12 p90=${row.whole} over-200=${row.whole > 200}`,
+        ]);
         expect(report.issues["ACME-12"].header.figures).toEqual({
           max: 900,
           median: 10,
@@ -445,6 +483,12 @@ describe("the reading's timing verdict", () => {
           median: 10,
           p90: row.count,
         });
+        expect(report.issues["ACME-12"].whole.figures).toEqual({
+          max: 900,
+          median: 10,
+          p90: row.whole,
+        });
+        expect(report.issues["ACME-13"].whole.figures).toEqual({ max: 10, median: 10, p90: 10 });
         expect(lines).toContain("SLOW ACME-12 header #10 elapsed_ms=900");
         expect(lines).toContain("SLOW ACME-12 details #10 elapsed_ms=900");
       } finally {
@@ -452,5 +496,48 @@ describe("the reading's timing verdict", () => {
         rmSync(directory, { force: true, recursive: true });
       }
     }, 30_000);
+  }
+
+  for (const { control, refusal, what } of [
+    {
+      control: [],
+      refusal: "name the control issue: --control <KEY>, one of the issues read",
+      what: "no --control",
+    },
+    {
+      control: ["--control"],
+      refusal: "Option '--control <value>' argument missing",
+      what: "a --control that names no issue",
+    },
+    {
+      control: ["--control", "ACME-99"],
+      refusal: "--control ACME-99 is none of the issues read",
+      what: "a --control that names none of the issues read",
+    },
+  ]) {
+    test(`the command refuses ${what} as a usage error, before any read`, async () => {
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          join(import.meta.dir, "referenced-by-reading.ts"),
+          "http://127.0.0.1:9",
+          "ACME-12",
+          "ACME-13",
+          ...control,
+          "--",
+          "true",
+        ],
+        { stderr: "pipe", stdout: "pipe" }
+      );
+      const [stdout, stderr, exit] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      expect(exit, stderr).toBe(2);
+      expect(stdout).toBe("");
+      expect(stderr).toContain(`referenced-by-reading: ${refusal}\n`);
+      expect(stderr).toContain("--control <KEY>");
+    });
   }
 });

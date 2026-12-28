@@ -7,6 +7,7 @@ import {
   compareCounts,
   countsUnder,
   FIRST_STAND_IN,
+  isOwnSpec,
   type KindCount,
   PRIVATE_STAND_IN,
   standInProjects,
@@ -347,8 +348,8 @@ async function main(argv: readonly string[]): Promise<number> {
     })[] = [];
     let seeded = true;
     const say = (line: string) => console.error(`preview-links-seed: ${line}`);
-    for (const [position, { edges, key, sources }] of readings.entries()) {
-      const spec = sources.find((source) => source.key === `dispatch://${key}/spec`);
+    for (const [position, { edges, sources }] of readings.entries()) {
+      const spec = sources.find(isOwnSpec);
       const specBlocks =
         spec?.document === undefined ? undefined : await production.blocks(spec.document);
       const standIn =
