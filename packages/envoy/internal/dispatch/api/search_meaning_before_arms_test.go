@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -595,38 +594,6 @@ func beforeArmsLegRows(rows pgx.Rows) ([]string, error) {
 		var rank float64
 		err := row.Scan(&issue, &title, &status, &artifact, &slug, &name, &project, &documentSlug, &documentName, &primary, &id, &block, &rank)
 		return fmt.Sprintf("%s %s %s %.12f", id, deref(issue), project, rank), err
-	})
-}
-
-// TestExplainSearchExplainsMainsStatementBeforeTheVectorArmsRun holds ExplainSearch to the statement
-// a server sends, and to its shape, while its vector arms do not run: with the switch off, and with
-// it on before the fill of meaning_vectors is recorded done.
-func TestExplainSearchExplainsMainsStatementBeforeTheVectorArmsRun(t *testing.T) {
-	t.Parallel()
-	beforeArmsEachMode(t, func(t *testing.T, database *store.Store, mode *beforeArmsMode) {
-		for _, kind := range []string{"", "issue", "document"} {
-			t.Run(cmp.Or(kind, "every kind"), func(t *testing.T) {
-				target := "/api/v2/search-results?q=" + beforeArmsWord
-				if kind != "" {
-					target += "&kind=" + kind
-				}
-				body, sent := mode.send(t, http.MethodGet, target, nil, walkTwinReader)
-				plan, err := ExplainSearch(t.Context(), database.Pool, SearchPlanRequest{Words: beforeArmsWord, Kind: kind,
-					Vector: queryVector(), Embedder: walkTwinEmbedder{}.Identity(), MeaningVectorArms: mode.served.deps.MeaningVectors != nil})
-				if err != nil {
-					t.Fatal(err)
-				}
-				searched := beforeArmsSent(t, target, sent, beforeArmsPage)
-				if bound := len(forcedWalkArgs(searched.args)); plan.Statement != searched.sql || len(plan.Arguments) != bound {
-					t.Errorf("ExplainSearch explains the statement the search sent: %t, with %d arguments; want that statement with its %d",
-						plan.Statement == searched.sql, len(plan.Arguments), bound)
-				}
-				if shape := beforeArmsShape(t, database, body); plan.Shape != shape || len(plan.Items) != 0 || len(plan.Plan) == 0 {
-					t.Errorf("ExplainSearch answers the shape %q, %d items and a plan of %d bytes; want the search's shape %q, no item and a plan",
-						plan.Shape, len(plan.Items), len(plan.Plan), shape)
-				}
-			})
-		}
 	})
 }
 

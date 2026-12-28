@@ -1327,10 +1327,8 @@ func cutExpectedAbsent(t *testing.T, served *server, cut asof.Cut, page displaym
 	t.Helper()
 	answer := &pastAnswer{ResponseWriter: httptest.NewRecorder(), route: cutSearchRoute, cut: cut, misnamed: misnamedAbsent}
 	ctx := context.WithValue(asof.WithCut(t.Context(), cut), pastAnswerKey{}, answer)
-	if len(page.Results) > 0 {
-		if err := served.searchAsksAtTheCut(ctx, served.deps.Store.Pool, page.Results, false); err != nil {
-			t.Fatalf("searchAsksAtTheCut over main's page: %v", err)
-		}
+	if err := served.searchAsksAtTheCut(ctx, served.deps.Store.Pool, page.Results, pageItemsOf(page.Results).asks, false); err != nil {
+		t.Fatalf("searchAsksAtTheCut over main's page: %v", err)
 	}
 	answer.WriteHeader(http.StatusOK)
 	return answer.Header().Get(contracts.DispatchAsOfAbsentHeader)

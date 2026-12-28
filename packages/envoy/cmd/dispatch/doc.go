@@ -573,6 +573,9 @@
 //     bound for a transactional migration's statements (pgmigrate.MigrationStatementTimeout).
 //     Nothing has measured it at production's size, and a backfill that fails costs more than a
 //     slow analysis.
+//   - 5 min, meaningPartitionAnalyzeBound: the graph pass's analyze of a meaning vector partition
+//     before its first graph build (store/meaning_vectors_indexes.go, analyzeMeaningPartition),
+//     the same runner's bound.
 //   - 55 s, textTreeDetachStatementTimeout: a detach of a partition of text_trees and its
 //     FINALIZE (store/text_tree_partitions.go, withDetachTimeouts), and the repair's attach of a
 //     detach-pending partition again (attachPendingTextTreePartitionAgain). The boot repairs on the

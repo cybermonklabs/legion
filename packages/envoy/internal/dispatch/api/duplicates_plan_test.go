@@ -268,8 +268,8 @@ func TestTheNearCopyGateScoresWithThePlanForItsValuesOnEveryRun(t *testing.T) {
 				{nearCopyPlanProject, spec}, {nearCopySmallPlanProject, strings.Join(manyWords, " ") + "."},
 			} {
 				for run := 1; run <= held.runs; run++ {
-					if _, err := gate.readDuplicateCandidates(ctx, model.Actor{}, everyProjectViewer, create.project, title, create.spec,
-						nil, time.Minute, duplicateNudgeScore); err != nil {
+					if _, err := gate.readDuplicateCandidates(withHeldViewer(ctx, everyProjectViewer), model.Actor{}, create.project, title,
+						create.spec, nil, time.Minute, duplicateNudgeScore); err != nil {
 						t.Fatalf("run %d of the gate's read in %s: %v", run, create.project, err)
 					}
 					reported := plans.take(t)

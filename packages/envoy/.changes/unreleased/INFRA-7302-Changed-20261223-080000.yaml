@@ -27,6 +27,8 @@ body: |-
   The related-item check of one project runs its issue, ask and message arms as such a queue on its
   meaning stage's one connection, with no helper, at the one-project depths, and its cross-project
   leg reads each other project's asks the same way on its own connection.
+  A check whose queue leaves a slice out answers by keywords and says that meaning search failed,
+  and a cross-project leg whose queue does is dropped as a failed read.
   While the switch is off, and until the fill is done, so that no vector written before
   `meaning_vectors` existed is missed, a search of the present or at a past time, the related-item
   check and its cross-project leg find issues, asks and messages by meaning as the release before

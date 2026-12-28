@@ -69,12 +69,13 @@ var ErrImportNeedsACut = errors.New("asof: BeginImport opens a transaction at a 
 // begin query at a cut, since such a query could set its own access mode: this function alone sends
 // the import, beside the begin and its read-only mode that it writes itself.
 //
-// It sends the begin, the import and settings in one round trip. Each setting is one `set`
-// statement that Bind passes unchanged, and Bind refuses one that sets the transaction's modes or
-// its read-only flag. A context with no cut (ErrImportNeedsACut), a snapshot that is not of
-// pg_export_snapshot's form and a setting that is not such a statement are refused before a
-// connection is taken.
-func BeginImport(ctx context.Context, pool *store.Pool, snapshot string, settings ...string) (pgx.Tx, error) {
+// It waits at most wait for a connection of pool; the begin runs under ctx alone, since pgx closes a
+// connection whose context ends in the middle of a statement. It sends the begin, the import and
+// settings in one round trip. Each setting is one `set` statement that Bind passes unchanged, and
+// Bind refuses one that sets the transaction's modes or its read-only flag. A context with no cut
+// (ErrImportNeedsACut), a snapshot that is not of pg_export_snapshot's form and a setting that is not
+// such a statement are refused before a connection is taken.
+func BeginImport(ctx context.Context, pool *store.Pool, wait time.Duration, snapshot string, settings ...string) (pgx.Tx, error) {
 	cut, atCut := CutFrom(ctx)
 	if !atCut {
 		return nil, ErrImportNeedsACut
@@ -92,9 +93,37 @@ func BeginImport(ctx context.Context, pool *store.Pool, snapshot string, setting
 		}
 		begin += "; " + setting
 	}
-	tx, err := pool.BeginTx(WithoutCut(ctx), pgx.TxOptions{BeginQuery: begin})
+	ctx = WithoutCut(ctx)
+	acquiring, stopAcquiring := context.WithTimeout(ctx, wait)
+	defer stopAcquiring()
+	conn, err := pool.Acquire(acquiring)
 	if err != nil {
 		return nil, err
 	}
-	return &cutTx{Tx: tx, cut: cut}, nil
+	hold := poolguard.Hold(ctx)
+	release := func() {
+		conn.Release()
+		hold()
+	}
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{BeginQuery: begin})
+	if err != nil {
+		release()
+		return nil, err
+	}
+	return &cutTx{Tx: &importedTx{Tx: tx, release: release}, cut: cut}, nil
+}
+
+type importedTx struct {
+	pgx.Tx
+	release func()
+}
+
+func (t *importedTx) Commit(ctx context.Context) error {
+	defer t.release()
+	return t.Tx.Commit(ctx)
+}
+
+func (t *importedTx) Rollback(ctx context.Context) error {
+	defer t.release()
+	return t.Tx.Rollback(ctx)
 }

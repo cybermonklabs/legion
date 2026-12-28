@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -321,12 +323,10 @@ func forcedWalkLeg(statement forcedWalkSent) bool {
 	return strings.Contains(statement.sql, relatedOtherProjectsArm.name+"_")
 }
 
-func TestATimedOutItemRunsOnTheFirstHelper(t *testing.T) {
-	t.Parallel()
-	w := newForcedWalkWorld(t)
-	target := forcedWalkTarget("")
-	reference, _ := w.search(t, target)
-	graph := "public." + store.MeaningGraphName("meaning_vectors_p_home", "issue")
+const forcedWalkAlterEmbeddings = `alter table public.embeddings add column if not exists kind text`
+
+func (w *forcedWalkWorld) searchAheadOf(t *testing.T, target, statement string) *httptest.ResponseRecorder {
+	t.Helper()
 	locked, proceed := make(chan struct{}), make(chan struct{})
 	var once sync.Once
 	w.served.afterMeaningQueueLocks = func(context.Context) {
@@ -336,14 +336,14 @@ func TestATimedOutItemRunsOnTheFirstHelper(t *testing.T) {
 		})
 	}
 	w.served.meaningFirstHelperOffShared = true
-	answered := make(chan string, 1)
-	started := time.Now()
+	w.served.meaningArmsAcquire = armsAcquireForTest
+	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- dispatchRequest(t, w.handler, http.MethodGet, target, nil, walkTwinReader).Body.String()
+		answered <- dispatchRequest(t, w.handler, http.MethodGet, target, nil, walkTwinReader)
 	}()
 	testwait.Receive(t, "the first helper's lock batch", locked)
-	r := startRebuild(t, w.database, `reindex index `+graph)
-	testwait.Until(t, "the REINDEX to queue behind the search", func() (bool, bool) {
+	r := startRebuild(t, w.database, statement)
+	testwait.Until(t, statement+" to queue behind the search", func() (bool, bool) {
 		var waits bool
 		if err := w.database.Pool.QueryRow(t.Context(), `select cardinality(pg_blocking_pids($1::int)) > 0`, r.pid).Scan(&waits); err != nil {
 			t.Fatal(err)
@@ -351,16 +351,56 @@ func TestATimedOutItemRunsOnTheFirstHelper(t *testing.T) {
 		return waits, waits
 	})
 	close(proceed)
-	answer := testwait.Receive(t, "the search's answer", answered)
-	took := time.Since(started)
-	if err := r.wait(t, "the REINDEX to end"); err != nil {
-		t.Fatalf("the REINDEX: %v", err)
+	response := testwait.Receive(t, "the search's answer", answered)
+	if err := r.wait(t, statement+" to end"); err != nil {
+		t.Fatalf("%s: %v", statement, err)
 	}
-	if took >= searchStatementBound {
-		t.Errorf("the search answered in %s, past its bound %s", took.Round(time.Millisecond), searchStatementBound)
+	w.served.detached.Wait()
+	return response
+}
+
+func TestATimedOutItemRunsOnTheFirstHelper(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, statement string }{
+		{"a REINDEX that the item's plan waits for", `reindex index public.` + store.MeaningGraphName("meaning_vectors_p_home", "issue")},
+		{"an ALTER TABLE that the item's parse waits for", forcedWalkAlterEmbeddings},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newForcedWalkWorld(t)
+			target := forcedWalkTarget("")
+			reference, _ := w.search(t, target)
+			// A connection that has prepared an item's statement parses it no more.
+			w.served.deps.Store.Pool.Reset()
+			started := time.Now()
+			response := w.searchAheadOf(t, target, row.statement)
+			if took := time.Since(started); took >= searchStatementBound {
+				t.Errorf("the search answered in %s, past its bound %s", took.Round(time.Millisecond), searchStatementBound)
+			}
+			answer := wantStatus(t, "the search ahead of "+row.statement, response, http.StatusOK).Body.String()
+			if got, want := forcedWalkResults(t, answer), forcedWalkResults(t, reference); got != want {
+				t.Errorf("with %s queued the search answered\n%s\nwhere with none it answered\n%s", row.statement, got, want)
+			}
+		})
 	}
-	if got, want := forcedWalkResults(t, answer), forcedWalkResults(t, reference); got != want {
-		t.Errorf("with the REINDEX queued the search answered\n%s\nwhere with none it answered\n%s", got, want)
+}
+
+func TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords(t *testing.T) {
+	t.Parallel()
+	w := newForcedWalkWorld(t)
+	w.served.meaningArmsInline = true
+	target := "/api/v1/search/results?" + url.Values{"q": {"meridian"}, "kind": {"issue"}}.Encode()
+	for _, state := range []string{pgerrcode.LockNotAvailable, pgerrcode.DivisionByZero} {
+		w.served.beforeMeaningItem = func(context.Context, meaningItemSeen) []string {
+			return []string{meaningItemRelease, `do $$ begin raise exception using errcode = '` + state + `'; end $$`}
+		}
+		response := dispatchRequest(t, w.handler, http.MethodGet, target, nil, walkTwinReader)
+		w.served.detached.Wait()
+		wantStatus(t, "the search whose item failed with "+state+" and no savepoint", response, http.StatusOK)
+		if degraded := armsDegraded(t, response); degraded != contracts.SearchDegradedMeaningTimeout {
+			t.Errorf("the search whose item failed with %s and no savepoint answered marked %q, want the keyword fallback's %s",
+				state, degraded, contracts.SearchDegradedMeaningTimeout)
+		}
 	}
 }
 
@@ -391,6 +431,21 @@ func TestAColdGraphsWalkEndsAtItsShare(t *testing.T) {
 		})
 		return home, response.Degraded, w.cause(t, answer)
 	}
+	t.Run("its share, while Postgres parses its text", func(t *testing.T) {
+		t.Parallel()
+		w := newForcedWalkWorld(t)
+		forget(t, w, "HOME")
+		w.served.deps.Clock = clocktest.New(time.Now())
+		w.served.meaningQueueHelpers = 1
+		w.served.meaningColdBudget = meaningArmsLockWait / 2
+		answer := wantStatus(t, "the search whose cold walk waits in its parse",
+			w.searchAheadOf(t, target, forcedWalkAlterEmbeddings), http.StatusOK).Body.String()
+		home, degraded, cause := marked(t, w, answer)
+		if home || !strings.Contains(answer, `"SIDE-`) || degraded != contracts.SearchDegradedMeaningPartial || cause != searchCauseGraphCold {
+			t.Errorf("the search whose cold walk ended in its parse answered HOME's issues %t and SIDE's %t, marked %q with cause %q, want SIDE's alone, meaning_partial and graph_cold",
+				home, strings.Contains(answer, `"SIDE-`), degraded, cause)
+		}
+	})
 	for _, row := range []struct {
 		name    string
 		control bool

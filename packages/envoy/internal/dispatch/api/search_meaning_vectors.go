@@ -89,17 +89,23 @@ func meaningVectorDocumentLive(seen string) string {
 }
 
 func meaningVectorCommentLive(seen string) string {
-	return `c.deleted_at is null and ` + meaningVectorTestNeutral(searchMeaningCommentProject+" = v.project_key") + `
+	return `c.deleted_at is null and ` + meaningVectorTestNeutral("not "+searchStatusCommentAuthorSQL("c.author")) + `
+     and ` + meaningVectorTestNeutral(searchMeaningCommentProject+" = v.project_key") + `
      and ` + refs.VisibleKind("comment", "c.id::text", seen) + `
      and ` + searchOwnWindowComment.blocksSeen("e", "c", seen)
 }
 
 func meaningVectorArmFinds(own searchOwnWindowKind, arm *meaningVectorArmKind, p meaningVectorParams, credential string) string {
 	reached := searchParam(p.walked(arm)) + "::text[] || " + searchParam(p.exact(arm)) + "::text[]"
+	notStatus := ""
+	if own.kind == searchCommentKind {
+		notStatus = `
+                              and not (v.author_kind = 'system' and ` + searchStatusCommentAuthorSQL(searchStatusStoredAuthorSQL("l.id")) + `)`
+	}
 	return `select from meaning_vectors v` + meaningVectorSourceRead(own.windowKind, "$11", "") + `
                             where v.project_key = ` + own.project + ` and v.project_key = any(` + reached + `)
                               and v.kind = '` + own.windowKind + `'
-                              and v.owner_id = l.id and v.model = $11
+                              and v.owner_id = l.id and v.model = $11` + notStatus + `
                               and ` + own.blocksSeen("e", own.blockRow, credential)
 }
 
@@ -114,7 +120,7 @@ select (select count(*) from v), (select max(v.id) from v), (select ` + arm.rows
 }
 
 func (s *server) meaningVectorFormArmsRun(ctx context.Context, q store.Queryer, parameters searchParameters) bool {
-	return parameters.versions == nil && parameters.kinds.hasVectorFormArm() && s.meaningVectorArmsRunOn(ctx, q)
+	return parameters.versions == nil && parameters.kinds.hasVectorFormArm() && s.meaningVectorArmsFill(ctx, q) != fillNotDone
 }
 
 func meaningVectorReachColumns(p meaningVectorParams) []string {

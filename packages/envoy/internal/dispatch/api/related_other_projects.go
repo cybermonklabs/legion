@@ -97,7 +97,7 @@ func (s *server) relatedOtherProjects(
 			return nil, err
 		}
 	}
-	armsRun := s.meaningVectorArmsRun(ctx)
+	fill := s.meaningVectorArmsFill(ctx, s.deps.Store.Pool)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return nil, err
@@ -106,14 +106,14 @@ func (s *server) relatedOtherProjects(
 	if ctx, viewer, err = snapshotViewerOf(ctx, tx); err != nil {
 		return nil, err
 	}
-	if armsRun {
-		return s.relatedOtherProjectsQueued(ctx, tx, vector, project, identity, viewer)
+	if fill != fillNotDone {
+		return s.relatedOtherProjectsQueued(ctx, tx, fill, vector, project, identity, viewer)
 	}
 	return relatedOtherProjectsRead(ctx, tx, relatedOtherProjectsSQL, relatedOtherProjectsArguments(vector, project, identity, viewer))
 }
 
 func (s *server) relatedOtherProjectsQueued(
-	ctx context.Context, tx pgx.Tx, vector []float32, project, identity string, viewer model.Viewer,
+	ctx context.Context, tx pgx.Tx, fill fillState, vector []float32, project, identity string, viewer model.Viewer,
 ) ([]displaymodel.SearchResult, error) {
 	others, err := relatedOtherProjectsOf(ctx, tx, project, viewer)
 	if err != nil {
@@ -125,7 +125,7 @@ func (s *server) relatedOtherProjectsQueued(
 	parameters := relatedOtherProjectsScope(viewer)
 	parameters.projects, parameters.clock = others, s.clock()
 	arms := []*meaningVectorArmKind{relatedOtherProjectsArm}
-	queue, err := s.runRelatedMeaningQueue(ctx, tx, parameters, arms, others, vector, identity)
+	queue, err := s.runRelatedMeaningQueue(ctx, tx, fill, parameters, arms, others, vector, identity)
 	if err != nil {
 		return nil, err
 	}

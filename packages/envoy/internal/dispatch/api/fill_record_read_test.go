@@ -2,10 +2,13 @@ package api
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 // A request that ends while its read of a fill's record runs must not leave the next request a
@@ -23,15 +26,15 @@ func TestAFillReadWhoseRequestEndsStillAnswersTheNextRequest(t *testing.T) {
 			return true, nil
 		}
 		first, end := context.WithCancel(t.Context())
-		answered := make(chan bool, 1)
-		go func() { answered <- record.done(first, clock.Real(), read, "read the fill's record") }()
+		answered := make(chan fillState, 1)
+		go func() { answered <- record.state(first, clock.Real(), read, "read the fill's record") }()
 		synctest.Wait()
 		end()
 		close(release)
 		<-answered
 		synctest.Wait()
-		if !record.done(t.Context(), clock.Real(), read, "read the fill's record") {
-			t.Fatal("the request after one that ended during its read of the record answered not done, though the record says done")
+		if state := record.state(t.Context(), clock.Real(), read, "read the fill's record"); state != fillDone {
+			t.Fatalf("the request after one that ended during its read of the record answered state %d, though the record says done", state)
 		}
 	})
 }
@@ -46,16 +49,41 @@ func TestRequestsThatArriveDuringAFillReadTakeItsAnswer(t *testing.T) {
 			<-release
 			return true, nil
 		}
-		answers := make(chan bool, 2)
+		answers := make(chan fillState, 2)
 		for range 2 {
-			go func() { answers <- record.done(t.Context(), clock.Real(), read, "read the fill's record") }()
+			go func() { answers <- record.state(t.Context(), clock.Real(), read, "read the fill's record") }()
 		}
 		synctest.Wait()
 		close(release)
 		for range 2 {
-			if !<-answers {
-				t.Fatal("a request that arrived while another read the record answered not done, though that read answered done")
+			if state := <-answers; state != fillDone {
+				t.Fatalf("a request that arrived while another read the record answered state %d, though that read answered done", state)
 			}
 		}
 	})
+}
+
+// A read that failed says nothing of the fill, and neither does the second after it, in which no
+// request reads again: each answers unread, so that no search takes the fill for one still running.
+func TestAFailedFillReadAnswersUnreadUntilAReadAnswers(t *testing.T) {
+	var record fillRecordRead
+	now := clocktest.New(time.Unix(0, 0))
+	reads, failing := 0, true
+	read := func(context.Context) (bool, error) {
+		reads++
+		if failing {
+			return false, errors.New("the connection is lost")
+		}
+		return true, nil
+	}
+	state := func() fillState { return record.state(t.Context(), now, read, "read the fill's record") }
+	first := state()
+	failing = false
+	if second := state(); first != fillUnread || second != fillUnread || reads != 1 {
+		t.Fatalf("a failed read answered state %d and the request after it %d, in %d reads; want both unread in one read", first, second, reads)
+	}
+	now.Advance(fillRecordReread)
+	if third := state(); third != fillDone || reads != 2 {
+		t.Fatalf("a second after the failed read a request answered state %d in %d reads, want done from a second read", third, reads)
+	}
 }

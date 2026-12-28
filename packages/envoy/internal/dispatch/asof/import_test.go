@@ -3,6 +3,7 @@ package asof_test
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,13 +15,32 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+const importWait = 10 * time.Second
+
+type importDeadline struct {
+	begins  int
+	at      time.Time
+	bounded bool
+}
+
+func (d *importDeadline) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, "begin ") {
+		d.begins++
+		d.at, d.bounded = ctx.Deadline()
+	}
+	return ctx
+}
+
+func (*importDeadline) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
 // A transaction that BeginImport opens at a cut reads the snapshot another transaction
 // exported, bound to the cut: a row committed after the export to a table that a read at a cut
 // reads as it stands now (access_group_members) is not in it, while a transaction opened at the same
 // cut without the import reads it; a project created after the cut, which the snapshot holds, is not
 // in it either, since each statement reads projects through its shadow at the cut. The transaction
-// is REPEATABLE READ and read-only, under the settings its caller gave. A context with no cut, a
-// snapshot id of another form and a setting that is no plain `set` are refused before anything is
+// is REPEATABLE READ and read-only, under the settings its caller gave, and its begin runs under the
+// caller's context, whose deadline the wait for a connection does not shorten. A context with no cut,
+// a snapshot id of another form and a setting that is no plain `set` are refused before anything is
 // sent.
 func TestATransactionImportedAtACutReadsTheExportedSnapshotBoundToTheCut(t *testing.T) {
 	t.Parallel()
@@ -64,7 +84,7 @@ func TestATransactionImportedAtACutReadsTheExportedSnapshotBoundToTheCut(t *test
 		t.Fatalf("control: the exported snapshot holds %d projects CUTP (%v), want the one created before the export", present, err)
 	}
 
-	imported, err := asof.BeginImport(cut, db.Pool, snapshot, `set local statement_timeout = '7s'`)
+	imported, err := asof.BeginImport(cut, db.Pool, importWait, snapshot, `set local statement_timeout = '7s'`)
 	if err != nil {
 		t.Fatalf("BeginImport: %v", err)
 	}
@@ -74,6 +94,19 @@ func TestATransactionImportedAtACutReadsTheExportedSnapshotBoundToTheCut(t *test
 	}
 	if want := (reading{"repeatable read", "on", "7s", 0, 0}); got != want {
 		t.Errorf("the imported transaction reads %+v, want %+v", got, want)
+	}
+
+	var begun importDeadline
+	traced := storetest.Traced(t, db.Pool, &begun, nil)
+	if imported, err = asof.BeginImport(cut, traced, importWait, snapshot); err != nil {
+		t.Fatalf("BeginImport on a traced pool: %v", err)
+	}
+	if err := imported.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if end, bounded := cut.Deadline(); begun.begins != 1 || begun.bounded != bounded || !begun.at.Equal(end) {
+		t.Errorf("the import sent %d begins, the last under the deadline %v (%t), want one under its caller's, %v (%t)",
+			begun.begins, begun.at, begun.bounded, end, bounded)
 	}
 
 	plain, err := db.Pool.BeginTx(cut, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
@@ -102,7 +135,7 @@ func TestATransactionImportedAtACutReadsTheExportedSnapshotBoundToTheCut(t *test
 		{"a read in place of a setting", cut, snapshot, []string{`select 1`}},
 	} {
 		before := db.Pool.Stat().AcquireCount()
-		tx, err := asof.BeginImport(refused.ctx, db.Pool, refused.snapshot, refused.settings...)
+		tx, err := asof.BeginImport(refused.ctx, db.Pool, importWait, refused.snapshot, refused.settings...)
 		if err == nil {
 			_ = tx.Rollback(ctx)
 			t.Errorf("%s: BeginImport opened a transaction, want a refusal", refused.why)
@@ -113,7 +146,7 @@ func TestATransactionImportedAtACutReadsTheExportedSnapshotBoundToTheCut(t *test
 		}
 	}
 	var asofRefusal *asof.RefusedError
-	if _, err := asof.BeginImport(cut, db.Pool, snapshot, `set transaction read write`); !errors.As(err, &asofRefusal) {
+	if _, err := asof.BeginImport(cut, db.Pool, importWait, snapshot, `set transaction read write`); !errors.As(err, &asofRefusal) {
 		t.Errorf("a setting of the transaction's modes answered %v, want asof's refusal", err)
 	}
 }

@@ -159,24 +159,26 @@ func meaningVectorReadProjects(parameters searchParameters) []string {
 }
 
 func (s *server) meaningVectorsFilled(ctx context.Context) bool {
-	return s.meaningVectorsFill.done(asof.WithoutCut(ctx), s.clock(), s.deps.Store.MeaningVectorsFillDone, meaningVectorsFillReadFailedLine)
+	return s.meaningVectorsFillOn(ctx, s.deps.Store.Pool) == fillDone
 }
 
-func (s *server) meaningVectorsFilledOn(ctx context.Context, q store.Queryer) bool {
-	return s.meaningVectorsFill.done(asof.WithoutCut(ctx), s.clock(), func(ctx context.Context) (bool, error) {
+func (s *server) meaningVectorsFillOn(ctx context.Context, q store.Queryer) fillState {
+	return s.meaningVectorsFill.state(asof.WithoutCut(ctx), s.clock(), func(ctx context.Context) (bool, error) {
 		return store.ReadMeaningVectorsFillDone(ctx, q)
 	}, meaningVectorsFillReadFailedLine)
 }
 
-func (s *server) meaningVectorArmsRun(ctx context.Context) bool {
-	return s.deps.MeaningVectors != nil && s.meaningVectorsFilled(ctx)
+// meaningVectorArmsFill is the fill's state where this server's vector arms are on, and fillNotDone
+// where they are off. Only fillNotDone chooses the statements over embeddings: its graphs hold every
+// project's vectors, so rows the reader may not read could change what they find.
+func (s *server) meaningVectorArmsFill(ctx context.Context, q store.Queryer) fillState {
+	if s.deps.MeaningVectors == nil {
+		return fillNotDone
+	}
+	return s.meaningVectorsFillOn(ctx, q)
 }
 
-func (s *server) meaningVectorArmsRunOn(ctx context.Context, q store.Queryer) bool {
-	return s.deps.MeaningVectors != nil && s.meaningVectorsFilledOn(ctx, q)
-}
-
-const meaningVectorsFillReadFailedLine = "dispatch search: read whether the meaning vector fill is finished; the vector arms read embeddings until a read answers"
+const meaningVectorsFillReadFailedLine = "dispatch search: read whether the meaning vector fill is finished; until a read answers, a search leaves its meaning half out, marked degraded"
 
 func meaningVectorReached(arm *meaningVectorArmKind, project string, p meaningVectorParams) string {
 	return "((coalesce(" + project + " = any(" + searchParam(p.walked(arm)) + "::text[]), false) and " + meaningVectorGraphsGate + ")" +

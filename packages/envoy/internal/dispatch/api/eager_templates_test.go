@@ -22,6 +22,7 @@ import (
 var (
 	walkTwinBaseUsers = []string{
 		"TestAColdGraphsWalkEndsAtItsShare",
+		"TestASearchThatLosesItsTransactionToAnItemAnswersByKeywords",
 		"TestATimedOutItemRunsOnTheFirstHelper",
 		"TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter",
 		"TestHiddenVectorsChangeNoFilteredCommentMeaningResult",

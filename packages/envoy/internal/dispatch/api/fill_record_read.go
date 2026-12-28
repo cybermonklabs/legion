@@ -9,58 +9,64 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 )
 
 const fillRecordReread = time.Second
 
 const fillRecordReadBound = 10 * time.Second
 
+// fillState is what a read of a fill's record says. fillUnread is a read that failed, so the fill may
+// be done.
+type fillState int32
+
+const (
+	fillNotDone fillState = iota
+	fillDone
+	fillUnread
+)
+
 type fillRecordRead struct {
-	filled   atomic.Bool
+	last     atomic.Int32
 	rereadAt atomic.Int64
 	reads    singleflight.Group
 }
 
-func (r *fillRecordRead) done(ctx context.Context, c clock.Clock, read func(context.Context) (bool, error), warning string) bool {
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		return false
-	}
-	if r.filled.Load() {
-		return true
-	}
-	if c.Now().UnixNano() < r.rereadAt.Load() {
-		return false
+func (r *fillRecordRead) state(ctx context.Context, c clock.Clock, read func(context.Context) (bool, error), warning string) fillState {
+	if last, held := r.held(c); held {
+		return last
 	}
 	answer := r.reads.DoChan("", func() (any, error) {
-		if r.filled.Load() {
-			return true, nil
+		if last, held := r.held(c); held {
+			return last, nil
 		}
-		now := c.Now().UnixNano()
-		if now < r.rereadAt.Load() {
-			return false, nil
-		}
+		reread := c.Now().Add(fillRecordReread).UnixNano()
 		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), fillRecordReadBound)
 		defer cancel()
 		done, err := read(readCtx)
+		state := fillNotDone
 		switch {
 		case err != nil:
 			if ctx.Err() == nil {
 				slog.Warn(warning, "error", err)
 			}
-			r.rereadAt.Store(now + int64(fillRecordReread))
-			return false, nil
+			state = fillUnread
 		case done:
-			r.filled.Store(true)
-		default:
-			r.rereadAt.Store(now + int64(fillRecordReread))
+			state = fillDone
 		}
-		return done, nil
+		r.last.Store(int32(state))
+		r.rereadAt.Store(reread)
+		return state, nil
 	})
 	select {
 	case result := <-answer:
-		return result.Val.(bool)
+		return result.Val.(fillState)
 	case <-ctx.Done():
-		return false
+		return fillUnread
 	}
+}
+
+func (r *fillRecordRead) held(c clock.Clock) (last fillState, held bool) {
+	held = c.Now().UnixNano() < r.rereadAt.Load()
+	last = fillState(r.last.Load())
+	return last, held || last == fillDone
 }

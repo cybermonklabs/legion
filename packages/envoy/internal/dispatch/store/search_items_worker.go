@@ -244,6 +244,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 	if batch.Taken == 0 {
 		return batch, nil
 	}
+	readAt := time.Now()
 	var items []searchItem
 	for _, source := range searchItemSourcesOf(form) {
 		ids := claimed[source.kind]
@@ -273,7 +274,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 		}
 	}
 	custom := tx.Conn().PgConn().CustomData()
-	pending, _ := custom[takenSearchItemsKey].([]SearchItemKey)
-	custom[takenSearchItemsKey] = append(pending, applied...)
+	pending, _ := custom[takenSearchItemsKey].([]takenSearchItems)
+	custom[takenSearchItemsKey] = append(pending, takenSearchItems{items: applied, readAt: readAt})
 	return batch, nil
 }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/redirects"
@@ -35,6 +36,8 @@ type EntraConfig struct {
 	HTTPClient *http.Client
 }
 
+// EntraTokenSource signs in to Entra with a workload's federated token and keeps the access token
+// until it expires.
 type EntraTokenSource struct {
 	tokenURL  string
 	clientID  string
@@ -43,9 +46,16 @@ type EntraTokenSource struct {
 	http      *http.Client
 	now       func() time.Time
 
-	slot    chan struct{}
+	mu      sync.Mutex
 	token   string
 	expires time.Time
+	running *entraExchange
+}
+
+type entraExchange struct {
+	done  chan struct{}
+	token string
+	err   error
 }
 
 func NewEntraTokenSource(cfg EntraConfig) (*EntraTokenSource, error) {
@@ -68,26 +78,47 @@ func NewEntraTokenSource(cfg EntraConfig) (*EntraTokenSource, error) {
 		scope:     cfg.Scope,
 		http:      client,
 		now:       time.Now,
-		slot:      make(chan struct{}, 1),
 	}, nil
 }
 
+// Token answers the token it holds while that token is valid, and in the token's last five minutes
+// starts a refresh beside that answer. With no valid token it waits for an exchange, or until ctx
+// ends. One exchange runs at a time, for every caller. It runs under a bound of its own (30 s) and
+// not under ctx, so a caller that leaves does not end it, and the next caller gets its token.
 func (s *EntraTokenSource) Token(ctx context.Context) (string, error) {
+	s.mu.Lock()
+	token, left := s.token, s.expires.Sub(s.now())
+	running := s.running
+	if left <= entraRefreshMargin && running == nil {
+		running = s.startExchange(ctx)
+	}
+	s.mu.Unlock()
+	if left > 0 {
+		return token, nil
+	}
 	select {
-	case s.slot <- struct{}{}:
+	case <-running.done:
+		return running.token, running.err
 	case <-ctx.Done():
 		return "", ctx.Err()
 	}
-	defer func() { <-s.slot }()
-	if s.token != "" && s.now().Before(s.expires.Add(-entraRefreshMargin)) {
-		return s.token, nil
-	}
-	token, lifetime, err := s.exchange(ctx)
-	if err != nil {
-		return "", err
-	}
-	s.token, s.expires = token, s.now().Add(lifetime)
-	return token, nil
+}
+
+func (s *EntraTokenSource) startExchange(ctx context.Context) *entraExchange {
+	running := &entraExchange{done: make(chan struct{})}
+	s.running = running
+	go func() {
+		defer close(running.done)
+		token, lifetime, err := s.exchange(context.WithoutCancel(ctx))
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		running.token, running.err = token, err
+		if err == nil {
+			s.token, s.expires = token, s.now().Add(lifetime)
+		}
+		s.running = nil
+	}()
+	return running
 }
 
 type entraTokenResponse struct {

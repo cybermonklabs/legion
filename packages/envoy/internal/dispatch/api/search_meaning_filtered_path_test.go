@@ -6,8 +6,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A filtered search's document or comment slice above its exact-read bound takes the path its
@@ -54,6 +57,34 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			w.requireAnswer(t, got, w.walkAnswer(kind, project, filter), searchCauseFilterBudget)
 			if missed := w.row(t, kind, filteredFar, filteredFarFrom).label(); slices.Contains(got.named, missed) {
 				t.Errorf("%s answered %s, a passing row its first graph search does not reach", got.what, missed)
+			}
+		})
+	})
+	t.Run("a keyword hit that a marked walk misses keeps the meaning of its own windows", func(t *testing.T) {
+		t.Parallel()
+		w := newFilteredWorld(t)
+		eachFiltered(t, filteredFilters[:1], every, func(t *testing.T, kind string, filter filteredFilter, project string) {
+			missed := w.row(t, kind, filteredFar, filteredFarFrom)
+			rank := func(keywordsOnly bool, degraded string) float64 {
+				t.Helper()
+				running := w.prepare(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: 1})
+				running.parameters.text, running.parameters.keywordsOnly = missed.marker, keywordsOnly
+				w.launch(t.Context(), running)
+				ran := testwait.Receive(t, "the search for "+missed.marker, running.answered)
+				w.served.detached.Wait()
+				if ran.err != nil || ran.answer.Degraded != degraded {
+					t.Fatalf("%s for the words %s answered marked %q (%v), want %q", running.what, missed.marker, ran.answer.Degraded, ran.err, degraded)
+				}
+				at := slices.IndexFunc(ran.answer.Results, func(result displaymodel.SearchResult) bool { return result.ID == missed.id })
+				if at < 0 {
+					t.Fatalf("%s for the words %s does not find %s", running.what, missed.marker, missed.label())
+				}
+				return ran.answer.Results[at].Rank
+			}
+			words, marked := rank(true, ""), rank(false, contracts.SearchDegradedMeaningPartial)
+			if marked <= words {
+				t.Errorf("beside a marked walk that misses it %s ranks %v, and by its words alone %v: want the meaning of its own windows added",
+					missed.label(), marked, words)
 			}
 		})
 	})

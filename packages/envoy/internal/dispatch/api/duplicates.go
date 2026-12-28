@@ -299,14 +299,14 @@ func duplicateGateText(title, spec string) string {
 }
 
 func (s *server) duplicateGate(
-	ctx context.Context, who model.Actor, viewer model.Viewer, project, title, spec string, ancestors []string,
+	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string,
 ) duplicateGateResult {
 	bound := s.duplicateGateBound()
 	clock := s.clock()
 	start := clock.Now()
 	gateCtx, cancel := clock.WithTimeout(ctx, bound)
 	defer cancel()
-	candidates, err := s.readDuplicateCandidates(gateCtx, who, viewer, project, title, spec, ancestors, bound, duplicateNudgeScore)
+	candidates, err := s.readDuplicateCandidates(gateCtx, who, project, title, spec, ancestors, bound, duplicateNudgeScore)
 	readMS, stage := milliseconds(clock.Now().Sub(start)), nearCopyReadStage(err)
 	reason := nearCopyNotMadeReason(err)
 	switch reason {
@@ -342,7 +342,7 @@ func nearCopyReadStage(err error) string {
 }
 
 func (s *server) readDuplicateCandidates(
-	ctx context.Context, who model.Actor, viewer model.Viewer, project, title, spec string, ancestors []string,
+	ctx context.Context, who model.Actor, project, title, spec string, ancestors []string,
 	bound time.Duration, floor float64,
 ) (candidates []scoredDuplicate, err error) {
 	stage := nearCopyStageConnect
@@ -374,6 +374,10 @@ func (s *server) readDuplicateCandidates(
 	}()
 	if _, err := tx.Exec(ctx, fmt.Sprintf("set local statement_timeout = '%dms'", bound.Milliseconds())); err != nil {
 		return nil, err
+	}
+	ctx, viewer, err := snapshotViewerOf(ctx, tx)
+	if err != nil {
+		return nil, fmt.Errorf("read what the creator may read: %w", err)
 	}
 	stage = nearCopyStageTerms
 	picked, err := s.pickRelatedTerms(ctx, tx, project, duplicateGateText(title, spec), title, relatedExclusion{}, who, viewer, priceUnheldTerms)

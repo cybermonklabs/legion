@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"maps"
+	"math"
 	"net/http"
 	"reflect"
 	"slices"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -565,7 +567,8 @@ func TestTheReachReadsTheProjectsItsSearchReads(t *testing.T) {
 // TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone holds where a server with its vector arms
 // on finds its vectors: until meaning_vectors_fill has recorded itself done, a search finds a vector
 // that meaning_vectors lacks, as it lacks one written before the table existed until the fill copies
-// it; once the record reads done, the search reads meaning_vectors.
+// it; while no read says whether the fill is done, a search leaves its meaning half out and says so;
+// once the record reads done, the search reads meaning_vectors.
 func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 	t.Parallel()
 	const earlierTitle, laterTitle = "Sextant calibration log", "Chronometer winding log"
@@ -599,29 +602,38 @@ func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 	if want := []string{earlier, later}; !slices.Equal(vectors, slices.Sorted(slices.Values(want))) || !slices.Equal(copies, []string{later}) {
 		t.Fatalf("fixture: embeddings holds %v and meaning_vectors %v, want both vectors and only %s's copy", vectors, copies, later)
 	}
-	found := func() []string {
+	found := func() (ids []string, degraded string) {
 		t.Helper()
 		const target = "/api/v1/search/results?q=barometer&kind=issue"
-		var ids []string
-		for _, result := range decodeBody[displaymodel.SearchResponse](t, wantStatus(t, target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK)).Results {
+		answer := decodeBody[displaymodel.SearchResponse](t, wantStatus(t, target, dispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), http.StatusOK))
+		for _, result := range answer.Results {
 			ids = append(ids, result.ID)
 		}
-		return ids
+		return ids, answer.Degraded
 	}
 
-	if got := found(); !slices.Equal(got, []string{earlier, later}) {
+	if got, _ := found(); !slices.Equal(got, []string{earlier, later}) {
 		t.Errorf("before the fill records done the search found %v, want %s then %s: %s's vector is in embeddings alone", got, earlier, later, earlier)
 	}
 
-	if _, err := database.Pool.Exec(ctx, `update public.meaning_vectors_fill set done = true`); err != nil {
-		t.Fatal(err)
+	seedExec(t, database, "end the fill and take its record away",
+		`update public.meaning_vectors_fill set done = true; alter table public.meaning_vectors_fill rename to meaning_vectors_fill_away`)
+	served.meaningVectorsFill.rereadAt.Store(0)
+	if got, degraded := found(); len(got) != 0 || degraded != contracts.SearchDegradedMeaningPartial {
+		t.Errorf("while the fill's record cannot be read the search found %v marked %q, want nothing marked %s", got, degraded, contracts.SearchDegradedMeaningPartial)
 	}
+	seedExec(t, database, "bring the fill's record back", `alter table public.meaning_vectors_fill_away rename to meaning_vectors_fill`)
+	served.meaningVectorsFill.rereadAt.Store(math.MaxInt64)
+	if got, degraded := found(); len(got) != 0 || degraded != contracts.SearchDegradedMeaningPartial {
+		t.Errorf("before the fill's record is read again the search found %v marked %q, want nothing marked %s", got, degraded, contracts.SearchDegradedMeaningPartial)
+	}
+	served.meaningVectorsFill.rereadAt.Store(0)
 	testwait.Until(t, "the server to read the fill's record done", func() (bool, bool) {
 		filled := served.meaningVectorsFilled(ctx)
 		return filled, filled
 	})
-	if got := found(); !slices.Equal(got, []string{later}) {
-		t.Errorf("once the fill records done the search found %v, want only %s: it reads meaning_vectors", got, later)
+	if got, degraded := found(); !slices.Equal(got, []string{later}) || degraded != "" {
+		t.Errorf("once the fill records done the search found %v marked %q, want only %s and no mark: it reads meaning_vectors", got, degraded, later)
 	}
 }
 

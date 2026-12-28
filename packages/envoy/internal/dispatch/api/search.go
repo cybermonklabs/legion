@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/hmac"
@@ -827,8 +828,13 @@ func (s *server) startSearch(ctx context.Context, parameters searchParameters) (
 
 var errSearchDeadlinePassed = errors.New("the search's deadline passed before the read was sent")
 
+// searchAfterPageBound is the least time the reads after a search's page have, from the moment the
+// page is there: a page that is ready is answered, however little of the deadline its stages left.
+const searchAfterPageBound = 5 * time.Second
+
 type searchReads struct {
 	pool     *store.Pool
+	tx       pgx.Tx
 	deadline time.Time
 	clock    clock.Clock
 }
@@ -848,12 +854,134 @@ func (r searchReads) within(d time.Duration) searchReads {
 	return r
 }
 
+func (r searchReads) afterPage() searchReads {
+	if own := r.clock.Now().Add(searchAfterPageBound); own.After(r.deadline) {
+		r.deadline = own
+	}
+	return r
+}
+
 func (r searchReads) send(ctx context.Context, sql string, args []any) (pgx.BatchResults, error) {
+	if r.tx == nil {
+		left := r.left()
+		if left < time.Millisecond {
+			return nil, errSearchDeadlinePassed
+		}
+		return asof.SendBoundedRead(ctx, r.pool, left, sql, args...)
+	}
+	batch := &pgx.Batch{}
+	if err := r.queueBound(batch); err != nil {
+		return nil, err
+	}
+	batch.Queue(sql, args...)
+	results := r.tx.SendBatch(ctx, batch)
+	if _, err := results.Exec(); err != nil {
+		_ = results.Close()
+		return nil, err
+	}
+	return results, nil
+}
+
+func (r searchReads) queueBound(batch *pgx.Batch) error {
 	left := r.left()
 	if left < time.Millisecond {
-		return nil, errSearchDeadlinePassed
+		return errSearchDeadlinePassed
 	}
-	return asof.SendBoundedRead(ctx, r.pool, left, sql, args...)
+	batch.Queue(`select set_config('statement_timeout', $1, true)`, strconv.FormatInt(store.StatementTimeout(left).Milliseconds(), 10))
+	return nil
+}
+
+// openSnapshot begins a read-only snapshot, reads the caller's access again in it and runs the
+// reads that queue adds for that access, each under a statement_timeout of what is left of r's
+// bound as they are sent. It sends those reads for the access the search began with, began, so
+// that at the present the begin and all of them take one round trip. Where the snapshot reads
+// another access, they hand over nothing and are sent once more for that one. The reads it
+// answers run in the same snapshot until end, which gives the connection back.
+func (r searchReads) openSnapshot(ctx context.Context, began model.Viewer, queue func(batch *pgx.Batch, viewer model.Viewer)) (reads searchReads, end func(), err error) {
+	batch, send, release := &pgx.Batch{}, r.pool.SendBatch, func() {}
+	end = sync.OnceFunc(func() {
+		if r.tx != nil {
+			_ = r.tx.Rollback(context.WithoutCancel(ctx))
+		}
+		release()
+	})
+	defer func() {
+		if err != nil {
+			end()
+		}
+	}()
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		if r.tx, err = r.pool.BeginTx(ctx, presentSearchTx); err != nil {
+			return r, end, err
+		}
+		send = r.tx.SendBatch
+	} else {
+		batch.BeginTx(presentSearchTx)
+	}
+	if err = r.queueBound(batch); err != nil {
+		return r, end, err
+	}
+	opening := batch.Len()
+
+	var viewer model.Viewer
+	var results pgx.BatchResults
+	unchanged := func() bool {
+		return bytes.Equal(access.VisibilityArgument(viewer), access.VisibilityArgument(began))
+	}
+	_, viewer, err = snapshotViewerOf(ctx, openingReads{searchReads: r, queryRow: func(sql string, args []any) pgx.Row {
+		batch.Queue(sql, args...)
+		first := batch.Len()
+		queue(batch, began)
+		for _, queued := range batch.QueuedQueries[first:] {
+			handOver := queued.Fn
+			queued.Fn = func(read pgx.BatchResults) error {
+				if unchanged() {
+					return handOver(read)
+				}
+				_, err := read.Exec()
+				return err
+			}
+		}
+		results = send(ctx, batch)
+		for range opening {
+			if _, err := results.Exec(); err != nil {
+				return searchReadRow{err: err}
+			}
+		}
+		return results.QueryRow()
+	}})
+	if err == nil && results == nil {
+		began = viewer
+		queue(batch, began)
+		results = send(ctx, batch)
+	}
+	if results != nil {
+		if closed := results.Close(); err == nil {
+			err = closed
+		}
+		if r.tx == nil {
+			r.tx, release = results.Tx(), poolguard.Hold(ctx)
+		}
+	}
+	if err == nil && !unchanged() {
+		again := &pgx.Batch{}
+		if err = r.queueBound(again); err == nil {
+			queue(again, viewer)
+			err = r.tx.SendBatch(ctx, again).Close()
+		}
+	}
+	return r, end, err
+}
+
+// openingReads is the Queryer openSnapshot reads the caller's access on. Its QueryRow sends that
+// read with the snapshot's begin, so that the access costs no round trip of its own.
+type openingReads struct {
+	searchReads
+	queryRow func(sql string, args []any) pgx.Row
+}
+
+func (o openingReads) QueryRow(_ context.Context, sql string, args ...any) pgx.Row {
+	return o.queryRow(sql, args)
 }
 
 func (r searchReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
@@ -880,6 +1008,22 @@ func (r searchReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.
 type searchReadRows struct {
 	pgx.Rows
 	results pgx.BatchResults
+}
+
+func (r *searchReadRows) Next() bool {
+	if r.Rows.Next() {
+		return true
+	}
+	r.Close()
+	return false
+}
+
+func (r *searchReadRows) Scan(dest ...any) error {
+	err := r.Rows.Scan(dest...)
+	if err != nil {
+		r.Close()
+	}
+	return err
 }
 
 func (r *searchReadRows) Close() {
@@ -1530,67 +1674,27 @@ func (s *server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 	if err != nil {
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
-	parameters.engine = &engine
+	parameters.engine, parameters.display = &engine, true
 	response, err := s.runSearch(ctx, origin, parameters)
 	if err != nil {
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
-	trace := searchTraceOf(ctx)
 	response.Query.Operators = engine.operators()
-	response.SearchID = trace.recordID()
-	if len(response.Results) == 0 {
-		return response, nil
-	}
-	if _, atCut := asof.CutFrom(ctx); atCut {
-		step := trace.start(searchStepAsksAtCut)
-		err := s.searchAsksAtTheCut(ctx, reads, response.Results, parameters.trees)
-		step.endWith(ctx, err)
-		if err != nil {
-			trace.fail(ctx, err)
-			return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
-		}
-	}
-	started := time.Now()
-	step := trace.start(searchStepDisplay)
-	err = s.readSearchDisplay(ctx, reads, parameters.who, response.Results, parameters.trees)
-	step.endWith(ctx, err)
-	if err != nil {
-		trace.fail(ctx, err)
-		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
-	}
-	response.TookMS += time.Since(started).Milliseconds()
+	response.SearchID = searchTraceOf(ctx).recordID()
 	return response, nil
 }
 
-func (s *server) readSearchDisplay(ctx context.Context, reads searchReads, who model.Actor, results []displaymodel.SearchResult, trees bool) error {
-	reader := s.readDisplayTrees(ctx, trees).readingOn(reads)
-	if s.beforeSearchAskStates != nil {
-		if err := s.beforeSearchAskStates(ctx); err != nil {
-			return err
-		}
-	}
-	nameSearchHitDocuments(results)
-	if err := s.attachAskStates(ctx, reads, who, results, reader); err != nil {
-		return err
-	}
-	if err := attachItemAuthors(ctx, reads, who, results); err != nil {
-		return err
-	}
-	reader.resolve()
-	return nil
-}
-
-func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, parameters searchParameters) (response displaymodel.SearchResponse, err error) {
+func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, parameters searchParameters) (displaymodel.SearchResponse, error) {
 	if !origin.Valid() {
 		return displaymodel.SearchResponse{}, errSearchWithoutOrigin
 	}
 	if err := requireSearchViewer(parameters.viewer); err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	if parameters, err = s.startSearch(ctx, parameters); err != nil {
+	parameters, err := s.startSearch(ctx, parameters)
+	if err != nil {
 		return displaymodel.SearchResponse{}, err
 	}
-	reads := s.searchReads(parameters)
 	trace := searchTraceOf(ctx)
 	if trace == nil {
 		trace = newSearchTrace()
@@ -1601,6 +1705,22 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		}()
 	}
 	trace.take(origin, parameters)
+	response, err := s.runSearchStages(ctx, trace, parameters)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	started := time.Now()
+	if err := s.readAfterPage(ctx, s.searchReads(parameters).afterPage(), parameters, response.Results); err != nil {
+		err = searchFailed(ctx, searchEndedAt(err, s.searchSpan(ctx)))
+		trace.fail(ctx, err)
+		return displaymodel.SearchResponse{}, err
+	}
+	response.TookMS += time.Since(started).Milliseconds()
+	return response, nil
+}
+
+func (s *server) runSearchStages(ctx context.Context, trace *searchTrace, parameters searchParameters) (response displaymodel.SearchResponse, err error) {
+	reads := s.searchReads(parameters)
 	defer func() { trace.settle(ctx, response, err) }()
 	if parameters.versions == nil {
 		indexStep := trace.start(searchStepIndexes)
@@ -1716,12 +1836,6 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	if parameters.missingIndexes != 0 && response.Degraded == "" {
 		response.Degraded = contracts.SearchDegradedIndexesBuilding
 	}
-	step = trace.start(searchStepPostMarks)
-	err = s.stampSearchPostMarks(ctx, reads, response.Results)
-	step.endWith(ctx, err)
-	if err != nil {
-		return displaymodel.SearchResponse{}, err
-	}
 	return response, nil
 }
 
@@ -1755,7 +1869,7 @@ func (s *server) runMeaningSearchWithFallback(ctx context.Context, parameters se
 	if fallbackErr != nil && fallbackCtx.Err() == nil && !searchStatementEnded(fallbackErr) {
 		slog.WarnContext(ctx, "dispatch search: keyword fallback failed", "error", fallbackErr, "search_key", parameters.logKey, "search_shape", shape)
 	}
-	if fallbackErr != nil || len(response.Results) == 0 || fallbackCtx.Err() != nil {
+	if fallbackErr != nil || len(response.Results) == 0 {
 		return displaymodel.SearchResponse{}, err
 	}
 	response.Degraded = contracts.SearchDegradedMeaningTimeout
@@ -1846,59 +1960,6 @@ type hedgedKeywordRead struct {
 	response displaymodel.SearchResponse
 	err      error
 	outcome  string
-}
-
-func (s *server) stampSearchPostMarks(ctx context.Context, q store.Queryer, results []displaymodel.SearchResult) error {
-	var comments, messages []string
-	for _, result := range results {
-		switch result.Kind {
-		case "comment":
-			comments = append(comments, result.ID)
-		case "message":
-			messages = append(messages, result.ID)
-		}
-	}
-	if len(comments) == 0 && len(messages) == 0 {
-		return nil
-	}
-	rows, err := q.Query(ctx, `
-		select 'comment', c.id::text, c.edited_at, c.deleted_at, c.deleted_by from comments c
-		where c.id = any($1::uuid[]) and (c.edited_at is not null or c.deleted_at is not null)
-		union all
-		select 'message', m.id::text, m.edited_at, m.deleted_at, m.deleted_by from messages m
-		where m.id = any($2::uuid[]) and (m.edited_at is not null or m.deleted_at is not null)`, comments, messages)
-	if err != nil {
-		return fmt.Errorf("read the marks of the search's posts: %w", err)
-	}
-	defer rows.Close()
-	type postMarks struct {
-		editedAt, deletedAt *time.Time
-		deletedBy           *model.Actor
-	}
-	marked := make(map[[2]string]postMarks)
-	for rows.Next() {
-		var kind, id string
-		var editedAt, deletedAt *time.Time
-		var deletedBy []byte
-		if err := rows.Scan(&kind, &id, &editedAt, &deletedAt, &deletedBy); err != nil {
-			return fmt.Errorf("scan the marks of a search's post: %w", err)
-		}
-		marks := postMarks{editedAt: editedAt}
-		if marks.deletedAt, marks.deletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-			return fmt.Errorf("the %s %s: %w", kind, id, err)
-		}
-		marked[[2]string{kind, id}] = marks
-	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read the marks of the search's posts: %w", err)
-	}
-	for index := range results {
-		if marks, found := marked[[2]string{results[index].Kind, results[index].ID}]; found {
-			results[index].EditedAt = marks.editedAt
-			results[index].DeletedAt, results[index].DeletedBy = marks.deletedAt, marks.deletedBy
-		}
-	}
-	return nil
 }
 
 func (s *server) runKeywordOnlyDegraded(ctx context.Context, parameters searchParameters) (displaymodel.SearchResponse, error) {
@@ -1998,8 +2059,8 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	boundClock := parameters.boundClock()
 	deadline := boundClock.Now().Add(bound)
 	fills := searchReads{pool: s.deps.Store.Pool, deadline: deadline, clock: boundClock}.within(fillRecordReadBound)
-	armsRun := s.meaningVectorArmsRunOn(ctx, fills)
-	queueArms := meaningQueueArms(parameters, armsRun)
+	fill := s.meaningVectorArmsFill(ctx, fills)
+	queueArms := meaningQueueArms(parameters, fill != fillNotDone)
 	var marks []context.Context
 	if len(queueArms) > 0 {
 		marks = s.meaningHelperMarks(ctx, parameters)
@@ -2051,6 +2112,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		}
 	}
 	if queue != nil {
+		queue.fillUnread = fill == fillUnread
 		shape += searchShapeVectors
 		defer queue.stop()
 	}
@@ -2406,7 +2468,7 @@ func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited b
 			<-e.done
 			if e.err != nil && e.reason == searchFallbackEmbedCancelled && e.search.Err() == nil {
 				outcome, e.reason = searchOutcomeTimedOut, searchFallbackEmbedTimeout
-				e.err = fmt.Errorf("embedding did not answer %s: %w", ran, e.err)
+				err = fmt.Errorf("embedding did not answer %s: %w", ran, e.err)
 			}
 		}
 	}
@@ -2414,7 +2476,7 @@ func (e *queryEmbedding) collect(deadline time.Time) (vector []float32, waited b
 	e.trace.outsideStatement(wait.end(outcome))
 	e.record()
 	e.trace.noteEmbedding(e.us, e.reason)
-	return e.vector, waited, e.err
+	return e.vector, waited, cmp.Or(err, e.err)
 }
 
 func (e *queryEmbedding) unavailable() bool {

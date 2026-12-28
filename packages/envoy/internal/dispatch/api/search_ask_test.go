@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,9 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func rawSearchResults(t *testing.T, response *httptest.ResponseRecorder) []map[string]json.RawMessage {
@@ -267,4 +272,95 @@ func TestSearchAskHitsCarryTheirAnswerState(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A read of a search gives its connection back when its rows end, before its caller closes them,
+// and the reads after a page with a resolved ask, its answers among them, take one connection of
+// the pool. The pool here has one, so a read that asked for a second would wait until the test's
+// 10 s end it, as enough such pages at once would wait for each other's.
+func TestAPageWithAResolvedAskReadsOnOneConnection(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "ONEASK", "Orrery restoration", "Gear notes.")
+	id := createSearchAsk(t, w.handler, w.issue, "Which orrery metal?", "Brass")
+	answerSearchAsk(t, w.handler, id, map[string]any{"text": "Keep the brass."})
+	asOfWrite(t, w.handler, http.MethodPost, "/api/v1/asks/"+id+"/resolve",
+		map[string]any{"kind": "resolved", "reason": "The metal is settled."}, "alice")
+	cut := w.cut(t)
+	single := storetest.SingleConnection(t, w.database)
+	for _, row := range []struct {
+		name string
+		ctx  context.Context
+	}{
+		{"at the present", t.Context()},
+		{"at a past time", asof.WithCut(t.Context(), cut)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(row.ctx, 10*time.Second)
+			defer cancel()
+			reads := searchReads{pool: single.Pool, deadline: time.Now().Add(time.Minute), clock: clock.Real()}
+			rows, err := reads.Query(ctx, "select 1 where false")
+			if err != nil {
+				t.Fatalf("send a read of no rows: %v", err)
+			}
+			defer rows.Close()
+			if rows.Next() {
+				t.Fatal("the read of no rows answered one")
+			}
+			var next int
+			if err := reads.QueryRow(ctx, "select 2").Scan(&next); err != nil || next != 2 {
+				t.Fatalf("the read after one whose rows had ended = %d, %v; want 2 on the connection that one gave back", next, err)
+			}
+			parameters := searchParameters{who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer, trees: true, display: true}
+			results := []displaymodel.SearchResult{{Kind: "ask", ID: id}}
+			if err := w.served.readAfterPage(withHeldViewer(ctx, everyProjectViewer), reads, parameters, results); err != nil {
+				t.Fatalf("the page's reads did not end on the pool's one connection: %v", err)
+			}
+			if ask := results[0].Ask; ask == nil || ask.State != "resolved" || ask.Answer == nil ||
+				ask.Answer.Text == nil || *ask.Answer.Text != "Keep the brass." {
+				t.Fatalf("the resolved ask's hit holds %+v, want its answer", ask)
+			}
+		})
+	}
+}
+
+// The reads after a page read the reader's access again, in the snapshot that reads the page's
+// items. So a reader who loses a project once the page is found gets nothing newer of its items:
+// they stay on the page as it found them, while the items of every other project get their state.
+// Here bob's search has found an ask of each of two projects and a comment when alice makes one
+// project private, answers both asks and deletes the comment.
+func TestAReaderWhoLosesAProjectDuringASearchGetsNothingNewerOfItsItems(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{})
+	seedMember(t, database, deps, "bob", "full", "")
+	lost := createInteractionIssue(t, handler, "VAULT", "Orrery restoration", "Gear notes.")
+	kept := createInteractionIssue(t, handler, "OPEN", "Orrery upkeep", "Gear notes.")
+	lostAsk := createSearchAsk(t, handler, lost.Key, "Which orrery metal?", "Brass", "Steel")
+	keptAsk := createSearchAsk(t, handler, kept.Key, "Which orrery oil?", "Light", "Heavy")
+	lostComment := searchComment(t, handler, lost.Key, "alice", "The orrery needs a new gear.")
+	served.beforeSearchAskStates = func(context.Context) error {
+		makeMessageProjectPrivate(t, deps)
+		answerSearchAsk(t, handler, lostAsk, map[string]any{"text": "Keep the brass."})
+		answerSearchAsk(t, handler, keptAsk, map[string]any{"text": "Use the light oil."})
+		deleteThreadComment(t, handler, lostComment, "alice")
+		return nil
+	}
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/search/results?"+keywords("orrery").Encode(), nil, "bob")
+	served.beforeSearchAskStates = nil
+	if response.Code != http.StatusOK {
+		t.Fatalf("bob's search: status=%d body=%s", response.Code, response.Body.String())
+	}
+	if strings.Contains(response.Body.String(), "Keep the brass.") {
+		t.Errorf("bob's page holds the answer that alice gave after he lost VAULT: %s", response.Body.String())
+	}
+	page := decodeBody[displaymodel.SearchResponse](t, response)
+	if hit := searchHit(t, page, "ask", lostAsk); hit.Ask != nil || hit.Author != nil {
+		t.Errorf("the ask of the project bob lost holds the state %+v and the author %+v, want neither", hit.Ask, hit.Author)
+	}
+	if hit := searchHit(t, page, "comment", lostComment); hit.DeletedAt != nil || hit.DeletedBy != nil || hit.Author != nil {
+		t.Errorf("the comment of the project bob lost is marked deleted at %v by %+v, with the author %+v, want none of them", hit.DeletedAt, hit.DeletedBy, hit.Author)
+	}
+	if hit := searchHit(t, page, "ask", keptAsk); hit.Ask == nil || hit.Ask.Answer == nil || hit.Ask.Answer.Text == nil ||
+		*hit.Ask.Answer.Text != "Use the light oil." || hit.Author == nil {
+		t.Errorf("the ask of the project bob still reads holds the state %+v and the author %+v, want its answer and its author", hit.Ask, hit.Author)
+	}
 }

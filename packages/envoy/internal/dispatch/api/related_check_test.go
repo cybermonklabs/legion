@@ -1137,16 +1137,8 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	retracted := asks.Recorded(asks.StateResolved, nil, &retraction)
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
 	settleAskAsTheCatchUp(t, fixture.database, fixture.asks["closed"], retracted)
-	var results []displaymodel.SearchResult
-	for _, name := range []string{"twice", "closed"} {
-		var issueKey string
-		if err := fixture.database.Pool.QueryRow(context.Background(),
-			`select issue_key from asks where id = $1`, fixture.asks[name]).Scan(&issueKey); err != nil {
-			t.Fatalf("read the %s ask's issue: %v", name, err)
-		}
-		results = append(results, displaymodel.SearchResult{
-			Kind: "ask", ID: fixture.asks[name], Owner: model.SearchOwner{Kind: "issue", Key: issueKey, Status: "todo"},
-		})
+	results := []displaymodel.SearchResult{
+		{Kind: "ask", ID: fixture.asks["twice"]}, {Kind: "ask", ID: fixture.asks["closed"]},
 	}
 	lockTx, err := fixture.database.Pool.Begin(t.Context())
 	if err != nil {
@@ -1156,14 +1148,9 @@ func TestRelatedCheckDoesNotNeedAnswerHistoryForAskState(t *testing.T) {
 	if _, err := lockTx.Exec(t.Context(), "lock table events in access exclusive mode"); err != nil {
 		t.Fatalf("lock events: %v", err)
 	}
-	ctx := testwait.Context(t)
-	suggestions := displaymodel.Suggestions{}
-	fixture.srv.fillRelatedItems(ctx, relatedInput{project: "PARTIAL"}, results, &suggestions)
-	states := make(map[string]string, 2)
-	for _, item := range suggestions.Related {
-		if item.Ask != nil {
-			states[item.ID] = item.Ask.State
-		}
+	states, err := relatedAskStates(testwait.Context(t), fixture.database.Pool, results)
+	if err != nil {
+		t.Fatalf("read the asks' states: %v", err)
 	}
 	if states[fixture.asks["twice"]] != "answered" || states[fixture.asks["closed"]] != "resolved" {
 		t.Fatalf("related states = %v, want answered and resolved without reading the locked events table", states)
@@ -1332,13 +1319,9 @@ func openRelatedAsk(t *testing.T, handler http.Handler, issue, question string) 
 // tests above (TestRelatedCheckListsTheIssueItselfAndNotItsOwnDocument, the two open-ask tests and
 // TestRelatedCheckKeepsTheBetterRankedOfAnIssuesTwoDocuments) stay as they are and prove the other
 // half, that a real corpus really does hand the loop these orders; neither replaces the other.
-// The rows need a server because fillRelatedItems
-// reads its ask states from the pool first, and an id that no ask row carries leaves Ask nil,
-// which is all these cases need.
+// The rows carry no ask state, which these cases do not read.
 func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 	t.Parallel()
-	_, _, deps := newTestServer(t, testServerOptions{})
-	srv := directServer(deps)
 	for _, test := range []struct {
 		name    string
 		arrived []string
@@ -1379,7 +1362,7 @@ func TestRelatedCheckKeepsOneRowPerOwnerInEveryArrivalOrder(t *testing.T) {
 				}
 			}
 			var suggestions displaymodel.Suggestions
-			srv.fillRelatedItems(context.Background(), relatedInput{project: "SWEEP"}, results, &suggestions)
+			fillRelatedItems(relatedInput{project: "SWEEP"}, results, &suggestions)
 			if len(suggestions.Related) != 1 || suggestions.Related[0].ID != results[test.want].ID {
 				t.Fatalf("rows %v kept %+v, want the %s row at %d (%s) alone: %s",
 					test.arrived, suggestions.Related, test.arrived[test.want], test.want, results[test.want].ID, test.why)

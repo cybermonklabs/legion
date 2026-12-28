@@ -634,16 +634,10 @@ const searchAskBlocksMovedStatement = `select k.id::text from asks k
 	  and (select max(n.number) from artifact_versions n where n.artifact_id = k.block_artifact_id)
 	      is distinct from (select max(p.number) from public.artifact_versions p where p.artifact_id = k.block_artifact_id)`
 
-func (s *server) searchAsksAtTheCut(ctx context.Context, reads store.Queryer, results []displaymodel.SearchResult, trees bool) error {
+func (s *server) searchAsksAtTheCut(ctx context.Context, reads store.Queryer, results []displaymodel.SearchResult, asks []string, trees bool) error {
 	cut, atCut := asof.CutFrom(ctx)
 	if !atCut {
 		return nil
-	}
-	var asks []string
-	for _, result := range results {
-		if result.Kind == "ask" {
-			asks = append(asks, result.ID)
-		}
 	}
 	if len(asks) == 0 {
 		return nil

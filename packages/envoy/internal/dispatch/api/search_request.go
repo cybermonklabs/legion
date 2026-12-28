@@ -41,6 +41,7 @@ type searchParameters struct {
 	keywordsOnly   bool
 	waitForMeaning bool
 	trees          bool
+	display        bool
 	ownKeys        []string
 	stopWordsOnly  bool
 	reading        *searchReading

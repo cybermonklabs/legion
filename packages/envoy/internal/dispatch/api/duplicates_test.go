@@ -1019,6 +1019,37 @@ func TestTheNearCopyGateLeavesOutANearCopyInAProjectItsCreatorMayNotRead(t *test
 		dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", duplicateCopyBody("OPEN"), "bob"), original.Key)
 }
 
+// TestTheNearCopyGateHoldsWhatItNamesToTheGrantsOfItsOwnSnapshot: the creator loses PRIV after his
+// create was admitted and before the gate's read, and the answer names no issue of PRIV. His same
+// create before that is refused naming the issue there, the control that the gate would name it.
+func TestTheNearCopyGateHoldsWhatItNamesToTheGrantsOfItsOwnSnapshot(t *testing.T) {
+	t.Parallel()
+	hook := &afterTheViewerRead{}
+	options := nearCopyVerdictOptions(t)
+	options.tracer = hook
+	rig := newPrivateProjectRig(t, options)
+	seedSnapshotReader(t, rig.database)
+	original := requireCreatedIssue(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues", duplicateCopyBody(privateTestProject)))
+	send := func() *httptest.ResponseRecorder {
+		return rig.serve(withPerson(brokerRequest(t, http.MethodPost, "/api/v1/issues", duplicateCopyBody(privateTestProject), "", ""), snapshotReader))
+	}
+	requireNamesCandidate(t, "control: the copy by "+snapshotReader+", who reads "+privateTestProject,
+		requireDuplicateRefusal(t, send()), original.Key)
+
+	var takeErr error
+	hook.act = func() { takeErr = takeProject(rig.database, rig.deps.Events, privateTestProject) }
+	awaitQuietDatabase(t, rig.database, false)
+	hook.armed.Store(true)
+	response := send()
+	if !hook.ran.Load() || takeErr != nil {
+		t.Fatalf("%s was not taken from %s after the create was admitted (ran %t): %v", privateTestProject, snapshotReader, hook.ran.Load(), takeErr)
+	}
+	if response.Code == http.StatusConflict || strings.Contains(response.Body.String(), original.Key) {
+		t.Errorf("the copy by %s, who lost %s before the gate's read, names %s: %d %s",
+			snapshotReader, privateTestProject, original.Key, response.Code, response.Body.String())
+	}
+}
+
 type primaryDocumentProject struct {
 	issue, issueProject, artifactProject, rowProject string
 }

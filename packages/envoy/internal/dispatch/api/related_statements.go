@@ -111,6 +111,7 @@ var relatedKeywordLegs = `
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
    where s.kind = 'document' and a.kind = 'doc'
+     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
   union all
   select 'comment', 'keyword', c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
          null::text, null::text[],
@@ -122,7 +123,7 @@ var relatedKeywordLegs = `
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key
-   where s.kind = 'comment'
+   where s.kind = 'comment' and c.deleted_at is null
   union all
   select 'ask', 'keyword', k.issue_key, case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) else null::uuid end,
          coalesce(k.artifact_id, k.block_artifact_id, ` + store.CastableUUID(`k.anchor->>'artifact_id'`) + `), k.id::text, ` + askBlockNodeSQL + `,
@@ -143,7 +144,7 @@ var relatedKeywordLegs = `
     from keyword_matches s
     join messages m on m.id = ` + store.CastableUUID("s.id") + `
     join issues i on i.key = m.issue_key
-   where s.kind = 'message'`
+   where s.kind = 'message' and m.deleted_at is null`
 
 type relatedStatement struct {
 	plain     string

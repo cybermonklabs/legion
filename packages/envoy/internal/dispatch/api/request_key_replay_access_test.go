@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -139,11 +140,14 @@ func makeProjectPrivate(t testing.TB, database *store.Store, deps Deps, project 
 // one offer cut out.
 //
 // A status comment that Dispatch wrote names issues of other projects in its text, and the check
-// keeps an excerpt of it. Once one of those projects is private with bob off its list, the replay
-// leaves the comment's offer out, and a person's comment of the same text, on another issue since
-// the check offers one item of an issue, stays.
+// keeps an excerpt of it. While each project it names is one bob reads, the replay keeps the offer,
+// whatever other project is private. Once one of those projects is private with bob off its list,
+// the replay leaves the comment's offer out, and a person's comment of the same text, on another
+// issue since the check offers one item of an issue, stays.
 //
-// At main the replay answers the kept bytes as they are, so every row fails at its second repeat.
+// An offer that bob may no longer read is left out before the replay asks whether a delete ended
+// the answer, so its delete changes nothing bob is answered, and the delete of an offer he still
+// reads ends the answer.
 func TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead(t *testing.T) {
 	t.Parallel()
 	const project = "KEPT"
@@ -325,6 +329,13 @@ func TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead(t *testing.T) {
 			t.Fatalf("the first answer offers %v, want the person's comment %s and the status comment %s", got, stays, goes)
 		}
 
+		createInteractionIssue(t, handler, "OTHC", "Notes of OTHC", "Notes on the OTHC side.")
+		makeProjectPrivate(t, database, deps, "OTHC")
+		if unnamed := send("the repeat once OTHC, which no offer names, is private"); !replayed(unnamed) || !bytes.Equal(unnamed.Body.Bytes(), kept) {
+			t.Fatalf("the repeat once a project that no offer names is private (replayed %t) answers\n  %s\nwant the first answer byte for byte\n  %s",
+				replayed(unnamed), unnamed.Body.String(), kept)
+		}
+
 		makeProjectPrivate(t, database, deps, "OTHB")
 		replay := send("the repeat once OTHB is private and bob is off its list")
 		if !replayed(replay) {
@@ -333,6 +344,46 @@ func TestAKeyedRepeatLeavesOutEachOfferItsCallerMayNoLongerRead(t *testing.T) {
 		if want := withoutElementsNaming(t, kept, nil, goes); !bytes.Equal(replay.Body.Bytes(), want) {
 			t.Fatalf("the replay answers\n  %s\nwant the first answer with the offer of %s, whose text names an issue bob may no longer read, cut out\n  %s",
 				replay.Body.String(), goes, want)
+		}
+	})
+
+	t.Run("an offer deleted once the caller may not read it: POST /api/v1/projects/{key}/related", func(t *testing.T) {
+		t.Parallel()
+		handler, database := newTestHandlerWithStore(t)
+		const body = "The zymurgy ledger totals drifted."
+		first := createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
+		goes := searchComment(t, handler, first.Key, "alice", body)
+		stays := searchComment(t, handler, createProjectIssue(t, handler, "HOME", "Garden notes", "Notes on the garden."), "alice", body)
+		send := func(what string) *httptest.ResponseRecorder {
+			t.Helper()
+			response := keyedRequest(t, handler, http.MethodPost, "/api/v1/projects/HOME/related",
+				map[string]any{"title": "Zymurgy ledger totals"}, "bob", "kept-offers-replay-deleted")
+			if response.Code != http.StatusOK {
+				t.Fatalf("%s: status=%d body=%s, want 200", what, response.Code, response.Body.String())
+			}
+			return response
+		}
+		remove := func(comment string) {
+			t.Helper()
+			seedExec(t, database, "the delete of "+comment,
+				`update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, comment)
+		}
+		kept := send("the first request").Body.Bytes()
+		if got := namedIn(t, keptMember(t, kept), "related", "id"); !slices.Contains(got, stays) || !slices.Contains(got, goes) {
+			t.Fatalf("the first answer offers %v, want both comments %s and %s", got, stays, goes)
+		}
+
+		reserveForItsAuthor(t, database, graphstore.KindComment, goes)
+		remove(goes)
+		replay := send("the repeat once " + goes + " is kept to its author and deleted")
+		if want := withoutElementsNaming(t, kept, nil, goes); !replayed(replay) || !bytes.Equal(replay.Body.Bytes(), want) {
+			t.Fatalf("the repeat after the delete of an offer bob may not read (replayed %t) answers\n  %s\nwant the first answer with that offer cut out\n  %s",
+				replayed(replay), replay.Body.String(), want)
+		}
+
+		remove(stays)
+		if ended := send("the repeat once " + stays + " is deleted"); !strings.Contains(ended.Body.String(), contracts.IdempotencyAnswerNotKept) {
+			t.Fatalf("control: the repeat after the delete of an offer bob may read answers %s, want %s", ended.Body.String(), contracts.IdempotencyAnswerNotKept)
 		}
 	})
 }

@@ -581,6 +581,11 @@ func followVisibilityOffTheTable(t *testing.T, database *store.Store, key search
 
 func loggedSearchWrites(t *testing.T, logged *logtest.Buffer, message string) map[searchItemKey][]time.Time {
 	t.Helper()
+	return loggedSearchTimes(t, logged, message, "committed_at")
+}
+
+func loggedSearchTimes(t *testing.T, logged *logtest.Buffer, message, attribute string) map[searchItemKey][]time.Time {
+	t.Helper()
 	stamps := map[searchItemKey][]time.Time{}
 	for _, line := range logtest.JSONLines(t, logged.String()) {
 		if line[slog.MessageKey] != message {
@@ -588,10 +593,10 @@ func loggedSearchWrites(t *testing.T, logged *logtest.Buffer, message string) ma
 		}
 		kind, _ := line["kind"].(string)
 		id, _ := line["id"].(string)
-		stamp, _ := line["committed_at"].(string)
+		stamp, _ := line[attribute].(string)
 		at, err := time.Parse(time.RFC3339Nano, stamp)
 		if err != nil || !strings.HasSuffix(stamp, "Z") {
-			t.Fatalf("the line %v names committed_at %q, which is no RFC 3339 time in UTC (%v)", line, stamp, err)
+			t.Fatalf("the line %v names %s %q, which is no RFC 3339 time in UTC (%v)", line, attribute, stamp, err)
 		}
 		key := searchItemKey{kind, id}
 		stamps[key] = append(stamps[key], at)
@@ -742,6 +747,10 @@ func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
 // queue rows the batch takes together, log one line each. The seven comments before them are what
 // lets it: a new Store's batches start at one row and double.
 //
+// Each line gives the start of its batch's read too (read_at), by which a write pairs with the
+// batch that took it: a comment edited after a batch read it, and before that batch committed, is
+// taken by the next one, though the first one's line is stamped after the edit's.
+//
 // Control: a batch that waits on the search items lock until its context ends commits nothing and
 // logs no line; the next batch takes the same queue rows and logs them.
 //
@@ -857,4 +866,39 @@ func TestTheWorkerLogsEachItemItTookOnceItsBatchHasCommitted(t *testing.T) {
 			}
 		})
 	}
+	t.Run("edited after the batch read it", func(t *testing.T) {
+		key := searchItemKey{"comment", uuid.NewString()}
+		searchItemsCommit(t, database, "write a comment", []searchItemsStatement{insertSearchComment(key.id, "A comment about the numbat.")})
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if batch, err := store.DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, store.SearchItemsQueueBatch); err != nil || batch.Taken != 1 {
+			t.Fatalf("the first batch took %d queue rows (%v), want one", batch.Taken, err)
+		}
+		searchItemsCommit(t, database, "edit the comment the open batch has read",
+			[]searchItemsStatement{searchItemsSQL(`update comments set body = 'A comment about the bilby.', edited_at = now() where id = $1`, key.id)})
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if taken, err := database.DrainSearchItemsQueue(ctx, versions.HeadForm); err != nil || taken != 1 {
+			t.Fatalf("the second batch took %d queue rows (%v), want the edit's one", taken, err)
+		}
+		writes := loggedSearchWrites(t, logged, store.SearchWriteCommittedLine)[key]
+		took := loggedSearchWrites(t, logged, store.SearchWriteTakenLine)[key]
+		read := loggedSearchTimes(t, logged, store.SearchWriteTakenLine, "read_at")[key]
+		if len(writes) != 2 || len(took) != 2 || len(read) != 2 {
+			t.Fatalf("the two writes logged %v and the two batches %v, read at %v, want two lines each", writes, took, read)
+		}
+		if took[0].Before(writes[1]) {
+			t.Fatalf("control: the first batch committed at %s, before the edit at %s, so its commit alone tells the two apart", took[0], writes[1])
+		}
+		for write, want := range []int{0, 1} {
+			if batch := slices.IndexFunc(read, func(at time.Time) bool { return at.After(writes[write]) }); batch != want {
+				t.Errorf("write %d, committed at %s, pairs with batch %d of those read at %v, want batch %d, the first that read its text",
+					write, writes[write].Format(time.RFC3339Nano), batch, read, want)
+			}
+		}
+	})
 }

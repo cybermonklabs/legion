@@ -1058,19 +1058,19 @@ func (s *server) answerHeldKey(
 	case keyRecovered:
 		stored := held.storedSuccess()
 		if stored != nil && !route.resumes {
+			var err error
+			if held, err = s.heldLessUnreadableNames(r, held); err != nil {
+				s.refuseKeyed(w, r, route, err, nil)
+				return true
+			}
 			ended, err := s.answerEndedByDelete(r.Context(), held)
 			if err != nil {
 				s.refuseKeyed(w, r, route, err, nil)
 				return true
 			}
+			stored = held.storedSuccess()
 			if ended {
 				stored = nil
-			} else {
-				if held, err = s.heldLessUnreadableNames(r, held); err != nil {
-					s.refuseKeyed(w, r, route, err, nil)
-					return true
-				}
-				stored = held.storedSuccess()
 			}
 		}
 		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
@@ -1192,16 +1192,15 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 			return
 		}
 	}
-	ended, err := s.answerEndedByDelete(r.Context(), held)
+	held, err := s.heldLessUnreadableNames(r, held)
 	if err != nil {
 		s.refuseKeyed(w, r, route, err, nil)
 		return
 	}
-	if !ended {
-		if held, err = s.heldLessUnreadableNames(r, held); err != nil {
-			s.refuseKeyed(w, r, route, err, nil)
-			return
-		}
+	ended, err := s.answerEndedByDelete(r.Context(), held)
+	if err != nil {
+		s.refuseKeyed(w, r, route, err, nil)
+		return
 	}
 	s.replayStoredAnswer(w, r, route, held, ended)
 }

@@ -1605,14 +1605,14 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 }
 
 // A route search's record names the handler's whole time and the status it wrote, a failure after
-// runSearch answered included: an answered search (ok, 200); one whose ask states could not be
-// read once runSearch answered, through a hook only tests set (failed, 500), whose steps of
-// runSearch and its display all fit in its total time; the same failure landing as its client goes
-// away, which the request's line names 500, since the failure is not the client's cancel, and so
-// does the record (canceled, 500); a statement its bound ended, as endSearchStatementsAt makes it
-// end (timed_out, 503 SEARCH_TIMEOUT); and a search whose client went away while its statement
-// waited (canceled, 499, the access log's status for it). A search that failed after runSearch
-// answered keeps in its record what runSearch answered, though its own answer, a 500, is no page.
+// its page was found included: an answered search (ok, 200); one whose page's items could not be
+// read, through a hook only tests set (failed, 500), whose steps up to that read all fit in its
+// total time; the same failure landing as its client goes away, which the request's line names
+// 500, since the failure is not the client's cancel, and so does the record (canceled, 500); a
+// statement its bound ended, as endSearchStatementsAt makes it end (timed_out, 503
+// SEARCH_TIMEOUT); and a search whose client went away while its statement waited (canceled, 499,
+// the access log's status for it). A search that failed after its page was found keeps that page
+// in its record, though its own answer, a 500, is no page.
 // If this test fails because it is brittle, delete it.
 func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 	t.Parallel()
@@ -1664,7 +1664,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 		requireSearchRecordFields(t, "an answered search", record, keywordRecord(agent, "lighthouse", kinds, ids), before, after)
 	})
 
-	t.Run("a failure after runSearch answered", func(t *testing.T) {
+	t.Run("a failure after its page was found", func(t *testing.T) {
 		const agent = "pi-envoy/1.4.0 (route-ask-states-failed)"
 		served.beforeSearchAskStates = func(context.Context) error { return errors.New("the ask states could not be read") }
 		before := time.Now()
@@ -1675,12 +1675,12 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 			t.Fatalf("the search whose ask states failed answered %d %s, want 500", failed.Code, failed.Body.String())
 		}
 		record := requireRecord(t, "keeper", searchOutcomeFailed, http.StatusInternalServerError)
-		want := []string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks, searchStepDisplay}
+		want := []string{searchStepKeys, searchStepNumnode, "bm25_read", searchStepStatement, searchStepPostMarks}
 		if names := searchStepNames(record.Steps); !slices.Equal(names, want) {
 			t.Fatalf("the steps are %v, want %v", names, want)
 		}
-		if display := record.Steps[len(record.Steps)-1]; display.Outcome != searchOutcomeFailed {
-			t.Errorf("the display step ended %s, want failed", display.Outcome)
+		if items := record.Steps[len(record.Steps)-1]; items.Outcome != searchOutcomeFailed {
+			t.Errorf("the step of the page's items ended %s, want failed", items.Outcome)
 		}
 		kinds, ids := answeredAgain(t, "keeper", "pi-envoy/1.4.0 (route-ask-states-failed-again)")
 		requireSearchRecordFields(t, "the search whose ask states failed", record, keywordRecord(agent, "keeper", kinds, ids), before, after)

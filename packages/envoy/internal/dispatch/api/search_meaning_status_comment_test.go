@@ -1,14 +1,17 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestAStatusCommentHasNoCopyInTheMeaningVectors holds meaning_vectors to no copy of a comment that
@@ -82,6 +85,144 @@ func TestAStatusCommentHasNoCopyInTheMeaningVectors(t *testing.T) {
 	finds("a person who sees every project", rig.asPerson(t, http.MethodGet, path, nil))
 	rig.makePrivate(t)
 	finds("a reader of "+brokerTestProject+" alone", rig.send(t, scopedToken, http.MethodGet, path, nil))
+}
+
+// plantStatusCopy copies the status comment's windows into meaning_vectors, as the trigger of the
+// release before copied every comment's.
+func plantStatusCopy(t *testing.T, database *store.Store, status string) {
+	t.Helper()
+	seedExec(t, database, "the release before's copy of the status comment", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+		select i.project_key, e.kind, e.id, c.id::text, c.author ->> 'kind', e.model, e.embedding::halfvec(1536)
+		  from comments c
+		  join issues i on i.key = c.issue_key
+		  join embeddings e on e.kind = 'comment_block' and split_part(e.id, '#', 1) = 'comment/' || c.id::text and e.embedding is not null
+		 where c.id = $1::uuid`, status)
+	var copies int
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from meaning_vectors where kind = 'comment_block' and owner_id = $1`, status).Scan(&copies); err != nil || copies == 0 {
+		t.Fatalf("meaning_vectors holds %d copies of the status comment (%v), so this reads nothing", copies, err)
+	}
+}
+
+// TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm holds each read of the comment arm
+// to passing over a status comment's copy that the release before made and the stale-copy sweep has
+// not reached: the exact read, the walk, and the count and code read of a filtered search. The
+// copy's vector is the nearest to the query, and the search answers a person's comment alone and
+// counts one, for a person who sees every project and for a reader of the comment's project.
+func TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm(t *testing.T) {
+	t.Parallel()
+	const words = "wibbleflorp"
+	for _, form := range []struct {
+		name             string
+		walked, filtered bool
+		items            []meaningItemKind
+	}{
+		{"read exactly", false, false, []meaningItemKind{meaningExactItem}},
+		{"walked", true, false, []meaningItemKind{meaningWalkItem}},
+		{"counted and read by its codes", true, true, []meaningItemKind{meaningPassItem, meaningCodeItem}},
+	} {
+		t.Run(form.name, func(t *testing.T) {
+			t.Parallel()
+			embedder := &fakeEmbedder{vectors: map[string][]float32{words: queryVector()}}
+			rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder, meaningVectors: NewMeaningVectorResidency(), forceMeaningVectorWalk: form.walked})
+			var mu sync.Mutex
+			var ran []meaningItemKind
+			rig.served.beforeMeaningItem = func(_ context.Context, item meaningItemSeen) []string {
+				mu.Lock()
+				defer mu.Unlock()
+				ran = append(ran, item.kind)
+				return nil
+			}
+			bound := sharedWaitBound(t)
+			rig.served.searchBound = bound
+			rig.served.meaningFilteredTuning = func(_ string, budget meaningFilteredBudget) meaningFilteredBudget {
+				budget.allowance = bound
+				return budget
+			}
+			parent := rig.issue(t, brokerTestProject, "Parent of a status change", nil)
+			hidden := rig.issue(t, privateTestProject, "Child moved to another status", nil)
+			status := storeLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n- "+hidden+" moved from `triage` to `done` (`include_children`)")
+			posted := rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "The keel needs fresh varnish."})
+			requireTaken(t, "post a person's comment", posted, http.StatusCreated)
+			person := decodeBody[model.Comment](t, posted).ID
+			windowOwedOwners(t, rig.deps)
+			embedWindowsAs(t, rig.database, embedder, "comment_block", "comment/"+status, angledVector(0.97, 3))
+			embedWindowsAs(t, rig.database, embedder, "comment_block", "comment/"+person, angledVector(0.9, 4))
+			processAllPending(t, rig.database, embedder)
+			graphs(t, rig.database)
+			plantStatusCopy(t, rig.database, status)
+			markMeaningVectorGraphsResident(t, rig.database)
+			drainSearchItems(t, t.Context(), rig.database)
+
+			path := "/api/v1/search/results?kind=comment&q=" + words
+			if form.filtered {
+				var parentStatus string
+				if err := rig.database.Pool.QueryRow(t.Context(), `select status from issues where key = $1`, parent).Scan(&parentStatus); err != nil {
+					t.Fatalf("read the parent's status: %v", err)
+				}
+				path += "&status=" + parentStatus
+			}
+			finds := func(who string, response *httptest.ResponseRecorder) {
+				t.Helper()
+				requireTaken(t, "search comments by meaning", response, http.StatusOK)
+				answer := decodeBody[displaymodel.SearchResponse](t, response)
+				rig.served.detached.Wait()
+				mu.Lock()
+				items := ran
+				ran = nil
+				mu.Unlock()
+				for _, kind := range form.items {
+					if !slices.Contains(items, kind) {
+						t.Fatalf("the search of %s ran no %s item, so it does not read what this holds", who, meaningItemMarker[kind])
+					}
+				}
+				var ids []string
+				for _, hit := range answer.Results {
+					ids = append(ids, hit.ID)
+				}
+				if answer.Degraded != "" || !slices.Equal(ids, []string{person}) || answer.Total != 1 {
+					t.Errorf("%s is answered %v with total %d, marked %q; want the person's comment %s alone, not the status comment %s",
+						who, ids, answer.Total, answer.Degraded, person, status)
+				}
+			}
+			finds("a person who sees every project", rig.asPerson(t, http.MethodGet, path, nil))
+			rig.makePrivate(t)
+			finds("a reader of "+brokerTestProject+" alone", rig.send(t, scopedToken, http.MethodGet, path, nil))
+		})
+	}
+}
+
+// TestAStatusCommentFoundByItsWordsKeepsItsOwnWindowBesideItsOldCopy holds a status comment that a
+// person who sees every project finds by its words to the block of its own nearest window while the
+// release before's copy of it stands: the meaning arm passes over the copy, so the own-window read
+// must not leave the comment to that arm.
+func TestAStatusCommentFoundByItsWordsKeepsItsOwnWindowBesideItsOldCopy(t *testing.T) {
+	t.Parallel()
+	const word = "moved"
+	embedder := &fakeEmbedder{vectors: map[string][]float32{word: queryVector()}}
+	rig := newPrivateProjectRig(t, testServerOptions{embedder: embedder, meaningVectors: NewMeaningVectorResidency()})
+	parent := rig.issue(t, brokerTestProject, "Parent of a status change", nil)
+	child := rig.issue(t, brokerTestProject, "Child in another status", nil)
+	status := storeLegacyStatusComment(t, rig, parent, "- "+child+" moved from `triage` to `done` (`include_children`)")
+	windowOwedOwners(t, rig.deps)
+	embedWindowsAs(t, rig.database, embedder, "comment_block", "comment/"+status, angledVector(0.97, 3))
+	processAllPending(t, rig.database, embedder)
+	graphs(t, rig.database)
+	drainSearchItems(t, t.Context(), rig.database)
+	namesABlock := func(when string) {
+		t.Helper()
+		response := rig.asPerson(t, http.MethodGet, "/api/v1/search/results?kind=comment&q="+word, nil)
+		requireTaken(t, "search comments by a word", response, http.StatusOK)
+		answer := decodeBody[displaymodel.SearchResponse](t, response)
+		if len(answer.Results) != 1 || answer.Results[0].ID != status || answer.Degraded != "" {
+			t.Fatalf("%s the search answers %+v, marked %q; want the status comment %s alone", when, answer.Results, answer.Degraded, status)
+		}
+		if answer.Results[0].BlockID == nil {
+			t.Errorf("%s the status comment names no block, so its own window was not read", when)
+		}
+	}
+	namesABlock("control: with no copy")
+	plantStatusCopy(t, rig.database, status)
+	namesABlock("beside the release before's copy")
 }
 
 // TestATotalCountsOnlyTheCommentsItsReaderCanPageTo holds the total and the reach of a search to the

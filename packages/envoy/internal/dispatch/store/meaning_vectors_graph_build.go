@@ -152,6 +152,7 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 	var memory int64
 	var cpus int
 	var stop string
+	var launchErr error
 	var errs []error
 	var timer clock.Timer
 	defer func() {
@@ -161,7 +162,7 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 	}()
 	stopped := ctx.Done()
 	for {
-		for stop == "" && len(errs) == 0 && ctx.Err() == nil {
+		for stop == "" && launchErr == nil && ctx.Err() == nil {
 			i := sc.next(pending, inFlight, partitions, memory, cpus)
 			if i < 0 {
 				break
@@ -169,7 +170,7 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 			graph := pending[i]
 			launched, err := sc.launcher.launch(ctx, graph, done)
 			if err != nil {
-				errs = append(errs, err)
+				launchErr = err
 				break
 			}
 			if launched.stop != "" {
@@ -231,6 +232,9 @@ func (sc graphScheduler) run(ctx context.Context, graphs []plannedGraph) (built 
 		case <-stopped:
 			stopped = nil
 		}
+	}
+	if launchErr != nil {
+		errs = append(errs, launchErr)
 	}
 	if len(errs) == 0 && ctx.Err() != nil {
 		return built, ctx.Err()

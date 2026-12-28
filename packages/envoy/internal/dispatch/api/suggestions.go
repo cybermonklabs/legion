@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -558,7 +559,7 @@ func (s *server) runRelatedCheck(
 		record.reason = reason
 	}
 
-	s.fillRelatedItems(bounded, input, answer.response.Results, suggestions)
+	fillRelatedItems(input, answer.response.Results, suggestions)
 	suggestions.Outcome = relatedNone
 	if len(suggestions.Related) > 0 {
 		suggestions.Outcome = relatedFound
@@ -782,6 +783,7 @@ func (s *server) relatedKeywordSearch(
 }
 
 type relatedMatches struct {
+	viewer    []byte
 	kinds     []string
 	ids       []string
 	writtenAt []time.Time
@@ -804,7 +806,7 @@ func relatedMatchKeywords(
 		return relatedMatches{}, err
 	}
 	defer rows.Close()
-	var matches relatedMatches
+	matches := relatedMatches{viewer: access.VisibilityArgument(viewer)}
 	for rows.Next() {
 		var (
 			kind, id string
@@ -836,7 +838,7 @@ func (s *server) relatedMeaningSearch(
 	ctx context.Context, project string, picked relatedTerms, matches relatedMatches,
 	vector []float32, excluded []string, trees bool,
 ) (displaymodel.SearchResponse, model.Viewer, error) {
-	armsRun := s.meaningVectorArmsRun(ctx)
+	fill := s.meaningVectorArmsFill(ctx, s.deps.Store.Pool)
 	tx, err := s.beginMeaningScan(ctx)
 	if err != nil {
 		return displaymodel.SearchResponse{}, model.Viewer{}, err
@@ -846,14 +848,21 @@ func (s *server) relatedMeaningSearch(
 	if err != nil {
 		return displaymodel.SearchResponse{}, model.Viewer{}, err
 	}
-	if !viewerReads(viewer, project) {
+	switch {
+	case !viewerReads(viewer, project):
 		matches = relatedMatches{}
+	case len(matches.ids) > 0 && !bytes.Equal(matches.viewer, access.VisibilityArgument(viewer)):
+		// A status comment matches by the lines its reader sees, so a match made for another view of
+		// the projects can rest on a line that is hidden now.
+		if matches, err = relatedMatchKeywords(ctx, tx, project, viewer, picked); err != nil {
+			return displaymodel.SearchResponse{}, model.Viewer{}, err
+		}
 	}
 	identity := s.deps.Embedder.Identity()
 	meaning := []any{embed.Literal(vector), searchMeaningFloor, identity}
-	if armsRun {
+	if fill != fillNotDone {
 		scope := searchParameters{project: project, viewer: viewer, clock: s.clock()}.withStatementArms()
-		queue, err := s.runRelatedMeaningQueue(ctx, tx, scope, searchMeaningVectorArms, meaningVectorReadProjects(scope), vector, identity)
+		queue, err := s.runRelatedMeaningQueue(ctx, tx, fill, scope, searchMeaningVectorArms, meaningVectorReadProjects(scope), vector, identity)
 		if err != nil {
 			return displaymodel.SearchResponse{}, model.Viewer{}, err
 		}
@@ -866,14 +875,19 @@ func (s *server) relatedMeaningSearch(
 }
 
 func (s *server) runRelatedMeaningQueue(
-	ctx context.Context, tx pgx.Tx, parameters searchParameters, arms []*meaningVectorArmKind, projects []string, vector []float32, identity string,
+	ctx context.Context, tx pgx.Tx, fill fillState, parameters searchParameters, arms []*meaningVectorArmKind, projects []string, vector []float32, identity string,
 ) (*meaningQueue, error) {
 	bound, _ := s.searchBounds(ctx)
 	clock := parameters.boundClock()
 	deadline := clock.Now().Add(bound)
 	queue := s.newMeaningQueue(parameters, arms, projects, deadline, identity, nil)
+	queue.fillUnread = fill == fillUnread
 	if err := queue.join(ctx, tx, vector); err != nil {
 		return nil, err
+	}
+	// The check has no word for a meaning half with a part left out, so it fails the half whole.
+	if causes := queue.degraded(); len(causes) > 0 {
+		return nil, fmt.Errorf("the meaning half left slices out: %s", strings.Join(causes, ", "))
 	}
 	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(deadline.Sub(clock.Now()))); err != nil {
 		return nil, err
@@ -907,7 +921,20 @@ func (s *server) relatedSearch(
 		return displaymodel.SearchResponse{}, err
 	}
 	defer rows.Close()
-	return scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
+	response, err := scanSearchRows(rows, relatedSearchQuery(picked.Terms), suggestionSearchDepth, 0, trees)
+	if err != nil {
+		return displaymodel.SearchResponse{}, err
+	}
+	states, err := relatedAskStates(ctx, q, response.Results)
+	if err != nil && ctx.Err() == nil {
+		s.log().Warn("dispatch: related items carry no ask state", "error", err)
+	}
+	for index := range response.Results {
+		if state, held := states[response.Results[index].ID]; held {
+			response.Results[index].Ask = &displaymodel.SearchAsk{State: state}
+		}
+	}
+	return response, nil
 }
 
 func relatedSearchQuery(terms []relatedTerm) string {
@@ -939,9 +966,7 @@ func milliseconds(d time.Duration) *int {
 	return &ms
 }
 
-func (s *server) fillRelatedItems(
-	ctx context.Context, input relatedInput, results []displaymodel.SearchResult, suggestions *displaymodel.Suggestions,
-) {
+func fillRelatedItems(input relatedInput, results []displaymodel.SearchResult, suggestions *displaymodel.Suggestions) {
 	candidates := make([]displaymodel.SearchResult, 0, len(results))
 	for _, result := range results {
 		if !input.excludes(result) {
@@ -966,13 +991,12 @@ func (s *server) fillRelatedItems(
 	slices.SortStableFunc(related, func(a, b displaymodel.SearchResult) int {
 		return cmp.Compare(relatedItemRank(a), relatedItemRank(b))
 	})
-	picked := related[:min(len(related), suggestionRelatedCount)]
-	states, err := relatedAskStates(ctx, s.deps.Store.Pool, picked)
-	if err != nil {
-		s.log().Warn("dispatch: related items carry no ask state", "error", err)
-	}
-	for _, result := range picked {
-		suggestions.Related = append(suggestions.Related, suggestionFromResult(result, states[result.ID]))
+	for _, result := range related[:min(len(related), suggestionRelatedCount)] {
+		state := ""
+		if result.Ask != nil {
+			state = result.Ask.State
+		}
+		suggestions.Related = append(suggestions.Related, suggestionFromResult(result, state))
 	}
 }
 

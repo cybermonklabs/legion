@@ -132,6 +132,34 @@ func TestADegradedAnswerNamesTheFirstCauseOfItsReasonInOrder(t *testing.T) {
 	}
 }
 
+// The counter counts answers: a search whose degraded page was lost to a later read keeps the
+// mark on its record and adds nothing to the counter, and the same search adds one once it answers.
+func TestADegradedPageLostToALaterReadIsNotCounted(t *testing.T) {
+	t.Parallel()
+	registry := metrics.New()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{metrics: registry})
+	createInteractionIssue(t, handler, "UNCOUNTED", "Lighthouse keeper roster", "The keeper logs the tide.")
+	before := searchDegradedCounts(t, registry)
+	served.beforeSearchAskStates = func(context.Context) error { return errors.New("the page's items could not be read") }
+	lost := searchRequest(t, handler, "q=lighthouse")
+	served.beforeSearchAskStates = nil
+	if lost.Code != http.StatusInternalServerError {
+		t.Fatalf("the search whose page's items could not be read answered %d %s, want 500", lost.Code, lost.Body.String())
+	}
+	served.detached.Wait()
+	record := searchRecordThroughAPI(t, handler, oneSearchRecord(t, database, "words = $1", "lighthouse").ID)
+	if record.Status != searchOutcomeFailed || deref(record.Degraded) != "embedder_unavailable" || deref(record.DegradedCause) != "no_embedder" {
+		t.Errorf("the lost search's record holds status %q, degraded %q and cause %q, want failed, embedder_unavailable and no_embedder",
+			record.Status, deref(record.Degraded), deref(record.DegradedCause))
+	}
+	requireSearchDegradedCountChange(t, registry, before, "embedder_unavailable", "no_embedder", 0)
+	if answered := searchRequest(t, handler, "q=roster"); answered.Code != http.StatusOK {
+		t.Fatalf("the search whose page's items were read answered %d %s, want 200", answered.Code, answered.Body.String())
+	}
+	served.detached.Wait()
+	requireSearchDegradedCountChange(t, registry, before, "embedder_unavailable", "no_embedder", 1)
+}
+
 func TestEachDegradedReasonAndCauseIsOnTheRecordAndTheCounter(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

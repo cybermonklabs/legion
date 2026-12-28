@@ -188,6 +188,74 @@ func TestARepairThatKeepsFailingHoldsNoRepairBehindIt(t *testing.T) {
 	}
 }
 
+// TestARepairEndedByItsStatementBoundGoesBehindTheOthers holds a repair that its statement bound
+// ends to going behind the repairs queued after it: the attempt leaves its pass too little time for
+// another repair, so one that kept its place would be the only one of every pass. A's copy sleeps
+// far past the bound, and B's repair stands behind A's. B is repaired before A's third attempt,
+// while A stays queued with the times of its queueing and of its first observation, from which
+// its failure is warned of as overdue. Control: once A's copy no longer sleeps, a pass repairs A.
+func TestARepairEndedByItsStatementBoundGoesBehindTheOthers(t *testing.T) {
+	t.Parallel()
+	const (
+		slow      = "6c6c6c6c-6c6c-46c6-86c6-6c6c6c6c6c6c"
+		behind    = "6d6d6d6d-6d6d-46d6-86d6-6d6d6d6d6d6d"
+		statement = 500 * time.Millisecond
+	)
+	db := openProjectMoveTestStore(t)
+	ctx := context.Background()
+	exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
+	copies := commentsOwedToMVTO(t, db, []string{slow, behind}, []int{1, 1})
+	exec("make A's copy sleep past the bound", `create sequence public.slow_copy_attempts;
+		create function sleep_in_meaning_vector_copy() returns trigger language plpgsql as $$
+		begin
+		  if new.owner_id = '`+slow+`' then
+		    perform nextval('public.slow_copy_attempts');
+		    perform pg_sleep(60);
+		  end if;
+		  return new;
+		end $$;
+		create trigger sleep_in_meaning_vector_copy before insert on meaning_vectors for each row execute function sleep_in_meaning_vector_copy()`)
+	for _, comment := range []string{slow, behind} {
+		exec("queue the comment's repair", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('comment_block', 'comment/' || $1)`, comment)
+	}
+	exec("observe A's repair, then B's", `update meaning_vectors_owner_repairs
+		set seen_at = clock_timestamp() - case when owner_id = 'comment/' || $1 then interval '2 seconds' else interval '1 second' end`, slow)
+	times := func() (queuedAt, seenAt time.Time) {
+		t.Helper()
+		if err := db.Pool.QueryRow(ctx, `select queued_at, seen_at from meaning_vectors_owner_repairs where owner_id = 'comment/' || $1`, slow).Scan(&queuedAt, &seenAt); err != nil {
+			t.Fatalf("read when A's repair was queued and observed: %v", err)
+		}
+		return queuedAt, seenAt
+	}
+	queuedAt, seenAt := times()
+	attempts := func() int {
+		return repairCount(t, db, `select case when is_called then last_value else 0 end from public.slow_copy_attempts`)
+	}
+	var ended error
+	for passes := 0; commentRepairQueued(t, db, behind); passes++ {
+		if tried := attempts(); tried >= 3 {
+			t.Fatalf("A's repair was tried %d times while B's, queued behind it, still waits", tried)
+		}
+		if passes == 20 {
+			t.Fatalf("after %d passes B's repair still waits, the last pass's error %v", passes, ended)
+		}
+		_, ended = repairMeaningVectorOwnersWithin(ctx, db.Pool, MeaningVectorOwnerRepairBatch, statement)
+	}
+	if attempts() == 0 || copies("MVTO", behind) != 1 {
+		t.Fatalf("A's repair was tried %d times and MVTO holds %d of B's copies, want A tried first and B repaired", attempts(), copies("MVTO", behind))
+	}
+	if queued, seen := times(); !queued.Equal(queuedAt) || !seen.Equal(seenAt) || copies("MVTO", slow) != 0 {
+		t.Errorf("after its attempts A's repair is queued since %s and observed since %s, want %s and %s, and no copy", queued, seen, queuedAt, seenAt)
+	}
+	exec("let A's copy go on", `drop trigger sleep_in_meaning_vector_copy on meaning_vectors`)
+	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, MeaningVectorOwnerRepairBatch); err != nil {
+		t.Fatal(err)
+	}
+	if commentRepairQueued(t, db, slow) || copies("MVTO", slow) != 1 {
+		t.Errorf("control: once A's copy no longer sleeps A is queued %t with %d copies, want it repaired", commentRepairQueued(t, db, slow), copies("MVTO", slow))
+	}
+}
+
 func commentsOwedToMVTO(t *testing.T, db *Store, comments []string, windows []int) (copies func(project, comment string) int) {
 	t.Helper()
 	ctx := context.Background()

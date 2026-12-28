@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -173,5 +174,105 @@ func TestTheRelatedCheckOffersAStatusCommentInItsReadersText(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// TestARelatedCheckOffersNothingDeletedAfterItsMatch: a comment, a message or a document that is
+// deleted between the check's match and its meaning stage is in no offer. The same check before the
+// delete offers it, the control. The clock is held, so the meaning stage's answer is the check's.
+func TestARelatedCheckOffersNothingDeletedAfterItsMatch(t *testing.T) {
+	t.Parallel()
+	const text = "The quillowbrook ledger drifted."
+	for _, kind := range []struct {
+		name   string
+		write  func(t *testing.T, handler http.Handler, issue string) string
+		remove string
+	}{
+		{"comment", func(t *testing.T, handler http.Handler, issue string) string {
+			return createThreadComment(t, handler, issue, map[string]any{"body": text}, "alice").ID
+		}, `update comments set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`},
+		{"message", func(t *testing.T, handler http.Handler, issue string) string {
+			return createIssueMessage(t, handler, issue, map[string]any{"body": text}, "alice").ID
+		}, `update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`},
+		{"document", func(t *testing.T, handler http.Handler, issue string) string {
+			return uploadIssueDocument(t, handler, issue, "drift.md", text+"\n").ID
+		}, `insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
+			values ($1::uuid, now(), '{"kind":"user","id":"alice"}', 1)`},
+	} {
+		t.Run(kind.name, func(t *testing.T) {
+			t.Parallel()
+			hook := &betweenTheStagesReads{acted: make(chan struct{})}
+			handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+				tracer: hook, embedder: &fakeEmbedder{}, clock: clocktest.Held(),
+			})
+			issue := createInteractionIssue(t, handler, "HOME", "Home notes", "Notes on the home.")
+			id := kind.write(t, handler, issue.Key)
+			offered := func(what string) bool {
+				t.Helper()
+				made := decodeBody[displaymodel.Suggestions](t, wantStatus(t, what, dispatchRequest(t, handler, http.MethodPost,
+					"/api/v1/projects/HOME/related", map[string]any{"title": "Quillowbrook ledger"}, "alice"), http.StatusOK))
+				if made.Search != relatedMeaningAndKeywords {
+					t.Fatalf("%s searched by %q, want %q: the meaning stage reads after the match", what, made.Search, relatedMeaningAndKeywords)
+				}
+				return slices.ContainsFunc(made.Related, func(offer displaymodel.WriteSuggestion) bool { return offer.ID == id })
+			}
+			if !offered("control: the check before the delete") {
+				t.Fatalf("control: the check does not offer the %s %s", kind.name, id)
+			}
+			var removeErr error
+			hook.act = func() { _, removeErr = database.Pool.Exec(context.Background(), kind.remove, id) }
+			awaitQuietDatabase(t, database, false)
+			hook.armed.Store(true)
+			still := offered("the check during which the " + kind.name + " is deleted")
+			select {
+			case <-hook.acted:
+			default:
+				t.Fatalf("the check sent no match, so the %s was not deleted after it", kind.name)
+			}
+			if removeErr != nil {
+				t.Fatalf("delete the %s: %v", kind.name, removeErr)
+			}
+			if still {
+				t.Errorf("the check offers the %s %s, deleted after its match", kind.name, id)
+			}
+		})
+	}
+}
+
+// TestARelatedCheckOffersNoStatusCommentByALineHiddenAfterItsMatch: the check of a word that only
+// the PRIV line of a status comment holds matches the comment, and the reader loses PRIV before the
+// meaning stage, which then offers the comment by no word that the reader may not read. The same
+// check before that offers it, the control.
+func TestARelatedCheckOffersNoStatusCommentByALineHiddenAfterItsMatch(t *testing.T) {
+	t.Parallel()
+	const privateWord = "quillfrond"
+	hook := &betweenTheStagesReads{acted: make(chan struct{})}
+	rig := newPrivateProjectRig(t, testServerOptions{tracer: hook, embedder: &fakeEmbedder{}, clock: clocktest.Held()})
+	seedSnapshotReader(t, rig.database)
+	parent := rig.issue(t, brokerTestProject, "Parent of a status change", nil)
+	hidden := rig.issue(t, privateTestProject, "Child in another project", nil)
+	comment := storeLegacyStatusComment(t, rig, parent, "Dispatch changed the issues below.\n\n"+
+		"- "+hidden+" moved from `"+privateWord+"` to `done` (`include_children`)")
+	offered := func(what string) bool {
+		t.Helper()
+		response := rig.serve(withPerson(brokerRequest(t, http.MethodPost, "/api/v2/projects/"+brokerTestProject+"/related-searches",
+			map[string]any{"title": privateWord}, "", ""), snapshotReader))
+		made := decodeBody[displaymodel.Suggestions](t, wantStatus(t, what, response, http.StatusOK))
+		if made.Search != relatedMeaningAndKeywords {
+			t.Fatalf("%s searched by %q, want %q: the meaning stage reads after the match", what, made.Search, relatedMeaningAndKeywords)
+		}
+		return slices.ContainsFunc(made.Related, func(offer displaymodel.WriteSuggestion) bool { return offer.ID == comment })
+	}
+	if !offered("control: the check while " + snapshotReader + " reads " + privateTestProject) {
+		t.Fatalf("control: the check of %q does not offer the status comment %s", privateWord, comment)
+	}
+	var takeErr error
+	hook.act = func() { takeErr = takeProject(rig.database, rig.deps.Events, privateTestProject) }
+	awaitQuietDatabase(t, rig.database, false)
+	hook.armed.Store(true)
+	still := offered("the check during which " + snapshotReader + " loses " + privateTestProject)
+	hook.requireActed(t, "the check of "+privateWord, &takeErr)
+	if still {
+		t.Errorf("the check offers the status comment %s by %q, a word of the line that names %s, which the reader may no longer read", comment, privateWord, hidden)
 	}
 }

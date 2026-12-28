@@ -38,71 +38,6 @@ const (
 	walkTwinHiddenPassing = 2*walkTwinItems + 2
 )
 
-const walkTwinSharedGraph = ""
-
-func buildWalkTwinSharedGraph(t testing.TB, database *store.Store) {
-	t.Helper()
-	if walkTwinSharedGraph == "" {
-		return
-	}
-	kind := meaningGraphKind(walkTwinSharedGraph)
-	table := pgx.Identifier{"public", "walk_twin_shared_vectors"}.Sanitize()
-	seedExec(t, database, "the unpartitioned single-kind fixture relation", `create table `+table+`
-		(like public.meaning_vectors including defaults including generated including storage,
-		 check (kind = `+store.QuoteLiteral(kind.VectorKind)+`))`)
-	seedExec(t, database, "readable vectors before the graph's file copy", `insert into `+table+`
-		(project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
-		select project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat
-		from public.meaning_vectors where kind = $1 and project_key <> 'PRIV'`, kind.VectorKind)
-	index := pgx.Identifier{"walk_twin_shared_" + kind.Key + "_hnsw"}.Sanitize()
-	predicate := ""
-	if kind.Predicate != "" {
-		predicate = " where " + kind.Predicate
-	}
-	seedExec(t, database, "one cross-project graph of the targeted kind", `create index `+index+` on `+table+
-		` using hnsw (`+kind.Column+` `+kind.OpClass+`) with (m = 16, ef_construction = 64)`+predicate)
-	seedExec(t, database, "analyze the readable shared graph", `analyze `+table)
-	seedExec(t, database, "the shared graph's readable template identity", `
-		create table public.walk_twin_shared_origin as
-		select current_database() as template_database, pg_relation_filenode('public.walk_twin_shared_vectors'::regclass) as table_file,
-			pg_relation_filenode(indexrelid) as index_file, pg_get_indexdef(indexrelid) as definition,
-			(select md5(coalesce(string_agg(row(v.*)::text, E'\n' order by project_key, kind, id), ''))
-				from public.walk_twin_shared_vectors v) as readable_digest
-		from pg_index where indrelid = 'public.walk_twin_shared_vectors'::regclass`)
-}
-
-func appendWalkTwinSharedHidden(t testing.TB, database *store.Store) {
-	t.Helper()
-	if walkTwinSharedGraph == "" {
-		return
-	}
-	kind := meaningGraphKind(walkTwinSharedGraph)
-	seedExec(t, database, "hidden vectors appended only after the readable graph was copied", `
-		insert into public.walk_twin_shared_vectors
-			(project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat)
-		select project_key, kind, id, owner_id, author_kind, model, embedding, text_repeat
-		from public.meaning_vectors where kind = $1 and project_key = 'PRIV'`, kind.VectorKind)
-	seedExec(t, database, "analyze the shared graph with hidden vectors", `analyze public.walk_twin_shared_vectors`)
-}
-
-func walkTwinSharedSource(t testing.TB) func(string) string {
-	t.Helper()
-	if walkTwinSharedGraph == "" {
-		return nil
-	}
-	kind := meaningGraphKind(walkTwinSharedGraph)
-	return func(statement string) string {
-		if !strings.HasPrefix(statement, "/* meaning walk "+kind.Key+" ") {
-			return statement
-		}
-		const source = "from meaning_vectors v"
-		if count := strings.Count(statement, source); count != 1 {
-			t.Fatalf("the %s walk holds its vector source %d times, want 1", kind.Key, count)
-		}
-		return strings.Replace(statement, source, "from public.walk_twin_shared_vectors v", 1)
-	}
-}
-
 func walkTwinVector(text string) []float32 {
 	hash := fnv.New64a()
 	_, _ = hash.Write([]byte(text))
@@ -210,7 +145,6 @@ func writeWalkTwinBase(t testing.TB, handler http.Handler, database *store.Store
 	processAllPending(t, database, walkTwinEmbedder{})
 	drainSearchItems(t, ctx, database)
 	buildWalkTwinGraphs(t, database, "HOME", "SIDE", "PRIV")
-	buildWalkTwinSharedGraph(t, database)
 }
 
 func buildWalkTwinGraphs(t testing.TB, database *store.Store, projects ...string) {
@@ -313,9 +247,6 @@ func walkTwinServersOn(t *testing.T, side string, database *store.Store) *walkTw
 		kind = walkTwinTuning(kind)
 		kind.D = 2 * walkTwinWalkDepth
 		return kind
-	}
-	for _, served := range []*server{served, loweredServer, unmergedServer} {
-		served.meaningItemRewrite = walkTwinSharedSource(t)
 	}
 	return &walkTwinWorld{side: side, database: database, deps: deps, served: served, production: production, lowered: lowered, exact: exact, unmerged: unmerged}
 }
@@ -423,7 +354,6 @@ func writeWalkTwinHiddenRows(t testing.TB, handler http.Handler, database *store
 		hidden = append(hidden, "comment "+comment)
 	}
 	settleWalkTwin(t, served, deps, database)
-	appendWalkTwinSharedHidden(t, database)
 	return hidden
 }
 
@@ -625,9 +555,6 @@ func newWalkTwinFiltered(t *testing.T, w *walkTwinWorld) *walkTwinFiltered {
 	options.clock = clocktest.New(time.Now())
 	f := &walkTwinFiltered{world: w}
 	f.handler, _, _, f.served = newRegisteredTestServer(t, options)
-	if walkTwinSharedGraph != "" {
-		f.served.meaningItemRewrite = walkTwinSharedSource(t)
-	}
 	bound := sharedWaitBound(t)
 	f.served.searchBound = bound
 	f.allowance = bound

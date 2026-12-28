@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"sync"
@@ -77,6 +78,7 @@ type fakeGraph struct {
 	needMB          int64
 	build, wait     time.Duration
 	behind          string
+	fails, refused  error
 }
 
 func (g fakeGraph) asBuild() MeaningGraphBuild {
@@ -129,10 +131,13 @@ func (f *fakeLauncher) launch(_ context.Context, graph plannedGraph, done chan<-
 	if len(f.running) >= 2*f.check.CPUs {
 		f.t.Errorf("%s started with %d builds in flight, at least twice the %d CPUs", name, len(f.running), f.check.CPUs)
 	}
+	f.launched = append(f.launched, name)
+	if refused := f.graphs[name].refused; refused != nil {
+		return graphLaunch{}, refused
+	}
 	f.next++
 	backend := f.next
 	f.running[backend] = graph
-	f.launched = append(f.launched, name)
 	f.most = max(f.most, len(f.running))
 	spec := f.graphs[name]
 	go func() {
@@ -153,7 +158,7 @@ func (f *fakeLauncher) launch(_ context.Context, graph plannedGraph, done chan<-
 		delete(f.past, backend)
 		close(f.returned[name])
 		f.mu.Unlock()
-		done <- graphReturn{backend: backend}
+		done <- graphReturn{backend: backend, err: spec.fails}
 	}()
 	return graphLaunch{started: true, backend: backend}, nil
 }
@@ -180,7 +185,16 @@ func (f *fakeLauncher) pastBuild(_ context.Context, backends []uint32) ([]uint32
 
 func runScheduler(t *testing.T, budget, check GraphBuildBudget, graphs []fakeGraph) *fakeLauncher {
 	t.Helper()
-	f := &fakeLauncher{t: t, check: check.resolved(), graphs: map[string]fakeGraph{}, running: map[uint32]plannedGraph{},
+	f, built, err := playScheduler(t, budget, check, graphs)
+	if err != nil || len(built) != len(graphs) {
+		t.Errorf("the scheduler built %d graphs %v, %v; want all %d", len(built), built, err, len(graphs))
+	}
+	return f
+}
+
+func playScheduler(t *testing.T, budget, check GraphBuildBudget, graphs []fakeGraph) (f *fakeLauncher, built []string, err error) {
+	t.Helper()
+	f = &fakeLauncher{t: t, check: check.resolved(), graphs: map[string]fakeGraph{}, running: map[uint32]plannedGraph{},
 		past: map[uint32]bool{}, returned: map[string]chan struct{}{}}
 	builds := make([]MeaningGraphBuild, 0, len(graphs))
 	for _, g := range graphs {
@@ -192,12 +206,34 @@ func runScheduler(t *testing.T, budget, check GraphBuildBudget, graphs []fakeGra
 			f.returned[g.name] = make(chan struct{})
 		}
 		f.sleep = time.Sleep
-		built, err := graphScheduler{budget: budget.resolved(), launcher: f, clock: clock.Real()}.run(context.Background(), planMeaningGraphs(builds, budget))
-		if err != nil || len(built) != len(graphs) {
-			t.Errorf("the scheduler built %d graphs %v, %v; want all %d", len(built), built, err, len(graphs))
-		}
+		built, err = graphScheduler{budget: budget.resolved(), launcher: f, clock: clock.Real()}.run(context.Background(), planMeaningGraphs(builds, budget))
 	})
-	return f
+	return f, built, err
+}
+
+// TestAGraphBuildThatFailsHoldsNoGraphBehindIt holds a pass to building every other graph past one
+// whose build fails: the largest graph, which every pass starts first, fails, and the pass builds
+// the two behind it and answers their names with the failure. Control: a graph that cannot be
+// started, as where the coordinator's connection is gone, ends the pass before the graph behind it,
+// and the pass answers both errors.
+func TestAGraphBuildThatFailsHoldsNoGraphBehindIt(t *testing.T) {
+	t.Parallel()
+	failure, refusal := errors.New("the build failed"), errors.New("the start failed")
+	budget := GraphBuildBudget{MemoryBytes: 1 << 30, CPUs: 1}
+	graphs := []fakeGraph{
+		{partition: "a", name: "a_300", needMB: 300, build: time.Minute, fails: failure},
+		{partition: "b", name: "b_200", needMB: 200, build: time.Minute},
+		{partition: "c", name: "c_100", needMB: 100, build: time.Minute},
+	}
+	_, built, err := playScheduler(t, budget, budget, graphs)
+	if !errors.Is(err, failure) || !slices.Equal(built, []string{"b_200", "c_100"}) {
+		t.Errorf("the pass whose largest graph fails built %v and answered %v, want b_200 and c_100 built and the failure", built, err)
+	}
+	graphs[1].refused = refusal
+	f, built, err := playScheduler(t, budget, budget, graphs)
+	if !errors.Is(err, failure) || !errors.Is(err, refusal) || len(built) != 0 || !slices.Equal(f.launched, []string{"a_300", "b_200"}) {
+		t.Errorf("control: the pass that could not start b_200 started %v, built %v and answered %v, want no start of c_100 and both errors", f.launched, built, err)
+	}
 }
 
 // TestMeaningGraphSchedulerKeepsItsBudgets plays the scheduler against a launcher that checks, at

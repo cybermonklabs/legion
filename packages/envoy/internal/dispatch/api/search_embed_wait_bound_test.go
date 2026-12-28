@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"net/http/httptest"
 	"slices"
 	"strconv"
@@ -170,6 +171,32 @@ func TestASearchWhoseEmbeddingOutlastsItsBoundAnswersByKeywordsFromItsReadWithin
 	}
 	if got.took > bound+time.Second {
 		t.Errorf("the search took %s, want it within its %s bound and a second of serving", got.took, bound)
+	}
+}
+
+// The meaning queue's helpers read the embedding's error (vectorFor) as soon as the embedding has
+// ended, while the search that cut it collects it. So the words collect adds to that error are in
+// its own answer alone, and it writes nothing that a helper reads.
+func TestAHelperReadsTheEmbeddingsOwnErrorWhileTheSearchCollectsIt(t *testing.T) {
+	t.Parallel()
+	embedder := &scriptedEmbedder{queries: map[string]func(context.Context) ([][]float32, error){"sextant": embeddingHangs}}
+	_, _, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder, embedBudget: pastTheRun})
+	embedding := served.startQueryEmbedding(withSearchTrace(t.Context(), newSearchTrace()), searchParameters{text: "sextant"})
+	helper := make(chan error, 1)
+	go func() {
+		_, err := embedding.vectorFor(t.Context())
+		helper <- err
+	}()
+	_, _, collected := embedding.collect(time.Now())
+	read := testwait.Receive(t, "the helper's read of the embedding", helper)
+	if collected == nil || !strings.Contains(collected.Error(), "embedding did not answer before") {
+		t.Errorf("the search collected %v, want an error that says the embedding did not answer in its time", collected)
+	}
+	_, after := embedding.vectorFor(t.Context())
+	for when, err := range map[string]error{"as the search collected it": read, "after the search collected it": after} {
+		if err == nil || strings.Contains(err.Error(), "embedding did not answer") {
+			t.Errorf("a helper that read the embedding %s got %v, want the embedding's own error", when, err)
+		}
 	}
 }
 

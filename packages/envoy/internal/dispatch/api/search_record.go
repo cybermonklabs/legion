@@ -538,7 +538,7 @@ func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
 	if !trace.origin.Valid() {
 		return
 	}
-	if trace.degraded != "" {
+	if trace.degraded != "" && trace.status == searchOutcomeOK {
 		s.searchDegraded.Inc(searchDegradedLabels(trace.degraded, trace.degradedCause)...)
 	}
 	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))

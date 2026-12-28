@@ -2,8 +2,11 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -169,6 +172,7 @@ func TestARelatedCheckHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 
 type betweenTheStagesReads struct {
 	leg   bool
+	after string
 	act   func()
 	armed atomic.Bool
 	once  sync.Once
@@ -180,6 +184,9 @@ type relatedMatchKey struct{}
 func (h *betweenTheStagesReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	if !h.armed.Load() {
 		return ctx
+	}
+	if h.after != "" {
+		return context.WithValue(ctx, relatedMatchKey{}, data.SQL == h.after)
 	}
 	switch data.SQL {
 	case relatedKeywordMatchesQuery:
@@ -319,4 +326,47 @@ func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T)
 				path, brokerTestPerson, privateTestProject, ids, offered)
 		}
 	})
+}
+
+// A related ask carries the state that the snapshot which found it held (relatedSearch): once the
+// check has found the ask, the ask is answered and the reader loses PRIV, and the check still says
+// open. The owner's check after that says answered, the control that the answer was written.
+func TestARelatedAskCarriesTheStateOfTheSnapshotThatFoundIt(t *testing.T) {
+	t.Parallel()
+	hook := &betweenTheStagesReads{after: relatedKeywordQuery, acted: make(chan struct{})}
+	rig := newPrivateProjectRig(t, testServerOptions{tracer: hook, clock: clocktest.Held()})
+	seedSnapshotReader(t, rig.database)
+	ask := createSearchAsk(t, rig.handler, rig.issue(t, privateTestProject, "Storage planning", nil),
+		"Which zeppelin hangar holds the airships?", "North", "South")
+	var actErr error
+	hook.act = func() {
+		answered := rig.asPerson(t, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"text": "The north one."})
+		if answered.Code != http.StatusOK {
+			actErr = fmt.Errorf("answer the ask: %d %s", answered.Code, answered.Body.String())
+			return
+		}
+		actErr = takeProject(rig.database, rig.deps.Events, privateTestProject)
+	}
+	awaitQuietDatabase(t, rig.database, false)
+	path := "/api/v1/projects/" + privateTestProject + "/related"
+	body := map[string]any{"title": "Zeppelin hangar", "keywords_only": true}
+	stateOf := func(what string, response *httptest.ResponseRecorder) string {
+		t.Helper()
+		related := decodeBody[displaymodel.Suggestions](t, wantStatus(t, what, response, http.StatusOK)).Related
+		at := slices.IndexFunc(related, func(offer displaymodel.WriteSuggestion) bool { return offer.ID == ask })
+		if at < 0 || related[at].Ask == nil {
+			t.Fatalf("%s offers %+v, want the ask %s with its state", what, related, ask)
+		}
+		return related[at].Ask.State
+	}
+
+	hook.armed.Store(true)
+	response := rig.serve(withPerson(brokerRequest(t, http.MethodPost, path, body, "", ""), snapshotReader))
+	hook.requireActed(t, path+" as "+snapshotReader, &actErr)
+	if state := stateOf(path+" as "+snapshotReader, response); state != "open" {
+		t.Errorf("the ask answered after the check found it carries the state %q, want open, the state of the snapshot that found it", state)
+	}
+	if state := stateOf("control: "+path+" as "+brokerTestPerson, rig.asPerson(t, http.MethodPost, path, body)); state != "answered" {
+		t.Fatalf("control: the ask carries the state %q to %s, want answered", state, brokerTestPerson)
+	}
 }

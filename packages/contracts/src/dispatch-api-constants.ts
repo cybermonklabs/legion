@@ -493,9 +493,10 @@ export const REFERENCE_TARGETS_MAX = 256;
  * answer of a `POST` related route), and a near copy that a create's `title_matches` or
  * `likely_duplicate` or a `409 POSSIBLE_DUPLICATE`'s candidates name, whose message then names the
  * first near copy it keeps, or none, or that the `near_copy_check` note of a create let in
- * unchecked names, which then names no issue. Every other byte, a stored refusal's included, is
- * replayed as it was kept. A write without the header is run as it always was, with no replay (the
- * IETF `Idempotency-Key` draft; Google AIP-155).
+ * unchecked names, which then names no issue. It leaves them out before it looks for a delete, so
+ * the delete of an item its caller may no longer read ends nothing. Every other byte, a stored
+ * refusal's included, is replayed as it was kept. A write without the header is run as it always
+ * was, with no replay (the IETF `Idempotency-Key` draft; Google AIP-155).
  */
 export const IDEMPOTENCY_KEY_HEADER = "Idempotency-Key";
 
@@ -752,7 +753,7 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
-/** `SearchResponse.degraded` when a search of the present ran its meaning half without one of its
+/** `SearchResponse.degraded` when a search ran its meaning half without one of its
  *  slices: a document or comment slice whose project's graph was missing or not yet read into
  *  memory, a slice whose walk outran its share of the search's time, a reach read that failed, or
  *  a graph that a rebuild swapped in while the search ran. The search record's `degraded_cause`

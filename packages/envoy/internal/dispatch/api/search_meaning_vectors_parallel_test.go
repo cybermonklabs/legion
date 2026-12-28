@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -367,21 +368,42 @@ func TestMeaningQueueStopWaitsForItsHelpers(t *testing.T) {
 	}
 }
 
+type refusingMeaningConn struct{ err error }
+
+func (c refusingMeaningConn) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	return pgconn.CommandTag{}, c.err
+}
+
+func (c refusingMeaningConn) Query(context.Context, string, ...any) (pgx.Rows, error) {
+	return nil, c.err
+}
+
+func (c refusingMeaningConn) QueryRow(context.Context, string, ...any) pgx.Row {
+	return errorRow{c.err}
+}
+
+func (c refusingMeaningConn) SendBatch(context.Context, *pgx.Batch) pgx.BatchResults {
+	return errorBatch{c.err}
+}
+
 func testColdBudgetDropRecordsTheFullCountAndABoundedSample(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	seedExec(t, database, "the dropped items' projects", `insert into projects (key, name, default_assignee)
+		select 'DROP' || lpad(n::text, 6, '0'), 'Dropped ' || n, 'alice' from generate_series(0, 12) n`)
 	fake := clocktest.New(time.Now())
 	parameters := searchParameters{text: "cold queue", limit: searchDefaultLimit, clock: fake, viewer: everyProjectViewer}
 	q := served.newMeaningQueue(parameters, []*meaningVectorArmKind{meaningVectorIssueArm, meaningVectorAskArm, meaningVectorMessageArm},
 		nil, fake.Now().Add(time.Minute), "", nil)
 	q.started = fake.Now()
 	fake.Advance(time.Second + time.Nanosecond)
+	refusing := refusingMeaningConn{errors.New("the item was sent, want it dropped")}
 	var dropped [][2]string
 	for index := range 13 {
 		arm := q.arms[index%len(q.arms)]
 		project := fmt.Sprintf("DROP%06d", index)
 		dropped = append(dropped, [2]string{arm.kind, project})
 		item := &meaningItem{kind: meaningWalkItem, arm: arm, project: project, cold: true}
-		answer, err := q.runItem(t.Context(), nil, &meaningConnState{role: meaningConn0}, item)
+		answer, err := q.runItem(t.Context(), refusing, &meaningConnState{role: meaningConn0}, item)
 		q.running++
 		if stop := q.settle(t.Context(), meaningConn0, item, answer, err); stop {
 			t.Fatalf("dropping cold item %v ended the queue: %v", dropped[index], err)
