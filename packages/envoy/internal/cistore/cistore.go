@@ -1112,10 +1112,8 @@ func (r HeadRecord) ShortReruns(verdictApp string) map[string]string {
 		return nil
 	}
 	runs := map[string]string{}
-	for _, gap := range suiteGaps(r.state, verdictApp) {
-		if gap.reason == heldSuiteShort && gap.attempt > 1 {
-			runs[gap.suite] = r.state.SuiteFacts[gap.suite].RunID
-		}
+	for _, suite := range shortReruns(suiteGaps(r.state, verdictApp)) {
+		runs[suite] = r.state.SuiteFacts[suite].RunID
 	}
 	return runs
 }
