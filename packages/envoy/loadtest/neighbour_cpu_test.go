@@ -115,7 +115,7 @@ func neighbourCPUTestRun(t *testing.T, edit func(run *neighbourFile)) string {
 				Scheduled: brokerSent, Sent: brokerSent, ServerCalls: &calls, ServerMeanMs: &mean5, ProductionBlocks: 100, ServerMeanBlocks: 110}}},
 			{Name: "legion_infra", TestDatabase: "loadtest_neighbour_legion_infra", Group: neighbourGroupDaemons, Source: neighbourSourceOwn,
 				SourceWhy: "its own statements hold 0.737 of its work", OwnMixWorkShare: 0.737, Factor: &factor, CPUTarget: infraCPU, BufferCacheTarget: infraBuffer,
-				ProductionBytes: 2 << 20, RunBytes: claimsRun, Relations: []neighbourRelationRun{{Name: "claims", Kind: "table", ProductionBytes: 2 << 20, RunBytes: &claimsRun}},
+				ProductionBytes: 2 << 20, RunBytes: claimsRun, Relations: []neighbourRelationRun{{Name: "claims", Kind: "table", ProductionBytes: 2 << 20, RunBytes: &claimsRun, Rows: 40, Churn: 12.5}},
 				Statements: []neighbourStatementRun{{Hash: "s1", Text: "select token from claims where project = $1", Origin: neighbourSourceOwn, Share: 1,
 					ProfileCalls: production, ProductionMeanMs: productionMean, Scheduled: sent, Sent: sent, ServerCalls: &s1Calls, ServerMeanMs: &mean10,
 					ProductionBlocks: 100, ServerMeanBlocks: 130},
@@ -337,6 +337,44 @@ func TestNeighbourCPUJudgesADatabasesBlocksForEachCall(t *testing.T) {
 	}
 }
 
+// TestADatabaseOfBorrowedStatementsIsNotJudgedByItsLendersBlocks: a database that runs another's
+// statements at 1.3 of the lender's blocks a call is no miss while such databases hold at most 5% of
+// the neighbours' work, and the post says so beside its total; above 5% it is judged as every other.
+func TestADatabaseOfBorrowedStatementsIsNotJudgedByItsLendersBlocks(t *testing.T) {
+	srv := httptest.NewServer(neighbourCPUTestFake(true, 32))
+	t.Cleanup(srv.Close)
+	for _, c := range []struct {
+		source string
+		share  float64
+		judged bool
+	}{
+		{neighbourSourceBorrowed + ":legion_bet_v2", neighbourBorrowedMost, false},
+		{neighbourSourceBorrowed + ":legion_bet_v2", neighbourBorrowedMost + 0.001, true},
+		{neighbourSourceOwn, neighbourBorrowedMost, true},
+	} {
+		path := neighbourCPUTestRun(t, func(run *neighbourFile) {
+			run.Databases[1].Source, run.Sources[1].WorkShare = c.source, c.share
+			run.Databases[1].StatBlocks = &neighbourStatBlocks{MeanBlocks: 82, ReadAt: storedTestHour, Source: "the read login"}
+		})
+		if err := neighbourCPUCommand([]string{"-neighbour", path, "-project", cloudsqlTestProject, "-instance", "example-scratch-calibration", "-api", srv.URL}, cloudsqlTestTokens); err != nil {
+			t.Fatalf("neighbour-cpu: %v", err)
+		}
+		f, _, err := readStepFile[neighbourCPUFile](filepath.Join(filepath.Dir(path), neighbourCPUFileName), "CPU file", "a "+neighbourCPUFileName, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		md, err := os.ReadFile(filepath.Join(filepath.Dir(path), "neighbour-cpu.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		missed := slices.ContainsFunc(f.Misses, func(m string) bool { return strings.HasPrefix(m, "legion_infra: ") })
+		if missed != c.judged || strings.Contains(string(md), "legion_infra is not judged: it runs legion_bet_v2's statements") == c.judged ||
+			strings.Contains(string(md), "a call touched 63.7 blocks; production's 82.0 (pg_stat_statements at "+storedTestHour.Format(time.RFC3339)+", the read login)") == c.judged || !strings.Contains(string(md), "All its block accesses") {
+			t.Errorf("%s with borrowers at %g of the work: misses %q, want legion_infra's blocks judged %t and the post to say the same", c.source, c.share, f.Misses, c.judged)
+		}
+	}
+}
+
 // TestATrialIsNeverCalledAPass: the first minutes of the load on a profile that carries no trial's
 // factors meet every line, and the file and its post still call them a trial and no pass; the same
 // minutes on a profile that carries them, as a shape's run does, are judged.
@@ -490,7 +528,7 @@ func TestNeighbourCPUPostsTheComparisonBesideProductionsFigures(t *testing.T) {
 		{"the ruling on legion_infra's factor", md, "dispatch://EX-1/comment/7"},
 		{"the mix's source and why", section, "its own statements hold 0.737 of its work"},
 		{"its own statements' cover of its work", section, "73.7%"},
-		{"claims' size beside its measured size", section, "| claims | table | 2097152 | 3145728 |"},
+		{"claims' size beside its measured size", section, "| claims | table | 2097152 | 3145728 | 40 | 12.5 |"},
 		{"s1's calls and mean time in minute 7 beside production's", section, "| 7 | 900 | 880 | 8.000 | 10.000 |"},
 	} {
 		if !strings.Contains(c.in, c.want) {

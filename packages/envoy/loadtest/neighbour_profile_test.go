@@ -430,6 +430,25 @@ func TestTheNeighbourProfileTakesTheWholeOfAStatementHeldInPart(t *testing.T) {
 	}
 }
 
+func TestTheNeighbourProfileCarriesProductionsMeanBlocks(t *testing.T) {
+	dir := writeNeighbourTestSeries(t, nil)
+	means := func(db string, blocks float64) string {
+		return neighbourTestFile(t, "stat-blocks.json", fmt.Sprintf(`{%q: {"mean_blocks": %g, "read_at": "2026-12-28T01:45:00Z", "source": "the read login"}}`, db, blocks))
+	}
+	p, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-stat-blocks", means("legion_bet_v2", 82))
+	if err != nil {
+		t.Fatalf("neighbour-profile: %v", err)
+	}
+	if s := profileDatabase(t, p, "legion_bet_v2").StatBlocks; s == nil || s.MeanBlocks != 82 || s.Source != "the read login" || profileDatabase(t, p, "broker").StatBlocks != nil {
+		t.Errorf("legion_bet_v2 carries %+v, want the mean given for it alone", s)
+	}
+	for _, path := range []string{means("legion_none", 82), means("legion_bet_v2", 0)} {
+		if _, _, err := runNeighbourTestProfile(t, dir, storedTestHour, "-stat-blocks", path); err == nil || !strings.Contains(err.Error(), "legion_") {
+			t.Errorf("a mean of no database of the profile, or of 0 blocks, ended with %v, want it refused by name", err)
+		}
+	}
+}
+
 func TestANeighbourMixUnderATenthOfItsWorkTakesTheNextSource(t *testing.T) {
 	dir := writeNeighbourTestSeries(t, func(f *storedTestFixture) {
 		f.files[neighbourSeriesQueryExec] = slices.DeleteFunc(f.files[neighbourSeriesQueryExec], func(s map[string]any) bool {

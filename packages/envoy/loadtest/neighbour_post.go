@@ -67,7 +67,7 @@ func renderNeighbourCalibration(md *markdown, f neighbourCPUFile) {
 	if f.Meets {
 		meets = "yes"
 	}
-	md.line("Meets: %s. Each group's CPU reaches at least its target and at most %.0f%% above it over %s, in the minute its target is at its p95 and in the minute its target is highest, each beside the target in that minute, and each database's blocks for each call come within %.0f%% of production's. "+
+	md.line("Meets: %s. Each group's CPU reaches at least its target and at most %.0f%% above it over %s, in the minute its target is at its p95 and in the minute its target is highest, each beside the target in that minute, and each database's blocks for each call come within %.0f%% of production's, but for one that runs another's statements. "+
 		"A group's block accesses are posted beside their target and not judged: a factor changes how many calls run.\n",
 		meets, 100*neighbourCPUTolerance, span, 100*neighbourBlockTolerance)
 	for _, miss := range f.Misses {
@@ -98,11 +98,31 @@ func renderNeighbourCalibration(md *markdown, f neighbourCPUFile) {
 	}
 
 	md.line("\nEach database's blocks for each call of its reads, ours and production's, each statement weighted in both by the calls this run sent of it; the last column is the share of the work of its reads whose blocks are not known, which both leave out.\n")
-	md.header("Database", "Blocks a call", "Production's", "Of production's", "Work left out")
+	md.header("Database", "Blocks a call", "Production's", "Of production's", "Work left out", fmt.Sprintf("All its block accesses, of %g times production's", f.Multiple))
+	var notJudged []string
 	for _, d := range f.Databases {
-		if b := d.CallBlocks; b != nil {
-			md.row(d.Name, fmt.Sprintf("%.1f", b.Run), fmt.Sprintf("%.1f", b.Production), held(b.OfProduction, b.Within), neighbourPercent(b.LeftOutWorkShare))
+		b := d.CallBlocks
+		if b == nil {
+			continue
 		}
+		of := held(b.OfProduction, b.Within)
+		if b.NotJudged != "" {
+			of = fmt.Sprintf("%.3f (not judged)", b.OfProduction)
+			production := "production's mean was not given"
+			if b.Stat != nil {
+				production = fmt.Sprintf("production's %.1f (pg_stat_statements at %s, %s)", b.Stat.MeanBlocks, b.Stat.ReadAt.Format(time.RFC3339), b.Stat.Source)
+			}
+			notJudged = append(notJudged, fmt.Sprintf("%s is not judged: %s. Over every statement it sent, its writes too, a call touched %.1f blocks; %s.", d.Name, b.NotJudged, b.AllPerCall, production))
+		}
+		var accesses, target float64
+		for m := range d.Disk {
+			accesses += d.Disk[m] + d.BufferCache[m]
+			target += d.DiskTarget[m] + d.BufferCacheTarget[m]
+		}
+		md.row(d.Name, fmt.Sprintf("%.1f", b.Run), fmt.Sprintf("%.1f", b.Production), of, neighbourPercent(b.LeftOutWorkShare), fmt.Sprintf("%.3f", ratio(accesses, target)))
+	}
+	for _, line := range notJudged {
+		md.line("\n%s", mdCell(line))
 	}
 }
 
@@ -124,13 +144,18 @@ func renderNeighbourDatabase(md *markdown, run neighbourFile, d neighbourDatabas
 	}
 
 	md.line("\n### Sizes\n")
-	md.header("Relation", "Kind", "Measured bytes", "Run bytes")
+	md.line("A table that took fewer than %d updates and deletes for each of its rows is made to its size by the width of its rows, every other by dead space among them.\n", neighbourWideChurn)
+	md.header("Relation", "Kind", "Measured bytes", "Run bytes", "Rows", "Updates and deletes a row")
 	for _, r := range d.Relations {
 		got := "-"
 		if r.RunBytes != nil {
 			got = fmt.Sprint(*r.RunBytes)
 		}
-		md.row(mdCell(r.Name), r.Kind, fmt.Sprint(r.ProductionBytes), got)
+		rows, churn := "-", "-"
+		if r.Rows > 0 {
+			rows, churn = fmt.Sprint(r.Rows), fmt.Sprintf("%.1f", r.Churn)
+		}
+		md.row(mdCell(r.Name), r.Kind, fmt.Sprint(r.ProductionBytes), got, rows, churn)
 	}
 
 	md.line("\n### Each minute\n")

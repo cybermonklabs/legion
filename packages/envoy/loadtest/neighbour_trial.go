@@ -72,7 +72,38 @@ type neighbourCallBlocks struct {
 	OfProduction     float64 `json:"of_production"`
 	LeftOutWorkShare float64 `json:"left_out_work_share"`
 	Within           bool    `json:"within"`
+	NotJudged        string  `json:"not_judged,omitempty"`
+	// AllPerCall is the run's mean over every statement it sent, its writes too, as pg_stat_statements
+	// counts production's.
+	AllPerCall float64              `json:"all_statements_per_call,omitempty"`
+	Stat       *neighbourStatBlocks `json:"production_stat,omitempty"`
 }
+
+// spareBorrowers leaves a database that runs another's statements out of the judgement of blocks a
+// call: production's records hold what those statements touch in the lender alone.
+func (f *neighbourCPUFile) spareBorrowers(run neighbourFile) {
+	i := slices.IndexFunc(run.Sources, func(s neighbourSourceShare) bool { return s.Source == neighbourSourceBorrowed })
+	if i < 0 || run.Sources[i].WorkShare > neighbourBorrowedMost {
+		return
+	}
+	for j, d := range run.Databases {
+		b := f.Databases[j].CallBlocks
+		if lender, ok := strings.CutPrefix(d.Source, neighbourSourceBorrowed+":"); ok && b != nil {
+			var blocks, calls float64
+			for _, s := range d.Statements {
+				if s.ServerCalls != nil {
+					n := s.ServerCalls.sum()
+					blocks, calls = blocks+n*s.ServerMeanBlocks, calls+n
+				}
+			}
+			b.AllPerCall, b.Stat = ratio(blocks, calls), d.StatBlocks
+			b.NotJudged = fmt.Sprintf("it runs %s's statements, since production's records hold too few of its own, and what a call of them touches there says nothing of it; the databases that do so hold %s of the neighbours' work, at most %s",
+				lender, neighbourPercent(run.Sources[i].WorkShare), neighbourPercent(neighbourBorrowedMost))
+		}
+	}
+}
+
+func (b neighbourCallBlocks) outside() bool { return !b.Within && b.NotJudged == "" }
 
 func neighbourCallBlocksOf(d neighbourDatabaseRun) *neighbourCallBlocks {
 	var b neighbourCallBlocks
@@ -118,7 +149,10 @@ func (b neighbourCallBlocks) String() string {
 		return "its blocks for each call are not known: no read statement of it ran whose blocks both the run's server and production's series give"
 	}
 	outside := ""
-	if !b.Within {
+	switch {
+	case b.NotJudged != "":
+		outside = " and not judged (" + b.NotJudged + ")"
+	case !b.Within:
 		outside = fmt.Sprintf(", over %.0f%% from it", 100*neighbourBlockTolerance)
 	}
 	return fmt.Sprintf("%.1f blocks a call, %.3f of production's %.1f for the same calls%s, %s of its reads' work left out",
@@ -335,7 +369,7 @@ func (t neighbourTrial) stop() string {
 	}
 	var outside []string
 	for _, d := range t.Databases {
-		if !d.Blocks.Within {
+		if d.Blocks.outside() {
 			outside = append(outside, d.Name+": "+d.Blocks.String())
 		}
 	}

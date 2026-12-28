@@ -84,6 +84,9 @@ A database's factor is (1.05 × T − W) / (C − W), and at least 0: T is its C
 T, C and W are taken over the same minutes: the trial's from the first one from which on every minute reads at most 1% of the neighbour databases' blocks from disk, all of them together, since production's single databases read far more than that from disk in some minutes.
 Fewer than 5 such minutes stop the calibration before its hour, and so does a database whose blocks for each call are over 25% from production's or not known.
 A database's blocks for each call are those of its reads that ran, ours (`server_mean_blocks`) and production's (`production_mean_blocks`), each statement weighted in both by the calls the run sent of it, so that they compare what a call reads and not the mix.
+A database that runs another's statements is not judged by them, since production's records hold what they touch in the lender alone: the post says so beside its total of block accesses.
+Above 5% of the neighbours' work, such databases together are judged as every other.
+`neighbour-profile -stat-blocks` takes production's mean blocks a call of such a database, from its `pg_stat_statements`, and the post sets the run's mean over every statement beside it.
 A statement whose blocks one side does not give stays out of both, and the file gives the share of the work that leaves out (`call_blocks` in `neighbour-cpu.json`).
 A group's total of blocks is posted beside production's and not judged, since a factor changes how many calls run.
 A factor below 0.65 or above 1.6 of a database with a tenth or more of the neighbours' work writes no profile until `-factor-ruling DATABASE=REFERENCE` names INFRA-7170's architect's ruling, which the profile records.

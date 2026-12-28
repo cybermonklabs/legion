@@ -328,7 +328,7 @@ func openNeighbourDriven(ctx context.Context, opt neighbourDriveOptions, db neig
 	}
 	for _, r := range db.Relations {
 		d.run.ProductionBytes += r.Bytes
-		rr := neighbourRelationRun{Name: r.Name, Kind: r.Kind, ProductionBytes: r.Bytes}
+		rr := neighbourRelationRun{Name: r.Name, Kind: r.Kind, ProductionBytes: r.Bytes, Rows: r.Rows, Churn: r.Churn}
 		size := "pg_table_size"
 		if r.Kind == "index" {
 			size = "pg_relation_size"

@@ -196,6 +196,7 @@ type neighbourDatabaseRun struct {
 	Source            string                  `json:"source"`
 	SourceWhy         string                  `json:"source_why"`
 	OwnMixWorkShare   float64                 `json:"own_mix_work_share"`
+	StatBlocks        *neighbourStatBlocks    `json:"stat_blocks,omitempty"`
 	Gaps              []string                `json:"gaps,omitempty"`
 	Factor            *neighbourMinutes       `json:"factor,omitempty"`
 	CPUTarget         neighbourMinutes        `json:"cpu_target_s_per_s"`
@@ -236,10 +237,12 @@ func (d *neighbourDatabaseRun) countWrite(op string, s neighbourStatementRun) {
 }
 
 type neighbourRelationRun struct {
-	Name            string `json:"name"`
-	Kind            string `json:"kind"`
-	ProductionBytes int64  `json:"production_bytes"`
-	RunBytes        *int64 `json:"run_bytes"`
+	Name            string  `json:"name"`
+	Kind            string  `json:"kind"`
+	ProductionBytes int64   `json:"production_bytes"`
+	RunBytes        *int64  `json:"run_bytes"`
+	Rows            int64   `json:"rows,omitempty"`
+	Churn           float64 `json:"churn,omitempty"`
 }
 
 type neighbourStatementRun struct {

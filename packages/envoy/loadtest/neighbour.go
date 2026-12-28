@@ -25,6 +25,9 @@ var neighbourGroups = []string{neighbourGroupBroker, neighbourGroupDaemons}
 const (
 	neighbourCPUTolerance   = 0.10
 	neighbourBlockTolerance = 0.25
+	// neighbourBorrowedMost is the most of the neighbours' work that databases running another's
+	// statements may hold together and stay out of the blocks a call is judged by.
+	neighbourBorrowedMost = 0.05
 )
 
 const neighbourMinuteSentFloor = 0.95
@@ -175,7 +178,7 @@ func (m neighbourMinutes) scaled(f float64) neighbourMinutes {
 
 func neighbourDatabaseRunOf(db neighbourDatabase, inst neighbourInstance) neighbourDatabaseRun {
 	d := neighbourDatabaseRun{Name: db.Name, TestDatabase: neighbourTestDatabase(db.Name), Group: db.Group, Source: db.Source, SourceWhy: db.SourceWhy,
-		OwnMixWorkShare: db.OwnMixWorkShare, Gaps: db.Gaps, DiskTarget: db.Target.Disk.scaled(1.0 / 60), BufferCacheTarget: db.Target.BufferCache.scaled(1.0 / 60)}
+		OwnMixWorkShare: db.OwnMixWorkShare, StatBlocks: db.StatBlocks, Gaps: db.Gaps, DiskTarget: db.Target.Disk.scaled(1.0 / 60), BufferCacheTarget: db.Target.BufferCache.scaled(1.0 / 60)}
 	if db.Mix != nil {
 		factor := db.Mix.Factor
 		d.Factor = &factor
@@ -286,9 +289,18 @@ type neighbourDatabase struct {
 	Writes          *neighbourWrites        `json:"writes,omitempty"`
 	SizeSource      string                  `json:"size_source"`
 	Relations       []neighbourRelation     `json:"relations"`
+	StatBlocks      *neighbourStatBlocks    `json:"stat_blocks,omitempty"`
 	Held            string                  `json:"held,omitempty"`
 	Distribution    neighbourDistribution   `json:"distribution"`
 	Gaps            []string                `json:"gaps,omitempty"`
+}
+
+// neighbourStatBlocks is what a call of a database touches on average in production by its
+// pg_stat_statements, which counts every statement, those whose text no record holds too.
+type neighbourStatBlocks struct {
+	MeanBlocks float64   `json:"mean_blocks"`
+	ReadAt     time.Time `json:"read_at"`
+	Source     string    `json:"source"`
 }
 
 type neighbourIdleSeries struct {

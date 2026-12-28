@@ -24,6 +24,23 @@ const neighbourSizesRule = "each table's, partitioned table's and materialized v
 
 const neighbourSeedSizesRule = "the dry run's -seed-sizes, with no catalog snapshot pair: a database they hold takes their sizes, every other none"
 
+func readNeighbourStatBlocks(path string) (map[string]neighbourStatBlocks, error) {
+	out := map[string]neighbourStatBlocks{}
+	b, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(b, &out)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("-stat-blocks: %w", err)
+	}
+	for db, s := range out {
+		if s.MeanBlocks <= 0 || s.ReadAt.IsZero() || s.Source == "" {
+			return nil, fmt.Errorf("-stat-blocks %s gives %s no mean_blocks above 0, no read_at or no source", path, db)
+		}
+	}
+	return out, nil
+}
+
 func readNeighbourSeedSizes(path string) (map[string][]neighbourRelation, error) {
 	out := map[string][]neighbourRelation{}
 	f, err := os.Open(path)
@@ -130,7 +147,7 @@ func (d neighbourDistributions) of(database string) neighbourDistribution {
 }
 
 func runNeighbourProfile(args []string) error {
-	fs := newCommandFlagSet("neighbour-profile", "-series <dir> -hour <time> ((-catalog-snapshots <dir> | -seed-sizes <file>) -out <file> | -check <profile>) [-trial <file> [-factor-ruling <database>=<reference>]...] [flags]",
+	fs := newCommandFlagSet("neighbour-profile", "-series <dir> -hour <time> ((-catalog-snapshots <dir> | -seed-sizes <file>) -out <file> | -check <profile>) [-trial <file> [-factor-ruling <database>=<reference>]...] [-stat-blocks <file>] [flags]",
 		`Reads, from the stored Cloud Monitoring pages in -series (one .jsonl file of raw timeSeries.list
 pages per metric and fetch.json, as read in the issue pod), and from no database and no live read,
 the replayed hour -hour of production's instance, and from -catalog-snapshots the catalog snapshot
@@ -245,6 +262,7 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 	seedSizesPath := fs.String("seed-sizes", "", "a dry run's sizes, CSV database,relation,kind,bytes: alone, every database's; beside a pair, a held database's: one the pair names as not readable, except one that is idle and not readable for want of CONNECT (no_connect)")
 	sourcesPath := fs.String("sources", "", "CSV database,source naming a database's source where the stand-in rule's does not stand")
 	textsPath := fs.String("statement-texts", "", "a JSON object of whole statement texts by query hash, for those Query Insights holds the first 4,500 bytes of alone, which no server runs")
+	statBlocksPath := fs.String("stat-blocks", "", "a JSON object of production's mean blocks a call by database, each as mean_blocks, read_at and source, from its pg_stat_statements: posted beside the run's for a database that runs another's statements, whose blocks are not judged")
 	trialPath := fs.String("trial", "", "the "+neighbourCPUFileName+" of a calibration's trial of this profile made without it, from which each database's reads take their factor")
 	rulings := neighbourRulings{}
 	fs.Var(rulings, "factor-ruling", "with -trial, the reference to INFRA-7170's architect's ruling on a database's factor outside "+
@@ -293,6 +311,11 @@ loadgen neighbour-schema, neighbour-seed and neighbour-drive read the profile.`)
 		}
 		if err != nil {
 			return fmt.Errorf("-statement-texts: %w", err)
+		}
+	}
+	if *statBlocksPath != "" {
+		if in.statBlocks, err = readNeighbourStatBlocks(*statBlocksPath); err != nil {
+			return err
 		}
 	}
 	if *seedSizesPath != "" {
@@ -452,6 +475,7 @@ type neighbourProfileInputs struct {
 	sources       map[string]string
 	distributions neighbourDistributions
 	wholeTexts    map[string]string
+	statBlocks    map[string]neighbourStatBlocks
 }
 
 type neighbourStored struct {
@@ -760,6 +784,9 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 		kind, lender, _ := strings.Cut(source, ":")
 		d := neighbourDatabase{Name: db, Group: neighbourGroupOf(db, in.dispatchDB), Schema: fact.schema, Source: source, SourceWhy: why, Load: kind != neighbourSourceIdle,
 			ReplayedSeries: f.replayed[db], OwnMixWorkShare: fact.ownShare, Distribution: in.distributions.of(db)}
+		if s, ok := in.statBlocks[db]; ok {
+			d.StatBlocks = &s
+		}
 		if kind == neighbourSourceIdle {
 			d.IdleSeries = &neighbourIdleSeries{Transactions: f.transactions[db], Statements: f.statements[db], Disk: f.disk[db], BufferCache: f.bufferCache[db]}
 		} else {
@@ -800,6 +827,11 @@ func computeNeighbourProfile(in neighbourProfileInputs) (neighbourProfile, error
 		d.SizeSource, d.Relations, d.Gaps, d.Held = neighbourRelationsOf(db, fact.idle, in, d.Gaps)
 		dbsBySource[kind] = append(dbsBySource[kind], db)
 		p.Databases = append(p.Databases, d)
+	}
+	for db := range in.statBlocks {
+		if !slices.ContainsFunc(p.Databases, func(d neighbourDatabase) bool { return d.Name == db }) {
+			return neighbourProfile{}, fmt.Errorf("-stat-blocks names %s, which the profile does not hold", db)
+		}
 	}
 	for _, kind := range []string{neighbourSourceOwn, neighbourSourceBorrowed, neighbourSourceFitted, neighbourSourceIdle} {
 		p.Sources = append(p.Sources, neighbourSourceShare{Source: kind, WorkShare: ratio(workBySource[kind], workAll), Databases: dbsBySource[kind]})

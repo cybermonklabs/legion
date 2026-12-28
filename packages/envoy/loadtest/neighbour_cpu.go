@@ -361,6 +361,7 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 		w.CPU, w.Disk, w.BufferCache = readingOf(d.TestDatabase)
 		f.Databases = append(f.Databases, w)
 	}
+	f.spareBorrowers(run)
 	f.Sources = run.Sources
 	for _, target := range run.Groups {
 		g := neighbourCPUGroup{Name: target.Name, CPUTarget: target.CPUTarget, DiskTarget: target.DiskTarget, BufferCacheTarget: target.BufferCacheTarget}
@@ -381,7 +382,7 @@ func readNeighbourCPU(ctx context.Context, api string, tokens oauth2.TokenSource
 		f.Groups = append(f.Groups, g)
 	}
 	for _, d := range f.Databases {
-		if d.CallBlocks != nil && !d.CallBlocks.Within {
+		if d.CallBlocks != nil && d.CallBlocks.outside() {
 			f.Misses = append(f.Misses, fmt.Sprintf("%s: %s", d.Name, d.CallBlocks))
 		}
 	}
