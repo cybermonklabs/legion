@@ -71,10 +71,12 @@ func (e *unsettledEntry) empty() bool {
 
 // unsettledRequests counts, for each window, the requests the repair sent whose cost the window's
 // count has not shown. Each is one request GitHub may have charged with no answer to say so, and
-// the repair counts it against what the window leaves until the window resets.
+// the repair counts it against what the window leaves until the window resets. ended counts, for
+// each window, the requests of the repair that have ended, for as long as the process runs.
 type unsettledRequests struct {
-	mu   sync.Mutex
-	open map[unsettledKey]*unsettledEntry
+	mu    sync.Mutex
+	open  map[unsettledKey]*unsettledEntry
+	ended map[unsettledKey]uint64
 }
 
 func (u *unsettledRequests) entry(key unsettledKey) *unsettledEntry {
@@ -165,17 +167,32 @@ func (e *unsettledEntry) see(used int, reset time.Time) {
 	e.taken = max(e.taken, used)
 }
 
+// ends answers how many requests of key's window have ended. A check reads it before it reads the
+// window, so admit can count each request that ended after that read: its rise need not be in the
+// window the check read.
+func (u *unsettledRequests) ends(key unsettledKey) uint64 {
+	if u == nil {
+		return 0
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.ended[key]
+}
+
 // admit tells the ledger window w of key, as seen does, and admits one more request of the
-// repair's unless w's used count, the requests whose cost it has not shown and those in flight
-// reach the ceiling the repair stops at. It counts an admitted request in flight before it
+// repair's unless w's used count, the requests whose cost it has not shown, those in flight, and
+// those that ended since the check read ends (since) reach the ceiling the repair stops at. A
+// request that ended after that read may have left the in-flight count with its rise newer than
+// w, so it counts once here; one whose cost the ledger also holds counts twice for that moment,
+// which can stop the pass one request early. It counts an admitted request in flight before it
 // unlocks: the ledger is the step's, so every owner group whose repositories one installation
 // signs checks and charges the one count, and no two of them both send the request that fills it.
-func (u *unsettledRequests) admit(key unsettledKey, w githubrate.Window, now time.Time) bool {
+func (u *unsettledRequests) admit(key unsettledKey, w githubrate.Window, since uint64, now time.Time) bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	e := u.entry(key)
 	e.see(w.Used, w.Reset)
-	if atCeiling(w, e.count+int64(e.pending), now) {
+	if atCeiling(w, e.count+int64(e.pending)+int64(u.ended[key]-since), now) {
 		if e.empty() {
 			delete(u.open, key)
 		}
@@ -245,6 +262,10 @@ func (u *unsettledRequests) end(key unsettledKey) {
 	defer u.mu.Unlock()
 	e := u.entry(key)
 	e.pending = max(e.pending-1, 0)
+	if u.ended == nil {
+		u.ended = map[unsettledKey]uint64{}
+	}
+	u.ended[key]++
 	if e.empty() {
 		delete(u.open, key)
 	}
@@ -361,6 +382,8 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 		r.last = now
 		return func(bool, githubrate.WindowSample) {}, nil
 	}
+	// The requests that end from here on count in admit: a window read below can predate their rises.
+	since := r.unsettled.ends(key)
 	var reading quotaReading
 	if r.readQuota != nil {
 		var err error
@@ -382,7 +405,7 @@ func (r *installationReads) permit(ctx context.Context, attempt githubapp.Reques
 		// Another worker can stop the installation while this one reads the window.
 		return nil, errInstallationStopped
 	}
-	if !r.unsettled.admit(key, w, now) {
+	if !r.unsettled.admit(key, w, since, now) {
 		r.stopped.Store(true)
 		return nil, errAtCeiling
 	}
