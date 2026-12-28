@@ -247,7 +247,13 @@ _CORE = "//packages/daemon/internal/core/agentsession"
             "TestHungExecutorDoesNotBlockTheLoop",
             "a hung executor blocked the session loop",
         ),
-        ("allow-uid0-tool-user", _HARNESS + "toolwrap", "legion_harness_config", "TestHarnessToolUserRefusesRoot", "a uid-0 tool user was accepted"),
+        (
+            "allow-uid0-tool-user",
+            _HARNESS + "toolwrap",
+            "legion_harness_config",
+            "TestHarnessToolUserRefusesRoot",
+            "a uid-0 tool user was accepted",
+        ),
         (
             "allow-root-group-tool-user",
             _HARNESS + "toolwrap",
