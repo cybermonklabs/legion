@@ -91,15 +91,24 @@ test("a spent share of comparisons reads as the reason nothing is compared", () 
   );
 });
 
-test("a pull request, branch or commit GitHub does not have reads as words of its own", () => {
-  const unreadable = render("repository_unreadable");
-  const texts = (["pull_request_or_branch_not_found", "commit_not_found"] as const).map((reason) => {
-    const text = render(reason);
-    expect(text).toContain("Compared with nothing: ");
-    expect(text).toContain("Where that commit stands is not known: ");
-    expect(text).not.toContain(reason);
-    expect(text).not.toEqual(unreadable);
-    return text;
-  });
-  expect(texts[0]).not.toEqual(texts[1]);
+test("a pull request or branch GitHub does not have reads as GitHub's answer that it has none", () => {
+  const text = render("pull_request_or_branch_not_found");
+
+  expect(text).toContain(
+    "Compared with nothing: GitHub says the repository has no pull request or branch that the answer rests on."
+  );
+  expect(text).toContain(
+    "Where that commit stands is not known: GitHub says the repository has no pull request or branch that the answer rests on."
+  );
+});
+
+test("a commit GitHub does not have reads as GitHub's answer that it lacks the commit", () => {
+  const text = render("commit_not_found");
+
+  expect(text).toContain(
+    "Compared with nothing: GitHub says the repository does not have a commit that the answer compares, or it is not pushed yet."
+  );
+  expect(text).toContain(
+    "Where that commit stands is not known: GitHub says the repository does not have a commit that the answer compares, or it is not pushed yet."
+  );
 });

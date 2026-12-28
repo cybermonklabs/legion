@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -24,6 +26,7 @@ type historyPull struct {
 	number        int
 	title, body   string
 	baseRef, base string
+	compareTotal  int
 	commits       []historyCommit
 }
 
@@ -82,7 +85,7 @@ const comparePerPage = 250
 
 func (p *historyPull) comparison(page int) ([]byte, bool) {
 	from, to := min((page-1)*comparePerPage, len(p.commits)), min(page*comparePerPage, len(p.commits))
-	encoded, err := json.Marshal(map[string]any{"status": "ahead", "total_commits": len(p.commits), "commits": historyEntries(p.commits[from:to])})
+	encoded, err := json.Marshal(map[string]any{"status": "ahead", "total_commits": max(len(p.commits), p.compareTotal), "commits": historyEntries(p.commits[from:to])})
 	if err != nil {
 		panic(err)
 	}
@@ -371,10 +374,101 @@ func reconcileUntil(t *testing.T, deps Deps, database *store.Store, what string,
 
 var pastHeadBasis = fmt.Sprintf("pull request 62 at %.7s", pastHeadCommit)
 
-// TestARecordedResultsHistoryReadStopsAtItsDeadline: a result recorded at the head of a pull request
-// of 300 commits Dispatch holds no row of reads it through (readThroughPullRequests), whose
-// comparison GitHub holds past the read-through's GitHub deadline: the record answers once the
-// deadline passes, and leaves the pull request's row incomplete and unread for the reconcile.
+func TestARecordedResultsReadThroughStoresNothingWithACappedHistory(t *testing.T) {
+	t.Parallel()
+	rig := newHistoryRig(t, fixtureAppPEM(t), "CAP", nil)
+	rig.histories.add(
+		longHistory(61, unheadedCommit, 300, trailerAt(10, rig.issue)),
+		longHistory(62, unheadedCommit, 10_000, trailerAt(10, rig.issue)),
+	)
+	rig.histories.name(unheadedCommit, 61, 62)
+	body := resultBody("k1", "pass", unheadedCommit, nil)
+	delete(body, "role")
+	response := recordResult(t, rig.stack.rig.handler, rig.issue, body)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("record k1's pass: status=%d body=%s", response.Code, response.Body.String())
+	}
+	asked := rig.histories.snapshot()
+	if asked[historyRoute(parityCompare, 61)] == 0 || asked[historyRoute(parityPull, 62)] != 1 {
+		t.Fatalf("want the whole comparison and one capped count, asked %v", asked)
+	}
+	wantCutReadThroughUnread(t, rig, "cap of 10000", 61, 62)
+}
+
+func TestACommitPullsRepairLeavesCutHistoryUnread(t *testing.T) {
+	t.Parallel()
+	for _, scenario := range []struct {
+		name         string
+		count        int
+		compareTotal int
+		wantCompare  int
+		cause        string
+	}{
+		{name: "GitHub count cap", count: 10_000, cause: "cap of 10000"},
+		{name: "comparison page limit", count: 300, compareTotal: 10_001, wantCompare: 1, cause: "within 40 pages"},
+		{name: "open pull request with inconsistent counts", count: 300, compareTotal: 301, wantCompare: 1, cause: "comparison counts another number"},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newHistoryRig(t, fixtureAppPEM(t), "CUT", nil)
+			pull := longHistory(62, unheadedCommit, scenario.count, trailerAt(10, rig.issue))
+			pull.compareTotal = scenario.compareTotal
+			rig.histories.add(pull)
+			rig.histories.name(unheadedCommit, 62)
+
+			fact := delivery.MissingFact{Kind: delivery.FactCommitPulls, Repo: parityRepo, Commit: unheadedCommit}
+			const originalFailure = "the first read failed"
+			pool := rig.stack.rig.database.Pool
+			if err := delivery.StoreUnread(t.Context(), pool, fact, delivery.UnreadReadFailed, "the first read", errors.New(originalFailure)); err != nil {
+				t.Fatal(err)
+			}
+			before := len(rig.stack.counter.Requests())
+			err := rig.served.factReads().Resolve(t.Context(), fact)
+			if err == nil || errors.Is(err, delivery.ErrFactRefused) || !strings.Contains(err.Error(), scenario.cause) {
+				t.Errorf("repair answered %v, want a failed read naming %q", err, scenario.cause)
+			}
+			asked := rig.histories.snapshot()
+			got := [4]int{asked[pullsKey(parityRepo, unheadedCommit)], asked[historyRoute(parityPullCommits, 62)],
+				asked[historyRoute(parityPull, 62)], asked[historyRoute(parityCompare, 62)]}
+			want := [4]int{1, 3, 1, scenario.wantCompare}
+			if got != want {
+				t.Errorf("repair's listing, list pages, count, comparison pages = %v, want %v", got, want)
+			}
+			t.Logf("one repair of a commit's pull requests sent %d GitHub requests (%v)", len(rig.stack.counter.Requests())-before, asked)
+			wantCutReadThroughUnread(t, rig, originalFailure, 62)
+		})
+	}
+}
+
+func wantCutReadThroughUnread(t *testing.T, rig *historyRig, wantFailure string, numbers ...int32) {
+	t.Helper()
+	var heads []int32
+	var source, reason, failure *string
+	pool := rig.stack.rig.database.Pool
+	if err := pool.QueryRow(t.Context(), `
+		select array(select number from pull_request_heads where lower(repo) = lower($1) and number = any($3) order by number),
+		       source, unread_reason, failure
+		from (select lower($1) as repo, $2 as sha) asked
+		left join commit_pull_coverage using (repo, sha)
+	`, parityRepo, unheadedCommit, numbers).Scan(&heads, &source, &reason, &failure); err != nil {
+		t.Fatalf("read the head rows and commit pull coverage: %v", err)
+	}
+	if len(heads) != 0 {
+		t.Errorf("cut read-through stored head rows %v, want none", heads)
+	}
+	if source != nil {
+		t.Errorf("cut read-through stored commit pull coverage %q, want unread", *source)
+	}
+	if reason == nil || *reason != "read_failed" {
+		t.Errorf("cut read-through did not mark commit pull coverage as read_failed")
+	}
+	if failure == nil || !strings.Contains(*failure, wantFailure) {
+		t.Errorf("cut read-through did not preserve the failure %q", wantFailure)
+	}
+}
+
+// TestARecordedResultsHistoryReadStopsAtItsDeadline holds a comparison past the
+// POST read-through's deadline. The result is recorded and the cut leaves an unread fact.
 func TestARecordedResultsHistoryReadStopsAtItsDeadline(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(historyClockStart)
@@ -397,9 +491,7 @@ func TestARecordedResultsHistoryReadStopsAtItsDeadline(t *testing.T) {
 	if response := testwait.Receive(t, "the record's answer", recorded); response.Code != http.StatusCreated {
 		t.Fatalf("record k1's pass: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if row := readStoredHistoryRow(t, rig.stack.rig.database, 62); row.complete || row.checked {
-		t.Errorf("the read-through stored #62 %s, want it incomplete and unread, for the reconcile to read whole", row)
-	}
+	wantCutReadThroughUnread(t, rig, "stopped at its deadline", 62)
 }
 
 // TestARecordedResultsReadThroughAsksItsComparisonOnePageAtATime: a result recorded at the head of a

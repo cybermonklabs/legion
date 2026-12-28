@@ -554,3 +554,53 @@ func TestSettleIsNotCompleteWhenAReadFailed(t *testing.T) {
 	coldCause(t, read, causeWant{dependency: "a commit's pull requests",
 		fields: map[string]any{"repo": coldRepo, "commit": commit, "earlier_log_id": settler}})
 }
+
+// A branch GitHub says it does not have, of a repository with no stored tip of it, is read once:
+// a second settle with no event or tip between them holds the refusal and sends no read.
+func TestASecondSettleDoesNotRepeatABranchRefusalWithNoStoredTip(t *testing.T) {
+	rig := newColdRig(t)
+	c := seedColdCase(t, coldFixture{rig: rig, repo: coldRepo, afterMerge: true})
+	ctx, pool := t.Context(), rig.database.Pool
+	if err := delivery.RecordDefaultBranch(ctx, pool, coldRepo, coldBranch, databaseNow(t, pool), "pull_request"); err != nil {
+		t.Fatal(err)
+	}
+	x := rig.github.stray(coldRepo)
+	rig.recordKeyless(t, c.b, "k5", x)
+	var tips int
+	if err := pool.QueryRow(ctx, `select count(*) from branch_tips where repo = $1 and branch = $2`, coldRepo, coldBranch).Scan(&tips); err != nil {
+		t.Fatal(err)
+	}
+	if tips != 0 {
+		t.Fatalf("fixture already recorded %d tips of %s; this case needs no tip", tips, coldBranch)
+	}
+	path := "/repos/" + coldRepo + "/git/ref/heads/" + coldBranch
+	rig.github.mu.Lock()
+	rig.github.probePath = path
+	rig.github.mu.Unlock()
+	facts := coldFactsOf(rig.server(t, nil))
+	settle := func(want int) {
+		t.Helper()
+		mark := rig.github.mark()
+		if _, err := facts.Settle(ctx, c.b, delivery.SettlePolicy{FailedBy: "settle-no-tip"}, delivery.NewReadCap(20)); err != nil {
+			t.Fatal(err)
+		}
+		got := 0
+		for _, request := range rig.github.since(mark) {
+			if request.Method == http.MethodGet && request.Path == path {
+				got++
+			}
+		}
+		if got != want {
+			t.Errorf("GET %s sent %d times in one settle, want %d", path, got, want)
+		}
+	}
+	settle(1)
+	var unread, reason string
+	if err := pool.QueryRow(ctx, `select unread_reason, refusal from branch_commit_reads where repo = $1 and branch = $2 and sha = $3`, coldRepo, coldBranch, x).Scan(&unread, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if unread != "read_refused" || reason != "pull_request_or_branch_not_found" {
+		t.Fatalf("stored (%q, %q), want a refused branch read", unread, reason)
+	}
+	settle(0)
+}

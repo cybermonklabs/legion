@@ -752,3 +752,223 @@ func TestTheWriterBoundCounterIsOnePerRegistry(t *testing.T) {
 		t.Fatalf("the writer bound counter of no registry = %p, want nil", none)
 	}
 }
+
+// A commit's pull requests GitHub answers 404 in a repository it has just read are about the commit:
+// the refusal is stored as commit_not_found, and the repository's stored default branch stays.
+func TestACommitPulls404InAReadableRepositoryIsACommitGitHubDoesNotHave(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const commit = "9292929292929292929292929292929292929292"
+	pool, ctx := deliveryTestPool(t)
+	fake := newFakeGitHub(t)
+	var repoReads, commitReads atomic.Int32
+	fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		repoReads.Add(1)
+		mustEncode(t, w, map[string]any{"default_branch": "main"})
+	})
+	fake.handle("GET /repos/acme/widgets/commits/"+commit+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		commitReads.Add(1)
+		http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+	})
+	reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+	if err := reads.Resolve(ctx, MissingFact{Kind: FactDefaultBranch, Repo: repo}); err != nil || repoReads.Load() != 1 {
+		t.Fatalf("read the repository: %d reads, %v", repoReads.Load(), err)
+	}
+	fact := MissingFact{Kind: FactCommitPulls, Repo: repo, Commit: commit}
+	if err := reads.Resolve(WithReadID(ctx, "repair-92"), fact); !errors.Is(err, ErrFactRefused) {
+		t.Fatalf("resolve %s: %v, want a refusal", fact, err)
+	}
+	if commitReads.Load() != 1 {
+		t.Fatalf("the commit's pull requests were asked %d times, want 1", commitReads.Load())
+	}
+	if got := storedRefusal(t, ctx, pool, fact); got != "commit_not_found" {
+		t.Errorf("the stored refusal of %s = %q, want commit_not_found", fact, got)
+	}
+	var branch, refused *string
+	if err := pool.QueryRow(ctx, `select branch, refused_cause from repository_default_branches where repo = $1`, repo).Scan(&branch, &refused); err != nil {
+		t.Fatal(err)
+	}
+	if branch == nil || *branch != "main" || refused != nil {
+		t.Errorf("the repository's default branch = %v, refused %v; want main, not refused", valueOf(branch), valueOf(refused))
+	}
+}
+
+// A refusal of a branch GitHub does not have is stored with no compared tip, since no tip is
+// stored. While no tip is stored the answer cannot change, so the reader holds the refusal as the
+// repair does; once a tip is stored the fact is stale for both.
+func TestAMissingBranchRefusalHoldsUntilATipIsStored(t *testing.T) {
+	t.Parallel()
+	const (
+		repo   = "acme/widgets"
+		tip    = "9494949494949494949494949494949494949494"
+		commit = "9595959595959595959595959595959595959595"
+	)
+	pool, ctx := deliveryTestPool(t)
+	fact := MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
+	})
+	reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+	if err := reads.Resolve(WithReadID(ctx, "settle-95"), fact); !errors.Is(err, ErrFactRefused) {
+		t.Fatalf("resolve %s: %v, want a refusal", fact, err)
+	}
+	if listed := listUnread(t, ctx, pool); len(listed) != 0 {
+		t.Fatalf("the repair lists %v after the refusal with no stored tip, want none", listed)
+	}
+	if got, read, err := StoredOnBranch(ctx, pool, repo, "main", commit); err != nil || got != OnBranchUnread {
+		t.Errorf("StoredOnBranch with no stored tip = %v (%+v), %v; want %v, the refusal the repair holds", got, read, err, OnBranchUnread)
+	}
+	mustRecordTip(t, ctx, pool, repo, "main", tip, time.Now())
+	if got, _, err := StoredOnBranch(ctx, pool, repo, "main", commit); err != nil || got != OnBranchStale {
+		t.Errorf("StoredOnBranch once a tip is stored = %v, %v; want %v", got, err, OnBranchStale)
+	}
+	want := MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit}
+	if listed := listUnread(t, ctx, pool); !slices.Equal(listed, []MissingFact{want}) {
+		t.Errorf("the repair lists %v once a tip is stored, want %v", listed, want)
+	}
+}
+
+// A compare GitHub answers 422 "No commit found" is the pair's failure (pairFailure), as the
+// compare's 404 is, so Resolve stores it as a refusal for commit_not_found.
+func TestACompare422NoCommitFoundIsStoredAsARefusal(t *testing.T) {
+	t.Parallel()
+	const (
+		repo   = "acme/widgets"
+		tip    = "9696969696969696969696969696969696969696"
+		commit = "9797979797979797979797979797979797979797"
+		merge  = "9898989898989898989898989898989898989898"
+	)
+	for _, tc := range []struct {
+		name      string
+		fact      MissingFact
+		storedTip bool
+		path      string
+	}{
+		{"a merge-hold pair", MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}, false, "/repos/acme/widgets/compare/" + commit + "..." + merge},
+		{"an on-branch pair", MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit}, true, "/repos/acme/widgets/compare/" + tip + "..." + commit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			if tc.storedTip {
+				mustRecordTip(t, ctx, pool, repo, "main", tip, time.Now())
+			}
+			fake := newFakeGitHub(t)
+			var sent atomic.Int32
+			fake.handle("GET "+tc.path, func(w http.ResponseWriter, _ *http.Request) {
+				sent.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"message":"No commit found for SHA: ` + commit + `"}`))
+			})
+			reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+			err := reads.Resolve(WithReadID(ctx, "settle-96"), tc.fact)
+			if sent.Load() != 1 {
+				t.Fatalf("resolve %s sent %d compares, want 1", tc.fact, sent.Load())
+			}
+			if !errors.Is(err, ErrFactRefused) {
+				t.Fatalf("resolve %s: %v, want a refusal", tc.fact, err)
+			}
+			if got := storedRefusal(t, ctx, pool, tc.fact); got != "commit_not_found" {
+				t.Errorf("the stored refusal of %s = %q, want commit_not_found", tc.fact, got)
+			}
+		})
+	}
+}
+
+// An answer that replaces a refusal clears what the refusal proved, so no answered row holds a
+// refusal kind beside its answer: an on-branch yes, a commit's pull request coverage, and the
+// commits a push to the default branch lists.
+func TestAnAnswerClearsTheRefusalItReplaces(t *testing.T) {
+	t.Parallel()
+	const (
+		repo   = "acme/widgets"
+		commit = "9999999999999999999999999999999999999999"
+		listed = "9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a9a"
+		tip    = "9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b9b"
+	)
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now()
+	refuse := func(fact MissingFact) {
+		t.Helper()
+		cause, refusal := "GitHub refused the read", "commit_not_found"
+		if err := storeUnansweredFact(ctx, pool, fact, ReadRefused, "settle-99", &cause, &refusal); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := func(query string, args ...any) *string {
+		t.Helper()
+		var refusal *string
+		if err := pool.QueryRow(ctx, query, args...).Scan(&refusal); err != nil {
+			t.Fatal(err)
+		}
+		return refusal
+	}
+	refuse(MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit})
+	if err := RecordCommitOnBranch(ctx, pool, repo, "main", commit, true, "", now); err != nil {
+		t.Fatal(err)
+	}
+	if got := kept(`select refusal from branch_commit_reads where repo = $1 and branch = 'main' and sha = $2`, repo, commit); got != nil {
+		t.Errorf("an on-branch yes keeps the refusal %q", *got)
+	}
+	refuse(MissingFact{Kind: FactCommitPulls, Repo: repo, Commit: commit})
+	if err := RecordCommitPullCoverage(ctx, pool, repo, commit, "read", now); err != nil {
+		t.Fatal(err)
+	}
+	if got := kept(`select refusal from commit_pull_coverage where repo = $1 and sha = $2`, repo, commit); got != nil {
+		t.Errorf("a commit's pull request coverage keeps the refusal %q", *got)
+	}
+	if err := RecordDefaultBranch(ctx, pool, repo, "main", now, "push"); err != nil {
+		t.Fatal(err)
+	}
+	refuse(MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: listed})
+	if err := recordListedOnDefaultBranch(ctx, pool, repo, "main", tip, []string{listed}, now); err != nil {
+		t.Fatal(err)
+	}
+	if got := kept(`select refusal from branch_commit_reads where repo = $1 and branch = 'main' and sha = $2`, repo, listed); got != nil {
+		t.Errorf("a commit a push lists keeps the refusal %q", *got)
+	}
+}
+
+// A merge-hold refusal stored before the repository's default branch's tip was observed is stale,
+// and a later failed read of the pair replaces it, as the repair lists it: the row then names the
+// failed read and no refusal. It fails where the refusal survives a replacement once the default
+// branch has moved, so the results read keeps naming a refusal the repair already read past.
+func TestAStaleHoldRefusalGivesWayToAFailedRead(t *testing.T) {
+	t.Parallel()
+	const (
+		repo   = "acme/widgets"
+		commit = "9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c"
+		merge  = "9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d9d"
+		tip    = "9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e9e"
+	)
+	pool, ctx := deliveryTestPool(t)
+	if err := RecordDefaultBranch(ctx, pool, repo, "main", time.Now().Add(-time.Hour), "push"); err != nil {
+		t.Fatal(err)
+	}
+	fact := MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}
+	cause, refusal := "GitHub refused the read", "commit_not_found"
+	if err := storeUnansweredFact(ctx, pool, fact, ReadRefused, "settle-1", &cause, &refusal); err != nil {
+		t.Fatal(err)
+	}
+	if listed := slices.Contains(listUnread(t, ctx, pool), fact); listed {
+		t.Fatalf("the repair lists %s before the default branch moved", fact)
+	}
+	mustRecordTip(t, ctx, pool, repo, "main", tip, time.Now().Add(time.Hour))
+	if listed := slices.Contains(listUnread(t, ctx, pool), fact); !listed {
+		t.Fatalf("the repair does not list %s once the default branch moved", fact)
+	}
+	mustStoreUnread(t, ctx, pool, fact, UnreadReadFailed, "repair-2", errors.New("GitHub answered 502"))
+	var reason, by string
+	var kept *string
+	if err := pool.QueryRow(ctx, `
+		select unread_reason, failed_by, refusal from commit_holds_unread
+		where repo = $1 and commit_sha = $2 and merge_sha = $3
+	`, repo, commit, merge).Scan(&reason, &by, &kept); err != nil {
+		t.Fatal(err)
+	}
+	if reason != string(UnreadReadFailed) || by != "repair-2" || kept != nil {
+		t.Errorf("the pair holds %s by %s with the refusal %v, want the repair's failed read and no refusal", reason, by, kept)
+	}
+}

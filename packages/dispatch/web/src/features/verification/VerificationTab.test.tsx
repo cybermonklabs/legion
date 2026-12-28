@@ -714,21 +714,20 @@ test("a pull request, branch or commit GitHub does not have reads as words of it
   };
 
   await screen.findByTestId("verification-checks");
-  const stands = screen
-    .getAllByTestId("verification-result-commit-stands")
-    .map((field) => field.textContent ?? "");
-  const nothing = screen
-    .getAllByTestId("verification-check-compared-with")
-    .map((row) => row.textContent ?? "");
-  expect(stands).toHaveLength(reasons.length);
-  expect(nothing).toHaveLength(reasons.length);
-  for (const [index, reason] of reasons.entries()) {
-    expect(stands[index]).toContain("acme/tools");
-    expect(stands[index]).not.toContain(reason);
-    expect(nothing[index]).not.toContain(reason);
-  }
-  expect(new Set(stands).size).toBe(reasons.length);
-  expect(new Set(nothing).size).toBe(reasons.length);
+  expect(
+    screen.getAllByTestId("verification-result-commit-stands").map((field) => field.textContent)
+  ).toEqual([
+    "Not known. Dispatch cannot read acme/tools.",
+    "Not known. GitHub says acme/tools has no pull request or branch that the answer rests on.",
+    "Not known. GitHub says acme/tools does not have a commit that the answer compares, or it is not pushed yet.",
+  ]);
+  expect(
+    screen.getAllByTestId("verification-check-compared-with").map((row) => row.textContent)
+  ).toEqual([
+    "Dispatch cannot read the repository.",
+    "GitHub says the repository has no pull request or branch that the answer rests on.",
+    "GitHub says the repository does not have a commit that the answer compares, or it is not pushed yet.",
+  ]);
 });
 
 test("a result shows how it ran, what was seen, its counts, its role and its screenshots", async () => {

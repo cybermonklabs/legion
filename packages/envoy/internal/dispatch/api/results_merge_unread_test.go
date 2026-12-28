@@ -2,11 +2,14 @@ package api
 
 import (
 	"errors"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // TestAnUnreadMergeStateReachesTheGetAsReadFailedWithItsWriter: a writer could not read the merge
@@ -122,4 +125,141 @@ func TestARefusedCompareNamesTheCommitGitHubDoesNotHave(t *testing.T) {
 		coldCause(t, read, causeWant{dependency: "a merge a commit holds", errorPart: "GitHub refused",
 			fields: map[string]any{"repo": coldRepo, "commit": x, "merge": c.m1, "earlier_log_id": settle}})
 	})
+}
+
+// A merge-hold compare GitHub refuses (a 403, a 404 or a 422 "No commit found") reaches the writer
+// GET as its refusal, the writer's read stores it, and both GETs then name it and send nothing
+// until the default branch moves.
+func TestAHoldRefusalOverHTTPIsStoredAndNamedByBothGETs(t *testing.T) {
+	const x = "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
+	const moved = "c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9c9"
+	const writerID = "hold-http-refusal"
+	for _, tc := range []struct {
+		name, want string
+		status     int
+	}{
+		{"403", "repository_unreadable", http.StatusForbidden},
+		{"404", "commit_not_found", http.StatusNotFound},
+		{"422 no commit", "commit_not_found", http.StatusUnprocessableEntity},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newColdRig(t)
+			c := seedColdCase(t, coldFixture{rig: rig, repo: coldRepo, afterMerge: true})
+			ctx, pool := t.Context(), rig.database.Pool
+			before := databaseNow(t, pool).Add(-time.Hour)
+			if err := delivery.RecordDefaultBranch(ctx, pool, coldRepo, coldBranch, before, "pull_request"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := delivery.RecordBranchTip(ctx, pool, coldRepo, coldBranch, c.m1, before); err != nil {
+				t.Fatal(err)
+			}
+			if err := delivery.RecordCommitOnBranch(ctx, pool, coldRepo, coldBranch, x, true, "", before); err != nil {
+				t.Fatal(err)
+			}
+			result := rig.recordKeyless(t, c.b, "k5", x)
+			path := coldComparePath(coldRepo, x, c.m1)
+			rig.github.mu.Lock()
+			rig.github.probePath, rig.github.probeStatus = path, tc.status
+			rig.github.mu.Unlock()
+			first := rig.read(t, rig.server(t, nil), coldRoutes[0].path(c.b), coldWriter, "writer GET on the hold miss")
+			if got := coldCompares(first.sent); len(got) != 1 || got[0].Path != path {
+				t.Fatalf("writer GET sent %v, want a single compare of %s", got, path)
+			}
+			coldStands(t, first, "k5", result, x, "unknown", tc.want)
+			pair := delivery.MissingFact{Kind: delivery.FactHolds, Repo: coldRepo, Commit: x, Merge: c.m1}
+			writer := server{deps: rig.server(t, nil).rig.deps}
+			mark := rig.github.mark()
+			if err := writer.factReads().Resolve(delivery.WithReadID(ctx, writerID), pair); !errors.Is(err, delivery.ErrFactRefused) {
+				t.Fatalf("resolve %s: %v, want a refusal", pair, err)
+			}
+			if got := coldCompares(rig.github.since(mark)); len(got) != 1 || got[0].Path != path {
+				t.Fatalf("resolve sent %v, want a single compare of %s", got, path)
+			}
+			var why, refusal string
+			if err := pool.QueryRow(ctx, `select unread_reason, refusal from commit_holds_unread where repo = $1 and commit_sha = $2 and merge_sha = $3`, coldRepo, x, c.m1).Scan(&why, &refusal); err != nil {
+				t.Fatal(err)
+			}
+			if why != "read_refused" || refusal != tc.want {
+				t.Fatalf("stored (%q, %q), want (read_refused, %q)", why, refusal, tc.want)
+			}
+			coldReadEach(t, rig, c.b, func(read coldRead) {
+				coldNoSends(t, read)
+				coldStands(t, read, "k5", result, x, "unknown", tc.want)
+				coldCause(t, read, causeWant{dependency: "a merge a commit holds", fields: map[string]any{"earlier_log_id": writerID, "commit": x, "merge": c.m1}})
+			})
+			if _, _, err := delivery.RecordBranchTip(ctx, pool, coldRepo, coldBranch, moved, databaseNow(t, pool)); err != nil {
+				t.Fatal(err)
+			}
+			coldReadEach(t, rig, c.b, func(read coldRead) {
+				coldNoSends(t, read)
+				coldStands(t, read, "k5", result, x, "unknown", "not_recorded")
+			})
+		})
+	}
+}
+
+// The GET's own read of a refused merge-hold pair stores the refusal, so a second GET with no event
+// or write between them names it and sends no compare.
+func TestASecondUnchangedGETDoesNotRepeatARefusedHoldCompare(t *testing.T) {
+	const x = "c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8c8"
+	rig := newColdRig(t)
+	c := seedColdCase(t, coldFixture{rig: rig, repo: coldRepo, afterMerge: true})
+	ctx, pool := t.Context(), rig.database.Pool
+	before := databaseNow(t, pool).Add(-time.Hour)
+	if err := delivery.RecordDefaultBranch(ctx, pool, coldRepo, coldBranch, before, "pull_request"); err != nil {
+		t.Fatal(err)
+	}
+	if err := delivery.RecordCommitOnBranch(ctx, pool, coldRepo, coldBranch, x, true, "", before); err != nil {
+		t.Fatal(err)
+	}
+	result := rig.recordKeyless(t, c.b, "k5", x)
+	route, compare := coldRoutes[0].path(c.b), coldComparePath(coldRepo, x, c.m1)
+	first := rig.read(t, rig.server(t, nil), route, coldWriter, "first results GET")
+	if got := coldCompares(first.sent); len(got) != 1 || got[0].Path != compare {
+		t.Fatalf("first GET sent %v, want one compare of %s", got, compare)
+	}
+	coldStands(t, first, "k5", result, x, "unknown", "commit_not_found")
+	second := rig.read(t, rig.server(t, nil), route, coldWriter, "second results GET without any intervening event or write")
+	coldStands(t, second, "k5", result, x, "unknown", "commit_not_found")
+	if got := coldCompares(second.sent); len(got) != 0 {
+		t.Errorf("second unchanged GET repeated %v", got)
+	}
+	var rows int
+	if err := pool.QueryRow(ctx, `select count(*) from commit_holds_unread where repo = $1 and commit_sha = $2 and merge_sha = $3 and unread_reason = 'read_refused'`, coldRepo, x, c.m1).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 {
+		t.Errorf("refused comparison rows after two GETs = %d, want 1", rows)
+	}
+}
+
+// A refusal GitHub gave, of the repository, a pull request or branch, or a commit, leaves a check's
+// pass_stands unknown with no reason on every path that reaches it: the live deploy's merge hold,
+// the merge state and comparison of an after_merge or default_branch check, and the comparison a
+// before_merge check's subjects rest on. It fails where a path names the refusal read_failed, a read
+// that did not answer, while the results read names the refusal itself.
+func TestARefusalLeavesPassStandsUnknownWithNoFailedRead(t *testing.T) {
+	t.Parallel()
+	pass := placedDerived(displaymodel.CheckResult{ID: "pass", CommitSHA: headCommit, Verdict: "pass"})
+	subject := []headSubject{{basis: model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: "acme/widgets", Commit: headCommit}, repo: "acme/widgets"}}
+	for _, refusal := range []string{model.ReasonRepositoryUnreadable, model.ReasonPullRequestOrBranchNotFound, model.ReasonCommitNotFound} {
+		for name, at := range map[string]struct {
+			when     string
+			compared comparison
+		}{
+			"a live deploy whose merge hold GitHub refused":                  {"after_merge", comparison{live: true, deployHolds: model.ResultCommitStands{Answer: model.CommitUnknown, Reason: refusal}}},
+			"a live deploy whose merge state GitHub refused":                 {"after_merge", comparison{live: true, mergeUnread: refusal}},
+			"a live deploy whose comparison GitHub refused":                  {"after_merge", comparison{live: true, reason: refusal}},
+			"an after_merge check whose merge state GitHub refused":          {"after_merge", comparison{mergeUnread: refusal}},
+			"a default_branch check whose comparison GitHub refused":         {"default_branch", comparison{reason: refusal}},
+			"a before_merge check with no subject whose read GitHub refused": {"before_merge", comparison{unread: refusal}},
+			"a before_merge check whose subjects' read GitHub refused":       {"before_merge", comparison{unread: refusal, subjects: subject}},
+		} {
+			check := displaymodel.CheckBlock{BlockID: "k1", When: at.when, Results: []displaymodel.CheckResult{pass}}
+			got := passStandsOf(check, at.compared)
+			if got.Answer != model.PassStandsUnknown || got.Reason != "" {
+				t.Errorf("%s (%s): pass_stands %s with reason %q, want unknown with no reason", name, refusal, got.Answer, got.Reason)
+			}
+		}
+	}
 }

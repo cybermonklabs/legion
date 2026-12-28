@@ -155,11 +155,13 @@ type coldHold struct {
 func (h *coldHold) release() { h.once.Do(func() { close(h.released) }) }
 
 type coldGitHub struct {
-	counter *githubtest.Counter
-	mu      sync.Mutex
-	minted  int
-	repos   map[string]*coldRepository
-	holds   map[string]*coldHold
+	counter     *githubtest.Counter
+	mu          sync.Mutex
+	minted      int
+	repos       map[string]*coldRepository
+	holds       map[string]*coldHold
+	probePath   string
+	probeStatus int
 }
 
 func newColdGitHub(t *testing.T) *coldGitHub {
@@ -363,6 +365,10 @@ func (g *coldGitHub) branch(w http.ResponseWriter, r *http.Request) {
 func (g *coldGitHub) ref(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.probePath == r.URL.Path {
+		coldNotFound(w)
+		return
+	}
 	held, known := g.known(r)
 	if !known || r.PathValue("branch") != coldBranch {
 		coldNotFound(w)
@@ -443,6 +449,10 @@ func (g *coldGitHub) pullCommits(w http.ResponseWriter, r *http.Request) {
 func (g *coldGitHub) compare(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	if g.probePath == r.URL.Path {
+		coldAnswer(w, g.probeStatus, map[string]any{"message": "No commit found for SHA: c8c8"})
+		return
+	}
 	held, known := g.known(r)
 	if !known {
 		coldNotFound(w)
