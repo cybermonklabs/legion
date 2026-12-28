@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -93,6 +94,86 @@ func TestASweepTakesAFormsMessageStoredAfterItsList(t *testing.T) {
 			}
 			rig.requireKept(t, "after the sweep", want...)
 		})
+	}
+}
+
+// TestASweepTakesAFormsMessageStoredBetweenItsListsOfTwoLanes holds a sweep that has listed Dispatch's
+// lane while the former holder's Dispatch form held nothing, and then finds a message stored there and
+// one on the agent subject before it lists the next lane. No sweep passes the first of the two.
+func TestASweepTakesAFormsMessageStoredBetweenItsListsOfTwoLanes(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	proxy := testnats.StartProxy(t, url)
+	rig := newFormMailRig(t, url, proxy.URL(), "form-mail-between-"+id.New()[:8])
+	list := proxy.Withhold("$JS.API.STREAM.INFO."+bus.Stream, `"subjects_filter":"`+formLanes[1]+`\u003e"`)
+	t.Cleanup(list.Release)
+	swept := make(chan struct{})
+	go func() {
+		defer close(swept)
+		sweepOnce(testwait.Context(t), rig.harness.config)
+	}()
+	testwait.Receive(t, "the sweep's list of the second lane, after its list of Dispatch's", list.Held())
+	want := []string{rig.store(t, formSubject(t, "INFRA", rig.previous)), rig.store(t, contracts.LegacyAgentSubject(rig.previous))}
+	list.Release()
+	testwait.Receive(t, "the sweep to end", swept)
+	sweepOnce(testwait.Context(t), rig.harness.config)
+	rig.requireKept(t, "after two sweeps", want...)
+}
+
+// TestARecordsLastPassReadsAFormThatItsSweepsListLeavesOut holds the pass that ends a takeover record
+// past its life over a message stored on the former holder's Dispatch form after the sweep's list. No
+// later pass reads for that record, so this one must not trust the list.
+func TestARecordsLastPassReadsAFormThatItsSweepsListLeavesOut(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	rig := newFormMailRig(t, url, url, "form-mail-last-"+id.New()[:8])
+	ctx, cfg := testwait.Context(t), rig.harness.config
+	mail, err := listFormMail(ctx, cfg.client)
+	if err != nil || !mail.leavesOut(rig.previous, native.DispatchAgentPrefix+"*."+rig.previous) {
+		t.Fatalf("the list before the message is %+v, %v; want one that leaves out the former holder's Dispatch form", mail, err)
+	}
+	cfg.formMail = mail
+	want := rig.store(t, formSubject(t, "INFRA", rig.previous))
+	records, err := cfg.client.TakeoverRecords(ctx, rig.role)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("read the takeover record: %v, %v", records, err)
+	}
+	records[0].Record.ClaimedAt = cfg.now().Add(-takeoverRecordLife - time.Minute).UnixMilli()
+	pass, err := runTakeoverPass(ctx, cfg, records[0])
+	if err != nil || !pass.record.Record.Finished {
+		t.Fatalf("the pass past the record's life left %+v, %v; want it finished", pass.record.Record, err)
+	}
+	rig.requireKept(t, "after the record's last pass", want)
+}
+
+// TestASweepsListHoldsTheMailOfEachForm holds the list over one message on each per-session form of a
+// session: it leaves out no subject that holds one.
+func TestASweepsListHoldsTheMailOfEachForm(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	captureLanes(t, client.JS())
+	session := "ses_form_mail_each_" + id.New()[:8]
+	for _, form := range ownFormCopies(t, session) {
+		if _, err := client.JS().Publish(form.subject, form.data); err != nil {
+			t.Fatalf("store a message on %s: %v", form.subject, err)
+		}
+	}
+	mail, err := listFormMail(testwait.Context(t), client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var listed int
+	for _, own := range takenSubjects(session) {
+		if strings.HasPrefix(own, contracts.AgentTopicPrefix) {
+			continue
+		}
+		listed++
+		if mail.leavesOut(session, own) {
+			t.Errorf("the list leaves out %s, which holds a message", own)
+		}
+	}
+	if listed != len(formLanes) {
+		t.Errorf("a takeover reads %d forms of %s, want one on each of the %d lanes", listed, session, len(formLanes))
 	}
 }
 

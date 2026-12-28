@@ -106,6 +106,10 @@ Bun enforces any lower native timeout while the case runs; the checker applies t
 These are safety bounds, not speed targets.
 
 The check names the public target, case, measured seconds, cap and its source.
+A target that fails by a cap alone has no `--- FAIL` line: look for `; cap <cap> s` in the last lines of its log.
+Before you call the case the change's or `main`'s, run its whole shard at both commits on the same kind of machine.
+The case can be in another shard at the other commit: "A case can be in another shard at another commit" below says how to find it.
+A case of a `medium` or larger target can be over its cap on `main` while the `ci` and `main-cache` jobs pass, since both run `small` tests alone.
 A missing or incomplete runner report fails instead of appearing as a fast test.
 If a new case exceeds the cap, shorten its work or split independent assertions; do not add an exception.
 Existing exceptions can only tighten.
@@ -142,8 +146,13 @@ bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderI
 
 The checker lists the built binary without running the cases, verifies the partition, and fails if no shard lists that name.
 Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispatch_test_shard_N` for N greater than 1.
+The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.
 A shard lists every case its partition holds, including the cases its wrapper then skips with `-test.skip`, so the checker can name a shard that does not run the case.
 Where a `go_test_part` takes those cases, run them under that part instead: `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
+
+A case can be in another shard at another commit.
+The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.
+To compare a slow or failing case at two commits, ask the checker at each commit and compare the two shards that it names.
 
 Remove stale rows when deleting statically enumerated cases.
 The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.
