@@ -73,6 +73,11 @@ unread_facts() {
       want="the API server's list of ServiceAccounts could not be read: $why"
       owns "$unmade"
       ;;
+    serviceaccounts-other)
+      need_cluster other-cluster
+      dir="$world/clusters/other-cluster" marker=serviceaccounts step="Workload Identity on $project/us-east1/other-cluster"
+      want="the API server's list of ServiceAccounts could not be read: $why"
+      ;;
     reviews | reviews-other)
       case "$shape" in
         garbage) want="the API server's answer to the reviews could not be read: " ;;
@@ -114,8 +119,8 @@ if row cu; then
 fi
 
 if row cu; then
-  shared 2 "an answer that is not the list or object asked for" unread_facts service-empty allowlists-empty bindings-empty
-  passed "(cu) an answer read with kubectl -o json that is an empty body reads UNKNOWN naming it, and its step does not pass (service-empty, allowlists-empty, bindings-empty)"
+  shared 2 "an answer that is not the list or object asked for" unread_facts service-empty allowlists-empty bindings-empty serviceaccounts-other-empty
+  passed "(cu) an answer read with kubectl -o json that is an empty body reads UNKNOWN naming it, and its step does not pass (service-empty, allowlists-empty, bindings-empty, serviceaccounts-other-empty)"
 fi
 
 if row cu; then

@@ -82,8 +82,8 @@ if row ax; then
   passed "(ax) system:authenticated exits 1"
 fi
 
-readonly security_group=gke-security-groups@example.com
 group_facts() {
+  local security_group="gke-security-groups@$1.example.com"
   local on="Google Groups for RBAC is on (security group $security_group), so a Group subject gives its Google group's members its rights, which this check neither lists nor judges (Group subjects bound now:"
   local enable='{enabled: true, securityGroup: $g}'
   case "$1" in

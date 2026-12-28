@@ -79,8 +79,6 @@ readonly ci_gsa=ci-runner@example-project.iam.gserviceaccount.com
 readonly grade_ci=grade-ci@example-grade.iam.gserviceaccount.com
 readonly grade_ci_res="//iam.googleapis.com/projects/example-grade/serviceAccounts/$grade_ci"
 readonly grade_res="//cloudresourcemanager.googleapis.com/projects/example-grade"
-readonly applier=applier@example-project.iam.gserviceaccount.com
-readonly applier_res="//iam.googleapis.com/projects/example-project/serviceAccounts/applier@example-project.iam.gserviceaccount.com"
 readonly relay=relay@example-project.iam.gserviceaccount.com
 readonly relay_res="//iam.googleapis.com/projects/example-project/serviceAccounts/relay@example-project.iam.gserviceaccount.com"
 readonly route_pair=envoy-route/envoy-route-password-reader
@@ -208,6 +206,7 @@ grade_member() {
 }
 # need_cluster adds one of the clusters above for the first item of a shared run that needs it. A member
 # that is no GKE cluster prints a line of its own, which is the cluster's and no item's.
+edge_unread="UNKNOWN live: Workload Identity on fleet member edge: it is no GKE cluster, so its own cloud's authorizers and token issuer may grant beside the RBAC read here; --rbac-only-member edge says it has none"
 need_cluster() {
   local item="$1"
   [ ! -d "$world/clusters/$1" ] || return 0
@@ -215,7 +214,7 @@ need_cluster() {
     other-cluster) add_cluster other-cluster us-east1 ;;
     edge-cluster)
       edge_member
-      wants_start "UNKNOWN live: Workload Identity on fleet member edge: it is no GKE cluster"
+      wants "$edge_unread"
       ;;
     grade-cluster) grade_member ;;
   esac
@@ -902,8 +901,12 @@ want_recorded() {
 # shared audits one world that holds the facts of several items, each on an account, a cluster or a list
 # of its own. PLANT ITEM puts an item's facts in the world and names what the audit prints for them:
 # wants a whole line, wants_start the start of a line, wants_with its start and its end, wants_unread the
-# start of a STEP's UNKNOWN with no PASS of that step, owns the start of further lines. Every FINDING and
-# UNKNOWN line has to be exactly one item's, so no item passes on another's.
+# start of a STEP's UNKNOWN with no PASS of that step, owns the start of further lines, and prints_nothing
+# that the item has no line. An item that names none of them fails. Every FINDING and UNKNOWN line has to
+# be exactly one item's, so no item passes on another's. A check that judges a cluster by another's answer
+# prints the wanted lines where both hold the same fact. So two clusters of one world hold the same fact
+# only where its line prints a value that one of them alone has, or where a third cluster without the fact
+# has to pass in the same audit.
 # shared_args are further flags for the next shared run; fence_shared is shared in the fence's world.
 claims=()
 shared_args=()
@@ -912,12 +915,16 @@ wants_start() { claims+=("$item"$'\t'start$'\t'"$1"); }
 wants_unread() { claims+=("$item"$'\t'unread$'\t'"UNKNOWN live: $1: $2"); }
 wants_with() { claims+=("$item"$'\t'with$'\t'"$1"$'\x1f'"$2"); }
 owns() { claims+=("$item"$'\t'owns$'\t'"$1"); }
+prints_nothing() { claims+=("$item"$'\t'nothing$'\t'); }
 shared() {
   local want="$1" what="$2" plant="$3" item
   shift 3
   claims=()
   "${shared_world:-base_world}"
-  for item in "$@"; do "$plant" "$item"; done
+  for item in "$@"; do
+    "$plant" "$item"
+    [[ $'\n'"$(printf '%s\n' "${claims[@]}")" == *$'\n'"$item"$'\t'* ]] || fail "$what: the item $item names no line, and does not say that it prints none"
+  done
   "${shared_run:-run}" "${shared_args[@]}"
   shared_args=()
   want_status "$want" "$what ($*)"
@@ -959,6 +966,7 @@ claim_holds() {
   case "$1" in
     line) [ "$3" = "$2" ] ;;
     with) [[ $3 == "${2%%$'\x1f'*}"* && $3 == *"${2#*$'\x1f'}" ]] ;;
+    nothing) return 1 ;;
     *) [[ $3 == "$2"* ]] ;;
   esac
 }

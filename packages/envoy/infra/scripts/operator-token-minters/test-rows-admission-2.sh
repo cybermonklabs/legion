@@ -23,13 +23,14 @@ webhook_facts() {
       finds "${rights[$1]#*=} in hooks, $backs hook-config/pods.example.com"
       ;;
     other-cluster)
-      holds other-cluster ci "update||services||hooks|"
-      hook_config "" "$service" >"$world/clusters/other-cluster/webhooks.json"
-      finds "update services in hooks, $backs hook-config/pods.example.com"
+      holds other-cluster ci "update||services||other-hooks|"
+      item_hook other-cluster "" '{"service": {"namespace": "other-hooks", "name": "other-hook"}}'
+      finds "update services in other-hooks, $backs other-cluster/pods.example.com"
       ;;
     excluded)
       item_hook operator-cluster exclude '{"service": {"namespace": "excluded", "name": "hook"}}'
       holds operator-cluster apps "patch|apps|deployments||excluded|"
+      prints_nothing
       ;;
     cluster-rule | star-rule | crd-rule | namespaced-rule | star-namespaced)
       case "$1" in
@@ -44,7 +45,7 @@ webhook_facts() {
       esac
       item_hook operator-cluster legion '{"service": {"namespace": "'"$1"'", "name": "hook"}}' "$(jq -n -c "$rules")"
       holds operator-cluster apps "patch|apps|deployments||$1|"
-      [[ $1 == *namespaced* ]] || finds "patch deployments.apps in $1, $backs $1/pods.example.com"
+      if [[ $1 == *namespaced* ]]; then prints_nothing; else finds "patch deployments.apps in $1, $backs $1/pods.example.com"; fi
       ;;
     url)
       item_hook operator-cluster "" '{"url": "https://hooks.example.com/mutate"}'

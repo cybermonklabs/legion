@@ -26,6 +26,7 @@ member_facts() {
     google-group)
       need_cluster grade-cluster
       cluster_admin grade-cluster "$(group_subject grade-admins@example.com)"
+      prints_nothing
       ;;
     pods)
       holds edge-cluster apps "create||pods||envoy-operator|"

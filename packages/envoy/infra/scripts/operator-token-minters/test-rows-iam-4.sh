@@ -23,6 +23,7 @@ uid_unread_reason() {
     garbage) printf '%s\n' "$why the API server's answer to the list of ServiceAccounts named secrets-broker in secrets-broker could not be read: " ;;
     empty) printf '%s\n' "$why the API server's answer to the list of ServiceAccounts named secrets-broker in secrets-broker could not be read: the answer was empty" ;;
     object) printf '%s\n' "$why the API server's answer to the list of ServiceAccounts named secrets-broker in secrets-broker could not be read: the answer is JSON, but not one object with a list of items" ;;
+    other) printf '%s\n' "$why the list of ServiceAccounts named secrets-broker in secrets-broker answered 1 items, not that one ServiceAccount" ;;
     default) printf '%s\n' "$why its metadata.uid on cluster operator-cluster is no UUID, as every Kubernetes UID is" ;;
   esac
 }
@@ -130,11 +131,13 @@ if row ug; then
 fi
 
 uid_unread_row() {
-  local dir reason line
+  local dir reason line member="$uid_U"
   if [ "$1" = default ]; then base_world; else uid_world; fi
   dir="$world/clusters/operator-cluster"
-  uid_workload "$uid_N" "$uid_U"
+  [ "$1" != other ] || member="$uid_U2"
+  uid_workload "$uid_N" "$member"
   case "$1" in
+    other) echo "$other_uid" >"$dir/other-serviceaccount" ;;
     refused) : >"$dir/refuse-serviceaccount-read" ;;
     missing) edit "$dir/serviceaccounts.json" 'map(select(.namespace != "secrets-broker" or .name != "secrets-broker"))' ;;
     garbage | empty | object | emptylist) : >"$dir/$1-serviceaccount" ;;
@@ -148,16 +151,16 @@ uid_unread_row() {
     while IFS= read -r line; do
       awk -v p="$line" 'index($0, p) == 1 { found = 1 } END { exit !found }' <<<"$output" ||
         fail "the broker's UID unread ($1): no line starting '$line'"
-    done < <(uid_bgk_unknown "$uid_U" "$reason")
+    done < <(uid_bgk_unknown "$member" "$reason")
   else
-    mapfile -t want < <(uid_bgk_unknown "$uid_U" "$reason")
+    mapfile -t want < <(uid_bgk_unknown "$member" "$reason")
     want_lines "the broker's UID unread ($1)" "FINDING UNKNOWN" "${want[@]}"
   fi
   ! has_prefix "PASS $uid_broker_step: " || fail "the broker's UID unread ($1): the broker step passed"
 }
 if matrix uh; then
-  each uid_unread_row refused missing garbage empty object emptylist default
-  passed "(uh) with the broker's UID unread (refused, missing, an answer that is no list, a UID that is no UUID), its member by UID reads UNKNOWN on the broker, gsa and signing steps, naming why, and exits 2"
+  each uid_unread_row refused missing garbage empty object emptylist default other
+  passed "(uh) with the broker's UID unread (refused, missing, an answer that is no list or names another ServiceAccount, a UID that is no UUID), its member by UID reads UNKNOWN on the broker, gsa and signing steps, naming why, and exits 2"
 fi
 
 if row ui; then

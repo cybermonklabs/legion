@@ -20,10 +20,12 @@ agent_facts() {
       ;;
     gke-agent)
       holder=""
+      prints_nothing
       iam "$project_res" roles/container.admin "serviceAccount:service-$number@container-engine-robot.iam.gserviceaccount.com"
       ;;
     member-agent)
       holder=""
+      prints_nothing
       need_cluster grade-cluster
       iam "$grade_res" roles/container.admin "serviceAccount:service-222222222222@container-engine-robot.iam.gserviceaccount.com"
       ;;
@@ -84,8 +86,14 @@ if row dm; then
   passed "(dm) a copy of the check without the Deployment Manager step misses its holder"
 fi
 
+readonly dm_step="live: Deployment Manager on project $project"
 unread_facts() {
   case "$1" in
+    refused-analysis)
+      : >"$world/refuse-analyze"
+      wants_start "UNKNOWN $dm_step: Policy Analyzer refused the analysis"
+      owns "UNKNOWN live: "
+      ;;
     misspelt)
       edit_roles '.["roles/deploymentmanager.editor"] -= ["deploymentmanager.deployments.update"]'
       wants "UNKNOWN permission names: deploymentmanager.deployments.update is not in roles/deploymentmanager.editor's includedPermissions, so no check that names it can find a holder"
@@ -97,20 +105,15 @@ unread_facts() {
       ;;
   esac
 }
-if row dm dh; then
-  shared 2 "a role's description that lacks a permission or is not JSON" unread_facts misspelt not-json
+if row dh; then
+  shared 2 "a role's description that is not JSON" unread_facts not-json
   ! has_prefix "PASS permission names: " || fail "a role's description that is not JSON: the permission names passed"
-  passed "(dm) a permission name that its role does not hold reads UNKNOWN"
   passed "(dh) a role's description that is not JSON reads UNKNOWN in the permission names naming jq's parse error, exit 2"
 fi
 
-readonly dm_step="live: Deployment Manager on project $project"
 if row dm; then
-  base_world
-  : >"$world/refuse-analyze"
-  run
-  want_status 2 "a refused analysis"
-  want_text "UNKNOWN $dm_step: Policy Analyzer refused the analysis" "a refused analysis"
+  shared 2 "a permission name that its role does not hold, or a refused analysis" unread_facts misspelt refused-analysis
+  passed "(dm) a permission name that its role does not hold reads UNKNOWN"
   passed "(dm) a refused analysis reads UNKNOWN in the Deployment Manager step"
 fi
 

@@ -110,6 +110,7 @@ uid_pool_facts() {
   case "$1" in
     pool)
       iam "$broker_res" roles/iam.workloadIdentityUser "$uid_np_uid"
+      prints_nothing
       return
       ;;
     project-number | project-pool)

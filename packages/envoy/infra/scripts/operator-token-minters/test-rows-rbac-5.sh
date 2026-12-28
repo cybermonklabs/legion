@@ -111,6 +111,10 @@ unread_list_facts() {
       : >"$world/clusters/other-cluster/refuse-roles"
       wants_start "$other the API server refused the roles' list (it needs list on roles and clusterroles"
       ;;
+    clean-member)
+      need_cluster grade-cluster
+      wants_start "PASS $grade_step: "
+      ;;
     token-secrets)
       : >"$world/clusters/operator-cluster/refuse-token-secrets"
       for ns in envoy-operator secrets-broker; do
@@ -120,8 +124,8 @@ unread_list_facts() {
   esac
 }
 if row br bv cc; then
-  shared 2 "a list of RBAC the audit cannot read whole" unread_list_facts bootstrap bootstrap-other roles roles-other token-secrets
-  passed "(br) a list of bindings without the bootstrap binding, on the operator's cluster or another, reads UNKNOWN"
+  shared 2 "a list of RBAC the audit cannot read whole" unread_list_facts bootstrap bootstrap-other roles roles-other token-secrets clean-member
+  passed "(br) a list of bindings without the bootstrap binding, on the operator's cluster or another, reads UNKNOWN, and a fleet member whose lists are whole passes"
   passed "(bv) a refused list of roles, on the operator's cluster or another, reads UNKNOWN naming the permission"
   passed "(cc) a refused list of a guarded namespace's token Secrets reads UNKNOWN"
 fi

@@ -42,9 +42,13 @@ fleet_facts() {
         wants_start "UNKNOWN $fleet_step: the fleet holds the scope $scopes/us-east1/scopes/team-b,"
       fi
       ;;
+    refused-scopes)
+      : >"$world/refuse-scopes"
+      wants_start "UNKNOWN $fleet_step: the GKE Hub API refused the listing of projects/$project/locations/-/scopes (it needs gkehub.scopes.list there)"
+      ;;
     not-gke)
       edge_member
-      wants_start "UNKNOWN live: Workload Identity on fleet member edge: it is no GKE cluster"
+      wants "$edge_unread"
       ;;
     operator-abac)
       edit "$world/clusters.json" 'map(if .name == "operator-cluster" then . + {legacyAbac: {enabled: true}} else . end)'
@@ -67,20 +71,17 @@ fleet_facts() {
   esac
 }
 if row bm by bp bz; then
-  shared 2 "a scope, a cluster or a setting that the audit cannot judge" fleet_facts scope second-page not-gke operator-abac operator-standard other-identity member-abac
+  shared 2 "a scope, a cluster or a setting that the audit cannot judge" fleet_facts scope second-page not-gke operator-abac operator-standard other-identity
   passed "(bm) a fleet scope, on the listing's first page or its second, reads UNKNOWN"
   passed "(by) a fleet member that is no GKE cluster reads UNKNOWN unless --rbac-only-member names it"
-  passed "(bp) legacy ABAC or the identity service on the operator's cluster, another of the project, or a GKE fleet member reads UNKNOWN"
+  passed "(bp) legacy ABAC on the operator's cluster, or the identity service on another of the project, reads UNKNOWN"
   passed "(bz) the operator's cluster on GKE Standard reads UNKNOWN naming the node escape"
 fi
 
-if row bm; then
-  base_world
-  : >"$world/refuse-scopes"
-  run
-  want_status 2 "a refused scope listing"
-  want_text "UNKNOWN $fleet_step: the GKE Hub API refused the listing of projects/$project/locations/-/scopes (it needs gkehub.scopes.list there)" "a refused scope listing"
+if row bm bp; then
+  shared 2 "a refused scope listing, or a setting of a fleet member" fleet_facts refused-scopes member-abac
   passed "(bm) a refused scope listing reads UNKNOWN"
+  passed "(bp) legacy ABAC on a GKE fleet member reads UNKNOWN"
 
   base_world
   run

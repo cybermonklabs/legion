@@ -112,6 +112,12 @@ residual_facts() {
       wants_with "ALLOWANCE serviceAccount:minter@$project.iam.gserviceaccount.com: iam.serviceAccounts.getAccessToken" \
         ", so it can act as serviceAccount:$comment_delivery, which can create pods/exec in dispatch, $fence_residual"
       ;;
+    two-bindings)
+      add_sa operator-cluster agent-sessions runner-u
+      for _ in 1 2; do subject_grant operator-cluster "$(sa_subject agent-sessions runner-u)" create "" pods exec dispatch envoy-broker-0; done
+      wants "$(credit_line system:serviceaccount:agent-sessions:runner-u "create pods/exec envoy-broker-0 in dispatch" broker-pod-connect)"
+      wants "$(allowance_line system:serviceaccount:agent-sessions:runner-u "create pods/exec envoy-broker-0 in dispatch")"
+      ;;
     member)
       add_sa operator-cluster agent-sessions runner-w
       add_sa operator-cluster agent-sessions runner-v
@@ -123,9 +129,11 @@ residual_facts() {
   esac
 }
 if row fd fj; then
-  fence_shared 0 "the residual reached from a principal of its own" residual_facts credited token minter member
+  fence_shared 0 "the residual reached from a principal of its own" residual_facts credited token minter two-bindings member
+  [ "$(count_prefix 'CREDIT system:serviceaccount:agent-sessions:runner-u: ')" -eq 1 ] || fail "a credited right that two bindings give: not one CREDIT line"
   passed "(fd) who can become dispatch-measure is an ALLOWANCE naming the chain and the residual while dispatch-measure holds its credited exec alone"
   passed "(fj) an agent that can mint dispatch-measure's token, a Google account that can mint comment-delivery's, and an agent that can become comment-delivery's Workload Identity member each print an ALLOWANCE naming the chain and the residual"
+  passed "(fj) a credited right that two bindings give by name prints one CREDIT"
 fi
 
 if row fd fl; then

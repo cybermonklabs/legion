@@ -67,6 +67,11 @@ admission_facts() {
       echo '["example-node-agent"]' >"$world/clusters/operator-cluster/allowlists.json"
       wants "UNKNOWN live: RBAC on operator-cluster: the workload allowlist example-node-agent is installed, so Autopilot admits the privileged workloads it names, which this check does not read"
       ;;
+    refused-allowlists)
+      add_crd operator-cluster auto.gke.io Cluster workloadallowlists WorkloadAllowlist
+      : >"$world/clusters/operator-cluster/refuse-allowlists"
+      wants_start "UNKNOWN live: RBAC on operator-cluster: the API server refused the list of workload allowlists"
+      ;;
     backup)
       add_crd operator-cluster gkebackup.gke.io Namespaced protectedapplications ProtectedApplication
       wants "UNKNOWN live: RBAC on operator-cluster: Backup for GKE is installed (the gkebackup.gke.io API), so a restore can recreate a backup's workloads and RBAC here, chosen in Google Cloud by a holder of its restore rights, which this check does not read"
@@ -86,10 +91,10 @@ if row cf cg ci; then
 fi
 
 if row cg ci cm; then
-  shared 2 "an admission this check cannot read" admission_facts unresolved installed backup backup-other
+  shared 2 "an admission this check cannot read" admission_facts unresolved installed backup-other
   passed "(cg) an admission policy's unresolved parameter kind reads UNKNOWN"
   passed "(ci) an installed workload allowlist reads UNKNOWN"
-  passed "(cm) Backup for GKE installed on the operator's cluster or another reads UNKNOWN"
+  passed "(cm) Backup for GKE installed on another cluster reads UNKNOWN"
 fi
 
 if row cf; then
@@ -108,12 +113,8 @@ if row cf; then
   passed "(cf) a refused list of CRDs reads UNKNOWN"
 fi
 
-if row ci; then
-  base_world
-  add_crd operator-cluster auto.gke.io Cluster workloadallowlists WorkloadAllowlist
-  : >"$world/clusters/operator-cluster/refuse-allowlists"
-  run
-  want_status 2 "a refused list of workload allowlists"
-  want_text "UNKNOWN live: RBAC on operator-cluster: the API server refused the list of workload allowlists" "a refused list of workload allowlists"
+if row ci cm; then
+  shared 2 "a refused list of workload allowlists, or Backup for GKE" admission_facts refused-allowlists backup
   passed "(ci) a refused list of workload allowlists reads UNKNOWN"
+  passed "(cm) Backup for GKE installed on the operator's cluster reads UNKNOWN"
 fi

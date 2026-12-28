@@ -508,9 +508,12 @@ jq '{apiVersion: "v1", kind: "List", items: [.[] | {apiVersion: "v1", kind: "Ser
 # creationTimestamp, name, namespace, resourceVersion and uid (the entry's uid, else
 # uid-<namespace>-<name>, as above), with example values for the rest, and the Google service
 # account annotation as above when the entry names one; no match, a missing namespace included,
-# is an empty items. A world marked refuse-serviceaccount-read refuses it.
+# is an empty items. A world marked refuse-serviceaccount-read refuses it. One marked other-serviceaccount
+# answers one ServiceAccount of another name, whose uid is the marker's text.
 @@ kubectl-get-serviceaccounts-one
 shaped_answer serviceaccount
+[ ! -e "$dir/other-serviceaccount" ] || { jq -n --arg ns "${args[3]}" --rawfile uid "$dir/other-serviceaccount" '{apiVersion: "v1", kind: "List", metadata: {resourceVersion: ""},
+  items: [{apiVersion: "v1", kind: "ServiceAccount", metadata: {name: "other", namespace: $ns, uid: ($uid | rtrimstr("\n"))}}]}'; exit 0; }
 [ ! -e "$dir/refuse-serviceaccount-read" ] || forbidden serviceaccounts 'list resource "serviceaccounts" in API group ""' container.serviceAccounts.list
 jq --arg ns "${args[3]}" --arg n "${args[5]#metadata.name=}" '{apiVersion: "v1", kind: "List", metadata: {resourceVersion: ""},
   items: [.[] | select(.namespace == $ns and .name == $n) | {apiVersion: "v1", kind: "ServiceAccount",
