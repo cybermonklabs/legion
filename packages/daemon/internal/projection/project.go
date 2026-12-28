@@ -155,12 +155,12 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	if err != nil {
 		return api.State{}, err
 	}
-	runsByIssue := byIssue(runs)
-	entryRuns, err := in.Store.EntryRuns(ctx, in.Tx, keys)
+	runsByIssue := byIssue(runs, func(run record.Run) string { return run.Ref.Issue() })
+	entryRuns, err := in.Store.ProjectionEntryRuns(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
 	}
-	entriesByIssue := byIssue(entryRuns)
+	entriesByIssue := byIssue(entryRuns, func(run record.ProjectedRun) string { return run.Ref.Issue() })
 	gatesOf, err := in.Store.Gates(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
@@ -575,11 +575,11 @@ func Observe(ctx context.Context, in ObservedInputs) (api.State, error) {
 	for _, issue := range issues {
 		keys = append(keys, issue.Key)
 	}
-	entryRuns, err := in.Store.EntryRuns(ctx, in.Tx, keys)
+	entryRuns, err := in.Store.ProjectionEntryRuns(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
 	}
-	entriesByIssue := byIssue(entryRuns)
+	entriesByIssue := byIssue(entryRuns, func(run record.ProjectedRun) string { return run.Ref.Issue() })
 	slots, err := in.Store.Slots(ctx, in.Tx)
 	if err != nil {
 		return api.State{}, err
@@ -619,16 +619,16 @@ type shownWorker struct {
 	ran   bool
 }
 
-func byIssue(runs []record.Run) map[string][]record.Run {
-	grouped := make(map[string][]record.Run)
+func byIssue[R any](runs []R, issue func(R) string) map[string][]R {
+	grouped := make(map[string][]R)
 	for _, run := range runs {
-		key := run.Ref.Issue()
+		key := issue(run)
 		grouped[key] = append(grouped[key], run)
 	}
 	return grouped
 }
 
-func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.Run, slots []record.Slot, claims []supervise.Claim, projectToken string, fullClaimViews map[claim.Token]api.ClaimView, showIssue func(string) bool) (map[string]listedIssue, []string) {
+func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entryRuns map[string][]record.ProjectedRun, slots []record.Slot, claims []supervise.Claim, projectToken string, fullClaimViews map[claim.Token]api.ClaimView, showIssue func(string) bool) (map[string]listedIssue, []string) {
 	byToken := make(map[claim.Token]*supervise.Claim, len(claims))
 	for i := range claims {
 		byToken[claims[i].Token] = &claims[i]
@@ -640,7 +640,7 @@ func listIssues(issues []record.Issue, phases map[string][]record.PhaseRow, entr
 		runs := entryRuns[issue.Key]
 		for _, role := range record.IssueRoles(rows) {
 			var now record.PhaseRow
-			var chose record.Run
+			var chose record.ProjectedRun
 			var ran bool
 			if role == claim.RoleArchitect {
 				now = record.ArchitectRow(rows)
@@ -933,11 +933,11 @@ func countedTask(key string, generation uint64, tasks []record.PlanTask, worker 
 	return nil
 }
 
-func reviewerOfTask(rows []record.PhaseRow, runs []record.Run, issue, task string) record.PhaseRow {
-	var latest record.Run
+func reviewerOfTask(rows []record.PhaseRow, runs []record.ProjectedRun, issue, task string) record.PhaseRow {
+	var latest record.ProjectedRun
 	for _, run := range runs {
 		if run.Ref.Issue() == issue && run.Ref.Task().String() == task && run.Role == claim.RoleReviewer &&
-			run.Entry.Entry > latest.Entry.Entry {
+			run.Entry > latest.Entry {
 			latest = run
 		}
 	}
@@ -1004,7 +1004,7 @@ func putTaskMovement(view *api.TaskView, runAt time.Time, pr *record.PullRequest
 	}
 }
 
-func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run, project string) api.TaskView {
+func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs []record.ProjectedRun, open []record.Run, project string) api.TaskView {
 	joinedReview := slices.Contains(issue.JoinedReviewTasks, task.Task)
 	if act.Phase == "" && joinedReview {
 		latest := int64(-1)
