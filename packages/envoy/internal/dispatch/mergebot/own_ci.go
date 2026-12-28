@@ -15,7 +15,9 @@ type OwnCIConfig struct {
 type OwnCIState string
 
 const (
-	// OwnCIPassed is the configured job's success in the newest attempt of the newest pull request run at the head.
+	// OwnCIPassed is the configured job's success in the latest attempt of the selected pull request
+	// run at the head. The reader passes over completed runs that skipped every job and have none of
+	// the configured job.
 	OwnCIPassed OwnCIState = "passed"
 	// OwnCIStoppedAtLimit is a job whose sole failing step reached its limit in a run that names this pull request and base.
 	OwnCIStoppedAtLimit OwnCIState = "stopped_at_limit"

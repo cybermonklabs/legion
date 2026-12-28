@@ -99,7 +99,7 @@ func requireDueAt(t *testing.T, message issueMessageRow, want time.Time, what st
 	}
 }
 
-func restartedHookRunner(t *testing.T, pool *store.Pool, publisher outboxNotices, posted *outboxDispatch) (*outbox, *supervisor) {
+func restartedHookRunner(t *testing.T, pool *store.Pool, publisher notify.Roles, posted *outboxDispatch) (*outbox, *supervisor) {
 	t.Helper()
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	runner := &outbox{

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func startClickHouseOwner(t *testing.T, logs *capturedLogs) *Client {
@@ -85,23 +86,32 @@ func TestAGithubRateMessageReachesClickHousesDurable(t *testing.T) {
 	if len(control.FilterSubjects) != len(ClickHouseFilters())-1 {
 		t.Fatalf("the control's filters %v hold no fewer than the declaration's %v", control.FilterSubjects, ClickHouseFilters())
 	}
-	if _, err := client.JS().AddConsumer(Stream, &control); err != nil {
-		t.Fatalf("create the control durable: %v", err)
-	}
 	const id = "github-rate.dispatch.d.p/1.1.none.dispatch.1"
 	item := contracts.GithubRateEnvelope("dispatch", id, contracts.GithubRateSubject(contracts.GithubRateScopeNone, "dispatch", ""),
 		contracts.GithubRateSummary("dispatch", contracts.GithubRateScopeNone, "dispatch", 1, 0, 0), []byte(`{}`))
 	if _, err := client.PublishGithubRate(t.Context(), item); err != nil {
 		t.Fatalf("publish the github_rate message: %v", err)
 	}
-	for durable, want := range map[string]uint64{ClickHouseDurable: 1, without: 0} {
+	if _, err := client.JS().AddConsumer(Stream, &control); err != nil {
+		t.Fatalf("create the control durable: %v", err)
+	}
+	pending := func(durable string) uint64 {
+		t.Helper()
 		info, err := client.JS().ConsumerInfo(Stream, durable)
 		if err != nil {
 			t.Fatalf("read %s: %v", durable, err)
 		}
-		if info.NumPending != want {
-			t.Errorf("%s holds %d pending messages, want %d", durable, info.NumPending, want)
-		}
+		return info.NumPending
+	}
+	held := testwait.Until(t, "ClickHouse's durable to count the message", func() (uint64, bool) {
+		held := pending(ClickHouseDurable)
+		return held, held >= 1
+	})
+	if held != 1 {
+		t.Errorf("%s holds %d pending messages, want 1", ClickHouseDurable, held)
+	}
+	if held := pending(without); held != 0 {
+		t.Errorf("%s, created after the message was stored, holds %d pending messages, want 0", without, held)
 	}
 	subscription, err := client.JS().PullSubscribe("", ClickHouseDurable, nats.Bind(Stream, ClickHouseDurable))
 	if err != nil {
@@ -113,6 +123,13 @@ func TestAGithubRateMessageReachesClickHousesDurable(t *testing.T) {
 	}
 	if got := messages[0]; got.Subject != item.Topic || got.Header.Get(nats.MsgIdHdr) != id {
 		t.Fatalf("the durable handed over %s with Nats-Msg-Id %q, want %s with %q", got.Subject, got.Header.Get(nats.MsgIdHdr), item.Topic, id)
+	}
+	stream, err := client.JS().StreamInfo(Stream)
+	if err != nil {
+		t.Fatalf("read the notification stream: %v", err)
+	}
+	if stream.State.Msgs != 1 {
+		t.Fatalf("the notification stream holds %d messages, want one GitHub rate message", stream.State.Msgs)
 	}
 }
 
