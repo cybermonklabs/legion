@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestLiveFillRepairsVerifiedMessagesWithTheirEventsAndThreads(t *testing.T) {
+func TestLiveFillRepairsVerifiedMessagesAndTheirCopiedEvents(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := context.Background()

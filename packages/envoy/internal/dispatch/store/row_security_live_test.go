@@ -49,7 +49,7 @@ func seedLiveNote(t *testing.T, database *Store) int64 {
 	return event
 }
 
-func TestLiveUndeliveredCopiesRequireEverySource(t *testing.T) {
+func TestLiveUndeliveredCopiesRequireEverySourceAndReader(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	plant(t, database, "projects", map[string]any{"key": "VAULT", "visibility": "private"})
@@ -132,6 +132,39 @@ func TestLiveRoleUndeliveredEventProtectsSourceBeforeNoteExists(t *testing.T) {
 	var projects []string
 	if err := database.Pool.QueryRow(context.Background(), `select target_project_keys from events where type = 'role.undelivered'`).Scan(&projects); err != nil || !slices.Equal(projects, []string{"HOME", "SOURCE"}) {
 		t.Fatalf("source copy projects=%v (%v), want [HOME SOURCE]", projects, err)
+	}
+}
+
+func TestLiveUndeliveredNoteKeepsDocumentAndSourceProtection(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	ctx := context.Background()
+	for _, project := range []string{"HOME", "DOC"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
+	plant(t, database, "issues", map[string]any{"key": "HOME-1", "project_key": "HOME"})
+	const doc = "90909090-9090-4090-8090-909090909090"
+	changeRow(t, database, `insert into artifacts (id, project_key, slug, name, kind, created_by)
+		values ($1, 'DOC', 'doc', 'Doc', 'doc', '{"kind":"user","id":"carol"}')`, doc)
+	var event int64
+	if err := database.Pool.QueryRow(ctx, `insert into events (issue_key, type, actor, payload, notify, seq)
+		values ('HOME-1', 'artifact.created', '{"kind":"user","id":"carol"}', jsonb_build_object('id', $1::text), false, 1) returning id`, doc).Scan(&event); err != nil {
+		t.Fatal(err)
+	}
+	changeRow(t, database, `insert into outbox_role_undelivered_notes (event_id, role, issue_key, artifact_id, event_type, keeps, reason, window_opened_at)
+		values ($1, 'reviewer', 'HOME-1', $2, 'artifact.created', 1, 'expired', now())`, event, doc)
+	changeRow(t, database, `update outbox_role_undelivered_notes set keeps = keeps + 1 where event_id = $1`, event)
+	const attached = "91919191-9191-4191-8191-919191919191"
+	changeRow(t, database, `insert into messages (id, issue_key, author, body, undelivered_role, undelivered_event_ids)
+		values ($1, 'HOME-1', '{"kind":"system","id":"dispatch"}', 'undelivered retry notice', 'reviewer', array[$2::bigint])`, attached, event)
+	changeRow(t, database, `update outbox_role_undelivered_notes set message_id = $1::uuid, posted_at = now() where event_id = $2`, attached, event)
+	var home string
+	var copied, msgTargets []string
+	if err := database.Pool.QueryRow(ctx, `select project_key, target_project_keys from outbox_role_undelivered_notes where event_id = $1`, event).Scan(&home, &copied); err != nil || home != "HOME" || !slices.Equal(copied, []string{"DOC", "HOME"}) {
+		t.Fatalf("after retry and message attach note home=%s targets=%v (%v), want HOME [DOC HOME]", home, copied, err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select target_project_keys from messages where id = $1::uuid`, attached).Scan(&msgTargets); err != nil || !slices.Equal(msgTargets, []string{"DOC", "HOME"}) {
+		t.Fatalf("attached undelivered message targets=%v (%v), want [DOC HOME]", msgTargets, err)
 	}
 }
 

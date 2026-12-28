@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -328,11 +329,19 @@ func turnPrivateFromAnotherProcess(
 	commit := fake.Now().Add(privacyanswer.RestrictWait)
 	turned := make(chan error, 1)
 	go func() {
-		turned <- pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
-			_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, "VAULT", model.ProjectPrivate,
-				model.Actor{Kind: "user", ID: "alice"}, another.Restrict)
-			return err
-		})
+		var err error
+		// The write is refused while a transaction from before the switch is open, before it waits for the open answers.
+		for again := true; again; again = errors.Is(err, store.ErrRowSecurityNotReady) {
+			err = pgx.BeginFunc(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+				_, _, err := access.SetVisibility(t.Context(), tx, rig.served.deps.Events, "VAULT", model.ProjectPrivate,
+					model.Actor{Kind: "user", ID: "alice"}, another.Restrict)
+				return err
+			})
+		}
+		if err != nil {
+			t.Errorf("turn VAULT private: %v", err)
+		}
+		turned <- err
 	}()
 	if first {
 		fake.AwaitArmedAt(t, "the restriction to wait for every open answer to end", commit)

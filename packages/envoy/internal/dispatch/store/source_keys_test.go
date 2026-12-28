@@ -294,8 +294,8 @@ func TestASourceWithoutARowStaysUnfilled(t *testing.T) {
 	contentWant(t, database, `select coalesce(string_agg(id, ' '), '') from agent_sessions where id in ('s-none', 's-old')`, "s-old")
 }
 
-// TestAMessageStaysUnfilledUntilItsUndeliveredNoteHasKeys: a note takes its keys from an event, which a run cannot name.
-func TestAMessageStaysUnfilledUntilItsUndeliveredNoteHasKeys(t *testing.T) {
+// TestAnUndeliveredCopyWithoutItsProjectsStaysOwed: a note takes its keys from an event, which a run cannot name.
+func TestAnUndeliveredCopyWithoutItsProjectsStaysOwed(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	event := seedLiveNote(t, database)

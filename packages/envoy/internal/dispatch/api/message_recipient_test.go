@@ -547,9 +547,9 @@ func TestADirectMessageToAHiddenSessionReadsAsOneToAMissingSession(t *testing.T)
 	rig.requireNothingReached(t)
 }
 
-// TestADirectMessageAnswersForAHiddenSessionAsForAMissingOne: an agent without a person may send none, and a limited
+// TestADirectMessageRefusesAHiddenSessionAsAMissingOne: an agent without a person may send none, and a limited
 // member's is kept for its writer.
-func TestADirectMessageAnswersForAHiddenSessionAsForAMissingOne(t *testing.T) {
+func TestADirectMessageRefusesAHiddenSessionAsAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := newMessageRecipientRig(t, messageRecipientOptions{})
 	for _, row := range []struct {
