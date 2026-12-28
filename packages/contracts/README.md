@@ -49,7 +49,8 @@ Change the source and regenerate; never edit these by hand.
   `listenerwire/native/subjects_generated.go`, `records_generated.go`, `frames_generated.go`,
   `role_calls_generated.go`, `role_chain_generated.go`, `role_service_generated.go`,
   `token_generated.go`, `marks_generated.go` and `roles_generated.go` (the words and bounds of
-  `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`),
+  `src/envoy-native-*.ts`, whose vectors are in `fixtures/envoy-native/`), and
+  `rolecaller/question_generated.go` (the header of `src/envoy-native-role-question.ts`),
   and here `src/block-schema.generated.ts` and `src/envelope.generated.ts`.
 
 - `src/dashboard-pages.json`, the dashboard's pages file, is written from the dashboard's route

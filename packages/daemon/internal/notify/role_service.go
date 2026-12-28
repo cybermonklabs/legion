@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolecaller"
 )
 
 const roleServiceWait = native.RolePassWait + 3*time.Second
@@ -59,7 +60,7 @@ func NewRoleService(project string, connection func() *nats.Conn) (*RoleServiceC
 	if c.send, err = native.RoleSendSubject(native.RoleCallerDaemon, token, ""); err != nil {
 		return nil, err
 	}
-	if c.read, err = native.RoleReadSubject(native.RoleCallerDaemon, token); err != nil {
+	if c.read, err = rolecaller.QuestionSubject(native.RoleCallerDaemon, token); err != nil {
 		return nil, err
 	}
 	if c.replies, err = native.RoleServiceReplyPrefix(native.RoleCallerDaemon, token, ""); err != nil {
@@ -109,7 +110,7 @@ func (c *RoleServiceClient) request(topic, message string, payload any, dedupeKe
 	envelope, err := json.Marshal(listenerwire.Envelope{
 		EventID: uuid.NewString(), Source: "agent", SourceEventID: uuid.NewString(), TraceID: uuid.NewString(),
 		Topic: topic, DedupeKey: dedupeKey, IssuedAt: time.Now().UnixMilli(),
-		PayloadSummary: listenerwire.OneLineSummary(message), Payload: string(encoded),
+		PayloadSummary: rolecaller.OneLineSummary(message), Payload: string(encoded),
 	})
 	if err != nil {
 		return nil, err
@@ -131,7 +132,7 @@ func (c *RoleServiceClient) RoleHolder(ctx context.Context, role string) (Holder
 	if err != nil {
 		return Holder{}, failed(err)
 	}
-	answer, err := c.ask(ctx, c.read, nats.Header{native.RoleAuthorityHeader: {c.stated}}, request)
+	answer, err := c.ask(ctx, c.read, nats.Header{rolecaller.AuthorityHeader: {c.stated}}, request)
 	if err != nil {
 		return Holder{}, undecided(AnswerNone, 0, err)
 	}

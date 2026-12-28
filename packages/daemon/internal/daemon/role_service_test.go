@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -166,7 +167,7 @@ func TestEachSenderHasTheSameOutcomeOnEitherSide(t *testing.T) {
 				if len(onTheListener) != 1 || len(onTheService) != 1 || r.waits(t) {
 					t.Fatalf("the listener got %d sends and the role service %d, and the row waits: %t; want one each and the row finished", len(onTheListener), len(onTheService), r.waits(t))
 				}
-				if a, b := onTheListener[0], onTheService[0]; a.DedupeKey != b.Key || listenerwire.OneLineSummary(a.Message) != b.Message || *a.Payload != b.Payload {
+				if a, b := onTheListener[0], onTheService[0]; a.DedupeKey != b.Key || rolecaller.OneLineSummary(a.Message) != b.Message || *a.Payload != b.Payload {
 					t.Fatalf("the two sides got %q (%s, %s) and %q (%s, %s); want one id and one text", a.DedupeKey, a.Message, *a.Payload, b.Key, b.Message, b.Payload)
 				}
 			})

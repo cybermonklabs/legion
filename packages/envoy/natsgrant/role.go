@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/rolecaller"
 )
 
 // RoleServiceInbox is the inbox prefix (nats.CustomInboxPrefix) of the role service's connection. A
@@ -68,7 +69,7 @@ func roleDaemon(project string) (Permissions, error) {
 	if err != nil {
 		return Permissions{}, err
 	}
-	read, err := native.RoleReadSubject(native.RoleCallerDaemon, token)
+	read, err := rolecaller.QuestionSubject(native.RoleCallerDaemon, token)
 	if err != nil {
 		return Permissions{}, err
 	}
