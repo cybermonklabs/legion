@@ -29,7 +29,7 @@ const versionTableDDL = `CREATE TABLE IF NOT EXISTS events.legion_schema_version
     name String,
     checksum String,
     applied_checksum String,
-    applied_at DateTime64(3, 'UTC') DEFAULT now64(3, 'UTC')
+    applied_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree
 ORDER BY version
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1`
@@ -82,6 +82,7 @@ func migrate(ctx context.Context, client *Client, lock Lock, migrations []pgmigr
 			return nil, fmt.Errorf("clickhouse migration %s carries the Postgres runner's non-transactional marker, which this runner has no use for; none applied", migration.Name)
 		}
 	}
+	lock = func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }
 	var applied []int
 	err := lock(ctx, func(ctx context.Context) error {
 		if err := client.Exec(ctx, versionTableDDL); err != nil {
