@@ -34,7 +34,8 @@ type RoleStatus struct {
 	Reason    Reason
 	// Since is when Reason came to hold.
 	Since time.Time
-	// LastCall is the role's last call that ended, LastAnswer what it was answered, and LastAt when.
+	// LastCall is the role's last call that ended, LastAnswer the result that it was answered, "none" or
+	// "unreadable", and LastAt when.
 	LastCall   string
 	LastAnswer string
 	LastAt     time.Time
@@ -54,9 +55,13 @@ type stillness struct {
 	next    time.Time
 }
 
-// unanswered is the call that has waited longest for an answer, or nil.
-func (h *holder) unanswered() (oldest *call) {
+// unanswered is the call that has waited longest for an answer, or nil. A look at the lease that goes with
+// a heartbeat counts only once its answer is late.
+func (h *holder) unanswered(now time.Time) (oldest *call) {
 	look := func(c *call) {
+		if c != nil && c.why == atHeartbeat && now.Sub(c.since) < h.s.times.Repeat {
+			return
+		}
 		if c != nil && !c.since.IsZero() && (oldest == nil || c.since.Before(oldest.since)) {
 			oldest = c
 		}
@@ -89,8 +94,8 @@ func (h *holder) watch(now time.Time) {
 
 	var since time.Time
 	waitsFor := "a connection"
-	c := h.unanswered()
-	paused := c != nil && h.pauses[c.key].After(now)
+	c := h.unanswered(now)
+	paused := c != nil && c.paused
 	switch {
 	case c != nil:
 		since, waitsFor = c.since, "an answer to "+c.verb

@@ -34,6 +34,7 @@ type holder struct {
 	force    bool   // the host wants the role from anybody
 	seen     *uint64
 	seenRead bool // seen is what the holder's lease said since the host asked
+	askBlind bool // a claim from anybody that named no epoch has no answer
 
 	online   bool
 	link     *link
@@ -41,6 +42,7 @@ type holder struct {
 
 	held      bool
 	epoch     uint64
+	dead      uint64 // the last epoch that the service answered superseded
 	heldSince time.Time
 	leaseless bool // held, and the service says that the lease is gone: nothing goes out but a claim
 	forbidden bool
@@ -93,7 +95,7 @@ type lastCall struct {
 func newHolder(s *Session, role Role) *holder {
 	h := &holder{
 		s: s, role: role, awake: make(chan struct{}, 1), ends: map[string]*call{}, pauses: map[string]time.Time{},
-		doneSince: map[string]bool{}, newer: map[string]bool{},
+		doneSince: map[string]bool{}, newer: map[string]bool{}, previous: s.cfg.PreviousSession,
 	}
 	h.row = newRow(s.cfg.Host, s.clock, h.wake)
 	h.status = RoleStatus{Role: role, Reason: ReasonNotHeld, Since: s.clock.Now()}
@@ -169,7 +171,8 @@ func (h *holder) step() (next time.Time) {
 			h.asking.stop()
 			h.asking = nil
 		}
-		h.lose(nil)
+		h.askLoss, h.lossBy = false, time.Time{}
+		h.tell(Word{Kind: WordLost})
 	}
 	if h.online {
 		if h.asking == nil {
@@ -241,6 +244,9 @@ func (h *holder) nextAsk(now time.Time) *call {
 	case h.checkOwn:
 		h.checkOwn = false
 		return h.newAsk(routine)
+	case h.askBlind:
+		h.askBlind = false
+		return h.newAsk(afterBlind)
 	case h.wanted && h.force:
 		if !h.seenRead {
 			return h.newAsk(beforeForce)
@@ -251,7 +257,7 @@ func (h *holder) nextAsk(now time.Time) *call {
 		return h.newClaim(h.claimWhy)
 	case h.checkNow:
 		h.checkNow = false
-		return h.newAsk(routine)
+		return h.newAsk(atHeartbeat)
 	}
 	return nil
 }
@@ -271,6 +277,11 @@ func (h *holder) react(v verdict) {
 	now := h.now()
 	switch v.do {
 	case hold:
+		if v.epoch <= h.dead {
+			// The claim was answered before the role was lost, and the answer came after.
+			h.claimSoon(now, routine)
+			return
+		}
 		h.hold(v.epoch, now)
 	case pend:
 		h.drop()
@@ -303,7 +314,7 @@ func (h *holder) claimSoon(at time.Time, why purpose) {
 // knowsHolder ends the wait for a word on who holds the role.
 func (h *holder) knowsHolder() {
 	h.askLoss, h.lossBy = false, time.Time{}
-	h.force, h.seen, h.seenRead = false, nil, false
+	h.force, h.seen, h.seenRead, h.askBlind = false, nil, false, false
 	h.pending = false
 }
 
@@ -377,6 +388,10 @@ func (h *holder) forbid(now time.Time) {
 	held, epoch := h.held, h.epoch
 	h.drop()
 	h.knowsHolder()
+	if h.asking != nil && h.asking.verb == native.RoleCallVerbClaim {
+		h.asking.stop()
+		h.asking = nil
+	}
 	h.claimDue, h.forbidden, h.checkOwn = false, true, !held
 	if held {
 		h.release(epoch, native.RoleReleaseModeRelease, now)
@@ -390,6 +405,7 @@ func (h *holder) release(epoch uint64, mode string, by time.Time) {
 }
 
 func (h *holder) superseded(now time.Time) {
+	h.dead = max(h.dead, h.epoch)
 	h.drop()
 	if !h.wanted {
 		h.releasing = 0
@@ -515,16 +531,14 @@ func (h *holder) claimed(byForce bool) {
 	if h.releasing != 0 && (h.asking == nil || h.asking.verb != native.RoleCallVerbRelease) {
 		h.releasing = 0
 		if h.held && !h.leaseless {
-			h.tell(Word{Kind: WordHeld})
 			h.flow()
-			return
 		}
 	}
 	switch {
-	case h.held && !h.leaseless && h.releasing == 0:
-		h.tell(Word{Kind: WordHeld})
 	case byForce:
 		h.force, h.seen, h.seenRead = true, nil, false
+	case h.held && !h.leaseless && h.releasing == 0:
+		h.tell(Word{Kind: WordHeld})
 	case h.asking == nil || h.asking.verb != native.RoleCallVerbClaim:
 		h.claimSoon(now, routine)
 	}
@@ -560,7 +574,7 @@ func (h *holder) beat() {
 	switch {
 	case !h.online:
 	case h.held && !h.leaseless && h.wanted && !h.rightsAt.IsZero() && now.Before(h.rightsAt.Add(h.s.times.ClaimLate)):
-		h.claimSoon(now, routine)
+		h.claimSoon(now, atHeartbeat)
 	case h.held || !h.claimSent.IsZero() && now.Before(h.claimSent.Add(h.s.times.ClaimLate)):
 		h.checkNow = true
 	}
@@ -586,18 +600,22 @@ func (h *holder) connected(l *link, changed bool) {
 		h.rightsAt, h.forbidden = now, false
 	}
 	if c := h.asking; c != nil {
-		if changed || c.verb == native.RoleCallVerbClaim && c.why == beforeForce && h.seen == nil {
+		switch {
+		case h.blind(c):
 			h.asking = nil
-			h.seen, h.seenRead = nil, false
-			h.askLoss = c.why == afterLoss
-		} else {
+			h.askBlindly()
+		case changed:
+			// A claim from anybody goes again as it was: it still names the epoch that it saw.
+			h.asking = nil
+			h.askLoss, h.askBlind = c.why == afterLoss, c.why == afterBlind
+		default:
 			c.again(now)
 		}
 	}
 	for _, c := range h.ends {
 		c.again(now)
 	}
-	if h.wanted && !h.ending && !h.force && (h.asking == nil || h.asking.verb != native.RoleCallVerbClaim) {
+	if h.wanted && !h.ending && !h.force && !h.askBlind && (h.asking == nil || h.asking.verb != native.RoleCallVerbClaim) {
 		h.claimSoon(now, routine)
 	}
 	if h.held && !h.leaseless && h.releasing == 0 && !h.ending {

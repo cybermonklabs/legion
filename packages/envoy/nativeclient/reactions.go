@@ -193,9 +193,23 @@ func beforeHardClaim(raw []byte, s standing) (v verdict, epoch *uint64, err erro
 	case a.Result == native.LeaseResultNotAllowed:
 		return verdict{do: forbid}, nil, nil
 	case h != nil && h.Session == s.session && h.ClientInstanceID == s.instance:
+		if s.held && a.HolderEpoch == s.epoch && !h.HandedBack {
+			return verdict{do: hold, epoch: s.epoch}, nil, nil
+		}
 		return verdict{do: claimSoftly}, nil, nil
 	case a.Result == native.LeaseResultLease:
 		return verdict{}, &a.HolderEpoch, nil
 	}
 	return verdict{}, nil, nil
+}
+
+// afterBlindClaim reads who holds a role after a claim from anybody that named no epoch and got no
+// answer. Another holder may have got the role since, so nothing but a soft claim follows.
+func afterBlindClaim(raw []byte, s standing) (verdict, error) {
+	s.lost = true
+	v, err := afterRead(raw, s)
+	if v.do == lose && v.holder == nil {
+		v.do = claimSoftly
+	}
+	return v, err
 }

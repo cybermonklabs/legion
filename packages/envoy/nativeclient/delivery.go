@@ -151,9 +151,7 @@ func (r *row) next() (word *Word, started *entry, rest time.Duration) {
 		e.since = r.clock.Now()
 	}
 	e.item.PutOffs = r.putOffs
-	if !r.holdsLocked() {
-		defer r.changed()
-	}
+	r.changed()
 	return nil, e, 0
 }
 

@@ -2,6 +2,7 @@ package nativeclient
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -16,8 +17,12 @@ const (
 	afterLoss
 	// beforeForce: the host asks for the role from anybody, and the claim names the epoch it saw.
 	beforeForce
+	// afterBlind: a claim from anybody that named no epoch has no answer.
+	afterBlind
 	// afterNoLease: the claim follows a word that the role has no lease.
 	afterNoLease
+	// atHeartbeat: the session looks at a lease that it has no reason to doubt.
+	atHeartbeat
 )
 
 // call is one call of a role, from its first try until an answer that decides something.
@@ -31,6 +36,7 @@ type call struct {
 	react func(verdict)
 
 	since  time.Time // when it first went
+	paused bool      // the last word of the service on it is a time to wait
 	tries  int       // since the last answer
 	at     time.Time // when it goes next
 	open   uint64    // the try that an answer counts for, or 0
@@ -63,16 +69,19 @@ func (h *holder) send(c *call, now time.Time) {
 	if h.due(c).After(now) {
 		return
 	}
-	if c.verb == native.RoleCallVerbClaim && !c.since.IsZero() {
-		// The host may have taken its wish back, and a claim from anybody that names no epoch could take
-		// the role from a session that got it meanwhile.
-		if blind := c.why == beforeForce && h.seen == nil; blind || !h.wanted {
-			c.stop()
-			h.asking, h.seenRead = nil, false
-			return
-		}
+	if c.open != 0 {
+		h.lastCall = lastCall{verb: c.verb, answer: "none", at: now}
+		c.paused = false
 	}
 	c.stop()
+	if c.verb == native.RoleCallVerbClaim && !c.since.IsZero() && (h.blind(c) || !h.wanted) {
+		h.asking = nil
+		if h.wanted {
+			h.askBlindly()
+		}
+		h.wake()
+		return
+	}
 	if c.since.IsZero() {
 		c.since = now
 	}
@@ -106,6 +115,16 @@ func (h *holder) send(c *call, now time.Time) {
 	})
 }
 
+// blind reports whether c claims the role from anybody and names no epoch: sent again, it could take the
+// role from a session that got it meanwhile.
+func (h *holder) blind(c *call) bool {
+	return c.verb == native.RoleCallVerbClaim && c.why == beforeForce && h.seen == nil
+}
+
+func (h *holder) askBlindly() {
+	h.force, h.seenRead, h.askBlind = false, false, true
+}
+
 // answered takes the answer to one try. Only the open try of a call counts, so an answer for an older
 // epoch, older rights or a call that was given up changes nothing.
 func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
@@ -126,15 +145,33 @@ func (h *holder) answered(c *call, mine uint64, raw []byte, err error) {
 	now := h.now()
 	if v.do == repeat {
 		h.lastCall.answer = "unavailable"
-		c.tries = 0
+		c.tries, c.paused = 0, true
 		h.pauses[c.key] = now.Add(max(h.s.times.PauseLeast, h.s.spread(v.wait)))
 		c.at = h.pauses[c.key]
 		return
 	}
-	h.lastCall.answer = "answered"
+	h.lastCall.answer = resultOf(raw)
 	c.stop()
 	delete(h.pauses, c.key)
 	c.react(v)
+}
+
+func resultOf(raw []byte) string {
+	var answer struct {
+		Result string `json:"result"`
+	}
+	_ = json.Unmarshal(raw, &answer)
+	return answer.Result
+}
+
+// decided reacts to the answer of a call that asks or changes who holds the role.
+func (h *holder) decided(c *call, v verdict) {
+	h.asking = nil
+	// The host has asked for the role from anybody since, so the holder is read again for that claim.
+	if h.force && c.why != beforeForce && v.do != hold && v.do != forbid {
+		return
+	}
+	h.react(v)
 }
 
 // doubled is least, twice as long for each of n, and at most most.
@@ -153,7 +190,7 @@ func (h *holder) newClaim(why purpose) *call {
 	} else {
 		seen = nil
 	}
-	return &call{
+	c := &call{
 		verb: native.RoleCallVerbClaim, key: native.RoleCallVerbClaim, why: why,
 		body: func() ([]byte, error) {
 			return native.EncodeRoleClaimRequest(native.RoleClaimRequest{
@@ -161,9 +198,10 @@ func (h *holder) newClaim(why purpose) *call {
 				Mode: mode, IfEpoch: seen, PreviousSessionID: h.previous,
 			})
 		},
-		read:  func(raw []byte) (verdict, error) { return afterClaim(raw, h.standing()) },
-		react: func(v verdict) { h.asking = nil; h.react(v) },
+		read: func(raw []byte) (verdict, error) { return afterClaim(raw, h.standing()) },
 	}
+	c.react = func(v verdict) { h.decided(c, v) }
+	return c
 }
 
 func (h *holder) newAsk(why purpose) *call {
@@ -172,8 +210,11 @@ func (h *holder) newAsk(why purpose) *call {
 		body: func() ([]byte, error) {
 			return native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: h.role.Name, Project: h.role.Project})
 		},
-		read:  func(raw []byte) (verdict, error) { return afterRead(raw, h.standing()) },
-		react: func(v verdict) { h.asking = nil; h.react(v) },
+		read: func(raw []byte) (verdict, error) { return afterRead(raw, h.standing()) },
+	}
+	c.react = func(v verdict) { h.decided(c, v) }
+	if why == afterBlind {
+		c.read = func(raw []byte) (verdict, error) { return afterBlindClaim(raw, h.standing()) }
 	}
 	if why == beforeForce {
 		var seen *uint64

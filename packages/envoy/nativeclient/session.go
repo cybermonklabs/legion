@@ -149,10 +149,7 @@ func Start(cfg Config) (*Session, error) {
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	for _, role := range cfg.Roles {
 		h := s.holder(role)
-		h.post(func() {
-			h.previous = cfg.PreviousSession
-			h.claimed(false)
-		})
+		h.post(func() { h.claimed(false) })
 	}
 	s.work.Go(s.stayConnected)
 	return s, nil
