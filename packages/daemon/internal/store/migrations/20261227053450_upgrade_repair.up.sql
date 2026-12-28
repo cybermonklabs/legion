@@ -24,9 +24,10 @@
 -- upgrade_captured_values and upgrade_join_wait_tasks tables keep what a conversion captured before
 -- each lossy statement ran, the rows a migration inserted, and the rows it archived with the
 -- reason; no daemon writes them. task_take_requests.start_row is the outbox sequence value a take
--- drew when the daemon reserved it, 0 for a take reserved before this file ran: a claim a
--- `claims stop` fenced (claims.stopped_start_row) runs a task taken above that mark, and none at
--- or below it.
+-- drew when the daemon reserved it, 0 for a take reserved before this file ran: a claim whose
+-- stop mark (claims.stopped_start_row) the conversion kept from a stop made before the upgrade
+-- runs a task taken above that mark, and none at or below it. A `claims stop` made on this release
+-- writes no mark: it ends the running session, and the claim's owed start stands.
 --
 -- Every statement can run again, and runs on a store of any version, so a conversion can run this
 -- file ahead of the pending range whose losses it captures and again at its sorted place. The

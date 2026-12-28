@@ -15,9 +15,11 @@ package api
 // hold answers 409 `CLAIM_NOT_HELD`, and an identity the claim no longer has answers 409
 // `HOLD_STALE`; neither starts anything. A resume of a hold an earlier resume consumed answers 409
 // `HOLD_CONSUMED`, naming that consumption's actor class, time and ID, and starts nothing. A
-// resume whose launch a `claims stop` mark refuses (supervise.Claim.StopFenced) consumes the hold
-// and answers its door's ordinary answer with `phaseNotRestarted` naming the stop; a launch that
-// fails after the consumption answers a failure that says the hold was consumed.
+// resume whose launch a stop mark refuses (supervise.Claim.StopFenced: the mark the conversion
+// kept from a stop made before the upgrade; a `claims stop` on this release writes none)
+// consumes the hold and answers its door's ordinary answer with `phaseNotRestarted` naming the
+// stop; a launch that fails after the consumption answers a failure that says the hold was
+// consumed.
 // `POST /legion/v1/agents/suspend`, `POST /legion/v1/operator/claims/{token}/suspend` and
 // `POST /legion/v1/operator/claims/{token}/forget-session` stay removed (20261225163407).
 const claimHoldResumeContract = 20261227105611

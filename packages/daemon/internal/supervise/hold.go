@@ -16,7 +16,9 @@ import (
 // queued worker starts as the consumption would have started it. Hold names the consumed hold and
 // Generation the claim generation it captured; every launch raises the generation, so an owed
 // let-out of a claim at another generation launches nothing and answers ErrHoldLaunchMade. The
-// let-out releases no stop (Claim.StopFenced): a stop that fences the claim refuses its launch.
+// let-out releases no stop mark (Claim.StopFenced), which only a stop the upgrade's conversion
+// kept carries: a mark that fences the claim refuses its launch. A `claims stop` made on this
+// release writes no mark.
 type ConsumeHold struct {
 	Claim      claim.Token
 	By         Asker

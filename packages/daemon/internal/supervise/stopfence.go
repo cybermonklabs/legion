@@ -11,8 +11,10 @@ import (
 var ErrStopFenced = errors.New("a stop released this claim's session and no start has been handed to it since")
 
 // StopFenced answers whether a stop released this claim's session and no start has been handed to
-// it since: its last start row is at or below the stop's row. Every launch of the claim is
-// refused while it holds.
+// it since: its last start row is at or below the stop's row. Only a stop mark
+// (Claim.StoppedStartRow) fences: the upgrade's conversion keeps one for a stop made before the
+// upgrade, and a `claims stop` made on this release writes none, so the claim's owed start
+// stands. Every launch of the claim is refused while it holds.
 func (c Claim) StopFenced() bool {
 	return c.StopOutlives(c.LastStartRow)
 }
