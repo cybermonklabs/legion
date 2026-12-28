@@ -917,6 +917,18 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			return false, err
 		}
 	}
+	// The daemon's own move to a parked status names no person in its event either. It stops the
+	// issue only as the write a person asked for: the write's durable own-write asker names that
+	// person, so a park Dispatch committed before the daemon applied it still holds after a restart,
+	// and the apply transaction's own-write attribution settles the fact as that write.
+	askedStop := false
+	if snapshot.Open && !stop && change.OwnParked && parked {
+		var err error
+		if askedStop, err = q.personMayHaveAskedPark(ctx, fact); err != nil {
+			return false, err
+		}
+		stop = askedStop
+	}
 	if !snapshot.Open || !stop && !resume && !asked {
 		return false, nil
 	}
@@ -995,6 +1007,12 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			}
 		}
 		if stop {
+			if askedStop {
+				issue, _ := settled.(intake.DispatchIssue)
+				if !issue.PersonAskedOwnStatus() || !(dispatch.Parked(issue.Status) || issue.Status == "triage") {
+					return nil
+				}
+			}
 			var marking []string
 			if marking, err = stopNotTakenYet(ctx, tx, targets, hint.Issue, fact.Seq); err != nil {
 				return err
@@ -1003,7 +1021,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			if err == nil && fact.Seq > 0 {
 				_, err = records.HoldStopSeq(ctx, tx, hint.Issue, hint.Issue, fact.Seq)
 			}
-			if err == nil && change.Parked && slices.Contains(changed, hint.Issue) {
+			if err == nil && (change.Parked || askedStop) && slices.Contains(changed, hint.Issue) {
 				stoppedBeforeBind, err = store.EndUnstartedOutsideTaskLaunches(ctx, tx, hint.Issue)
 			}
 		} else if resumeStopped {
@@ -1110,6 +1128,21 @@ func (q *taskIssueQueue) personMayHaveAskedTodo(ctx context.Context, fact intake
 		}
 		newest := askers[len(askers)-1]
 		return newest.Person != "" && newest.Status == "todo", nil
+	})
+}
+
+// personMayHaveAskedPark reads whether the daemon's own move to a parked status can be the write a
+// person asked for: the newest own-write asker below the event names a person for that status. The
+// asker row is durable, so it answers after a restart that lost the local apply of the write. The
+// apply transaction decides from the settled fact.
+func (q *taskIssueQueue) personMayHaveAskedPark(ctx context.Context, fact intake.DispatchIssue) (bool, error) {
+	return store.ReadOnly(ctx, q.work.pool, "read whether a person asked for the daemon's park", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		askers, err := q.work.records.OwnWriteAskersBelow(ctx, tx, fact.Key, fact.Seq)
+		if err != nil || len(askers) == 0 {
+			return false, err
+		}
+		newest := askers[len(askers)-1]
+		return newest.Person != "" && newest.Status == fact.Status, nil
 	})
 }
 
