@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -96,6 +97,12 @@ func TestSideBySideRecord(t *testing.T) {
 	}
 	testcleanup.Add(t, func() { _ = progress.Close() })
 	note := func(format string, args ...any) { _, _ = fmt.Fprintf(progress, format+"\n", args...) }
+	serverLog, err := os.Create(filepath.Join(dir, sidebyside.ServerLogFile))
+	if err != nil {
+		t.Fatalf("create the server log: %v", err)
+	}
+	testcleanup.Add(t, func() { _ = serverLog.Close() })
+	logs := slog.New(sidebyside.ServerLog(serverLog))
 	record := sidebyside.Record{Form: sidebyside.Form, Keys: map[string]string{}}
 	steps := map[string][]tourStep{}
 	for _, step := range tourSteps() {
@@ -123,9 +130,9 @@ func TestSideBySideRecord(t *testing.T) {
 			note("world %s: start", name)
 			var world *callerWorld
 			if reads {
-				world = newCallerReads(t, server, service, iap)
+				world = newCallerReads(t, server, service, iap, logs)
 			} else {
-				world = newCallerWrites(t, server, service, iap)
+				world = newCallerWrites(t, server, service, iap, logs)
 			}
 			rec := world.recordSideBySide(t, name, server, !reads, dir, worlds, file)
 			worlds++
