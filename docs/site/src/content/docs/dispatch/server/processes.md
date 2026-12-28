@@ -765,7 +765,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Posts beside the build before this one.**
   Every stored message is a comment with the same id, and triggers carry each act of the build before this one, which still reads and writes messages, from a message to its comment ([store README](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md), "Every stored message is a comment with the same id").
   Nothing that either build stores is lost, since the comments keep every post.
-  This build serves only once the copy of the moved posts is done: `envoy-dispatch migrate`, or a step-off boot before it listens, runs it after every migration as its first release pass (`moved-posts-copy`, `store.CopyMovedPosts`), and `/readyz` and `migrate wait` name `pass moved-posts-copy` until then.
+  A process of this build serves only once the copy of the moved posts is done, whatever its roles: `envoy-dispatch migrate`, or a step-off boot before it listens, runs it after every migration as its first release pass (`moved-posts-copy`, `store.CopyMovedPosts`), and `/readyz` and `migrate wait` name `pass moved-posts-copy` until then.
   Each delete, and each attempt at an old message's own recipient, goes back to the message, so the earlier build shows no deleted text and does not run a taken command again.
   A rollback starts the earlier build and runs no down script.
   While the two serve, or after a rollback, each sees the other's posts with these costs:

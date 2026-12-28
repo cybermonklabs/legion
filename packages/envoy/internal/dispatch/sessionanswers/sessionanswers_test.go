@@ -133,7 +133,7 @@ func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 			} {
 				_, err := List(asof.WithCut(t.Context(), cut), f.database.Pool,
 					model.Viewer{Person: viewer.person, Open: true, AnyPrivate: true, Sees: viewer.sees},
-					answersReader, at.Add(-time.Minute), false)
+					answersReader, at.Add(-time.Minute), false, false)
 				if !errors.Is(err, viewer.want) {
 					t.Errorf("%s's publication check answered %v, want %v", viewer.person, err, viewer.want)
 				}
@@ -184,7 +184,7 @@ func TestTheListShowsAViewerOnlyTheItemsItSeesOnDispatchsFormAsOnTheTopic(t *tes
 					map[string]string{conversation.ID: "A conversation report."}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
-					items, err := List(t.Context(), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false)
+					items, err := List(t.Context(), f.database.Pool, tc.viewer, answersReader, at.Add(-time.Minute), false, false)
 					if err != nil {
 						t.Fatal(err)
 					}

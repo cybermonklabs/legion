@@ -748,7 +748,7 @@ A batch's `lock_timeout` is 500 ms, below `deadlock_timeout`, so a lock cycle en
 A step's first batch and largest batch is its size in `movedPostsCopySteps`: 200 messages, which took about 3 ms each on 2 CPUs.
 A later batch is half the one before after a hold past 500 ms (`movedPostsCopyHold`), never below a sixteenth of the step's size, and up to double after a hold under 250 ms (`nextMovedPostsCopyBatch`); each step logs its batch count, its smallest and largest batch and its longest hold.
 Once every step has ended, the pass records the block texts the copy queued (below) and marks the copy done (`store.MarkMovedPostsCopyDone`), which refuses while a message has no comment.
-Readiness holds this build until then (`readiness.PassMovedPostsCopy`).
+Readiness holds a process of this build until then, whatever its roles (`readiness.PassMovedPostsCopy`), so the copy is no role's job.
 A run after the copy is done reads that record alone and sends no statement to a message table, so a process of this build still boots after the message tables are dropped.
 
 The two builds can lock one moved post's two rows in either order, since the base locks the message row first on its message routes and the comment row first on its comment routes; Postgres aborts one transaction of such a cycle with no change, and its writer's retry applies it once.
@@ -769,7 +769,8 @@ A delete that crosses the bridge deletes the other record's windows of the post 
 A comment with no issue and no document owes no windows: `comment_block_state_owner` clears the mark whichever writer sets it, so such a comment, whose text its conversation alone may read, gets no window and no vector from either build.
 The moved posts' tick (`docs.Service.ReconcileMovedPosts`), which the block-index loop runs at the block index's pace, marks the copied posts owed their windows once the copy is done, 32 posts at a time in id order under their owners' locks (`oweMovedWindows`).
 It marks only while no embedding waits and fewer than 32 comments wait for windows, so the text written now waits behind one group at most; `moved_posts_copy.windows_cursor` holds the last post it reached, and null once it has reached every one.
-It runs under a lease of its own, `moved-posts`, that the release before never takes: under the shared `block-index` lease, a process of that release that served each period first would hold the marks back for as long as it serves.
+It runs in `worker`, in the job `block index reconciliation`, on that job's one lease connection.
+Its lease is its own, `moved-posts`, which the release before never takes: under the shared `block-index` lease, a process of that release that served each period first would hold the marks back for as long as it serves.
 
 **A copied post's block texts are recorded before this build serves.**
 SQL cannot split a body as `itemblocks.Split` does, so a comment made from an indexed message queues its blocks in `comment_block_texts_owed`.

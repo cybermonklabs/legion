@@ -55,10 +55,9 @@ const (
 const BlockIndexLease = "block-index"
 
 // MovedPostsLease names the lease the moved posts' tick runs under (ReconcileMovedPosts). Only
-// this build runs that tick: the release before takes BlockIndexLease and serves its periods with
-// ticks of its own that never mark a copied post, so under that lease a process of the release
-// before that served each period first would hold the marks back for as long as it serves. It is
-// exported for the two-build rows, which hold it to hold them back.
+// this build runs that tick: under BlockIndexLease, a worker of the release before that served each
+// period first, with a tick that never marks a copied post, could hold the marks back for a whole
+// rollout. It is exported for the two-build rows, which hold it to hold the marks back.
 const MovedPostsLease = "moved-posts"
 
 // BlockIndexCursors is where a tick's keyset reads start, as the tick before it left them

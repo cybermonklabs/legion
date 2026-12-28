@@ -917,23 +917,27 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 	ctx := testwait.Context(t)
 	var messageID string
 	if err := database.Pool.QueryRow(ctx, `
-		with message as (
-			insert into messages (issue_key, author, body, target)
-			values ($1, '{"kind":"user","id":"alice"}', 'Owed at the pool floors', 'session:' || $2)
-			returning id, author
-		), attempt as (
+		insert into messages (issue_key, author, body, target)
+		values ($1, '{"kind":"user","id":"alice"}', 'Owed at the pool floors', 'session:' || $2)
+		returning id::text
+	`, issue, resumeSession.SessionID).Scan(&messageID); err != nil {
+		t.Fatalf("seed the message of an owed delivery: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		with attempt as (
 			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-			select id, 1, 'steer', $2, 'pending', now() - interval '5 minutes', now() - interval '5 minutes', author from message
+			select id, 1, 'steer', $2, 'pending', now() - interval '5 minutes', now() - interval '5 minutes', author
+			from messages where id = $1::uuid
 			returning message_id
 		)
 		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at, created_at)
 		select $3, message_id, 'session:' || $2, 1, $2, $4, 'steer', message_id::text || ':steer',
 		       now() - interval '5 minutes', now() - interval '5 minutes'
-		from attempt returning post_id::text
-	`, issue, resumeSession.SessionID, model.IntentPostMessage, model.IntentReasonDirect).Scan(&messageID); err != nil {
+		from attempt
+	`, messageID, resumeSession.SessionID, model.IntentPostMessage, model.IntentReasonDirect); err != nil {
 		t.Fatalf("seed an owed delivery: %v", err)
 	}
-	owed := messageDelivery("the delivery at the pool floors", messageID+":steer")
+	owed := commentDelivery("the delivery at the pool floors", messageID+":steer")
 	testwait.Until(t, "the owed delivery to finish", func() ([]string, bool) {
 		if hasExited(p) {
 			t.Fatalf("Dispatch exited before the owed delivery finished:\n%s", p.Output.String())
@@ -1184,6 +1188,7 @@ var workerTakeovers = []workerTakeover{
 	{name: "edit-notices", wake: docs.EditNoticesChannel,
 		doneSQL: `select not exists (select from document_edit_notices where artifact_id = ` + takeoverNoticeDoc + `) and exists (select from events where issue_key = 'TAKE-4' and type = 'artifact.human_edited' and payload->>'artifact_id' = (` + takeoverNoticeDoc + `)::text)`},
 	{name: docs.BlockIndexLease, doneSQL: `select exists (select from document_block_versions where artifact_id = ` + takeoverBlockDoc + ` and version is not null and store_owed_at is null)`},
+	{name: docs.MovedPostsLease},
 	{name: docs.RefsFormsLease, doneSQL: `select not exists (select from refs_forms_owed where kind = 'artifact' and id = ` + takeoverFormsDoc + `)`},
 	{name: "issue-ask-repair", doneSQL: `select exists (select from asks where issue_key = 'TAKE-3' and state = 'resolved')`},
 	{name: "webhook-redelivery"},
@@ -2660,6 +2665,7 @@ func (r *workerAloneRig) seedBlockIndex() {
 func (r *workerAloneRig) checkBlockIndex() {
 	r.waitSQL(`select exists (select from document_block_versions
 		where artifact_id = $1 and version = 1 and store_owed_at is null)`, r.blockIndex)
+	r.waitFor("a pass of the moved posts' tick", func() bool { return r.p.logged(leaseRan, "lease="+docs.MovedPostsLease) })
 }
 
 func (r *workerAloneRig) seedDecisionStep() {
@@ -2760,16 +2766,13 @@ func (r *workerAloneRig) checkRegistry() {
 
 func (r *workerAloneRig) seedResume() {
 	var message string
-	r.scan(`with message as (
-		insert into messages (issue_key, author, body, target)
+	r.scan(`insert into messages (issue_key, author, body, target)
 		values ('ACME-1', `+workerAloneActor+`, 'Owed to a session before the worker starts.', 'session:' || $1)
-		returning id, author
-	)
-	insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
-	select id, 1, 'steer', $1, 'pending', author from message returning message_id::text`,
-		[]any{resumeSession.SessionID}, &message)
+		returning id::text`, []any{resumeSession.SessionID}, &message)
+	r.exec(`insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+		select id, 1, 'steer', $2, 'pending', author from messages where id = $1::uuid`, message, resumeSession.SessionID)
 	backDatePendingAttempts(r.t, r.db)
-	r.owed = messageDelivery("the worker's owed delivery", message+":steer")
+	r.owed = commentDelivery("the worker's owed delivery", message+":steer")
 	r.scan(`with comment as (
 		insert into comments (issue_key, author, body)
 		values ('ACME-1', `+workerAloneActor+`, 'A mention its comment no longer holds.')
@@ -2781,7 +2784,7 @@ func (r *workerAloneRig) seedResume() {
 }
 
 func (r *workerAloneRig) checkResume() {
-	r.waitSQL(`select exists (select from message_deliveries where message_id = $1 and attempt = 1 and state = 'sent')`,
+	r.waitSQL(`select exists (select from comment_deliveries where comment_id = $1::uuid and attempt = 1 and state = 'sent')`,
 		strings.TrimSuffix(r.owed.key, ":steer"))
 	requireDeliveredOnce(r.t, &dispatchPair{database: r.db, a: r.p, b: r.p}, r.listener, 0, r.owed)
 	r.waitSQL(`select exists (select from comment_deliveries where comment_id = $1::uuid and attempt = 1
@@ -2796,14 +2799,12 @@ func (r *workerAloneRig) checkResume() {
 
 func backDatePendingAttempts(t *testing.T, database *store.Store) {
 	t.Helper()
-	for _, table := range []string{"message_deliveries", "comment_deliveries"} {
-		if _, err := database.Pool.Exec(context.Background(), `
-			update `+table+`
-			set claimed_at = claimed_at - interval '2 minutes', created_at = created_at - interval '2 minutes'
-			where state = 'pending'
-		`); err != nil {
-			t.Fatalf("back-date the pending attempts of %s: %v", table, err)
-		}
+	if _, err := database.Pool.Exec(context.Background(), `
+		update comment_deliveries
+		set claimed_at = claimed_at - interval '2 minutes', created_at = created_at - interval '2 minutes'
+		where state = 'pending'
+	`); err != nil {
+		t.Fatalf("back-date the pending attempts: %v", err)
 	}
 }
 
@@ -2899,9 +2900,9 @@ func (r *workerAloneRig) seedOutbox() {
 
 func (r *workerAloneRig) checkOutbox() {
 	r.waitSQL(`select count(*) = $2 from events where id = any($1::bigint[]) and published_at is not null`, r.outboxIDs, len(r.outboxIDs))
-	r.waitSQL(`select exists (select from outbox_role_undelivered_notes n join messages m on m.id = n.message_id
-		where n.event_id = $1 and n.role = 'reviewer' and n.posted_at is not null and m.issue_key = 'ACME-1'
-		and m.body like '%reviewer%' and m.body like '%issue.created%')`, r.outboxIDs[0])
+	r.waitSQL(`select exists (select from outbox_role_undelivered_notes n join comments c on c.id = n.comment_id
+		where n.event_id = $1 and n.role = 'reviewer' and n.posted_at is not null and c.issue_key = 'ACME-1'
+		and c.body like '%reviewer%' and c.body like '%issue.created%')`, r.outboxIDs[0])
 	for i, sub := range r.subs {
 		msg, err := sub.NextMsgWithContext(r.ctx)
 		if err != nil {
@@ -3692,27 +3693,32 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		t.Fatalf("plant the backlog: %v", err)
 	}
 	rows, err := plant.Query(ctx, `
-		with made as (
-			insert into messages (issue_key, author, body, target)
-			select $1, `+workerAloneActor+`, 'Owed delivery ' || n, 'session:' || $2
-			from generate_series(1, $3) as n
-			returning id, author
-		), attempts as (
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-			select id, 1, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes', author from made
-			returning message_id
-		)
-		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at, created_at)
-		select $4, message_id, 'session:' || $2, 1, $2, $5, 'steer', message_id::text || ':steer',
-		       now() - interval '10 minutes', now() - interval '10 minutes'
-		from attempts returning post_id::text
-	`, issue, resumeSession.SessionID, attempts, model.IntentPostMessage, model.IntentReasonDirect)
+		insert into messages (issue_key, author, body, target)
+		select $1, `+workerAloneActor+`, 'Owed delivery ' || n, 'session:' || $2
+		from generate_series(1, $3) as n
+		returning id::text
+	`, issue, resumeSession.SessionID, attempts)
 	if err != nil {
-		t.Fatalf("plant the owed attempts: %v", err)
+		t.Fatalf("plant the messages of the owed attempts: %v", err)
 	}
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil || len(ids) != attempts {
-		t.Fatalf("planted %d owed attempts, want %d: %v", len(ids), attempts, err)
+		t.Fatalf("planted %d messages, want %d: %v", len(ids), attempts, err)
+	}
+	owed, err := plant.Exec(ctx, `
+		with attempts as (
+			insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
+			select id, 1, 'steer', $2, 'pending', now() - interval '10 minutes', now() - interval '10 minutes', author
+			from messages where id = any($1::uuid[])
+			returning message_id
+		)
+		insert into delivery_intents (post_kind, post_id, target, attempt, addressee, reason, delivery, dedupe_id, claimed_at, created_at)
+		select $3, message_id, 'session:' || $2, 1, $2, $4, 'steer', message_id::text || ':steer',
+		       now() - interval '10 minutes', now() - interval '10 minutes'
+		from attempts
+	`, ids, resumeSession.SessionID, model.IntentPostMessage, model.IntentReasonDirect)
+	if err != nil || owed.RowsAffected() != attempts {
+		t.Fatalf("planted %d owed attempts, want %d: %v", owed.RowsAffected(), attempts, err)
 	}
 	rows, err = plant.Query(ctx, `
 		insert into definitions (id, person, artifact_id, words, writer, agent_question, question_owed, created_at)
@@ -4086,7 +4092,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	waitUntil(t, time.Minute, "the relays of C and D to send all 300 owed attempts", func() bool {
 		var sent int
 		if err := pair.database.Pool.QueryRow(ctx, `
-			select count(*) from message_deliveries where message_id = any($1::uuid[]) and attempt = 1 and state = 'sent'
+			select count(*) from comment_deliveries where comment_id = any($1::uuid[]) and attempt = 1 and state = 'sent'
 		`, ids).Scan(&sent); err != nil {
 			t.Fatalf("read the sent attempts: %v", err)
 		}
@@ -4094,7 +4100,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	})
 	rows, err = pair.database.Pool.Query(ctx, `
 		select i.post_id::text, i.state, coalesce(i.receipt_event_id::text, 'none'),
-		       coalesce(e.type = 'message.delivery' and e.payload->>'message_id' = i.post_id::text
+		       coalesce(e.type = 'comment.delivery' and e.payload->>'comment_id' = i.post_id::text
 		                and (e.payload->>'attempt')::int = 1, false)
 		from delivery_intents i left join events e on e.id = i.receipt_event_id
 		where i.post_kind = $2 and i.post_id = any($1::uuid[]) and i.attempt = 1
@@ -4127,7 +4133,7 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 	}
 	repeats := 0
 	for _, id := range ids {
-		delivery := messageDelivery("owed message "+id, id+":steer")
+		delivery := commentDelivery("owed message "+id, id+":steer")
 		if states := delivery.attempts(t, pair.database); !slices.Equal(states, []string{"1:sent"}) {
 			t.Errorf("%s reads %v; want attempt 1 alone, sent", delivery.what, states)
 		}

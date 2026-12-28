@@ -299,7 +299,7 @@ func TestADispatchFormFallbackReclaimedAfterRollbackIsStoredOnce(t *testing.T) {
 		t.Fatalf("the reclaimed fallback row was not settled published: %+v", row)
 	}
 	wantID := contracts.AgentSendDedupeKey("s1",
-		model.CommentMentionIdempotencyKey(commentID, "session:s1", "steer")) + ":notifications.agent.s1"
+		model.CommentMentionIdempotencyKey(commentID, "session:s1", "steer", 1)) + ":notifications.agent.s1"
 	ids := append(storedMsgIDs(t, rig.conn, destination), storedMsgIDs(t, rig.conn, "notifications.agent.s1")...)
 	if !slices.Equal(ids, []string{wantID}) {
 		t.Fatalf("the rollback replay stored publication ids %v, want the legacy publication id once: %s", ids, wantID)

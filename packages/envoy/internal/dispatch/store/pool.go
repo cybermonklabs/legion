@@ -566,7 +566,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (docs.Service.RunCompactionSweep), first tick at start, with or without NATS.
 //   - block-index: the block-index reconciliation.
 //   - moved-posts: the moved posts' tick (docs.MovedPostsLease), which the block-index loop runs
-//     beside its own on its goroutine and its one connection, each tick under its own lease.
+//     beside its own on its goroutine and its one connection, each tick under its own lease. Under
+//     the block index's name, a worker of the release before, which runs no such tick, could hold
+//     the marks back for a whole rollout.
 //   - refs-forms-one-source: the reference forms drain (docs.RefsFormsLease), at the block index's
 //     pace, on a goroutine of its own, one lease for its five live queues and two bootstrap
 //     queues and one pass of each active queue per tick.

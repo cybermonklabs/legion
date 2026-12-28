@@ -235,7 +235,7 @@ func TestTheMovedPostsTickRunsWhileAnotherBuildServesTheBlockIndexLease(t *testi
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		service.RunBlockIndexReconciliation(ctx, leases)
+		service.RunBlockIndexReconciliation(ctx, leases, 0)
 	}()
 	t.Cleanup(func() {
 		stop()

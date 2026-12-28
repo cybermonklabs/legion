@@ -257,7 +257,7 @@ func TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction(t *tes
 		t.Helper()
 		item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "An event's copy."}, contracts.RoleTopicPrefix+role, "dispatch-4242")
 		item.SourceEventID = "4242"
-		return keepCopy(t, rig, role, item)
+		return keepCopy(t, rig.client, role, item)
 	}
 	publishNotice := func(t *testing.T, notice bus.KeptCopyExpiry) bus.StoredMessage {
 		t.Helper()
@@ -272,7 +272,7 @@ func TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction(t *tes
 		notice     func(t *testing.T, role string) bus.StoredMessage
 	}{
 		{"a delivery's notice whose post the store does not hold", "refusal-delivery", false, func(t *testing.T, role string) bus.StoredMessage {
-			expire(t, rig.client, role, keepDelivery(t, rig, role, missingPost()))
+			expire(t, rig.client, role, keepDelivery(t, rig.client, role, missingPost()))
 			return lastOn(t, bus.KeptExpiredSubject(role))
 		}},
 		{"an outbox copy's notice whose event was never routed to the role", "refusal-outbox", false, func(t *testing.T, role string) bus.StoredMessage {
@@ -282,7 +282,7 @@ func TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction(t *tes
 		{"the notice of a copy kept for a time of its own", "refusal-keep-for", true, func(t *testing.T, role string) bus.StoredMessage {
 			item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "Kept for half an hour."},
 				contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+uuid.NewString())
-			notice := expiryNoticeOf(t, role, keepCopy(t, rig, role, item))
+			notice := expiryNoticeOf(t, role, keepCopy(t, rig.client, role, item))
 			notice.KeepFor = (30 * time.Minute).String()
 			return publishNotice(t, notice)
 		}},
@@ -293,11 +293,11 @@ func TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction(t *tes
 			return lastOn(t, bus.KeptExpiredSubject(role))
 		}},
 		{"its role is no role name", "Not-A-Role", true, func(t *testing.T, role string) bus.StoredMessage {
-			expire(t, rig.client, role, keepDelivery(t, rig, role, missingPost()))
+			expire(t, rig.client, role, keepDelivery(t, rig.client, role, missingPost()))
 			return lastOn(t, bus.KeptExpiredSubject(role))
 		}},
 		{"stored on another role's expiry subject", "refusal-misfiled", true, func(t *testing.T, role string) bus.StoredMessage {
-			data, err := json.Marshal(expiryNoticeOf(t, role, keepDelivery(t, rig, role, missingPost())))
+			data, err := json.Marshal(expiryNoticeOf(t, role, keepDelivery(t, rig.client, role, missingPost())))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -307,13 +307,13 @@ func TestExpiryNoticeRefusalJudgesWhatTheOutboxChecksBeforeItsTransaction(t *tes
 			return lastOn(t, bus.KeptExpiredSubject("refusal-elsewhere"))
 		}},
 		{"it names a sequence that is not below its own", "refusal-later", true, func(t *testing.T, role string) bus.StoredMessage {
-			notice := expiryNoticeOf(t, role, keepDelivery(t, rig, role, missingPost()))
+			notice := expiryNoticeOf(t, role, keepDelivery(t, rig.client, role, missingPost()))
 			notice.Sequence = 1 << 40
 			return publishNotice(t, notice)
 		}},
 		{"its lane holds another copy at the sequence it names", "refusal-other-copy", true, func(t *testing.T, role string) bus.StoredMessage {
-			notice := expiryNoticeOf(t, role, keepDelivery(t, rig, role, missingPost()))
-			notice.Sequence = keepDelivery(t, rig, role, missingPost()).Sequence
+			notice := expiryNoticeOf(t, role, keepDelivery(t, rig.client, role, missingPost()))
+			notice.Sequence = keepDelivery(t, rig.client, role, missingPost()).Sequence
 			return publishNotice(t, notice)
 		}},
 	} {

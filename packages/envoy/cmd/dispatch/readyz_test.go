@@ -170,6 +170,32 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	}
 }
 
+// A process of each role waits for the copy of the messages: `api` and `rooms` would show a person
+// a database without its old posts, and `worker` would relay an attempt whose post has no comment
+// yet. It joins no registry before the copy's record reads done.
+func TestNoRoleIsReadyBeforeTheMessagesAreCopied(t *testing.T) {
+	t.Parallel()
+	row := undoneReleasePass[readiness.PassMovedPostsCopy]
+	for _, role := range []string{"api", "rooms", "worker"} {
+		t.Run(role, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			env := stepEnvironment(t, db)
+			releaseResult(t, env, 0, "", "migrate")
+			migrateSQL(t, db, row.change)
+			env["DISPATCH_ROLES"] = role
+			p := stepProcess(t, db, env)
+			waitReadyz(t, p, row.missing)
+			requireStartingRoutes(t, p)
+			if p.logged(`msg="dispatch: registered this server process"`) {
+				t.Errorf("a process of role %s joined the registry before the messages were copied:\n%s", role, p.Output)
+			}
+			releaseResult(t, env, 0, "", "migrate")
+			waitReadyz(t, p)
+		})
+	}
+}
+
 // TestAStepOnServerAnswersChangedAfterAnIssueTheReleasePassFilled holds the release pass
 // issue-last-event-fill: an issue whose events were written before issue_last_event's triggers
 // has no row of that table, and its build's receipt of the pass is missing, so a step-on server
