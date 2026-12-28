@@ -85,7 +85,7 @@ The third case that the design accepts, a loss of the role service's leases toge
   After a loss of the log the agent states its topics again at its next heartbeat, and the owner can suspend it before that.
 
 - A sign-in writes a place where there is none, and one that names the present mailbox where the place names a lost one.
-  A list names the log in which its session signed in, and an hourly renewal keeps that name.
+  A list names the log in which its session signed in, and a renewal keeps that name.
   Without it, a renewal in a restored log would hide from the agent that mail may be missing.
 
 - A soft claim ends within 30 seconds, and a holder counts as silent after 300.
