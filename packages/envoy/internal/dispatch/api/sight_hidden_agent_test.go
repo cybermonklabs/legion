@@ -920,8 +920,52 @@ func (f *sightFixture) hiddenWalkReads(naming []projectFixture) (routes []apiRou
 	return routes, reads
 }
 
-// fieldsThatNameNothingHidden are the declared fields that no row can fill with something of HIDDEN, each with its reason.
-var fieldsThatNameNothingHidden = map[string]string{}
+// fieldsThatNameNothingHidden are the declared fields that no row can fill with something of HIDDEN, by the reason.
+var fieldsThatNameNothingHidden = fieldsByName(map[string]string{
+	"a part of a text, a table or a list, by its place": `
+		AskAnswerWithTrees.id AskOptionWithTrees.id BlockAttributeValue.name BlockPath.id BlockPathEntry.id BlockTableCell.id BlockTableRow.id
+		GraphFrame.name TablePosition.id TextWordingWithTrees.title`,
+	"a word of the program, its API or its setup": `
+		AttestationSubject.name SearchStep.name ToolField.name`,
+	"a component, a priority or a task, which is no item": `
+		ArchitectureComponentRead.id ArchitectureComponentRead.parent ArchitectureComponentRead.title ArchitectureTreeDependency.id
+		ArchitectureTreeRetired.ids IssueAdvance.id IssueBlockerTask.id IssueComponents.ids MeInboxPriorityRank.id MeInboxPriorityRank.name`,
+	"a person, who is no agent": `
+		ArtifactApproval.by.id ArtifactApprovalWithTrees.by.id AskApprovalApproved.by.id MyAgreementChange.by.id`,
+	"a copy keeps to its own issue or project, so its source is as visible as the copy": `
+		TextAsk.copied_from_document`,
+})
+
+// fieldsOfTheReadRow are the fields that hold the address of the row that a read asks for, or of a part of it. HIDDEN's own row is
+// their only way to HIDDEN, so what proves them is an answer in which a member of HIDDEN finds one filled and that the full member
+// is refused whole.
+var fieldsOfTheReadRow = fieldsByName(map[string]string{
+	"the row that the path names, or a part of it": `
+		Anchor.artifact_id Artifact.issue_key Artifact.name Artifact.slug ArtifactBlock.id ArtifactBlockChange.id DocumentReferenceSummary.name
+		DocumentReferenceSummary.slug IssueDecisions.document IssueDecisionsV2.document IssueDesignGate.artifact_id IssueDetails.decisions_artifact_id
+		IssueReadV2.decisions_artifact_id IssueTreeDocument.slug SpecFormFinding.artifact_id SpecFormFinding.document SpecFormFinding.node SpecFormRead.name
+		SpecFormRead.root SpecFormTerm.document SpecFormTerm.issue SpecFormUnread.artifact_id SpecFormUnread.document SpecFormUnread.issue`,
+	"a post on the row that the path names, which its readers see": `
+		ArtifactApproval.ask_id ArtifactApprovalWithTrees.ask_id ArtifactReviewRead.ask_id ArtifactReviewRead.id AskAnchorArtifact.name
+		AskAnchorArtifact.slug AskApproval.artifact_id AskApproval.name AskApprovalDocument.artifact_id AskApprovalDocument.name AskThreadRow.artifact_id
+		AskThreadRow.id AskThreadRow.issue_key CheckResult.id CommentBodyBlockV2.id CommentDelivery.comment_id CommentDelivery.reply_id
+		CommentReadV2.answers CommentReadV2.artifact_id CommentReadV2.ask_id DecisionEntry.from_ask DecisionKeep.artifact_id DecisionReading.artifact_id
+		Handoff.id HandoffBody.id HandoffSummary.id HandoffV2.id IssueAskRow.artifact_id IssueOpenAsk.artifact_id ItemBlock.id
+		LegionIssueWaitingOn.artifact_id LegionIssueWaitingOn.ask MessageDelivery.reply_id MessageReadV2.in_reply_to MessageThreadV2.in_reply_to
+		MessageWithTrees.in_reply_to SpecCheckResult.id`,
+})
+
+func fieldsByName(byReason map[string]string) map[string]string {
+	byName := map[string]string{}
+	for reason, fields := range byReason {
+		for field := range strings.FieldsSeq(fields) {
+			byName[field] = reason
+		}
+	}
+	return byName
+}
+
+const ofTheReadRow = "OWN "
 
 // TestNoAnswerNamesAHiddenProjectsAgent sends every GET row that the server mounts, at rows of SEEN that name HIDDEN's agent
 // and items in each place where a row can, and at HIDDEN's own rows. No answer to a full member without the grant, a limited
@@ -1011,16 +1055,22 @@ func TestNoAnswerNamesAHiddenProjectsAgent(t *testing.T) {
 	type filled struct {
 		code   int
 		fields map[string]bool
+		values map[string]string
 	}
 	shown := func(read hiddenRead, login string) filled {
 		response := f.serve(read.route, read.call, login)
 		schema := types[read.route.Version].answer(read.route.Pattern)
-		fields := map[string]bool{}
+		fields, values := map[string]bool{}, map[string]string{}
 		var body any
 		if response.Code == http.StatusOK && schema != nil && json.Unmarshal(response.Body.Bytes(), &body) == nil {
 			types[read.route.Version].shown(schema, "", "", body, func(field, text string) {
 				if f.hiddenIn(text, read.call) {
 					fields[field] = true
+				} else if text != "" && fieldsOfTheReadRow[field] != "" {
+					fields[ofTheReadRow+field] = true
+				}
+				if text != "" && len(values[field]) == 0 {
+					values[field] = text
 				}
 			})
 		}
@@ -1037,7 +1087,7 @@ func TestNoAnswerNamesAHiddenProjectsAgent(t *testing.T) {
 				fields["LOG "+text.event+" "+member] = true
 			}
 		}
-		return filled{response.Code, fields}
+		return filled{response.Code, fields, values}
 	}
 	controls, codes := slices.Clone(reads), map[string][]int{}
 	for at, read := range reads {
@@ -1046,10 +1096,15 @@ func TestNoAnswerNamesAHiddenProjectsAgent(t *testing.T) {
 		}
 		codes[read.name()] = append(codes[read.name()], fullMemberGot[at])
 	}
+	stood := map[string][]string{}
 	firstAt, answers, refusedWhole := map[string]map[string]int{}, map[string]bool{}, map[string]bool{}
 	for at, got := range eachHiddenRead(controls, func(read hiddenRead) filled { return shown(read, sightControl) }) {
+		for field, value := range got.values {
+			stood[field] = append(stood[field], fmt.Sprintf("%.60q in %s (%d, the full member %d)", value, reads[at].call.target, got.code, fullMemberGot[at]))
+		}
 		if got.code != fullMemberGot[at] {
 			for field := range got.fields {
+				field = strings.TrimPrefix(field, ofTheReadRow)
 				refusedWhole[field] = refusedWhole[field] || got.code == http.StatusOK && fullMemberGot[at] >= http.StatusBadRequest
 			}
 			continue
@@ -1060,6 +1115,9 @@ func TestNoAnswerNamesAHiddenProjectsAgent(t *testing.T) {
 			firstAt[name] = map[string]int{}
 		}
 		for field := range got.fields {
+			if strings.HasPrefix(field, ofTheReadRow) {
+				continue
+			}
 			if _, found := firstAt[name][field]; !found {
 				firstAt[name][field] = at
 			}
@@ -1114,6 +1172,12 @@ func TestNoAnswerNamesAHiddenProjectsAgent(t *testing.T) {
 	}
 	for _, field := range slices.Sorted(maps.Keys(empty)) {
 		t.Errorf("%s shows a member of HIDDEN nothing of HIDDEN, so the walk could not see it leak, at %s", field, strings.Join(empty[field], " "))
+		t.Logf("STOOD %s: %d values, such as %s", field, len(stood[field]), strings.Join(stood[field][:min(4, len(stood[field]))], " | "))
+	}
+	for field, reason := range fieldsOfTheReadRow {
+		if anywhere[field] {
+			t.Errorf("%s shows HIDDEN in an answer that the full member gets too, so it is more than %s", field, reason)
+		}
 	}
 	for field, reason := range fieldsThatNameNothingHidden {
 		if !excused[field] {
