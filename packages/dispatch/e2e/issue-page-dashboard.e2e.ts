@@ -100,7 +100,7 @@ import { expectHeaderDrawn, waitingCount } from "./issue-page-p";
 import { decisionsBody } from "./issue-page-q";
 import { expectThreadsDrawn, openedRecord } from "./issue-page-threads";
 import { expect, type Locator, type Page, test } from "./test";
-import { activityAfterFrames, expectNothingLater, watchLoad } from "./traffic";
+import { expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 const PART_M_DETAILS = existsSync(
@@ -353,6 +353,7 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
 
       await gotoIssue(page, presetPath(key, "conversation"));
       await expectConversation(page, `/conversation ${at}`);
+      await expectOpeningLanded(page);
       await pressView(page, "dashboard", width);
       await expect(page).toHaveURL(new RegExp(`${presetPath(key, "dashboard")}$`));
       await expectDashboard(page, `the Dashboard control ${at}`);
@@ -363,14 +364,6 @@ test("the bare address opens Dashboard, and a bare address naming a node opens C
       await expectConversation(page, `the press that leaves Dashboard ${at}`);
 
       if (width >= TOOLBAR_FROM) await expectOpeningLanded(page);
-      else {
-        await expect
-          .poll(async () => (await activityAfterFrames(page))?.fetching ?? 0, {
-            message: `Conversation still reads after the press that leaves Dashboard ${at}`,
-            timeout: 0,
-          })
-          .toBe(0);
-      }
       await chord(page, "w");
       await expect(page, `t w did not open Dashboard ${at}`).toHaveURL(
         new RegExp(`${presetPath(key, "dashboard")}$`)

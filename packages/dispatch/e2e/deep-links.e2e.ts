@@ -153,6 +153,7 @@ async function landingSettled(
 }
 
 async function markLanded(page: Page, markId: string): Promise<void> {
+  await expect(markSpan(page, markId)).toBeInViewport({ timeout: 0 });
   await expect
     .poll(
       async () =>
@@ -370,7 +371,6 @@ test("a composer opened from the document is in the margin's view after a commen
       await expect(sheet).toHaveAttribute("data-expanded", "true");
     }
     await expect(card).toBeInViewport();
-    await expect(markSpan(page, markId)).toBeInViewport();
     await markLanded(page, markId);
     await landingSettled(sheet);
 
@@ -422,7 +422,6 @@ test("a press in the document while a comment link is still landing does not end
     await page.mouse.click(400, 400);
 
     await transport.release();
-    await expect(markSpan(page, markId)).toBeInViewport({ timeout: 0 });
     await markLanded(page, markId);
     await landingSettled(sheet);
     await expect(card).toBeInViewport();
