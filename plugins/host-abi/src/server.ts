@@ -8,11 +8,12 @@ import type { PeerCredentials } from "./peercred";
 import { getPeerCredentials } from "./peercred";
 import type {
   HostAbiDisposition,
+  HostAbiLifecycleEvent,
   HostAbiMethodHandler,
   HostAbiRegistration,
   HostAbiResponse,
 } from "./types";
-import { HostAbiDeliveryError } from "./types";
+import { HOST_ABI_MAJOR, HostAbiDeliveryError } from "./types";
 
 export interface HostAbiServerOptions {
   readonly hostPid: number;
@@ -22,7 +23,7 @@ export interface HostAbiServerOptions {
 
 export interface HostAbiServer {
   readonly socketPath: string;
-  register(registration: HostAbiRegistration): void;
+  register(registration: HostAbiRegistration): number;
   unregister(session: string): void;
   onMethod(method: string, handler: HostAbiMethodHandler): void;
   deliver(session: string, id: string, data: unknown): Promise<HostAbiDisposition>;
@@ -114,6 +115,25 @@ function isDisposeRequest(msg: unknown): msg is DisposeRequest {
   );
 }
 
+interface WatchRequest {
+  readonly watch: {
+    readonly session: string;
+    readonly major: number;
+  };
+}
+
+function isWatchRequest(msg: unknown): msg is WatchRequest {
+  return (
+    typeof msg === "object" &&
+    msg !== null &&
+    "watch" in msg &&
+    typeof (msg as WatchRequest).watch === "object" &&
+    (msg as WatchRequest).watch !== null &&
+    typeof (msg as WatchRequest).watch.session === "string" &&
+    typeof (msg as WatchRequest).watch.major === "number"
+  );
+}
+
 function socketFd(socket: Socket): number {
   const sock: unknown = socket;
   if (
@@ -141,7 +161,10 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
   let nextAttempt = 1;
   const peerCreds = new WeakMap<Socket, PeerCredentials | null>();
   const bindings = new WeakMap<Socket, BoundConnection>();
+  const watchBindings = new WeakMap<Socket, { session: string; major: number }>();
   const allConnectedSockets = new Set<Socket>();
+
+  const watchers = new Map<string, Set<Socket>>();
 
   const everSubscribed = new Map<string, number>();
   const subscribers = new Map<string, Socket>();
@@ -216,6 +239,29 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
     }
   }
 
+  function pushLifecycle(session: string, event: HostAbiLifecycleEvent): void {
+    const set = watchers.get(session);
+    if (set === undefined) return;
+    const frame = `${JSON.stringify({ lifecycle: event })}\n`;
+    for (const sock of set) {
+      if (!sock.destroyed) {
+        sock.write(frame);
+      }
+    }
+  }
+
+  function retireSocketWatch(socket: Socket): void {
+    const wb = watchBindings.get(socket);
+    if (wb !== undefined) {
+      const set = watchers.get(wb.session);
+      if (set !== undefined) {
+        set.delete(socket);
+        if (set.size === 0) watchers.delete(wb.session);
+      }
+      watchBindings.delete(socket);
+    }
+  }
+
   function handleConnection(socket: Socket): void {
     allConnectedSockets.add(socket);
     const fd = socketFd(socket);
@@ -246,6 +292,7 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
     socket.on("close", () => {
       allConnectedSockets.delete(socket);
       retireSocketBinding(socket);
+      retireSocketWatch(socket);
     });
   }
 
@@ -291,6 +338,17 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
       }
 
       const { session, major } = msg.bind;
+
+      const wb = watchBindings.get(socket);
+      if (wb !== undefined && wb.session !== session) {
+        respond(socket, requestId, {
+          ok: false,
+          error: `socket is watching session ${JSON.stringify(wb.session)}; cannot bind to ${JSON.stringify(session)}`,
+          code: "INVALID_REQUEST",
+        });
+        return;
+      }
+
       const record = sessions.get(session);
       if (record === undefined) {
         respond(socket, requestId, {
@@ -421,9 +479,80 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
       return;
     }
 
+    if (isWatchRequest(msg)) {
+      const creds = peerCreds.get(socket);
+      if (creds === null || creds === undefined) {
+        respond(socket, requestId, {
+          ok: false,
+          error: "peer credentials unavailable; connection refused",
+          code: "UNAUTHORIZED_CALLER",
+        });
+        return;
+      }
+
+      if (!isDescendantOf(creds.pid, hostPid)) {
+        respond(socket, requestId, {
+          ok: false,
+          error: `caller pid ${creds.pid} is not a descendant of host pid ${hostPid}`,
+          code: "UNAUTHORIZED_CALLER",
+        });
+        return;
+      }
+
+      const { session, major } = msg.watch;
+
+      const bound = bindings.get(socket);
+      if (bound !== undefined && bound.session !== session) {
+        respond(socket, requestId, {
+          ok: false,
+          error: `socket is bound to session ${JSON.stringify(bound.session)}; cannot watch ${JSON.stringify(session)}`,
+          code: "INVALID_REQUEST",
+        });
+        return;
+      }
+
+      const existingWatch = watchBindings.get(socket);
+      if (existingWatch !== undefined && existingWatch.session !== session) {
+        respond(socket, requestId, {
+          ok: false,
+          error: `socket is already watching session ${JSON.stringify(existingWatch.session)}; cannot watch ${JSON.stringify(session)}`,
+          code: "INVALID_REQUEST",
+        });
+        return;
+      }
+
+      const record = sessions.get(session);
+      const expectedMajor = record !== undefined ? record.registration.major : HOST_ABI_MAJOR;
+      if (major !== expectedMajor) {
+        respond(socket, requestId, {
+          ok: false,
+          error:
+            record !== undefined
+              ? `major mismatch: server registered ${record.registration.major}, caller sent ${major}`
+              : `major mismatch: protocol requires ${HOST_ABI_MAJOR}, caller sent ${major}`,
+          code: "MAJOR_MISMATCH",
+        });
+        return;
+      }
+
+      if (existingWatch === undefined) {
+        watchBindings.set(socket, { session, major });
+        let set = watchers.get(session);
+        if (set === undefined) {
+          set = new Set();
+          watchers.set(session, set);
+        }
+        set.add(socket);
+      }
+
+      const generation = record !== undefined ? record.generation : null;
+      respond(socket, requestId, { ok: true, result: { generation } });
+      return;
+    }
+
     respond(socket, requestId, {
       ok: false,
-      error: "message must be a bind, call, subscribe, or dispose request",
+      error: "message must be a bind, call, subscribe, dispose, or watch request",
       code: "INVALID_REQUEST",
     });
   }
@@ -446,23 +575,47 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
 
   const server: HostAbiServer = {
     socketPath,
-    register(registration: HostAbiRegistration) {
+    register(registration: HostAbiRegistration): number {
       const existing = sessions.get(registration.session);
       if (existing !== undefined) {
         clearSessionSubscription(registration.session);
         invalidateSessionBindings(registration.session);
         everSubscribed.delete(registration.session);
       }
-      sessions.set(registration.session, {
-        registration,
-        generation: nextGeneration++,
-      });
+      const generation = nextGeneration++;
+      sessions.set(registration.session, { registration, generation });
+
+      const set = watchers.get(registration.session);
+      if (set !== undefined) {
+        const event: HostAbiLifecycleEvent = {
+          type: existing !== undefined ? "generation_replaced" : "registered",
+          generation,
+        };
+        for (const sock of set) {
+          const wb = watchBindings.get(sock);
+          if (wb !== undefined && wb.major !== registration.major) {
+            const frame = `${JSON.stringify({
+              lifecycle: { type: "major_mismatch", generation },
+            })}\n`;
+            if (!sock.destroyed) sock.write(frame);
+            set.delete(sock);
+            watchBindings.delete(sock);
+          } else if (!sock.destroyed) {
+            sock.write(`${JSON.stringify({ lifecycle: event })}\n`);
+          }
+        }
+        if (set.size === 0) watchers.delete(registration.session);
+      }
+      return generation;
     },
     unregister(session: string) {
+      const record = sessions.get(session);
+      const lastGen = record?.generation ?? 0;
       sessions.delete(session);
       clearSessionSubscription(session);
       invalidateSessionBindings(session);
       everSubscribed.delete(session);
+      pushLifecycle(session, { type: "unregistered", generation: lastGen });
     },
     onMethod(method: string, handler: HostAbiMethodHandler) {
       methods.set(method, handler);
@@ -471,6 +624,16 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
       const sub = subscribers.get(session);
       if (sub === undefined) {
         const record = sessions.get(session);
+
+        if (record !== undefined && record.registration.deliveryMode === "standalone") {
+          return Promise.reject(
+            new HostAbiDeliveryError(
+              `session ${JSON.stringify(session)} is standalone`,
+              "STANDALONE"
+            )
+          );
+        }
+
         const subscribedGen = everSubscribed.get(session);
         const wasSubscribed =
           record !== undefined &&
@@ -524,6 +687,7 @@ export async function startHostAbiServer(options: HostAbiServerOptions): Promise
         }
       }
       allConnectedSockets.clear();
+      watchers.clear();
       everSubscribed.clear();
       subscribers.clear();
 

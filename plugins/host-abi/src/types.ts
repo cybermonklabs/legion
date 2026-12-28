@@ -14,7 +14,8 @@ export type HostAbiErrorCode =
 export type HostAbiDeliveryFailure =
   | "NO_SUBSCRIBER"
   | "DUPLICATE_DELIVERY"
-  | "SUBSCRIBER_DISCONNECTED";
+  | "SUBSCRIBER_DISCONNECTED"
+  | "STANDALONE";
 
 export class HostAbiDeliveryError extends Error {
   readonly code: HostAbiDeliveryFailure;
@@ -38,10 +39,13 @@ export type HostAbiResponse =
 
 export type HostAbiCapability = string;
 
+export type HostAbiDeliveryMode = "subscriber" | "standalone";
+
 export interface HostAbiRegistration {
   readonly session: string;
   readonly major: number;
   readonly capabilities: readonly HostAbiCapability[];
+  readonly deliveryMode?: HostAbiDeliveryMode;
 }
 
 export type HostAbiMethodHandler = (session: string, params: unknown) => Promise<unknown>;
@@ -70,3 +74,12 @@ export interface HostAbiDisposition {
 }
 
 export type HostAbiEventHandler = (event: HostAbiEvent) => Promise<HostAbiDisposition>;
+
+export type HostAbiLifecycleType = "registered" | "unregistered" | "generation_replaced";
+
+export interface HostAbiLifecycleEvent {
+  readonly type: HostAbiLifecycleType;
+  readonly generation: number;
+}
+
+export type HostAbiLifecycleHandler = (event: HostAbiLifecycleEvent) => void;

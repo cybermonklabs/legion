@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HostAbiClient, HostAbiConnection, HostAbiError } from "./client";
 import { type HostAbiServer, startHostAbiServer } from "./server";
-import type { HostAbiDisposition, HostAbiEvent } from "./types";
+import type { HostAbiDisposition, HostAbiEvent, HostAbiLifecycleEvent } from "./types";
 import { HOST_ABI_MAJOR, HostAbiDeliveryError } from "./types";
 
 function readPpid(): number {
@@ -1199,74 +1199,73 @@ describe("event delivery over host-abi", () => {
   test("server decodes split multi-byte UTF-8 from client correctly", async () => {
     const session = registerSession(uniqueSession("dispatch"));
 
-    const proxyPath = join(mkdtempSync(join(tmpdir(), "host-abi-utf8p-")), "sock");
-    const { promise: serverSideReady, resolve: resolveServerSide } =
-      Promise.withResolvers<Socket>();
-    const proxy = createServer((clientSide) => {
-      const upstream = createConnection(server.socketPath, () => {
-        resolveServerSide(upstream);
-      });
-      clientSide.on("data", (chunk) => upstream.write(chunk));
-      upstream.on("data", (chunk) => clientSide.write(chunk));
-      clientSide.on("close", () => upstream.end());
-      upstream.on("close", () => clientSide.end());
-    });
-    const { promise: proxyListening, resolve: onProxy } = Promise.withResolvers<void>();
-    proxy.listen(proxyPath, () => onProxy());
-    await proxyListening;
-
     const { promise: connPromise, resolve: resolveConn } = Promise.withResolvers<Socket>();
-    const raw = createConnection(proxyPath, () => resolveConn(raw));
+    const raw = createConnection(server.socketPath, () => resolveConn(raw));
     const sock = await connPromise;
-    const serverSide = await serverSideReady;
+
+    let respBuf = "";
+    const waiters: Array<(parsed: unknown) => void> = [];
 
     function readResponse(): Promise<unknown> {
       const { promise, resolve } = Promise.withResolvers<unknown>();
-      let respBuf = "";
-      const onChunk = (chunk: Buffer) => {
-        respBuf += chunk.toString("utf8");
-        const nl = respBuf.indexOf("\n");
-        if (nl >= 0) {
-          sock.removeListener("data", onChunk);
-          resolve(JSON.parse(respBuf.slice(0, nl)));
-        }
-      };
-      sock.on("data", onChunk);
+      waiters.push(resolve);
+      drainBuffer();
       return promise;
     }
+
+    function drainBuffer(): void {
+      let nl = respBuf.indexOf("\n");
+      while (nl >= 0 && waiters.length > 0) {
+        const line = respBuf.slice(0, nl);
+        respBuf = respBuf.slice(nl + 1);
+        const resolve = waiters.shift();
+        if (resolve !== undefined) resolve(JSON.parse(line));
+        nl = respBuf.indexOf("\n");
+      }
+    }
+
+    sock.on("data", (chunk: Buffer) => {
+      respBuf += chunk.toString("utf8");
+      drainBuffer();
+    });
 
     const bindResp = readResponse();
     sock.write(`${JSON.stringify({ id: 1, bind: { session, major: HOST_ABI_MAJOR } })}\n`);
     const bind = await bindResp;
     expect(bind).toEqual(expect.objectContaining({ id: 1, ok: true }));
 
-    const frame = JSON.stringify({
+    const roundtrip = JSON.stringify({
       id: 2,
+      call: { method: "echo", params: "barrier" },
+    });
+    const splitFrame = JSON.stringify({
+      id: 3,
       call: { method: "echo", params: "世界" },
     });
-    const buf = Buffer.from(`${frame}\n`, "utf8");
-    const splitAt = buf.indexOf(0xe4);
-    expect(splitAt).toBeGreaterThan(0);
+    const combined = Buffer.from(`${roundtrip}\n${splitFrame}\n`, "utf8");
+    const roundtripLen = Buffer.byteLength(`${roundtrip}\n`, "utf8");
+    const splitBuf = Buffer.from(`${splitFrame}\n`, "utf8");
+    const e4pos = splitBuf.indexOf(0xe4);
+    expect(e4pos).toBeGreaterThan(0);
+    const splitAt = roundtripLen + e4pos + 1;
 
+    const barrierResp = readResponse();
     const splitResp = readResponse();
-    serverSide.write(buf.subarray(0, splitAt + 1));
-    await new Promise((r) => setImmediate(r));
-    serverSide.write(buf.subarray(splitAt + 1));
+
+    sock.write(combined.subarray(0, splitAt));
+    const barrier = await barrierResp;
+    expect(barrier).toEqual(expect.objectContaining({ id: 2, ok: true, result: "barrier" }));
+
+    sock.write(combined.subarray(splitAt));
     const resp = await splitResp;
-    expect(resp).toEqual(expect.objectContaining({ id: 2, ok: true, result: "世界" }));
+    expect(resp).toEqual(expect.objectContaining({ id: 3, ok: true, result: "世界" }));
 
     const wholeResp = readResponse();
-    serverSide.write(
-      Buffer.from(
-        `${JSON.stringify({ id: 3, call: { method: "echo", params: "世界" } })}\n`,
-        "utf8"
-      )
-    );
+    sock.write(`${JSON.stringify({ id: 4, call: { method: "echo", params: "世界" } })}\n`);
     const whole = await wholeResp;
-    expect(whole).toEqual(expect.objectContaining({ id: 3, ok: true, result: "世界" }));
+    expect(whole).toEqual(expect.objectContaining({ id: 4, ok: true, result: "世界" }));
 
     sock.end();
-    proxy.close();
   });
 
   test("null JSON response rejects pending instead of TypeError", async () => {
@@ -1480,5 +1479,568 @@ describe("event delivery over host-abi", () => {
       expect(err).toBeInstanceOf(HostAbiDeliveryError);
       expect((err as HostAbiDeliveryError).code).toBe("NO_SUBSCRIBER");
     }
+  });
+
+  test("watchSession receives registered event when session is registered after watch", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-watch-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+    server2.onMethod("echo", async (_session, params) => params);
+
+    const session = uniqueSession("dispatch");
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+
+    const events: HostAbiLifecycleEvent[] = [];
+    const { promise: gotEvent, resolve: onEvent } = Promise.withResolvers<void>();
+
+    const { generation, connection } = await client.watchSession(session, (event) => {
+      events.push(event);
+      onEvent();
+    });
+
+    expect(generation).toBeNull();
+
+    server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn"],
+    });
+
+    await gotEvent;
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe("registered");
+    expect(events[0]?.generation).toBeGreaterThan(0);
+
+    connection.close();
+    await server2.stop();
+  });
+
+  test("watchSession returns generation when session already registered", async () => {
+    const session = uniqueSession("dispatch");
+    server.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn"],
+    });
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const { generation, connection } = await client.watchSession(session, () => {});
+
+    expect(generation).toBeGreaterThan(0);
+    connection.close();
+  });
+
+  test("watchSession receives unregistered lifecycle event", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-watch-unreg-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+
+    const session = uniqueSession("dispatch");
+    server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn"],
+    });
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+
+    const events: HostAbiLifecycleEvent[] = [];
+    const { promise: gotEvent, resolve: onEvent } = Promise.withResolvers<void>();
+
+    const { connection } = await client.watchSession(session, (event) => {
+      events.push(event);
+      if (event.type === "unregistered") onEvent();
+    });
+
+    server2.unregister(session);
+    await gotEvent;
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe("unregistered");
+
+    connection.close();
+    await server2.stop();
+  });
+
+  test("watchSession receives generation_replaced on re-registration", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-watch-regen-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+
+    const session = uniqueSession("dispatch");
+    server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn"],
+    });
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+
+    const events: HostAbiLifecycleEvent[] = [];
+    const { promise: gotEvent, resolve: onEvent } = Promise.withResolvers<void>();
+
+    const { generation: gen1, connection } = await client.watchSession(session, (event) => {
+      events.push(event);
+      if (event.type === "generation_replaced") onEvent();
+    });
+
+    server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn", "stop"],
+    });
+
+    await gotEvent;
+    expect(events).toHaveLength(1);
+    expect(events[0]?.type).toBe("generation_replaced");
+    expect(events[0]?.generation).toBeGreaterThan(gen1 ?? 0);
+
+    connection.close();
+    await server2.stop();
+  });
+
+  test("watch rejects major mismatch against registered session", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const client = new HostAbiClient({
+      socketPath: server.socketPath,
+      major: HOST_ABI_MAJOR + 1,
+    });
+
+    try {
+      await client.watchSession(session, () => {});
+      expect.unreachable("wrong major should reject");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("MAJOR_MISMATCH");
+    }
+  });
+
+  test("watch rejects wrong major for unregistered session", async () => {
+    const session = uniqueSession("dispatch-not-registered");
+    const client = new HostAbiClient({
+      socketPath: server.socketPath,
+      major: HOST_ABI_MAJOR + 99,
+    });
+
+    try {
+      await client.watchSession(session, () => {});
+      expect.unreachable("wrong major should reject even for absent session");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("MAJOR_MISMATCH");
+    }
+  });
+
+  test("watch succeeds for unregistered session with correct major", async () => {
+    const session = uniqueSession("dispatch-not-registered");
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const { generation, connection } = await client.watchSession(session, () => {});
+    expect(generation).toBeNull();
+    connection.close();
+  });
+
+  test("watchSession aborted by signal closes connection and ignores late events", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-watch-abort-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+
+    const session = uniqueSession("dispatch");
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+    const ac = new AbortController();
+
+    const events: HostAbiLifecycleEvent[] = [];
+    const { connection } = await client.watchSession(
+      session,
+      (event) => events.push(event),
+      ac.signal
+    );
+
+    const { promise: closed, resolve: onClosed } = Promise.withResolvers<void>();
+    connection.onClose(() => onClosed());
+
+    ac.abort();
+    await closed;
+
+    server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn"],
+    });
+
+    expect(events).toHaveLength(0);
+
+    await server2.stop();
+  });
+
+  test("late onClose fires immediately via microtask on already-closed socket", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-late-close-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+    server2.onMethod("echo", async (_session, params) => params);
+
+    const session = uniqueSession("dispatch");
+    server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn"],
+    });
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+    const conn = await client.connect(session);
+
+    const { promise: firstClose, resolve: onFirst } = Promise.withResolvers<void>();
+    conn.onClose(() => {
+      onFirst();
+    });
+
+    await server2.stop();
+    await firstClose;
+
+    let lateFired = false;
+    const { promise: lateClose, resolve: onLate } = Promise.withResolvers<void>();
+    conn.onClose(() => {
+      lateFired = true;
+      onLate();
+    });
+    await lateClose;
+    expect(lateFired).toBe(true);
+  });
+
+  test("standalone deliveryMode rejects with STANDALONE", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-standalone-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+
+    const session = uniqueSession("dispatch");
+    server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn", "stop"],
+      deliveryMode: "standalone",
+    });
+
+    try {
+      await server2.deliver(session, "evt-standalone-explicit", {
+        type: "noop",
+      });
+      expect.unreachable("standalone should reject");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("STANDALONE");
+    }
+
+    await server2.stop();
+  });
+
+  test("missing deliveryMode means subscriber unavailable, not standalone", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+
+    try {
+      await server.deliver(session, "evt-no-mode", { type: "noop" });
+      expect.unreachable("no subscriber should reject");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("NO_SUBSCRIBER");
+    }
+  });
+
+  test("watcher cleaned up on socket close", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-watch-cleanup-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+
+    const session = uniqueSession("dispatch");
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+
+    const events: HostAbiLifecycleEvent[] = [];
+    const { connection } = await client.watchSession(session, (event) => events.push(event));
+
+    const { promise: closed, resolve: onClosed } = Promise.withResolvers<void>();
+    connection.onClose(() => onClosed());
+    connection.close();
+    await closed;
+
+    await server2.stop();
+
+    expect(events).toHaveLength(0);
+  });
+
+  test("bind to different session rejected when socket is watching", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-affinity-wb-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+    server2.onMethod("echo", async (_session, params) => params);
+
+    const sessionA = uniqueSession("dispatch-a");
+    const sessionB = uniqueSession("dispatch-b");
+    server2.register({
+      session: sessionA,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn"],
+    });
+    server2.register({
+      session: sessionB,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn"],
+    });
+
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+    const { connection } = await client.watchSession(sessionA, () => {});
+
+    try {
+      await connection.bind(sessionB, HOST_ABI_MAJOR);
+      expect.unreachable("bind to different session should be rejected");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("INVALID_REQUEST");
+    }
+
+    await connection.bind(sessionA, HOST_ABI_MAJOR);
+    const result = await connection.call("echo", "same-session");
+    expect(result).toBe("same-session");
+
+    connection.close();
+    await server2.stop();
+  });
+
+  test("watch different session rejected when socket is bound", async () => {
+    const sessionA = registerSession(uniqueSession("dispatch-a"));
+    const sessionB = uniqueSession("dispatch-b");
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+    const conn = await client.connect(sessionA);
+
+    try {
+      await conn.watch(sessionB, HOST_ABI_MAJOR);
+      expect.unreachable("watch different session should be rejected");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("INVALID_REQUEST");
+    }
+
+    conn.close();
+  });
+
+  test("re-watch different session rejected", async () => {
+    const sessionA = uniqueSession("dispatch-a");
+    const sessionB = uniqueSession("dispatch-b");
+    const client = new HostAbiClient({ socketPath: server.socketPath });
+
+    const { connection } = await client.watchSession(sessionA, () => {});
+
+    try {
+      await connection.watch(sessionB, HOST_ABI_MAJOR);
+      expect.unreachable("re-watch different session should be rejected");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("INVALID_REQUEST");
+    }
+
+    connection.close();
+  });
+
+  test("re-watch same session returns updated generation", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-rewatch-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+
+    const session = uniqueSession("dispatch");
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+    const { generation: gen1, connection } = await client.watchSession(session, () => {});
+    expect(gen1).toBeNull();
+
+    server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn"],
+    });
+
+    const { generation: gen2 } = await connection.watch(session, HOST_ABI_MAJOR);
+    expect(gen2).toBeGreaterThan(0);
+
+    connection.close();
+    await server2.stop();
+  });
+
+  test("abort via queueMicrotask settles and closes socket", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-abort-micro-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+
+    const session = uniqueSession("dispatch");
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+    const ac = new AbortController();
+
+    const watchPromise = client.watchSession(session, () => {}, ac.signal);
+    queueMicrotask(() => ac.abort());
+
+    try {
+      await watchPromise;
+      expect.unreachable("should reject on abort");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("NOT_CONNECTED");
+    }
+
+    const healthy = await client.watchSession(session, () => {});
+    expect(healthy.generation).toBeNull();
+    const { promise: healthyClosed, resolve: onHealthyClosed } = Promise.withResolvers<void>();
+    healthy.connection.onClose(() => onHealthyClosed());
+    healthy.connection.close();
+    await healthyClosed;
+
+    await server2.stop();
+  });
+
+  test("abort during connect destroys socket", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-abort-connect-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+
+    const session = uniqueSession("dispatch");
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+    const ac = new AbortController();
+
+    const watchPromise = client.watchSession(session, () => {}, ac.signal);
+    ac.abort();
+
+    try {
+      await watchPromise;
+      expect.unreachable("should reject on abort");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("NOT_CONNECTED");
+    }
+
+    await server2.stop();
+  });
+
+  test("abort after successful watch closes connection", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-abort-after-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+
+    const session = uniqueSession("dispatch");
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+    const ac = new AbortController();
+
+    const { connection } = await client.watchSession(session, () => {}, ac.signal);
+
+    const { promise: closed, resolve: onClosed } = Promise.withResolvers<void>();
+    connection.onClose(() => onClosed());
+    ac.abort();
+    await closed;
+
+    try {
+      await connection.call("echo", "post-abort");
+      expect.unreachable("call after abort should reject");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("NOT_CONNECTED");
+    }
+
+    await server2.stop();
+  });
+
+  test("register returns generation matching watchSession", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-reggen-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+
+    const sessionA = uniqueSession("dispatch-a");
+    const sessionB = uniqueSession("dispatch-b");
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+
+    const genA = server2.register({
+      session: sessionA,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn"],
+    });
+    const genB = server2.register({
+      session: sessionB,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn"],
+    });
+    expect(genB).toBeGreaterThan(genA);
+
+    const watchA = await client.watchSession(sessionA, () => {});
+    expect(watchA.generation).toBe(genA);
+    watchA.connection.close();
+
+    const watchB = await client.watchSession(sessionB, () => {});
+    expect(watchB.generation).toBe(genB);
+    watchB.connection.close();
+
+    await server2.stop();
+  });
+
+  test("register returns new generation on replacement and re-register", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-regen-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+
+    const session = uniqueSession("dispatch");
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+
+    const events: HostAbiLifecycleEvent[] = [];
+    const { connection } = await client.watchSession(session, (e) => events.push(e));
+
+    const gen1 = server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn"],
+    });
+    const gen2 = server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn", "stop"],
+    });
+    expect(gen2).toBeGreaterThan(gen1);
+
+    server2.unregister(session);
+
+    const gen3 = server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["turn"],
+    });
+    expect(gen3).toBeGreaterThan(gen2);
+
+    const { generation: watchedGen } = await connection.watch(session, HOST_ABI_MAJOR);
+    expect(watchedGen).toBe(gen3);
+
+    expect(events).toEqual([
+      { type: "registered", generation: gen1 },
+      { type: "generation_replaced", generation: gen2 },
+      { type: "unregistered", generation: gen2 },
+      { type: "registered", generation: gen3 },
+    ]);
+
+    connection.close();
+    await server2.stop();
   });
 });

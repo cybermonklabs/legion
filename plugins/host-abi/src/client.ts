@@ -1,7 +1,13 @@
 import { readFile } from "node:fs/promises";
 import { createConnection, type Socket } from "node:net";
 import { StringDecoder } from "node:string_decoder";
-import type { HostAbiDisposition, HostAbiEvent, HostAbiEventHandler } from "./types";
+import type {
+  HostAbiDisposition,
+  HostAbiEvent,
+  HostAbiEventHandler,
+  HostAbiLifecycleEvent,
+  HostAbiLifecycleHandler,
+} from "./types";
 import { HOST_ABI_MAJOR, type HostAbiResponse } from "./types";
 
 export interface HostAbiClientOptions {
@@ -24,6 +30,7 @@ export class HostAbiConnection {
   private closed = false;
   private eventHandler: HostAbiEventHandler | undefined;
   private closeHandler: (() => void) | undefined;
+  private lifecycleHandler: HostAbiLifecycleHandler | undefined;
 
   constructor(socket: Socket) {
     this.socket = socket;
@@ -49,6 +56,12 @@ export class HostAbiConnection {
 
         if (isEventFrame(parsed)) {
           void this.handleEvent(parsed.event);
+          newline = this.buffer.indexOf("\n");
+          continue;
+        }
+
+        if (isLifecycleFrame(parsed)) {
+          this.lifecycleHandler?.(parsed.lifecycle);
           newline = this.buffer.indexOf("\n");
           continue;
         }
@@ -128,7 +141,21 @@ export class HostAbiConnection {
   }
 
   onClose(handler: () => void): void {
+    if (this.closed) {
+      queueMicrotask(handler);
+      return;
+    }
     this.closeHandler = handler;
+  }
+
+  onLifecycle(handler: HostAbiLifecycleHandler): void {
+    this.lifecycleHandler = handler;
+  }
+
+  async watch(session: string, major: number): Promise<{ generation: number | null }> {
+    const resp = await this.send({ watch: { session, major } });
+    if (!resp.ok) throw new HostAbiError(resp.error, resp.code);
+    return resp.result as { generation: number | null };
   }
 
   private send(msg: Record<string, unknown>): Promise<HostAbiResponse> {
@@ -179,6 +206,22 @@ function isEventFrame(msg: unknown): msg is EventFrame {
     (msg as EventFrame).event !== null &&
     typeof (msg as EventFrame).event.id === "string" &&
     typeof (msg as EventFrame).event.attempt === "number"
+  );
+}
+
+interface LifecycleFrame {
+  readonly lifecycle: HostAbiLifecycleEvent;
+}
+
+function isLifecycleFrame(msg: unknown): msg is LifecycleFrame {
+  return (
+    typeof msg === "object" &&
+    msg !== null &&
+    "lifecycle" in msg &&
+    typeof (msg as LifecycleFrame).lifecycle === "object" &&
+    (msg as LifecycleFrame).lifecycle !== null &&
+    typeof (msg as LifecycleFrame).lifecycle.type === "string" &&
+    typeof (msg as LifecycleFrame).lifecycle.generation === "number"
   );
 }
 
@@ -242,6 +285,92 @@ export class HostAbiClient {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  async watchSession(
+    session: string,
+    handler: HostAbiLifecycleHandler,
+    signal?: AbortSignal
+  ): Promise<{ generation: number | null; connection: HostAbiConnection }> {
+    if (signal?.aborted) {
+      throw new HostAbiError("watch aborted", "NOT_CONNECTED");
+    }
+
+    let aborted = false;
+    let sock: Socket | undefined;
+    let conn: HostAbiConnection | undefined;
+    let connectReject: ((err: Error) => void) | undefined;
+
+    const destroySock = () => {
+      if (sock !== undefined && !sock.destroyed) {
+        sock.on("error", () => {});
+        sock.destroy();
+      }
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      if (conn !== undefined) {
+        conn.close();
+      } else {
+        destroySock();
+        if (connectReject !== undefined) {
+          connectReject(new HostAbiError("watch aborted", "NOT_CONNECTED"));
+        }
+      }
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+
+    const retireAbort = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+
+    try {
+      const socketPath = await this.resolve();
+      if (aborted) throw new HostAbiError("watch aborted", "NOT_CONNECTED");
+
+      const { promise, resolve, reject } = Promise.withResolvers<Socket>();
+      connectReject = reject;
+      sock = createConnection(socketPath);
+      const onConnect = () => resolve(sock as Socket);
+      const onError = (err: Error) => reject(err);
+      const onClose = () =>
+        reject(new HostAbiError("socket closed before connect", "NOT_CONNECTED"));
+      sock.once("connect", onConnect);
+      sock.once("error", onError);
+      sock.once("close", onClose);
+
+      let connected: Socket;
+      try {
+        connected = await promise;
+      } finally {
+        (sock as Socket).removeListener("connect", onConnect);
+        (sock as Socket).removeListener("error", onError);
+        (sock as Socket).removeListener("close", onClose);
+        connectReject = undefined;
+      }
+      if (aborted) throw new HostAbiError("watch aborted", "NOT_CONNECTED");
+
+      conn = new HostAbiConnection(connected);
+
+      connected.once("close", retireAbort);
+      conn.onLifecycle((event) => {
+        if (!aborted) handler(event);
+      });
+
+      const result = await conn.watch(session, this.major);
+      if (aborted) throw new HostAbiError("watch aborted", "NOT_CONNECTED");
+
+      return { generation: result.generation, connection: conn };
+    } catch (err) {
+      retireAbort();
+      if (conn !== undefined) {
+        conn.close();
+      } else {
+        destroySock();
+      }
+      throw err;
     }
   }
 }
