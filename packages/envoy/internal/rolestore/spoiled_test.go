@@ -64,6 +64,7 @@ func spoiledValues(t *testing.T, r *rig, client *nats.Conn) {
 	t.Run("a roll-up", func(t *testing.T) { rollUpDeletesNothing(t, r, client) })
 	t.Run("nobody knows the last good one", func(t *testing.T) { nothingIsWritten(t, r, client) })
 	t.Run("the copy of the leases", func(t *testing.T) { copyHasTheLastGood(t, r, client) })
+	t.Run("a lease that the copy cannot read", func(t *testing.T) { copyHidesNoRole(t, r, client) })
 	t.Run("the list of private projects", func(t *testing.T) { privateStaysPrivate(t, r, client) })
 	t.Run("a reader without the right to write", func(t *testing.T) { readerWritesNothing(t, r) })
 }
@@ -362,6 +363,27 @@ func copyHasTheLastGood(t *testing.T, r *rig, client *nats.Conn) {
 	}
 	if err := reads.Unsubscribe(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func copyHidesNoRole(t *testing.T, r *rig, client *nats.Conn) {
+	r.empty(t, leasesStream)
+	r.put(t, bus.RoleLeasesBucket, role, storetest.Record("held"))
+	blind := r.open(t, r.clientAs(t, r.cluster.URL(), r.blind)).Held
+	testwait.Until(t, "the copy to ask for the lease in vain", func() (error, bool) {
+		all, err := blind.All(t.Context())
+		if err == nil {
+			t.Fatalf("a copy that could not read a lease is whole, with %q", all)
+		}
+		return err, strings.Contains(err.Error(), "STREAM.MSG.GET")
+	})
+	held := r.open(t, client).Held
+	all := testwait.Until(t, "the copy to be whole", func() (map[string][]byte, bool) {
+		all, err := held.All(t.Context())
+		return all, err == nil
+	})
+	if string(all[role]) != string(storetest.Record("held")) {
+		t.Errorf("a copy that can read the lease has %q", all)
 	}
 }
 

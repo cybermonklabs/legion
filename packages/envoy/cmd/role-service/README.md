@@ -134,14 +134,14 @@ Each group's record (`roles.Group`) names a side:
 
 - `service`: this service serves the group.
 
+A replica may use the answer for 10 seconds, and an act ends 30 seconds after that read.
+
 Write a group's record with `nats kv create` or `nats kv update`, which name the revision that they replace.
 The service takes a record that `nats kv put` wrote for one that the hub was made to store, and puts the last good one back.
 
 Delete a key of the role stores with `nats stream purge KV_<bucket> --subject '$KV.<bucket>.<key>'`.
 `nats kv del` writes a marker, which the service takes for one that the hub was made to store, and `nats kv purge` writes one that these stores refuse.
 Note the time of a deleted lease as `leases_lost_at` in the record of the role's group, with `nats kv update`.
-
-A replica may use the answer for 10 seconds, and an act ends 30 seconds after that read.
 
 ## Sends
 

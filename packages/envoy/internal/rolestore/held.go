@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/rolelease"
 )
@@ -54,8 +55,8 @@ func (h *heldLeases) end() {
 // call. The watch hears of no deletion, so a key that the leader does not list is gone. A watch that ended,
 // or that follows nothing, on a connection that still works is started again, and the next call has its
 // copy. The watch does not say who wrote a value or a removal, so each new one is read once by itself, which
-// also repairs it. If that fails, its role has a value that nobody can decode, so that one role does not
-// hide the others.
+// also repairs it. A role whose record nobody can know has a value that nobody can decode, so that it does
+// not hide the others. After any other error the next call reads only what this one could not.
 func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 	if h.watcher.Err() != nil || h.watcher.NeedsRead() {
 		if err := h.watcher.Rewatch(ctx, h.bucket.conn); err != nil {
@@ -107,17 +108,23 @@ func (h *heldLeases) All(ctx context.Context) (map[string][]byte, error) {
 			continue
 		}
 		reads.Go(func() error {
-			record, err := h.bucket.Read(ctx, key)
-			if err == nil {
+			switch record, err := h.bucket.Read(ctx, key); {
+			case errors.Is(err, bus.ErrNoGoodValue) || errors.Is(err, bus.ErrUnreadableSubject):
+				add(key, nil)
+			case err != nil:
+				return err
+			default:
 				h.seen.saw(bucket, key, max(record.Revision, l.revision))
-			}
-			if err != nil || record.Found {
-				add(key, record.Value)
+				if record.Found {
+					add(key, record.Value)
+				}
 			}
 			return nil
 		})
 	}
-	_ = reads.Wait()
+	if err := reads.Wait(); err != nil {
+		return nil, fmt.Errorf("%w: %w", errBehind, err)
+	}
 	return all, nil
 }
 
