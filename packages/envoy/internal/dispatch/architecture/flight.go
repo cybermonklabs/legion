@@ -148,7 +148,7 @@ func takenFrom(err error) bool {
 // claim's end.
 func (i *Importer) readClaimedSource(ctx, base context.Context, project, repo string, flight *syncFlight, claim *readClaim) (model.ArchitectureSource, error) {
 	clk := cmp.Or[clock.Clock](i.Clock, clock.Real())
-	readBy, leaseEnd, err := i.readWindow(ctx, clk, claim)
+	readBy, leaseEnd, err := clk.Now().Add(syncTimeout), clk.Now().Add(claimFor), error(nil)
 	if err != nil {
 		i.endClaim(claim, false)
 		return model.ArchitectureSource{}, err
