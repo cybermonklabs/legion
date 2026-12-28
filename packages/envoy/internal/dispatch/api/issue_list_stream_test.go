@@ -334,8 +334,9 @@ func setIssueStreamTestBlock(t *testing.T, served *server) {
 // hook holds the stream before its second fetch; the client decodes the first issue and reads on
 // while the stream is held, SentStatements shows the cursor's DECLARE and first fetch alone, and
 // after release the body equals the answer of one block that holds every issue byte for byte. Beside the
-// project's list it reads two priorities' (scaleListingFilters), whose one block equals the answer of
-// main's text for them (mainEf59383ePriorityList).
+// project's list it reads that of a priority every issue advances and, where it takes more than one
+// block, the largest priority's (scaleListingFilters). One block of either equals the answer of main's
+// text for it (mainEf59383ePriorityList).
 //
 // The large scale is Scale(75580) unless DISPATCH_ISSUE_LIST_LARGE_SCALE names another count of
 // issues. api_issue_list_stream_test names 30,000, about production's size: the making of a corpus of
@@ -507,7 +508,11 @@ func TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast(t *testing.T) {
 }
 
 func scaleListingFilters(corpus issuelistseed.Corpus) []string {
-	return []string{"project=" + corpus.LargestProject, "advances=" + scaleEveryPriority, "advances=" + corpus.Priorities[0].ID}
+	longerThanOneBlock := []string{"project=" + corpus.LargestProject, "advances=" + scaleEveryPriority}
+	if largest := corpus.Priorities[0]; largest.Issues > defaultIssueStreamBlockCap {
+		longerThanOneBlock = append(longerThanOneBlock, "advances="+largest.ID)
+	}
+	return longerThanOneBlock
 }
 
 //go:embed testdata/priority-list-main-ef59383e.sql
