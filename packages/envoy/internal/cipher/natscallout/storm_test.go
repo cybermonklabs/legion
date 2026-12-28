@@ -48,7 +48,6 @@ func sessionOption(key *ecdsa.PrivateKey, current func() string) nats.Option {
 }
 
 type reconnectGate struct {
-	net.Dialer
 	initial atomic.Bool
 	ready   <-chan struct{}
 }
@@ -57,7 +56,7 @@ func (d *reconnectGate) Dial(network, address string) (net.Conn, error) {
 	if d.initial.Swap(true) {
 		<-d.ready
 	}
-	return d.Dialer.Dial(network, address)
+	return net.Dial(network, address)
 }
 
 func TestQueuedConnectionsAreReadmittedAfterAHubRestart(t *testing.T) {
@@ -75,7 +74,7 @@ func TestQueuedConnectionsAreReadmittedAfterAHubRestart(t *testing.T) {
 		gate := make(chan struct{})
 		dial[index] = sync.OnceFunc(func() { close(gate) })
 		conn, err := nats.Connect(url, sessionOption(s.key, func() string { return s.token }), nats.MaxReconnects(1),
-			nats.SetCustomDialer(&reconnectGate{Dialer: net.Dialer{Timeout: 2 * time.Second}, ready: gate}),
+			nats.Timeout(testwait.UntilGiveUp(t)), nats.SetCustomDialer(&reconnectGate{ready: gate}),
 			nats.ReconnectHandler(func(nc *nats.Conn) { rejoined <- nc }),
 			nats.ClosedHandler(func(nc *nats.Conn) { rejoined <- nc }))
 		require.NoError(t, err)
@@ -85,7 +84,7 @@ func TestQueuedConnectionsAreReadmittedAfterAHubRestart(t *testing.T) {
 	}
 
 	first.Close()
-	server.Restart(t, testnats.CalloutConfig(keys))
+	restartPatientCalloutServer(t, server, keys)
 	now := time.Now()
 	fake := clocktest.New(now)
 	registry := metrics.New()
@@ -132,12 +131,12 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	renewed.token = "renewed-access-token-of-ses_a"
 	b := newSession(t, "ses_b", 15*time.Minute)
 	read := introspector(b, &renewed)
-	var expiry atomic.Int64
+	var life, expiry atomic.Int64
 	deps := Deps{Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
 		if token != a.token {
 			return read(ctx, token)
 		}
-		expiry.CompareAndSwap(0, unixAtOrAfter(time.Now().Add(2*time.Second)))
+		expiry.CompareAndSwap(0, unixAtOrAfter(time.Now().Add(time.Duration(life.Load()))))
 		answer := a.answer
 		answer.ExpiresAt = expiry.Load()
 		answer.Active = time.Now().Before(time.Unix(answer.ExpiresAt, 0))
@@ -160,14 +159,24 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	var current atomic.Value
 	current.Store(a.token)
 	option := sessionOption(a.key, func() string { return current.Load().(string) })
-	var disconnectedAt, reconnected atomic.Int64
-	nc, err := nats.Connect(url, option, nats.IgnoreAuthErrorAbort(), nats.Timeout(testwait.UntilGiveUp(t)), nats.MaxReconnects(-1),
-		nats.ReconnectWait(200*time.Millisecond),
-		nats.DisconnectErrHandler(func(*nats.Conn, error) { disconnectedAt.CompareAndSwap(0, time.Now().UnixNano()) }),
-		nats.ReconnectHandler(func(*nats.Conn) { reconnected.Add(1) }))
-	require.NoError(t, err)
-	defer nc.Close()
-	first, err := nc.GetClientID()
+	var nc *nats.Conn
+	var first uint64
+	for lives := 2 * time.Second; ; lives *= 2 {
+		life.Store(int64(lives))
+		expiry.Store(0)
+		nc, err = nats.Connect(url, option, nats.IgnoreAuthErrorAbort(), nats.Timeout(testwait.UntilGiveUp(t)), nats.MaxReconnects(-1),
+			nats.ReconnectWait(200*time.Millisecond))
+		if err == nil {
+			defer nc.Close()
+			first, err = nc.GetClientID()
+		}
+		if at := expiry.Load(); at == 0 || time.Now().Before(time.Unix(at, 0)) {
+			break
+		}
+		if nc != nil {
+			nc.Close()
+		}
+	}
 	require.NoError(t, err)
 	own, err := nc.SubscribeSync(bus.DeliverSubject(a.id))
 	require.NoError(t, err)
@@ -175,26 +184,25 @@ func TestConnectionsSurviveTheAuthServiceStoppingUntilTheirUserExpires(t *testin
 	service.Close()
 	receive(t, pub, far, farOwn, b.id, "while the service is stopped")
 
-	testwait.Eventually(t, "the server closing the connection when its user expires", func() bool {
-		return disconnectedAt.Load() != 0
+	testwait.Until(t, "the server closing the connection when its user expires", func() (nats.Status, bool) {
+		status := nc.Status()
+		return status, status != nats.CONNECTED
 	})
-	require.False(t, nc.IsConnected(), "the connection outlived its user")
-	if closed, expires := time.Unix(0, disconnectedAt.Load()), time.Unix(expiry.Load(), 0); closed.Before(expires) {
-		t.Fatalf("ses_a's connection closed at %s, before its user's expiry at %s", closed.Format(time.RFC3339Nano), expires.Format(time.RFC3339))
-	}
 	require.True(t, far.IsConnected(), "ses_b's connection, whose user lives ten minutes, closed while the service was stopped")
 	require.Zero(t, farDisconnected.Load(), "ses_b's connection, whose user lives ten minutes, was dropped while the service was stopped")
 
 	current.Store(renewed.token)
 	startService(t, url, keys, deps, Decide)
-	testwait.Eventually(t, "the reconnect once the service answers again", func() bool {
-		return reconnected.Load() > 0 && nc.IsConnected()
+	testwait.Until(t, "the reconnect once the service answers again", func() (nats.Status, bool) {
+		status := nc.Status()
+		return status, status == nats.CONNECTED
 	})
 	receive(t, pub, nc, own, a.id, "after the service is back")
 	var expired []uint64
 	for _, conn := range server.Connections(t) {
-		if conn.Reason == "Authentication Expired" {
+		if conn.Reason == "Authentication Expired" && conn.Cid >= first {
 			expired = append(expired, conn.Cid)
+			require.False(t, conn.Stop.Before(time.Unix(expiry.Load(), 0)), "the server closed ses_a's connection at %s, before its user's expiry at %d", conn.Stop, expiry.Load())
 		}
 	}
 	require.Equal(t, []uint64{first}, expired, "the connections the server closed because their user expired; want ses_a's first connection alone")
@@ -413,7 +421,7 @@ func TestAnOverflowRefusalDoesNotBlockTheNextDelivery(t *testing.T) {
 func TestARefusalForNoCredentialDoesNotBlockTheNextDelivery(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	_, url := startPatientDebugCalloutServer(t, keys)
 	live := newSession(t, "ses_after_refusal", 15*time.Minute)
 	registry := metrics.New()
 	refusing, gate := make(chan struct{}), make(chan struct{})
@@ -425,8 +433,9 @@ func TestARefusalForNoCredentialDoesNotBlockTheNextDelivery(t *testing.T) {
 		}))
 	t.Cleanup(release)
 	result := make(chan error, 1)
+	giveUp := testwait.UntilGiveUp(t)
 	go func() {
-		nc, err := nats.Connect(url, nats.NoReconnect())
+		nc, err := nats.Connect(url, nats.NoReconnect(), nats.Timeout(giveUp))
 		if nc != nil {
 			nc.Close()
 		}
