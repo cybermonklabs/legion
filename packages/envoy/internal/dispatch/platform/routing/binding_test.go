@@ -54,27 +54,36 @@ func boundOperation(path string) Operation[boundInput, boundOutput] {
 	}
 }
 
-// serve registers each binding at version on a Huma API over a ServeMux, behind a layer that puts
-// request on each request's context, as api's chain puts the decoder's read there.
-func serve(t *testing.T, version int, request func(*http.Request) *Request, bindings ...Binding) *httptest.Server {
+// serve composes the bindings at version on a Huma API over a ServeMux, with chain as api's chain
+// and request as api's read of the request value.
+func serve(t *testing.T, version int, chain func(OperationFacts) func(http.Handler) http.Handler, request func(*http.Request) *Request, bindings ...Binding) *httptest.Server {
 	t.Helper()
+	server := httptest.NewServer(compose(t, version, chain, request, bindings...))
+	t.Cleanup(server.Close)
+	return server
+}
+
+func compose(t *testing.T, version int, chain func(OperationFacts) func(http.Handler) http.Handler, request func(*http.Request) *Request, bindings ...Binding) *http.ServeMux {
+	t.Helper()
+	if chain == nil {
+		chain = func(OperationFacts) func(http.Handler) http.Handler {
+			return func(h http.Handler) http.Handler { return h }
+		}
+	}
 	mux := http.NewServeMux()
 	config := huma.DefaultConfig("routing test", "1")
 	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
-	api := humago.New(mux, config)
-	for _, binding := range bindings {
-		if !binding.Register(api, version) {
-			t.Fatalf("%v is not served at /api/v%d", binding.Facts().Ref, version)
-		}
+	// A second format, which a client's Accept would choose if the layer left the header alone.
+	config.Formats["application/x-other"] = huma.Format{
+		Marshal:   func(w io.Writer, _ any) error { _, err := io.WriteString(w, "other"); return err },
+		Unmarshal: json.Unmarshal,
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if value := request(r); value != nil {
-			r = r.WithContext(WithRequest(r.Context(), value))
-		}
-		mux.ServeHTTP(w, r)
-	}))
-	t.Cleanup(server.Close)
-	return server
+	layer := Layer{Chain: chain, Request: func(r *http.Request, _ OperationFacts) *Request { return request(r) }}
+	served, err := Compose(humago.New(mux, config), version, layer, bindings)
+	if err != nil || len(served) != len(bindings) {
+		t.Fatalf("the composition served %v of %d bindings at /api/v%d: %v", served, len(bindings), version, err)
+	}
+	return mux
 }
 
 func send(t *testing.T, method, url string, header http.Header) (int, http.Header, []byte) {
@@ -111,7 +120,7 @@ func TestABoundOperationReadsItsRequestValue(t *testing.T) {
 		return &boundOutput{Status: http.StatusCreated, ETag: `"v1"`, Body: answer}, nil
 	})
 
-	server := serve(t, 2, func(r *http.Request) *Request {
+	server := serve(t, 2, nil, func(r *http.Request) *Request {
 		return &Request{
 			Query:     boundQuery{Limit: 3, State: "open"},
 			Values:    map[string][]string{"state": {"open"}},
@@ -120,9 +129,8 @@ func TestABoundOperationReadsItsRequestValue(t *testing.T) {
 			Raw:       []byte(`{"title":"a & b"}`),
 			File:      &File{Name: "notes.txt"},
 			MediaType: "application/json",
-			// The layer runs before the mux matches, so it reads the path value from the URL.
 			PathValues: map[string]string{
-				"id": strings.TrimPrefix(r.URL.Path, "/api/v2/bound/"),
+				"id": r.PathValue("id"),
 			},
 			Headers: http.Header{"If-Match": r.Header["If-Match"]},
 			Version: 2,
@@ -158,7 +166,7 @@ func TestABoundOperationWithNoRequestValueAnswers500(t *testing.T) {
 		return &boundOutput{}, nil
 	})
 
-	server := serve(t, 2, func(*http.Request) *Request { return nil }, binding)
+	server := serve(t, 2, nil, func(*http.Request) *Request { return nil }, binding)
 	status, _, body := send(t, http.MethodPost, server.URL+"/api/v2/bound", nil)
 	if status != http.StatusInternalServerError || called {
 		t.Errorf("a request with no request value answered %d (handler called %t): %s, want 500 before the handler", status, called, body)
@@ -200,7 +208,7 @@ func TestARawAnswerIsWrittenAsItsBytes(t *testing.T) {
 		return &Raw{Status: http.StatusOK, ContentType: "text/plain; charset=utf-8", ContentDisposition: `attachment; filename="a.txt"`, Body: []byte("a & b\n")}, nil
 	})
 
-	server := serve(t, 2, func(*http.Request) *Request { return &Request{Version: 2} }, binding)
+	server := serve(t, 2, nil, func(*http.Request) *Request { return &Request{Version: 2} }, binding)
 	status, header, body := send(t, http.MethodGet, server.URL+"/api/v2/raw", nil)
 	if status != http.StatusOK || string(body) != "a & b\n" || header.Get("Content-Type") != "text/plain; charset=utf-8" ||
 		header.Get("Content-Disposition") != `attachment; filename="a.txt"` || header.Get("ETag") != "" {
@@ -230,13 +238,9 @@ func TestAStreamWritesAndFlushesEachFrame(t *testing.T) {
 		}}, nil
 	})
 
-	mux := http.NewServeMux()
-	config := huma.DefaultConfig("routing test", "1")
-	config.OpenAPIPath, config.DocsPath, config.SchemasPath = "", "", ""
-	binding.Register(humago.New(mux, config), 2)
+	mux := compose(t, 2, nil, func(*http.Request) *Request { return &Request{Version: 2} }, binding)
 	recorder := &flushRecorder{ResponseRecorder: httptest.NewRecorder()}
-	request := httptest.NewRequest(http.MethodGet, "/api/v2/stream", nil)
-	mux.ServeHTTP(recorder, request.WithContext(WithRequest(request.Context(), &Request{Version: 2})))
+	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/v2/stream", nil))
 	if recorder.Code != http.StatusOK || recorder.Header().Get("Content-Type") != "text/event-stream" {
 		t.Fatalf("the stream answered %d %q, want 200 text/event-stream", recorder.Code, recorder.Header().Get("Content-Type"))
 	}

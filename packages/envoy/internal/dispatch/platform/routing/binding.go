@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/danielgtaylor/huma/v2/adapters/humago"
 )
 
 // File is an upload's file, as the decoder reads it from a multipart body.
@@ -133,17 +134,20 @@ func (in *In[Q, B]) File() File {
 	return *in.request.File
 }
 
-// Binding is one operation with its handler, ready to register on a Huma API at each version.
+// Binding is one operation with its handler, ready for the composition to register on a Huma API
+// at each version it serves.
 type Binding struct {
 	facts    OperationFacts
+	typed    bool
 	register func(api huma.API, registered huma.Operation)
+	handler  http.HandlerFunc
 }
 
 // Bind binds a typed operation to its handler, which reads only its input and returns its output
 // or an error.
 func Bind[Q, B, O any](op Operation[In[Q, B], O], h func(context.Context, *In[Q, B]) (*O, error)) Binding {
 	facts := op.Facts()
-	return Binding{facts: facts, register: func(api huma.API, registered huma.Operation) {
+	return Binding{facts: facts, typed: true, register: func(api huma.API, registered huma.Operation) {
 		huma.Register(api, registered, func(ctx context.Context, _ *In[Q, B]) (*O, error) {
 			request, ok := RequestOf(ctx)
 			if !ok {
@@ -154,16 +158,90 @@ func Bind[Q, B, O any](op Operation[In[Q, B], O], h func(context.Context, *In[Q,
 	}}
 }
 
+// BindHandler binds a generated operation to today's handler, which the policy layer calls with
+// the request and the writer the chain gives it; Huma's own read and write steps never run.
+func BindHandler[I, O any](op Operation[I, O], h http.HandlerFunc) Binding {
+	facts := op.Facts()
+	return Binding{facts: facts, handler: h, register: func(api huma.API, registered huma.Operation) {
+		huma.Register(api, registered, func(context.Context, *I) (*O, error) {
+			return nil, fmt.Errorf("%s %s: Huma reached the handler step of a generated operation", facts.Ref.Method, facts.Ref.Path)
+		})
+	}}
+}
+
 func (binding Binding) Facts() OperationFacts { return binding.facts }
 
-// Register registers the operation on api at version's path, and reports false where the
-// operation is not served at that version.
-func (binding Binding) Register(api huma.API, version int) bool {
-	registered, served := binding.facts.Registration(version)
-	if served {
-		binding.register(api, registered)
+// Layer is what the composition gives the policy layer: the chain that api builds for an
+// operation's policy, today's routeHandler, and api's read of a request into its request value.
+type Layer struct {
+	Chain   func(OperationFacts) func(http.Handler) http.Handler
+	Request func(r *http.Request, facts OperationFacts) *Request
+}
+
+const layerMetadata = "routing.layer"
+
+type nextKey struct{}
+
+type humaNext struct {
+	operation *huma.Operation
+	next      func(huma.Context)
+}
+
+// Compose registers each binding on api at version behind the policy layer, after refusing each
+// binding whose form does not match its operation. It reports the operations it served.
+func Compose(api huma.API, version int, layer Layer, bindings []Binding) ([]OperationRef, error) {
+	for _, binding := range bindings {
+		switch {
+		case binding.typed && binding.facts.Generated:
+			return nil, fmt.Errorf("%s %s of module %s is generated and bound to a typed handler: bind it with BindHandler",
+				binding.facts.Ref.Method, binding.facts.Ref.Path, binding.facts.Module)
+		case !binding.typed && !binding.facts.Generated:
+			return nil, fmt.Errorf("%s %s of module %s is bound with BindHandler and was not made with Generated: bind it with Bind",
+				binding.facts.Ref.Method, binding.facts.Ref.Path, binding.facts.Module)
+		}
 	}
-	return served
+	api.UseMiddleware(policyLayer)
+	var served []OperationRef
+	for _, binding := range bindings {
+		registered, ok := binding.facts.Registration(version)
+		if !ok {
+			continue
+		}
+		if registered.Metadata == nil {
+			registered.Metadata = map[string]any{}
+		}
+		registered.Metadata[layerMetadata] = layer.Chain(binding.facts)(binding.innermost(layer))
+		binding.register(api, registered)
+		served = append(served, binding.facts.Ref)
+	}
+	return served, nil
+}
+
+// innermost is the chain's innermost handler: a typed operation's request value goes on the
+// context and Huma's next step runs on the chain's writer, with Accept: application/json, since
+// the server answers JSON whatever the client accepts; a generated operation's handler takes the
+// chain's request and writer.
+func (binding Binding) innermost(layer Layer) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !binding.typed {
+			binding.handler(w, r)
+			return
+		}
+		step := r.Context().Value(nextKey{}).(humaNext)
+		if value := layer.Request(r, binding.facts); value != nil {
+			r = r.WithContext(WithRequest(r.Context(), value))
+		}
+		r.Header.Set("Accept", "application/json")
+		step.next(humago.NewContext(step.operation, r, w))
+	})
+}
+
+// policyLayer runs the chain that Compose built for the operation when it registered.
+func policyLayer(ctx huma.Context, next func(huma.Context)) {
+	operation := ctx.Operation()
+	chain := operation.Metadata[layerMetadata].(http.Handler)
+	r, w := humago.Unwrap(ctx)
+	chain.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), nextKey{}, humaNext{operation: operation, next: next})))
 }
 
 // Raw is an answer that Huma writes as its bytes.
