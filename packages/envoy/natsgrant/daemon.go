@@ -140,7 +140,9 @@ func InboxPrefix(account string) string {
 	return out.String()
 }
 
-// WithinProjects narrows the daemon grant using the account's exchange projects.
+// WithinProjects narrows the daemon grant using the account's exchange projects. For each project it adds
+// the daemon's own rights at the role service, which a daemon with an entry for every project does not get:
+// the publish of its role send and of its question who holds a role, and the subscribe of its replies.
 // Recognize every input entry so a wider grant cannot silently enter this path.
 // A source deny that a narrowed row still reaches must stay a deny of the result, or the
 // narrowing would allow what the source refuses. built() adds its own denies wherever a row
@@ -225,6 +227,14 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		for _, name := range DaemonEarlierConsumers(project) {
 			pub(calls("DELETE", name))
 		}
+		role, err := roleDaemon(project)
+		if err != nil {
+			return Permissions{}, err
+		}
+		for _, subject := range role.Publish {
+			pub(subject)
+		}
+		out.Subscribe = append(out.Subscribe, role.Subscribe...)
 	}
 	pub(daemonFanoutReadiness)
 	out = built(out)

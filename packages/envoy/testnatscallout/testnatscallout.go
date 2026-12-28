@@ -17,6 +17,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -162,6 +163,14 @@ func (h *Hub) Admin(t testing.TB) *nats.Conn {
 	}
 	t.Cleanup(conn.Close)
 	return conn
+}
+
+// Provision gives the hub the buckets that a listener copies, so that a listener can start on it.
+func (h *Hub) Provision(t testing.TB) {
+	t.Helper()
+	if err := bustest.Provision(h.Admin(t), 1); err != nil {
+		t.Fatalf("testnatscallout: provision the hub at %s: %v", h.url, err)
+	}
 }
 
 const adminName = "testnatscallout admin"
