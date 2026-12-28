@@ -666,6 +666,9 @@ The second kind is a part of its read that a loop gives up:
   gives up one row of such a step: a pull request head it cannot read again, a head it attributes
   without its commit messages, a partial pull request it cannot complete, or a stored pull request
   whose attribution inputs it cannot read.
+  Its hourly App coverage check also reports default repositories with a missing or suspended
+  installation. The warning names missing repositories in `repositories_without_app` and affected
+  defaults on suspended accounts in `defaults_unchecked`.
 
 At those points a failure counts whatever caused it, a database error inside the step included,
 because that error also ends that part of the read. The cause is the loop's own error, which

@@ -234,7 +234,7 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   Where they could not be read before the read, the writes are refused only where the rows under the lock say former, and are made under the lock where those cannot be read either.
 
 - **A project's default repository the App is missing from.**
-  At most once an hour (`cireconcile.AppCheckInterval`) a pass compares the repositories projects default to with the repositories the App's installations cover, reading the installation list and each installation's repositories from the client's cache where it is fresh, and names those the App is on nowhere in one WARN, `ci reconcile skipped a repository it holds no token for`, with `repositories_without_app` and `count` (`checkApp`).
+  At most once an hour (`delivery.AppCheckInterval`) a pass compares the repositories projects default to with the repositories the App's installations cover. It uses cached installation lists while they are fresh and warns with `repositories_without_app` and `count` when defaults are missing the App.
   GitHub sends Dispatch no event of such a repository and mints no token for it, so no pull request of it becomes a row and nothing else says so; a person mends it by installing the App or changing the default.
   A repository only an issue names is left out: it is any `owner/name` a person or an agent wrote, and one the App is not on refuses that issue no work.
   A check that cannot read the installations says so at WARN and is made again at the next pass.

@@ -205,6 +205,8 @@
 // pull request or unreadable stored attribution inputs when those responses cannot be treated as
 // missing data.
 // This includes a 403 that prevents completion of a partial pull request.
+// Its hourly App coverage check also reports default repositories with a missing or suspended
+// installation.
 //
 // Both the client and loop can note the same failure. The first note supplies the cause.
 //
