@@ -143,11 +143,16 @@ export function askedOf(credential: BrokerNatsCredential): {
 export function standIn(
   parts: Omit<
     BrokerNatsCredential,
-    "refused" | "admitted" | "admissions" | "asksAgain" | "awaitsAdmission"
+    "refused" | "admitted" | "admissions" | "asksAgain" | "listDiffers" | "awaitsAdmission"
   > &
-    Omit<RefusalCountedToken, "asksAgain">
+    Omit<RefusalCountedToken, "asksAgain" | "listDiffers">
 ): BrokerNatsCredential {
-  const token = { ...parts, asksAgain: () => false, awaitsAdmission: () => false };
+  const token = {
+    ...parts,
+    asksAgain: () => false,
+    listDiffers: () => undefined,
+    awaitsAdmission: () => false,
+  };
   const count = brokerTokenRefusals(token);
   let admissions: NatsAdmissions = { count: 0, dialedAt: undefined };
   return {

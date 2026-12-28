@@ -406,9 +406,10 @@ pass deadline less those 10 s where that is shorter, or by half a pass shorter t
 is longer than the loop's longest first wait, 15 s, so a first trade that fails at once is traded
 again inside it. `ready({ life })`, a Claude Code channel server's start, waits for ready until a
 token lands, a refusal no trade cures ends the loop, or `life` ends. `authenticator(nonce)` signs
-one snapshot of it per CONNECT; where the token in hand has lapsed, or its answer named the problem
-`try_again`, it first takes the session's token client's live token, one that the client or another
-caller renewed, and it presents nothing, starting a
+one snapshot of it per CONNECT; where the token in hand has lapsed, or its answer named a problem for
+which the hub refuses it now (`try_again`, or `another_list` until the hub has admitted it), it first
+takes the session's token client's live token, one that the client or another caller renewed, and it
+presents nothing, starting a
 trade, where neither holds a live token. `renew()` takes the token again, the next session's
 after a switch, failing fast unless asked to wait for ready, as a switch's follow
 (`followNatsCredential`) does. A server that
@@ -434,11 +435,22 @@ nothing: the token client trades again 30 s after it (`PATH_ASK_EVERY_MS`), the 
 only with a token without that problem, and a first dial takes the token again before each redial.
 Where a token landed that the keeper did not trade itself, a session switch's or one that a CONNECT
 took, the connection's next status sets the keeper's timer by that token's own renewal time.
+The hub also refuses a token whose answer named the problem `another_list`, while another connection
+of the session holds another list of projects. The keeper takes such a token in hand and does not
+reconnect with it, so the running connection goes on to its own end and the next dial presents the
+token, or a newer one that the token client holds by then. Its refusals count as any other token's:
+the second one drops it and trades for one more, once until the connection is back. The hub admits
+the same token once the other list is free. The
+keeper's warning of such a refusal, and the error of a first dial that ends in one, say which parts
+of the list differ (`projects`, `access` or `identity`) and name no project. A host reads the parts
+from the credential's `listDiffers()`, with a token file too; it answers undefined once the hub has
+admitted the token.
 `followNatsCredential(connection, credential,
 boundMs?)` is a session switch's: it takes the token of the session the name reads now and, where
-the hub has not admitted the connection with that token yet (`BrokerNatsCredential.awaitsAdmission`),
+the hub has not admitted the connection as that session yet, or a newer token without either problem
+is in hand (`BrokerNatsCredential.awaitsAdmission`),
 reconnects and returns only once the connection
-is back admitted with it, so a caller subscribes the new session's subjects after it, never
+is back and admitted, so a caller subscribes the new session's subjects after it, never
 before (the server refuses a subscribe the old session's user was not granted, and nats.js
 closes that subscription). A call after one that failed waits for that admission too. It takes at
 most `boundMs`, `FOLLOW_DEADLINE_MS` (28 s) by default:

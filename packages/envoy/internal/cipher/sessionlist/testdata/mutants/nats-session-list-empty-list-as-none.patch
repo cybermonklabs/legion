@@ -1,0 +1,14 @@
+# nats-session-list-empty-list-as-none: a held list without projects counts as no list, so another one is taken beside it.
+# package: ./internal/cipher/sessionlist/
+# must fail: TestAnEmptyListIsAList
+--- a/packages/envoy/internal/cipher/sessionlist/sessionlist.go
++++ b/packages/envoy/internal/cipher/sessionlist/sessionlist.go
+@@ -85,7 +85,7 @@
+ 			id = case when `+same+` then held.id else excluded.id end,
+ 			access = excluded.access, projects = excluded.projects, identity = excluded.identity,
+ 			ends_at = case when `+same+` then greatest(held.ends_at, excluded.ends_at) else excluded.ends_at end
+-		where `+same+` or held.ends_at <= clock_timestamp()
++		where `+same+` or held.ends_at <= clock_timestamp() or held.projects = '{}'
+ 		returning id`, session, newID(), l.Access, l.projects(), l.Identity, lasts+reserve).Scan(&id)
+ 	if errors.Is(err, pgx.ErrNoRows) {
+ 		return "", nil

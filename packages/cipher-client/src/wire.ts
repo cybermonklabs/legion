@@ -28,6 +28,8 @@ export const FORM_REPLACES = "envoy_replaces";
 
 export const PATH_TRY_AGAIN = "try_again";
 
+export const PATH_ANOTHER_LIST = "another_list";
+
 export const HEADER_DPOP_HOLDER = "DPoP-Holder";
 
 export const SUBJECT_TOKEN_TYPE_KUBERNETES =

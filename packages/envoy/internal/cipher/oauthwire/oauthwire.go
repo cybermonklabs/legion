@@ -81,6 +81,10 @@ const (
 	ExtraPath = "envoy_path"
 	// ExtraPathProblem is why the session's program takes no mail with the token.
 	ExtraPathProblem = "envoy_path_problem"
+	// ExtraListDiffers is, beside the problem another_list alone, the parts in which the token's list
+	// of projects differs from the one that the session's connections hold: one or more of projects,
+	// access and identity, joined by one space. It names no project.
+	ExtraListDiffers = "envoy_list_differs"
 	// FormPath is the introspection's question for the stored path of the token's session, asked with
 	// the value FormPathStored.
 	FormPath       = "envoy_path"
@@ -538,11 +542,15 @@ type Introspection struct {
 	// it (FormPath) is answered it, and PathProblem and PathInstall beside it.
 	StoredPath string `json:"envoy_stored_path,omitempty"`
 	// PathProblem is why the hub gives the session's program no mail with this token now:
-	// program_too_old, not_moved or try_again, and absent where it names no reason.
+	// program_too_old, not_moved, try_again or another_list, and absent where it names no reason.
 	PathProblem string `json:"envoy_path_problem,omitempty"`
 	// PathInstall is one line with the versions of the programs that can run native, as the stack's
 	// operator wrote it, beside the problem program_too_old alone.
 	PathInstall string `json:"envoy_path_install,omitempty"`
+	// ListDiffers is the parts in which the token's list of projects differs from the one that the
+	// session's connections hold now, beside the problem another_list alone: one or more of projects,
+	// access and identity, joined by one space.
+	ListDiffers string `json:"envoy_list_differs,omitempty"`
 }
 
 // SessionPath is what a token names of its session's mail path (internal/cipher/sessionpath): the
