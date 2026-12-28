@@ -226,15 +226,20 @@ func burstOfRelaunches(t *testing.T, feedRefusal error) {
 			relaunched <- r.machine.Handle(g.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *r.first, Kind: runtime.StaleAddress, At: rigNow}})
 		}()
 	}
+	failed := 0
 	for range all {
 		select {
 		case err := <-relaunched:
 			if err != nil {
+				failed++
 				t.Errorf("a relaunch of the burst: %v", err)
 			}
 		case <-time.After(time.Minute):
 			t.Fatal("the burst of relaunches did not end")
 		}
+	}
+	if failed != 0 {
+		t.Fatalf("%d of the burst's %d relaunches failed", failed, len(all))
 	}
 	throttling.Store(false)
 	for _, r := range all {
@@ -245,7 +250,11 @@ func burstOfRelaunches(t *testing.T, feedRefusal error) {
 	}
 	for i := 0; i < issues; i += 2 {
 		name := SandboxName(all[i*len(roles)].spec.Claim)
-		if _, moved := movedLayout(g.pod(name)); moved {
+		pod := g.pod(name)
+		if pod == nil {
+			t.Fatalf("%s has no pod after the burst, want its replacement", name)
+		}
+		if _, moved := movedLayout(pod); moved {
 			t.Errorf("%s still runs the layout before one container after the burst, want its pod replaced", name)
 		}
 	}
