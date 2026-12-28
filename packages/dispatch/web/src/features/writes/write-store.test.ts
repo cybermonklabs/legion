@@ -1172,8 +1172,12 @@ test("a lapsed session's writes go once another login signs in", async () => {
   });
 });
 
-const TO_ANOTHER_PERSON: Record<string, (writes: Writes, check: (login: string) => void) => void> =
+const NO_LONGER_THEIRS: Record<
+  string,
+  (writes: Writes, check: (login: string | undefined) => void) => void
+> =
   {
+    "its person signs out": (_writes, check) => check(undefined),
     "a sign-in check names another person": (_writes, check) => check("bob"),
     "another person signs in": (writes, check) => {
       check("bob");
@@ -1190,15 +1194,16 @@ const TO_ANOTHER_PERSON: Record<string, (writes: Writes, check: (login: string) 
     },
   };
 
-for (const [order, change] of Object.entries(TO_ANOTHER_PERSON)) {
+for (const [order, change] of Object.entries(NO_LONGER_THEIRS)) {
   test(`a page starts and keeps no write once ${order}`, async () => {
     await onFakeClock(async () => {
       const { client, tab, writes } = signedInStore();
       const answer = mock(async () => ({ ok: true }));
       try {
-        change(writes, (login) =>
-          client.setQueryData(["whoami"], { event_head: "0", kind: "user", login })
-        );
+        change(writes, (login) => {
+          if (login === undefined) client.removeQueries({ queryKey: ["whoami"] });
+          else client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
+        });
         const refused = statusWrite(writes, answer).catch((error: unknown) => error);
         writes.unclaim(
           writes.claimUnsent({

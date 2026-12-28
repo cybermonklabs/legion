@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
-import { useLastError } from "../../api/page-error";
+import { type ReadState, useLastError, useStateNow } from "../../api/page-error";
 import { RETRYING } from "../../components/QueryError";
 import { type ButtonRead, ownRead, useReadButton } from "../../components/read-button";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -101,8 +101,12 @@ export function useTitlesRetry(
   read: Parameters<typeof retryRead<{ readonly isError: boolean }>>[0],
   queryKey: QueryKey,
   to: Parameters<typeof useFocusHandOff>[0]
-): Pick<RetryHandOff, "retryRef"> & { readonly onRetry: () => void } {
+): Pick<RetryHandOff, "retryRef"> & {
+  readonly onRetry: () => void;
+  readonly stateNow: () => ReadState;
+} {
   const key = hashKey(queryKey);
+  const stateNow = useStateNow(queryKey);
   const drawn = useRef(key);
   drawn.current = key;
   const pressedFor = useRef<string | null>(null);
@@ -120,7 +124,7 @@ export function useTitlesRetry(
       pressed.current = false;
     });
   };
-  return { onRetry, retryRef };
+  return { onRetry, retryRef, stateNow };
 }
 
 export function retryRead<Answer>(read: {

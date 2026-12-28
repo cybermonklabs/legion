@@ -1448,56 +1448,161 @@ test.each([
   }
 );
 
-test("an approval whose request names a newer version than the pane draws sends nothing until the pane draws that version", async () => {
+const HELD = {
+  loading: /^This request is for a newer version than the text shown here\. That version is loading/,
+  notRefreshed: /^This request is for a newer version than the text shown here, which could not/,
+  textFailed: /^The text of this request could not be loaded\./,
+  textLoading: /^The text of this request is still loading\./,
+} as const;
+
+/** Presses Approve by pointer and key, and expects no answer sent, and the reason: beside the button,
+ *  or for a screen reader alone where the pane says it. */
+async function expectApproveHeld(
+  answerAsk: ReturnType<typeof answerAskAnswers>,
+  reason: keyof typeof HELD
+): Promise<void> {
+  const user = userEvent.setup();
+  const approve = screen.getByRole("button", { name: "Approve" });
+  await user.click(approve);
+  act(() => approve.focus());
+  await user.keyboard("{Enter}");
+  expect(answerAsk).not.toHaveBeenCalled();
+  expect(approve).toHaveFocus();
+  expect(approve).toHaveAccessibleDescription(HELD[reason]);
+  expect(screen.getByText(HELD[reason]).closest(".sr-only") !== null).toBe(
+    reason.startsWith("text")
+  );
+}
+
+function neverStale(): QueryClient {
+  return new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+}
+
+test("an approval whose request names a newer version than the pane draws sends nothing until the pane draws that version, also after another row was open", async () => {
   await warmMarkdownRenderer();
   const user = userEvent.setup();
   const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
   const text = Promise.withResolvers<ArtifactVersionText>();
   defaultGetArtifactVersion.mockReturnValue(text.promise);
-  const client = new DispatchQueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-  });
+  const client = neverStale();
   const { rerender, view } = renderPane({
     ask: twoDocumentApproval(),
     client,
     seed: seedTwoDocuments,
   });
-  const loading = /^This request is for a newer version than the text shown here\. That version/;
-  const failed = /^This request is for a newer version than the text shown here, which could not/;
   try {
     await screen.findByRole("region", { name: "Document version 4" });
     const document = Promise.withResolvers<Artifact>();
     getArtifact.mockReturnValue(document.promise);
     act(() => void client.invalidateQueries({ exact: true, queryKey: ["artifact", "artifact-1"] }));
     rerender(twoDocumentApproval(undefined, 5));
-    const approve = screen.getByRole("button", { name: "Approve" });
-    const expectHeld = async (reason: RegExp) => {
-      await user.click(approve);
-      act(() => approve.focus());
-      await user.keyboard("{Enter}");
-      expect(answerAsk).not.toHaveBeenCalled();
-      expect(approve).toHaveFocus();
-      expect(approve).toHaveAccessibleDescription(reason);
-      expect(screen.getByText(reason).closest(".sr-only")).toBeNull();
-    };
     screen.getByRole("region", { name: "Document version 4" });
-    await expectHeld(loading);
+    await expectApproveHeld(answerAsk, "loading");
 
     await act(async () =>
       document.resolve({ ...phoneSpec("awaiting"), versions: [version(4), version(5)] })
     );
     await screen.findByText("Loading version…");
-    await expectHeld(loading);
+    await expectApproveHeld(answerAsk, "textLoading");
+    expect(getArtifact).toHaveBeenCalledTimes(1);
+
+    rerender({ ...twoDocumentApproval(undefined, 5), id: "ask-9" });
+    await act(async () => undefined);
+    rerender(twoDocumentApproval(undefined, 5));
+    await screen.findByText("Loading version…");
+    await expectApproveHeld(answerAsk, "textLoading");
 
     await act(async () => text.reject(noAnswer()));
     await screen.findByText("Could not load this document version.");
-    await expectHeld(failed);
+    await expectApproveHeld(answerAsk, "textFailed");
 
     defaultGetArtifactVersion.mockResolvedValue(versionText(5, "# Spec\n"));
     await user.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByRole("region", { name: "Document version 5" });
+    const approve = screen.getByRole("button", { name: "Approve" });
     expect(approve).not.toHaveAccessibleDescription();
     await user.click(approve);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    answerAsk.mockRestore();
+  }
+});
+
+test("an approval opened for the first time sends nothing until its text is there, and opened again sends at once", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const text = Promise.withResolvers<ArtifactVersionText>();
+  defaultGetArtifactVersion.mockReturnValue(text.promise);
+  const client = neverStale();
+  const { rerender, view } = renderPane({
+    ask: approvalAsk(),
+    client,
+    seed: (seeded) => seeded.setQueryData(["artifact", "artifact-1"], phoneSpec("awaiting")),
+  });
+  try {
+    await screen.findByText("Loading version…");
+    await expectApproveHeld(answerAsk, "textLoading");
+
+    await act(async () => text.resolve(versionText(4, "# Spec\n")));
+    await screen.findByRole("region", { name: "Document version 4" });
+    expect(screen.getByRole("button", { name: "Approve" })).not.toHaveAttribute("aria-disabled");
+
+    rerender(approvalAsk(undefined, { id: "ask-9" }));
+    rerender(approvalAsk());
+    const approve = screen.getByRole("button", { name: "Approve" });
+    expect(approve).not.toHaveAttribute("aria-disabled");
+    await user.click(approve);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => writesOf(client).clear());
+    view.unmount();
+    client.clear();
+    answerAsk.mockRestore();
+  }
+});
+
+test("an approval whose request names a newer version than its document's last read asks for the document once, and sends once the pane draws that version", async () => {
+  await warmMarkdownRenderer();
+  const user = userEvent.setup();
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const client = neverStale();
+  const { rerender, view } = renderPane({
+    ask: twoDocumentApproval(),
+    client,
+    seed: seedTwoDocuments,
+  });
+  try {
+    await screen.findByRole("region", { name: "Document version 4" });
+    expect(getArtifact).not.toHaveBeenCalled();
+    const asked = Promise.withResolvers<Artifact>();
+    getArtifact.mockReturnValue(asked.promise);
+    rerender(twoDocumentApproval(undefined, 5));
+    await expectApproveHeld(answerAsk, "loading");
+    rerender(twoDocumentApproval(undefined, 5));
+    await act(async () => undefined);
+    expect(getArtifact.mock.calls.map(([id]) => id)).toEqual(["artifact-1"]);
+
+    await act(async () => asked.reject(noAnswer()));
+    await screen.findByText(/^Could not refresh this document\./);
+    await expectApproveHeld(answerAsk, "notRefreshed");
+    rerender(twoDocumentApproval(undefined, 5));
+    await act(async () => undefined);
+    expect(getArtifact).toHaveBeenCalledTimes(1);
+
+    getArtifact.mockResolvedValue({
+      ...phoneSpec("awaiting"),
+      versions: [version(4), version(5)],
+    });
+    defaultGetArtifactVersion.mockResolvedValue(versionText(5, "# Spec\n"));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await screen.findByRole("region", { name: "Document version 5" });
+    await user.click(screen.getByRole("button", { name: "Approve" }));
     expect(answerAsk).toHaveBeenCalledTimes(1);
   } finally {
     act(() => writesOf(client).clear());

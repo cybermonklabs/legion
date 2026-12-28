@@ -153,6 +153,7 @@ type PageStep =
   | "online"
   | "offline"
   | "press"
+  | "refused"
   | "the answer"
   | { readonly after: number };
 
@@ -219,6 +220,7 @@ async function focusOfRetry(
     "no answer": () => out.reject(new ApiError(503, { error: "busy" })),
     offline: () => onlineManager.setOnline(false),
     online: () => onlineManager.setOnline(true),
+    refused: () => out.reject(new ApiError(403, { error: "no" })),
     "the answer": () => out.resolve("text"),
   };
   const user = userOnFakeClock();
@@ -268,6 +270,8 @@ for (const [where, landing, name] of PLACES) {
       const steps = ["press", "no answer", { after: 20_000 }] as const;
       const next = ["another read of the page", "the answer"] as const;
       expect(await focusOfRetry(status, landing, [...steps, ...next])).toBe(name);
+      const refusedBetween = ["another read of the page", "refused", { after: 10_000 }] as const;
+      expect(await focusOfRetry(status, landing, [...steps, ...refusedBetween, ...next])).toBe(name);
     }
   );
 }
@@ -320,12 +324,14 @@ interface Errors {
 
 /** Draws `count` errors under each other, presses the Retry of `pressed` while the network is away and
  *  every read waits for it, brings the network back, and names what has the focus after `then`.
- *  `plain`: an error that took no page's place, whose read is the query itself. */
+ *  `drawn`: "plain" is an error that took no page's place, whose read is the query itself, and "stays"
+ *  one whose component stays drawn once its button has gone. `write`: this error's Retry sends a write
+ *  again, so it has no read. */
 async function focusAmongErrors(
   count: number,
   pressed: number,
   then: (errors: Errors) => Promise<void>,
-  plain = false
+  { drawn = "page", write }: { drawn?: "page" | "plain" | "stays"; write?: number } = {}
 ): Promise<string> {
   jest.useFakeTimers();
   const stop = emulateChromiumFocusFixup();
@@ -345,9 +351,22 @@ async function focusAmongErrors(
       queryKey: ["part", at],
     });
     const page = usePageRead(["part", at], query);
+    const own = useReadButton({
+      reads: at === write ? [] : [query],
+      start: () => void query.refetch(),
+      words: { busy: "Retrying…", idle: "Retry" },
+    });
+    if (drawn === "stays" || at === write) {
+      if (query.data !== undefined) return <p>{query.data}</p>;
+      return (
+        <button type="button" {...own.props}>
+          {own.label}
+        </button>
+      );
+    }
     if (!page.replaced) return <p>{query.data}</p>;
     const message = `Could not load part ${at}.`;
-    if (!plain) return <PageError message={message} reads={[page]} />;
+    if (drawn === "page") return <PageError message={message} reads={[page]} />;
     return <QueryError message={message} onRetry={() => void query.refetch()} reads={[query]} />;
   }
   function Parts(): ReactNode {
@@ -433,14 +452,28 @@ test("a Retry that has the focus from the Retry beside it keeps it when its read
   expect(await focusAmongErrors(2, 1, answersLater)).toBe("Row");
 });
 
-test("errors beside a page, whose reads are plain queries, hand the focus on from one Retry to the next too", async () => {
+test.each([
+  ["whose reads are plain queries", "plain", 3],
+  ["whose components stay drawn once the button has gone", "stays", 2],
+  ["whose components stay drawn once the button has gone", "stays", 3],
+] as const)("errors %s hand the focus on from one Retry to the next too (%#)", async (_, drawn, count) => {
   const answerUpwards = async ({ answer }: Errors) => {
-    for (const at of [2, 1, 0]) {
+    for (let at = count - 1; at >= 0; at -= 1) {
       await answer(at);
       await tick(300, 100);
     }
   };
-  expect(await focusAmongErrors(3, 2, answerUpwards, true)).toBe("Row");
+  expect(await focusAmongErrors(count, count - 1, answerUpwards, { drawn })).toBe("Row");
+});
+
+test("the Retry of a write that has the focus from the Retry below it hands it on to nothing when somebody removes its item", async () => {
+  const removed = async ({ answer, remove, retries }: Errors) => {
+    await answer(1);
+    await tick(300, 100);
+    expect(retries[0]).toHaveFocus();
+    remove(0);
+  };
+  expect(await focusAmongErrors(2, 1, removed, { write: 0 })).toBe("the body");
 });
 
 test.each([

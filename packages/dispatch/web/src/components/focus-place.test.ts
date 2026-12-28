@@ -2173,6 +2173,19 @@ test("a control the reader scrolled out of sight in its box hands the focus to n
   expect(await takenAwayAfterBoxTurns([readerScrollsTwoAway])).toBe("the page");
 });
 
+test("a control that leaves its box's sight as a draw makes what is above it longer, and the browser moves the scroll the way a reader would, is handed on", async () => {
+  const drawnLonger: BoxTurn = (box, two) => {
+    Object.defineProperty(box, "scrollHeight", { configurable: true, value: 4_000 });
+    drawDownTheBox(box, two, 1_800);
+    box.scrollTop = 844;
+  };
+  const before: BoxTurn = (box, two) => {
+    box.scrollTop = 900;
+    drawDownTheBox(box, two, 1_000);
+  };
+  expect(await takenAwayAfterBoxTurns([drawnLonger], { before })).toBe("Three");
+});
+
 test("a control the reader scrolled back out of sight after the page's own place-keeping scrolled its box hands the focus to nothing as its press's commit takes it away", async () => {
   const readerScrollsBack: BoxTurn = (box, two) => {
     box.scrollTop = 0;

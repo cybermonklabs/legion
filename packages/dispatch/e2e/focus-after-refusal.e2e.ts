@@ -391,7 +391,7 @@ for (const [how, scroll] of [
   ["Page Down", (page: Page) => page.keyboard.press("PageDown")],
 ] as const) {
   // SLOW(>=2s): One read of Settings fails with its retries, and the page is scrolled a window at a time.
-  test(`a pressed Retry that the reader scrolled out of the window with ${how} moves no focus and no scroll as it goes`, async ({
+  test(`a pressed Retry that the reader scrolled out of the window with ${how} moves neither the focus nor what the reader reads as it goes`, async ({
     page,
   }) => {
     await page.setViewportSize({ height: 500, width: READING_PANE_WIDTH });
@@ -416,15 +416,27 @@ for (const [how, scroll] of [
       )
       .toBe(true);
     await expectFocus(retry, { message: "Retry still has the focus", timeout: 1000 });
-    const before = await page.evaluate(() => window.scrollY);
+    let at = Number.NaN;
+    await expect
+      .poll(
+        async () => {
+          const last = at;
+          at = await page.evaluate(() => window.scrollY);
+          return at === last;
+        },
+        { intervals: [200], message: "the scroll has come to rest" }
+      )
+      .toBe(true);
+    const read = await page.evaluateHandle(
+      ([x, y]) => document.elementFromPoint(x, y) as Element,
+      [READING_PANE_WIDTH / 2, 250] as const
+    );
+    const topOf = () => read.evaluate((node) => Math.round(node.getBoundingClientRect().top));
+    const before = await topOf();
     reads.answer();
     await expect(retry).toHaveCount(0);
     await page.evaluate(() => new Promise((drawn) => setTimeout(drawn, 300)));
-    expect(
-      await page.evaluate(() => ({
-        onBody: document.activeElement === document.body,
-        scrollY: window.scrollY,
-      }))
-    ).toEqual({ onBody: true, scrollY: before });
+    expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+    expect(await topOf(), "what the reader reads stays where it is").toBe(before);
   });
 }

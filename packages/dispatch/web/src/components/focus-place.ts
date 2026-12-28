@@ -705,15 +705,27 @@ interface Sight {
   pageScrolls: number;
   /** Where the control stood in the window when the scrolls were saved. */
   stood: { readonly left: number; readonly top: number };
+  /** How long what scrolls was then. */
+  length: number;
   seen: boolean;
 }
 
+function lengthOf(boxes: readonly Element[]): number {
+  let length = 0;
+  for (const { scrollHeight, scrollWidth } of [document.documentElement, ...boxes]) {
+    length += scrollHeight + scrollWidth;
+  }
+  return length;
+}
+
 /**
- * Whether what scrolled since `scrolls` carried the control: a reader's scroll moves it the other way
- * on the screen. A browser that scrolls by itself, to keep its place in a page that a draw made longer
- * or shorter, does not.
+ * Whether a reader's scroll since `scrolls` carried the control: that moves it the other way on the
+ * screen, and leaves the page as long as it was. A browser scrolls by itself where a draw makes the
+ * page longer or shorter, to keep its place in it.
  */
-function carriedByScroll(scrolls: readonly number[], { boxes, element, stood }: Sight): boolean {
+function carriedByScroll(scrolls: readonly number[], watched: Sight): boolean {
+  const { boxes, element, stood } = watched;
+  if (lengthOf(boxes) !== watched.length) return false;
   let across = window.scrollX - (scrolls[0] ?? 0);
   // Not the reader's place: the offsets `saveScrolls` kept, compared to tell which way a scroll moved.
   let down = window.scrollY - (scrolls[1] ?? 0);
@@ -741,6 +753,7 @@ function saveScrolls(watched: Sight): void {
   const { left, top } = watched.element.getBoundingClientRect();
   watched.scrolls = scrolls;
   watched.stood = { left, top };
+  watched.length = lengthOf(watched.boxes);
   watched.pageScrolls = thePagesOwnScrollCount();
 }
 
@@ -1177,6 +1190,7 @@ function sightOfFocused(element: HTMLElement): Sight {
     element,
     pageScrolls: 0,
     scrolls: null,
+    length: 0,
     seen: true,
     stood: { left: 0, top: 0 },
   };
@@ -1322,6 +1336,7 @@ function keepThroughRedraw(onSettled: () => void) {
 export function endPressOnLeaving(): void {
   armed?.end();
   focusOfWrite?.drop();
+  dropFocusGiven();
 }
 
 let pressedPath = "";
@@ -1725,7 +1740,6 @@ export function takeFocusOfReplaced(control: HTMLElement): void {
   if (press !== null) {
     if (!landWhole(control)) return;
     press.follow(control);
-    noteFocusGiven(control, boundAfter(press));
     return;
   }
   const kept = focusOfWrite;

@@ -100,6 +100,8 @@ export interface ChoiceView {
   readonly left: number;
   readonly busy: boolean;
   readonly failed: readonly FailedLine[];
+  /** The reads that the next rows wait for. */
+  readonly next: readonly ButtonRead[];
   /** Asks again for the pages that the next rows wait for, once their read has failed. */
   readonly nextAgain?: () => void;
   readonly olderBuild: boolean;
@@ -191,6 +193,7 @@ function useMergedChoice({
     busy: wanted.length > stopped.length,
     failed: on ? routes.flatMap(failedRoute) : [],
     left: drawn ? merged.left : 0,
+    next: wanted.map((route) => ownRead(route.fetching, route.nextFailed ? route.ended : undefined)),
     ...(stopped.length === 0
       ? {}
       : {
@@ -291,6 +294,7 @@ function useWaitingChoice({
     busy: ready < asked.length,
     failed: on ? failed : [],
     left: pages?.left ?? 0,
+    next: [],
     olderBuild: false,
     read: unheld.flatMap((row) => fetched.get(row.thread_id) ?? []),
     rows: pages?.rows,
@@ -516,7 +520,7 @@ export function ThreadList({
       )}
       <ShowNext
         busy={view.busy}
-        error={errorOf(view.failed.map(({ error, retrying }) => ownRead(retrying, error)))}
+        error={errorOf(view.next)}
         left={view.left}
         onShow={view.nextAgain ?? showNext}
       />

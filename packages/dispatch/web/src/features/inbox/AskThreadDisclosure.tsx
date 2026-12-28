@@ -66,6 +66,7 @@ export function AskThreadDisclosure({
   const read = usePageRead(askThreadQuery(ask.id).queryKey, thread);
   const again = useReadButton({
     reads: [read],
+    ref: retry,
     start: () => void thread.refetch(),
     words: { busy: "Replies unavailable — retrying…", idle: "Replies unavailable — retry" },
   });
@@ -78,7 +79,6 @@ export function AskThreadDisclosure({
           className={`mt-3 min-h-11 text-sm font-medium refused:cursor-not-allowed refused:opacity-50 ${linkText} ${linkHoverText}`}
           {...again.props}
           onClickCapture={retried}
-          ref={retry}
           title={message}
           type="button"
         >

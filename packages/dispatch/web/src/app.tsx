@@ -208,10 +208,10 @@ async function signOutWithDeviceCleanup(
   login: string,
   takenOver: () => boolean
 ): Promise<{ ok: true }> {
-  if (!navigator.serviceWorker) return api.logout();
   let revocation: Promise<{ ok: true }> | undefined;
   const revoke = () =>
     (revocation ??= takenOver() ? Promise.reject(new SendStoppedError()) : api.logout());
+  if (!navigator.serviceWorker) return revoke();
   const deadline = Promise.withResolvers<void>();
   const timer = setTimeout(deadline.resolve, 5_000);
   try {

@@ -481,7 +481,7 @@ export class Writes {
         )
       );
     }
-    if (this.takenOver()) return Promise.reject(new SendStoppedError());
+    if (this.#takesNoWrite()) return Promise.reject(new SendStoppedError());
     const press = Promise.withResolvers<unknown>();
     const login = signedInLogin(this.#client);
     const key = spec.key ?? newSendKey();
@@ -668,7 +668,7 @@ export class Writes {
         `${spec.label}: an unsent claim stands for a conflict (UnsentClaimSpec.refusal)`
       );
     }
-    if (this.takenOver()) return this.#nextId();
+    if (this.#takesNoWrite()) return this.#nextId();
     const login = signedInLogin(this.#client);
     const key = newSendKey();
     const entry: Entry = {
@@ -768,6 +768,16 @@ export class Writes {
     return [this.#login, signedInLogin(this.#client)].some(
       (login) => login !== undefined && login !== first
     );
+  }
+
+  /**
+   * Whether a write started now would go out as another person's: another person has signed in, or
+   * this page's person has signed out, which takes their name from the sign-in check. A session that
+   * ended by itself leaves the name, and the write waits for that person.
+   */
+  #takesNoWrite(): boolean {
+    if (this.takenOver()) return true;
+    return this.#firstLogin !== undefined && signedInLogin(this.#client) === undefined;
   }
 
   signedIn(login: string | undefined): void {

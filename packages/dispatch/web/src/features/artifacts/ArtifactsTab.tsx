@@ -431,7 +431,13 @@ function PagedReferenceDisclosure({
               reads={[page]}
             />
           ) : page.hasNextPage ? (
-            <Button onClick={more.props.onClick} pending={more.out} type="button" variant="ghost">
+            <Button
+ onClick={more.props.onClick}
+ pending={more.out}
+ ref={more.props.ref}
+ type="button"
+ variant="ghost"
+>
               {more.label}
             </Button>
           ) : null}

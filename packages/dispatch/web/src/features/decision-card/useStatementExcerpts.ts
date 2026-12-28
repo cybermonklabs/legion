@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { useReadState } from "../../api/page-error";
+import { useReadState, useStateNow } from "../../api/page-error";
 import { referenceTargetsQuery } from "../../api/queries";
 import type { DecisionEntry } from "../../api/types";
 import type { QueryErrorProps } from "../../components/QueryError";
@@ -32,6 +32,7 @@ export function useStatementExcerpts(
   );
   const targetsQuery = referenceTargetsQuery(references);
   const { error } = useReadState(targetsQuery.queryKey);
+  const stateNow = useStateNow(targetsQuery.queryKey);
   const read = useQuery({
     ...targetsQuery,
     ...EVENT_FRESH,
@@ -51,7 +52,8 @@ export function useStatementExcerpts(
     failure:
       error === undefined
         ? undefined
-        : { error, onRetry: () => void read.refetch(), reads: [read] },
+        : { error, onRetry: () => void read.refetch(), reads: [{ error: read.error, fetchStatus: read.fetchStatus, stateNow }],
+          },
     statementOf,
   };
 }

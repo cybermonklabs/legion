@@ -63,7 +63,7 @@ import { SAVE_BOUND_MS } from "./features/shell/save-before-reload";
 import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-in-channel";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
-import { writesOf } from "./features/writes/write-store";
+import { signedInLogin, writesOf } from "./features/writes/write-store";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";
 import "./features/priorities/PriorityPage";
@@ -800,10 +800,12 @@ test("the unsaved words in a box when the session ends go once another person si
   }
 });
 
-for (const [when, sessionEnds] of [
-  ["another person signs in", false],
-  ["the session ends and another person signs in", true],
+for (const when of [
+  "another person signs in",
+  "the session ends and another person signs in",
+  "its person signs out and no sign-in check is answered",
 ] as const) {
+  const signsOut = when.startsWith("its person");
   test(`an upload that still reads what it replaces is neither sent nor kept once ${when}`, async () => {
     const { app, end, signIn } = renderAppForAlice();
     const alices = app.queryClient;
@@ -822,12 +824,18 @@ for (const [when, sessionEnds] of [
       const plan = new File(["Alice's plan"], "plan.md", { type: "text/markdown" });
       act(() => result.current.take([plan], { issue: issue.key }));
       expect(base).toHaveBeenCalledTimes(1);
-      if (sessionEnds) {
-        signIn(undefined);
-        await screen.findByRole("link", { name: "Sign in with Google" });
+      if (signsOut) {
+        signIn(noAnswer());
+        await userEvent.setup().click(screen.getByRole("button", { name: "Sign out" }));
+        await waitFor(() => expect(signedInLogin(alices)).toBeUndefined());
+      } else {
+        if (when.startsWith("the session")) {
+          signIn(undefined);
+          await screen.findByRole("link", { name: "Sign in with Google" });
+        }
+        signIn("bob");
+        await screen.findByText(wholeText("Signed in as bob"));
       }
-      signIn("bob");
-      await screen.findByText(wholeText("Signed in as bob"));
 
       await act(async () =>
         replaced.resolve({ markdown: "", token: "sha256:plan", unsettled: false, version: 1 })
@@ -839,7 +847,7 @@ for (const [when, sessionEnds] of [
       expect(result.current.error).toBeInstanceOf(SendStoppedError);
       expect(writesOf(alices).rows()).toEqual([]);
       expect(keptWrites()).toEqual([]);
-      expect(app.reload).toHaveBeenCalledTimes(1);
+      expect(app.reload).toHaveBeenCalledTimes(signsOut ? 0 : 1);
     } finally {
       unmount();
       end();

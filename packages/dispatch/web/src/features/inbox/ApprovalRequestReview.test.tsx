@@ -14,6 +14,7 @@ import {
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
+import { NoTextError } from "../../api/artifact-version";
 import { ApiError, answerAskRequest, NetworkError } from "../../api/client";
 import type { PageRead } from "../../api/page-error";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -179,7 +180,9 @@ test.each(UNREAD_DOCUMENTS)(
     queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
     const { queryKey } = artifactQueryOptions(unread);
     queryClient.setQueryData(artifactQueryOptions(shown.id).queryKey, shown);
-    queryClient.setQueryData(["artifact", shown.id, "version", 4], { markdown: "", number: 4 });
+    for (const number of [3, 4]) {
+      queryClient.setQueryData(["artifact", shown.id, "version", number], { markdown: "", number });
+    }
     const drawn = (requested: number) => (
       <QueryClientProvider client={queryClient}>
         <ReviewFromReads version={requested} />
@@ -239,13 +242,25 @@ test.each([
     unanswered: "artifact-1",
   },
   { drawn: 4, name: "a second document newer than its last read", unanswered: undefined },
-])("the Inbox's Approve still sends for $name", async ({ drawn, unanswered }) => {
+  {
+    drawn: 4,
+    file: true,
+    name: "a version that Dispatch keeps as a file, with no text to show",
+    unanswered: undefined,
+  },
+])("the Inbox's Approve still sends for $name", async ({ drawn, file = false, unanswered }) => {
   const user = userEvent.setup();
   const shown = leadDocumentAt(drawn);
   const answerAsk = answerAskAnswers().mockRejectedValue(new SendStoppedError());
   const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   queryClient.setQueryData(artifactQueryOptions(shown.id).queryKey, shown);
+  const textKey = ["artifact", shown.id, "version", drawn];
+  if (file) {
+    await queryClient
+      .fetchQuery({ queryFn: () => Promise.reject(new NoTextError("no text")), queryKey: textKey })
+      .catch(() => undefined);
+  } else queryClient.setQueryData(textKey, { markdown: "", number: drawn });
   queryClient.setQueryData(artifactQueryOptions("artifact-v").queryKey, {
     ...leadDocumentAt(1),
     id: "artifact-v",

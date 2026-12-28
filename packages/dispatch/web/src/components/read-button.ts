@@ -5,6 +5,7 @@ import {
   type RefCallback,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -162,13 +163,17 @@ export function useReadButton({
       return () => clearTimeout(wait);
     }
     if (waits) own.limit ??= setTimeout(end, ACTION_BOUND_MS);
-    else end();
+    else if (own.limit === undefined) end();
   }, [end, out, presses, waits]);
   useEffect(() => end, [end]);
   const latest = useRef(landing);
   latest.current = landing;
   const latestReads = useRef(reads);
-  latestReads.current = reads;
+  // React lets go of a button before it runs the layout effects of the draw that leaves it out, so
+  // the button is asked about the reads it was last drawn with.
+  useLayoutEffect(() => {
+    latestReads.current = reads;
+  });
   const latestOuter = useRef(outer);
   latestOuter.current = outer;
   const ref = useCallback(
@@ -179,7 +184,10 @@ export function useReadButton({
         detach();
         const to = latest.current;
         if (to !== undefined && press.current !== null) handFocusOn(control, press.current.of, to);
-        giveFocusBack(control, () => latestReads.current.every(answered));
+        giveFocusBack(
+          control,
+          () => latestReads.current.length > 0 && latestReads.current.every(answered)
+        );
         end();
       };
     },

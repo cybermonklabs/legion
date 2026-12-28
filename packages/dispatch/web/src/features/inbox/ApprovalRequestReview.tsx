@@ -1,9 +1,10 @@
 import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useId, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
-import { useVersionText } from "../../api/artifact-version";
+import { NoTextError, useVersionText, type VersionTextRead } from "../../api/artifact-version";
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import { type PageRead, usePageReads } from "../../api/page-error";
+import { readOut } from "../../components/read-button";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
@@ -58,6 +59,10 @@ const APPROVAL_REQUEST_WORDS = Object.freeze({
     "This request is for a newer version than the text shown here, which could not be refreshed. You can approve it once the text refreshes.",
   newer_loading:
     "This request is for a newer version than the text shown here. That version is loading now, and you can approve it once it is shown here.",
+  text_failed:
+    "The text of this request could not be loaded. You can approve it once it is shown here.",
+  text_loading:
+    "The text of this request is still loading. You can approve it once it is shown here.",
   unreadable: "This document can no longer be read. You can approve it once it can be read again.",
   unreadable_other:
     "A document of this request can no longer be read. You can approve the request once it can be read again.",
@@ -99,6 +104,56 @@ export function useRequestDocuments(
           : "awaiting",
     };
   });
+}
+
+/**
+ * Whether the request names a newer version than `drawn`, the one that the pane draws. The request
+ * comes with the Inbox's list, which can be read again without its document, so the document is then
+ * asked for once.
+ */
+function useNewerThan(drawn: number | undefined, lead: RequestDocument | undefined): boolean {
+  const queryClient = useQueryClient();
+  const asked = useRef("");
+  const newer = lead !== undefined && drawn !== undefined && lead.document.version > drawn;
+  const missing =
+    newer && lead.read.kind === "current" && !readOut(lead.read)
+      ? `${lead.document.artifact_id} ${lead.document.version}`
+      : undefined;
+  const artifactId = lead?.document.artifact_id ?? "";
+  useEffect(() => {
+    if (missing === undefined || missing === asked.current) return;
+    asked.current = missing;
+    void queryClient.refetchQueries({ exact: true, ...artifactQueryOptions(artifactId) });
+  }, [artifactId, missing, queryClient]);
+  return newer;
+}
+
+type HeldApproval =
+  | "newer"
+  | "newer_loading"
+  | "text_failed"
+  | "text_loading"
+  | "unreadable"
+  | "unreadable_other";
+
+/** The pane says these itself where the text would stand, so beside Approve they are for a screen reader. */
+const PANE_SAYS: ReadonlySet<HeldApproval> = new Set(["text_failed", "text_loading"]);
+
+/** Why Approve sends nothing now: what it approves can no longer be read, or is not on the screen. */
+function heldBecause(
+  documents: readonly RequestDocument[],
+  lead: RequestDocument | undefined,
+  text: VersionTextRead | undefined,
+  newer: boolean
+): HeldApproval | null {
+  if (lead?.read.kind === "refused") return "unreadable";
+  if (documents.some(({ read }) => read.kind === "refused")) return "unreadable_other";
+  if (text !== undefined && !(text.error instanceof NoTextError)) {
+    if (text.replaced) return "text_failed";
+    if (text.data === undefined) return "text_loading";
+  }
+  if (!newer) return null;
+  return lead?.read.kind === "old" ? "newer" : "newer_loading";
 }
 
 function awaitsReview(documents: readonly RequestDocument[]): boolean {
@@ -267,24 +322,11 @@ export function ApprovalRequestReview({
       : stoppedNote(approve, APPROVAL_REQUEST_WORDS.what, APPROVAL_REQUEST_WORDS.made);
   const pending = approve.isPending || approve.keptPending;
   const lead = documents.find(({ document }) => document.artifact_id === artifact.id);
-  const latestVersion = versionsNewestFirst(artifact.versions)[0]?.number;
-  const text = useVersionText(artifact.id, latestVersion, { enabled: false });
-  const lastDrawn = useRef(latestVersion);
-  if (text.data !== undefined) lastDrawn.current = latestVersion;
-  const drawnVersion = lastDrawn.current;
-  const old = lead?.read.kind === "old";
-  const undrawn =
-    lead !== undefined && drawnVersion !== undefined && lead.document.version > drawnVersion;
-  const readRefusal =
-    lead?.read.kind === "refused"
-      ? APPROVAL_REQUEST_WORDS.unreadable
-      : documents.some(({ read }) => read.kind === "refused")
-        ? APPROVAL_REQUEST_WORDS.unreadable_other
-        : !undrawn
-          ? null
-          : old || text.error !== undefined
-            ? APPROVAL_REQUEST_WORDS.newer
-            : APPROVAL_REQUEST_WORDS.newer_loading;
+  const drawnVersion = versionsNewestFirst(artifact.versions)[0]?.number;
+  const text = useVersionText(artifact.id, drawnVersion, { enabled: false });
+  const newer = useNewerThan(drawnVersion, lead);
+  const held = heldBecause(documents, lead, drawnVersion === undefined ? undefined : text, newer);
+  const readRefusal = held === null ? null : APPROVAL_REQUEST_WORDS[held];
   const refusalId = useId();
   return (
     <>
@@ -328,7 +370,13 @@ export function ApprovalRequestReview({
         </button>
       ) : null}
       {readRefusal !== null && awaitsReview(documents) ? (
-        <p className={`basis-full min-w-0 text-xs ${textSecondaryOnCanvas}`} id={refusalId}>
+        <p
+          className={
+            held !== null && PANE_SAYS.has(held)
+              ? "sr-only" : `basis-full min-w-0 text-xs ${textSecondaryOnCanvas}`
+          }
+          id={refusalId}
+        >
           {readRefusal}
         </p>
       ) : null}
