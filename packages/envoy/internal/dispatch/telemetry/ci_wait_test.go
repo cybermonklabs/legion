@@ -676,6 +676,11 @@ FROM numbers(8000)`
 		t.Fatal(err)
 	}
 	const query = "SELECT job_count, observed_queue_seconds, observed_run_seconds, observed_unsplit_seconds FROM events.issue_ci_totals(project = 'TL', issue_key = 'TL-97')"
+	for read := range 5 {
+		started := time.Now()
+		timelineRows(t, store, query)
+		t.Logf("RECEIPTS read %d of issue_ci_totals over 8000 jobs took %d ms", read+1, time.Since(started).Milliseconds())
+	}
 	if got, want := timelineRows(t, store, query), "8000\t8000\t8000\t0"; got != want {
 		t.Errorf("many-job union = %q, want %q", got, want)
 	}
