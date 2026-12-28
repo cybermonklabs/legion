@@ -248,6 +248,16 @@ function placeOf(doc: ProseMirrorNode, where: CorpusWhere, ids: Map<string, stri
   return where.at === "start" ? 0 : doc.content.size;
 }
 
+function textPosition(
+  doc: ProseMirrorNode,
+  place: { block: string; offset: number },
+  ids: Map<string, string>
+): number {
+  const id = ids.get(place.block);
+  if (id === undefined) throw new Error(`the case names no block ${place.block}`);
+  return blockOfId(doc, id).pos + 1 + place.offset;
+}
+
 function readsAs(
   doc: ProseMirrorNode,
   want: readonly CorpusWant[],
@@ -379,6 +389,16 @@ function pasteSelection(
 ): Selection {
   if (step.over?.path !== undefined) {
     return NodeSelection.create(doc, blockAt(doc, step.over.path).pos);
+  }
+  if (step.from !== undefined || step.to !== undefined) {
+    if (step.from === undefined || step.to === undefined) {
+      throw new Error(`a ${step.op} step names one end of the text it writes over`);
+    }
+    return TextSelection.create(
+      doc,
+      textPosition(doc, step.from, ids),
+      textPosition(doc, step.to, ids)
+    );
   }
   const where = step.where;
   if (where === undefined) return selection;
@@ -569,8 +589,8 @@ async function runTheForm(oneCase: CorpusCase, form: CorpusForm): Promise<void> 
             throw new Error(`a ${step.op} step names no text to select`);
           }
           const { doc } = view.state;
-          const from = blockOfId(doc, idOf(step.from.block)).pos + 1 + step.from.offset;
-          const to = blockOfId(doc, idOf(step.to.block)).pos + 1 + step.to.offset;
+          const from = textPosition(doc, step.from, ids);
+          const to = textPosition(doc, step.to, ids);
           view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, from, to)));
           if (step.op === "copy-text") {
             clipboard = copySelection(view);
