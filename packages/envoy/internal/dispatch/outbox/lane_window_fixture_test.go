@@ -285,6 +285,32 @@ func (r *laneScan) await(t *testing.T) {
 	}
 }
 
+// scanHandingOff scans, and lets the stream see the first batch past its first message only once
+// count of its messages were handed off, so no answer can stop the batch sooner. It counts the
+// messages that the withholds given it hold, and holds back orbit.go's pings meanwhile.
+func (s *laneScene) scanHandingOff(t *testing.T, count int, withheld ...*testnats.Withheld) *laneScan {
+	t.Helper()
+	first := s.proxy.Withhold(laneSubjects()[0], "lane-event-001-only")
+	defer first.Drop()
+	run := s.scan(t)
+	testwait.Receive(t, "the first message, whose answer the sender waits for", first.Held())
+	rest := s.proxy.Withhold("", "lane-event-")
+	defer rest.Drop()
+	pings := s.proxy.Withhold("", "")
+	defer pings.Drop()
+	first.Release()
+	testwait.Until(t, fmt.Sprintf("%d messages of the first batch handed off", count), func() (int, bool) {
+		handed := 1 + rest.Count()
+		for _, w := range withheld {
+			handed += w.Count()
+		}
+		return handed, handed >= count
+	})
+	pings.Drop()
+	rest.Release()
+	return run
+}
+
 func (s *laneScene) firstBatch(t *testing.T, run *laneScan) laneBatchCall {
 	t.Helper()
 	return testwait.Until(t, "the first fast batch's outcome", func() (laneBatchCall, bool) {

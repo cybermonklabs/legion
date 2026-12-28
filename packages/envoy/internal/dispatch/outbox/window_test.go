@@ -680,9 +680,12 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 
 			var publisher Publisher = &freezeFirstSend{Client: client, freeze: proxy.FreezeServerReplies}
 			lanes := &laneRecordingPublisher{Publisher: client}
+			var firsts []*testnats.Withheld
 			if row.batches {
 				publisher = lanes
-				proxy.SetLatency(100 * time.Millisecond)
+				for number := 1; number <= issues; number++ {
+					firsts = append(firsts, proxy.Withhold(contracts.LegacyDispatchIssueSubject(fmt.Sprintf("TT-%d", number), "message.created"), ""))
+				}
 			}
 			box := wiredOutbox(t, database, client, publisher, broker)
 			atRest := restReading(t, box)
@@ -692,11 +695,17 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 			seeded := seedThroughputBacklog(t, database, broker, issues, count)
 			firstSubject := contracts.LegacyDispatchIssueSubject(*seeded[0].IssueKey, seeded[0].Type)
 			if row.batches {
+				for _, first := range firsts {
+					testwait.Receive(t, "each lane's fast batch's first message handed off", first.Held())
+				}
+				proxy.FreezeServerReplies()
+				for _, first := range firsts {
+					first.Release()
+				}
 				testwait.UntilPolling(t, time.Millisecond, "a lane's fast batch's first message stored", func() (struct{}, bool) {
 					_, err := js.GetLastMsg(bus.Stream, firstSubject)
 					return struct{}{}, err == nil
 				})
-				proxy.FreezeServerReplies()
 			} else {
 				waitFor(t, "the first batch reaching the stream", func() bool {
 					info, err := js.StreamInfo(bus.Stream)
@@ -708,7 +717,6 @@ func TestABatchCutOffInFlightKeepsItsOrder(t *testing.T) {
 				t.Fatalf("%d events were marked published before the cut; the cut came too late to test anything", count-left)
 			}
 			waitFor(t, "the cut outbox's client reading disconnected", func() bool { return !client.Connected() })
-			proxy.SetLatency(0)
 			proxy.Restore()
 
 			waitFor(t, "the backlog published after the cut", func() bool {
