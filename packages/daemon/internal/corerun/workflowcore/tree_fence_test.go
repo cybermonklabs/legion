@@ -54,6 +54,38 @@ func TestComposedApplyReplaysItsResultUnderItsTreeFence(t *testing.T) {
 	}
 }
 
+func TestComposedApplyRejectsTheWrongTreeBeforeItsProjectRow(t *testing.T) {
+	t.Parallel()
+	r, report := planned(t)
+	seedOtherTree(t, r)
+	r.apply(report.Key, workflow.NewReport(0, report))
+	ctx := t.Context()
+	holder, err := r.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	var one int
+	if err := holder.QueryRow(ctx, `select 1 from core_obligation_tables
+		where core = 'workflow' and project = 'LEGION' for update`).Scan(&one); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := errors.New("return the first scoped attempt")
+	var applyErr error
+	err = store.TransactScoped(ctx, r.facts, "probe a composed apply from a different tree", treelock.ForTrees(otherTreeIssue),
+		func(ctx context.Context, tx pgx.Tx) error {
+			if _, err := tx.Exec(ctx, "set local lock_timeout = '250ms'"); err != nil {
+				return err
+			}
+			_, applyErr = r.runner().ApplyIn(ctx, tx, issueKey, report.Key, workflowcore.Event(issueKey, workflow.NewReport(0, report)))
+			return stop
+		})
+	if !errors.Is(err, stop) || !errors.Is(applyErr, treelock.ErrNeedsExclusive) {
+		t.Fatalf("composed apply under another tree returned %v (%v); want a scope refusal before waiting for the project row", applyErr, err)
+	}
+}
+
 func TestCoreEffectOfAnotherTreeIsRefusedBeforeRetry(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Planning)

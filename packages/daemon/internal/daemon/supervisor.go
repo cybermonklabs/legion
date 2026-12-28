@@ -528,9 +528,9 @@ type pendingFinals struct {
 }
 
 type finalWrite struct {
-	done         chan struct{}
-	begun, ended bool
-	at           time.Time
+	done                   chan struct{}
+	accepted, begun, ended bool
+	at                     time.Time
 }
 
 const finalsKept = 10 * time.Minute
@@ -540,11 +540,18 @@ type keptWrite struct {
 	done <-chan struct{}
 }
 
+func (p *pendingFinals) accept(token claim.Token, generation uint64) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	write := p.entryLocked(record.LaunchKey{Claim: token, Generation: generation})
+	write.accepted, write.at = true, time.Now()
+}
+
 func (p *pendingFinals) begin(key record.LaunchKey) func() {
 	p.mu.Lock()
 	write := p.entryLocked(key)
 	if write.begun {
-		write = &finalWrite{done: make(chan struct{})}
+		write = &finalWrite{done: make(chan struct{}), accepted: write.accepted}
 		p.writes[key] = write
 	}
 	write.begun, write.at = true, time.Now()
@@ -557,11 +564,11 @@ func (p *pendingFinals) begin(key record.LaunchKey) func() {
 	}
 }
 
-func (p *pendingFinals) started(key record.LaunchKey) bool {
+func (p *pendingFinals) seen(key record.LaunchKey) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	write := p.writes[key]
-	return write != nil && write.begun
+	return write != nil && (write.accepted || write.begun)
 }
 
 func (p *pendingFinals) underWay(agents []claim.Token) []keptWrite {
@@ -588,7 +595,8 @@ func (p *pendingFinals) entryLocked(key record.LaunchKey) *finalWrite {
 		p.writes = map[record.LaunchKey]*finalWrite{}
 	}
 	for at, write := range p.writes {
-		if (write.ended || !write.begun) && now.Sub(write.at) > finalsKept {
+		waitingForFrame := !write.accepted && !write.begun
+		if (write.ended || waitingForFrame) && now.Sub(write.at) > finalsKept {
 			delete(p.writes, at)
 		}
 	}

@@ -113,3 +113,7 @@ func (c *handlerChain) ReadFact(ctx context.Context, pool store.TxPool, fact int
 	}
 	return ctx
 }
+
+func (c *handlerChain) ReadFromSettlement(ctx context.Context) intake.SettlementRead {
+	return intake.ReadFromSettlement(ctx, c.handlers...)
+}

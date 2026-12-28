@@ -90,10 +90,10 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 
 	reader := testEngine(config.DesignGateRootIssues, nil)
 	totals := 0
-	reader.cfg.ReadTotals = func(context.Context, []claim.Token) (FactReads, FactPendingFinals) {
+	reader.cfg.OpenTotals = testTotals(func([]claim.Token) (FactReads, FactPendingFinals) {
 		totals++
 		return nil, nil
-	}
+	})
 	counted := &beginCounter{Pool: pool}
 	reader.ReadFact(t.Context(), counted, firstFact)
 	if counted.begun != 0 || totals != 0 {

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Dispatch issue updates that leave workflow steps as they are no longer wait for agents to report model call totals. When a step starts or ends, the daemon reads the totals it needs outside the shared fact transaction.
+time: 2026-12-25T13:55:25Z
+custom:
+  Issue: INFRA-3570

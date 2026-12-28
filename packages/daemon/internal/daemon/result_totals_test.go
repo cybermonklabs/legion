@@ -26,6 +26,53 @@ const resultTotalsFailCommit = "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5"
 var resultTotalsFactEvents = []string{"issue.created", "issue.updated", "issue.closed", "artifact.version",
 	"result.recorded", "result.retracted", "issue.pull_request_attribution_changed"}
 
+func TestADispatchTitleUpdateReadsNoAgentTotals(t *testing.T) {
+	t.Parallel()
+	held := &issueRowsHold{}
+	r := newResultTotalsRig(t, held)
+	since := r.newestSeq()
+	planner := r.worker(claim.RolePlanner)
+	planner.takeQuietly()
+	clock := r.holdTheIssue(held, since)
+	before := r.issueRow(r.key)
+
+	const title = "A new title for the same work"
+	var patched createdIssue
+	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, map[string]string{"title": title}, http.StatusOK, &patched)
+	event, found, err := r.eventOf(r.key, func(event doneByChecksEvent) bool {
+		return event.Type == "issue.updated" && event.Seq == patched.LastSeq
+	})
+	if err != nil || !found {
+		t.Fatalf("find the title-only issue.updated for %s at sequence %d: found %t, error %v", r.key, patched.LastSeq, found, err)
+	}
+
+	eventID := event.factID()
+	ctx := testwait.Context(t)
+	var committed bool
+	if !testwait.Holds(stepRecordsWait, 50*time.Millisecond, func() bool {
+		applied, err := intake.Applied(ctx, r.st.Pool(), "dispatch", []string{eventID})
+		if err != nil {
+			t.Fatalf("read the processed mark for %s: %v", eventID, err)
+		}
+		committed = applied[eventID]
+		_, armed := clock.armed(streamDrainBound)
+		return committed || armed != 0
+	}) {
+		t.Fatalf("the title-only issue.updated %s neither committed nor armed a model totals read bound", eventID)
+	}
+	if !r.built.connected(planner.token) {
+		t.Fatalf("the planner %s lost its worker-stream connection while applying %s", planner.token, eventID)
+	}
+	if live, armed := clock.armed(streamDrainBound); armed != 0 {
+		t.Fatalf("title-only issue.updated %s attempted a model totals read with planner %s still connected (read bound armed: %t, fact committed: %t)", eventID, planner.token, live > 0, committed)
+	}
+	if got := r.issueRow(r.key); got.Title != title || got.LastDispatchSeq != event.Seq ||
+		got.Phase != before.Phase || got.Generation != before.Generation || got.Status != before.Status || got.DispatchStatus != before.DispatchStatus {
+		t.Fatalf("after %s, %s is titled %q at sequence %d, phase %s, generation %d, status %s, Dispatch status %s; want %q at sequence %d with phase %s, generation %d, status %s, Dispatch status %s",
+			eventID, r.key, got.Title, got.LastDispatchSeq, got.Phase, got.Generation, got.Status, got.DispatchStatus, title, event.Seq, before.Phase, before.Generation, before.Status, before.DispatchStatus)
+	}
+}
+
 func TestAResultNotificationReadsNoAgentTotals(t *testing.T) {
 	t.Parallel()
 	t.Run("an issue in verifying whose production check closed not run", func(t *testing.T) {
@@ -50,7 +97,11 @@ func TestAResultNotificationReadsNoAgentTotals(t *testing.T) {
 			t.Fatalf("%s's production check once the result applied is %+v, want the check opened at %s open again at look 2, its last, woken by the result",
 				r.key, check, opened.UTC().Format(time.RFC3339Nano))
 		}
-		r.checksReadAtTheBound(clock, held, resultAt, result, r.worker(claim.RoleArchitect))
+		r.checksReadWithoutTotals(clock, held, resultAt, result)
+		r.awaitIssue(r.key, "the check read with the second look open", inVerifying)
+		if check := readProductionCheck(t, r.st.Pool(), r.records, r.key); !check.Open() || !check.LookOpen || check.Looks != 2 {
+			t.Fatalf("%s's production check after the check read is %+v, want the second look still open", r.key, check)
+		}
 	})
 	t.Run("an issue on its next change", func(t *testing.T) {
 		t.Parallel()
@@ -94,7 +145,10 @@ func TestAResultNotificationReadsNoAgentTotals(t *testing.T) {
 		if row := r.issueRow(r.key); !record.OnNextChange(row) || row.Generation != 2 {
 			t.Fatalf("%s stands at generation %d with next change %d once the result applied, want its next change, generation 2", r.key, row.Generation, row.NextChange)
 		}
-		r.checksReadAtTheBound(clock, held, resultAt, result, r.worker(claim.RoleArchitect), planner)
+		r.checksReadWithoutTotals(clock, held, resultAt, result)
+		if row := r.issueRow(r.key); !record.OnNextChange(row) || row.Generation != 2 {
+			t.Fatalf("%s stands at generation %d with next change %d after the check read, want its next change, generation 2", r.key, row.Generation, row.NextChange)
+		}
 	})
 }
 
@@ -265,32 +319,16 @@ func (r *doneByChecksRig) resultWithoutARead(clock *heldClock, result string) ti
 	return at
 }
 
-func (r *doneByChecksRig) checksReadAtTheBound(clock *heldClock, held *issueRowsHold, after time.Time, result string, agents ...*stepClaimant) {
+func (r *doneByChecksRig) checksReadWithoutTotals(clock *heldClock, held *issueRowsHold, after time.Time, result string) {
 	t := r.t
 	t.Helper()
 	if rows := r.unfinishedRows(record.OutboxKindCloseRead); rows == 0 {
 		t.Fatalf("the outbox holds no read of %s's checks once the DispatchResultChanged fact of result %s applied, want the read it asked for", r.key, result)
 	}
 	held.letThrough(record.OutboxKindCloseRead)
-	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool { return readBoundsArmed(clock) > 0 }) {
-		t.Fatalf("the read of %s's checks armed no bound of a read of its agents' calls on the held clock within %s, though they answer no read", r.key, stepRecordsWait)
-	}
-	var read int
-	if err := r.st.Pool().QueryRow(t.Context(), "select count(*) from close_reads where issue = $1 and read_at > $2", r.key, after).Scan(&read); err != nil {
-		t.Fatalf("read the close read of %s: %v", r.key, err)
-	}
-	if read != 0 {
-		t.Fatalf("the read of %s's checks applied while the bound of its read of the agents' calls stood armed, want it to wait for the bound", r.key)
-	}
-	clock.advance(streamDrainBound)
-	if fired := clock.fire(streamDrainBound); fired == 0 {
-		t.Fatalf("no bound of a read of the agents' calls was armed when the walk fired it")
-	}
 	r.awaitCloseRead(r.key, "the read that result "+result+" asked for", after, namesResult(doneByChecksCheck, result))
-	for _, c := range agents {
-		if empty := r.waitEmptyRead(c.token, "no answer within the bound"); empty.Waited != streamDrainBound {
-			t.Fatalf("the read of %s for the checks' read waited %s on the held clock, want exactly the bound, %s", c.token, empty.Waited, streamDrainBound)
-		}
+	if _, armed := clock.armed(streamDrainBound); armed != 0 {
+		t.Fatalf("the read of %s's checks armed %d bounds for model totals, want none", r.key, armed)
 	}
 }
 

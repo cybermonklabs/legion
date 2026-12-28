@@ -14,6 +14,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) (workflow.FactReads, workflow.FactPendingFinals) {
+	window := w.openTotals(ctx)
+	defer window.Close()
+	return window.Read(agents)
+}
+
 var liveFinalLaunch = record.LaunchKey{Claim: totalsPlanner, Generation: 2}
 
 func TestAFactMarksALiveLaunchWhoseFinalTotalsAreOnTheWay(t *testing.T) {

@@ -38,11 +38,12 @@ type LauncherHandler interface {
 const defaultLauncherWait = 30 * time.Second
 
 type Options struct {
-	RPCTimeout   time.Duration
-	LauncherWait time.Duration
-	Log          *slog.Logger
-	Listen       func(network, address string) (net.Listener, error)
-	Modes        paneuser.Modes
+	RPCTimeout    time.Duration
+	LauncherWait  time.Duration
+	Log           *slog.Logger
+	Listen        func(network, address string) (net.Listener, error)
+	Modes         paneuser.Modes
+	FinalAccepted func(claim.Token, uint64)
 }
 
 type Listener struct {
@@ -113,6 +114,7 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		launcherWait:      launcherWait,
 		started:           time.Now(),
 	}
+	l.events.finalAccepted = opts.FinalAccepted
 	l.wg.Add(1)
 	go l.accept()
 	context.AfterFunc(ctx, l.shutdown)

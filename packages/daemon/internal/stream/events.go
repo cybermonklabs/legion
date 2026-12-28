@@ -105,11 +105,12 @@ func (Drained) isEvent()      {}
 func (Passed) isEvent()       {}
 
 type eventQueue struct {
-	mu     sync.Mutex
-	items  []Event
-	wake   chan struct{}
-	closed bool
-	out    chan Event
+	mu            sync.Mutex
+	items         []Event
+	wake          chan struct{}
+	closed        bool
+	out           chan Event
+	finalAccepted func(claim.Token, uint64)
 }
 
 func newEventQueue() *eventQueue {
@@ -123,6 +124,13 @@ func (q *eventQueue) push(event Event) {
 	q.items = append(q.items, event)
 	q.mu.Unlock()
 	q.signal()
+}
+
+func (q *eventQueue) pushFinal(final FinalTotals) {
+	if q.finalAccepted != nil {
+		q.finalAccepted(final.Claim, final.Generation)
+	}
+	q.push(final)
 }
 
 func (q *eventQueue) close() {

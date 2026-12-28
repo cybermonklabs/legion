@@ -72,6 +72,59 @@ func TestFirstCommitHooksRunBeforeOrdinaryHooksAndRollbackWithSavepoints(t *test
 	}
 }
 
+func TestBeforeCommitWritesShareRollbackAndSavepointScope(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"commit", "rollback"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			rig := newCommitRig(t)
+			ctx := poolguard.WithTransactionTracking(t.Context())
+			abort := errors.New("abort the write")
+			err := Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+				if _, err := insertProbe(ctx, tx, 1); err != nil {
+					return err
+				}
+				if err := Savepoint(ctx, tx, func(ctx context.Context, _ pgx.Tx) error {
+					BeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+						_, err := insertProbe(ctx, tx, 1)
+						return err
+					})
+					return abort
+				}); !errors.Is(err, abort) {
+					return err
+				}
+				if err := Savepoint(ctx, tx, func(ctx context.Context, _ pgx.Tx) error {
+					BeforeCommit(ctx, func(ctx context.Context, tx pgx.Tx) error {
+						if _, err := insertProbe(ctx, tx, 2); err != nil {
+							return err
+						}
+						OnCommit(ctx, func() { rig.hooks.Add(1) })
+						return nil
+					})
+					return nil
+				}); err != nil {
+					return err
+				}
+				if mode == "rollback" {
+					BeforeCommit(ctx, func(context.Context, pgx.Tx) error { return abort })
+				}
+				return nil
+			})
+			if mode == "rollback" {
+				if !errors.Is(err, abort) || rig.rows(t, ctx) != 0 {
+					t.Fatalf("rollback = %v, rows = %d; want the abort and no rows", err, rig.rows(t, ctx))
+				}
+				rig.wantHooks(t, 0)
+			} else {
+				if err != nil || rig.rows(t, ctx) != 2 {
+					t.Fatalf("commit = %v, rows = %d; want the body and the final write", err, rig.rows(t, ctx))
+				}
+				rig.wantHooks(t, 1)
+			}
+		})
+	}
+}
+
 func TestFirstCommitHooksRunBeforeOrdinaryHooksAfterUnknownOutcome(t *testing.T) {
 	t.Parallel()
 	rig := newCommitRig(t)
