@@ -42,7 +42,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	logCopiesOwedBeforeIntents(ctx, database)
 	outboxPublishFailures := met.NewCounter(
 		"envoy_dispatch_outbox_publish_failures_total",
-		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer) or failed (every other failure)",
+		"Destinations of an outbox publish attempt that were not reached, by reason: denied (the server refused the send under the connection's own publish permissions), refused (NATS refuses it however often it is retried), unanswered (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer), role_service (the role service did not take the copy, which waits and is sent again) or failed (every other failure)",
 	)
 	outboxRoleForwardsHeld := met.NewCounter(
 		"envoy_dispatch_outbox_role_forwards_held_total",
@@ -57,10 +57,11 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	if natsClient != nil {
 		deps.Publisher = natsClient
 		deps.KeptLanes = natsClient
-		deps.QueueSystemComment = startup.background.QueueSystemComment
+		deps.QueueUndelivered = startup.background.QueueUndelivered
 		deps.PostIssueMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
+		deps.RoleSender = startup.roleSender
 	}
 	running := outbox.New(deps)
 	if natsClient != nil {

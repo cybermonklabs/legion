@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/safedeletehooks"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -259,6 +260,9 @@ type Deps struct {
 	// the listener's registry nor its known-session store holds that session. Nil is a deployment
 	// with no NATS and no test hooks, where such a message settles failed instead.
 	AgentPublisher AgentPublisher
+	// RoleSender sends each comment and message that is for a role, whether somebody holds the role
+	// or not. Nil leaves them to the listener (Envoy), and no send goes from one way to the other.
+	RoleSender rolesend.Sender
 	// AgentSecrets relays the credential-request UI to the secrets broker; nil (the broker URL
 	// is unconfigured) means the feature is off: the pending list answers null, and every other
 	// handler that needs it answers 404 FEATURE_OFF.
@@ -701,6 +705,8 @@ type DepsInput struct {
 	// AgentPublisher queues a targeted message for a session no store of the listener's holds;
 	// nil queues none. See Deps.AgentPublisher; cmd/dispatch passes its NATS client.
 	AgentPublisher AgentPublisher
+	// RoleSender sends what is for a role; nil leaves it to the listener. See Deps.RoleSender.
+	RoleSender rolesend.Sender
 	// AgentSecretsURL is the secrets broker's API base URL (DISPATCH_AGENT_SECRETS_URL); empty
 	// means the feature is off. AgentSecretsTokenFile is the file holding Dispatch's own
 	// projected Kubernetes ServiceAccount token, which the client presents on every broker call.
@@ -931,6 +937,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		BrokerTokens:                 input.BrokerTokens,
 		AgentStream:                  input.AgentStream,
 		AgentPublisher:               input.AgentPublisher,
+		RoleSender:                   input.RoleSender,
 		AgentSecrets:                 agentSecretsClient,
 		IssueCreateScope:             input.IssueCreateScope,
 		OutageIssueProjects:          input.OutageIssueProjects,
@@ -1169,7 +1176,7 @@ func (s *server) background() Background {
 		EventHorizon:              s.horizon,
 		RunCheckStates:            s.runCheckStates,
 		PostSystemMessage:         s.postSystemMessage,
-		QueueSystemComment:        s.queueSystemComment,
+		QueueUndelivered:          s.queueUndelivered,
 		RelayIntent:               s.relayIntent,
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
@@ -1222,13 +1229,16 @@ type Background struct {
 	// the events that an older build noted as undelivered to a role with it
 	// (internal/dispatch/outbox, postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
-	// QueueSystemComment locks the issue or the document of comment and queues comment there,
-	// written by actor, a system actor of Dispatch's own, in tx, a transaction that the caller
-	// opened (queueSystemComment). The caller commits tx through the model.CommitComment it
-	// answers. It takes a closed issue, and answers model.ErrCommentDocumentDeleted for a deleted
-	// document. Dispatch's outbox says with it that no session took an event's copy for a role
-	// (outbox.Deps.QueueSystemComment).
-	QueueSystemComment func(ctx context.Context, tx pgx.Tx, actor model.Actor, comment model.SystemComment) (model.CommitComment, error)
+	// QueueUndelivered queues the comment about end, a send to a role that ended undelivered in tx, a
+	// transaction that the caller opened (queueUndelivered). It locks the issue or the document that
+	// the comment goes to, and the caller commits tx through the model.CommitComment it answers, so
+	// the end and its comment are stored together or not at all. It answers nil where no comment
+	// tells of the end, and the caller then commits tx itself: where the post, its mention or its
+	// document is gone, or another attempt of it for the role is on its way or arrived, and, with one
+	// Error line, where the event's row or its document is gone or the event is of neither an issue
+	// nor a document. The relay calls it for the posts it ends, and Dispatch's outbox for the ends it
+	// writes (outbox.Deps.QueueUndelivered).
+	QueueUndelivered func(ctx context.Context, tx pgx.Tx, end rolesend.End) (model.CommitComment, error)
 	// RelayIntent relays one delivery intent (model.DeliveryIntent) that a write of this API
 	// committed: it sends the intent's post to its addressee through the Envoy listener, and
 	// settles the intent and its attempt on the answer in a transaction whose last statement before

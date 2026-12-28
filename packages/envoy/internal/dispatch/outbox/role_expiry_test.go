@@ -23,15 +23,20 @@ import (
 
 func keptLane(t *testing.T, client *bus.Client, role string) []bus.StoredMessage {
 	t.Helper()
+	return storedOn(t, client, bus.KeptRoleSubject(role))
+}
+
+func storedOn(t *testing.T, client *bus.Client, subject string) []bus.StoredMessage {
+	t.Helper()
 	ctx := testwait.Context(t)
 	var lane []bus.StoredMessage
 	for seq := uint64(1); ; {
-		stored, err := client.NextStoredMessage(ctx, bus.KeptRoleSubject(role), seq)
+		stored, err := client.NextStoredMessage(ctx, subject, seq)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			return lane
 		}
 		if err != nil {
-			t.Fatalf("read role %s's kept lane after %d: %v", role, seq, err)
+			t.Fatalf("read %s after %d: %v", subject, seq, err)
 		}
 		lane = append(lane, stored)
 		seq = stored.Sequence + 1

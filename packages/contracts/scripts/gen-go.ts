@@ -119,12 +119,15 @@ import {
   NO_LIVE_SESSION,
   NO_ROUTE_RETRY_DELAYS_MS,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  POSSIBLY_DELIVERED_CAUSES,
   POST_HISTORY_PAGE_LIMIT,
   PRIORITY_ID_MAX,
   PROJECT_NAME_MAX,
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
   RESULT_CARRY_REASON_MAX,
+  ROLE_SEND_UNCONFIRMED_CAUSE,
+  ROLE_SEND_UNREAD_CAUSE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -535,6 +538,25 @@ const StoreUnconfirmedCause = ${JSON.stringify(STORE_UNCONFIRMED_CAUSE)}
 // KEPT_FORWARD_UNCONFIRMED_CAUSE in packages/contracts so the string Dispatch writes and the
 // string the dashboard keys its retry wording on cannot drift apart.
 const KeptForwardUnconfirmedCause = ${JSON.stringify(KEPT_FORWARD_UNCONFIRMED_CAUSE)}
+
+// RoleSendUnconfirmedCause is what a send to a role records when Envoy's role service did not say
+// what became of it (maybe_stored). Generated from ROLE_SEND_UNCONFIRMED_CAUSE in
+// packages/contracts so the string Dispatch writes and the string the dashboard keys its retry
+// wording on cannot drift apart.
+const RoleSendUnconfirmedCause = ${JSON.stringify(ROLE_SEND_UNCONFIRMED_CAUSE)}
+
+// RoleSendUnreadCause is what a send to a role records when Envoy's role service ended it because no
+// session confirmed the message in time. Generated from ROLE_SEND_UNREAD_CAUSE in
+// packages/contracts so the string Dispatch writes and the string the dashboard keys its retry
+// wording on cannot drift apart.
+const RoleSendUnreadCause = ${JSON.stringify(ROLE_SEND_UNREAD_CAUSE)}
+
+// PossiblyDeliveredCauses are the causes whose send may already have reached the recipient.
+// Generated from POSSIBLY_DELIVERED_CAUSES in packages/contracts, so Dispatch and the dashboard
+// hold one list.
+var PossiblyDeliveredCauses = []string{
+${POSSIBLY_DELIVERED_CAUSES.map((cause) => `\t${JSON.stringify(cause)},`).join("\n")}
+}
 
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's

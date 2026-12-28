@@ -51,6 +51,9 @@ const (
 	dispatchAvailabilityZonal    = "ZONAL"
 	dispatchAvailabilityRegional = "REGIONAL"
 
+	dispatchRoleDeliveryListener = "listener"
+	dispatchRoleDeliveryService  = "service"
+
 	defaultAzureFederationAudience = "api://AzureADTokenExchange"
 
 	dispatchAnswererAzure    = "azure"
@@ -145,6 +148,7 @@ type DispatchArgs struct {
 	ParentStatusRuleProjects  []string           `pulumi:"parentStatusRuleProjects,optional"`
 	IssueCreateScope          bool               `pulumi:"issueCreateScope,optional"`
 	IssueCreateOutageProjects []string           `pulumi:"issueCreateOutageProjects,optional"`
+	RoleDelivery              string             `pulumi:"roleDelivery,optional"`
 	PublicOrigin              string             `pulumi:"publicOrigin,optional"`
 	ServedOrigins             []string           `pulumi:"servedOrigins,optional"`
 	FormerOrigins             []string           `pulumi:"formerOrigins,optional"`
@@ -418,6 +422,7 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
 		{"apiV1End", args.ApiV1End},
 		{"consumerNames", args.ConsumerNames},
+		{"roleDelivery", args.RoleDelivery},
 	} {
 		if bus.HoldsSeed(value.value) {
 			return value.input, true
@@ -659,6 +664,7 @@ type dispatchSettings struct {
 	parentStatusRuleProjects                    []string
 	issueCreateScope                            bool
 	issueCreateOutageProjects                   []string
+	roleDelivery                                string
 	legionStateTokens                           []string
 	legionStateTokenURLs                        string
 	databaseVersion, databaseTier               string
@@ -947,6 +953,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"parentStatusRuleProjects", len(args.ParentStatusRuleProjects) > 0},
 		{"issueCreateScope", args.IssueCreateScope},
 		{"issueCreateOutageProjects", len(args.IssueCreateOutageProjects) > 0},
+		{"roleDelivery", args.RoleDelivery != ""},
 		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
@@ -1915,6 +1922,13 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.issueCreateScope = args.IssueCreateScope
 	if s.issueCreateOutageProjects, err = dispatchOutageIssueProjects(args.IssueCreateOutageProjects); err != nil {
 		return dispatchSettings{}, err
+	}
+	switch args.RoleDelivery {
+	case "", dispatchRoleDeliveryListener, dispatchRoleDeliveryService:
+		s.roleDelivery = args.RoleDelivery
+	default:
+		return dispatchSettings{}, core.InputErrorf("roleDelivery", "roleDelivery %q must be %s or %s; leave it unset for %s",
+			args.RoleDelivery, dispatchRoleDeliveryListener, dispatchRoleDeliveryService, dispatchRoleDeliveryListener)
 	}
 	if s.legionStateTokens, s.legionStateTokenURLs, err = dispatchLegionStateTokens(args.LegionStateTokens); err != nil {
 		return dispatchSettings{}, err
