@@ -281,7 +281,7 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 				first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
 				gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
 			where id = (select id from prior)
-				and (not $6 or ((reason is null or reason = $7) and first_seq <= $3 + 1 and last_seq + 1 >= $2))
+				and (not $6 or (($7::text is not null) and first_seq <= $3 + 1 and last_seq + 1 >= $2))
 			returning id`,
 				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix,
 				ciGapRetentionPrefix).Scan(&id)
