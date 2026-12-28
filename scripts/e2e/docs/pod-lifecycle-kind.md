@@ -88,13 +88,14 @@ The `start-unbound-launcher` arms remove a launcher Secret instead; no added rol
   Each `-idle` control of theirs runs the step of `start-unbound-launcher-idle`.
 
 - `start-stale-unbound-controller` runs `start-stale-unbound` on the project controller's pod, which a daemon under `controller: daemon` launches; this arm and its control alone set that key.
-  The driver deletes the controller's launcher Secret, checks that the pod keeps running for 20 seconds, and asks the operator for a fresh session of the controller (`POST /legion/v1/operator/claims/<token>/retry` with `{"freshSession": true}`).
-  A fresh session ends the claim's process and launches a new agent, and it leaves the Sandbox standing, so the new launch must replace the pod.
-  An operator stop cannot start this arm: a stop of a controller releases the claim, which deletes the controller's Sandbox with its pod, so no start of the controller can follow it. Hosted run 52260258907 showed that, and the daemon's log names it: "sandbox runtime: deleted a released claim's sandbox".
+  The driver deletes the controller's launcher Secret and checks that the pod keeps running for 20 seconds. It then ends the controller's agent process in that pod with SIGKILL, so no exit is reported.
+  The daemon finds the generation gone, judges it a death and relaunches the controller into its Sandbox. Nothing on that path releases the claim, so the Sandbox and its pod still stand, and the launch must replace the pod over its unbound launcher.
+  No operator request can start this arm. A stop of a controller releases the claim, which deletes the controller's Sandbox with its pod (hosted run 52260258907: "sandbox runtime: deleted a released claim's sandbox"). A fresh session of the controller is refused with `NOT_THE_CONTROLLER` (hosted run 52268831754), because only the daemon's controller keeper starts a controller, and only a queued or failed one.
   The gate holds the ending that names the controller's pod, and the driver recreates that pod and lets the ending go, as in `start-stale`.
   The replacement of a controller pod records no act, so the deleted Secret is the only reason the run plants.
-  The run says `UNKNOWN` in its `FAIL` line when no start of the controller reaches an ending of its pod within five minutes of the fresh session.
+  The run says `UNKNOWN` in its `FAIL` line when ps finds no agent process in the pod, when the death takes the pod or its Sandbox before any start, or when no start of the controller reaches an ending of its pod within five minutes of the death.
   Its `-idle` control lets the ending go at once: the pod must go, and the controller must run in a new pod.
+  The control `controller-death-releases` patches the daemon so that the death of the controller's process releases its claim. The arm must then say `UNKNOWN` because the death took the pod, so a trigger that deletes the Sandbox cannot pass for a start over the live pod.
   Neither arm ends with `no-controller-took-a-turn`, since the controller takes turns.
 
 ## The update round's eviction

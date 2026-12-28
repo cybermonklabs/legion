@@ -3,12 +3,9 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
+	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -99,41 +96,38 @@ func (p *podLife) unbindControllerLauncher(s *upgradeStep, c podLifeController) 
 	return planted
 }
 
-// freshSessionOfController asks the one start of a live controller that leaves its Sandbox
-// standing. An operator stop of a controller releases the claim (table.go onStop -> Machine.end ->
-// Machine.release -> Runtime.Release -> releaseControllerSandbox), which deletes the controller's
-// Sandbox with its pod, so no start can follow it and the arm's state cannot be reached. A fresh
-// session ends through endNow, which stops the process and makes no Release, and then revives the
-// claim, so the new launch must replace the pod the arm planted against.
-func (p *podLife) freshSessionOfController(s *upgradeStep) <-chan string {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
-	body, err := json.Marshal(api.RetryRequest{FreshSession: true})
-	if err != nil {
-		cancel()
-		s.fail("encode the fresh session of the controller: %v", err)
+// killControllerAgent ends the controller's agent process with SIGKILL inside its pod, so no
+// exit is reported and the daemon finds the generation gone. That is the one start of a live
+// controller the daemon makes over its standing pod:
+//   - the pod's launcher reports the generation exited, observed as Gone (runtime/sandbox/observe.go
+//     verdict), and the machine judges it a death (supervise/machine.go judge -> died);
+//   - died relaunches it (supervise/budgets.go relaunchAfterFailure -> machine.go launchAfter ->
+//     launchGated -> launchNow), and nothing on that path releases the claim, so the Sandbox and
+//     its pod stand;
+//   - the launch reads the pod's launchers unbound (runtime/sandbox/launcher.go launcherBinding),
+//     and a controller pod is not covered by the update round (runtime/sandbox/drift.go
+//     roundCovers), so it replaces the live pod by a suspension that names it
+//     (runtime/sandbox/relaunch.go: replace = unbound != "", then suspendDisplacing).
+//
+// The operator cannot start a live controller: a stop releases the claim, which deletes the
+// controller's Sandbox (supervise/table.go Machine.end -> Machine.release ->
+// runtime/sandbox/sandbox.go releaseControllerSandbox), a fresh session is refused with
+// NOT_THE_CONTROLLER (api/freshsession.go), and the controller keeper starts only a queued or
+// failed controller (daemon/controller.go keep).
+func (p *podLife) killControllerAgent(s *upgradeStep, c podLifeController) string {
+	if len(c.pod.spec.Containers) != 1 {
+		s.fail("UNKNOWN: the controller's pod %s has %d containers, and the driver ends its agent only in a single-container pod", c.pod.UID, len(c.pod.spec.Containers))
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.d.base+"/legion/v1/operator/claims/"+string(p.controller)+"/retry", bytes.NewReader(body))
-	if err != nil {
-		cancel()
-		s.fail("build the fresh session of the controller: %v", err)
+	out := strings.TrimSpace(p.podExec(s, c.pod, `pids=$(ps -eo pid=,comm= | awk '$2 ~ /^omp($|-)/ {print $1}')
+if [ -z "$pids" ]; then echo none; exit 0; fi
+kill -KILL $pids
+echo $pids`))
+	if out == "" || out == "none" {
+		s.fail("UNKNOWN: no agent process ran in the controller's pod %s, so its death cannot start the controller: ps found %q", c.pod.UID, out)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+testOperatorToken)
-	answered := make(chan string, 1)
-	client := p.d.client
-	go func() {
-		defer cancel()
-		resp, err := client.Do(req)
-		if err != nil {
-			answered <- "no answer: " + err.Error()
-			return
-		}
-		defer resp.Body.Close()
-		text, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-		answered <- fmt.Sprintf("%d %s", resp.StatusCode, text)
-	}()
-	s.note("at %s the operator asks a fresh session of the controller %s, which reads %s", time.Now().UTC().Format(time.RFC3339Nano), p.controller, p.controllerLine())
-	return answered
+	s.note("at %s the driver ended the controller's agent processes %s in pod %s with SIGKILL, so no exit is reported; the controller %s",
+		time.Now().UTC().Format(time.RFC3339Nano), out, c.pod.UID, p.controllerLine())
+	return out
 }
 
 func (p *podLife) controllerStartOverUnboundLauncher(s *upgradeStep, recreate bool) {
@@ -142,21 +136,23 @@ func (p *podLife) controllerStartOverUnboundLauncher(s *upgradeStep, recreate bo
 	w := p.window()
 	planted := p.unbindControllerLauncher(s, c)
 	rule := p.gate.arm(podLifeEndingOf(c.pod), false)
-	asked := p.freshSessionOfController(s)
+	killed := p.killControllerAgent(s, c)
 	started := time.Now().UTC()
-	var (
-		caught podLifeCaught
-		retry  string
-	)
+	var caught podLifeCaught
 	deadline := time.After(5 * time.Minute)
+	tick := time.NewTicker(2 * time.Second)
+	defer tick.Stop()
 	for caught.At.IsZero() {
 		select {
 		case caught = <-rule.caught:
-		case retry = <-asked:
-			asked = nil
 		case <-deadline:
-			s.fail("UNKNOWN: no start of the controller reached an ending of its pod %s within 5m0s of the fresh session asked at %s, so the run cannot judge the start: the fresh session's answer %q; the controller %s; the gate's suspensions and evictions %+v",
-				c.pod.UID, started.Format(time.RFC3339Nano), retry, p.controllerLine(), p.gate.endingsSince(planted))
+			s.fail("UNKNOWN: no start of the controller reached an ending of its pod %s within 5m0s of the death of its agent processes %s at %s, so the run cannot judge the start: the controller %s; the gate's suspensions and evictions %+v",
+				c.pod.UID, killed, started.Format(time.RFC3339Nano), p.controllerLine(), p.gate.endingsSince(planted))
+		case <-tick.C:
+			if p.uidGone(s, c.pod) || p.sandboxUID(c.pod.Sandbox) != c.sandbox {
+				s.fail("UNKNOWN: the death of the controller's process took its pod %s before any start: the Sandbox %s reads %q, was %s; the controller %s; the gate's suspensions and evictions %+v",
+					c.pod.UID, c.pod.Sandbox, p.sandboxUID(c.pod.Sandbox), c.sandbox, p.controllerLine(), p.gate.endingsSince(planted))
+			}
 		}
 	}
 	if p.uidGone(s, c.pod) {
@@ -184,7 +180,7 @@ func (p *podLife) controllerStartOverUnboundLauncher(s *upgradeStep, recreate bo
 			read.named = append(read.named, held.Displaced)
 		}
 		if failure := podLifeStaleVerdict(read); failure != "" {
-			s.fail("%s; the gate's suspensions %+v; the fresh session's answer %q; the controller %s", failure, suspensions, retry, p.controllerLine())
+			s.fail("%s; the gate's suspensions %+v; the agent processes the driver ended %s; the controller %s", failure, suspensions, killed, p.controllerLine())
 		}
 		if read.newerGone {
 			return true, "the newer pod went under a suspension that names it"

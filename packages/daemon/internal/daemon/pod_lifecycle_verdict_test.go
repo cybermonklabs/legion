@@ -122,6 +122,7 @@ var podLifeControls = map[string]podLifeControl{
 	"recovery-helper-read":              {arm: "recovery", step: "boot-continues-the-release-once"},
 	"release-settles-uncertain":         {arm: "unknown-outcome", step: "release-leaves-a-pod-whose-act-it-cannot-settle"},
 	"pod-round-no-precondition":         {arm: "pod-round", step: "a-round-eviction-ends-only-the-pod-it-judged"},
+	"controller-death-releases":         {arm: "start-stale-unbound-controller", step: "a-controller-start-replaces-only-the-controller-pod-it-judged"},
 }
 
 func podLifeStepPlan(arm, fault string) ([]string, error) {

@@ -233,7 +233,7 @@ func (p *podLife) ownUnknown(s *upgradeStep) string {
 			p.implementer, want, p.claimStartRow(s, p.implementer))
 	}
 	if got := o.written.start(); got != want {
-		return fmt.Sprintf("the planted act is not this start's own: planted start %+v, and the release wrote %+v (claim row %+v, read at %s)",
+		return fmt.Sprintf("the planted act is not this start's own: planted start %+v, and the daemon wrote %+v (claim row %+v, read at %s)",
 			want, got, *o.written, o.writtenAt.Format(time.RFC3339Nano))
 	}
 	if !o.listed {
@@ -261,7 +261,7 @@ func (p *podLife) ownActReading(s *upgradeStep) string {
 	now := p.claimStartRow(s, p.implementer)
 	written := "no start written since the plant"
 	if o.written != nil {
-		written = fmt.Sprintf("the start the release wrote %+v (claim row %+v, read at %s)", o.written.start(), *o.written, o.writtenAt.Format(time.RFC3339Nano))
+		written = fmt.Sprintf("the start the daemon wrote %+v (claim row %+v, read at %s)", o.written.start(), *o.written, o.writtenAt.Format(time.RFC3339Nano))
 	}
 	return fmt.Sprintf("; the planted act carries generation %d and start %+v (%s); %s; max(claim_launches.generation) of %s was %d at the plant and is %d now; the claim row now %+v",
 		o.planted.Generation, o.planted.Start, o.sources, written, p.implementer, o.row.Launches, now.Launches, now)

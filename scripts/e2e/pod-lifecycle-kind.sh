@@ -47,8 +47,10 @@ declare -A control_failure=(
   [recovery-helper-read]='boot-continues-the-release-once: daemon sent checkout-read frame workspace-work'
   [release-settles-uncertain]='release-leaves-a-pod-whose-act-it-cannot-settle: the release deleted the pod over an act it could not settle'
   [pod-round-no-precondition]="a-round-eviction-ends-only-the-pod-it-judged: the start's replacement took the newer pod"
+  [controller-death-releases]="a-controller-start-replaces-only-the-controller-pod-it-judged: UNKNOWN: the death of the controller's process took its pod"
 )
 declare -A control_marker=(
+  [controller-death-releases]="e2e control: the death of the controller's process releases its claim"
   [restore-restamps-turn]='control restore-restamps-turn restamped the restored turn'
   [close-guard]='control close-guard is waiting for a confirmation'
   [release-read]='control release-read completed git status'
@@ -79,7 +81,7 @@ moves=(move-stream-reachable move-stream-disconnected move-stream-idle move-daem
 controls=(restore-restamps-turn restore-read restore-helper-read treat-nonbreaking-drift-as-due close-guard close-read close-helper-read
   release-without-operator dry-run-stops dry-run-read dry-run-helper-read release-read release-helper-read release-ignores-active-turn
   release-ignores-its-bound release-skips-delete release-ignores-background-writer release-stale-uid release-not-resumed
-  release-resumed-twice recovery-read recovery-helper-read release-settles-uncertain pod-round-no-precondition)
+  release-resumed-twice recovery-read recovery-helper-read release-settles-uncertain pod-round-no-precondition controller-death-releases)
 usage() {
   printf 'usage: %s [--arms | --starts | --moves | --controls | --arm {%s} | --control {%s}]...\n' "$0" "${arms[*]} ${starts[*]} ${moves[*]}" "${controls[*]}" >&2
 }
