@@ -1,5 +1,5 @@
 // Package rolenotice builds the dead letter Envoy sends the session that published a role message
-// Envoy dropped. It is the one renderer of that letter: the listener sends it for a kept copy its
+// Envoy kept and dropped. It is the one renderer of it: the listener sends it for a kept copy its
 // walk ends (ListenerDeadLetter), and a role service sends it for a message no session read or the
 // holder refused (ServiceDeadLetter). Both are a contracts.Envelope from source envoy that names
 // the message, the role, the times and the reason. What only the caller can work out - the key the
