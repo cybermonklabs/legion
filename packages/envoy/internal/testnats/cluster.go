@@ -77,7 +77,7 @@ func StartCluster(t testing.TB, n int) *Cluster {
 
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
-	cluster := noFileStoreLimit.startCluster(t, "", n, config)
+	cluster := noFileStoreLimit.startCluster(t, memoryDirectoryOrDisk(t), n, config)
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -108,7 +108,7 @@ const noFileStoreLimit FileStoreLimit = 0
 func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
 	l.require(t)
-	cluster := l.startCluster(t, "", n, "")
+	cluster := l.startCluster(t, memoryDirectoryOrDisk(t), n, "")
 	cluster.awaitInitial(t)
 	return cluster
 }
@@ -179,7 +179,15 @@ func (l FileStoreLimit) startClusterAs(t testing.TB, parent string, n int, confi
 		server.finish(t, launches[i]).write(t, server.id)
 		members[i].Store(server)
 	}
-	t.Cleanup(func() { stopClusterInCleanup(t, cluster.Servers) })
+	t.Cleanup(func() {
+		if parent == "" {
+			stopClusterInCleanup(t, cluster.Servers)
+			return
+		}
+		reportFullMemory(t, cluster.Servers)
+		stopClusterInCleanup(t, cluster.Servers)
+		requireStoresWithinRoom(t, parent)
+	})
 	t.Cleanup(cluster.dropInterest)
 	cluster.campaignMeta(t)
 	return cluster
