@@ -1,4 +1,4 @@
-package cipher
+package api
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -17,11 +18,19 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+func outlivingTokenFile(t *testing.T, token string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte(token), 0o600); err != nil {
+		t.Fatalf("write the token file: %v", err)
+	}
+	return path
+}
 
 func storePersonalToken(t *testing.T, database *store.Store, table, owner string, revoked bool) {
 	t.Helper()
@@ -100,7 +109,7 @@ func (b *personAccessBroker) silent(t *testing.T, person string) http.RoundTripp
 		select {
 		case <-r.Context().Done():
 			return nil, r.Context().Err()
-		case <-time.After(4 * CallTimeout):
+		case <-time.After(4 * cipher.CallTimeout):
 			return &http.Response{
 				StatusCode: http.StatusOK,
 				Header:     http.Header{"Content-Type": {"application/json"}},
@@ -110,10 +119,6 @@ func (b *personAccessBroker) silent(t *testing.T, person string) http.RoundTripp
 		}
 	})
 }
-
-type roundTripFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestOutlivingAccessCountsTokensThenTheBroker(t *testing.T) {
 	if os.Getenv("DISPATCH_TEST_DATABASE_URL") == "" {
@@ -143,13 +148,13 @@ func TestOutlivingAccessCountsTokensThenTheBroker(t *testing.T) {
 		"frank@example.com": refused,
 		"gina@example.com":  {status: http.StatusNotFound, body: `{"code":"NOT_FOUND","error":"not found"}`},
 	})
-	answering := New(server.URL, tokenFile(t, "account-token"))
-	silent := New("http://broker.invalid", tokenFile(t, "account-token"))
+	answering := cipher.New(server.URL, outlivingTokenFile(t, "account-token"))
+	silent := cipher.New("http://broker.invalid", outlivingTokenFile(t, "account-token"))
 	silent.HTTP.Transport = broker.silent(t, "jill@example.com")
 
 	for _, row := range []struct {
 		name   string
-		client *Client
+		client *cipher.Client
 		person string
 		has    bool
 		failed bool
@@ -189,12 +194,12 @@ func TestOutlivingAccessCountsTokensThenTheBroker(t *testing.T) {
 				if !strings.Contains(err.Error(), row.person) {
 					t.Errorf("Outliving(%q)'s error %q does not name the person", row.person, err)
 				}
-				var brokerErr *Error
+				var brokerErr *cipher.Error
 				if row.status != 0 && (!errors.As(err, &brokerErr) || brokerErr.Status != row.status) {
 					t.Errorf("Outliving(%q)'s error %v is not the broker's *Error of status %d", row.person, err, row.status)
 				}
-				if row.gaveUp && (!errors.Is(err, context.DeadlineExceeded) || took < CallTimeout) {
-					t.Errorf("Outliving(%q) ended after %s with %v, want the client giving up at the end of CallTimeout (%s, context.DeadlineExceeded)", row.person, took, err, CallTimeout)
+				if row.gaveUp && (!errors.Is(err, context.DeadlineExceeded) || took < cipher.CallTimeout) {
+					t.Errorf("Outliving(%q) ended after %s with %v, want the client giving up at the end of CallTimeout (%s, context.DeadlineExceeded)", row.person, took, err, cipher.CallTimeout)
 				}
 			} else {
 				if err != nil {
@@ -220,15 +225,15 @@ func TestOutlivingAccessCountsTokensThenTheBroker(t *testing.T) {
 	}
 
 	t.Run("the sign-in's ask is the same question", func(t *testing.T) {
-		ask := OutlivingAsk(database.Pool, answering)
+		ask := outlivingAskOf(database.Pool, answering)
 		if has, err := ask(ctx, "ada@example.com"); err != nil || !has {
-			t.Errorf("OutlivingAsk for ada, who holds an unrevoked personal token = %t, %v; want true", has, err)
+			t.Errorf("outlivingAskOf for ada, who holds an unrevoked personal token = %t, %v; want true", has, err)
 		}
 		if has, err := ask(ctx, "bob@example.com"); err != nil || has {
-			t.Errorf("OutlivingAsk for bob, who holds only revoked tokens and nothing at the broker = %t, %v; want false", has, err)
+			t.Errorf("outlivingAskOf for bob, who holds only revoked tokens and nothing at the broker = %t, %v; want false", has, err)
 		}
 		if has, err := ask(ctx, "frank@example.com"); err == nil {
-			t.Errorf("OutlivingAsk for frank, whose broker answers 500 = %t with no error; want an error", has)
+			t.Errorf("outlivingAskOf for frank, whose broker answers 500 = %t with no error; want an error", has)
 		}
 		broker.take()
 	})

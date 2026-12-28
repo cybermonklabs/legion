@@ -270,7 +270,7 @@ The old account's browser session no longer works, and the self-service controls
 1. In **Settings → Agent tokens**, revoke the earlier person's live personal tokens, including read-only tokens.
    Expiry does not count as revocation, and Settings offers no **Revoke** button for expired tokens.
    In the same signed-in browser session, use `GET /api/v1/me/agent-tokens` to find any expired token with `revoked_at` still unset, then send a same-origin `DELETE /api/v1/me/agent-tokens/{id}` for each one.
-   See [`AgentTokensSection`](https://github.com/cybermonklabs/legion/blob/main/packages/dispatch/web/src/features/settings/AgentTokensSection.tsx) and [`cipher.Outliving`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cipher/outliving.go).
+   See [`AgentTokensSection`](https://github.com/cybermonklabs/legion/blob/main/packages/dispatch/web/src/features/settings/AgentTokensSection.tsx) and [`api.Outliving`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/outliving.go).
 
 2. On **Machine login → Machine logins**, revoke the earlier person's machine logins for the address.
    See [`MachineLoginPage`](https://github.com/cybermonklabs/legion/blob/main/packages/dispatch/web/src/features/credentials/MachineLoginPage.tsx).
@@ -290,7 +290,7 @@ The old account's browser session no longer works, and the self-service controls
 
 If the broker cannot confirm the cleanup, restore the connection and relay access, then have the person sign in again.
 Do not unset `DISPATCH_AGENT_SECRETS_URL` to release the address: with no broker configured, Dispatch checks only its own personal tokens.
-See [`cipher.Outliving`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/cipher/outliving.go) and the broker-unavailable case in [`TestAnotherAccountAtAnAddressHoldsItWhileTheEarlierAccessLasts`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/another_account_test.go).
+See [`api.Outliving`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/outliving.go) and the broker-unavailable case in [`TestAnotherAccountAtAnAddressHoldsItWhileTheEarlierAccessLasts`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/another_account_test.go).
 
 ## Kubernetes service accounts
 

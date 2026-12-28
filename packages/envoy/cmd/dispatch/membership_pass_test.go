@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -317,7 +318,7 @@ func checkPassTokenReadAtCutoff(t *testing.T, returnsAnswer bool) {
 	client := dispatchcipher.New(broker.URL, writeFile(t, "pass-account-token", "account-token\n"))
 	pass := identity.MembershipPass{
 		Clock: fake, People: people, Membership: &identity.Membership{People: people},
-		Outliving: dispatchcipher.PassOutlivingAsk(read, client),
+		Outliving: api.PassOutlivingAskOf(read, client),
 	}
 	pass.Run(ctx)
 	if !read.started {
@@ -423,7 +424,7 @@ func TestMembershipPassRetriesAnUnstartedSignedOutCheck(t *testing.T) {
 				}
 			}
 			pass := identity.MembershipPass{People: claims, Clock: clock, Membership: &identity.Membership{People: people},
-				Outliving: dispatchcipher.PassOutlivingAsk(read, client)}
+				Outliving: api.PassOutlivingAskOf(read, client)}
 			if first := pass.Run(ctx); first.Forgot != 0 || calls.Load() != 0 || clock.Now().Sub(start) != 10*time.Second {
 				t.Fatalf("the first pass ended at +%s with %+v, %d broker asks; want +10s, no ask and no forget", clock.Now().Sub(start), first, calls.Load())
 			}
