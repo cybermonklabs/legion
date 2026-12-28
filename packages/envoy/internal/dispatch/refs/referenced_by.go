@@ -558,7 +558,7 @@ func loaderAdmits(block, document, address string) string {
 func referencedByItemTest(kind ItemKind) sourceNodeTest {
 	tables, _ := kind.tables()
 	return func(own func() string) string {
-		test := `exists (select 1 from ` + tables.items + ` x where x.id::text = e.other_id`
+		test := `exists (select 1 from ` + tables.items + ` x where x.id::text = e.other_id` + kind.andOwned("x")
 		if issue := own(); issue != "" {
 			test += ` and x.issue_key is distinct from ` + issue
 		}
@@ -577,7 +577,7 @@ func referencedByItemBlockTest(kind ItemKind) sourceNodeTest {
 			where += ` and t.issue_key is distinct from ` + issue
 		}
 		return `exists (select 1 from ` + tables.blocks + ` x join ` + tables.items + ` t on t.id = x.` + tables.item +
-			` where x.node_id = e.other_id and x.position is not null` + where + ` offset 0)`
+			` where x.node_id = e.other_id and x.position is not null` + kind.andOwned("t") + where + ` offset 0)`
 	}
 }
 

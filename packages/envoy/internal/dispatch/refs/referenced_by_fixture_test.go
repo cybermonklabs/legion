@@ -244,6 +244,12 @@ const referencedByMissingUUID = "00000000-0000-4000-8000-000000000404"
 func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	t.Helper()
 	database := storetest.Open(t)
+	// A later release stores a post to one session as a comment with no issue and no document, on a
+	// schema without comments_one_owner, and this build's loaders resolve neither it nor its blocks.
+	// The seed's transaction cannot drop the constraint once it holds a comment's pending triggers.
+	if _, err := database.Pool.Exec(context.Background(), `alter table comments drop constraint comments_one_owner`); err != nil {
+		t.Fatalf("drop comments_one_owner, as that release's schema does: %v", err)
+	}
 	seed := beginReferencedBySeed(t, database)
 	createReferenceProject(t, seed.tx, "ACME")
 	seed.issue("ACME-1", nil, seed.at(0))
@@ -284,6 +290,15 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	directBlock := seed.itemBlock(ItemMessage, direct, "b1", new(0), seed.at(4))
 	seed.mention(ItemMessage.BlockKind(), directBlock, "ACME-1", next())
 	dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: ItemMessage.BlockKind(), fromID: directBlock})
+
+	post := seed.comment("ACME-2", nil, seed.at(4))
+	postBlock := seed.itemBlock(ItemComment, post, "b1", new(0), seed.at(4))
+	execFixture(t, seed.tx, "take the post's issue away", `update comments set issue_key = null where id = $1::uuid`, post)
+	seed.mention("comment", post, "ACME-1", next())
+	seed.mention(ItemComment.BlockKind(), postBlock, "ACME-1", next())
+	dropped = append(dropped,
+		inEdgeKey{kind: "mentions", fromKind: "comment", fromID: post},
+		inEdgeKey{kind: "mentions", fromKind: ItemComment.BlockKind(), fromID: postBlock})
 
 	gone := seed.comment("ACME-2", nil, seed.at(5))
 	goneAt := next()
