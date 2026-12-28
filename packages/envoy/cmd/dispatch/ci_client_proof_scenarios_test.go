@@ -58,7 +58,12 @@ func TestCIReceiptRepairGitHubRefusals(t *testing.T) {
 		{"cut_429", outageReply{httpStatus: 429, body: `{"detail":"` + outagePartialMarker, retryAfter: "93", cut: true, holdScope: "installation:101", logText: "rate_limited"}},
 		{"graphql_200_whole_error", outageReply{httpStatus: 200, graphql: true, body: `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`, holdScope: "graphql:installation:101", logText: "rate_limited"}},
 		{"graphql_200_cut_error", outageReply{httpStatus: 200, graphql: true, body: `{"data":null,"errors":[{"type":"OTHER","message":"Earlier error"},{"type":"RATE_LIMITED","detail":"` + outagePartialMarker, cut: true, holdScope: "graphql:installation:101", logText: "rate_limited"}},
+		{"graphql_200_cut_data_contains_limit_text", outageReply{httpStatus: 200, graphql: true, body: `{"data":{"name":"RATE_LIMITED","detail":"` + outagePartialMarker, cut: true, logText: "unexpected EOF"}},
+		{"graphql_200_escaped_error_type_observation", outageReply{httpStatus: 200, graphql: true, body: `{"data":null,"errors":[{"type":"RATE\u005fLIMITED"}]}`, logText: "unreadable"}},
+		{"graphql_200_cut_remaining_header_only", outageReply{httpStatus: 200, graphql: true, body: `{"data":{"detail":"` + outagePartialMarker, remaining: "0", cut: true, logText: "unexpected EOF"}},
+		{"graphql_200_cut_retry_after_header_only", outageReply{httpStatus: 200, graphql: true, body: `{"data":{"detail":"` + outagePartialMarker, retryAfter: "93", cut: true, logText: "unexpected EOF"}},
 		{"graphql_403_cut_top_level_message", outageReply{httpStatus: 403, graphql: true, body: `{"message":"You have exceeded a secondary rate limit.","errors":[{"type":"RATE_LIMITED"}],"detail":"` + outagePartialMarker, cut: true, holdScope: "installation:101", logText: "rate_limited"}},
+		{"graphql_429_cut_secondary_message", outageReply{httpStatus: 429, graphql: true, body: `{"errors":[{"type":"RATE_LIMITED","message":"You have exceeded a secondary rate limit. ` + outagePartialMarker, retryAfter: "93", cut: true, holdScope: "installation:101", logText: "rate_limited"}},
 		{"cut_403_no_limit", outageReply{httpStatus: 403, body: `{"detail":"` + outagePartialMarker, cut: true, logText: "unexpected EOF"}},
 		{"graphql_200_last_point", outageReply{httpStatus: 200, graphql: true, remaining: "0", publish: true, holdScope: "graphql:installation:101"}},
 	}
@@ -168,6 +173,7 @@ func driveCIReceiptAnswer(t *testing.T, reply outageReply) {
 	}
 	r.requireClientHold(reply)
 	stop(t, second)
+	r.requireReceiptCoverage(lost[0], reply.publish)
 	if reply.graphql && reply.publish {
 		requireOutageStatusPrice(t, second)
 	}
@@ -194,6 +200,28 @@ func driveCIReceiptAnswer(t *testing.T, reply outageReply) {
 			t.Log("Dispatch output contained no incomplete body marker")
 		}
 	}
+}
+
+func (r *outageRig) requireReceiptCoverage(receipt contracts.GitHubCIReceipt, published bool) {
+	r.t.Helper()
+	var answered int64
+	var uncovered bool
+	err := r.database.Pool.QueryRow(testwait.Context(r.t), `select d.answered_through, exists (
+		select 1 from ci_receipt_uncovered u
+		where u.delivery_guid = d.delivery_guid and u.raw_stream = d.raw_stream
+		and u.stream_epoch = d.stream_epoch and u.raw_seq = d.raw_seq)
+		from ci_receipt_debts d where d.delivery_guid = $1 and d.raw_stream = $2
+		and d.stream_epoch = $3 and d.raw_seq = $4`,
+		receipt.DeliveryGUID, receipt.RawStream, receipt.RawEpoch, int64(receipt.RawSequence)).Scan(&answered, &uncovered)
+	if err != nil {
+		r.t.Fatalf("read coverage of missed receipt %s: %v", receipt.DeliveryGUID, err)
+	}
+	covered := answered >= int64(receipt.RawSequence)
+	if covered != published || uncovered == published {
+		r.t.Errorf("missed receipt %s copy=%d answered_through=%d uncovered=%t, want covered=%t",
+			receipt.DeliveryGUID, receipt.RawSequence, answered, uncovered, published)
+	}
+	r.t.Logf("missed receipt %s copy=%d answered_through=%d uncovered=%t", receipt.DeliveryGUID, receipt.RawSequence, answered, uncovered)
 }
 
 func requireOutageStatusPrice(t *testing.T, process *dispatchProcess) {
@@ -267,8 +295,9 @@ func (r *outageRig) requireClientHold(reply outageReply) {
 	}
 	var cause string
 	var seconds float64
-	err := r.database.Pool.QueryRow(ctx, `select cause, extract(epoch from until - started_at) from github_rate_limits where scope = $1 and until > now()`,
-		reply.holdScope).Scan(&cause, &seconds)
+	var shared bool
+	err := r.database.Pool.QueryRow(ctx, `select cause, extract(epoch from until - started_at), coalesce(shared_until, until) > now()
+		from github_rate_limits where scope = $1 and until > now()`, reply.holdScope).Scan(&cause, &seconds, &shared)
 	if errors.Is(err, pgx.ErrNoRows) {
 		r.t.Errorf("GitHub client recorded no active hold for %s", reply.holdScope)
 		return
@@ -276,10 +305,33 @@ func (r *outageRig) requireClientHold(reply outageReply) {
 	if err != nil {
 		r.t.Fatalf("read the recorded GitHub client hold: %v", err)
 	}
-	if retry, _ := strconv.Atoi(reply.retryAfter); retry > 0 && seconds < float64(retry) {
-		r.t.Errorf("GitHub hold for %s has %.1fs, below Retry-After of %ds", reply.holdScope, seconds, retry)
+	wantCause := "secondary_limit"
+	if reply.remaining == "0" || reply.holdScope == "graphql:installation:101" {
+		wantCause = "primary_limit"
 	}
-	r.t.Logf("GitHub client recorded hold scope=%s cause=%s duration=%.1fs", reply.holdScope, cause, seconds)
+	wantShared := reply.graphql || wantCause == "secondary_limit"
+	if cause != wantCause || shared != wantShared {
+		r.t.Errorf("GitHub hold for %s is %s shared=%t, want %s shared=%t", reply.holdScope, cause, shared, wantCause, wantShared)
+	}
+	minSeconds, maxSeconds := 60.0, 60.0
+	if retry, _ := strconv.Atoi(reply.retryAfter); retry > 0 {
+		minSeconds, maxSeconds = float64(retry), float64(retry)
+	} else if reply.remaining == "0" {
+		minSeconds, maxSeconds = 3590, 3600
+	}
+	if seconds < minSeconds || seconds > maxSeconds {
+		r.t.Errorf("GitHub hold for %s lasts %.1fs, want %.1fs to %.1fs", reply.holdScope, seconds, minSeconds, maxSeconds)
+	}
+	r.t.Logf("GitHub client recorded hold scope=%s cause=%s duration=%.1fs shared=%t", reply.holdScope, cause, seconds, shared)
+	if reply.graphql && wantCause == "secondary_limit" {
+		var appHold bool
+		err := r.database.Pool.QueryRow(ctx, `select exists(select 1 from github_rate_limits where scope = 'graphql' and until > now())`).Scan(&appHold)
+		if err != nil || !appHold {
+			r.t.Errorf("secondary GitHub refusal did not hold the App's GraphQL queries: %v", err)
+		} else {
+			r.t.Log("GitHub also held GraphQL queries across the App")
+		}
+	}
 }
 
 func (r *outageRig) serveGitHub(w http.ResponseWriter, req *http.Request, missed outageObject, reply outageReply, reads *atomic.Int32) {
