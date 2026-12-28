@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -324,6 +325,31 @@ func TestATemplateSearchIndexBuildFailsAtItsGiveUpWithItsLockHolder(t *testing.T
 	}
 	t.Logf("backend %d waited continuously from %v for at least %s behind pid %d; build failed at give-up under lock_timeout=%dms: %v",
 		backend, began, oldest, conn.PgConn().PID(), lockTimeout.Milliseconds(), got.err)
+}
+
+// The template's partition step ends at the build's give-up, so a slow server cannot make it
+// outlive the build, and it still runs where the binary has no give-up. A give-up in the past
+// ends the step at once, so the test waits for nothing.
+func TestTheTemplatesPartitionStepEndsAtTheBuildsGiveUp(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := Open(t)
+	DropTextTreePartition(t, database, pmdoc.DisplayTreeVersion)
+	made := func() bool {
+		t.Helper()
+		partitions, err := store.TextTreePartitions(ctx, database.Pool)
+		if err != nil {
+			t.Fatalf("read the partitions of text_trees: %v", err)
+		}
+		return slices.ContainsFunc(partitions, func(p store.TextTreePartition) bool { return p.From == pmdoc.DisplayTreeVersion })
+	}
+	past := time.Now().Add(-time.Second)
+	if err := partitionTemplate(ctx, database, templateClock(past, true), past); !errors.Is(err, context.DeadlineExceeded) || made() {
+		t.Errorf("past its give-up the step answered %v (partition made %t), want it ended with no partition made", err, made())
+	}
+	if err := partitionTemplate(ctx, database, templateClock(time.Time{}, false), time.Time{}); err != nil || !made() {
+		t.Errorf("with no give-up the step answered %v (partition made %t), want the partition made", err, made())
+	}
 }
 
 type indexBuildBounds struct {
