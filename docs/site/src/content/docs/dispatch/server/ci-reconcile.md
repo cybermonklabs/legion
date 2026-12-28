@@ -118,6 +118,9 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A head whose read failed is read again after the verify loop's wait, 1 minute doubled at each failure up to 8 minutes (`verifyRetryAfter`).
   A read no later read mends (the App not installed, GitHub's 404, 410 or 403 with no rate limit behind it, a page past the response limit, a listing past 100 pages) is stamped and marked given up (`pull_request_heads.ci_gave_up_sha`).
   The pass logs `ci reconcile gave up a head: no later read of it mends its failure` at WARN.
+  It stamps the head only while its row is as the pass listed it (`stampGivenUp`).
+  Another pass can have read the head since, a push can have moved it away and back, or somebody can have asked for a whole read of it.
+  The head then stays as that change left it, for the next pass to judge, and the pass logs `ci reconcile did not stamp a head it gave up: its row changed after the pass listed it`.
   No pass takes the given-up head up again at that commit beside either listener.
   If it is still its open pull request's head, the issues that hold the pull request are marked (A head whose record expired, below).
   A head whose run write did not land gets no stamp and no other write, no suite and no status, and is read again after that same wait.

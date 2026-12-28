@@ -464,6 +464,104 @@ func TestAReadGitHubFailedIsLeftUnreadAndOneItRefusesIsGivenUp(t *testing.T) {
 	}
 }
 
+func TestALateGiveUpLeavesAHeadWhoseRowChangedSinceThePassListedIt(t *testing.T) {
+	t.Parallel()
+	recorded := func(pull fakePull) object {
+		return runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z")
+	}
+	for _, row := range []struct {
+		name   string
+		listed string
+		change func(h *harness, pull fakePull)
+	}{
+		{name: "a newer pass read it and left it for its webhook", change: func(h *harness, _ fakePull) {
+			h.replica().Pass(h.ctx)
+		}},
+		{
+			name:   "a newer pass stamped it",
+			listed: `update pull_request_heads set ci_head_version = 1, ci_record_expires_at = 'infinity' where repo = $1 and number = $2`,
+			change: func(h *harness, pull fakePull) {
+				h.post("check_run", webhookFor("check_run", recorded(pull), pull.number), "between")
+				h.replica().Pass(h.ctx)
+				if read := h.ciReadSHA(gitHubRepository, pull.number); read != pull.sha {
+					h.t.Errorf("the newer pass stamped the head read at %q, want %q", read, pull.sha)
+				}
+			},
+		},
+		{name: "its pull request was pushed away and back", change: func(h *harness, pull fakePull) {
+			away := head(4242)
+			for _, move := range [][2]string{{pull.sha, away.sha}, {away.sha, pull.sha}} {
+				if err := h.pushTo(gitHubRepository, pull.number, move[0], move[1]); err != nil {
+					h.t.Errorf("push #%d from %s to %s: %v", pull.number, move[0], move[1], err)
+				}
+			}
+		}},
+		{name: "somebody asked for a whole read of it", change: func(h *harness, pull fakePull) {
+			if err := delivery.RequestCIWholeReads(h.ctx, h.pool, []delivery.CIWholeRead{{Repo: gitHubRepository, Number: int(pull.number), SHA: pull.sha}}); err != nil {
+				h.t.Errorf("ask a whole read of #%d: %v", pull.number, err)
+			}
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, verdictAppID)
+			h.besideAListenerThatMarksRecords()
+			pull := head(75)
+			h.listHeads(pull)
+			if row.listed != "" {
+				h.exec(row.listed, gitHubRepository, pull.number)
+			}
+			h.github.setCheckRuns(gitHubRepository, pull.sha, recorded(pull))
+			h.github.answerStatus(runsOf(pull), http.StatusNotFound)
+			h.github.onRequest(runsOf(pull), func() {
+				h.github.answerStatus(runsOf(pull), 0)
+				row.change(h, pull)
+			})
+
+			h.pass()
+
+			if line := h.passLine(); number(t, line, "heads_given_up") != 1 {
+				t.Fatalf("the pass line is %v, want one head GitHub refused for good", line)
+			}
+			if got := h.ciRow(gitHubRepository, pull.number); got.gaveUp != "" {
+				t.Fatalf("the head whose row changed while GitHub answered is %+v, want it not given up", got)
+			}
+
+			h.pass()
+
+			if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || len(state.Checks) != 1 {
+				t.Fatalf("the record after the next pass is %+v, want the head's one run", state)
+			}
+		})
+	}
+}
+
+func TestAGiveUpThatDidNotCommitIsDroppedOnceANewerPassReadTheHead(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.besideAListenerThatMarksRecords()
+	pull := head(76)
+	h.listHeads(pull)
+	h.github.setCheckRuns(gitHubRepository, pull.sha, runAt(pull, 1, "ci-ok", "completed", "success", "2026-11-05T03:01:00Z"))
+	h.github.answerStatus(runsOf(pull), http.StatusNotFound)
+	h.failMarkOnce(h.issueInRepository(gitHubRepository, pull.number))
+	h.pass()
+	if got := h.ciRow(gitHubRepository, pull.number); got.read != "" || got.gaveUp != "" {
+		t.Fatalf("the head whose give-up did not commit is %+v, want it unread", got)
+	}
+	h.github.answerStatus(runsOf(pull), 0)
+	h.replica().Pass(h.ctx)
+	if state := h.stateAt(gitHubRepository, pull.number, pull.sha); state == nil || len(state.Checks) != 1 {
+		t.Fatalf("the newer pass left the record %+v, want the head's one run", state)
+	}
+
+	h.pass()
+
+	if got := h.ciRow(gitHubRepository, pull.number); got.gaveUp != "" {
+		t.Fatalf("the head a newer pass read is %+v, want it not given up", got)
+	}
+}
+
 // A limit already in force on the App ends a pass before it sends GitHub anything, and leaves the
 // unread head unread.
 func TestALimitInForceEndsThePassBeforeItReadsGitHub(t *testing.T) {

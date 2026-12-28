@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch's CI reconcile gives up a pull request's head only while the head's row is as its pass
+  listed it. Before, a server that had lost its lease could mark a head given up after another
+  server had read it, and no later pass read that head until its pull request moved.
+time: 2026-12-28T06:05:00Z
+custom:
+  Issue: INFRA-7369

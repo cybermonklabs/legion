@@ -183,6 +183,11 @@ func (r *Reconciler) keepExpiry(ctx context.Context, writer Writer, head unreadH
 	}
 }
 
+type givenUpHead struct {
+	listed unreadHead
+	at     time.Time
+}
+
 func (r *Reconciler) giveUp(ctx context.Context, writer Writer, head unreadHead) {
 	delete(r.headWaits, head.key())
 	exists := false
@@ -194,44 +199,55 @@ func (r *Reconciler) giveUp(ctx context.Context, writer Writer, head unreadHead)
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
 		}
 	}
-	if !r.stampGivenUp(ctx, head) {
-		remember(&r.givenUp, head.key(), r.clock())
+	stamped, ok := r.stampGivenUp(ctx, head)
+	if !ok {
+		remember(&r.givenUp, head.key(), givenUpHead{listed: head, at: r.clock()})
 		return
 	}
 	delete(r.givenUp, head.key())
-	if !exists {
+	if stamped && !exists {
 		r.clearExpiry(ctx, head, false)
 	}
 }
 
-func (r *Reconciler) stampGivenUp(ctx context.Context, head unreadHead) bool {
-	failed := func(err error) bool {
+func (r *Reconciler) stampGivenUp(ctx context.Context, head unreadHead) (stamped, ok bool) {
+	failed := func(err error) (bool, bool) {
 		r.Logger.Warn("ci reconcile did not stamp a head it gave up", "repository", head.repo, "pr", head.number, "sha", head.sha, "error", err)
-		return false
+		return false, false
 	}
 	tx, err := r.Pool.Begin(ctx)
 	if err != nil {
 		return failed(err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if _, err := tx.Exec(ctx, `
-		update pull_request_heads set ci_read_sha = $3, ci_gave_up_sha = $3
+	tag, err := tx.Exec(ctx, `
+		update pull_request_heads h set ci_read_sha = $3, ci_gave_up_sha = $3
 		where repo = $1 and number = $2 and head_sha = $3
-	`, head.repo, head.number, head.sha); err != nil {
+		  and ci_head_version is not distinct from $4::bigint
+		  and `+currentCIStamp+` = $5::boolean
+		  and (ci_read_whole_sha is not distinct from head_sha) = $6::boolean
+		  and ci_record_expires_at is not distinct from $7::timestamptz
+	`, head.repo, head.number, head.sha, head.headVersion, head.stamped, head.wholeAsked, head.expiresAt)
+	if err != nil {
 		return failed(err)
 	}
+	if tag.RowsAffected() == 0 {
+		r.Logger.Info("ci reconcile did not stamp a head it gave up: its row changed after the pass listed it",
+			"repository", head.repo, "pr", head.number, "sha", head.sha)
+		return false, true
+	}
 	if !r.markHead(ctx, tx, head) {
-		return false
+		return false, false
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return failed(err)
 	}
-	return true
+	return true, true
 }
 
 func (r *Reconciler) forgetGivenUp(now time.Time) {
-	for key, at := range r.givenUp {
-		if now.Sub(at) > verifyForget {
+	for key, held := range r.givenUp {
+		if now.Sub(held.at) > verifyForget {
 			delete(r.givenUp, key)
 		}
 	}
@@ -543,9 +559,9 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	if head.via != "" {
 		return r.takeUpWholeReadVia(ctx, writer, head, c)
 	}
-	if _, held := r.givenUp[head.key()]; held {
+	if held, ok := r.givenUp[head.key()]; ok {
 		c.gaveUp++
-		r.giveUp(ctx, writer, head)
+		r.giveUp(ctx, writer, held.listed)
 		return nil
 	}
 	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))
