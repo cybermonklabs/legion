@@ -21,6 +21,7 @@ go_library(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/kvwatch",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@org_golang_x_sync//errgroup",
     ],
 )
 
@@ -47,6 +48,7 @@ go_test(
         "retention_review_test.go",
         "retirement_review_test.go",
         "review_test.go",
+        "scan_test.go",
         "terminal_review_test.go",
         "unresolved_topic_review_test.go",
         "unsubscribed_trigger_review_test.go",

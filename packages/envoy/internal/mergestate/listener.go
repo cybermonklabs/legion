@@ -10,9 +10,11 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"golang.org/x/sync/errgroup"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -39,7 +41,7 @@ type Listener struct {
 	Publisher   Publisher
 	Log         *slog.Logger
 	Now         func() time.Time
-	scanned     map[PullRequest]bool
+	scanned     sync.Map
 	retired     map[PullRequest]bool
 }
 
@@ -47,6 +49,8 @@ const (
 	PublishInterval = 5 * time.Second
 	ScanInterval    = 30 * time.Second
 )
+
+const keysAtOnce = 64
 
 var headActions = map[string]bool{"opened": true, "reopened": true, "synchronize": true, "ready_for_review": true}
 
@@ -186,6 +190,27 @@ func (l *Listener) RefreshSubscribed(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
+func onEachKey(pulls []PullRequest, work func(PullRequest) error) error {
+	named := map[string]bool{}
+	pulls = slices.DeleteFunc(pulls, func(p PullRequest) bool {
+		key := Key(p)
+		again := named[key]
+		named[key] = true
+		return again
+	})
+	errs := make([]error, len(pulls))
+	var working errgroup.Group
+	working.SetLimit(keysAtOnce)
+	for i, p := range pulls {
+		working.Go(func() error {
+			errs[i] = work(p)
+			return nil
+		})
+	}
+	_ = working.Wait()
+	return errors.Join(errs...)
+}
+
 func (l *Listener) Scan() error {
 	subscriptions, err := l.Subscribers.Subscriptions()
 	if err != nil {
@@ -212,20 +237,28 @@ func (l *Listener) Scan() error {
 			byTopic[Topic(p)] = append(byTopic[Topic(p)], p)
 		}
 	}
-	var errs []error
+	var pulls []PullRequest
+	sessions := map[string][]string{}
+	add := func(p PullRequest, of []string) {
+		pulls = append(pulls, p)
+		sessions[Key(p)] = slices.Concat(sessions[Key(p)], of)
+	}
 	for _, s := range subscriptions {
-		targets := byTopic[Topic(s.PullRequest)]
+		add(s.PullRequest, s.Sessions)
 		if s.TopicOnly {
-			errs = append(errs, l.scanOne(s.PullRequest))
-		} else {
-			targets = []PullRequest{s.PullRequest}
-		}
-		for _, p := range targets {
-			errs = append(errs, l.scanOne(p), l.copyOne(p, s.Sessions))
+			for _, p := range byTopic[Topic(s.PullRequest)] {
+				add(p, s.Sessions)
+			}
 		}
 	}
-	errs = append(errs, l.pruneRecords(recs))
-	return errors.Join(errs...)
+	err = onEachKey(pulls, func(p PullRequest) error {
+		err := l.scanOne(p)
+		if p.TopicOnly {
+			return err
+		}
+		return errors.Join(err, l.copyOne(p, sessions[Key(p)]))
+	})
+	return errors.Join(err, l.pruneRecords(recs))
 }
 
 func (l *Listener) pruneRecords(recs []Record) error {
@@ -309,23 +342,20 @@ func (l *Listener) scanOne(p PullRequest) error {
 	if l.retired[p] {
 		return nil
 	}
-	sessions := l.Subscribers.Sessions(p)
-	if len(sessions) == 0 {
-		return nil
-	}
-	if l.scanned == nil {
-		l.scanned = map[PullRequest]bool{}
-	}
-	now := l.now()
-	_, _, err := update(l.Bucket, p, true, func(r *Record) error {
-		fresh := !l.scanned[p]
+	_, renewed, err := update(l.Bucket, p, true, func(r *Record) error {
+		sessions := l.Subscribers.Sessions(p)
+		if len(sessions) == 0 {
+			return ErrUnchanged
+		}
+		_, scanned := l.scanned.Load(p)
+		fresh := !scanned
 		for _, session := range sessions {
 			if !slices.Contains(r.Observed, session) {
 				fresh = true
 				r.Observed = append(r.Observed, session)
 			}
 		}
-		r.InterestUntil = ms(now.Add(3 * ScanInterval))
+		r.InterestUntil = ms(l.now().Add(3 * ScanInterval))
 		if r.OwedSeq == 0 || (fresh && r.Standing == nil) {
 			r.Owe("")
 			r.Resolved = false
@@ -335,8 +365,8 @@ func (l *Listener) scanOne(p PullRequest) error {
 		}
 		return nil
 	})
-	if err == nil {
-		l.scanned[p] = true
+	if renewed {
+		l.scanned.Store(p, true)
 	}
 	return err
 }
