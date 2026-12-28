@@ -353,7 +353,7 @@ cold_class_values() {
   (15, 'claim.suspended.daemon', '301:52', false),
   (16, 'claim.suspended.exit', '301:52,54', false),
   (17, 'claim.suspended.no_source', '301:52', false),
-  (18, 'claim.suspended.kept_phase_task', '258:178 259:33 301:8-10 305:31-33', true),
+  (18, 'claim.suspended.kept_phase_task', '258:178 259:33 301:52 305:31-33', true),
   (19, 'claim.suspended.locator', '301:52', false),
   (20, 'claim.suspended.step_suspended', '301:56', false),
   (21, 'claim.retired.stop_marked', '303:23 304:93', true),
@@ -390,7 +390,7 @@ cold_class_values() {
   (72, 'notice.hold_notices', '231252:591', false),
   (80, 'task.branch_prep', '031636:88-92 031758:44-45', false),
   (81, 'task.git_writes', '031636:79-95', false),
-  (82, 'task.join_wait', '031636:6', false),
+  (82, 'task.join_wait', '031636', false),
   (90, 'notice.controller_provider_errors', '355:19', false)
 SQL
 }
