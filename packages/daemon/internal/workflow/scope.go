@@ -318,17 +318,6 @@ func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, p
 	return s, err == nil, err
 }
 
-func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (scope TaskScope, steps []record.RunningStep, selected bool, err error) {
-	if pr.Task == "" {
-		return scope, issue.Running, false, nil
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return scope, issue.Running, false, err
-	}
-	return e.settlementReachOn(ctx, tx, issue, pr, stored)
-}
-
 func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, stored *record.StoredPlan) (scope TaskScope, steps []record.RunningStep, selected bool, err error) {
 	if pr.Task == "" || stored == nil {
 		return scope, issue.Running, false, nil
@@ -688,6 +677,13 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 				return record.Issue{}, err
 			}
 			if merged {
+				if stored != nil {
+					over := verifyingOver(stored, s.walk.Task, s.walk.Place)
+					if err := e.store.MarkVerifyingOver(ctx, tx, issue.Key, issue.Generation, over); err != nil {
+						return record.Issue{}, err
+					}
+					s.walk.VerifyingOver = over == s.walk.Task
+				}
 				issue.OwnState = record.IssueVerifying
 				at, enterWait = phase.Verifying, true
 			}

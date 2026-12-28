@@ -424,11 +424,8 @@ func (socket *liveSocket) writeFrame(ctx context.Context, frame any) bool {
 }
 
 func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
-	actor, signedIn, err := s.optionalActor(r)
-	authTimeOf(r.Context()).observe()
-	liveUpgradeResolved(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	actor, signedIn, ok := s.admittedCaller(w, r)
+	if !ok {
 		return
 	}
 	build := r.URL.Query().Get(contracts.LiveSocketWebBuildParam)
@@ -437,18 +434,20 @@ func (s *server) serveLiveSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	live, retired, err := s.retiredBuild(r.Context(), build)
+	if ended := socketCheckEndOf(r); ended != nil {
+		s.writeAuthenticationError(w, r, socketCheckRefusal(ended))
+		return
+	}
 	if err != nil {
 		s.log().Warn("dispatch: live socket: could not read whether its page's build is retired", "error", err)
 	}
 	upgrader := gws.Upgrader{EnableCompression: true, ReadBufferSize: liveSocketReadBuffer}
-	var answered http.Header
-	if expires := w.Header().Values(tokenExpiresHeader); len(expires) > 0 {
-		answered = http.Header{tokenExpiresHeader: expires}
-	}
-	conn, err := upgrader.Upgrade(w, r, answered)
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
+	s.upgradedLiveSockets.Add(1)
+	defer s.upgradedLiveSockets.Add(-1)
 	aged := s.clock().NewTimer(s.liveSocketAge())
 	defer aged.Stop()
 	socket := newLiveSocket(r.Context(), conn, actor.Credential, s.deps.LiveSocketClock)
@@ -571,9 +570,6 @@ func (s *server) rotateLiveSockets(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) shutLiveSockets(w http.ResponseWriter, r *http.Request, hook string) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	s.runTestHookEverywhere(w, r, testHookCall{Hook: hook})
 }
 

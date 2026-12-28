@@ -26,7 +26,7 @@ def go_environment():
 def resolve(root, steps):
     resolved = {}
     go_env = go_environment()
-    for step in steps:
+    for step in (step for step in steps if "script" not in step):
         module = root / step["dir"]
         packages = {}
         for spec in step["packages"]:
@@ -85,9 +85,10 @@ def patch_only_packages(root, paths, source, ref):
 
 
 def query(root, steps, source, ref, has_patch):
-    paths = set().union(*(step["packages"] for step in steps))
+    go_steps = [step for step in steps if "script" not in step]
+    paths = set().union(*(step["packages"] for step in go_steps))
     patch_only = patch_only_packages(root, paths, source, ref) if has_patch else set()
-    for step in steps:
+    for step in go_steps:
         for path in patch_only.intersection(step["packages"]):
             step["packages"][path]["probe_without_build"] = True
     labels = " ".join(f'"//{path}:*"' for path in sorted(paths - patch_only))
@@ -160,8 +161,9 @@ def test_census(module, packages, race, cache):
                 if (module, pkg["import_path"]) not in cache}
     if uncached:
         flags = ["-race"] if race else []
+        module_tags = ["-tags", "testhooks"] if Path(module).parts[-2:] == ("packages", "envoy") else []
         result = subprocess.run(
-            ["go", "-C", str(module), "test", "-json", *flags, "-list", "^Test[A-Za-z0-9_]*$",
+            ["go", "-C", str(module), "test", "-json", *module_tags, *flags, "-list", "^Test[A-Za-z0-9_]*$",
              *uncached.values()],
             env=go_environment(), text=True, stdout=subprocess.PIPE, check=False,
         )
@@ -239,6 +241,9 @@ def route(root, steps, rules, command, race):
     routed = []
     cache = {}
     for step in steps:
+        if "script" in step:
+            routed.append(step)
+            continue
         packages = step["packages"]
         ordinary_without_bazel = set()
         for pkg, metadata in packages.items():

@@ -1,39 +1,34 @@
 import { type ReactNode, useContext, useState } from "react";
 
 import type { Ask, AskResolution, AskUrgency } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
+import {
+  BLOCK_PILL_CLASS,
+  hasUrgencyNotch,
+  UrgencyBlockPill,
+  UrgencyNotch,
+} from "../../components/list/urgency";
 import { Dot } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
-import {
-  askBlockPill,
-  badgeHigh,
-  badgeLow,
-  badgeMed,
-  pageFailedText,
-  pageLabelChip,
-  pagePaperBg,
-  pageStateText,
-} from "../../theme/classes";
+import { badgeLow, pageLabelChip } from "../../theme/classes";
 import {
   badgeBlocking,
   pageQuietText,
-  surfaceBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
-import { askUrgency } from "../inbox/ask-urgency";
 import { RewriteBadgeSizes } from "../inbox/RewriteBadge";
-import { ReadingViewSlotsContext, StripMark } from "../inbox/reading-view-slots";
+import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge } from "../refs/actor";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskAgent } from "./ask-agent";
-import { ASK_LINE_WORDS, ASK_RECORD_WORDS, ASK_SHARED_WORDS } from "./ask-body-words";
+import { ASK_LINE_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
 import { type AskPalette, authored, ownPart, ownWords, type TextMarks } from "./ask-text";
 import { useCardLineFit } from "./card-line-fit";
 
@@ -64,59 +59,14 @@ export interface AskHeaderProps {
   trailing?: ReactNode;
 }
 
-const PILL_CLASS = "rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide uppercase";
-
-const URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
-  blocking: badgeBlocking.text,
-  high: badgeHigh.text,
-  low: badgeLow.text,
-  med: badgeMed.text,
-};
-
 const ON_PAGE = {
-  notch: pagePaperBg,
   quiet: pageQuietText,
   state: pageLabelChip,
 } as const;
 
-const PAGE_URGENCY_NOTCH_TEXT: Record<AskUrgency, string> = {
-  blocking: pageFailedText,
-  high: pageStateText.waiting,
-  low: pageQuietText,
-  med: "text-page-question",
-};
-
-function hasUrgencyNotch(ask: Pick<Ask, "urgency">, inBlock: boolean): boolean {
-  return !inBlock && (ask.urgency === "blocking" || ask.urgency === "high");
-}
-
 export function useNotchRoom(ask: Pick<Ask, "urgency">, inBlock: boolean): boolean {
   const inReadingView = useContext(ReadingViewSlotsContext) !== null;
   return hasUrgencyNotch(ask, inBlock) && !inReadingView;
-}
-
-export function AskUrgencyNotch({
-  ask,
-  inBlock,
-}: {
-  ask: Pick<Ask, "urgency">;
-  inBlock: boolean;
-}): ReactNode {
-  const tooltips = useTooltips();
-  const dense = useContext(ReadingViewSlotsContext) !== null;
-  if (!hasUrgencyNotch(ask, inBlock)) return null;
-  const urgency = askUrgency(ask.urgency);
-  const notchClass = `rounded px-1.5 text-[10px] leading-4 font-semibold tracking-wide uppercase ${tooltips ? `${surfaceBg} ${URGENCY_NOTCH_TEXT[urgency]}` : `${ON_PAGE.notch} ${PAGE_URGENCY_NOTCH_TEXT[urgency]}`}`;
-  const notch = (
-    <span
-      aria-hidden="true"
-      className={dense ? notchClass : `absolute -top-2 left-3 ${notchClass}`}
-      data-ask-urgency-notch=""
-    >
-      {ASK_SHARED_WORDS.urgency[urgency].toUpperCase()}
-    </span>
-  );
-  return dense ? <StripMark>{notch}</StripMark> : notch;
 }
 
 interface AskHeaderAsker {
@@ -195,18 +145,13 @@ function askHeaderFacts(
 
   const urgencyPill =
     block === undefined ? null : block.malformed ? (
-      <span className={`${PILL_CLASS} ${badgeBlocking.bg} ${badgeBlocking.text}`}>
+      <span className={`${BLOCK_PILL_CLASS} ${badgeBlocking.bg} ${badgeBlocking.text}`}>
         {ASK_LINE_WORDS.malformed}
       </span>
     ) : (
-      <span
-        className={`${PILL_CLASS} ${askBlockPill[block.urgency].bg} ${askBlockPill[block.urgency].text}`}
-        data-dispatch-ask-pill={block.urgency}
-      >
-        {ASK_SHARED_WORDS.urgency[block.urgency]}
-      </span>
+      <UrgencyBlockPill urgency={block.urgency} />
     );
-  const notch = ask === undefined ? null : <AskUrgencyNotch ask={ask} inBlock={inBlock} />;
+  const notch = ask === undefined ? null : <UrgencyNotch ask={ask} inBlock={inBlock} />;
   const resolution = block === undefined ? ask?.resolution : undefined;
   const labelAttributes: Record<string, string> = { "data-ask-state-label": "" };
   if (state === "resolved" && resolution !== undefined) {

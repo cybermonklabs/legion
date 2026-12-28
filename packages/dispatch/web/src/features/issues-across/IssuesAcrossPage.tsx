@@ -41,7 +41,13 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { closestMatching, focusOnDocument, watchFocusLeaving } from "../shell/roving";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useIssuesAcrossPreview } from "./IssuesAcrossPreference";
-import { type IssuesPage, issuesAcrossKey, listIssues, listMoveCache } from "./list-move-cache";
+import {
+  countedPage,
+  type IssuesPage,
+  issuesAcrossKey,
+  listIssues,
+  listMoveCache,
+} from "./list-move-cache";
 import { RankedIssueRow } from "./RankedIssueRow";
 
 const PAGE_SIZE = 100;
@@ -256,6 +262,7 @@ function IssuesAcrossTable({
             renderGroup={() => null}
             renderRow={({ index, measure, row }) => (
               <RankedIssueRow
+                allIn={issues.length === total}
                 busy={false}
                 index={index}
                 measure={measure}
@@ -288,11 +295,13 @@ function IssuesAcross(): ReactNode {
     getNextPageParam: nextIssuesOffset,
     initialPageParam: 0,
     queryKey: issuesAcrossKey,
-    queryFn: ({ pageParam }) =>
-      api.get(
-        "/api/v2/issues",
-        {},
-        { limit: PAGE_SIZE, offset: pageParam, open: true, sort: "rank" }
+    queryFn: async ({ pageParam }) =>
+      countedPage(
+        await api.get(
+          "/api/v2/issues",
+          {},
+          { limit: PAGE_SIZE, offset: pageParam, open: true, sort: "rank" }
+        )
       ),
     refetchOnWindowFocus: false,
     staleTime: 0,

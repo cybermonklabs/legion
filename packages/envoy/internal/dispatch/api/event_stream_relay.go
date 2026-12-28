@@ -225,7 +225,9 @@ func (r *eventStreamRelay) startLocked(cursor int64, cursorAt time.Time) *relayG
 	}
 	dial := r.dial
 	if dial == nil {
-		dial = r.server.deps.Store.Pool.Listener
+		dial = func(ctx context.Context) (*pgx.Conn, error) {
+			return r.server.deps.Store.Pool.Dedicated(ctx, store.RelayListenerApplicationName)
+		}
 	}
 	listener := &pglisten.Listener{
 		Owner:       "dispatch",
@@ -552,6 +554,7 @@ func (s *server) horizon() *events.Horizon {
 		}
 		s.eventHorizon.PersistProven()
 		s.eventHorizon.SetStallWarning(s.deps.HorizonStallAfter, s.deps.HorizonWarnEvery)
+		s.eventHorizon.SetClock(s.deps.HorizonClock)
 	})
 	return s.eventHorizon
 }

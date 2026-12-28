@@ -1,9 +1,10 @@
 import { useSortable } from "@dnd-kit/sortable";
 import { type ComponentProps, useCallback } from "react";
 
-import { IssueRow } from "../project/issues-table-rows";
+import { IssueRow } from "../../components/list/IssueRow";
+import type { Item } from "../project/issues-table-model";
 
-export function RankedIssueRow(props: ComponentProps<typeof IssueRow>) {
+export function RankedIssueRow(props: ComponentProps<typeof IssueRow<Item>>) {
   const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: props.row.id,
   });

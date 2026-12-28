@@ -165,7 +165,7 @@ func (rig *privateProjectRig) sweepSend(t *testing.T, token, method, path string
 
 func projectWriteRoutes() []string {
 	var routes []string
-	for _, route := range routeRegistry {
+	for _, route := range packageRegistries().declarations() {
 		if route.WriteClass == scopeProject {
 			routes = append(routes, route.Method+" "+route.Pattern)
 		}

@@ -2,10 +2,23 @@ import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import type { Json200, Op } from "../../api/paths";
 import type { IssueSummary } from "../../api/types";
 
-export type IssuesPage = Json200<Op<"/api/v2/issues", "get">>;
+type IssuesAnswer = Json200<Op<"/api/v2/issues", "get">>;
+export type IssuesPage = Omit<IssuesAnswer, "items" | "total"> & {
+  readonly items: IssueSummary[] | null;
+  readonly total: number;
+};
 type ListData = InfiniteData<IssuesPage, number>;
 
 export const issuesAcrossKey = ["issues-across", "open-rank"] as const;
+
+export function countedPage(page: IssuesAnswer): IssuesPage {
+  if (page.total === null) {
+    throw new Error(
+      "the Issues list's page answered no total, which only a changed_after read may"
+    );
+  }
+  return { ...page, total: page.total };
+}
 
 export function listIssues(pages: readonly IssuesPage[]): IssueSummary[] {
   const byKey = new Map<string, IssueSummary>();
