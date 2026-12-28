@@ -87,7 +87,9 @@ Dispatch reads a body-free receipt for every copy from `ENVOY_CI_RECEIPTS`, whic
 Follow `notifications.github.<owner>.<repo>.ci.>` explicitly to receive these events; an ordinary repository wildcard receives neither the copy nor the receipt.
 The webhook listener writes session references and receipts only when a registered `ci` subscription matches the delivery. The subscription still matches while its session is disconnected.
 A session follows a single notification stream: its listener resolves the stored reference to the available body or marker on the existing topic, then delivers the body-free receipt.
-If the body or marker has expired, the session can still receive the receipt for up to 72 hours.
+If the body or marker has expired, a session whose follows also take the receipt, as `ci.>` does, receives the receipt alone.
+Any other follow, such as `ci.<event>.>` or one exact topic, receives the message without its body: its payload has `body_omitted` and no `body_bytes`, and its `event_id`, `source_event_id` and deduplication key are those of the whole message.
+Both are kept for up to 72 hours, and a session that has read neither by then is told that messages may be missing.
 The copy's `source_event_id` is GitHub's delivery GUID and its deduplication key is
 `github-ci.<GUID>`. A normalized envelope of the same delivery uses `github.<GUID>`.
 

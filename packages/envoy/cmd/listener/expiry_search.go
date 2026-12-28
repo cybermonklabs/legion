@@ -236,7 +236,7 @@ func (m *sessionRelays) readExpirySearch(ctx context.Context, record session.Kno
 				continue
 			}
 			read.through = stored.Sequence
-			if m.expirySkips(stored, stream.MaxAge) || !reach.takes(stream.StreamID, stored) ||
+			if expirySkips(stored, stream.MaxAge) || !reach.owes(stream.StreamID, stored, m.expiryReceiptSubject(stored)) ||
 				record.Expiry.Settles(stream.StreamID, stored.Sequence, stored.Sequence) || answered(stored.Sequence) {
 				continue
 			}

@@ -2131,7 +2131,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if verdict.action != framePass {
 		return rewind(relayRewindEdgeWithheld)
 	}
-	msg, found, err := m.resolveCICopy(callCtx, run.sessionID, msg)
+	msg, found, err := m.resolveCICopy(callCtx, run, frame.streamID, msg)
 	if err != nil {
 		return relayPaused, relayCancelUnknown
 	}
@@ -2317,7 +2317,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, streamID, msg, verdict.reason))
 			continue
 		}
-		msg, found, err := m.resolveCICopy(ctx, sessionID, msg)
+		msg, found, err := m.resolveCICopy(ctx, run, streamID, msg)
 		if err != nil {
 			nakErr := msg.NakWithDelay(relayNakDelayFor(m.nakDelay, msg.Delivered))
 			if msg.Delivered <= 1 || nakErr != nil {
