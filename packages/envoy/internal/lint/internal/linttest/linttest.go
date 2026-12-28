@@ -25,10 +25,7 @@ func (r *Recorder) Errorf(format string, args ...any) {
 	r.Complaints = append(r.Complaints, fmt.Sprintf(format, args...))
 }
 
-var (
-	expectation = regexp.MustCompile("`[^`]*`|\"(?:[^\"\\\\]|\\\\.)*\"")
-	missing     = regexp.MustCompile(`^(\S+):(\d+): no diagnostic was reported matching `)
-)
+var missing = regexp.MustCompile(`^(\S+):(\d+): no diagnostic was reported matching `)
 
 func RunTestPass(t *testing.T, dir string, a *analysis.Analyzer, path string) {
 	t.Helper()
@@ -70,11 +67,7 @@ func RunTestPass(t *testing.T, dir string, a *analysis.Analyzer, path string) {
 			t.Fatal(err)
 		}
 		for index, line := range strings.Split(string(text), "\n") {
-			_, after, found := strings.Cut(line, "// want")
-			if !found {
-				continue
-			}
-			for range expectation.FindAllString(after, -1) {
+			if strings.Contains(line, "// want") {
 				want = append(want, path+"/"+entry.Name()+":"+strconv.Itoa(index+1))
 			}
 		}
@@ -91,7 +84,7 @@ func RunTestPass(t *testing.T, dir string, a *analysis.Analyzer, path string) {
 	slices.Sort(want)
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
-		t.Errorf("the expectations no pass matched are %q, want each expectation of a non-test file once, which the plain pass alone leaves: %q", got, want)
+		t.Errorf("the rows no pass matched are %q, want each row of a non-test file once, which the plain pass alone leaves: %q", got, want)
 	}
 }
 

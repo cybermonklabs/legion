@@ -320,45 +320,17 @@ func readSource(files []*ast.File) *source {
 				s.functions = append(s.functions, packageFunction{key: key, decl: declaration})
 				s.declare(declaration.Name.Name, key, declaration.Body)
 			case *ast.GenDecl:
-				var inherited *ast.ValueSpec
 				for _, spec := range declaration.Specs {
 					spec, ok := spec.(*ast.ValueSpec)
 					if !ok {
 						continue
 					}
-					initializers := spec
-					if declaration.Tok == token.CONST {
-						if len(spec.Values) > 0 {
-							inherited = spec
-						} else if inherited != nil {
-							initializers = inherited
-						}
-					}
-					for index, name := range spec.Names {
-						node := ast.Node(initializers)
-						if len(spec.Names) == len(initializers.Values) {
-							node = initializers.Values[index]
-						}
+					for _, name := range spec.Names {
 						if name.Name == "_" {
-							if len(spec.Names) != len(initializers.Values) {
-								s.inspect(node, nil, nil)
-								continue
-							}
-							refers := map[string]bool{}
-							s.inspect(node, refers, nil)
-							for _, sibling := range spec.Names {
-								if sibling.Name == "_" || !refers[sibling.Name] {
-									continue
-								}
-								if s.refers[sibling.Name] == nil {
-									s.refers[sibling.Name] = map[string]bool{}
-								}
-								maps.Copy(s.refers[sibling.Name], refers)
-							}
 							continue
 						}
 						s.values[name.Name] = true
-						s.declare(name.Name, name.Name, node)
+						s.declare(name.Name, name.Name, spec)
 					}
 				}
 			}
@@ -368,85 +340,36 @@ func readSource(files []*ast.File) *source {
 }
 
 func (s *source) declare(name, key string, node ast.Node) {
-	if !slices.Contains(s.declared[name], key) {
-		s.declared[name] = append(s.declared[name], key)
-	}
-	refers := s.refers[key]
-	if refers == nil {
-		refers = map[string]bool{}
-		s.refers[key] = refers
-	}
-	s.inspect(node, refers, nil)
-}
-
-func (s *source) inspect(root ast.Node, refers map[string]bool, implicitType ast.Expr) {
-	if root == nil {
-		return
-	}
-	var visit func(ast.Node) bool
-	visit = func(node ast.Node) bool {
-		switch node := node.(type) {
-		case *ast.Ident:
-			if refers != nil {
+	s.declared[name] = append(s.declared[name], key)
+	refers := map[string]bool{}
+	if node != nil {
+		var visit func(ast.Node) bool
+		visit = func(node ast.Node) bool {
+			switch node := node.(type) {
+			case *ast.Ident:
 				refers[node.Name] = true
-			}
-		case *ast.CompositeLit:
-			literalType := node.Type
-			if literalType == nil && node == root {
-				literalType = ast.Unparen(implicitType)
-				if pointer, ok := literalType.(*ast.StarExpr); ok {
-					literalType = ast.Unparen(pointer.X)
+			case *ast.CompositeLit:
+				typeName, named := node.Type.(*ast.Ident)
+				if !named {
+					return true
 				}
-			}
-			collection := literalType
-			if spec, declared := s.types[typeName(literalType)]; declared {
-				collection = spec.Type
-			}
-			var keyType, elementType ast.Expr
-			switch collection := collection.(type) {
-			case *ast.ArrayType:
-				elementType = collection.Elt
-			case *ast.MapType:
-				keyType, elementType = collection.Key, collection.Value
-			}
-			if elementType != nil {
-				if node.Type != nil {
-					ast.Inspect(node.Type, visit)
-				}
+				refers[typeName.Name] = true
 				for _, element := range node.Elts {
-					if pair, keyed := element.(*ast.KeyValueExpr); keyed {
-						s.inspect(pair.Key, refers, keyType)
-						s.inspect(pair.Value, refers, elementType)
-					} else {
-						s.inspect(element, refers, elementType)
+					if field, keyed := element.(*ast.KeyValueExpr); keyed {
+						if fieldName, isIdent := field.Key.(*ast.Ident); isIdent && s.holdsHeadsStatement(typeName.Name, fieldName.Name) {
+							s.declare(fieldName.Name, typeName.Name+"."+fieldName.Name, field.Value)
+							continue
+						}
 					}
+					ast.Inspect(element, visit)
 				}
 				return false
 			}
-			holder := typeName(literalType)
-			if holder == "" {
-				return true
-			}
-			if refers != nil {
-				refers[holder] = true
-			}
-			if node.Type != nil {
-				ast.Inspect(node.Type, visit)
-			}
-			for _, element := range node.Elts {
-				if field, keyed := element.(*ast.KeyValueExpr); keyed {
-					if fieldName, isIdent := field.Key.(*ast.Ident); isIdent && s.holdsHeadsStatement(holder, fieldName.Name) {
-						s.declare(fieldName.Name, holder+"."+fieldName.Name, field.Value)
-						continue
-					}
-				}
-				ast.Inspect(element, visit)
-			}
-			return false
+			return true
 		}
-		return true
+		ast.Inspect(node, visit)
 	}
-	ast.Inspect(root, visit)
+	s.refers[key] = refers
 }
 
 func (s *source) holdsHeadsStatement(typeName, field string) bool {
