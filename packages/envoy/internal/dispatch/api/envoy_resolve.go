@@ -185,7 +185,7 @@ func settleDeliveryAttempt[T any](
 	receiptOf func(T) model.Event,
 ) (T, error) {
 	var zero T
-	tx, err := s.begin(ctx)
+	tx, err := s.beginDeliverySettlement(ctx)
 	if err != nil {
 		return zero, err
 	}
