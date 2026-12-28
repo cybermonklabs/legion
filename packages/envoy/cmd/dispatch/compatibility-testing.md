@@ -22,9 +22,24 @@ See [Two builds at once](../../../../docs/site/src/content/docs/dispatch/server/
 Two targets of `//packages/envoy/cmd/dispatch` compare actual candidate and exact main merge-base builds, each in one state of the database:
 
 - `dispatch_content_cutover_test`: every stored row has its keys, with every project public and then beside private projects.
+  Beside private projects, the test states these differences from the main build and accepts no other:
+  - The lists of projects, of default assignees and of events leave out the projects that the caller does not see.
+  - An agent of no project stays in the lists, can be sent a file and can accept a message, but its title and its place are left out unless only the caller used it.
+  - A file sent to an agent that Dispatch has never seen gets an address that ends with the start of the file's id.
+  - The answer to a write of role holders leaves out a holder of a hidden project.
+  - A definition is made without the words that its reader used in other projects.
+  - A comment on an issue that is hidden from the caller or missing is refused before its body is read or its key is claimed.
+
+  For all but the last, the candidate must give the main build's answer from while every project was public, changed only as named here.
+
+  Before the two builds are compared, the main build's server runs once on the seeded rows, so that neither compared server does its background work between two requests.
+  The times, ids and event ids that a run makes itself are compared by name, and every stored value as it is.
 
 - `dispatch_content_cutover_release_day_test`: the rows are at the main build's own schema, which the candidate migrates, so they have no keys and the key fill waits for an operator.
   Every project is public.
+
+Each of them also reads every route that answers `as_of` at a past moment, and fails where such a list is empty.
+An issue, a document and their questions are younger than that moment, and one more issue and document are younger than their own questions.
 
 Both are explicit manual targets, not the pinned-release `dispatch_basebuild_test`.
 Before a test starts, their build action compiles both executables with the declared Go SDK and offline module proxy, and unpacks the bundle's Git objects.
@@ -41,7 +56,7 @@ The command uses the repository's pinned tool fetcher because a `--sh` Job does 
 ```bash
 head=$(git rev-parse --verify "HEAD^{commit}")
 "${LEGION_REMOTE_TEST:?}" --ref "$head" \
-  --class build-nosandbox --cpus 2 --mem 12Gi --work-disk 32Gi \
+  --class build-nosandbox --cpus 8 --mem 16Gi --work-disk 32Gi \
   --artifacts /work/runner-temp/content-cutover-evidence \
   --sh '
 set -euo pipefail
@@ -84,7 +99,7 @@ snapshots=$snapshots/snapshots
 python3 bazel/stage-change-base.py --fetch-missing-blobs "$base" "$snapshots"
 status=0
 "$bazel" --output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m \
-  test --config=ci --nocache_test_results --test_timeout=120 \
+  test --config=ci --nocache_test_results --test_timeout=360 \
   --jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048 \
   --inject_repository=content_cutover_inputs="$inputs" \
   --//packages/envoy/cmd/dispatch:content_cutover_inputs=@content_cutover_inputs//:inputs \
@@ -110,8 +125,9 @@ Staging runs before the Bazel action and outside the checkout's source closure.
 `--inject_repository` makes the staged directory a Bazel repository for that one command, and the flag `content_cutover_inputs` names its files.
 Without the flag, both targets fail and name the missing files.
 Keep the inputs out of `MODULE.bazel`, since CI selects every target when that file changes.
-`--test_timeout` bounds the whole run of each target, its checkout included; without it, Bazel stops a target after 60 seconds.
+`--test_timeout` bounds the whole run of each target, its checkout and its fixture included; without it, Bazel stops a target after 60 seconds.
 The case cap still holds each Go test to 60 seconds.
+So the first Go test of a target seeds the mounted routes' rows, and each comparison is a test of its own on a copy of them.
 The refetch materializes the remote runner's blobless history so the bundle needs no promisor remote inside the offline action.
 `HEAD_SHA` records the checked-out `--ref`, `MAIN_SHA` records the fetched main tip, and `BASELINE_SHA` records their actual merge-base.
 The action rejects abbreviated or identical candidate/baseline identities, an incorrect merge-base, and any declared source that differs from the recorded candidate.

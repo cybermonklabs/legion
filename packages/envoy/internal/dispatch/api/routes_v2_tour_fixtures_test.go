@@ -47,6 +47,9 @@ type routeTour struct {
 	statements                  *statementCounter
 	compatibilityPremortem      *compatibilityPremortemFixture
 	keys                        atomic.Int32
+	// exported says that another server answers the tour's requests from this database later, so a step keeps the rows
+	// that its request needs.
+	exported bool
 }
 
 func (tour *routeTour) brokerSays(token string, answer ciphertoken.Introspection) {

@@ -1193,11 +1193,18 @@ content_cutover_builds(
         ],
         fixture = "//packages/envoy/internal/dispatch/api:api_content_cutover_fixture_inner",
         inner = ":dispatch_basebuild_inner",
-        test = test,
+        tests = ["TestTheContentCutoverCensusAsksEachMountedRoute"] + tests,
     )
-    for name, test in {
-        "dispatch_content_cutover_release_day_test": "TestTheContentCutoverMatchesTheMainBuildOnTheDayOfTheRelease",
-        "dispatch_content_cutover_test": "TestTheContentCutoverMatchesTheMainBuild",
+    for name, tests in {
+        "dispatch_content_cutover_release_day_test": [
+            "TestTheContentCutoverCensusMatchesTheMainBuildOnTheDayOfTheRelease",
+            "TestTheContentCutoverMatchesTheMainBuildOnTheDayOfTheRelease",
+        ],
+        "dispatch_content_cutover_test": [
+            "TestTheContentCutoverCensusMatchesTheMainBuild",
+            "TestTheContentCutoverCensusMatchesTheMainBuildBesideAHiddenProject",
+            "TestTheContentCutoverMatchesTheMainBuild",
+        ],
     }.items()
 ]
 

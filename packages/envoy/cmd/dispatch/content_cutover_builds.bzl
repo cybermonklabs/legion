@@ -1,7 +1,7 @@
 """The explicit content comparison's recorded Git history and offline executable builds."""
 
 load("@rules_go//go:def.bzl", "go_test_binary")
-load("//bazel/go:defs.bzl", "go_case_cap")
+load("//bazel/go:defs.bzl", "anchored", "go_case_cap")
 load("//bazel/sh:defs.bzl", "service_runner_test")
 load("//bazel/tools:defs.bzl", "tool_attributes")
 
@@ -101,8 +101,8 @@ def content_cutover_fixture(name, of, visibility):
         visibility = visibility,
     )
 
-def content_cutover_test(name, test, builds, inner, fixture, data = []):
-    """Run one test of the explicit two-executable proof and its API fixture.
+def content_cutover_test(name, tests, builds, inner, fixture, data = []):
+    """Run tests of the explicit two-executable proof in one process, beside its API fixture.
 
     It takes no deadline: service_runner_test would then add a `<name>_service` executable without
     the `manual` tag, and a wildcard would build the data it holds. `--test_timeout` bounds the
@@ -110,7 +110,7 @@ def content_cutover_test(name, test, builds, inner, fixture, data = []):
     """
     declared = tool_attributes(["git", "jq"])
     wrapper = "//bazel/go:wrapper.sh"
-    check = "//packages/envoy/scripts:require_one_go_test_pass"
+    check = "//packages/envoy/scripts:required_cases_check"
     runner = ":content-cutover-run.sh"
     held = data + declared.data + [builds, inner, fixture, wrapper, check, runner]
     capped = go_case_cap(name, declared.env, held, None)
@@ -126,7 +126,7 @@ def content_cutover_test(name, test, builds, inner, fixture, data = []):
     service_runner_test(
         name = name,
         runner = "//bazel/tools:with-tools.sh",
-        args = ["-test.run", "^%s$$" % test],
+        args = ["-test.run", anchored(tests)],
         data = capped.data + ["//bazel/tools:with-tools.sh"],
         env = env,
         tags = ["manual", "external", "release-comparison", "x86_64", "go-case-cap"],
