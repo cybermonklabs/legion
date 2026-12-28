@@ -235,6 +235,7 @@ func TestACheckWhoseStartWasLostWaitsForItsEndWithNoRead(t *testing.T) {
 	r.fake.Advance(45 * time.Minute)
 	r.put(actionsCheckRun(h, "ci", 9731, "900", "completed", "success", planTime(45*time.Minute)))
 	r.deliverRun(h, "900", 1, "completed", "success", planTime(-time.Minute), planTime(46*time.Minute))
+	r.put(suiteObservation(h, "900", contracts.GithubActionsAppID, "completed", "success", planTime(46*time.Minute)))
 	r.wantNoAsk(h, planAt(48*time.Minute), "2 minutes after the run's end")
 	r.wantNoAsk(h, planAt(3*time.Hour), "past the attempt's 2 hours")
 	r.wantReasons(h)

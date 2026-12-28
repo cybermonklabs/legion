@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -37,6 +38,7 @@ func TestEachReadAskIsCountedByItsReasonAndResult(t *testing.T) {
 
 	r.wantAsk(ended, planAt(5*time.Minute), "2 minutes after the run's end")
 	r.put(actionsCheckRun(ended, "ci", 9881, "900", "completed", "success", planTime(4*time.Minute)))
+	r.put(suiteObservation(ended, "900", contracts.GithubActionsAppID, "completed", "success", planTime(4*time.Minute)))
 	r.pass(planAt(heldAfter))
 	r.pass(planAt(30 * time.Minute))
 	r.wantAsk(backstop, planAt(119*time.Minute), "2 hours after the attempt started")
