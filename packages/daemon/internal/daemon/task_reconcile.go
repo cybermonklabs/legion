@@ -1859,25 +1859,8 @@ func (q *taskIssueQueue) deferRead(hint intake.IssueHint) {
 }
 
 func (q *taskIssueQueue) deferReplay(events []intake.IssueHint, listed intake.IssueHint) {
-	if len(events) == 0 {
-		return
-	}
 	q.mu.Lock()
-	owed := slices.IndexFunc(q.retryReplays, func(replay listedReplay) bool {
-		return replay.listed.Issue == listed.Issue && replay.events[0].Event == events[0].Event
-	})
-	switch {
-	case owed < 0:
-		q.retryReplays = append(q.retryReplays, listedReplay{events: events, listed: listed})
-	default:
-		replay := &q.retryReplays[owed]
-		if len(events) > len(replay.events) {
-			replay.events = events
-		}
-		if listed.Revision > replay.listed.Revision {
-			replay.listed = listed
-		}
-	}
+	q.retryReplays = append(q.retryReplays, listedReplay{events: events, listed: listed})
 	q.mu.Unlock()
 	wake(q.work.issueReconcileWake)
 }

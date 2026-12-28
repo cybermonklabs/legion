@@ -332,43 +332,12 @@ func (w *workflowRuntime) offerListedEvents(ctx context.Context, events []intake
 			}
 		}
 		if !queue.offer(ctx, events[i], applied) && ctx.Err() == nil {
-			w.log.Warn("could not schedule the replay of an event a listing left to the issue worker; it is offered again as that event",
+			w.log.Warn("could not schedule the replay of an event a listing left to the issue worker; the listing reads the issue again",
 				"issue", events[i].Issue, "event", events[i].Event, "seq", events[i].Revision)
-			retry(events[i:])
+			queue.deferRead(listed)
 		}
 	}
 	offer(0)
-}
-
-func (w *workflowRuntime) listingPassesOwnStop(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
-	if recorded.StoppedBy != "" || recorded.Parent == nil || recorded.ReadmittedSeq <= 0 || recorded.ReadmittedSeq >= upTo {
-		return nil, nil
-	}
-	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.ReadmittedSeq)
-	if err != nil {
-		return nil, fmt.Errorf("read the event log of %s after its readmission at %d for a stop notice the listing would pass: %w", recorded.Key, recorded.ReadmittedSeq, err)
-	}
-	entries, err := decodeEventLog(w.dispatchProject, recorded.Key, log)
-	if err != nil {
-		return nil, err
-	}
-	var events []intake.IssueHint
-	for i, entry := range entries {
-		if entry.seq > upTo {
-			break
-		}
-		if entry.seq <= recorded.ReadmittedSeq {
-			continue
-		}
-		notice, err := ownStopNotice(log[i])
-		if err != nil {
-			return nil, err
-		}
-		if notice {
-			events = append(events, intake.IssueHint{Issue: recorded.Key, Kind: intake.StopReachedEventType, Event: entry.id, Revision: entry.seq})
-		}
-	}
-	return w.untakenEvents(ctx, events)
 }
 
 func listingReadmits(recorded record.Issue, listed intake.DispatchIssue) bool {
