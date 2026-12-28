@@ -398,7 +398,11 @@ func walkModel(t *testing.T, r modelRules, w modelWalk) {
 		failWalks <- struct{}{}
 		defer func() { <-failWalks }()
 	}
-	got := runModel(r, 2, w.fail, w.ownRunOnly)
+	checkWalk(t, r, w, runModel(r, 2, w.fail, w.ownRunOnly))
+}
+
+func checkWalk(t *testing.T, r modelRules, w modelWalk, got modelRun) {
+	t.Helper()
 	if got.states == 0 {
 		t.Fatalf("rules %s explored no states", r.Name)
 	}
@@ -418,13 +422,12 @@ func walkModel(t *testing.T, r modelRules, w modelWalk) {
 		}
 		return
 	}
-	n := got.found(w.want)
-	if n == 0 {
+	if n := got.found(w.want); n == 0 {
 		t.Errorf("control %s found no counterexample of its class %s", r.Name, w.want)
-		return
+	} else {
+		t.Logf("control %s found %d counterexamples of its class %s, in %v, the shortest (%s): %s", r.Name, n, w.want,
+			got.classIn[w.want], got.shortest[w.want].Workflow, strings.Join(got.shortest[w.want].Trace, " -> "))
 	}
-	t.Logf("control %s found %d counterexamples of its class %s, in %v, the shortest (%s): %s", r.Name, n, w.want,
-		got.classIn[w.want], got.shortest[w.want].Workflow, strings.Join(got.shortest[w.want].Trace, " -> "))
 	for _, workflow := range w.wantIn {
 		if got.classIn[w.want][workflow] == 0 {
 			t.Errorf("control %s found no %s in %s", r.Name, w.want, workflow)
@@ -432,29 +435,23 @@ func walkModel(t *testing.T, r modelRules, w modelWalk) {
 	}
 }
 
+// TestTheHoldJournalModelWithoutAtomicAdmit is the first of the tests that Bazel deals to the shards
+// of holdrecord_model_test by their order in this file, one to each shard in turn. The walks with
+// fail set are the long ones: keep them spread, since no check reports a shard that holds too many.
 func TestTheHoldJournalModelWithoutAtomicAdmit(t *testing.T) {
 	t.Parallel()
 	walkModel(t, currentModelBut("AtomicAdmit", func(r *modelRules) { r.AtomicAdmit = false }), modelWalk{want: classTwoWrites})
 }
 
 func TestTheHoldJournalModel(t *testing.T) {
+	walk := modelWalk{fail: true}
+	if os.Getenv("HOLDRECORD_MODEL_BOUND3") == "1" {
+		t.Run("at bound 3", func(t *testing.T) {
+			checkWalk(t, currentModel, walk, runModel(currentModel, 3, walk.fail, walk.ownRunOnly))
+		})
+	}
 	t.Parallel()
-	walkModel(t, currentModel, modelWalk{fail: true})
-	if os.Getenv("HOLDRECORD_MODEL_BOUND3") != "1" {
-		return
-	}
-	got := runModel(currentModel, 3, true, false)
-	if got.states == 0 || got.total != 0 {
-		t.Errorf("rules %s at bound 3: %d states and %d counterexamples, want states and no counterexamples",
-			currentModel.Name, got.states, got.total)
-	}
-	for c, v := range got.shortest {
-		t.Errorf("rules %s at bound 3 found %d counterexamples of %s, the shortest (%s, %s): %s",
-			currentModel.Name, got.byClass[c], c, v.Workflow, v.Kind, strings.Join(v.Trace, " -> "))
-	}
-	for _, why := range got.differ {
-		t.Errorf("the package's reading differs from the model's at bound 3: %s", why)
-	}
+	walkModel(t, currentModel, walk)
 }
 
 func TestTheHoldJournalModelWithoutReleasedPrepareAbort(t *testing.T) {
