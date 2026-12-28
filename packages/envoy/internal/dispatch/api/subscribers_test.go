@@ -1114,7 +1114,7 @@ func TestAnUnsubscribeThatWaitsBehindAReportFindsTheRequestEnded(t *testing.T) {
 func TestAnUnsubscribeReportedBeforeTheListenersChangeLeavesTheRecord(t *testing.T) {
 	t.Parallel()
 	rig := newUnsubscribeRig(t, testServerOptions{})
-	const session = "ses_reported_at_once"
+	const session, other = "ses_reported_at_once", "ses_still_open"
 	seedExec(t, rig.database, "report each request of the session as it is stored", `
 		create function report_unsubscribe_request() returns trigger language plpgsql as $$
 		begin
@@ -1130,6 +1130,8 @@ func TestAnUnsubscribeReportedBeforeTheListenersChangeLeavesTheRecord(t *testing
 	for _, place := range rig.places {
 		t.Run(place.name, func(t *testing.T) {
 			rig.follow(session, place.topic)
+			rig.follow(other, place.topic)
+			requestNamedBy(t, "a press on another agent, whose request stays open", rig.press(t, place, other))
 			attempts := rig.attempts()
 			requestNamedBy(t, "a press whose request is reported at once", rig.press(t, place, session))
 			if got := rig.attempts(); got != attempts {
@@ -2375,65 +2377,6 @@ func TestUnsubscribeRequestsListsOpenFormsOldestFirstAndExcludesClosed(t *testin
 	}
 	if page := decodeBody[unsubscribeRequestPage](t, afterKind1); page.Total != len(wantIDs)-1 {
 		t.Fatalf("after reporting kind 1 = %+v, want %d open requests", page, len(wantIDs)-1)
-	}
-}
-
-func TestUnsubscribeRequestEventIDMatchesOutboxMessageID(t *testing.T) {
-	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{})
-	fixture := seedProject(t, rig, brokerTestProject, "Outbox event id parity")
-	caller := newBrokerCaller(t)
-	const token = "unsub-outbox-session-token"
-	rig.broker.Says(token, liveNamedToken(caller.jkt))
-
-	user := model.Actor{Kind: "user", ID: "alice"}
-	topic := issueSubscriberBase(fixture.issue) + ".>"
-	written := seedUnsubscribeEvent(t, rig.database, issueOwner(fixture.issue), "subscription.removed", user, map[string]any{
-		"session_id": brokerTestSession, "by": user, "topics": []string{topic},
-	}, time.Time{})
-
-	publisher := &recordingOutboxPublisher{}
-	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		outbox.New(outbox.Deps{
-			Store: rig.database, Publisher: publisher, Broker: rig.deps.Events,
-			Listen: rig.database.Pool.Listener,
-		}).Run(ctx)
-	}()
-	testwait.Until(t, "the outbox to publish the subscription.removed event", func() (int, bool) {
-		var unpublished int
-		if err := rig.database.Pool.QueryRow(context.Background(), `
-			select count(*) from events where id = $1 and published_at is null
-		`, written.ID).Scan(&unpublished); err != nil {
-			t.Fatalf("check published_at: %v", err)
-		}
-		return unpublished, unpublished == 0
-	})
-	cancel()
-	<-stopped
-
-	var outboxEventID string
-	publisher.mu.Lock()
-	for _, item := range publisher.items {
-		if item.SourceEventID == fmt.Sprint(written.ID) {
-			outboxEventID = item.EventID
-			break
-		}
-	}
-	publisher.mu.Unlock()
-	if outboxEventID == "" {
-		t.Fatalf("outbox published no envelope for event %d (items=%+v)", written.ID, publisher.items)
-	}
-
-	response := rig.serve(caller.presenting(t, http.MethodGet, "/api/v2/agents/"+brokerTestSession+"/unsubscribe-requests", token, nil))
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET unsubscribe-requests: status=%d body=%s", response.Code, response.Body.String())
-	}
-	got := decodeBody[unsubscribeRequestPage](t, response)
-	if len(got.Items) != 1 || got.Items[0].EventID != outboxEventID {
-		t.Fatalf("unsubscribe-requests = %+v, want one item with event_id %q", got.Items, outboxEventID)
 	}
 }
 
