@@ -16,6 +16,7 @@ import type {
   ChannelNotifier,
 } from "../src/envoy-channel-server"
 import { SessionIdentity } from "../src/session-identity"
+import type { UserTurnRouter } from "../src/user-turn-router"
 import { openDelivery, settled } from "./channel-session-harness"
 import { personPostFrame } from "./dispatch-frames"
 
@@ -340,6 +341,78 @@ test("a Stop takes a person's first card back while the records save its input",
   expect((await runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
     "withdrawn",
   ])
+})
+
+const attemptOfPost = (attempt: number) => ({
+  subject,
+  raw: personPostFrame({
+    session: sessionId,
+    eventId: `event-${attempt}`,
+    postId: "44444444-4444-4444-8444-444444444444",
+    body: "Look at the build.",
+    attempt,
+  }),
+})
+
+test("the mail behind a Retry shows in order while the first attempt's line has not come", async () => {
+  const f = await fixture()
+  const shown: string[] = []
+  const delivery = deliveryOn(f.runtime, {
+    async notification({ content }) {
+      shown.push(content)
+      if (shown.length > 1) await f.row(`row-${shown.length}`, content)
+    },
+  })
+  const first = delivery.enqueue(attemptOfPost(1), openDelivery)
+  await until("the first attempt to go to Claude Code", () => shown.length === 1)
+  const again = [2, 2].map((attempt) => delivery.enqueue(attemptOfPost(attempt), openDelivery))
+  const later = ["one", "two"].map((id) => delivery.enqueue(frame(id), openDelivery))
+  await until("the later mail to show", () => shown.length === 3)
+  expect(await Promise.all(later)).toEqual([true, true])
+  expect(shown.slice(1)).toEqual([
+    expect.stringContaining("id: one"),
+    expect.stringContaining("id: two"),
+  ])
+  await f.row("row-1", shown[0] ?? "")
+  expect(await Promise.all([first, ...again])).toEqual([true, true, true])
+  expect(shown).toHaveLength(3)
+})
+
+test("two copies of a Retry whose first attempt was lost are prepared once and show once", async () => {
+  const f = await fixture()
+  const prepared: (number | undefined)[] = []
+  const lost = Promise.withResolvers<void>()
+  const router = {
+    prepareRecorded: async ({ identity }) => {
+      prepared.push(identity.person?.attempt)
+      return undefined
+    },
+    observe: () => undefined,
+    idle: async () => undefined,
+  } satisfies UserTurnRouter
+  let sent = 0
+  const delivery = createClaudeRecordDelivery({
+    identity: new SessionIdentity(sessionId, "/tmp"),
+    runtime: () => f.runtime,
+    notifier: {
+      async notification({ content }) {
+        sent += 1
+        if (sent === 1) await lost.promise
+        else await f.row(`row-${sent}`, content)
+      },
+    },
+    router: () => router,
+    reply: async () => undefined,
+    stderr: () => undefined,
+  })
+  const first = delivery.enqueue(attemptOfPost(1), openDelivery)
+  await until("the first attempt to go to Claude Code", () => sent === 1)
+  const again = [2, 2].map((attempt) => delivery.enqueue(attemptOfPost(attempt), openDelivery))
+  lost.reject(new Error("the Legion inbox closed before it answered"))
+  await expect(first).rejects.toThrow("closed before it answered")
+  expect(await Promise.all(again)).toEqual([true, true])
+  expect(prepared).toEqual([1, 2])
+  expect(sent).toBe(2)
 })
 
 test("a Stop that withdraws a Retry at the bridge calls a first attempt that comes again not known", async () => {

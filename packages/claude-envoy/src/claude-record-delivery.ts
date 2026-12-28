@@ -933,6 +933,7 @@ export function createClaudeRecordDelivery(
         repeats(heldAs(other.identity, STILL_HELD), identity, runtime.now()),
       )
       const joined = earlier.some((other) => joins(other.identity, identity))
+      const waits = earlier.some((other) => !joins(other.identity, identity))
       const full =
         entry !== undefined &&
         [...people].filter((other) => other.recipient === recipient && other.open()).length >=
@@ -990,7 +991,10 @@ export function createClaudeRecordDelivery(
 
       const admitted = Promise.withResolvers<void>()
       const run = admitting.then(async (): Promise<RecordedOutcome> => {
-        if (!joined) await Promise.all(earlier.map((other) => other.settled))
+        if (waits) {
+          admitted.resolve()
+          await Promise.all(earlier.map((other) => other.settled))
+        }
         let prepared = joined ? undefined : await (ahead ?? prepare())
         for (;;) {
           await clearOfStops()
