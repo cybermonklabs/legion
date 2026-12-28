@@ -15,7 +15,6 @@ import (
 // stored frame and no key of another project stands in it. The bytes of a live document are closed: a mark in them says
 // who made a comment or a suggestion.
 var readerOpenValues = map[string]string{
-	"agent_tokens.projects":                            "the projects of a person's token; the login reads no row of it",
 	"architecture_snapshots.files":                     "the paths of a repository's architecture notes",
 	"artifact_version_forms.delta":                     "a document's changed text",
 	"artifact_version_forms.task_run_starts":           "where a document's tasks start",

@@ -474,6 +474,9 @@ func TestEveryColumnOfTheReadLoginIsJudged(t *testing.T) {
 	named := map[string]bool{}
 	for _, column := range columns {
 		stands[column.name()] = true
+		if _, open := readerOpenValues[column.name()]; open && !column.json() && column.Type != "bytea" {
+			t.Errorf("readerOpenValues names %s, which is of the type %s, so its name decides and not that list", column.name(), column.Type)
+		}
 		named[column.Column] = named[column.Column] || column.text() && (column.Closed || slices.Contains(rows, column.name()))
 	}
 	judged := map[string]bool{}
