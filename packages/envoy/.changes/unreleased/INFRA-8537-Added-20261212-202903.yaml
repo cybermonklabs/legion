@@ -11,11 +11,11 @@ body: |-
   the holder refused the message. The daemon family of `consumernames` takes
   `legion-go-<project>-kept` as a key, and `consumernames.DaemonDurables` lists it. The NATS auth
   service and a GCP hub therefore refuse the create, pull and acknowledgement of the consumer of that
-  fixed name to every user but a daemon, and its delete, pause and reset to all. They refuse no one its info, and
-  they do not cover the consumer of `consumer_names: fresh`, whose name ends in a random suffix. A
-  hub adds no such deny to a `permissions` user. The denies are part of a hub's rendered
-  configuration: at its next envoy-infra pin move a VM hub that sets `protectedConsumers` replaces
-  its VM once, and a clustered hub reloads its users.
+  fixed name to every user but a daemon, and its delete, pause and reset to all. These denies leave
+  out the consumer's info call, and they do not cover the consumer of `consumer_names: fresh`, whose
+  name ends in a random suffix. A hub adds no such deny to a `permissions` user. The denies are part
+  of a hub's rendered configuration: at its next envoy-infra pin move a VM hub whose configuration
+  they change replaces its VM once, and such a clustered hub reloads its users.
 time: 2026-12-12T20:29:03Z
 custom:
     Issue: pr9239

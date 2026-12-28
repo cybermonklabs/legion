@@ -103,9 +103,9 @@ const (
 // session that held the role and never confirmed the send, so that session may have it. Holder is a
 // different session for each reason, and "" where there was none or the writer names none: for
 // Expired the one that holds the role at the drop, which did not take the message; for DeliveryMode
-// the one that does not take the message's mode; for RecipientRefused the one that refused it.
-// KeyConflict and TooLarge do not read it. Mode and Unreadable belong to DeliveryMode: the mode the
-// message asked for, and that Envoy could not read it.
+// the one that Envoy did not send it to; for RecipientRefused the one that refused it. KeyConflict
+// and TooLarge do not read it. Mode and Unreadable belong to DeliveryMode: the mode the message
+// asked for, and that Envoy could not read it.
 type Drop struct {
 	Reason     Reason
 	Forwarded  bool
