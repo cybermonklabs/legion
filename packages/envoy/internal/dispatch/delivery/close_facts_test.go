@@ -122,7 +122,7 @@ func closeFactsMatchOneKeyReads(t *testing.T, ctx context.Context, q store.Query
 	if facts.RepoTooDeep || (repo == nil) != (facts.Repo == nil) || repo != nil && *repo != *facts.Repo {
 		t.Errorf("%s: the snapshot's repository = %v (too deep %t), want %v", view, facts.Repo, facts.RepoTooDeep, repo)
 	}
-	heads, err := attributor.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil)
+	heads, err := attributor.HeadsAttributedTo(ctx, q, issue, HeadAnswers{}, nil, nil)
 	if err != nil {
 		t.Fatalf("%s: HeadsAttributedTo: %v", view, err)
 	}
@@ -338,7 +338,7 @@ func TestReadCloseFactsAnswersEachKeyAsItsOneKeyReadDoes(t *testing.T) {
 		Edit:    &CloseBasisEdit{Links: &links},
 	}
 
-	snapshot, err := ReadCloseFacts(ctx, pool, issue, queries, HeadAnswers{})
+	snapshot, err := ReadCloseFacts(ctx, pool, issue, queries)
 	if err != nil {
 		t.Fatalf("ReadCloseFacts: %v", err)
 	}

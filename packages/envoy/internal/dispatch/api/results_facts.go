@@ -132,7 +132,6 @@ func (k closeKeySet) queries(edit *delivery.CloseBasisEdit) delivery.CloseFactQu
 
 type factTrace struct {
 	keys   closeKeySet
-	stores delivery.HeadAnswers
 	blocks []displaymodel.CheckBlock
 }
 
@@ -156,6 +155,7 @@ type liveFacts struct {
 	completionMark    uint64
 	answeredElsewhere map[[2]string]bool
 	eventsArrive      *bool
+	storedShared      bool
 	branchFetches     map[[3]string]*delivery.BranchComparison
 	fetched           map[[2]string]commitPullRead
 	request           *closeRequest
@@ -201,7 +201,7 @@ func (f *liveFacts) KeepFetched(ctx context.Context) {
 
 func (f *liveFacts) Heads(ctx context.Context, issue string) ([]delivery.AttributedHead, error) {
 	s := f.server
-	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, issue, f.answers, nil)
+	heads, err := s.deps.Attributor.HeadsAttributedTo(ctx, s.deps.Store.Pool, issue, f.answers, nil, nil)
 	if err == nil && f.gateHeads != nil {
 		heads, err = f.gateHeads.heads(ctx, s, issue, heads)
 	}
@@ -336,16 +336,9 @@ func (f *liveFacts) MergedPull(ctx context.Context, repo string, number int) (re
 		pulls, err := s.deps.Attributor.ReadPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), &f.messages, repo, number, now, f.answers)
 		f.answers.Add(pulls)
 		refreshErr = err
-		if f.trace != nil {
-			if pulls.Stamped() {
-				var stampErr error
-				pulls, stampErr = delivery.StampPullRequestHead(ctx, s.deps.Store.Pool, repo, number, now, f.trace.stores)
-				refreshErr = errors.Join(refreshErr, stampErr)
-			}
-			f.trace.stores.Add(pulls)
-		}
 	} else if f.requestOf(ctx).firstRefresh(mergeRowOf(repo, number)) {
 		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.resultsGitHub(), s.deps.Events, &f.messages, repo, number, now)
+		f.storedShared = true
 	}
 	if refreshErr != nil {
 		slog.Warn("dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number, "error", refreshErr)
@@ -591,8 +584,7 @@ func (f *liveFacts) discover(ctx context.Context, repo, sha, issue string, read 
 		}
 		return f.storeClaimed(ctx, nil, repo, sha, issue, now, read)
 	}
-	hold := s.commitPulls.Held(repo, sha, now)
-	switch hold {
+	switch s.commitPulls.Held(repo, sha, now) {
 	case delivery.CommitPullCompleted:
 		if !s.commitPulls.CompletedSince(repo, sha, now, f.completionMark) {
 			return commitDiscovery{}
@@ -601,7 +593,7 @@ func (f *liveFacts) discover(ctx context.Context, repo, sha, issue string, read 
 	case delivery.CommitPullFailed:
 		return commitDiscovery{failed: true}
 	}
-	return f.answerAlone(ctx, repo, sha, issue, now, read, hold == delivery.CommitPullUnheld)
+	return f.answerAlone(ctx, repo, sha, issue, now, read)
 }
 
 func (f *liveFacts) pullsOf(ctx context.Context, repo, sha string, now time.Time, read commitPullRead) (delivery.CommitPulls, error) {
@@ -633,6 +625,9 @@ func (f *liveFacts) storeClaimed(ctx, recordOn context.Context, repo, sha, issue
 		return commitDiscovery{cancelled: true}
 	}
 	written, storeErr := delivery.StoreCommitPulls(ctx, s.deps.Store.Pool, s.deps.Events, pulls)
+	if written > 0 {
+		f.storedShared = true
+	}
 	if storeErr != nil && ctx.Err() != nil {
 		claims.Release(repo, sha, claimed)
 		return commitDiscovery{cancelled: true}
@@ -710,15 +705,12 @@ func (f *liveFacts) recordAnswered(ctx, recordOn context.Context, repo, sha stri
 	}
 }
 
-func (f *liveFacts) answerAlone(ctx context.Context, repo, sha, issue string, now time.Time, read commitPullRead, unheld bool) commitDiscovery {
+func (f *liveFacts) answerAlone(ctx context.Context, repo, sha, issue string, now time.Time, read commitPullRead) commitDiscovery {
 	pulls, readErr := f.pullsOf(ctx, repo, sha, now, read)
 	if ctx.Err() != nil {
 		return commitDiscovery{cancelled: true}
 	}
 	f.answers.Add(pulls)
-	if unheld && f.trace != nil {
-		f.trace.stores.Add(pulls)
-	}
 	learned := len(pulls.Heads) > 0
 	if readErr != nil {
 		logFailedDiscovery(repo, sha, readErr)
@@ -801,8 +793,6 @@ type storedFacts struct {
 	copies     *closeCopies
 	server     *server
 	q          queryer
-	learned    delivery.HeadAnswers
-	carry      *delivery.BranchCarry
 	predicates map[delivery.CloseHeadQuery]delivery.CloseHeadFact
 	branches   map[delivery.CloseBranchQuery]delivery.CloseBranchFact
 	linked     map[string][]delivery.MergedPullRequest
@@ -866,26 +856,26 @@ func (f *storedFacts) KeepFetched(context.Context) {}
 
 func (f *storedFacts) Heads(_ context.Context, issue string) ([]delivery.AttributedHead, error) {
 	if !f.closingIssue(issue) {
-		return nil, nil
+		return nil, errCloseFactMissing
 	}
 	return slices.Clone(f.facts.Heads), nil
 }
 
 func (f *storedFacts) NewestHead(context.Context, string) (delivery.NewestHead, bool, error) {
 	f.misses.other = true
-	return delivery.NewestHead{}, false, nil
+	return delivery.NewestHead{}, false, errCloseFactMissing
 }
 
 func (f *storedFacts) Predicate(_ context.Context, repo, sha, issue string) predicateAnswer {
 	f.wanted.head(repo, sha)
 	if !f.closingIssue(issue) {
-		return predicateAnswer{}
+		return predicateAnswer{failed: true}
 	}
 	fact, held := f.predicates[delivery.CloseHeadQuery{Repo: strings.ToLower(repo), Commit: sha}]
 	switch {
 	case !held:
 		f.misses.keys.head(repo, sha)
-		return predicateAnswer{}
+		return predicateAnswer{failed: true}
 	case fact.Unattributed:
 		return predicateAnswer{failed: true}
 	case fact.Stored:
@@ -904,45 +894,33 @@ func (f *storedFacts) IssueRepository(_ context.Context, issue string) repositor
 
 func (f *storedFacts) OnBranch(_ context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	f.wanted.branch(repo, branch, sha)
-	if f.learned.MergedOnBranch(repo, branch, sha) {
-		return delivery.BranchCarries
-	}
 	fact, held := f.branches[delivery.CloseBranchQuery{Repo: strings.ToLower(repo), Branch: branch, Commit: sha}]
-	if held {
-		if answer := fact.Answer(f.now); answer != delivery.BranchUnknown {
-			return answer
-		}
-	}
-	if f.carry != nil {
-		if answer, asked := f.carry.Asked(repo, branch, sha); asked {
-			return answer
-		}
-	}
 	if !held {
 		f.misses.keys.branch(repo, branch, sha)
+		return delivery.BranchUnknown
 	}
-	return delivery.BranchUnknown
+	return fact.Answer(f.now)
 }
 
 func (f *storedFacts) PrefetchDefaultBranch(context.Context, displaymodel.CheckBlock, comparison) {}
 
 func (f *storedFacts) Merges(_ context.Context, issue string) ([]delivery.MergedPullRequest, error) {
 	if !f.closingIssue(issue) {
-		return nil, nil
+		return nil, errCloseFactMissing
 	}
 	return slices.Clone(f.facts.Merges), nil
 }
 
 func (f *storedFacts) MergesIn(_ context.Context, issue, repo string) ([]delivery.MergedPullRequest, error) {
 	if !f.closingIssue(issue) {
-		return nil, nil
+		return nil, errCloseFactMissing
 	}
 	return slices.Clone(f.linked[strings.ToLower(repo)]), nil
 }
 
 func (f *storedFacts) LinkedRepositories(_ context.Context, issue string) ([]linkedRepository, error) {
 	if !f.closingIssue(issue) {
-		return nil, nil
+		return nil, errCloseFactMissing
 	}
 	links := make([]linkedRepository, 0, len(f.facts.Linked))
 	for _, entry := range f.facts.Linked {
@@ -958,7 +936,7 @@ func (f *storedFacts) Landings(_ context.Context, repo, branch, merge string) ([
 	pulls, held := f.landings[[2]string{strings.ToLower(repo), branch}]
 	if !held {
 		f.misses.keys.landing(repo, branch, merge)
-		return nil, nil
+		return nil, errCloseFactMissing
 	}
 	return slices.Clone(pulls), nil
 }

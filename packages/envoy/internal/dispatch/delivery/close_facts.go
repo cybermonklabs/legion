@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -171,37 +170,22 @@ type CloseSnapshot struct {
 // of queries.Commits against each candidate merge commit where LandingHolds would ask its lookup,
 // are read with it, so a landing stored after the keys were chosen is answered in the same
 // snapshot, and a looked-up pair storage holds no answer for comes back answered as absent.
-// answers is laid on the stored rows as a writer reads the rows its own read stored (HeadAnswers):
-// a dry run passes the answers its read would have stored as a writer, and a close passes none.
-func ReadCloseFacts(ctx context.Context, q store.Queryer, issue string, queries CloseFactQueries, answers HeadAnswers) (CloseSnapshot, error) {
+func ReadCloseFacts(ctx context.Context, q store.Queryer, issue string, queries CloseFactQueries) (CloseSnapshot, error) {
 	keys := closeKeysOf(queries)
 	args := []any{issue, keys.headRepos, keys.headCommits, keys.branchRepos, keys.branches, keys.branchCommits,
 		keys.landingRepos, keys.landingBranches, keys.landingMerges, keys.mergedRepos, keys.mergedNumbers,
 		keys.holdRepos, keys.holdCommits, keys.holdMerges, keys.heldRepos, keys.heldCommits, keys.heldMerges,
 		keys.commits, int32(queries.Depth)}
+	query := closeFactsStoredQuery
 	if queries.Edit != nil {
 		links := []string{}
 		if queries.Edit.Links != nil {
 			links = *queries.Edit.Links
 		}
 		args = append(args, queries.Edit.NamesRepo, queries.Edit.Repo, queries.Edit.NamesParent, queries.Edit.Parent, queries.Edit.Links != nil, links)
+		query = closeFactsWithProposedQuery
 	}
-	answered := !answers.empty()
-	if answered {
-		args = append(args, answers.args()...)
-	}
-	var rows pgx.Rows
-	var err error
-	switch {
-	case answered && queries.Edit != nil:
-		rows, err = q.Query(ctx, closeFactsAnsweredWithProposedQuery, args...)
-	case answered:
-		rows, err = q.Query(ctx, closeFactsAnsweredQuery, args...)
-	case queries.Edit != nil:
-		rows, err = q.Query(ctx, closeFactsWithProposedQuery, args...)
-	default:
-		rows, err = q.Query(ctx, closeFactsStoredQuery, args...)
-	}
+	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return CloseSnapshot{}, fmt.Errorf("read the stored facts of %s's checks: %w", issue, err)
 	}
@@ -469,12 +453,6 @@ var closeFactsProposedTail = `,
 		from projected i ` + refs.IssueRepoJoin
 
 var (
-	closeFactsStoredAnswers   = answeredHeadsRelation(20, "")
-	closeFactsProposedAnswers = answeredHeadsRelation(26, "")
-
-	closeFactsStoredQuery               = closeFactsStoredHead + storedHeadsRelation + closeFactsStoredTail
-	closeFactsWithProposedQuery         = "(" + closeFactsStoredQuery + ")\nunion all\n(" + closeFactsProposedHead + storedHeadsRelation + closeFactsProposedTail + ")"
-	closeFactsAnsweredQuery             = closeFactsStoredHead + closeFactsStoredAnswers + closeFactsStoredTail
-	closeFactsAnsweredWithProposedQuery = "(" + closeFactsStoredHead + closeFactsProposedAnswers + closeFactsStoredTail + ")\nunion all\n(" +
-		closeFactsProposedHead + closeFactsProposedAnswers + closeFactsProposedTail + ")"
+	closeFactsStoredQuery       = closeFactsStoredHead + storedHeadsRelation + closeFactsStoredTail
+	closeFactsWithProposedQuery = "(" + closeFactsStoredQuery + ")\nunion all\n(" + closeFactsProposedHead + storedHeadsRelation + closeFactsProposedTail + ")"
 )

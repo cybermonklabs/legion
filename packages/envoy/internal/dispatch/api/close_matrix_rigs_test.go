@@ -1773,7 +1773,7 @@ func closeLinkedMergeWithoutHeadRig(t *testing.T, path closePath) closeRig {
 	rig.expect(t, map[string]string{"k1": model.PassStandsYes})
 	headsOf := func(t *testing.T) []delivery.AttributedHead {
 		t.Helper()
-		heads, err := rig.served.deps.Attributor.HeadsAttributedTo(t.Context(), rig.database.Pool, rig.issue, delivery.HeadAnswers{}, nil)
+		heads, err := rig.served.deps.Attributor.HeadsAttributedTo(t.Context(), rig.database.Pool, rig.issue, delivery.HeadAnswers{}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

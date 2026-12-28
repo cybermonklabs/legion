@@ -19,14 +19,15 @@ const closeCheckAttempts = 3
 
 func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
 	ctx = withCloseRequest(ctx)
-	for range closeCheckAttempts {
-		written, err := s.writeIssueWithRank(ctx, call)
-		if !errors.Is(err, errStaleCloseChecks) {
-			return written, err
-		}
-		call.closeRead = nil
-	}
-	return issueWriteResult{}, closeCheckInputsChanged(call.key)
+	var written issueWriteResult
+	err := s.closeWindows(ctx, []string{call.key}, map[string]*closeCheckRead{call.key: call.closeRead}, closeCheckAttempts,
+		func(ctx context.Context, _ string, read *closeCheckRead) error {
+			call.closeRead = read
+			var err error
+			written, err = s.writeIssueWithRank(ctx, call)
+			return err
+		})
+	return written, err
 }
 
 func (s *server) writeIssueWithRank(ctx context.Context, call issueWriteCall) (issueWriteResult, error) {
