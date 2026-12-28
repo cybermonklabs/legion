@@ -23,6 +23,12 @@ import (
 
 func newRouteServer(t *testing.T, rig *checkStatesRig) http.Handler {
 	t.Helper()
+	handler, _ := newRouteServerServed(t, rig)
+	return handler
+}
+
+func newRouteServerServed(t *testing.T, rig *checkStatesRig) (http.Handler, *server) {
+	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /repos/{owner}/{repo}/installation", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"id":77,"app_slug":"dispatch-test","permissions":{"contents":"read","pull_requests":"read","checks":"read"}}`)
@@ -69,7 +75,7 @@ func newRouteServer(t *testing.T, rig *checkStatesRig) http.Handler {
 	})
 	probeGitHubOf(t, served, "acme/widgets")
 	t.Cleanup(func() { requireNoCIReadOfGitHub(t, upstream, "the results route's reads") })
-	return handler
+	return handler, served
 }
 
 type routeGitHub struct {

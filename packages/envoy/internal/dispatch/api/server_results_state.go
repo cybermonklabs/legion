@@ -28,6 +28,9 @@ type serverResultsState struct {
 	checkStatesHooks       checkStatesHooks
 	resultsReads           chan struct{}
 	resultsReadsOnce       sync.Once
+	// namedBasisHeadsFault, where a test sets it, answers the read of the issue's heads that a named
+	// commit's basis takes (namedBasis) with its error, after that read.
+	namedBasisHeadsFault func() error
 }
 
 const resultsReadConcurrency = ciHeadReadConcurrency

@@ -599,14 +599,14 @@ func TestNewestPullRequestHeadTakesTheOpenOneElseTheMergedOne(t *testing.T) {
 	writeHead(909, newerMerged, "merged", issue)
 	writeHead(912, closed, "closed", issue)
 	writeHead(920, othersOpen, "open", other)
-	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", Number: 909, HeadSHA: newerMerged}) {
+	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", HeadRepo: "acme/widgets", Number: 909, HeadSHA: newerMerged}) {
 		t.Fatalf("NewestPullRequestHead(%s) with no open pull request = %+v, %v; want the merged #909 at %s",
 			issue, head, found, newerMerged)
 	}
 
 	writeHead(903, olderOpen, "open", issue)
 	writeHead(907, newerOpen, "open", issue)
-	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", Number: 907, HeadSHA: newerOpen}) {
+	if head, found := newest(issue); !found || head != (NewestHead{Repo: "acme/widgets", HeadRepo: "acme/widgets", Number: 907, HeadSHA: newerOpen}) {
 		t.Fatalf("NewestPullRequestHead(%s) = %+v, %v; want the open #907 at %s over the merged #909 and the closed #912",
 			issue, head, found, newerOpen)
 	}
@@ -2914,4 +2914,96 @@ func TestHeadIdentityAnswersEveryTableRow(t *testing.T) {
 		identityStored(identityFork, identityForkID, identityIssue), false, agree, recheckSameRow, forkSame(identityFork, identityIssue, identityFork, identityForkID))
 	recheck("same row judged again to another issue", live(identityFork, identityForkID, identityStored(identityFork, identityForkID, identityIssue), identityGitHubRead),
 		identityStored(identityFork, identityForkID, identityIssue), false, func(string, string) bool { return false }, recheckOvertaken, identityWant{})
+}
+
+func TestAHeadNamesEitherRepository(t *testing.T) {
+	t.Parallel()
+	parent := AttributedHead{Repo: "acme-upstream/widgets", HeadRepo: "acme/widgets", Number: 70, HeadSHA: "h1"}
+	own := AttributedHead{Repo: "acme/widgets", HeadRepo: "acme/widgets", Number: 5, HeadSHA: "h1"}
+	for _, tc := range []struct {
+		head AttributedHead
+		repo string
+		want bool
+	}{
+		{parent, "acme-upstream/widgets", true}, {parent, "ACME/Widgets", true}, {parent, "acme/third", false}, {parent, "", false},
+		{own, "acme/widgets", true}, {own, "acme-upstream/widgets", false},
+	} {
+		if got := tc.head.Names(tc.repo); got != tc.want {
+			t.Errorf("%+v.Names(%q) = %v, want %v", tc.head, tc.repo, got, tc.want)
+		}
+		if got := tc.head.Newest().Names(tc.repo); got != tc.want {
+			t.Errorf("%+v.Newest().Names(%q) = %v, want %v", tc.head, tc.repo, got, tc.want)
+		}
+	}
+	if newest := parent.Newest(); newest.Repo != parent.Repo || newest.HeadRepo != parent.HeadRepo || newest.Number != 70 || newest.HeadSHA != "h1" {
+		t.Errorf("%+v.Newest() = %+v, want both repositories, the number and the commit", parent, newest)
+	}
+	if scoped := parent.Newest().ScopedRepo("acme/widgets"); scoped != "acme/widgets" {
+		t.Errorf("ScopedRepo(acme/widgets) = %q, want the head's own spelling", scoped)
+	}
+	if scoped := parent.Newest().ScopedRepo("acme/third"); scoped != "acme/third" {
+		t.Errorf("ScopedRepo(acme/third) = %q, want the scope itself", scoped)
+	}
+}
+
+func TestTheCIRecordOfAHeadIsThePullRequestsWhereItHoldsAFact(t *testing.T) {
+	t.Parallel()
+	own := NewestHead{Repo: "acme/widgets", HeadRepo: "acme/widgets", Number: 5, HeadSHA: "h1"}
+	parent := NewestHead{Repo: "acme-upstream/widgets", HeadRepo: "acme/widgets", Number: 70, HeadSHA: "h1"}
+	calls := 0
+	if got := own.CIRecordRepo(func(string) (bool, error) { calls++; return false, nil }); got != own.Repo || calls != 0 {
+		t.Errorf("a head of its own repository reads %q after %d fact reads, want %q and none", got, calls, own.Repo)
+	}
+	for _, tc := range []struct {
+		name string
+		fact bool
+		err  error
+		want string
+	}{
+		{"a fact of the pull request's repository", true, nil, parent.Repo},
+		{"a failed read of it", false, errors.New("read failed"), parent.Repo},
+		{"no fact of it", false, nil, parent.HeadRepo},
+	} {
+		var asked []string
+		got := parent.CIRecordRepo(func(repo string) (bool, error) { asked = append(asked, repo); return tc.fact, tc.err })
+		if got != tc.want || fmt.Sprint(asked) != "["+parent.Repo+"]" {
+			t.Errorf("%s: CIRecordRepo = %q after asking %v, want %q after asking [%s]", tc.name, got, asked, tc.want, parent.Repo)
+		}
+	}
+}
+
+func TestCIHeadForChoosesAnApplyingCurrentHeadOfTheLowestNumber(t *testing.T) {
+	t.Parallel()
+	head := func(repo, headRepo string, number int) NewestHead {
+		return NewestHead{Repo: repo, HeadRepo: headRepo, Number: number, HeadSHA: "h1"}
+	}
+	fork5 := head("acme/widgets", "acme/widgets", 5)
+	parent70 := head("acme-upstream/widgets", "acme/widgets", 70)
+	third3 := head("acme/third", "acme/third", 3)
+	all := func(NewestHead) bool { return true }
+	for _, tc := range []struct {
+		name             string
+		heads            []NewestHead
+		scope            string
+		applies, current func(NewestHead) bool
+		want             string
+	}{
+		{"the lowest number", []NewestHead{parent70, fork5}, "", all, all, "acme/widgets#5"},
+		{"an applying head before a lower one it does not apply to", []NewestHead{fork5, parent70}, "", func(h NewestHead) bool { return h.Number == 70 }, all, "acme-upstream/widgets#70"},
+		{"a head in the scope before a lower one out of it", []NewestHead{third3, parent70}, "acme-upstream/widgets", all, all, "acme-upstream/widgets#70"},
+		{"a fork scope names the parent's pull request by its head", []NewestHead{third3, parent70}, "acme/widgets", all, all, "acme-upstream/widgets#70"},
+		{"a current head before a lower former one", []NewestHead{fork5, parent70}, "", all, func(h NewestHead) bool { return h.Number == 70 }, "acme-upstream/widgets#70"},
+		{"ties by repository in byte order", []NewestHead{head("b/x", "b/x", 5), head("a/x", "a/x", 5)}, "", all, all, "a/x#5"},
+		{"none applying", []NewestHead{fork5, parent70}, "", func(NewestHead) bool { return false }, all, ""},
+		{"none in scope", []NewestHead{fork5}, "acme/third", all, all, ""},
+	} {
+		got, found := CIHeadFor(tc.heads, tc.scope, tc.applies, tc.current)
+		answer := ""
+		if found {
+			answer = fmt.Sprintf("%s#%d", got.Repo, got.Number)
+		}
+		if answer != tc.want {
+			t.Errorf("%s: CIHeadFor = %q, want %q", tc.name, answer, tc.want)
+		}
+	}
 }

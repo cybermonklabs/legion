@@ -62,6 +62,7 @@ go_test(
         "lock_waits_test.go",
         "main_test.go",
         "owed_test.go",
+        "parent_head_lane_gap_test.go",
         "record_origin_test.go",
         "record_suites_test.go",
         "record_test.go",

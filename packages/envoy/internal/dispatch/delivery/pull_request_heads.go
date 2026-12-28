@@ -1150,6 +1150,7 @@ type AttributedHead struct {
 	EventAt         *time.Time
 	LinkedRepo      string
 	PullRepo        string
+	HeadRepo        string
 	MergedAt        *time.Time
 	AttributionRule int
 	MergeRank       int
@@ -1660,9 +1661,10 @@ func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]Attribute
 // repository of its head commit (the row's own, or for a parent's pull request the fork it was
 // learned through, read_via), the pull request's number and its head commit.
 type NewestHead struct {
-	Repo    string
-	Number  int
-	HeadSHA string
+	Repo     string
+	HeadRepo string
+	Number   int
+	HeadSHA  string
 }
 
 // NewestPullRequestHead is the head of the open pull request of the highest number attributed
@@ -3528,4 +3530,41 @@ func receivedAt(ctx context.Context) time.Time {
 		return at
 	}
 	return time.Now()
+}
+
+// Red stubs for the readers' tests (INFRA-3663): the names the readers' fix gives a parent's pull
+// request whose head is the fork's, with today's behaviour, where Repo is the commit's repository
+// and HeadRepo is not read. The fix replaces each.
+
+// CommitRepo is today's Repo.
+func (head AttributedHead) CommitRepo() string { return head.Repo }
+
+// Names is today's Repo alone.
+func (head AttributedHead) Names(repo string) bool { return strings.EqualFold(head.Repo, repo) }
+
+// Newest is head without its HeadRepo.
+func (head AttributedHead) Newest() NewestHead {
+	return NewestHead{Repo: head.Repo, Number: head.Number, HeadSHA: head.HeadSHA}
+}
+
+// CommitRepo is today's Repo.
+func (h NewestHead) CommitRepo() string { return h.Repo }
+
+// Names is today's Repo alone.
+func (h NewestHead) Names(repo string) bool { return strings.EqualFold(h.Repo, repo) }
+
+// CIRecordRepo is today's Repo, whatever record holds a fact.
+func (h NewestHead) CIRecordRepo(func(repo string) (bool, error)) string { return h.Repo }
+
+// ScopedRepo is today's scope as written.
+func (h NewestHead) ScopedRepo(scope string) string { return scope }
+
+// CIHeadFor is today's first head that applies, whatever its scope, number or currency.
+func CIHeadFor(heads []NewestHead, _ string, applies, _ func(NewestHead) bool) (NewestHead, bool) {
+	for _, head := range heads {
+		if applies(head) {
+			return head, true
+		}
+	}
+	return NewestHead{}, false
 }

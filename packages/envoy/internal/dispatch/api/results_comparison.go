@@ -536,7 +536,7 @@ func (c *comparisonReader) appliesTo(issueKey, repo, branch string) []string {
 	if checks, ok := c.applying[key]; ok {
 		return checks
 	}
-	checks := checkapply.ChecksForPR(c.docs[issueKey], repo, branch)
+	checks := checkapply.ChecksForPR(c.docs[issueKey], repo, "", branch, "")
 	c.applying[key] = checks
 	return checks
 }

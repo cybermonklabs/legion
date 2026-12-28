@@ -667,20 +667,20 @@ func TestALongCheckRunNameIsReadUnderItsRecordKey(t *testing.T) {
 }
 
 // The issue's pull requests at a head keep each open row, one for each row repository and number,
-// whichever order the rows come in: a parent's pull request that the read learned through a fork
-// (PullRepo) and the fork's own pull request of the same number at one commit are two rows, so the
-// open one stays open at the head, with the row repository a whole-read request names.
+// whichever order the rows come in: a parent's pull request whose head is the fork's (HeadRepo) and
+// the fork's own pull request of the same number at one commit are two rows, so the open one stays
+// open at the head, with the row repository a whole-read request names.
 func TestThePullRequestsAtAHeadKeepTheOpenRowOfANumberTwoRepositoriesShare(t *testing.T) {
 	t.Parallel()
 	sha := strings.Repeat("c", 40)
 	head := delivery.NewestHead{Repo: "acme/widgets", Number: 7, HeadSHA: sha}
-	parent := delivery.AttributedHead{Repo: "acme/widgets", PullRepo: "acme/upstream", Number: 7, HeadSHA: sha}
+	parent := delivery.AttributedHead{Repo: "acme/upstream", HeadRepo: "acme/widgets", Number: 7, HeadSHA: sha}
 	fork := delivery.AttributedHead{Repo: "acme/widgets", Number: 7, HeadSHA: sha, Open: true}
 	for _, rows := range [][]delivery.AttributedHead{{parent, fork}, {fork, parent}} {
 		pulls := ciPullsAt(head, rows)
-		if !slices.Equal(pulls.numbers, []int{7}) || len(pulls.open) != 1 || pulls.open[0].RowRepo() != "acme/widgets" {
+		if !slices.Equal(pulls.numbers, []int{7}) || len(pulls.open) != 1 || pulls.open[0].Repo != "acme/widgets" {
 			t.Fatalf("the pull requests at the head of rows %s then %s are numbers %v and open %+v; want #7 open on acme/widgets's row",
-				rows[0].RowRepo(), rows[1].RowRepo(), pulls.numbers, pulls.open)
+				rows[0].Repo, rows[1].Repo, pulls.numbers, pulls.open)
 		}
 	}
 }

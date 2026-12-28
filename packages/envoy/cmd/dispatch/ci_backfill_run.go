@@ -393,8 +393,12 @@ func laneAdmits(ctx context.Context, pool *store.Pool) (int64, error) {
 	return generation, nil
 }
 
+// stillHeldHeads is a red stub for the CI backfill's test (INFRA-3663): today's query, the open
+// rows by their own key.
+const stillHeldHeads = `select distinct lower(repo), head_sha from pull_request_heads where state = 'open'`
+
 func stillHeld(ctx context.Context, pool *store.Pool) (int, error) {
-	rows, err := pool.Query(ctx, `select distinct lower(repo), head_sha from pull_request_heads where state = 'open'`)
+	rows, err := pool.Query(ctx, stillHeldHeads)
 	if err != nil {
 		return 0, err
 	}
