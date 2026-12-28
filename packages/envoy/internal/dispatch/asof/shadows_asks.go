@@ -190,7 +190,7 @@ func followsAt(ids, commentOfThem, cut string) string {
 						or ev.type = 'ask.handed_back' and ev.actor->>'kind' = 'session')
 				union all
 				select c.ask_id::text, e.payload->'author'->>'id', true, e.id, e.created_at
-				from (select c.id::text as id, c.ask_id from public.comments c where ` + commentOfThem + `) c
+				from (select c.id::text as id, c.ask_id from public.comments c where ` + commentOfThem + ` offset 0) c
 				join (` + commentCreations(`array(select c.id::text from public.comments c where `+commentOfThem+`)`, cut) + `) e on e.payload->>'id' = c.id
 				where e.payload->'author'->>'kind' = 'session'
 				union all
