@@ -1,8 +1,6 @@
 package versions_test
 
 import (
-	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -20,22 +18,34 @@ func TestTaskRunStartsForIDsConsumesIDsOnce(t *testing.T) {
 		name    string
 		number  int
 		ids     []string
-		pending map[string]int
+		pending *map[string]int
 		want    map[string]int
 	}{
 		{
 			name:    "pending starts",
 			number:  4,
 			ids:     []string{"review", "new", "zero", "review"},
-			pending: map[string]int{"review": 1, "zero": 0, "removed": 2},
+			pending: new(map[string]int{"review": 1, "zero": 0, "removed": 2}),
 			want:    map[string]int{"review": 1, "new": 4, "zero": 4},
 		},
 		{
 			name:    "known empty pending",
 			number:  4,
 			ids:     []string{"review"},
-			pending: map[string]int{},
+			pending: new(map[string]int{}),
 			want:    map[string]int{"review": 4},
+		},
+		{
+			name:    "a pending version that stores no starts",
+			number:  4,
+			ids:     []string{"review"},
+			pending: new(map[string]int(nil)),
+		},
+		{
+			name:    "no IDs after a pending version that stores no starts",
+			number:  4,
+			pending: new(map[string]int(nil)),
+			want:    map[string]int{},
 		},
 		{
 			name:   "first version",
@@ -44,11 +54,11 @@ func TestTaskRunStartsForIDsConsumesIDsOnce(t *testing.T) {
 			want:   map[string]int{"review": 1},
 		},
 		{
-			name:    "first version with pending starts",
+			name:    "first version beside pending starts",
 			number:  1,
 			ids:     []string{"review"},
-			pending: map[string]int{"review": 7},
-			want:    map[string]int{"review": 7},
+			pending: new(map[string]int{"review": 7}),
+			want:    map[string]int{"review": 1},
 		},
 		{
 			name:   "no IDs",
@@ -57,7 +67,10 @@ func TestTaskRunStartsForIDsConsumesIDsOnce(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			before := maps.Clone(test.pending)
+			var before map[string]int
+			if test.pending != nil {
+				before = maps.Clone(*test.pending)
+			}
 			iterations, yielded := 0, 0
 			ids := func(yield func(string) bool) {
 				iterations++
@@ -72,8 +85,8 @@ func TestTaskRunStartsForIDsConsumesIDsOnce(t *testing.T) {
 				}
 			}
 			starts, err := versions.TaskRunStartsForIDs(t.Context(), nil, "", test.number, ids, test.pending)
-			if err != nil || starts == nil || !maps.Equal(starts, test.want) {
-				t.Fatalf("starts = %v, error %v; want nonnil %v", starts, err, test.want)
+			if err != nil || (starts == nil) != (test.want == nil) || !maps.Equal(starts, test.want) {
+				t.Fatalf("starts = %v (nil %t), error %v; want %v (nil %t)", starts, starts == nil, err, test.want, test.want == nil)
 			}
 			if iterations != 1 || yielded != len(test.ids) {
 				t.Errorf("consumed task IDs %d times, yielding %d IDs; want once and %d IDs", iterations, yielded, len(test.ids))
@@ -81,8 +94,8 @@ func TestTaskRunStartsForIDsConsumesIDsOnce(t *testing.T) {
 			for id := range starts {
 				starts[id] = -1
 			}
-			if !maps.Equal(test.pending, before) {
-				t.Errorf("pending starts changed to %v, want %v", test.pending, before)
+			if test.pending != nil && !maps.Equal(*test.pending, before) {
+				t.Errorf("pending starts changed to %v, want %v", *test.pending, before)
 			}
 		})
 	}
@@ -101,7 +114,7 @@ func TestTaskRunStartsForIDsContinuesQueuedVersions(t *testing.T) {
 		{4, []string{"review"}, map[string]int{"review": 4}},
 		{5, []string{"review", "added"}, map[string]int{"review": 4, "added": 5}},
 	} {
-		starts, err := versions.TaskRunStartsForIDs(t.Context(), nil, "", test.number, slices.Values(test.ids), pending)
+		starts, err := versions.TaskRunStartsForIDs(t.Context(), nil, "", test.number, slices.Values(test.ids), &pending)
 		if err != nil || starts == nil || !maps.Equal(starts, test.want) {
 			t.Fatalf("queued version %d starts = %v, error %v; want nonnil %v", test.number, starts, err, test.want)
 		}
@@ -123,18 +136,19 @@ func TestTaskRunStartsForIDsReadsStoredPredecessor(t *testing.T) {
 		missingForm    bool
 		fileVersion    bool
 		wantReview     int
+		wantNone       bool
 		wantStatements int
 	}{
 		{name: "stored starts", text: task, stored: `{"review": 1, "removed": 1}`, wantReview: 1, wantStatements: 1},
 		{name: "stored zero starts", text: task, stored: `{"review": 0}`, wantReview: 3, wantStatements: 1},
 		{name: "stored empty starts", text: task, stored: `{}`, wantReview: 3, wantStatements: 1},
-		{name: "missing starts", text: task, wantReview: 1, wantStatements: 2},
-		{name: "missing form", text: task, missingForm: true, wantReview: 1, wantStatements: 2},
+		{name: "missing starts", text: task, wantNone: true, wantStatements: 1},
+		{name: "missing form", text: task, missingForm: true, wantNone: true, wantStatements: 1},
 		{name: "missing predecessor", missingVersion: true, wantReview: 3, wantStatements: 1},
 		{name: "file predecessor", fileVersion: true, wantReview: 3, wantStatements: 1},
-		{name: "unreadable schema", text: task, schemaVersion: pmdoc.SchemaVersion() + 1, wantReview: 3, wantStatements: 2},
-		{name: "deleted task", text: "No tasks.\n", wantReview: 3, wantStatements: 2},
-		{name: "unreadable predecessor", text: ":::unknown\nplan_task\n:::\n", wantReview: 3, wantStatements: 2},
+		{name: "unreadable schema", text: task, schemaVersion: pmdoc.SchemaVersion() + 1, wantNone: true, wantStatements: 1},
+		{name: "deleted task", text: "No tasks.\n", wantNone: true, wantStatements: 1},
+		{name: "unreadable predecessor", text: ":::unknown\nplan_task\n:::\n", wantNone: true, wantStatements: 1},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			document := seedDocument(t, db, "RUN", "RUN-1", 1, test.name)
@@ -175,8 +189,11 @@ func TestTaskRunStartsForIDsReadsStoredPredecessor(t *testing.T) {
 			}
 			starts, err := versions.TaskRunStartsForIDs(ctx, q, document, 3, ids, nil)
 			want := map[string]int{"review": test.wantReview, "new": 3}
-			if err != nil || starts == nil || !maps.Equal(starts, want) {
-				t.Fatalf("starts = %v, error %v; want nonnil %v", starts, err, want)
+			if test.wantNone {
+				want = nil
+			}
+			if err != nil || (starts == nil) != (want == nil) || !maps.Equal(starts, want) {
+				t.Fatalf("starts = %v (nil %t), error %v; want %v (nil %t): a predecessor with text that stores no starts leaves none", starts, starts == nil, err, want, want == nil)
 			}
 			if iterations != 1 {
 				t.Errorf("consumed task IDs %d times, want once", iterations)
@@ -190,35 +207,16 @@ func TestTaskRunStartsForIDsReadsStoredPredecessor(t *testing.T) {
 
 func TestTaskRunStartsForIDsReturnsReadErrors(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
 	db := storetest.Open(t)
-	t.Run("predecessor read", func(t *testing.T) {
-		starts, err := versions.TaskRunStartsForIDs(ctx, db.Pool, "not-a-uuid", 2, slices.Values([]string{"review"}), nil)
-		if starts != nil || !store.ReadSQLState(err).Is("22P02") {
-			t.Fatalf("starts = %v, error %v; want nil starts and SQLSTATE 22P02", starts, err)
-		}
-	})
-	t.Run("legacy reconstruction", func(t *testing.T) {
-		document := seedDocument(t, db, "RUN", "RUN-1", 1, "corrupt-plan")
-		const task = ":::plan_task{#review steps=\"tester\"}\nReview the change.\n:::\n"
-		insertWholeVersion(t, db, document, 1, task, 1)
-		insertWholeVersion(t, db, document, 2, task, 1)
-		wrong := sha256.Sum256([]byte("wrong\n"))
-		delta, err := json.Marshal([]string{task})
-		if err != nil {
-			t.Fatal(err)
-		}
-		plantDelta(t, db, document, 1, 2, string(delta), wrong[:], len(task))
-		starts, err := versions.TaskRunStartsForIDs(ctx, db.Pool, document, 3, slices.Values([]string{"review"}), nil)
-		if starts != nil || !store.ReadSQLState(err).Is("XX001") {
-			t.Fatalf("starts = %v, error %v; want nil starts and SQLSTATE XX001", starts, err)
-		}
-	})
+	starts, err := versions.TaskRunStartsForIDs(t.Context(), db.Pool, "not-a-uuid", 2, slices.Values([]string{"review"}), nil)
+	if starts != nil || !store.ReadSQLState(err).Is("22P02") {
+		t.Fatalf("starts = %v, error %v; want nil starts and SQLSTATE 22P02", starts, err)
+	}
 }
 
 func TestTaskRunStartsForWriteExtractsBeforePending(t *testing.T) {
 	t.Parallel()
-	for _, pending := range []map[string]int{nil, {}, {"review": 1}} {
+	for _, pending := range []*map[string]int{nil, new(map[string]int(nil)), new(map[string]int{}), new(map[string]int{"review": 1})} {
 		starts, err := versions.TaskRunStartsForWrite(t.Context(), nil, "", 2, ":::unknown\nplan_task\n:::\n", pending)
 		if starts != nil || !errors.Is(err, pmdoc.ErrSchema) {
 			t.Errorf("pending %v: starts = %v, error %v; want nil starts and the stored-reader refusal", pending, starts, err)

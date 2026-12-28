@@ -1464,36 +1464,6 @@ func artifactVersionRead(t *testing.T, handler http.Handler, artifactID string, 
 	}
 }
 
-const documentSettleReach = docs.DefaultSettle
-
-type settleReading[T any] struct {
-	Read  T
-	Ahead [][]time.Duration
-}
-
-func awaitSettledOn[T any](t *testing.T, what string, read func() (T, bool), clocks ...*clocktest.Fake) T {
-	t.Helper()
-	last := testwait.Until(t, what+", with no settlement left within reach on the document services' clocks", func() (settleReading[T], bool) {
-		value, holds := read()
-		reading := settleReading[T]{Read: value, Ahead: make([][]time.Duration, len(clocks))}
-		moved := false
-		for index, settles := range clocks {
-			_, moves := settles.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
-				for _, at := range armed {
-					reading.Ahead[index] = append(reading.Ahead[index], at.Sub(now))
-				}
-				if len(armed) == 0 || armed[0].Sub(now) > documentSettleReach {
-					return time.Time{}, false
-				}
-				return armed[0], true
-			})
-			moved = moved || moves
-		}
-		return reading, holds && !moved
-	})
-	return last.Read
-}
-
 func settleArmed(t *testing.T, what string, clocks ...*clocktest.Fake) {
 	t.Helper()
 	awaitSettledOn(t, what, func() (struct{}, bool) { return struct{}{}, true }, clocks...)
