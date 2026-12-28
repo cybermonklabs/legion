@@ -205,6 +205,8 @@ answers without `needs_change` (a Dispatch older than the command), or when thei
 is lost. A spec command exits 2 on a usage error, such as flags it refused before any request,
 and on a session or configuration it cannot use. For that session or configuration, the refusal goes
 to standard error alone, so standard output stays empty. An unknown command exits 2 too.
+`dispatch whoami` and `dispatch read --message` without a host and without `DISPATCH_SESSION_ID`
+are the exception: they print that refusal on standard output and exit 1.
 The commands that no spec defines exit by rules of their own,
 which each one's help gives. `dispatch proxy` exits with the status of the command it runs. It
 exits 127 for a command that does not exist, 126 for a command that cannot run, 128 plus the
@@ -463,11 +465,10 @@ reaches you as a follower, an author or the issue's route arrives once.
 When an issue has no route and no session holds its claim, a person's comment on it, and its edit,
 reach every session that wrote the issue's spec, by the same mention rule.
 
-Two exceptions. When a mention's receipt times out, or its send is stranded for over a minute,
-Dispatch records it as failed though it may have reached you, so the comment can arrive twice:
-once as the mention and once directly. Treat the second copy as the same comment. And while a new
-comment waits on its mention's send, its edit, resolution or reopening is not held back, so it can
-reach you before the comment itself; that is not a bug, and the comment follows.
+One exception. When a mention's receipt times out, Dispatch records it as failed though it may have
+reached you, so the comment can arrive twice: once as the mention and once directly. Treat the
+second copy as the same comment. While a new comment waits until its mention has arrived or failed,
+its edit, resolution or reopening waits behind it.
 
 Do not act again on a comment or message ID that you have acted on, unless its edit time is later or its attempt number is higher.
 A higher number means a new request for the same post, as **Retry** sends.
@@ -706,6 +707,9 @@ Reads, including the `dispatch delivery-rank` and `dispatch next-issue` POSTs, t
 Each is sent again after `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
 passes, at most three sends within the command's deadline.
+A `GET` or a delivery-rank `POST` that gets no answer goes out once more, on a new connection: after 10 s without
+progress, while the first request goes on, or at once when its connection breaks. The first whole answer
+counts, and a read gets this one repeat however often it is sent.
 Otherwise each goes again only where Dispatch did nothing with it: once more after Dispatch calls the token it presented dead, and on an
 old build's "no route" during a rolling release.
 Such a `PUT` or `DELETE` may or may not have taken effect too when it failed in transport after it went out, its answer's body
@@ -718,8 +722,8 @@ The read-only delivery-rank POSTs return 5xx and 408 refusals without possible-w
 `dispatch api`'s request, a write too, carries no key either: it is sent again after
 `429 OVERLOADED` or `429 EDIT_QUEUE_FULL`, which Dispatch answers before the request runs, and a
 `GET` also after `503 DATABASE_BUSY` or `503 REQUEST_TIMEOUT`, once the answer's `Retry-After`
-passes, at most three sends within the command's deadline, and otherwise once more only after
-Dispatch calls the token it presented dead.
+passes, at most three sends within the command's deadline, and once more after Dispatch calls the
+token it presented dead. A `GET` that gets no answer also goes out once more, as every read does.
 Its write (any method but `GET`) may or may not have taken effect too when it failed in transport after it went out, its answer's body broke off after
 the status came, the command's deadline ended it in flight or it got Dispatch's own 5xx other than
 `503 BROKER_UNAVAILABLE`, `503 PROOF_STORE_UNAVAILABLE`, `503 CHECK_STATES_UNSETTLED` and `503 TRANSACTION_TIMEOUT`, and the

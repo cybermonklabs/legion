@@ -15,7 +15,8 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Do not roll Dispatch back past `91be99d7ce57`; fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v51.5.9`, the deployment's rollback floor, except to finish the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)); fix forward instead.
+It is the first release that runs none of the ten one-time fills.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
 
@@ -29,9 +30,6 @@ It must be a person's own Send or Aside, not one an agent wrote for them, on no 
 Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messages.go`, enforced in `api/relay_message_intent.go`), because queuing it would change a stopped session's model at an unknown later time.
 
 - One `worker` process publishes the events outbox at a time, and another takes over once its hold lapses or is released.
-  One that is killed is replaced once its hold lapses, six seconds after its last renewal;
-  one whose NATS stays down for three seconds, or whose failed sends meet a connection that does not answer a probe, or whose expiry pass finds by a probe a connection that does not answer (a probe made two seconds after the last one that answered, or as the pass ends when the pass reports a failure or ran two seconds or longer), or whose handover of a kept copy, in a scan batch or the fallback pass, fails a read or its forward and finds by a probe a connection that does not answer, with no failed send needed for either, releases the hold too.
-  One that finds its hold lost releases it as well, which stops its renewal and deletes the row only while the row still names it.
   An outbox publish can repeat if its holder dies after NATS acknowledges it but before Postgres records it.
   JetStream's message-id deduplication lasts only `DeliveryDuplicateWindow`; it is not an exactly-once guarantee across crashes or ledger loss.
   A role claim's drain can run before an outbox keep reaches the lane; an edge claim starts no drain, so the copy can wait for a later handover while the holder receives newer events.
@@ -52,7 +50,7 @@ Dispatch sends that shape with `connected_only` (`isSessionSwitch` in `api/messa
 - <a id="github-proxy-memory"></a>Each process keeps its own GitHub proxy cache, so two processes can answer the same read differently for a while.
   Treat a repository's installation as a refreshable cache entry, because moving the App to another installation must not leave a process using the old installation indefinitely.
   Judge the shared route roster's expiry by the database's clock, so that processes whose host clocks differ agree on whether a stored answer is fresh.
-  Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized.
+  Session cookies, the sign-in state and the merge-group cancel worker's claims are judged by each host's own clock, so keep the hosts' clocks synchronized: the item on the database's clock below does not cover these three.
 
 - Times that one process writes and another compares come from the database's clock, never a host's:
   an issue's `claimed_at`, an ask's answer time (the answer route's and a carried approval's, the `created_at` of the `ask.answered` event beside it) and the "snooze must be in the future" check, as the delivery claims' lease, the route roster's age and the GitHub rate limits are.
@@ -125,8 +123,6 @@ Increase database capacity before starting processes whose combined connection d
 Use direct PostgreSQL connections rather than a transaction-mode pooler.
 A lease that a loop holds for a pass (`duty.Exclusive`) is a session-level advisory lock tied to one backend, while [transaction pooling](https://www.pgbouncer.org/features.html) can assign the next transaction to another backend and does not support session advisory locks or `LISTEN`.
 
-A test process given `DISPATCH_TEST_POOL_BUDGET`, which a real deployment's start refuses, opens no more connections than that budget, each pool scaled toward the smallest size that still serves its callers (`store.ScaledPoolSizes`), so that the processes a test suite starts fit a test server smaller than production's sizes need (`cmd/dispatch/connection_ceiling_test.go`).
-
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 that retires reused HTTP connections, so new processes receive traffic.
 `maxConnAge` redistributes load rather than draining shutdown: Go's HTTP server disables keepalive reuse when `Shutdown` begins.
@@ -147,9 +143,7 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   Some routes refuse one instead, such as a delegated token's write and `POST /projects/{key}/results`.
   A member whose loss changes the requested action needs a new route unless an exception below makes ignoring it safe: an older build can ignore an undeclared member and act without its guard.
   A task attestation naming a pull request uses `PUT /issues/{key}/pull-request-attestations/{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}` on either API version, so a build without that route refuses it instead of storing it under no pull request.
-  Once a writer uses the named route, do not roll Dispatch back to a build without it: that build cannot read named evidence or keep the runs that revoke earlier passes.
   A Dispatch that serves numeric task sizes requires every consuming daemon to include `43928698342277ea5c06069c2241f43becdad700` or a later compatible build: the earlier decoder accepts only JSON strings, so a number fails its plan read.
-  Roll Dispatch back no earlier than `legion-envoy-v40.3.0` while stored tasks have sizes: that release reads the plain minute count, whereas `legion-envoy-v37.0.0` requires an `h` or `m` suffix.
 
 - An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
@@ -185,7 +179,6 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
   - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
     Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
-    Rolling the image back does not require that down file: an older manifest filters out elements it cannot read, but a document holding one still needs a compatible build.
 
   - Keep an element readable while stored documents may hold it.
     A replacement or rebuild of a document refused as `DOC_NEWER_CONTENT` is refused too, because this build cannot read all of it: serve it with a compatible build.
@@ -199,19 +192,18 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
   In production, a revoked socket attempts a `4412` (`DOC_ADMISSION_REVOKED`) close, waiting at most one second for the frame in flight; if the close frame cannot be written in that time, the peer receives none and reports `1006`.
   The provider reconnects on either code and syncs again, so that second bounds the close-frame attempt, not how long a slow peer takes to receive queued bytes or finish syncing.
 
-- **Stored documents: the test of a revoked slow page.**
-  A page that connects with a 4096-byte `SO_RCVBUF` keeps that small receive window for good, because no later `SetReadBuffer` reopens it.
-  So measure the revoke on the server, not by the time a stalled peer finishes draining its TCP receive window: the latter depends on the host's TCP pacing, a few kilobytes for each zero-window probe and about 200 ms between probes on a loaded runner.
-  Do the test's database work before waiting for a stalled write, and hold that write from returning until the page reads (`serverSocket.holdReturn`): a stalled write can return while the page's kernel still takes bytes, and the revoke would then find no frame in flight.
-  Judge which frames came after the revoke by the connection's own frame count, not by write times, so that the order of the revoke and the frames decides.
-  Give the close frame the test's give-up (`CloseFrameTimeout`) instead of production's one second, because a loaded runner can take longer than that to drain the stalled frame, and the page would then read `1006`.
+- **Stored documents: the two tests of a revoked slow page.**
+  The page of `TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole` connects with a 4096-byte `SO_RCVBUF` and keeps that small receive window for good, because no later `SetReadBuffer` reopens it.
+  So that test measures the revoke on the server, not by the time a stalled peer finishes draining its TCP receive window: the latter depends on the host's TCP pacing, a few kilobytes for each zero-window probe and about 200 ms between probes on a loaded runner.
+  It judges which frames came after the revoke by the connection's own frame count, not by write times, so that the order of the revoke and the frames decides.
+  `TestARevokeWaitsForTheMessageTheServerHasInFlight` does its database work before it waits for a stalled write, and holds that write from returning until just before the page reads (`serverSocket.holdReturn`): a stalled write can return while the page's kernel still takes bytes, and the revoke would then find no frame in flight.
+  It gives the close frame the test's give-up (`CloseFrameTimeout`) instead of production's one second, because a loaded runner can take longer than that to drain the stalled frame, and the page would then read `1006`.
 
 - **Stored documents: ygo's encoding.**
   Deploy an encoding-changing ygo upgrade with no incompatible server running: once the new writer starts, a server that cannot decode its updates is already too old for reader-first staging to protect it.
   A two-build test of already deployed encodings does not prove that upgrade safe.
 
 - **Stored versions.**
-  Once any build has written a version as a delta row, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it.
   Read version text only through `internal/dispatch/versions`: a delta row holds no `markdown`.
   Put each new compatibility registration in a table of its own without a foreign key to `server_processes`, as version forms and rank lock order are, because a new column or such a key would lock the registry and wait for heartbeats.
   Keep version-form metadata separate from `artifact_versions` to avoid an `ALTER TABLE` lock that queues behind older readers; a foreign key would also lock that existing table.
@@ -237,10 +229,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 - **SQL.**
   The previous build must keep reading and writing the migrated schema: spread a change over releases by the [store rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases).
 
-- Before a rollback to a build that predates migration `20261202072449_search_text_versions_spec`, first start a process of the target build, whose registration at 0 holds the keyword fill's narrowing pass, or stop every process.
-  Then run `envoy-dispatch keyword-versions-restore`, which writes every narrowed version whole again and deletes every mark, and roll back only once it reports none left: exit 0 and `failed=0`.
-  Starting the target process or stopping the fleet first prevents a serving newer fill from narrowing the restored rows again.
-  Keep the target process up until the last newer process has stopped.
+- `envoy-dispatch keyword-versions-restore` writes the narrowed versions whole again and deletes their marks.
+  Every version is whole only once it exits 0 with `failed=0`: a version that it cannot write keeps its narrowed vector and its mark, and the run exits 1.
+  Stop every process that serves before you run it: beside one it writes nothing and exits 1, since that process's pass would narrow the restored rows again.
 
 - **Owner locks.**
   Both builds must take the same owner lock before reading an issue, document or project for a write, so each decides from the other's committed changes.
@@ -265,13 +256,13 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Operator commands.**
   Run subcommands from an image at or above the rollback floor: they do not register, so fleet admission cannot exclude an unsafe operator binary.
+  The one exception is `legion-envoy-v51.1.1`, whose own `migrate` runs while that release finishes the one-time fills of an older database ([Migrations](/legion/dispatch/running-dispatch/#migrations)).
   A deployment step also needs an image that implements the subcommand; an older image exits 2 rather than serving.
   Run `census` with `--store` for the [graph-store census](/legion/dispatch/server/store-census/); its no-flag form exits 2 and is not a migration check.
   Run a file move only after the server rollout completes; `replaceUnderHold` lets an apply finish before that, so it cannot establish this ordering.
   A restore that turns the bucket off instead runs with every server stopped ([Moving uploaded files to the bucket](/legion/dispatch/server/moving-uploaded-files/)).
   Do not infer a file-backfill Job's completion from an apply returning when that Job carries `pulumi.com/skipAwait=true`.
 
-Use the commit pin rather than a movable release tag for the first-rollout compatibility build.
 In a same-source comparison, keep the control server unstamped: if both servers register the same commit, neither exercises paths that distinguish builds.
 For native two-build evidence, join each ordinary current consumption record to its build receipt by run, component, path and SHA-256, compare the receipt's commit with the commit checked out for the run, and reject a receipt with nonempty tree status.
 A receipt with `declared` set carries no tree status: trust it only from a Bazel target, whose key holds the sources that the build was made from.

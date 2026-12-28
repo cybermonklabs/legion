@@ -127,6 +127,9 @@ type recorder struct {
 	flushed                                          bool
 	cut                                              CutSource
 	timing                                           Timing
+	commit                                           string
+	priorities                                       prioritiesLabels
+	prioritiesLastWrite                              time.Time
 	clock                                            clock.Clock
 	start                                            time.Time
 	stream                                           streamFacts
@@ -449,8 +452,15 @@ func (rec *recorder) sending() {
 }
 
 func (rec *recorder) sent() {
-	if rec.observer != nil && !rec.observed {
-		rec.lastWrite = rec.clock.Now()
+	if rec.observer == nil || (rec.observed && rec.priorities.api == 0) {
+		return
+	}
+	now := rec.clock.Now()
+	if !rec.observed {
+		rec.lastWrite = now
+	}
+	if rec.priorities.api != 0 {
+		rec.prioritiesLastWrite = now
 	}
 }
 
@@ -541,6 +551,19 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc, sh
 
 const bufferBeforeChunkingSize = 2048
 
+type commitKey struct{}
+
+// WithCommit sets the serving build on the server's base context, so carrying it costs no
+// per-request allocation. Unstamped builds use an empty commit.
+func WithCommit(ctx context.Context, commit string) context.Context {
+	return context.WithValue(ctx, commitKey{}, commit)
+}
+
+func commitOf(ctx context.Context) string {
+	commit, _ := ctx.Value(commitKey{}).(string)
+	return commit
+}
+
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock, logger *slog.Logger, shares *Shares) {
 	start := clk.Now()
 	rec := &recorder{
@@ -553,6 +576,7 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		clock:          clk,
 		start:          start,
 		logger:         logger,
+		commit:         commitOf(r.Context()),
 	}
 	if observer := observerOf(r.Context()); observer != nil {
 		rec.observer, rec.method = observer, r.Method
@@ -579,6 +603,15 @@ func serveLogged(w http.ResponseWriter, r *http.Request, route string, address f
 		rec.stream.end = StreamEndWrite
 	}
 	panic(http.ErrAbortHandler)
+}
+
+// NotePrioritiesForm labels a read before it can fail, so failures keep the form they tried.
+// Call it on the handler's goroutine before any response write.
+func NotePrioritiesForm(ctx context.Context, api prioritiesAPI, form PrioritiesForm) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.priorities = prioritiesLabels{api, form}
+		rec.prioritiesLastWrite = time.Time{}
+	}
 }
 
 func Note(ctx context.Context, kind, id string) {
@@ -1236,7 +1269,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 	if status < http.StatusInternalServerError {
 		return
 	}
-	kind, id, credential, enclosing := KindAnonymous, "", "", ""
+	kind, id, credential, enclosing, commit := KindAnonymous, "", "", "", ""
 	logger := slog.Default()
 	if rec, _ := r.Context().Value(callerKey{}).(*recorder); rec != nil {
 		if errors.Is(rec.request.Err(), context.Canceled) {
@@ -1245,7 +1278,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		rec.mu.Lock()
 		kind, id, credential = rec.caller.lineFields()
 		rec.mu.Unlock()
-		enclosing = rec.route
+		enclosing, commit = rec.route, rec.commit
 		logger = rec.log()
 	}
 	attrs := []any{
@@ -1261,6 +1294,7 @@ func Member(r *http.Request, route, path string, status int, elapsed time.Durati
 		fieldStatus, status,
 		fieldElapsedMS, elapsed.Milliseconds(),
 		fieldBytesWritten, written,
+		fieldCommit, commit,
 		fieldMemberOf, enclosing,
 	}
 	if credential != "" {
@@ -1303,6 +1337,8 @@ const (
 	fieldRosterWaitMS = "roster_wait_ms"
 
 	fieldGitHubCalls = "github_calls"
+
+	fieldCommit = "commit"
 
 	fieldReadShape = "read_shape"
 
@@ -1407,6 +1443,13 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		}
 		rec.observer.observe(rec.method, rec.route, observed, observedEnd.Sub(rec.start))
 	}
+	if rec.observer != nil && rec.priorities.api != 0 {
+		observed := status
+		if aborted {
+			observed = http.StatusInternalServerError
+		}
+		rec.observer.observePriorities(observed, cmp.Or(rec.prioritiesLastWrite, returned).Sub(rec.start), rec.priorities)
+	}
 	database := time.Duration(rec.timing.database.Load()).Milliseconds()
 	lineKind, lineID, lineCredential := caller.lineFields()
 	attrs := []any{
@@ -1427,6 +1470,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 		fieldDatabaseWaitMS, time.Duration(rec.timing.poolWait.Load()).Milliseconds(),
 		fieldRosterWaitMS, time.Duration(rec.timing.rosterWait.Load()).Milliseconds(),
 		fieldGitHubCalls, rec.timing.githubCalls.Load(),
+		fieldCommit, rec.commit,
 	}
 	if readShape != "" {
 		attrs = append(attrs, fieldReadShape, readShape)

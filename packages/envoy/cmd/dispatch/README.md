@@ -10,7 +10,7 @@ go build -o envoy-dispatch ./cmd/dispatch
 ./envoy-dispatch settings
 ```
 
-`bun run dispatch:local` starts a disposable local instance, and empties its database first.
+`bun run dispatch:local` starts a disposable local instance, then empties its database and fills it.
 [Running locally](../../../../docs/site/src/content/docs/dispatch/server/running-locally.md) says which database that is, and how to keep your data between runs.
 Run it from the repository root:
 

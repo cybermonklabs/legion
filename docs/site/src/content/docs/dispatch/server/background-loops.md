@@ -150,7 +150,7 @@ The reconcile checks such a row again only after a write changes it.
 
 A live hold on the delivery durable does not prove that pushes arrive, because its holder can be cut off from NATS.
 So the architecture import still reads a source again once `syncCover` has passed since its last sync, if that sync succeeded.
-While an intake holds the durable, it leaves a source whose notes were refused until a push marks it or a person syncs it.
+While an intake holds the durable, the import leaves a source whose notes were refused until a push marks it or a person syncs it.
 Where no live intake holds the durable, no push reaches the importer, so every pass reads each enabled source.
 The intake hands back a push that it could not pass to the importer, because the source could otherwise stay unread for that long, or, where its notes were refused, until its next push.
 
