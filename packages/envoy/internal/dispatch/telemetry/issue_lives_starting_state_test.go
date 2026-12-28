@@ -1,7 +1,6 @@
 package telemetry_test
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -146,7 +145,7 @@ func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 	holdTreeFactsRefresh(t, store)
 	startingStates(t).send(store)
 	backdateTimelineChanges(t, store)
-	settleTimeline(t, store)
+	refreshUntilStored(t, store)
 	refreshTreeFacts(t, store)
 	before := "day\t2026-12-19\t6\nweek\t2026-12-14\t6"
 	if got := timelineRows(t, store, startingFinishedQuery); got != before {
@@ -205,9 +204,7 @@ func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 		t.Errorf("control: with no snapshot, events.first_starts:\n got %s\nwant %s", got, beforeStarts)
 	}
 
-	if _, err := telemetry.Migrate(t.Context(), schema, func(ctx context.Context, fn func(context.Context) error) error { return fn(ctx) }); err != nil {
-		t.Fatalf("apply the migration %d: %v", startingStateVersion, err)
-	}
+	migrateThrough(t, store, startingStateVersion)
 	refreshTimeline(t, store)
 	if got := timelineRows(t, store, startingFinishedQuery); got != startingFinished {
 		t.Errorf("events.issues_finished after the migration and one refresh:\n got %s\nwant %s", got, startingFinished)
@@ -221,20 +218,5 @@ func TestTheMigrationStoresAgainTheTimelinesOfDoneStartingStates(t *testing.T) {
 	refreshTreeFacts(t, store)
 	if got := timelineRows(t, store, startingStartsQuery); got != startingStarts {
 		t.Errorf("events.first_starts after a tree facts refresh:\n got %s\nwant %s", got, startingStarts)
-	}
-}
-
-func backdateTimelineChanges(t *testing.T, store *telemetrytest.Store) {
-	t.Helper()
-	first := store.Query(t, telemetrytest.Admin, "SELECT min(changed_at) FROM events.timeline_changes")
-	admin := store.Client(telemetrytest.Admin)
-	for _, statement := range []string{
-		"INSERT INTO events.timeline_changes (changed_at, project, issue_key, reconciled) " +
-			"SELECT changed_at - INTERVAL 1 HOUR, project, issue_key, reconciled FROM events.timeline_changes",
-		"ALTER TABLE events.timeline_changes DELETE WHERE changed_at >= '" + first + "' SETTINGS mutations_sync = 2",
-	} {
-		if err := admin.Exec(t.Context(), statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
 	}
 }
