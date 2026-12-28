@@ -305,6 +305,40 @@ func TestAReplayThatFailsKeepsTheRecordOpenWithItsNewError(t *testing.T) {
 	}
 }
 
+func TestAReplayOfAMessageHandledWithNoTransactionAnswersNoFact(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	feed := newDispatchFeed()
+	handler := &keysHandler{}
+	const issue, seq = "OTHER-3", 7
+	dispatch := dispatchConsumerName("CAPTURE")
+	given := storedGiveUp(t, pool, dispatch, replayIssueSubject(issue), replayIssueEnvelope(t, feed, issue, 7903), seq, 21)
+	spec := replaySpec(t, &lockedBuffer{}, feed)
+	var watched []string
+	spec.RankWatch = func(key string, _ []string) bool {
+		watched = append(watched, key)
+		return false
+	}
+	answer, err := giveUpsOf(t, pool, spec, handler).
+		Replay(t.Context(), record.IntakeSelector{ID: given.ID}, "operator")
+	want := ReplayedGiveUp{ID: given.ID, Consumer: dispatch, StreamSeq: seq, Outcome: ReplayNoFact}
+	if err != nil || !slices.Equal(answer.Replayed, []ReplayedGiveUp{want}) || answer.Remaining != 0 {
+		t.Errorf("replaying the foreign issue answered %+v (%v), want %+v and none remaining", answer, err, want)
+	}
+	if !slices.Equal(watched, []string{issue}) {
+		t.Errorf("the replay checked the rank watch for %q, want only %s", watched, issue)
+	}
+	if handled := handler.handled(); len(handled) != 0 {
+		t.Errorf("the replay handed its handler %v, want no fact", handled)
+	}
+	if all, _ := processedFacts(t, pool, "", ""); all != 0 {
+		t.Errorf("the replay left %d processed events, want none", all)
+	}
+	if closed := replayedRecord(t, pool, given.ID); closed.ClosedHow != record.IntakeNoFact || closed.ClosedBy != "operator" || closed.ClosedAt != replayNow {
+		t.Errorf("the replay left %+v, want it closed as no fact by the operator at %s", closed, replayNow)
+	}
+}
+
 func TestABulkReplayAppliesAConsumersRecordsInStreamOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
