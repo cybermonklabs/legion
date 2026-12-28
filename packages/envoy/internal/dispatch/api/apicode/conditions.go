@@ -157,6 +157,9 @@ var (
 	MapWalkTooLarge = Condition{"issue map walk too large"}
 	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
 	OwnerIssueClosed = Condition{"issue closed"}
+	// OwnerBusy is a write that waited as long as a request may for other writes of its issue, document
+	// or project, or that found as many waiting as may.
+	OwnerBusy = Condition{"issue, document or project busy"}
 	// IssueChecksUnpassed means another kind of non-passing answer makes a close non-retryable.
 	IssueChecksUnpassed = Condition{"the issue has a merged pull request and a check of its Verification document does not pass for a reason other than a failed read"}
 	// IssueChecksUnread means every non-passing answer is missing because its read failed.

@@ -38,7 +38,7 @@ func (s *server) serializeGoingWrites(ctx context.Context, id string) (pgx.Tx, e
 }
 
 func lockGoingWrites(ctx context.Context, tx pgx.Tx, id string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`, id)
+	return store.LockAdvisory(ctx, tx, store.AdvisoryLock{Key: `hashtextextended('going_plan_writes:' || $1, 0)`, Arg: id})
 }
 
 var goingWriteTools, goingWriteRoutes = func() (map[string]bool, map[[2]string]bool) {
