@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -82,6 +84,71 @@ func TestEachErrorOnlyWriterAnswersItsProblem(t *testing.T) {
 				t.Fatal(err)
 			}
 			requireAnswered(t, "the problem", problem.GetStatus(), problem.GetHeaders(), body.Bytes(), c.status, c.header, c.body)
+		})
+	}
+}
+
+// A refusal a module's handler returns (routing.CodeError) is answered as this package's own
+// (apiError) with the same fields is: the same status, headers and bytes, at each version.
+func TestAModulesRefusalAnswersAsAnAPIErrorDoes(t *testing.T) {
+	t.Parallel()
+	challenge := http.Header{"Www-Authenticate": {insufficientScopeChallenge("issues:write")}}
+	for _, test := range []struct {
+		name   string
+		own    apiError
+		module routing.CodeError
+		v1, v2 writtenRefusal
+		header http.Header
+	}{
+		{
+			name:   "a plain code",
+			own:    apiError{code: apicode.CapExceededTooLarge, message: "too <big>"},
+			module: routing.CodeError{Code: apicode.CapExceededTooLarge, Message: "too <big>"},
+			v1:     writtenRefusal{status: http.StatusRequestEntityTooLarge, body: `{"code":"CAP_EXCEEDED","error":"too \u003cbig\u003e"}` + "\n"},
+			v2:     writtenRefusal{status: http.StatusRequestEntityTooLarge, body: `{"code":"REQUEST_TOO_LARGE","error":"too \u003cbig\u003e"}` + "\n"},
+		},
+		{
+			name:   "a status override",
+			own:    apiError{code: apicode.AnswerNotKept, message: "not kept", statusOverride: http.StatusTeapot},
+			module: routing.CodeError{Code: apicode.AnswerNotKept, Message: "not kept", StatusOverride: http.StatusTeapot},
+			v1:     writtenRefusal{status: http.StatusTeapot, body: `{"code":"ANSWER_NOT_KEPT","error":"not kept"}` + "\n"},
+			v2:     writtenRefusal{status: http.StatusTeapot, body: `{"code":"ANSWER_NOT_KEPT","error":"not kept"}` + "\n"},
+		},
+		{
+			name:   "a retry-after",
+			own:    apiError{code: apicode.EnvoyUnavailable, message: "busy", retryAfter: 9},
+			module: routing.CodeError{Code: apicode.EnvoyUnavailable, Message: "busy", RetryAfter: 9},
+			v1:     writtenRefusal{status: http.StatusServiceUnavailable, body: `{"code":"ENVOY_UNAVAILABLE","error":"busy"}` + "\n"},
+			v2:     writtenRefusal{status: http.StatusServiceUnavailable, body: `{"code":"ENVOY_UNAVAILABLE","error":"busy"}` + "\n"},
+			header: http.Header{"Retry-After": {"9"}},
+		},
+		{
+			name:   "a scope",
+			own:    apiError{code: apicode.OAuthScopeRequired, message: "no scope", scope: "issues:write"},
+			module: routing.CodeError{Code: apicode.OAuthScopeRequired, Message: "no scope", Scope: "issues:write"},
+			v1:     writtenRefusal{status: http.StatusForbidden, body: `{"code":"OAUTH_SCOPE_REQUIRED","error":"no scope"}` + "\n"},
+			v2:     writtenRefusal{status: http.StatusForbidden, body: `{"code":"OAUTH_SCOPE_REQUIRED","error":"no scope"}` + "\n"},
+			header: challenge,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for version, want := range map[apiVersion]writtenRefusal{apiV1: test.v1, apiV2: test.v2} {
+				wantHeader := http.Header{"Content-Type": {"application/json"}}
+				maps.Copy(wantHeader, test.header)
+				for from, err := range map[string]error{
+					"this package": fmt.Errorf("read the thing: %w", &test.own),
+					"a module":     fmt.Errorf("read the thing: %w", &test.module),
+				} {
+					response := httptest.NewRecorder()
+					withAPIVersion(version, func(w http.ResponseWriter, r *http.Request) {
+						(&server{}).writeHandlerError(w, r, err)
+					})(response, httptest.NewRequest(http.MethodGet, "/api/scratch", nil))
+					if response.Code != want.status || response.Body.String() != want.body || !maps.EqualFunc(response.Header(), wantHeader, slices.Equal) {
+						t.Errorf("version %d: the refusal of %s answered %d %v %q, want %d %v %q", version, from,
+							response.Code, response.Header(), response.Body, want.status, wantHeader, want.body)
+					}
+				}
+			}
 		})
 	}
 }
