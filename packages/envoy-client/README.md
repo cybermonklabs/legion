@@ -1191,10 +1191,11 @@ A read, which is each `GET` and the two read-only POSTs, also goes out once more
 breaks before the whole answer is here. The headers and each part of the body are progress.
 Each request of a read has a connection and a credential of its own: on a kept connection that breaks,
 Bun sends a `GET` again by itself, with the same single-use proof, and Dispatch answers that with 401.
-A silent first request goes on beside the repeat. The first whole answer counts and ends the other request, but a 408, 429 or 5xx
-ends nothing while the other request still runs: a busy Dispatch may refuse the repeat of a read it is
-about to answer. One repeat is all a read gets, however often it is sent, and the client's deadline
-bounds every send. A server that no connection reaches gets no repeat.
+A silent first request goes on beside the repeat. The first whole answer counts and ends the other
+request, but a 408, 429 or 5xx ends nothing while the other request still runs: a busy Dispatch may
+refuse the repeat of a read it is about to answer. One repeat is all a read gets, however often it is sent, and the client's deadline
+bounds every send. A server that no connection reaches gets no repeat,
+and a read that ends within those 10 s, as a hook's does, starts no timer for them.
 No Dispatch request follows a redirect
 (`redirect: "manual"`): Dispatch's API
 answers none, and followed, a 301, 302 or 303 turns a write's `POST` into a `GET` whose 2xx would

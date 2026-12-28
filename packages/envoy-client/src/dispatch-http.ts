@@ -183,7 +183,7 @@ import { fetchFailed, LoggableError, reachedNothing } from "./errors";
 import { bodyForText, excerpt, redirectOrigin, SentTokens } from "./excerpt";
 import { pathNamesNothingPattern } from "./go-space";
 import { rfc3339Millis } from "./rfc3339";
-import { type Ask, firstWholeAnswer } from "./second-ask";
+import { type Ask, firstWholeAnswer, READ_SILENCE_MS } from "./second-ask";
 import { type WriteEvent, type WriteState, writeStep } from "./write-outcome";
 
 const DISPATCH_URL_SETTING = "the configured Dispatch URL";
@@ -3471,6 +3471,7 @@ export class DispatchClient {
     repeat: ReadRepeat
   ): Promise<OneSend> {
     let sent = false;
+    const endsBeforeSilence = this.#deadlineAt - performance.now() <= READ_SILENCE_MS;
     const ask = async ({ signal, moved }: Ask) => {
       const bound = AbortSignal.any([limit, signal]);
       const presented = await this.#credential.headers(
@@ -3505,7 +3506,7 @@ export class DispatchClient {
     };
     return firstWholeAnswer({
       ask,
-      armSilence: this.writeRetry.armSilence ?? armTimer,
+      armSilence: endsBeforeSilence ? () => () => {} : (this.writeRetry.armSilence ?? armTimer),
       broke: (error) => sent && !limit.aborted && connectionBroke(error),
       cancelled: (error) => stoppedEvent(limit, false, error) === "cancelled",
       final: ({ answer }) => !outage(answer.status),
