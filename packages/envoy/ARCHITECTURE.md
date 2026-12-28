@@ -64,6 +64,11 @@ The three share one module, which pins their dependency versions, and one image;
   A file of an agent's conversation takes no comment and no ask.
   A change that breaks one of the five first gives each read of `internal/dispatch/refs` a rule for the state it adds.
 
+- A write commits each event's static recipients and its mark in the event's transaction, so the outbox and a keyed replay do not choose recipients from later routing state.
+  A role recipient stays a role until delivery resolves its holder.
+  The answers view reads session recipients and pending mention or message intents from their commit; a role adds no session item until an attempt reaches its holder.
+  During a rolling release, unmarked events keep the lookup path, and every process with the role `api` catches up the older publisher's recorded session destinations before serving and throughout its life.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process whose roles include `worker` drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
