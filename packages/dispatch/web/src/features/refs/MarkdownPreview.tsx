@@ -167,10 +167,7 @@ function PreviewRoot({
   );
   useLayoutEffect(syncTiming, [syncTiming]);
   useOnWordsComplete(root, onComplete);
-  const timing =
-    inboxOpenTiming === undefined
-      ? {}
-      : { [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "", elementtiming: inboxOpenTiming };
+  const timing = inboxOpenTiming === undefined ? {} : { [INBOX_OPEN_TEXT_BOX_ATTRIBUTE]: "" };
   return (
     <span
       className={`${CLAMP_CLASS[lines]} ${markdownClassName} max-w-none ${className}`}
