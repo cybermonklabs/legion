@@ -1090,9 +1090,9 @@ notice that comes while the daemon is down waits for it.
 
 The subject lies under Envoy's kept lane, `notifications.envoy.kept.>`. So the stream stores it, the
 publish route refuses it, Envoy registers no session's interest in it, and no session's consumer
-takes it. A host user (`natsgrant.Host`) holds `notifications.>`, so a deployment that renders one
-exposes the subject to every session on that host. The notice belongs to the project in the token
-after `daemon.`, whatever project the role's name gives.
+takes it. A host user (`natsgrant.Host`) subscribes to `notifications.>`, so in a deployment that
+renders one, every session on that host can read the notices. None of them can write one. The notice
+belongs to the project in the token after `daemon.`, whatever project the role's name gives.
 
 A notice's id is its stored message's `Nats-Msg-Id` header. The daemon reads none of its parts and
 applies one id once: it applies the notice in the transaction that marks the id applied, and

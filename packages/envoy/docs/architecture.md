@@ -1855,12 +1855,12 @@ role-routed events do not cross the lane: the outbox keeps its own copies on the
 `internal/rolenotice` is the one renderer of the dead letter above, for the listener
 (`rolenotice.ListenerDeadLetter`, through `keptRoleDeadLetter`) and for a role service
 (`rolenotice.ServiceDeadLetter`, which nothing calls yet). It has no store, no clock and no network,
-and knows neither caller: each hands in what only it can read, such as the key the sender gave the
+and imports neither caller: each hands in what only it can read, such as the key the sender gave the
 message (`rolenotice.Notice.Key`). Either letter is from source `envoy` and names the message, the
 role, when Envoy kept and dropped the message, and why (`rolenotice.Drop`). Its trace id is
 `id.Keyed` of its event id, so one notice builds the same bytes every time.
 
-The listener's letter keeps its identity and its words: message id
+The listener's letter has its own identity and words: message id
 `envoy.dead-letter.<role>.<sequence>` of the whole role, an event id of the first 32 hexadecimal
 characters of that key's SHA-256 (`id.Keyed`), and the same key as its dedupe key,
 with the role rendered at its cap, so listeners of two versions store one letter for one copy. A
@@ -2680,28 +2680,30 @@ stream captures its lane. Exception topics do not produce further exception even
 
 ### Stored notices to a project's daemon
 
-The body of the listener's exception for a role lane's forward or a followed topic's fan-out
-(`deliveryExceptionEnvelope`) is `listenerwire.RoleLaneException`, one declaration that the
-listener writes and the Legion daemon reads
-(`packages/daemon/internal/daemon/notice_exceptions.go`), so a tag that drifts on one side cannot
-decode as a zero value on the other. It names the original message (its topic, event id, summary,
-whole payload, dedupe key, source and source session), the session the forward went to, and why
-the message was not delivered, an open string: one of the listener's reasons (`delivery_failed`,
-`no_holder`, `unclaimed`, `holder_lapsed`) or a stored notice's (`expired`, `recipient_refused`).
+The body of the listener's exception for a role lane's forward, a followed topic's fan-out or a
+publish that the role lane refused (`deliveryExceptionEnvelope`) is
+`listenerwire.RoleLaneException`, one declaration that the listener writes and the Legion daemon
+reads (`packages/daemon/internal/daemon/notice_exceptions.go`), so a tag that drifts on one side
+cannot decode as a zero value on the other. It names the original message (its topic, event id,
+summary, payload, dedupe key, source and source session), the session the forward went to, and why
+the message was not delivered. The payload is whole, except that a refused publish leaves out one
+over 64 KiB (`refusalExceptionBound`). The reason is an open string: one of the listener's reasons
+(`delivery_failed`, `no_holder`, `unclaimed`, `holder_lapsed`) or a stored notice's (`expired`,
+`recipient_refused`).
 
 A stored notice to a project's daemon carries that body on
 `notifications.envoy.kept.daemon.<PROJECT>.<role>` (`bus.KeptDaemonSubject`), for a message to the
 role that ended unread, with the notice's own id in the stored message's `Nats-Msg-Id` header and
 the original message's key as the body's `dedupe_key`. The family lies under the listener's reserved
 kept prefix (`bus.KeptTopicPrefix`), so the stream carries it as one of the listener's own lanes
-(`listenerOwnStreamLanes`): no consumer filter this module computes takes it, no session may register
-an interest reaching it, the publish route refuses a topic under it, and the kept-copy sweep, which
-reads the whole kept prefix, passes over it (`walkKeptCopies`): `bus.ParseKeptRoleSubject` names no
-role copy in it. `contracts.SubjectProject`, in Go and in
+(`listenerOwnStreamLanes`): no session's and no listener's consumer filter takes it, no session may
+register an interest reaching it, the publish route refuses a topic under it, and the kept-copy
+sweep, which reads the whole kept prefix, passes over it (`walkKeptCopies`):
+`bus.ParseKeptRoleSubject` names no role copy in it. `contracts.SubjectProject`, in Go and in
 `packages/contracts/src/subject-project.ts`, takes the project from the token after `daemon.` alone,
 never from the role, and a subject without both tokens names no project. No code of this module
-publishes on the family. The daemon of project `<P>` reads its own notices through a durable consumer
-it creates on the stream itself, `legion-go-<P>-kept`, filtered on
+publishes on the family. The daemon of project `<P>` reads its own notices through a durable
+consumer it creates on the stream itself, `legion-go-<P>-kept`, filtered on
 `notifications.envoy.kept.daemon.<P>.>`, and applies each id once (`KeptNotice`,
 `packages/daemon/internal/intake`).
 

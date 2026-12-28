@@ -99,7 +99,10 @@ const (
 	RecipientRefused Reason = listenerwire.ReasonRecipientRefused
 )
 
-// Drop is why Envoy dropped a message.
+// Drop is why Envoy dropped a message. Holder is the session that holds the role now for Expired,
+// the one that Envoy did not send the message to for DeliveryMode, and the one that refused it for
+// RecipientRefused. Forwarded says that a forward to a holder started and was never confirmed, so
+// the message may have reached one.
 type Drop struct {
 	Reason     Reason
 	Forwarded  bool

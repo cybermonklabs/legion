@@ -328,7 +328,7 @@ The three share one module, which pins their dependency versions, and one image;
 
 - The dead letter of a role message that Envoy kept is built only by `internal/rolenotice`, for the listener and for a role service.
   The package imports only `internal/contracts`, `internal/id` and `listenerwire`, so it links no NATS.
-  The listener writes the letter of a message that ended before it was kept itself (`cmd/listener/origin_copy.go`), since no role service sends one.
+  The listener itself writes the letter of a message whose next copy does not fit with its origin header (`cmd/listener/origin_copy.go`), since no role service sends one.
   `internal/rolenotice` cuts a long field and refuses none, because a letter the bus refuses would end a message in silence.
 
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, receipt answers, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.

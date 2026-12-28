@@ -335,7 +335,7 @@ A fact passes through one pipeline:
   `noticeAnswered` and `reholdNotice` in `internal/daemon/notice_exceptions.go` decide whether to retry a notice, leave it waiting or end it.
   A failed forward or receipt timeout queues the notice again at most three times.
   `settleStoredNotice` in `internal/daemon/stored_notices.go` ends a notice that nobody read in its keep window, or that its reader refused, once Envoy stores word of it.
-  Only Envoy's services write that lane, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
+  Only Envoy's services write `notifications.envoy.kept.daemon.<PROJECT>.>`, where that word comes, and the daemon marks a stored notice's id in the transaction that applies the notice, so a second delivery of it changes nothing.
   A successful publish says nothing about a read, so a catch-up that ends this way gives back the decisions and the approval that it named, even where the daemon had already recorded them as told.
   A decision stays away while the approval that replaced it stands in its gate.
   The approval comes back only in the run of the tree that sent the catch-up: a new admission keeps the approval that stands by itself, and clears the gates that could say what replaced this one.
