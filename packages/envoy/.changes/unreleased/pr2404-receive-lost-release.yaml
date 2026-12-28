@@ -9,8 +9,8 @@ body: |-
     releases the record with the WARN "listener lease released: the receive connection is down",
     naming how long it was down; the standby takes the released record at its next poll and
     receives beside the lost connection's subscription, holding what arrives until every
-    outstanding message is in hand, for 7 s at most, so every message
-    reaches its session in publish order. A session's own messages ride its own consumer,
+    outstanding message is in hand, for 7 s at most, and then delivers what it holds in stream
+    order. A session's own messages ride its own consumer,
     relayed by whichever pod holds the term, so one published as the cut lands reaches it in
     milliseconds and one published in the gap between the cut pod's term and the standby's
     reaches it once the standby holds the term, well inside the fifteen seconds a hard

@@ -242,9 +242,12 @@ it fails with messages missing on v2.10.29.
   A term that only waited for an old build's binding does not acquire subscription evidence from losing its connection.
   The successor settles, but receives beside a binding only when the record carries `stale_binding`.
   The receive loop ends the term as it ends any lost lease - it drops the subscription and leaves what it queued to come back at its ack wait - since nothing can be NAKed over a connection that is down.
-  A message published as the connection was cut reaches its session about 14.5 s later at worst:
+  Where the bucket takes the release and a standby's own receive connection is up, the take-over delays a message that the stream stores as the connection is cut by about 14.5 s at worst:
   up to 3 s before nats.go declares the connection stale (`bus.WithSilentCutDetection`), up to the holder's 1 s renewal round before the lease reads the signal down (`leaseRenewEvery`), the 3 s bound, the standby's 0.5 s poll (`leaseStandbyPoll`) and its 7 s settle hold (`consumerAckWait` and `settleMargin`), plus the standby's subscribe and the delivery itself, inside the 15 s a hard take-over is bounded at.
   The settle hold is the durable's: a session's own messages ride its consumer, which the cut pod's relay still pulls until the term ends, so what waits is a message published between that end and the successor's first pull (the standby's poll and its start).
+  A message that also waits for something else, such as the retry of a failed delivery, can take longer.
+  A role message that a client publishes straight onto NATS has no such bound: the role lane has a connection of its own, so the cut pod goes on taking messages that it cannot forward, and each waits until the main connection is back, or is lost.
+  One sent through a ready pod's `POST /v1/messages/publish` does not use the role lane.
   No standby takes the lease while its own receive connection is down - not an absent record, not a released one, not an expired one - so the cut pod does not take back what it just released;
   it stands by again, and may take the lease, once the connection is up.
   A holder whose renewals have lapsed still renews while its connection has been down less than those 3 s, and so resumes its own record; at 3 s it releases the record instead.
