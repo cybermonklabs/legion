@@ -429,14 +429,15 @@ func restoreKeptPhaseTasks(ctx context.Context, tx *pg.MigrationTx, c *upgradeCo
 				or exists (select 1 from release_obligations r where r.conversion_id = $1
 					and r.claim_token = c.token and r.settled_at is null)
 				or exists (select 1 from project_pause_stops s join project_pauses p on p.id = s.pause_id
-					where s.claim = c.token and p.ended_at is null))
+					where s.claim = c.token and p.ended_at is null)
+				or c.release_stopped)
 			and not exists (select 1 from upgrade_captured_rows delivered
 				where delivered.conversion_id = $1 and delivered.relation = 'pending_task_deliveries'
 					and delivered.row_image->>'claim_token' = c.token
 					and delivered.row_image->>'delivery_id' is distinct from
 						(select d.delivery_id from pending_task_deliveries d where d.claim_token = c.token))`,
 		c.id); err != nil {
-		return fmt.Errorf("keep the phase task of each held, paused or released claim: %w", err)
+		return fmt.Errorf("keep the phase task of each held, paused, released or release-stopped claim: %w", err)
 	}
 	return nil
 }
