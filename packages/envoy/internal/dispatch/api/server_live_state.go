@@ -6,14 +6,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 type serverLiveState struct {
-	liveSockets            liveSocketSet
-	socketAccess           store.AccessChanges
-	agentFrameRelayLatency *metrics.Histogram
-	liveKinds              map[string]liveKind
+	liveSockets  liveSocketSet
+	socketAccess store.AccessChanges
+	liveKinds    map[string]liveKind
 
 	natsExit natsExitWait
 
