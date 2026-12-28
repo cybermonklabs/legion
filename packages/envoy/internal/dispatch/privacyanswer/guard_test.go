@@ -52,6 +52,7 @@ func newGuardRig(t *testing.T) *guardRig {
 	kv := testnats.CreateKeyValueOn(t, conn, &nats.KeyValueConfig{Bucket: bus.PrivacyAnswerBucket, Storage: nats.MemoryStorage})
 	fake := clocktest.New(time.Now())
 	db := storetest.Open(t)
+	storetest.TurnRowSecurityOn(t, db)
 	_, err = db.Pool.Exec(t.Context(), `insert into projects(key, name, default_assignee) values ('FIRST', 'First', 'alice'), ('SECOND', 'Second', 'alice')`)
 	require.NoError(t, err)
 	return &guardRig{db: db, client: client, url: uri, server: server, js: js, kv: kv, fake: fake, guard: Guard{Client: client, Clock: clocktest.TimeoutsAtGiveUp(t, fake)}}
