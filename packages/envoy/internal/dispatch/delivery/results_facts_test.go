@@ -752,3 +752,87 @@ func TestTheWriterBoundCounterIsOnePerRegistry(t *testing.T) {
 		t.Fatalf("the writer bound counter of no registry = %p, want nil", none)
 	}
 }
+
+// A refusal of a branch GitHub does not have is stored with no compared tip, since no tip is
+// stored. While no tip is stored the answer cannot change, so the reader holds the refusal as the
+// repair does; once a tip is stored the fact is stale for both.
+func TestReviewF2AMissingBranchRefusalHoldsUntilATipIsStored(t *testing.T) {
+	t.Parallel()
+	const (
+		repo   = "acme/widgets"
+		tip    = "9494949494949494949494949494949494949494"
+		commit = "9595959595959595959595959595959595959595"
+	)
+	pool, ctx := deliveryTestPool(t)
+	fact := MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit}
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/git/ref/heads/main", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, http.StatusText(http.StatusNotFound), http.StatusNotFound)
+	})
+	reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+	if err := reads.Resolve(WithReadID(ctx, "settle-95"), fact); !errors.Is(err, ErrFactRefused) {
+		t.Fatalf("resolve %s: %v, want a refusal", fact, err)
+	}
+	if listed := listUnread(t, ctx, pool); len(listed) != 0 {
+		t.Fatalf("the repair lists %v after the refusal with no stored tip, want none", listed)
+	}
+	if got, read, err := StoredOnBranch(ctx, pool, repo, "main", commit); err != nil || got != OnBranchUnread {
+		t.Errorf("StoredOnBranch with no stored tip = %v (%+v), %v; want %v, the refusal the repair holds", got, read, err, OnBranchUnread)
+	}
+	mustRecordTip(t, ctx, pool, repo, "main", tip, time.Now())
+	if got, _, err := StoredOnBranch(ctx, pool, repo, "main", commit); err != nil || got != OnBranchStale {
+		t.Errorf("StoredOnBranch once a tip is stored = %v, %v; want %v", got, err, OnBranchStale)
+	}
+	want := MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit}
+	if listed := listUnread(t, ctx, pool); !slices.Equal(listed, []MissingFact{want}) {
+		t.Errorf("the repair lists %v once a tip is stored, want %v", listed, want)
+	}
+}
+
+// A compare GitHub answers 422 "No commit found" is the pair's failure (pairFailure), as the
+// compare's 404 is, so Resolve stores it as a refusal for commit_not_found.
+func TestReviewF2ACompare422NoCommitFoundIsARefusal(t *testing.T) {
+	t.Parallel()
+	const (
+		repo   = "acme/widgets"
+		tip    = "9696969696969696969696969696969696969696"
+		commit = "9797979797979797979797979797979797979797"
+		merge  = "9898989898989898989898989898989898989898"
+	)
+	for _, tc := range []struct {
+		name      string
+		fact      MissingFact
+		storedTip bool
+		path      string
+	}{
+		{"a merge-hold pair", MissingFact{Kind: FactHolds, Repo: repo, Commit: commit, Merge: merge}, false, "/repos/acme/widgets/compare/" + commit + "..." + merge},
+		{"an on-branch pair", MissingFact{Kind: FactOnBranch, Repo: repo, Branch: "main", Commit: commit}, true, "/repos/acme/widgets/compare/" + tip + "..." + commit},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			if tc.storedTip {
+				mustRecordTip(t, ctx, pool, repo, "main", tip, time.Now())
+			}
+			fake := newFakeGitHub(t)
+			var sent atomic.Int32
+			fake.handle("GET "+tc.path, func(w http.ResponseWriter, _ *http.Request) {
+				sent.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"message":"No commit found for SHA: ` + commit + `"}`))
+			})
+			reads := &FactReads{Pool: pool, GitHub: fake.newTestClient(), Attributor: NewAttributor()}
+			err := reads.Resolve(WithReadID(ctx, "settle-96"), tc.fact)
+			if sent.Load() != 1 {
+				t.Fatalf("resolve %s sent %d compares, want 1", tc.fact, sent.Load())
+			}
+			if !errors.Is(err, ErrFactRefused) {
+				t.Fatalf("resolve %s: %v, want a refusal", tc.fact, err)
+			}
+			if got := storedRefusal(t, ctx, pool, tc.fact); got != "commit_not_found" {
+				t.Errorf("the stored refusal of %s = %q, want commit_not_found", tc.fact, got)
+			}
+		})
+	}
+}
