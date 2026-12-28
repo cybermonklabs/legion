@@ -279,22 +279,29 @@ export async function openAsksCommand(
   };
 }
 
+// The ask is already written here, so a check result this client cannot read returns no answers
+// instead of failing the command; relatedCheckLines reports that result itself.
 async function previousAnswers(
   client: DispatchClient,
   suggestions: Suggestions | null | undefined
 ): Promise<Map<string, string[]>> {
-  const answered = [...(suggestions?.related ?? []), ...(suggestions?.other_projects ?? [])].filter(
-    (item) => item.kind === "ask" && item.ask?.state === "answered"
-  );
-  const reads = await Promise.allSettled(
-    answered.map(async (item) => {
-      const { id, state, answer } = (await client.getAsk(item.id)).ask;
-      return state === "answered" && answer !== null
-        ? [[id, askStateLines({ state, answer })] as const]
-        : [];
-    })
-  );
-  return new Map(reads.flatMap((read) => (read.status === "fulfilled" ? read.value : [])));
+  try {
+    const answered = [
+      ...(suggestions?.related ?? []),
+      ...(suggestions?.other_projects ?? []),
+    ].filter((item) => item.kind === "ask" && item.ask?.state === "answered");
+    const reads = await Promise.allSettled(
+      answered.map(async (item) => {
+        const { id, state, answer } = (await client.getAsk(item.id)).ask;
+        return state === "answered" && answer !== null
+          ? [[id, askStateLines({ state, answer })] as const]
+          : [];
+      })
+    );
+    return new Map(reads.flatMap((read) => (read.status === "fulfilled" ? read.value : [])));
+  } catch {
+    return new Map();
+  }
 }
 
 export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {

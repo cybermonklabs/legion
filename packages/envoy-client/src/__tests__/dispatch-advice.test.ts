@@ -1090,6 +1090,7 @@ describe("the related-item check", () => {
   });
 
   test("dispatch_ask prints the answer of each answered ask it can read, and the link of one it cannot", async () => {
+    const requestPaths: string[] = [];
     const result = await executeWrite(
       "dispatch_ask",
       { issue: "DSP-42", question: "Should the billing service retry?" },
@@ -1103,7 +1104,8 @@ describe("the related-item check", () => {
             askItem("DSP-8", "a8", { state: "answered" }),
           ],
         },
-      })
+      }),
+      requestPaths
     );
 
     expect(result.text).toBe(
@@ -1121,6 +1123,33 @@ describe("the related-item check", () => {
         decisionSupportLine,
         followsLine,
       ].join("\n")
+    );
+    expect(requestPaths.filter((path) => path.startsWith("/api/v1/asks/")).sort()).toEqual([
+      "/api/v1/asks/a5",
+      "/api/v1/asks/a8",
+    ]);
+  });
+
+  test("dispatch_ask reports the written ask when the check result holds an item it cannot read", async () => {
+    const result = await executeWrite(
+      "dispatch_ask",
+      { issue: "DSP-42", question: "Should the billing service retry?" },
+      advice({
+        suggestions: {
+          outcome: "found",
+          search: "meaning_and_keywords",
+          related: [
+            null as unknown as WriteSuggestion,
+            askItem("DSP-5", "a5", { state: "answered" }),
+          ],
+        },
+      })
+    );
+
+    expect(result.text).toStartWith(`${askedLine}\n`);
+    expect(result.text).toContain(
+      "- DSP-5 [in_progress] Billing retries → http://dispatch.test/issues/DSP-5#ask-a5\n" +
+        "  Answered. Open the link to read the answer."
     );
   });
 
