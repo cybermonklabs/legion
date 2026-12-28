@@ -511,14 +511,9 @@ func TestTheGoingCatalogueIsMountedOnTheServedTable(t *testing.T) {
 	})
 }
 
-// TestTheV2GoingTableIsTheSuccessorsOfTheV1Table: each tool's /api/v2 rows are the routes that
-// answer its /api/v1 rows under /api/v2 (each v1 row's Successor), no more and no fewer; a /api/v1
-// row that names no Successor has
-// no /api/v2 route to answer it and must be on the awaiting list (testdata/v1-awaiting-v2-routes.txt);
-// a row one /api/v2 row file serves at both versions, as the restore of a document is, is a /api/v1
-// row whose successor is its own /api/v2 mount;
-// the /api/v2 catalogue builds on the served table, and a /api/v2 row naming a route of /api/v1, or
-// fixing a body member the tool takes as an argument, fails the build.
+// TestTheV2GoingTableIsTheSuccessorsOfTheV1Table: the /api/v2 catalogue builds on the served
+// table, and a /api/v2 row naming a route of /api/v1, or fixing a body member the tool takes as an
+// argument, fails the build.
 func TestTheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T) {
 	t.Parallel()
 	v2 := goingtools.WritesV2()

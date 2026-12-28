@@ -1173,9 +1173,8 @@ var (
 
 	// The refusals of POST /api/v1/projects/{key}/results, a CI job's write of the result of a
 	// check of the spec files (spec_results.go): a route a merge on main added after /api/v2's
-	// freeze, which awaits its /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so only
-	// /api/v1 answers them until that route lands. Its body's refusal is the issue results
-	// write's own RESULT_INPUT (ResultInput).
+	// freeze, which awaits its /api/v2 route, so only /api/v1 answers them until that route
+	// lands. Its body's refusal is the issue results write's own RESULT_INPUT (ResultInput).
 	//
 	// ResultsScopeRequired refuses a credential but a CI job's results token.
 	ResultsScopeRequired = v1Only("RESULTS_SCOPE_REQUIRED", http.StatusForbidden)
@@ -1244,8 +1243,7 @@ var (
 
 	// The refusals of a comment thread's followers routes (thread_followers.go): the follow and
 	// the leave, PUT and DELETE /api/v1/comments/{id}/followers/{session_id}, which await their
-	// /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), and the list, GET
-	// /comments/{id}/followers, which both versions serve.
+	// /api/v2 routes, and the list, GET /comments/{id}/followers, which both versions serve.
 	//
 	// AskThread refuses a comment in an ask's thread, which is the ask's to follow and whose
 	// followers the ask's routes list.
@@ -1261,8 +1259,7 @@ var (
 	DocSocketCredentialRefused = v1Only("DOC_SOCKET_CREDENTIAL_REFUSED", http.StatusUnauthorized)
 
 	// The refusals of the reasoning and node-state /api/v1 routes (#4193), which await their
-	// /api/v2 routes (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until
-	// those routes land.
+	// /api/v2 routes, so only /api/v1 answers them until those routes land.
 	AskHoldsState        = v1Only("ASK_HOLDS_STATE", http.StatusConflict)
 	ConstraintInput      = v1Only("CONSTRAINT_INPUT", http.StatusBadRequest)
 	FindingInput         = v1Only("FINDING_INPUT", http.StatusBadRequest)
@@ -1278,8 +1275,7 @@ var (
 
 	// The refusals of PUT /api/v1/asks/{id}/agreement, a person's agree mark on one answer
 	// (answer_agreements.go): a route a merge on main added after /api/v2's freeze, which awaits
-	// its /api/v2 route (testdata/v1-awaiting-v2-routes.txt), so only /api/v1 answers them until
-	// that route lands.
+	// its /api/v2 route, so only /api/v1 answers them until that route lands.
 	//
 	// AnswerNotFound refuses an answer_event_id that names none of the ask's answers.
 	AnswerNotFound = v1Only("ANSWER_NOT_FOUND", http.StatusConflict)
