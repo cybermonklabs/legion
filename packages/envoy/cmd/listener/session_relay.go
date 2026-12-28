@@ -2448,6 +2448,11 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	if !admitted {
 		return frameHolds()
 	}
+	if m.sessions != nil {
+		if entry, err := m.sessions.Get(sessionID); err != nil || len(projects) == 0 || !sameProjects(projects, entry.Projects) {
+			return frameGivesBack()
+		}
+	}
 	return edgeFrameVerdict(m.repositories, projects, messageScope(sessionID, msg))
 }
 

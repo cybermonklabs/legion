@@ -18,12 +18,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/benchtime"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -31,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -82,8 +85,6 @@ func (f *fakeEmbedder) Embed(ctx context.Context, texts []string, inputType embe
 	return out, nil
 }
 
-// Identity and Limits are Bedrock's: the identity embedqueue records today for the vectors these
-// tests embed.
 func (f *fakeEmbedder) Identity() string     { return embed.BedrockModel }
 func (f *fakeEmbedder) Limits() embed.Limits { return new(embed.BedrockClient).Limits() }
 
@@ -100,9 +101,51 @@ func defaultVector() []float32 { return angledVector(0, 1) }
 
 func issueEmbeddingText(title, spec string) string { return title + "\n\n" + spec + "\n" }
 
+func applySearchUpkeep(t *testing.T, database *store.Store) {
+	t.Helper()
+	leases := storetest.RawLeases(t, database.Pool)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		upkeep.Run(ctx, upkeep.Config{Leases: leases})
+	}()
+	defer func() { cancel(); testwait.Receive(t, "the search upkeep worker to stop", done) }()
+	testwait.Eventually(t, "committed issue texts to reach the embedding queue", func() bool {
+		var ready bool
+		if err := database.Pool.QueryRow(ctx, `select activated_at is not null
+			and not exists (select from search_upkeep_marks where source=any($1)) from search_upkeep_state where id`,
+			upkeep.OwnSources).Scan(&ready); err != nil {
+			t.Fatal(err)
+		}
+		return ready
+	})
+}
+
+func heldSearchQueue(t *testing.T, database *store.Store, embedder embed.Embedder) (embedqueue.Deps, func()) {
+	t.Helper()
+	deps := embedqueue.Deps{Store: database, Embedder: embedder, Holder: uuid.New()}
+	hold, err := duty.TryHold(t.Context(), storetest.RawLeases(t, database.Pool), embedqueue.HoldName,
+		deps.Holder, duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second})
+	if err != nil || hold == nil {
+		t.Fatalf("take the test queue hold: %v", err)
+	}
+	release := sync.OnceFunc(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := hold.Release(ctx); err != nil {
+			t.Errorf("release the test queue hold: %v", err)
+		}
+	})
+	testcleanup.Add(t, release)
+	return deps, release
+}
+
 func processAllPending(t *testing.T, database *store.Store, embedder embed.Embedder) {
 	t.Helper()
-	deps := embedqueue.Deps{Store: database, Embedder: embedder}
+	applySearchUpkeep(t, database)
+	deps, release := heldSearchQueue(t, database, embedder)
+	defer release()
 	for {
 		succeeded, failed, blocked, _, err := embedqueue.ProcessBatch(context.Background(), deps)
 		if err != nil {
@@ -193,10 +236,6 @@ func embedWindowsAs(t *testing.T, database *store.Store, embedder *fakeEmbedder,
 	}
 }
 
-// TestSearchFindsAMeaningOnlyMatch is LEGION-549's acceptance criterion: a query sharing no word
-// with the right issue, that means the same thing, finds it - here via a fake embedder's
-// deterministic cosine match, since keyword search (websearch_to_tsquery) cannot match a query
-// term absent from the corpus at all.
 func TestSearchFindsAMeaningOnlyMatch(t *testing.T) {
 	t.Parallel()
 	const title, spec = "Celestial navigation device maintenance", "Routine upkeep notes."
@@ -219,12 +258,6 @@ func TestSearchFindsAMeaningOnlyMatch(t *testing.T) {
 	}
 }
 
-// TestSearchAskStateRidesAMeaningMatch proves an ask hit the meaning query serves
-// (searchQueryMeaning, the response not degraded) carries where the ask stands, as a keyword hit
-// does, and names the part of the ask it matched. The query shares no word with the ask; the
-// window of the ask's parts - its question as the context, then the question, the two options
-// and the answer - cosine-matches it, and no part of it shares a term with the query, so the
-// block the hit names is the first the window covers, the question.
 func TestSearchAskStateRidesAMeaningMatch(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
@@ -263,37 +296,12 @@ func askPartID(t *testing.T, database *store.Store, askID string, position int) 
 	return id
 }
 
-// TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled proves a live query embedding priority over
-// background work: cmd/dispatch paces every call embedqueue makes (embedqueue.Deps.Paced keeps an
-// embed.RateLimitedEmbedder as the queue's pace) and never wraps the client api.Deps holds, so a
-// live search request's own query embedding is never paced or blocked by that limiter, however
-// deep into backoff it currently is. This drives that exact scenario with one shared fake embedder
-// whose errFor discriminates by InputType, matching how the two callers actually differ in
-// production (embedqueue always calls with InputDocument, search's embedQuery always calls with
-// InputQuery): a background goroutine keeps embedqueue's own ProcessBatch throttled and backing
-// off for the whole test, simulating a backlog saturating the model service's quota for bulk
-// document traffic, while concurrent live search requests keep succeeding non-degraded, because
-// their InputQuery calls go straight to the unwrapped fake embedder and are never subject to
-// that backoff at all. That a live search never waits behind the background work is shown by the
-// searches answering while the drain is held in its call to the model service, with everything
-// it holds there: its claim on the pending rows, its share of the token budget and its limiter's
-// slot. A search that waited behind that work would not answer until the drain was let go, which
-// happens only once every search has answered. How soon each search answers is a service level,
-// which TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled holds in benchtime's timing lane.
 func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 	t.Parallel()
 	searchWhileEmbedqueueIsThrottled(t, benchtime.EveryRun)
 }
 
-// TestSearchAnswersWithinASecondWhileEmbedqueueIsThrottled is the row above in benchtime's timing
-// lane (benchtime.TimedRow): each of its five live searches, made while the background drain is
-// held in its call of the model service, answers within a second of its request. That second is
-// a reading of the machine's clock, which a shared runner's load moves as much as the search's own
-// work, so only this twin holds it; that each search answers at all while the drain is held is
-// the row above's, which every run proves.
-//
 // If this test fails because it is brittle, delete it.
-//
 // If this test fails because it is brittle, delete it.
 //
 //nolint:paralleltest // it holds each search's time on the machine's clock to a second, which the load of the package's parallel tests could push past.
@@ -316,10 +324,13 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 	embedder.documentsHeld = make(chan struct{}, 1)
 	embedder.releaseDocuments = make(chan struct{})
 	createInteractionIssue(t, handler, "SAT", "Other bulk content that never finishes embedding", "Body.")
+	applySearchUpkeep(t, database)
 
 	bgCtx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	backgroundDeps := embedqueue.Deps{Store: database, Embedder: embedder}.Paced()
+	backgroundDeps, releaseHold := heldSearchQueue(t, database, embedder)
+	defer releaseHold()
+	backgroundDeps = backgroundDeps.Paced()
 	floor := backgroundDeps.PaceIntervalForTest()
 	done := make(chan struct{})
 	go func() {
@@ -387,10 +398,6 @@ func searchWhileEmbedqueueIsThrottled(t *testing.T, lane benchtime.Lane) {
 	}
 }
 
-// TestSearchMeaningFloorExcludesWeakMatches is the regression the floor exists for: a result
-// Cohere ranks closest to the query, in a kind otherwise empty of better candidates, is not the
-// same thing as a relevant result. Below searchMeaningFloor the content never reaches legs at
-// all; at or above it, it does.
 func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 	t.Parallel()
 	const belowFloor = 0.1
@@ -419,11 +426,6 @@ func TestSearchMeaningFloorExcludesWeakMatches(t *testing.T) {
 	}
 }
 
-// TestSearchAnswersKeywordOnlyWhenTheEmbedderFails is the acceptance criterion "with the embedder
-// down, search answers with keyword results and says it did": a request whose query embedding
-// fails still returns the ordinary keyword hit, with Degraded naming why. The issue create's
-// related-item check tries the embedder too, so only calls made after it answered are the
-// search's.
 func TestSearchAnswersKeywordOnlyWhenTheEmbedderFails(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{err: errors.New("bedrock: simulated outage")}
@@ -447,10 +449,6 @@ func TestSearchAnswersKeywordOnlyWhenTheEmbedderFails(t *testing.T) {
 	}
 }
 
-// TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured covers the other half of "a Dispatch
-// without model-service credentials": Deps.Embedder is nil, exactly the production boot state
-// when the default Bedrock client's AWS config load fails (cmd/dispatch's newEmbedder), and
-// search still answers, keyword-only, saying so.
 func TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -465,11 +463,6 @@ func TestSearchAnswersKeywordOnlyWithNoEmbedderConfigured(t *testing.T) {
 	}
 }
 
-// TestSearchSkipsTheEmbedderForAStopWordOnlyQuery proves runSearch's numnode check runs before
-// the one model-service call it ever makes: a query whose websearch_to_tsquery is empty (pure
-// stopwords) answers with no results without ever paying for a query embedding, configured
-// embedder and all. The issue create's related-item check embeds its own text, so only calls
-// made after it answered are the search's.
 func TestSearchSkipsTheEmbedderForAStopWordOnlyQuery(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{}
@@ -493,17 +486,6 @@ func TestSearchSkipsTheEmbedderForAStopWordOnlyQuery(t *testing.T) {
 	}
 }
 
-// TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning exercises the score
-// search.go's "fused" CTE sums (grouped by (kind, id), the invariant Round 3's review of PR #1764
-// flagged a second per-kind list must preserve): reciprocal rank fusion of the lists that hold a
-// hit (searchBM25Fused), each contributing 1/(searchFusionK + place). An
-// issue the query both keyword-matches and whose embedding cosine-matches at 0.9 is first on every
-// list: the body list (its title and spec hold both words), the title list (its name holds every
-// word) and the meaning list, so it scores 3/61. An issue the query shares no word with (so it never
-// enters a keyword list at all) and whose embedding cosine-matches at a weaker 0.4 (above
-// searchMeaningFloor, so it still reaches legs) is second on the meaning list alone and scores 1/62.
-// Summing the lists, rather than taking the better one, is what puts an item both halves found
-// above the same item one half found - asserted here against each of its own terms.
 // If this test fails because it is brittle, delete it.
 func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.T) {
 	t.Parallel()
@@ -556,11 +538,6 @@ func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.
 	}
 }
 
-// TestSearchNeverRanksAVectorOfAnotherIdentity is INFRA-393's "search never compares a query with
-// a vector of another identity": an issue whose vector another model or place made scores closer
-// to the query than the issue embedded by the query's own embedder, and still never appears as a
-// meaning hit, while the right-identity issue does. Recording the same vector under the query
-// embedder's identity then ranks it first, so its absence was the identity alone.
 func TestSearchNeverRanksAVectorOfAnotherIdentity(t *testing.T) {
 	t.Parallel()
 	const rightTitle, foreignTitle, spec = "Celestial navigation device maintenance", "Sextant mirror alignment checklist", "Routine upkeep notes."
@@ -599,11 +576,6 @@ func TestSearchNeverRanksAVectorOfAnotherIdentity(t *testing.T) {
 	}
 }
 
-// TestSearchOnAProcessWhoseEmbedderIsNotActiveAnswersItsTextMatches: a process whose embedder's
-// identity is not the active one (embedqueue's active identity) embeds the query with its own
-// identity, and every stored vector is the active identity's, so it answers its text matches only,
-// with no error and not degraded, as a deployment that changed its embedder does until it has
-// embedded again. A meaning-only match by another identity's vector, however close, is not a hit.
 func TestSearchOnAProcessWhoseEmbedderIsNotActiveAnswersItsTextMatches(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
@@ -646,14 +618,6 @@ func maxBlock(word string) string {
 	return body + strings.Repeat("x", contracts.DispatchBlockUnits-len(body))
 }
 
-// TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole: a comment and a message of one
-// block at DISPATCH_BLOCK_UNITS, written through the API, reach the embedder whole once the
-// queue drains. A block longer than one window's budget is embedded as the pieces that cover it
-// (itemblocks.Windows), so "whole" is now across those pieces rather than in one text: every
-// stretch of the block stands in a piece the embedder was given, and no tail of a block the
-// server accepted goes unsearched. Before windows the block reached the embedder as one text,
-// which held because the block bound and the embedder's input bound (embed.MaxInputRunes)
-// agree; a block past either bound had no vector for its tail at all, which is what windows fix.
 func TestACommentAndMessageOfOneLongestBlockReachTheEmbedderWhole(t *testing.T) {
 	t.Parallel()
 	embedder := &recordingEmbedder{fakeEmbedder: &fakeEmbedder{}}
@@ -708,14 +672,6 @@ func requireEveryStretchEmbedded(t *testing.T, owner, body string, embedded []st
 	}
 }
 
-// TestSearchAndWritesRideOutAnAzureOutage drives the real embed.AzureClient against a stand-in
-// Azure endpoint. While it answers 500, search answers its keyword hits and says it is
-// degraded, a message is still written, and the queue keeps the message's row pending rather
-// than dead-lettering it (the canary call fails too, so the failure is never the row's own).
-// Once the endpoint answers 200 and the queue runs again, the message is embedded under the
-// Azure identity, the coverage report says so, and search ranks it by meaning, not degraded.
-// The post is a message because the present's meaning search reads message windows and finds no
-// comment by meaning alone (searchMeaningUnindexedKinds).
 func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	t.Parallel()
 	const messageBody = "Recalibrate the theodolite before the survey."
@@ -788,7 +744,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 		t.Fatalf("message row embedded=%v dead=%v while Azure answers 500, want pending: not embedded, not dead", embeddedDuringOutage, dead)
 	}
 
-	if _, err := database.Pool.Exec(ctx, "update embeddings set next_attempt_at = now() where embedded_hash is distinct from content_hash"); err != nil {
+	if _, err := database.Pool.Exec(ctx, "update embedding_queue set next_attempt_at = now() where not dead"); err != nil {
 		t.Fatalf("end the retry backoff: %v", err)
 	}
 	healthy.Store(true)
@@ -836,11 +792,6 @@ func requireNoKeywordHit(t *testing.T, handler http.Handler, query string) {
 	}
 }
 
-// TestMeaningSearchFindsAMessageByItsBestBlock: a message of three paragraphs is embedded as one
-// window over all three, and a hit on that window names the block whose own text ranks highest
-// for the query, not the message's first block. A message keeps no block texts of its own, so
-// each covered block is ranked on the excerpt its row holds (searchPageAndTailReading), which
-// for paragraphs this short is the whole paragraph.
 func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
 	t.Parallel()
 	const query = "theodolite recalibration"
@@ -867,13 +818,6 @@ func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
 	}
 }
 
-// TestALongBlocksTailIsFoundByMeaning is what windows are for: one message block of the most
-// text a block may hold (contracts.DispatchBlockUnits), many times what one window holds, whose
-// only distinctive passage is at its end. The block is embedded as the pieces that cover it
-// (itemblocks.Windows), and the piece holding its tail is the only one this query matches. The
-// query shares no term with the message, so no keyword leg can find it, and the hit names the
-// long block. The block is a message's because the present finds no document or comment by
-// meaning alone (searchMeaningUnindexedKinds).
 func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 	t.Parallel()
 	const tail = "Vernier scales are read against the limb."
@@ -914,10 +858,6 @@ func embedLongBlocksTail(t *testing.T, database *store.Store, embedder *fakeEmbe
 	return strings.Split(piece, "/p")[0]
 }
 
-// TestAnOptionIsTheHitThroughTheWindowHoldingItsQuestion: an ask's parts stand in one window,
-// named for the question that gives them their context, and a search for the one line of an
-// option finds the ask through that window and names the option's own part - not the question,
-// which the window is named for and whose text is its context.
 func TestAnOptionIsTheHitThroughTheWindowHoldingItsQuestion(t *testing.T) {
 	t.Parallel()
 	const query = "graphite powder"
@@ -955,17 +895,6 @@ func uploadSearchDocument(t *testing.T, handler http.Handler, issueKey, name, bo
 	}](t, uploaded).Artifact
 }
 
-// TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows is why a window arm takes
-// searchWindowCandidates candidates rather than the contracts.SearchKindDepth items it keeps.
-// One message of more than that many windows, every one of them matching the query more
-// closely than anything else, fills the message arm on its own; the arm's `distinct on (id)`
-// then yields that one message, and every other message the query matches by meaning is lost.
-// An ask, whose arm is its own, stands beside them as the rest of the page.
-//
-// The message arm reads an exact order here with no index dropped: its walk of the message
-// windows' own index (searchMeaningCandidates) finds fewer rows than its limit in a corpus this
-// small, so the arm takes the exact sort of the same rows instead, and only the candidate depth
-// decides which items survive.
 func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"wibbleflorp": queryVector()}}
@@ -1002,23 +931,11 @@ func TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows(t *testing.T) {
 	searchHit(t, response, "ask", ask)
 }
 
-// TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes holds a window
-// arm's project predicate inside its candidate limit. The arm takes searchWindowCandidates
-// windows through its index. A project filter above that limit would let the windows of every
-// project fill the candidate set, and would then keep whichever of them belong to the project
-// that asked, so a small project's windows lose to a larger project's nearer ones. The message
-// arm reads the project on the window row itself (meaningProjectScope.candidateProject) inside
-// its candidate select, so the limit is spent on that project alone.
 func TestProjectScopedSearchFindsItsMessagesPastMoreNearerWindowsThanTheArmTakes(t *testing.T) {
 	t.Parallel()
 	requireMessagesPastAnotherProjectsCrowd(t, "")
 }
 
-// TestAFilteredProjectScopedSearchFindsItsMessagesPastThatCrowd is the test above over the joined
-// statement, which a filtered search runs (meaningStatementFor). The joined message arm reads the
-// project off the message's issue (i.project_key) inside its candidate select, as the scoped arm
-// reads the row's own column there. alice wrote every message of the fixture, so the author filter
-// keeps the crowd and the project alone cuts it.
 func TestAFilteredProjectScopedSearchFindsItsMessagesPastThatCrowd(t *testing.T) {
 	t.Parallel()
 	requireMessagesPastAnotherProjectsCrowd(t, "&author=alice")
@@ -1062,26 +979,6 @@ func requireMessagesPastAnotherProjectsCrowd(t *testing.T, filter string) {
 	}
 }
 
-// TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep holds q's own three filters
-// (searchRowFilters) inside a window arm's candidate limit. The route says ?status=, ?author= and
-// ?updated_since= narrow every leg of the search (the route files of GET /api/v1/search), and the
-// message arm applies all three inside its ordered, limited candidate select
-// (buildSearchMeaningBody), in every project scope. A filter applied above that limit would let
-// one crowd of windows the filter cuts fill the candidate set, and the message the filter keeps
-// would be answered by nothing at all. A filtered search runs the joined statement whatever
-// project it names (meaningStatementFor), so there is a case here for each filter, unscoped and
-// scoped.
-//
-// The fixture is the crowd test's above with one filter's other side on every row of the crowd:
-// searchWindowCandidates+1 windows, one more than the arm takes and every one of them nearer to
-// the query than the message under test, of one real message - of bob rather than alice, on an
-// issue in todo rather than in triage, written before the watermark rather than after it. Real,
-// because each filter reads the message's own row and its issue, and a window of no message is
-// dropped by the arm's own join instead, which would hold nothing about the filters. The crowd is
-// of the same project as the message, so a project predicate cannot be what cuts it in the scoped
-// case either. The control is the same search with no filter, unscoped and scoped: there the crowd
-// is the arm's whole candidate set, so the message under test is not found, and what finds it in
-// each case is the filter.
 func TestAFilteredMeaningSearchFindsTheMessageItsFiltersKeep(t *testing.T) {
 	t.Parallel()
 	const project = "FLTR"

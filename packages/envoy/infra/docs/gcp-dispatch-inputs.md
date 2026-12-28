@@ -173,6 +173,18 @@ component renders or to `oidcIssuer` (below). The cluster's own issuer, the `ser
 output, is known only once the cluster resolves, so the component does not compare `natsAudience`
 with it: do not give it as `natsAudience` either.
 
+`ownReplyInbox`, `false` by default, sets `ENVOY_MACHINE_ID` to `<hostname>`, the machine id of
+Dispatch's grant, on `envoy-dispatch`, and on the migrate Job with `migrateStep`. A Dispatch image
+that reads the variable then takes the replies to its outbox's sends under Dispatch's own reply
+prefix, `_INBOX_envoy.dispatch.<hostname>`, which no session's grant reaches. Before you turn it on,
+let the hub grant that prefix: the brokers behind `natsAudience`, or the program that renders the
+hub's static user for `dispatchMachineId`, must run a release whose `natsgrant.Dispatch` holds it.
+Without the grant, the hub refuses the subscription, no new Dispatch pod that runs `worker`, as each
+does without `roles`, becomes ready, and its outbox sends nothing. False leaves the variable unset: such an image starts, takes those replies
+under `_INBOX.`, and sends one event at a time. An image that does not read the variable ignores it.
+Each change of the input replaces the app's pods once. `clusterOnly` refuses it, since that mode
+runs no Dispatch.
+
 `existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
 on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
 controls the regional part of its network ([A cluster and a database instance the component does
@@ -467,7 +479,7 @@ its own uid alone.
 
 `databaseTier`, `db-custom-4-15360` (4 vCPU and 15 GB) by default, is sized by connections.
 Cloud SQL's default `max_connections` follows the instance's memory, and from 15 to under 30 GB it is 500 ([Configure database flags](https://cloud.google.com/sql/docs/postgres/flags), `max_connections`).
-An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (139), among them a shared pool of 51 (`store.sharedPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (47), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
+An app pod running all roles at their default pool sizes opens up to `ConnectionsPerProcess` connections (143), among them a shared pool of 51 (`store.sharedPoolSize`), the delivery relay's pool of 4 (`store.relayPoolSize`), two GitHub GraphQL lanes of 4, `LeasePoolSize` lease connections (51), a health retirement allowance of 1, dedicated Postgres listener and sender connections and the direct HNSW freeze connection.
 The delivery hub and event stream relay open their listeners only while subscribed.
 The listener and front door open none.
 With `roles`, each entry counts only its roles' pools and dedicated connections at their configured sizes.
@@ -486,6 +498,9 @@ The previous default was `db-custom-1-3840` (3.75 GB, 100 connections), whose on
 every query. A deployment that left `databaseTier` unset moves to the new default on its next
 update; one whose instance runs another tier, set by hand, sets `databaseTier` to that tier so the
 update does not resize it.
+
+The component creates the instance in the `ENTERPRISE` edition. The provider's default for PostgreSQL 16
+and later is `ENTERPRISE_PLUS`, which refuses a custom machine type such as `db-custom-4-15360`.
 
 `databaseAvailabilityType` is the Cloud SQL instance's availability type: `ZONAL`, the default and
 the instance's value before the input existed, keeps it in one zone, and `REGIONAL` keeps a
@@ -593,7 +608,7 @@ Unset, neither variable renders and nothing is checked, and `clusterOnly` refuse
 Production's values, from its instance (`max_connections` 800, 3 reserved for a superuser, and each database's backends) and the configuration of each process that connects, each at the most connections it is configured to open:
 the other databases keep 165, four Legion daemons at a pool of 32 each, the secrets broker's 33 during its roll (two replicas and a surge pod, each at 10 pooled connections and one `LISTEN`) and 1 for its lock watch, and 3 of `cloudsqladmin`.
 The app runs 2 replicas rolled with a `maxSurge` of 1, so 5 pods hold connections at one time, and `roles.server` is 5 times `dispatchConnectionsPerPod`: raise it with that constant.
-This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, 834 in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.
+This account assumes `migrateStep` off: with it on, the migrate Job is a sixth process, `roles.server` is 6 times `dispatchConnectionsPerPod`, 858 in this build, the account and the `maxConnections` that covers it each grow by one `dispatchConnectionsPerPod`, and the app pods and the migrate Job render `DISPATCH_CONNECTION_PROCESSES=6`.
 The other Dispatch processes in this baseline are the migration runner's lock watch (1), `versions` (1) and the operator's read login (2), which are 4 together, and two Jobs, each while it is declared: `backfill-files`, during a file move or restore, and `backfill-graph-store`, during the graph-store backfill.
 Each migrates the database before it runs, as `keyword-versions-restore` does below, so its shared pool of 51 (`store.sharedPoolSize`) and two GitHub GraphQL lanes of 4 (`store.githubGraphQLLanePoolSize`), which open only if it calls GitHub's GraphQL API, one detached migration connection and one lock watch total at most 61, though `backfill-files`'s loop holds about 2 of the pool, and nothing stops the deployment from declaring both in one apply.
 
@@ -615,10 +630,10 @@ A block of this shape, with `roles.server` at 5 × `dispatchConnectionsPerPod` a
 
 ```yaml
 connectionBudget:
-  maxConnections: 880
+  maxConnections: 900
   otherDatabases: 165
   roles:
-    server: 695 # 5 × dispatchConnectionsPerPod
+    server: 715 # 5 × dispatchConnectionsPerPod
   otherProcesses:
     - { kind: migration-lock-watch, count: 1, connections: 1 }
     - { kind: versions, count: 1, connections: 1 }
@@ -845,9 +860,8 @@ Pulumi input, which a deployment takes from the outputs of the program that runs
 name it adds to the Secret `<hostname>-dispatch`; with the read login, it also sets
 `DISPATCH_CLICKHOUSE_READ_USER` to `readUser`, and `DISPATCH_CLICKHOUSE_READ_PASSWORD` from a key
 of that name in the same Secret.
-With `roles`, entries that run `api` or `worker` get the URL and the read login, when configured.
-Only entries that run `worker` get the schema login, since only the `worker` role applies the schema.
-An entry that runs only `rooms` gets none of the event store's settings.
+With `roles`, an entry that runs `worker` gets the URL and the schema login, and the read login when configured, since only the `worker` role applies the schema.
+An entry that runs `api` without `worker` gets the URL and the read login when that login is configured, and nothing otherwise.
 Dispatch applies the schema in the background once its Postgres
 migrations have run, and runs it again every 5 minutes until every migration has applied, so the
 app starts and serves while the store is down or not yet made. With the read login, the Legion
@@ -886,7 +900,8 @@ Before a release serves, Dispatch [repairs existing trees](../../../../docs/site
 List a project only after it requires proven sessions and each Legion daemon that writes to it can read the rule's refusals and accepts an architect's `todo` for an unstarted child.
 Use a Dispatch image that reads the setting.
 During an update that adds a project, a pod of the earlier list can close a newly listed issue over an open one until it stops; the next pod's start repairs it, and with `migrateStep` the next migrate Job or the next start of a pod that runs `worker`.
-With `roles` and `migrateStep`, the `api` pods roll after the `worker` pods, so a tree that an old `api` pod breaks after the new `worker` pods repaired waits for that next Job or start.
+With `roles` and `migrateStep`, where the entry that runs `api` does not run `worker` too, its Deployment is updated after the `worker` one, so a tree that an old `api` pod breaks after the new `worker` pods repaired waits for that next Job or start.
+Under a writer hold Pulumi does not wait until the `worker` pods are ready before it updates the `api` Deployment.
 Pulumi preview rejects a malformed project key, including an entry with surrounding whitespace or a comma.
 Dispatch checks at startup, and the migrate Job before its passes, that each listed project exists.
 An empty list renders no variable, and changing the list replaces the app's pods.
@@ -1286,6 +1301,9 @@ and with `clusterOnly` a `gcp` provider alone. It creates its Kubernetes provide
 cluster's stable exec-plugin kubeconfig, so the machine running Pulumi needs
 `gke-gcloud-auth-plugin`; with `clusterOnly` it creates no Kubernetes provider and needs no
 plugin for one.
+The kubeconfig carries no access token, because one from the `gcp` provider expires in about an
+hour: each preview would then show the Kubernetes provider changing, and the token would be stored
+in the stack's state.
 The kubeconfig is the component's own cluster's, or the one it renders from the lookup of the
 cluster `existingCluster` names. With `existingCluster` the provider also carries
 `clusterIdentifier`, the cluster's issuer. The refusals of `existingCluster`,
@@ -1307,7 +1325,7 @@ identity holds that permission, building the member from the principal's known f
 from the `principal` output, which resolves only once every child has registered, the app
 Deployment's readiness wait included, and that wait needs the grant already in place. Whether IAM
 accepts that member before the project's first Workload Identity cluster creates its pool is
-unproven (`docs/plans/2026-10-14-dispatch-gcp-plan.md`, the hardening ledger); if it refuses it,
+unproven; if it refuses it,
 the first apply stops at the app's readiness wait, and a grant made then lets the next apply
 finish. The component itself grants that
 principal `roles/secretmanager.secretAccessor` only on the NATS seed secret (and on the Azure key

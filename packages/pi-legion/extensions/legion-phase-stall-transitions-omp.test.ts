@@ -97,8 +97,8 @@ test.skipIf(skip)(
     );
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     expectOwedAnswers(pane, pane.owedAnswers(), {
-      2: { turnEnd: [OWES_NOTHING] },
-      3: { turnEnd: [OWES_NOTHING] },
+      2: { turnEnd: OWES_NOTHING },
+      3: { turnEnd: OWES_NOTHING },
     });
     await expectRemindedOfNothing(pane);
   },
@@ -147,8 +147,8 @@ test.skipIf(skip)(
     ).toBe(pushed);
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     expectOwedAnswers(pane, pane.owedAnswers(), {
-      2: { turnEnd: [OWES_NOTHING] },
-      4: { turnEnd: [OWES_NOTHING] },
+      2: { turnEnd: OWES_NOTHING },
+      4: { turnEnd: OWES_NOTHING },
     });
     await expectRemindedOfNothing(pane);
   },
@@ -196,8 +196,8 @@ test.skipIf(skip)(
     expect(pane.completions()).toEqual([]);
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
     expectOwedAnswers(pane, pane.owedAnswers(), {
-      3: { turnEnd: [OWES_NOTHING] },
-      4: { turnEnd: [OWES_NOTHING] },
+      3: { turnEnd: OWES_NOTHING },
+      4: { turnEnd: OWES_NOTHING },
     });
     await expectRemindedOfNothing(pane);
   },
@@ -251,7 +251,7 @@ test.skipIf(skip)(
     expect(record.phase).toBe("implementing");
     expect(pane.owedAnswers()).toEqual([OWES_NOTHING]);
     expectOwedAnswers(pane, pane.owedAnswers(), {
-      3: { turnEnd: [OWES_NOTHING] },
+      3: { turnEnd: OWES_NOTHING },
     });
     await expectRemindedOfNothing(pane);
   },

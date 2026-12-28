@@ -62,6 +62,21 @@ function textRead(target: URL, method: string): Response | undefined {
     : undefined;
 }
 
+const earlierAnswers: Record<
+  string,
+  { user: string; selected: string[]; text: string; at: string }
+> = {
+  a3: { user: "sami", selected: [], text: "Retry twice, then stop.", at: "2026-09-03T00:00:00Z" },
+  a5: {
+    user: "alice",
+    selected: ["Exponential", "Capped"],
+    text: "Back off.\nCap at an hour.",
+    at: "2026-09-05T00:00:00Z",
+  },
+  a7: { user: "sami", selected: [], text: "Page the owner.", at: "2026-09-07T00:00:00Z" },
+  a9: { user: "sami", selected: [], text: "Back off exponentially.", at: "2026-09-09T00:00:00Z" },
+};
+
 async function executeWrite(
   tool: string,
   args: Record<string, unknown>,
@@ -262,6 +277,40 @@ async function executeWrite(
           advice
         )
       );
+    }
+    const askRead =
+      method === "GET" ? /^\/api\/v1\/asks\/([^/]+)$/.exec(target.pathname)?.[1] : undefined;
+    if (askRead !== undefined) {
+      const answer = earlierAnswers[askRead];
+      if (answer === undefined) {
+        return response({ code: "FORBIDDEN", message: "not this credential's project" }, 403);
+      }
+      return response({
+        ask: {
+          id: askRead,
+          issue_key: "OPS-9",
+          question: "Should webhook deliveries back off?",
+          state: "answered",
+          urgency: "med",
+          kind: "ask",
+          answer,
+          multiple: false,
+          options: null,
+          revision: 1,
+          referenced_by_count: 0,
+          created_at: "2026-09-01T00:00:00Z",
+          author: { kind: "session", id: "session-1" },
+        },
+        replies: [],
+        edits: [],
+        answers: [answer],
+        followers: [],
+        claimant: null,
+        route: null,
+        route_status: null,
+        route_holder: null,
+        route_status_reason: null,
+      });
     }
     throw new Error(`unexpected request: ${method} ${target.pathname}`);
   };
@@ -802,23 +851,14 @@ function askItem(key: string, id: string, ask?: SearchAsk): WriteSuggestion {
   };
 }
 
-function otherProjectAsk(
-  key: string,
-  id: string,
-  project: string,
-  answer: string
-): WriteSuggestion {
-  const ask = {
-    state: "answered" as const,
-    answer: { user: "sami", selected: [], text: answer, at: "2026-09-12T13:20:00Z" },
-  };
+function otherProjectAsk(key: string, id: string, project: string): WriteSuggestion {
   return {
     kind: "ask",
     owner: { kind: "issue", key, title: "Webhook retries", status: "done", project },
     id,
     snippet: "Should webhook deliveries back off?",
     href: `/issues/${key}#ask-${id}`,
-    ask,
+    ask: { state: "answered" },
   };
 }
 
@@ -1046,6 +1086,70 @@ describe("the related-item check", () => {
         "  Answer state not reported. Open the link to read the ask.",
         decisionSupportLine,
       ].join("\n")
+    );
+  });
+
+  test("dispatch_ask prints the answer of each answered ask it can read, and the link of one it cannot", async () => {
+    const requestPaths: string[] = [];
+    const result = await executeWrite(
+      "dispatch_ask",
+      { issue: "DSP-42", question: "Should the billing service retry?" },
+      advice({
+        suggestions: {
+          outcome: "found",
+          search: "meaning_and_keywords",
+          related: [
+            askItem("DSP-5", "a5", { state: "answered" }),
+            askItem("DSP-6", "a6", { state: "open" }),
+            askItem("DSP-8", "a8", { state: "answered" }),
+          ],
+        },
+      }),
+      requestPaths
+    );
+
+    expect(result.text).toBe(
+      [
+        askedLine,
+        "Related items (searched by meaning and keywords):",
+        "- DSP-5 [in_progress] Billing retries → http://dispatch.test/issues/DSP-5#ask-a5",
+        "  Answered by alice at 2026-09-05T00:00:00Z · options chosen: Exponential, Capped",
+        "  Answer text: Back off.",
+        "    Cap at an hour.",
+        "- DSP-6 [in_progress] Billing retries → http://dispatch.test/issues/DSP-6#ask-a6",
+        "  Open: no answer yet.",
+        "- DSP-8 [in_progress] Billing retries → http://dispatch.test/issues/DSP-8#ask-a8",
+        "  Answered. Open the link to read the answer.",
+        decisionSupportLine,
+        followsLine,
+      ].join("\n")
+    );
+    expect(requestPaths.filter((path) => path.startsWith("/api/v1/asks/")).sort()).toEqual([
+      "/api/v1/asks/a5",
+      "/api/v1/asks/a8",
+    ]);
+  });
+
+  test("dispatch_ask reports the written ask when the check result holds an item it cannot read", async () => {
+    const result = await executeWrite(
+      "dispatch_ask",
+      { issue: "DSP-42", question: "Should the billing service retry?" },
+      advice({
+        suggestions: {
+          outcome: "found",
+          search: "meaning_and_keywords",
+          related: [
+            null as unknown as WriteSuggestion,
+            askItem("DSP-5", "a5", { state: "answered" }),
+          ],
+        },
+      })
+    );
+
+    expect(result.text).toStartWith(`${askedLine}\n`);
+    expect(result.text).toContain(
+      "- DSP-5 [in_progress] Billing retries → http://dispatch.test/issues/DSP-5#ask-a5\n" +
+        "  Answered. Open the link to read the answer."
     );
   });
 
@@ -1909,7 +2013,7 @@ describe("dispatch_related", () => {
         outcome: "found",
         search: "meaning_and_keywords",
         related: [issueItem("DSP-7", "Webhook retries")],
-        other_projects: [otherProjectAsk("OPS-9", "a9", "OPS", "Back off exponentially.")],
+        other_projects: [otherProjectAsk("OPS-9", "a9", "OPS")],
       }
     );
 
@@ -1932,11 +2036,15 @@ describe("the answered questions of other projects", () => {
     "Related items (searched by meaning and keywords):",
     "- DSP-9 [in_progress] Billing retries → http://dispatch.test/issues/DSP-9",
   ];
-  const opsLines = [
-    "- OPS: OPS-9 [done] Webhook retries → http://dispatch.test/issues/OPS-9#ask-a9",
-    "  Answered. Open the link to read the answer.",
+  const opsLinkLine =
+    "- OPS: OPS-9 [done] Webhook retries → http://dispatch.test/issues/OPS-9#ask-a9";
+  const opsLines = [opsLinkLine, "  Answered. Open the link to read the answer."];
+  const opsAnswerLines = [
+    opsLinkLine,
+    "  Answered by sami at 2026-09-09T00:00:00Z · options chosen: none",
+    "  Answer text: Back off exponentially.",
   ];
-  const opsItem = otherProjectAsk("OPS-9", "a9", "OPS", "Back off exponentially.");
+  const opsItem = otherProjectAsk("OPS-9", "a9", "OPS");
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_ask prints them under their heading, after its own project's items", async () => {
@@ -1948,10 +2056,7 @@ describe("the answered questions of other projects", () => {
           outcome: "found",
           search: "meaning_and_keywords",
           related: [ownItem],
-          other_projects: [
-            opsItem,
-            otherProjectAsk("WEB-3", "a3", "WEB", "Retry twice, then stop."),
-          ],
+          other_projects: [opsItem, otherProjectAsk("WEB-3", "a3", "WEB")],
         },
       })
     );
@@ -1961,9 +2066,10 @@ describe("the answered questions of other projects", () => {
         askedLine,
         ...ownLines,
         "Answered questions in other projects:",
-        ...opsLines,
+        ...opsAnswerLines,
         "- WEB: WEB-3 [done] Webhook retries → http://dispatch.test/issues/WEB-3#ask-a3",
-        "  Answered. Open the link to read the answer.",
+        "  Answered by sami at 2026-09-03T00:00:00Z · options chosen: none",
+        "  Answer text: Retry twice, then stop.",
         decisionSupportLine,
         followsLine,
       ].join("\n")
@@ -2004,7 +2110,8 @@ describe("the answered questions of other projects", () => {
         ...ownLines,
         "Answered questions in other projects:",
         "- Delivery runbook (OPS/delivery-runbook) → http://dispatch.test/projects/OPS/documents/delivery-runbook?ask=a7",
-        "  Answered. Open the link to read the answer.",
+        "  Answered by sami at 2026-09-07T00:00:00Z · options chosen: none",
+        "  Answer text: Page the owner.",
         decisionSupportLine,
         followsLine,
       ].join("\n")
@@ -2088,7 +2195,7 @@ describe("the answered questions of other projects", () => {
           related: [ownItem],
           other_projects: [opsItem],
           decision: {
-            ...otherProjectAsk("OPS-4", "a4", "OPS", "Retry once."),
+            ...otherProjectAsk("OPS-4", "a4", "OPS"),
             answered_by: "sami",
             answered_at: "2026-09-01T09:00:00Z",
           },
@@ -2101,7 +2208,7 @@ describe("the answered questions of other projects", () => {
         askedLine,
         ...ownLines,
         "Answered questions in other projects:",
-        ...opsLines,
+        ...opsAnswerLines,
         decisionSupportLine,
         followsLine,
       ].join("\n")
@@ -2128,7 +2235,7 @@ describe("the answered questions of other projects", () => {
         askedLine,
         "Related-item check searched (meaning and keywords) and found nothing.",
         "Answered questions in other projects:",
-        ...opsLines,
+        ...opsAnswerLines,
         decisionSupportLine,
         followsLine,
       ].join("\n")

@@ -1,5 +1,0 @@
-kind: Changed
-body: The listener stores only the fields Dispatch decodes from GitHub pull request, review and push bodies. Other events no longer add a body to the envelope. CI copies are unchanged.
-time: 2026-12-23T18:10:52Z
-custom:
-    Issue: INFRA-7964
