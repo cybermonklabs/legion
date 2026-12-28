@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"time"
 
@@ -11,8 +12,96 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+// seedPredecessor writes the seed of a store cut before 20261225051501_retained_task_history in one transaction.
+// Today's issue write reads the observed step role from retained_runs and retained_tasks, views that migration puts
+// over step_starts and plan_tasks. Each release before it read the same rows from step_starts and plan_tasks, whose
+// columns the views keep under the same names. So for the seed only, views of those names stand over the
+// predecessor's own tables, and the seed drops them before it commits: the migration then creates its own views.
+func seedPredecessor(ctx context.Context, pool store.TxPool, write func(context.Context, pgx.Tx) error) error {
+	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		var retained bool
+		if err := tx.QueryRow(ctx, `select to_regclass('retained_runs') is not null`).Scan(&retained); err != nil {
+			return fmt.Errorf("read whether the store holds the retained task history: %w", err)
+		}
+		if retained {
+			return write(ctx, tx)
+		}
+		if _, err := tx.Exec(ctx, `create view retained_runs as select * from step_starts;
+			create view retained_tasks as select * from plan_tasks;
+			create view retained_roles as select * from plan_steps;
+			create view retained_phases as select * from phases`); err != nil {
+			return fmt.Errorf("name the predecessor's runs, tasks, steps and phases as today's release reads them: %w", err)
+		}
+		if err := write(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `drop view retained_runs, retained_tasks, retained_roles, retained_phases`); err != nil {
+			return fmt.Errorf("drop the predecessor's views before the migration creates its own: %w", err)
+		}
+		return nil
+	})
+}
+
+// putV34Plan writes a plan version with the SQL of record.PutPlan at legion-v34.1.0, the release whose schema
+// bootFixtureLastMigration cuts. Today's PutPlan writes plan_tasks.does_not_merge (20261224173145) and the
+// retained task history (20261225051501), which that schema has not.
+func putV34Plan(ctx context.Context, tx pgx.Tx, v record.PlanVersion, tasks []record.PlanTask, steps []record.PlanStep) error {
+	describe := fmt.Sprintf("put version %d of the plan of %s at generation %d as legion-v34.1.0", v.Version, v.Issue, v.Generation)
+	added := v.Added
+	if added == nil {
+		added = []string{}
+	}
+	if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, added)
+		values ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		v.Issue, int64(v.Generation), v.Version, v.Source, v.ArtifactID, string(v.GivenBy), v.GivenAt, added); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
+	}
+	for _, task := range tasks {
+		if task.Issue != v.Issue || task.Generation != v.Generation || task.BlockID != "" {
+			return fmt.Errorf("%s: task %s is of %s at generation %d with block %q; the seed writes no block", describe,
+				task.Task, task.Issue, task.Generation, task.BlockID)
+		}
+		moves := []byte("{}")
+		if len(task.Counts.BackwardMoves) > 0 {
+			encoded, err := json.Marshal(task.Counts.BackwardMoves)
+			if err != nil {
+				return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
+			}
+			moves = encoded
+		}
+		needs := task.Needs
+		if needs == nil {
+			needs = []string{}
+		}
+		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
+			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves, block_id)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
+			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
+			task.Counts.Pass, moves, task.BlockID); err != nil {
+			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
+		}
+	}
+	for _, step := range steps {
+		if _, err := tx.Exec(ctx, `insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent, together)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			v.Issue, int64(v.Generation), step.Task, step.Position, step.Role, step.Type, step.AgentKey, string(step.Agent), step.Together); err != nil {
+			return fmt.Errorf("%s: step %d of task %s: %w", describe, step.Position, step.Task, err)
+		}
+		if name := step.AgentName(); step.AgentKey != "" && name != "" {
+			if _, err := tx.Exec(ctx, `insert into plan_key_names (issue, name, agent_key, generation) values ($1, $2, $3, $4)
+				on conflict (issue, name) do update set agent_key = excluded.agent_key,
+				generation = greatest(plan_key_names.generation, excluded.generation)`, v.Issue, string(name), step.AgentKey, int64(v.Generation)); err != nil {
+				return fmt.Errorf("%s: the name %s of key %s: %w", describe, name, step.AgentKey, err)
+			}
+		}
+	}
+	return nil
+}
 
 func putLegacyPlan(ctx context.Context, tx pgx.Tx, version record.PlanVersion, tasks []record.PlanTask, steps []record.PlanStep) error {
 	if _, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)

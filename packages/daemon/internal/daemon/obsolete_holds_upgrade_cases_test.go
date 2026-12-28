@@ -308,7 +308,7 @@ func seedHeldJoinedWait(t *testing.T, st *store.Store) {
 	ctx, pool, records := t.Context(), st.Pool(), record.NewStore()
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	version, tasks, steps := heldJoinedPlan(t, now)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := seedLegacyBootIssue(ctx, tx, records, record.Issue{Key: joinedKey, Project: "LEGION", Tree: joinedKey, Title: "a joined review",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: joinedGeneration,
 			Status: "in_progress", HandedOver: true, Phase: phase.Admitted}); err != nil {
@@ -357,7 +357,7 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 	if reported == nil {
 		reported = []int32{}
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}

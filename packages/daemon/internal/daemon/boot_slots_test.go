@@ -294,7 +294,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 	building, testing := bootProject+"-3", bootProject+"-4"
 	heldReady, merging, lingerChild := bootProject+"-5", bootProject+"-6", bootProject+"-8"
 	lingers := time.Now().UTC().Add(time.Hour)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		seeded := []record.Issue{
 			bootIssue(spec, spec, "in_progress", phase.Admitted),
 			bootIssue(running, running, "needs_review", phase.Accepting),

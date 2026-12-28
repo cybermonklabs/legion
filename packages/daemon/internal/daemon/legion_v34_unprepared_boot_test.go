@@ -288,7 +288,7 @@ func seedV34ReviewingTree(t *testing.T, st *store.Store, project string, root re
 	t.Helper()
 	ctx := t.Context()
 	records := record.NewStore()
-	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := records.PutStanding(ctx, tx, root, record.PhaseCopy{Phase: root.Phase}); err != nil {
 			return err
 		}
@@ -897,7 +897,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			}
 			passed = map[string]string{"i": inputIHead, "r": inputRHead}
 		}
-		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		if err := putV34Plan(ctx, tx, v, tasks, steps); err != nil {
 			return err
 		}
 		if !c.inputPassed {

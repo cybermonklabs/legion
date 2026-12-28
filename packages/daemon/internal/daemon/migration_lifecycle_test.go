@@ -21,7 +21,7 @@ func TestTheMigrationCarriesEachRunningTreesLivenessAndKeepsTheRowsItFinds(t *te
 	pool := st.Pool()
 	records := record.NewStore()
 	fresh, known, parked := bootProject+"-1", bootProject+"-3", bootProject+"-2"
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(fresh, fresh, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}

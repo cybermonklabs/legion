@@ -69,7 +69,7 @@ func heldReviewHandoffRelease(t *testing.T, state string) {
 		report.ReviewedHead = head
 		report.Reviews = map[claim.Token]record.ReviewRead{token: {Head: head, Entry: entry}}
 	}
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		issue := record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "Review",
 			Repo: repo, GitHubRepo: repo, DefaultBranch: "main", Phase: phase.Reviewing, Generation: generation,
 			Status: "needs_review", DispatchStatus: "needs_review", Rank: "U", HandedOver: true}

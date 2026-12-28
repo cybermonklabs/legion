@@ -21,7 +21,7 @@ func TestTheMigrationLeavesAGateThatNeverOpenedUnopened(t *testing.T) {
 	pool := st.Pool()
 	records := record.NewStore()
 	root, parked := bootProject+"-1", bootProject+"-2"
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}

@@ -116,7 +116,7 @@ func TestALegacyWaitForAnAgentIsHeldOverTheDeployAndStartsOnceItsAgentIsFree(t *
 		{Issue: key, Generation: 1, Task: "z", Position: 1, Role: "implementer", Type: planmodel.TypeImplementation},
 		{Issue: key, Generation: 1, Task: "z", Position: 2, Role: "reviewer", Type: planmodel.TypeReview},
 	})
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := seedPredecessor(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := putLegacyPlan(ctx, tx, version, tasks, steps); err != nil {
 			return err
 		}
