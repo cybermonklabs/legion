@@ -200,10 +200,7 @@ func replayAcrossAPrivateTurn(t *testing.T, before string, midway, noticeLost bo
 		liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
 	}, writes.listen)
 	public, turning := createPlainIssue(t, rig.handler, "OPEN"), createPlainIssue(t, rig.handler, "VAULT")
-	accessWrite(t, database, "give VAULT its owner", func(tx pgx.Tx) error {
-		_, _, err := access.SetOwner(t.Context(), tx, rig.served.deps.Events, "VAULT", insider, model.Actor{Kind: "user", ID: insider})
-		return err
-	})
+	giveVaultItsOwner(t, rig)
 	if before != nothingPrivateBefore {
 		seedExec(t, database, "a project private from the start", `
 			insert into projects (key, name, default_assignee, owner, visibility) values ('CELLAR', 'Cellar', $1, $1, 'private')
@@ -221,10 +218,7 @@ func replayAcrossAPrivateTurn(t *testing.T, before string, midway, noticeLost bo
 		seedEvents(t, database, turning, block, 0)
 	}
 	if !noticeLost {
-		listening := make(chan struct{}, 1)
-		notices.hub.OnConnected(func() { signalOnce(listening) })
-		notices.run(t)
-		testwait.Receive(t, "the server to hear the first connection of the notice hub", listening)
+		notices.runHeard(t)
 	}
 	resumed := make(chan struct{})
 	resume := sync.OnceFunc(func() { close(resumed) })
@@ -269,8 +263,8 @@ func replayAcrossAPrivateTurn(t *testing.T, before string, midway, noticeLost bo
 			testwait.Receive(t, login+"'s replay to come to the read of its events", read)
 		}
 	}
-	relayHeld.Store(true)
-	epoch, refresh := turnPrivateFromAnotherProcess(t, rig, fake, answer, privacyAnswerOn(t, server, fake), before == nothingPrivateBefore)
+	epoch, refresh := turnPrivateFromAnotherProcess(t, rig, fake, fake.Now(), answer, privacyAnswerOn(t, server, fake), before == nothingPrivateBefore,
+		func() { relayHeld.Store(true) })
 	if noticeLost {
 		if epochEnded(epoch) {
 			t.Fatal("the server heard of the change, whose notice is lost, before its refresh")
@@ -306,16 +300,28 @@ func replayAcrossAPrivateTurn(t *testing.T, before string, midway, noticeLost bo
 	}
 }
 
+func giveVaultItsOwner(t *testing.T, rig *liveSocketRig) {
+	t.Helper()
+	accessWrite(t, rig.database, "give VAULT its owner", func(tx pgx.Tx) error {
+		_, _, err := access.SetOwner(t.Context(), tx, rig.served.deps.Events, "VAULT", "alice", model.Actor{Kind: "user", ID: "alice"})
+		return err
+	})
+}
+
 // turnPrivateFromAnotherProcess makes VAULT private through the guard of another process, so that rig learns of it as
-// from a deployment's other replica. It answers the access epoch at the commit and when the next refresh is due.
+// from a deployment's other replica. The first refresh after rig's start is still to come. beforeCommit runs once no
+// refresh is due before the commit. It answers the access epoch at the commit and when the next refresh is due.
 func turnPrivateFromAnotherProcess(
-	t *testing.T, rig *liveSocketRig, fake *clocktest.Fake, answer, another *privacyanswer.Guard, first bool,
+	t *testing.T, rig *liveSocketRig, fake *clocktest.Fake, started time.Time, answer, another *privacyanswer.Guard, first bool,
+	beforeCommit func(),
 ) (epoch <-chan struct{}, refresh time.Time) {
 	t.Helper()
-	refresh = fake.Now().Add(socketAccessRefreshInterval)
+	refresh = started.Add(socketAccessRefreshInterval)
 	if first {
 		// Between two refreshes, so that no refresh falls together with the commit.
-		fake.Advance(socketAccessRefreshInterval / 2)
+		fake.Set(started.Add(socketAccessRefreshInterval / 2))
+	} else {
+		beforeCommit()
 	}
 	epoch = rig.served.socketAccess.Epoch()
 	commit := fake.Now().Add(privacyanswer.RestrictWait)
@@ -338,6 +344,7 @@ func turnPrivateFromAnotherProcess(
 		if answer.HeldOpen() {
 			t.Fatal("this process holds the answer open at the end of the restriction's wait")
 		}
+		beforeCommit()
 		epoch = rig.served.socketAccess.Epoch()
 		fake.Set(commit)
 	}

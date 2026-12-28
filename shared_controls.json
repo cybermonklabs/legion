@@ -1,0 +1,129 @@
+[
+ {
+  "name": "first",
+  "run": "^TestAnAccessChangeRecomputesAViewerSpecificView$",
+  "packages": [
+   "./internal/dispatch/api"
+  ],
+  "edits": [],
+  "timeout": "180s",
+  "parallel": 12
+ },
+ {
+  "name": "base",
+  "run": "^TestAnAccessChangeRecomputesAViewerSpecificView$",
+  "packages": [
+   "./internal/dispatch/api"
+  ],
+  "edits": [],
+  "count": 20,
+  "timeout": "2400s",
+  "parallel": 6
+ },
+ {
+  "name": "key-left-out",
+  "run": "^TestAnAccessChangeRecomputesAViewerSpecificView$",
+  "packages": [
+   "./internal/dispatch/api"
+  ],
+  "edits": [
+   {
+    "file": "internal/dispatch/api/delivery_live_hub.go",
+    "old": "\tspec.key += \"\\x00\" + socketViewerKey(*reader.Viewer)\n",
+    "new": "\t_ = socketViewerKey(*reader.Viewer)\n"
+   }
+  ],
+  "timeout": "180s",
+  "parallel": 12
+ },
+ {
+  "name": "writer-compares-no-key",
+  "run": "^TestAnAccessChangeRecomputesAViewerSpecificView$",
+  "packages": [
+   "./internal/dispatch/api"
+  ],
+  "edits": [
+   {
+    "file": "internal/dispatch/api/socket_delivery_privacy.go",
+    "old": "newKey != frame.viewer || ",
+    "new": ""
+   }
+  ],
+  "timeout": "180s",
+  "parallel": 12
+ },
+ {
+  "name": "writer-compares-nothing",
+  "run": "^TestAnAccessChangeRecomputesAViewerSpecificView$",
+  "packages": [
+   "./internal/dispatch/api"
+  ],
+  "edits": [
+   {
+    "file": "internal/dispatch/api/socket_delivery_privacy.go",
+    "old": "(epochEnded(epoch) || newKey != frame.viewer || (frame.deliveryBody && newKey != \"\" && epochEnded(frame.epoch)))",
+    "new": "epochEnded(epoch)"
+   }
+  ],
+  "timeout": "180s",
+  "parallel": 12
+ },
+ {
+  "name": "no-refresh",
+  "run": "^TestAnAccessChangeRecomputesAViewerSpecificView$",
+  "packages": [
+   "./internal/dispatch/api"
+  ],
+  "edits": [
+   {
+    "file": "internal/dispatch/api/socket_access_refresh.go",
+    "old": "\t\t\t\t\ts.socketAccess.Invalidate()\n",
+    "new": "\t\t\t\t\t_ = s.socketAccess\n"
+   }
+  ],
+  "timeout": "180s",
+  "parallel": 12
+ },
+ {
+  "name": "no-notice",
+  "run": "^TestAnAccessChangeRecomputesAViewerSpecificView$",
+  "packages": [
+   "./internal/dispatch/api"
+  ],
+  "edits": [
+   {
+    "file": "internal/dispatch/api/server.go",
+    "old": "\t\tdeps.Notices.Handle(store.AccessChangedChannel, invalidate)\n",
+    "new": "\t\tdeps.Notices.Handle(store.AccessChangedChannel, func(string) {})\n"
+   }
+  ],
+  "timeout": "180s",
+  "parallel": 12
+ },
+ {
+  "name": "freshness-unprojected",
+  "run": "^TestAnAccessChangeRecomputesAViewerSpecificView$",
+  "packages": [
+   "./internal/dispatch/api"
+  ],
+  "edits": [
+   {
+    "file": "internal/dispatch/api/socket_delivery_privacy.go",
+    "old": "\tif viewerSeesEveryRow(viewer) {\n\t\treturn frame.wire, nil\n\t}\n\tif err := s.projectDeliveryFreshness(",
+    "new": "\tif viewer.All || true {\n\t\treturn frame.wire, nil\n\t}\n\tif err := s.projectDeliveryFreshness("
+   }
+  ],
+  "timeout": "180s",
+  "parallel": 12
+ },
+ {
+  "name": "files",
+  "run": "^(TestAnAccessChangeAppliesFromTheNextRelayedBatch|TestAnAccessChangeRecomputesAViewerSpecificView|TestAnOpenSocketReadsNothingOfItsOwnWhileNothingIsPrivate|TestAnOpenSocketStaysWhileOnlyTheMessageServerAnswers|TestAnOpenSocketFindsANewProjectAtOnce|TestARestrictionThatACheckFindsEndsTheKeptAccess|TestASocketFollowsAnAccessChangeWhenTheNoticeIsLost|TestASocketsReadsEndAfterTheLastOfManyAccessChanges|TestASocketSendsNoRowItsRecipientMayNotRead|TestAFrameDroppedAtAnAccessChangeIsReadAgainUnderTheRole|TestAReplayReadBeforeARevokeIsReadAgainUnderTheRole|TestAReplayFollowsAProjectThatTurnsPrivate|TestAnOpenDocumentSocketClosesWhenItsProjectIsHidden|TestADocumentSocketAdmittedDuringAnAccessChangeClosesWithinTheBound|TestASessionsNewUserOrProjectIsAnnouncedBeforeItsFrames|TestSessionTransportStreamWithholdsAfterSecondPersonUsesSession|TestSessionTransportStreamWithholdsAfterPersonlessCredentialUsesSession|TestSessionTransportContinuedPublicSessionStreamsNothingOutsideProject|TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled)$",
+  "packages": [
+   "./internal/dispatch/api"
+  ],
+  "edits": [],
+  "timeout": "900s",
+  "parallel": 4
+ }
+]
