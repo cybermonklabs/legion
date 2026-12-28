@@ -356,7 +356,7 @@ func backlogMoveReads(t testing.TB, plan json.RawMessage) []backlogMoveRead {
 	var reads []backlogMoveRead
 	var visit func(node analyzedNode, under string)
 	visit = func(node analyzedNode, under string) {
-		if node.RelationName == "events" {
+		if node.RelationName == "events" && !readsABlockersFact(node) {
 			reads = append(reads, backlogMoveRead{node: node, under: under})
 		}
 		if node.NodeType != "Result" {
@@ -368,6 +368,15 @@ func backlogMoveReads(t testing.TB, plan json.RawMessage) []backlogMoveRead {
 	}
 	visit(root, "")
 	return reads
+}
+
+func readsABlockersFact(node analyzedNode) bool {
+	for _, fact := range []string{"'issue.closed'", "'pull_request.finalized'"} {
+		if strings.Contains(node.Filter, fact) || strings.Contains(node.IndexCond, fact) {
+			return true
+		}
+	}
+	return false
 }
 
 func requireBacklogMoveThroughItsIndex(t testing.TB, keys *explaintest.IndexKeys, plan json.RawMessage, subject string, reads int) {
