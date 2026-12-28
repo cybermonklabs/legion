@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/registry_comparison_test.go b/packages/envoy/internal/dispatch/api/registry_comparison_test.go
+index b0c6536..331b4a3 100644
+--- a/packages/envoy/internal/dispatch/api/registry_comparison_test.go
++++ b/packages/envoy/internal/dispatch/api/registry_comparison_test.go
+@@ -147,7 +147,7 @@ func registryDifferences(t *testing.T, values []any, moved []routing.OperationFa
+ 				pointer, _, _ := strings.Cut(difference, ":")
+ 				// humadoc adds write_recipients to an answer's schema, and the registry does not.
+ 				if pointer != "/properties/write_recipients" && !slices.Contains(places, name+pointer) &&
+-					!statedByMethod(registry.TypeFromRef(routing.SchemaPrefix+name), pointer) {
++					name != "" {
+ 					differences = append(differences, name+difference)
+ 				}
+ 			}

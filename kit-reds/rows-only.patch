@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/api/registry_comparison_test.go b/packages/envoy/internal/dispatch/api/registry_comparison_test.go
+index b0c6536..2c5f2d7 100644
+--- a/packages/envoy/internal/dispatch/api/registry_comparison_test.go
++++ b/packages/envoy/internal/dispatch/api/registry_comparison_test.go
+@@ -79,7 +79,7 @@ func differencesFromToday(t *testing.T, moved []routing.OperationFacts) []string
+ 	for _, each := range moved {
+ 		if registered, served := each.Registration(2); served {
+ 			operation := StampedOperation{Facts: each}
+-			facts, operations, routes = append(facts, each), append(operations, operation), append(routes, operation.route(2))
++			facts, operations, routes = append(facts, each), append(operations, operation), routes
+ 			taken[registered.Method+" "+registered.Path] = true
+ 		}
+ 	}

@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/platform/routing/registry.go b/packages/envoy/internal/dispatch/platform/routing/registry.go
+index 351feb5..91b3ffd 100644
+--- a/packages/envoy/internal/dispatch/platform/routing/registry.go
++++ b/packages/envoy/internal/dispatch/platform/routing/registry.go
+@@ -201,7 +201,7 @@ func followFields(schema *huma.Schema, t reflect.Type) {
+ 			member = &plain
+ 		}
+ 		switch kind := field.Type.Kind(); {
+-		case kind == reflect.Slice && member.Type == huma.TypeArray && omitsNil(options):
++		case kind == reflect.Chan && member.Type == huma.TypeArray && omitsNil(options):
+ 			listed := *member
+ 			listed.Nullable = false
+ 			member = &listed

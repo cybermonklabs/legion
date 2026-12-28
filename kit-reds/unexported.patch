@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/platform/routing/registry.go b/packages/envoy/internal/dispatch/platform/routing/registry.go
+index 351feb5..986c12d 100644
+--- a/packages/envoy/internal/dispatch/platform/routing/registry.go
++++ b/packages/envoy/internal/dispatch/platform/routing/registry.go
+@@ -184,9 +184,6 @@ func typeSet(types []reflect.Type) map[reflect.Type]bool {
+ // is passed over.
+ func followFields(schema *huma.Schema, t reflect.Type) {
+ 	for _, field := range reflect.VisibleFields(t) {
+-		if !field.IsExported() {
+-			continue
+-		}
+ 		name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
+ 		if name == "" && !field.Anonymous {
+ 			name = field.Name

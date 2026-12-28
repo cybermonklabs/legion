@@ -1,0 +1,14 @@
+diff --git a/packages/envoy/internal/dispatch/api/openapi.go b/packages/envoy/internal/dispatch/api/openapi.go
+index de67202..233a196 100644
+--- a/packages/envoy/internal/dispatch/api/openapi.go
++++ b/packages/envoy/internal/dispatch/api/openapi.go
+@@ -156,9 +156,6 @@ func (e *openAPIEmitter) defName(t reflect.Type, defaultDefName string) string {
+ }
+ 
+ func documentSchemaName(t reflect.Type) string {
+-	if name, named := routing.NameMethod(t); named {
+-		return name
+-	}
+ 	if name, overridden := schemaNames[t]; overridden {
+ 		return name
+ 	}

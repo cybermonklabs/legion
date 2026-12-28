@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/app/humadoc/against.go b/packages/envoy/internal/dispatch/app/humadoc/against.go
+index d8eb62e..efe2d82 100644
+--- a/packages/envoy/internal/dispatch/app/humadoc/against.go
++++ b/packages/envoy/internal/dispatch/app/humadoc/against.go
+@@ -80,7 +80,7 @@ func Against(base, head []byte, places []string) ([]string, error) {
+ 				compare("the component "+section+"/"+name, before, after, routing.OperationDiff)
+ 				continue
+ 			}
+-			if before == nil && !reachedAfter[name] || after == nil && !reachedBefore[name] {
++			if name == "" && reachedAfter[name] && reachedBefore[name] {
+ 				continue
+ 			}
+ 			compare("the schema "+name, before, after, func(before, after []byte) []string { return unlisted(name, before, after, places) })

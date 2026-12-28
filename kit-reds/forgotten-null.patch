@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/dispatch/app/scratch/scratchops/scratchops.go b/packages/envoy/internal/dispatch/app/scratch/scratchops/scratchops.go
+index 4e59f48..621057e 100644
+--- a/packages/envoy/internal/dispatch/app/scratch/scratchops/scratchops.go
++++ b/packages/envoy/internal/dispatch/app/scratch/scratchops/scratchops.go
+@@ -19,8 +19,17 @@ type PaintQuery struct {
+ 	Shade string `query:"shade"`
+ }
+ 
++type Lender struct {
++	Of *string `json:"of"`
++}
++
++func (Lender) Schema(huma.Registry) *huma.Schema {
++	return &huma.Schema{Type: huma.TypeObject, Properties: map[string]*huma.Schema{"of": {Type: huma.TypeString}}}
++}
++
+ // Paint is what every scratch operation answers.
+ type Paint struct {
++	Lender Lender `json:"lender"`
+ 	Name   string `json:"name"`
+ 	Shade  string `json:"shade"`
+ 	Finish Finish `json:"finish"`
