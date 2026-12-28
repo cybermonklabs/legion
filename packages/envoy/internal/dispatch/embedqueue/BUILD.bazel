@@ -1,3 +1,4 @@
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
@@ -149,22 +150,10 @@ go_test_part(
 )
 
 # keep
-go_test_part(
-    name = "embedqueue_measurements_test",
+go_test_by_hand(
+    name = "embedqueue_measurements",
     of = "embedqueue_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/embedqueue/embedqueue_measurements_test.tsv",
-    env_inherit = [
-        "DISPATCH_COVERAGE_SCALES",
-        "DISPATCH_COVERAGE_SCALE_URL",
-    ],
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
+    tests = MEASUREMENTS,
 )
 
 # keep

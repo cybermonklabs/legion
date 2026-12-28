@@ -1,4 +1,5 @@
-load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+load("//bazel/go:by_hand.bzl", "go_test_by_hand")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test")
 
 # keep
 MEASUREMENTS = [
@@ -252,22 +253,10 @@ go_test(
 )
 
 # keep
-go_test_part(
-    name = "refs_measurements_test",
+go_test_by_hand(
+    name = "refs_measurements",
     of = "refs_test",
-    args = [
-        "-test.run",
-        anchored(MEASUREMENTS),
-    ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/refs/refs_measurements_test.tsv",
-    env_inherit = [
-        "DISPATCH_BENCH_DATABASE_URL",
-        "DISPATCH_EXCERPT_REPAIR_PLANS",
-    ],
-    tags = [
-        "ci-excluded",
-        "manual",
-    ],
+    tests = MEASUREMENTS,
 )
 
 # keep
