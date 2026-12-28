@@ -3355,6 +3355,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 				_, err := consumers.update(ctx, session, start.Name, info, filters)
 				return err
 			}
+			counter := passedOverConsumerPrefix + strings.TrimPrefix(start.Name, sessionConsumerPrefix)
 			if row.restart {
 				if cause := consumers.recreateBeforeKeep(info, filters, false); cause != recreateFilterChanged {
 					t.Fatalf("the restart makes the consumer again for %q, want %q: its unacknowledged messages and the changed filter require it", cause, recreateFilterChanged)
@@ -3368,7 +3369,13 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 				}
 				consumers.SetInfoFault(func(string) error {
 					testwait.Receive(t, "the restart's stream info request", streamRequests)
-					sendsUntilCut.Store(2)
+					return nil
+				})
+				consumers.SetCreateFault(func(name string) error {
+					if name == counter {
+						consumers.losses.checking <- struct{}{}
+						sendsUntilCut.Store(1)
+					}
 					return nil
 				})
 			} else {
@@ -3376,7 +3383,10 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 			}
 			err = call()
 			consumers.SetInfoFault(nil)
-			counter := passedOverConsumerPrefix + strings.TrimPrefix(start.Name, sessionConsumerPrefix)
+			consumers.SetCreateFault(nil)
+			if row.restart {
+				testwait.Receive(t, "the check's slot that the count's create took", consumers.losses.checking)
+			}
 			if !errors.Is(err, ErrRequestLostWithConnection) || !RequestUnsent(err) ||
 				!strings.Contains(err.Error(), consumerAPI("CREATE", counter)) {
 				t.Fatalf("the narrowing call returned %v; want the counting consumer %s's unsent create loss", err, counter)

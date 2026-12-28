@@ -8,7 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"sync"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -48,16 +49,22 @@ func TestStreamStateUnchanged(t *testing.T) {
 	}
 }
 
-const streamReadBehindALostOne = time.Second
+type lostRead struct {
+	consumers *SessionConsumers
+	reads     *atomic.Int64
+	answered  <-chan error
+	overlap   *clocktest.Fake
+	over      time.Time
+}
 
-func lostStreamRead(t *testing.T) (*SessionConsumers, *atomic.Int64) {
+func lostStreamRead(t *testing.T) lostRead {
 	t.Helper()
 	_, uri := testnats.StartOnMemoryFilesystem(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
-	t.Cleanup(owner.Close)
+	t.Cleanup(func() { closeClient(t, owner) })
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
 	var streamReads atomic.Int64
 	counted := testnats.StartPublishRewriteRelayOn(t, relay.URL(), streamInfoSubject, func(data []byte) ([]byte, error) {
@@ -74,7 +81,8 @@ func lostStreamRead(t *testing.T) (*SessionConsumers, *atomic.Int64) {
 		}
 		return data, nil
 	})
-	consumers, err := ConnectSessionConsumers([]string{counted.URL()}, 0, nil)
+	held, overlap := movedAtTheGiveUp(t, clocktest.New(time.Now())), clocktest.New(time.Unix(0, 0))
+	consumers, err := ConnectSessionConsumers([]string{counted.URL()}, 0, nil, answered(t, WithClock(held), WithStreamReadOverlapClock(overlap))...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the relay: %v", err)
 	}
@@ -84,65 +92,68 @@ func lostStreamRead(t *testing.T) (*SessionConsumers, *atomic.Int64) {
 	relay.Arm(1)
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	answered := make(chan error, 1)
+	ended := make(chan error, 1)
 	go func() {
 		_, err := consumers.StreamID(ctx)
-		answered <- err
+		ended <- err
 	}()
-	testnats.AwaitSent(t, relay, 1, "the session consumers' read of the stream", answered)
+	testnats.AwaitSent(t, relay, 1, "the session consumers' read of the stream", ended)
 	if reads := streamReads.Load(); reads != 1 {
 		t.Fatalf("the lost stream read sent %d unfiltered stream reads, want 1", reads)
 	}
-	return consumers, &streamReads
+	over := time.Unix(0, 0).Add(sessionStreamReadOverlap)
+	overlap.AwaitArmedAt(t, "the lost read's overlap", over)
+	return lostRead{consumers: consumers, reads: &streamReads, answered: ended, overlap: overlap, over: over}
 }
 
-func ensureFresh(consumers *SessionConsumers, sessionID string) (time.Duration, error) {
-	started := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 2*sessionStreamReadWait)
-	defer cancel()
-	start, err := consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0)
-	if err == nil && !start.Created {
-		err = fmt.Errorf("Ensure of a session with no consumer = %+v, want it created", start)
+func (l lostRead) createsBehind(t *testing.T, creates int) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	begun, ended := make(chan uint64, creates), make(chan error, creates)
+	for i := range creates {
+		go func() {
+			begun <- goroutinetest.ID()
+			sessionID := fmt.Sprintf("ses_create_behind_a_lost_read_%d", i)
+			start, err := l.consumers.Ensure(ctx, sessionID, []string{contracts.LegacyAgentSubject(sessionID)}, 0)
+			if err == nil && !start.Created {
+				err = fmt.Errorf("Ensure of a session with no consumer = %+v, want it created", start)
+			}
+			ended <- err
+		}()
 	}
-	return time.Since(started), err
+	var ids []uint64
+	for range creates {
+		ids = append(ids, testwait.Receive(t, "a create to begin", begun))
+	}
+	testwait.Until(t, "every create to wait for a read of the stream", func() (int, bool) {
+		waiting := 0
+		for _, id := range ids {
+			if trace, _ := goroutinetest.Trace(id); strings.Contains(trace, "(*streamRead).wait") {
+				waiting++
+			}
+		}
+		return waiting, waiting == creates
+	})
+	l.overlap.Set(l.over)
+	for range creates {
+		if err := testwait.Receive(t, "a create to answer while the lost read's clock stands still", ended); err != nil {
+			t.Fatalf("a create behind a lost stream read: %v", err)
+		}
+	}
+	requireNothingYet(t, l.answered, "the end of the lost read, whose clock stood still")
 }
 
-//nolint:paralleltest // the create must answer within streamReadBehindALostOne (1 s), a wall-clock bound.
 func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T) {
-	consumers, _ := lostStreamRead(t)
-
-	took, err := ensureFresh(consumers, "ses_create_behind_a_lost_read")
-	if err != nil {
-		t.Fatalf("a create behind a lost stream read: %v", err)
-	}
-	if took > streamReadBehindALostOne {
-		t.Fatalf("a create behind a lost stream read took %s, want within %s: the next read must not wait out the lost one",
-			took.Round(time.Millisecond), streamReadBehindALostOne)
-	}
+	t.Parallel()
+	lostStreamRead(t).createsBehind(t, 1)
 }
 
-//nolint:paralleltest // each create of the burst must answer within streamReadBehindALostOne (1 s), a wall-clock bound.
 func TestABurstOfCreatesBehindALostStreamReadSharesOneRead(t *testing.T) {
+	t.Parallel()
 	const burst = 10
-	consumers, streamReads := lostStreamRead(t)
-
-	var wg sync.WaitGroup
-	errs := make([]error, burst)
-	took := make([]time.Duration, burst)
-	for i := range burst {
-		wg.Go(func() { took[i], errs[i] = ensureFresh(consumers, fmt.Sprintf("ses_burst_behind_a_lost_read_%d", i)) })
-	}
-	wg.Wait()
-
-	for i := range burst {
-		if errs[i] != nil {
-			t.Fatalf("create %d of the burst: %v", i, errs[i])
-		}
-		if took[i] > streamReadBehindALostOne {
-			t.Fatalf("create %d of the burst took %s, want within %s", i, took[i].Round(time.Millisecond), streamReadBehindALostOne)
-		}
-	}
-	if reads := streamReads.Load() - 1; reads != 1 {
+	lost := lostStreamRead(t)
+	lost.createsBehind(t, burst)
+	if reads := lost.reads.Load() - 1; reads != 1 {
 		t.Fatalf("a burst of %d creates behind a lost stream read sent %d unfiltered stream reads, want 1 shared by all of them", burst, reads)
 	}
 }
@@ -313,7 +324,7 @@ func TestCaptureTheStreamInfoAnswerWithAHole(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stream's info: %v", err)
 	}
-	if state, err := decodeStreamState(reply.Data); err != nil || state.numDeleted != 1 {
+	if state, _, err := decodeStreamState(reply.Data); err != nil || state.numDeleted != 1 {
 		t.Fatalf("the answer %s decodes as %+v, %v; want one message deleted from inside the stream", reply.Data, state, err)
 	}
 	writeFixture(t, conn, holeFixtureFile, holeFixture{
@@ -346,7 +357,7 @@ func TestTheStreamStateReadsItsNumberOfHoles(t *testing.T) {
 	if err := json.Unmarshal(fixture.Reply, &captured); err != nil {
 		t.Fatalf("decode the fixture's stream info: %v", err)
 	}
-	state, err := decodeStreamState(fixture.Reply)
+	state, _, err := decodeStreamState(fixture.Reply)
 	if err != nil {
 		t.Fatalf("decode the captured answer: %v", err)
 	}

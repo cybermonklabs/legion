@@ -1,0 +1,20 @@
+kind: Fixed
+body: |-
+  A session no longer skips messages after the notification stream lost its newest messages, as a
+  one-copy stream that lost a file block does. Messages stored after such a loss, another session's
+  resume record among them, move the stream's end up again; a session whose consumer stood above
+  that end was then kept, or made again, above messages it had never been handed. The listener now
+  notices the loss, and such a session starts again at the first message stored after it, so it can
+  get messages again that it already got since the loss. Where the listener learns of the loss
+  within ten minutes of that message, it restarts at once each of its relays whose consumer is older,
+  and their stop lines give the reason `stream_loss`. The listener writes one WARN line for each loss,
+  `the stream lost its newest messages`. The records on `notifications.envoy.resume.<session id>`
+  carry two new fields, `consumer_created` and `losses`; an older listener ignores them. A loss stays
+  hidden where no listener involved had seen the lost messages, and for one more look where the hub
+  answers too slowly for the check. Where a relay restart drops a topic from a consumer that stood
+  past the stream's end, the listener now writes the WARN line `listener left a topic out of the
+  session's consumer filter` with the number of messages it passes over; before, it counted none
+  there and wrote no line.
+time: 2026-12-28T09:00:00Z
+custom:
+  Issue: INFRA-8447
