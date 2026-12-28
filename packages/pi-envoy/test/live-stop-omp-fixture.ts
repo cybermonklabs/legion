@@ -205,6 +205,9 @@ async function openSession<H>(
   const sentAt = new Map<string, number>();
   const accepted = new Map<string, number>();
   const pluginAccept = new Map<string, number>();
+  let heldAccept:
+    | { asked: PromiseWithResolvers<string>; released: PromiseWithResolvers<void> }
+    | undefined;
   const { requests, base } = serveStandin(cleanup, async (url, body) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const id = `msg_${modelRequests++}`;
@@ -240,6 +243,10 @@ async function openSession<H>(
     if (accept?.[1] !== undefined) {
       const message = stored.get(accept[1]);
       if (message === undefined) return Response.json({ code: "NOT_FOUND" }, { status: 404 });
+      const held = heldAccept;
+      heldAccept = undefined;
+      held?.asked.resolve(accept[1]);
+      await held?.released.promise;
       if (!accepted.has(accept[1])) {
         accepted.set(accept[1], performance.now());
         const receiptToAccept = Number(body.plugin_receipt_to_accept_ms);
@@ -380,6 +387,16 @@ async function openSession<H>(
     sid,
     answerModels(answer: (request: Request) => ModelAnswer) {
       answerModel = answer;
+    },
+    /** Keeps Dispatch's answer to the next accept back until `release`. */
+    holdNextAccept() {
+      const held = {
+        asked: Promise.withResolvers<string>(),
+        released: Promise.withResolvers<void>(),
+      };
+      heldAccept = held;
+      cleanup.push(async () => held.released.resolve());
+      return { asked: held.asked.promise, release: () => held.released.resolve() };
     },
     async card(text: string) {
       await relay(roleLaneEnvelope("notifications.role.live-stop", text, randomUUID()));
