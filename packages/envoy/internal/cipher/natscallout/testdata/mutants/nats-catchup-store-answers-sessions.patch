@@ -1,0 +1,16 @@
+# nats-catchup-store-answers-sessions: the storage login's grant publishes the read service's answers, which the answering login alone sends.
+# package: ./natsgrant/
+# must fail: TestTheReadServicesGrantsAreExactly
+# must fail: TestTheReadServicesStorageGrantAnswersNobody
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheStorageLoginWritesPresencesAndAnswersNoSession/as-answered
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -31,6 +31,7 @@
+ 		Publish: []string{
+ 			kvSubjects + native.PresenceBucket + ".>",
+ 			jsAPI + "DIRECT.GET." + kvStream + native.PresenceBucket + "." + kvSubjects + native.PresenceBucket + "." + readServiceKey,
++			native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>",
+ 		},
+ 		Subscribe: []string{CatchupStoreInbox + ".>"},
+ 	})

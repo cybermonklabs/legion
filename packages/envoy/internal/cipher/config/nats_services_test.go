@@ -256,6 +256,35 @@ func TestParseNATSServicesReadsTheJSReadKind(t *testing.T) {
 	}
 }
 
+func TestParseNATSServicesReadsBothKindsOfTheReadServiceForOneAccount(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-read-service"
+	const store, answer = "catchup-store/-/*=" + account, "catchup-answer/-/*=" + account
+	services, err := ParseNATSServices(store+" "+answer, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSCatchupStore, Account: inCluster(account), AllProjects: true, Text: store},
+		{Kind: NATSCatchupAnswer, Account: inCluster(account), AllProjects: true, Text: answer},
+	}, services)
+	for i, user := range []string{"catchup-store", "catchup-answer"} {
+		require.Equal(t, user+"/"+account, services[i].Name())
+		require.Equal(t, user, services[i].User())
+		for _, asked := range []string{"catchup-store", "catchup-answer", "service"} {
+			require.Equal(t, asked == user, services[i].HasUser(asked), "%s asked for as %s", user, asked)
+		}
+		for entry, why := range map[string]string{
+			user + "/host-a/*=" + account:                             "names a machine id, which a " + user + "'s grant does not take",
+			user + "/-/-=" + account:                                  "scopes the read service to exchange projects",
+			user + "/-/PRIV=" + account:                               "must be <kind>/<machine id or ->/<scope>=<account>",
+			user + "/-/*=" + account + " " + user + "/-/*=" + account: "both entries are asked for by the user \"" + user + "\"",
+		} {
+			_, err := ParseNATSServices(entry, noIssuers)
+			require.ErrorContains(t, err, why, "ParseNATSServices(%q)", entry)
+		}
+	}
+	_, err = ParseNATSServices("catchup-census/-/*="+account, noIssuers)
+	require.ErrorContains(t, err, "the kind one of")
+}
+
 // If this test fails because it is brittle, delete it.
 func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-jsread"
@@ -268,7 +297,7 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*="+account, noIssuers)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, intake-receiver, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, topology, consumer-age, consumer-drill, capture-read, catchup-store, catchup-answer, operator or probe")
 }
 
 // If this test fails because it is brittle, delete it.

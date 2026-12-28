@@ -1,0 +1,15 @@
+# nats-catchup-answer-without-its-queue: the answering login's grant subscribes the heartbeats outside the queue, so a second login of its kind takes a copy of each.
+# package: ./natsgrant/
+# must fail: TestTheReadServicesGrantsAreExactly
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore/as-answered
+--- a/packages/envoy/natsgrant/catchup.go
++++ b/packages/envoy/natsgrant/catchup.go
+@@ -48,6 +48,6 @@
+ 			native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>",
+ 			ImportReplyPrefix + ">",
+ 		},
+-		Subscribe: []string{CatchupHeartbeats + " " + CatchupQueue},
++		Subscribe: []string{CatchupHeartbeats},
+ 	})
+ }
