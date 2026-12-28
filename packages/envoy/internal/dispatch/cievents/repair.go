@@ -200,7 +200,7 @@ func (s *RepairStep) Run(ctx context.Context, deadline time.Time) {
 	start := time.Now()
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
-	ctx = bus.WithLockHeld(ctx)
+	_ = bus.WithLockHeld(ctx)
 	if err := s.checkAnsweredClaims(ctx); err != nil {
 		s.log().Error("dispatch ci loss recovery: check answered claims", "error", err)
 	}
