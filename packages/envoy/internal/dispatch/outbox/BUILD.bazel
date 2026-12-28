@@ -185,6 +185,7 @@ go_test(
         "unpinned_role_resend_wait_test.go",
         "unpinned_role_settled_mention_test.go",
         "unpinned_role_unresolved_test.go",
+        "unsubscribe_request_test.go",
         "window_test.go",
         "write_recipients_test.go",
     ],
