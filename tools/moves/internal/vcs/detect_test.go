@@ -11,10 +11,11 @@ import (
 
 func TestDetectTakesTheInnermostCheckout(t *testing.T) {
 	testrepo.RequireJJ(t)
-	testrepo.Isolate(t)
-	ctx := context.Background()
+	t.Parallel()
+	ctx := testrepo.Context(context.Background())
 
 	t.Run("a git worktree inside a jj workspace", func(t *testing.T) {
+		t.Parallel()
 		h := jjHistory(t, true)
 		inner := filepath.Join(h.dir, "inner")
 		testrepo.Git(t, h.dir, "worktree", "add", "-q", "--detach", inner, h.head)
@@ -28,6 +29,7 @@ func TestDetectTakesTheInnermostCheckout(t *testing.T) {
 	})
 
 	t.Run("a jj workspace inside a git checkout's tree", func(t *testing.T) {
+		t.Parallel()
 		outer := testrepo.Init(t, map[string]string{"f.txt": "f\n"})
 		sub := filepath.Join(outer, "sub")
 		testrepo.JJ(t, outer, "git", "init", "--no-colocate", "sub")

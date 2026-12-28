@@ -132,8 +132,8 @@ func TestAnApproveOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) 
 					wantErr = ciphertoken.ErrNotASession
 				}
 				decided, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, token))
-				if !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, want) {
-					t.Errorf("Verify = %+v, %v; want %+v, %v", decided, err, want, wantErr)
+				if verified := verifiedCaller(want, caller.jkt); !errors.Is(err, wantErr) || !reflect.DeepEqual(decided, verified) {
+					t.Errorf("Verify = %+v, %v; want %+v, %v", decided, err, verified, wantErr)
 				}
 				live, _, err := rig.verifier.LiveUntil(t.Context(), caller.at(resourcePath, token))
 				if !errors.Is(err, wantErr) || !reflect.DeepEqual(live, want) {

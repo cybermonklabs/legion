@@ -31,6 +31,7 @@ go_test(
         "stop_test.go",
         "write_test.go",
     ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/presence/presence_test.tsv",
     data = [
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
     ],

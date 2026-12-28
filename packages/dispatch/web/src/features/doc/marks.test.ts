@@ -1,8 +1,7 @@
-import { beforeAll, expect, mock, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { Schema } from "@legion/proof-editor/display";
-import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { blockOffsets, blockPlacements, composerKindFor, markPlacements } from "./marks";
+import { blockPlacements, composerKindFor, markPlacements } from "./marks";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -92,40 +91,6 @@ test("blockPlacements reports each stable block's position and offset", () => {
     ["block-1", { pos: 0, top: 40 }],
     ["block-2", { pos: 7, top: 72 }],
   ]);
-});
-
-test("blockOffsets gives each block inside a fold its hidden block's top, reading that box once and not its own", () => {
-  const root = document.createElement("div");
-  root.getBoundingClientRect = () => ({ top: 100 }) as DOMRect;
-  const visible = document.createElement("p");
-  visible.setAttribute("data-block-id", "visible");
-  visible.getBoundingClientRect = () => ({ top: 140 }) as DOMRect;
-  const hidden = document.createElement("ul");
-  hidden.setAttribute("data-block-id", "hidden");
-  hidden.setAttribute(OUTLINE_HIDDEN_ATTR, "");
-  hidden.setAttribute("hidden", "until-found");
-  const hiddenBox = mock(() => ({ top: 172 }) as DOMRect);
-  hidden.getBoundingClientRect = hiddenBox;
-  const inside = document.createElement("li");
-  inside.setAttribute("data-block-id", "inside");
-  const insideBox = mock(() => ({ top: 900 }) as DOMRect);
-  inside.getBoundingClientRect = insideBox;
-  const alsoInside = document.createElement("li");
-  alsoInside.setAttribute("data-block-id", "also-inside");
-  const alsoInsideBox = mock(() => ({ top: 932 }) as DOMRect);
-  alsoInside.getBoundingClientRect = alsoInsideBox;
-  hidden.append(inside, alsoInside);
-  root.append(visible, hidden);
-
-  expect([...blockOffsets(root)]).toEqual([
-    ["visible", 40],
-    ["hidden", 72],
-    ["inside", 72],
-    ["also-inside", 72],
-  ]);
-  expect(insideBox).not.toHaveBeenCalled();
-  expect(alsoInsideBox).not.toHaveBeenCalled();
-  expect(hiddenBox).toHaveBeenCalledTimes(1);
 });
 
 test("composerKindFor maps every selection-bar composer action", () => {

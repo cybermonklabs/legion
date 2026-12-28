@@ -26,6 +26,8 @@ const legacyWaitConversionStamp = 20261218200127
 
 const attestationBlockIdentityStamp = 20261222161400
 
+var seedReadColumns = map[int]bool{20261224115612: true, 20261224115613: true, 20261224115614: true}
+
 func missingHeldStarts(t *testing.T, pool *pgxpool.Pool, key string, s coreworkflow.State) []string {
 	t.Helper()
 	var missing []string
@@ -80,6 +82,7 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	widened := false
 	for _, migration := range all {
 		if migration.Version >= legacyWaitConversionStamp && migration.Version != attestationBlockIdentityStamp &&
+			!seedReadColumns[migration.Version] &&
 			!strings.HasSuffix(migration.Name, "_start_fresh.up.sql") {
 			continue
 		}
@@ -99,8 +102,9 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
-	if err := st.BuildClaimIndexes(ctx); err != nil {
-		t.Fatalf("build the claims' indexes: %v", err)
+	if _, err := st.Pool().Exec(ctx, `create index claims_architect on claims (tree)
+		with (deduplicate_items = off) where role = 'architect' and not retired`); err != nil {
+		t.Fatalf("build the release-before claims_architect index: %v", err)
 	}
 	config, err := pg.PoolConfig(url)
 	if err != nil {
@@ -117,24 +121,6 @@ func poolBeforeTheLegacyWaitConversion(t *testing.T) (*pgxpool.Pool, *store.Stor
 	return pool, st
 }
 
-// A running task that waits for its agent has a held start of its own in the state the workflow
-// core's loader gives: a waiter of that task at the issue's generation and at the task's place, of
-// an episode other than 0, whose start obligation the project's table holds open (the verification
-// ledger's rows HC-4 and PG-K9). It holds after each writer that leaves a task waiting for its agent:
-//
-//   - the core's busy start: p's start finds k busy, as s does k (coreWait), and p waits on the
-//     core's one wait for k;
-//   - a re-admission's carry of that run to generation 2 (record.Store.CarryPlan, carried, and the
-//     issue written at generation 2, as admit's readmit writes both);
-//   - the deploy over a wait the release before wrote: y's step waits for k on its row alone, which
-//     20261217084907_core_agent_wait marked 0, while x does k, and the deploy migrates the store
-//     (store.Store.Migrate) as the daemon's boot does.
-//
-// The first and the third load a waiting task, so the check is not empty there. The fault it catches
-// is a writer that leaves a step waiting for its agent on no wait of the core's, which the loader then
-// gives with episode 0 (a carry that copies step_wait and not its mark, or no migration that
-// converts a legacy wait), or skips (its control: the carry's or the migration's conversion taken
-// out).
 func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 	t.Parallel()
 	busy := func(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
@@ -194,7 +180,7 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 		seedKeyed(t, pool, root.Key, root.Generation,
 			keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
 			keyedTask{id: "y", steps: []string{"implementer:k"}, state: record.TaskRunning, place: stepPlace(1)},
-			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+			keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
 		seedRecord(t, pool, func(tx pgx.Tx) error {
 			return engine.store.SetStepWait(t.Context(), tx, root.Key, root.Generation, "y", record.StepWaitAgent, &stepClock)
 		})
@@ -215,4 +201,62 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 			t.Fatalf("after the deploy: %s", strings.Join(missing, "; "))
 		}
 	})
+}
+
+func TestADeployConvertsANonRootAgentWaitToAHeldStart(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, st := poolBeforeTheLegacyWaitConversion(t)
+	engine, _ := waitEngine()
+	root := stepRootIssue(t, pool, "LEGION-208", phase.Implementing, 1)
+	owner := stepChildRecord("LEGION-209", phase.Implementing, nil)
+	seedIssue(t, pool, owner)
+	seedWakeClaimOf(t, pool, owner.Key, claim.RoleArchitect, "session-owner", 0)
+	architectLive(t, pool, owner.Key)
+	child := stepChildRecord("LEGION-210", phase.Testing, nil)
+	child.Parent = &owner.Key
+	seedIssue(t, pool, child)
+	seedKeyed(t, pool, child.Key, child.Generation,
+		keyedTask{id: "x", steps: []string{"implementer", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)},
+		keyedTask{id: "y", steps: []string{"implementer", "tester:k"}, state: record.TaskRunning, place: stepPlace(2)},
+		keyedTask{id: "z", steps: []string{"implementer", "reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return engine.store.SetStepWait(ctx, tx, child.Key, child.Generation, "y", record.StepWaitAgent, &stepClock)
+	})
+
+	var legacyMark int64
+	if err := pool.QueryRow(ctx, `select agent_wait_effect from plan_tasks
+		where issue = $1 and generation = $2 and task = 'y' and state = 'running'
+			and running_kind = 'step' and position = 2 and step_wait = 'agent' and step_wait_since is not null`,
+		child.Key, int64(child.Generation)).Scan(&legacyMark); err != nil || legacyMark != 0 {
+		t.Fatalf("the old wait at %s/y/2 has mark %d (%v), want a registered wait with mark 0", child.Key, legacyMark, err)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("deploy over the non-root wait: %v", err)
+	}
+	seedStepRootPullRequest(t, pool, root)
+
+	s := committedCoreState(t, pool, engine, child.Key)
+	if waiting := waitingTasks(s); !slices.Equal(waiting, []string{"y"}) {
+		t.Fatalf("the deployed state's tasks waiting for an agent are %v, want y", waiting)
+	}
+	waiters := s.AgentWaiters
+	if len(waiters) != 1 || waiters[0].Task != "y" || waiters[0].Place != 2 || waiters[0].Role != string(claim.RoleTester) ||
+		waiters[0].Generation != int64(child.Generation) || waiters[0].Episode == 0 {
+		t.Fatalf("the deployed state's waits are %+v, want one held start at %s/y/2 for its tester", waiters, child.Key)
+	}
+
+	const subject = "LEGION-210/y/2/tester/agent-wait"
+	var count int
+	var gotOwner string
+	if err := pool.QueryRow(ctx, `select count(*), coalesce(max(e->>'Owner'), '')
+		from core_obligation_tables t, jsonb_array_elements(t.state->'Table'->'Entries') e
+		where t.core = $1 and t.project = $2 and e->'ID'->>'Kind' = 'start'
+			and e->'ID'->>'Subject' = $3 and (e->'ID'->>'Episode')::bigint = $4`,
+		workflowcore.Name, child.Project, subject, int64(waiters[0].Episode)).Scan(&count, &gotOwner); err != nil {
+		t.Fatalf("read the deployed start obligation: %v", err)
+	}
+	if wantOwner := treeRoleToken(t, owner.Key, claim.RoleArchitect); count != 1 || gotOwner != wantOwner {
+		t.Fatalf("the obligation table holds %d starts of %s with owner %q, want one with owner %q", count, subject, gotOwner, wantOwner)
+	}
 }

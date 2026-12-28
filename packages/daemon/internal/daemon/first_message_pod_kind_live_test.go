@@ -41,8 +41,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// TestFirstMessageInIssuePod runs the daemon and its listener against a real Sandbox issue pod.
-//
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 func TestFirstMessageInIssuePod(t *testing.T) {
 	host, image, kubeconfig, kubecontext := os.Getenv("LEGION_E2E_STREAM_HOST"), os.Getenv("LEGION_E2E_IMAGE"), os.Getenv("LEGION_E2E_KUBECONFIG"), os.Getenv("LEGION_E2E_KUBE_CONTEXT")
@@ -226,7 +224,7 @@ func seedFirstMessagePod(t *testing.T, r *rig, issue string) {
 		Generation: 1, State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("pod-proof-" + randomSuffix(t)), ServingGeneration: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "pod-proof-" + randomSuffix(t), Task: "Implement the issue.", Generation: 1,
+	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "pod-proof-" + randomSuffix(t), Task: "Implement the issue.", PlanTask: "p", Generation: 1,
 		Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
 		t.Fatal(err)
 	}

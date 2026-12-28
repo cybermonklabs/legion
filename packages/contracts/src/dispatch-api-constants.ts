@@ -541,6 +541,13 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
  */
 export const CHECK_STATES_UNSETTLED = "CHECK_STATES_UNSETTLED";
 
+export const CARRY_SOURCE_HAS_NO_PASS = "CARRY_SOURCE_HAS_NO_PASS";
+export const CARRY_SOURCE_NOT_IN_PULL_REQUEST = "CARRY_SOURCE_NOT_IN_PULL_REQUEST";
+export const CHECK_CANNOT_BE_CARRIED = "CHECK_CANNOT_BE_CARRIED";
+
+/** Maximum Unicode characters in the one-line reason for carrying a pass. */
+export const RESULT_CARRY_REASON_MAX = 300;
+
 /**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a
@@ -733,7 +740,9 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  indexes it reads was missing or still being built, as after a deploy that adds or changes
  *  one: the search answered from the indexes that were built, so its keyword half may lack the
  *  items of a kind whose own index was missing, the title list, the exact count or the ranking
- *  across kinds. An answer already marked for its meaning half keeps that mark. */
+ *  across kinds. In a process that moves its database to BM25, the built-in read answers instead
+ *  and orders eligible candidates its own way. An answer already marked for its meaning half
+ *  keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
@@ -895,7 +904,13 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
  * 412 is HTTP's "Precondition Failed", which the admission the fleet withdrew is.
  * The socket closes with it too once the Identity-Aware Proxy assertion its
  * upgrade carried expires (`DISPATCH_IDENTITY=iap`): the reconnect carries a fresh assertion, which
- * is judged again. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
+ * is judged again. Every socket of a room closes with it as well when the room's store fails, or
+ * does not hold within ten seconds, an edit the socket was to receive: the socket never receives
+ * that edit, and the reconnect reads the document the store holds, so the page keeps its saved
+ * rows. A socket of a page without the `document-delete` capability closes with it, in place of
+ * `DOCUMENT_DELETED_CLOSE_CODE`, on which such a page destroys its editor, where its document was
+ * deleted since its admission: before any answer to its token, and where the delete closes its
+ * room. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
  */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 
@@ -1043,4 +1058,21 @@ export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
  */
 export function isEventType(value: string): value is EventType {
   return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
+}
+
+/** The known causes of an HTTP Stop refusal with code `AGENT_NO_ANSWER`. */
+export const AGENT_INTERRUPT_NO_ANSWER_CAUSES = ["no_responder", "timeout", "unreadable"] as const;
+
+/** Reads a known Stop no-answer cause without loading the response schema. */
+export function readAgentInterruptNoAnswerCause(
+  payload: unknown
+): (typeof AGENT_INTERRUPT_NO_ANSWER_CAUSES)[number] | undefined {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) return undefined;
+  const response = payload as { code?: unknown; error?: unknown; cause?: unknown };
+  if (response.code !== "AGENT_NO_ANSWER" || typeof response.error !== "string") return undefined;
+  const responseCause = response.cause;
+  for (const cause of AGENT_INTERRUPT_NO_ANSWER_CAUSES) {
+    if (responseCause === cause) return cause;
+  }
+  return undefined;
 }

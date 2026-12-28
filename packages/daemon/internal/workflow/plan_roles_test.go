@@ -12,13 +12,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A role the owner's plan defines is kept with the version that defines it, and a step that names
-// it is stored with the role's type, the type the plan gives it. While the task whose step names
-// the role runs, a later version that gives the role as it was is taken, since the plan in force
-// is compared with its roles, and one that changes only that role's prompt changes the task, so it
-// is refused, naming the task, and the role as it was stays; after stop_task that version is
-// taken, and the role is kept as the new version gives it. So no agent that runs gets another
-// prompt.
 func TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsAChangedTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -71,11 +64,6 @@ func TestAPlansRoleIsStoredWithItsTypeAndAChangedRoleIsAChangedTask(t *testing.T
 	}
 }
 
-// A step whose role the owner's plan defines runs, and a boot leaves it running: the plan in force
-// keeps the role with the version that defines it, so a deployment that holds Legion's roles alone
-// stops nothing. In `implementer prober` the implementer's pass starts the prober and the task runs
-// on at step 2, with no task-stopped notice; a boot of the daemon then leaves the task running and
-// stops no claim.
 func TestAStepOfARoleOfAPlanStartsAndABootLeavesIt(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

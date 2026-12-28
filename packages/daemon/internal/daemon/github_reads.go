@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/httpoutage"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -93,6 +94,10 @@ func (p githubPullRequest) mergeState() record.MergeState {
 }
 
 func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullRequest) (githubrest.Client, githubPullRequest, error) {
+	return w.readPullRequestWithETags(ctx, pr, w.etags)
+}
+
+func (w *workflowRuntime) readPullRequestWithETags(ctx context.Context, pr record.PullRequest, etags *githubrest.ETags) (githubrest.Client, githubPullRequest, error) {
 	recorded, err := ghrepo.Parse("the pull request's repository", pr.Repo)
 	if err != nil {
 		return githubrest.Client{}, githubPullRequest{}, err
@@ -102,7 +107,7 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	var pull githubPullRequest
-	if err := github.WithETags(w.etags).Get(ctx, fmt.Sprintf("/pulls/%d", pr.Number), &pull); err != nil {
+	if err := github.WithETags(etags).Get(ctx, fmt.Sprintf("/pulls/%d", pr.Number), &pull); err != nil {
 		return githubrest.Client{}, githubPullRequest{}, err
 	}
 	return github, pull, nil
@@ -111,7 +116,7 @@ func (w *workflowRuntime) readPullRequest(ctx context.Context, pr record.PullReq
 const firstMessageKeepBound = 3*time.Hour + 5*time.Minute
 
 func (w *workflowRuntime) readReviewBase(ctx context.Context, pr record.PullRequest, assigned bool, raised time.Time) (string, error) {
-	if !reviewround.IsHead(pr.HeadSHA) {
+	if !commitid.Valid(pr.HeadSHA) {
 		return "", fmt.Errorf("pull request #%d records no full head commit ID, %q", pr.Number, pr.HeadSHA)
 	}
 	_, pull, err := w.readPullRequest(ctx, pr)
@@ -136,7 +141,7 @@ func (w *workflowRuntime) readReviewBase(ctx context.Context, pr record.PullRequ
 	case pull.Head.SHA != pr.HeadSHA:
 		return "", fmt.Errorf("GitHub answers pull request #%d at head %q, and the record holds %s: %w", pr.Number, pull.Head.SHA, pr.HeadSHA, supervise.ErrLaunchWaits)
 	}
-	if !reviewround.IsHead(pull.Base.SHA) {
+	if !commitid.Valid(pull.Base.SHA) {
 		return "", fmt.Errorf("pull request #%d has no full base commit ID", pr.Number)
 	}
 	return pull.Base.SHA, nil

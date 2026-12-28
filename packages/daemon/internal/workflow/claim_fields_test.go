@@ -21,9 +21,6 @@ func claimFieldsIssue() record.Issue {
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1, HandedOver: true}
 }
 
-// A hook prompt names the claim of the agent that works its role's step in the round the move
-// opened (record.HookPrompt.Claim): here the agent of key a, `…-implementer`, on the tester's step.
-// The control is the tester's own claim working its step, whose prompt carries no `claim` key.
 func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -74,11 +71,6 @@ func TestAHookPromptNamesTheAgentOfItsRolesStep(t *testing.T) {
 	}
 }
 
-// Only the failure of the claim that works the role's step is that step's (intake.ClaimFailed.
-// Claim): here the agent of key a, `…-implementer`, works the tester's step. The failure of the
-// tester's own claim, a fact that names no claim and so stands for the tester's own token
-// (record.ClaimOrOwn), starts nothing. When the failure names key a's claim, worker_lost resends
-// the step's entry to that claim. Neither failure holds the issue.
 func TestOnlyTheFailureOfTheStepsWorkerIsItsSteps(t *testing.T) {
 	t.Parallel()
 	keyed := wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)
@@ -116,9 +108,6 @@ func TestOnlyTheFailureOfTheStepsWorkerIsItsSteps(t *testing.T) {
 	}
 }
 
-// A fact of a role's own claim names no claim (intake.NamedClaim, as ClaimFailedOf builds it), as a
-// row of a role's own claim names none: with no plan that names a key, no fact names a claim. A
-// fact of a keyed agent's claim names it.
 func TestAFactOfARolesOwnClaimNamesNoClaim(t *testing.T) {
 	t.Parallel()
 	own := wakeTokenOf(t, "LEGION-208", claim.RoleTester)

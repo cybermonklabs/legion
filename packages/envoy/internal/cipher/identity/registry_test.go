@@ -13,8 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 )
 
-// stub is a provider of the kind it is told, registering the token types and listings it is
-// told, and claiming the subjects its subjects map names.
 type stub struct {
 	kind     identity.Kind
 	types    []identity.TokenType
@@ -37,14 +35,12 @@ func (s stub) ReadSubject(subject string) (identity.Subject, bool) {
 	return read, ok
 }
 
-// stubPods is a stub that serves pods too.
 type stubPods struct{ stub }
 
 func (stubPods) PodVerifier([]string) identity.PodVerifier          { return nil }
 func (stubPods) Registration(account, podUID, session string) error { return nil }
 func (stubPods) IssuerNamed(account, issuer string) error           { return nil }
 
-// configured is a token type of name whose issuer, audience and keys are all set.
 func configured(name string) identity.TokenType {
 	return identity.TokenType{Name: name, Issuer: "https://issuer.example", Audience: "broker", Keys: keys{}, Tolerance: time.Hour}
 }
@@ -157,7 +153,6 @@ func TestPolicyListsEveryProvidersListings(t *testing.T) {
 	}
 }
 
-// plain is a provider that writes no launcher subject: no LauncherSubject, no ReadSubject.
 type plain struct {
 	kind  identity.Kind
 	types []identity.TokenType
@@ -171,11 +166,6 @@ func (p plain) Decide(identity.Trade) (exchange.Claims, error) {
 	return exchange.Claims{}, nil
 }
 
-// TestALauncherTypeNeedsAProviderThatWritesItsSubject: a token type whose trades mint a launcher
-// credential belongs to a provider that writes the credential's subject (LauncherProvider). The
-// credential is keyed by that subject, so a type from any other provider is refused when the
-// registry is built, naming the provider and the type, rather than minting credentials keyed by
-// "". The same type from a provider that writes its subject is taken.
 func TestALauncherTypeNeedsAProviderThatWritesItsSubject(t *testing.T) {
 	for _, launcher := range []identity.Launcher{identity.LauncherMachine, identity.LauncherSignIn} {
 		tt := configured("urn:example:launcher")

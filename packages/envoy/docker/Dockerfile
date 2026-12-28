@@ -1,4 +1,4 @@
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS web
+FROM docker.io/oven/bun:1.4.4@sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d AS web
 
 WORKDIR /repo
 
@@ -7,7 +7,7 @@ RUN set -eu; \
     pinned="$(tr -d '[:space:]' < .bun-version)"; \
     running="$(bun --version)"; \
     if [ "$running" != "$pinned" ]; then \
-      echo "This stage runs Bun $running, and .bun-version pins $pinned. The row this stage's FROM names is labelled with one Bun and carries another, so that row's label and its bytes disagree. Read the oven/bun row of .github/ci-images.yaml, then write the digest of the Bun the pin names." >&2; \
+      echo "The web stage runs Bun $running, but .bun-version requires $pinned. Update the oven/bun reference to the required version and digest." >&2; \
       exit 1; \
     fi
 
@@ -39,7 +39,7 @@ RUN bun install --frozen-lockfile --ignore-scripts \
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
-COPY packages/design/src/theme.css packages/design/src/theme.css
+COPY packages/design/src packages/design/src
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 WORKDIR /repo/packages/contracts
@@ -48,7 +48,7 @@ WORKDIR /repo/packages/dispatch
 ARG DISPATCH_TEST_HOOKS=
 RUN DISPATCH_TEST_HOOKS="$DISPATCH_TEST_HOOKS" bun run build:web
 
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
+FROM docker.io/library/golang:1.27.3-alpine@sha256:d200d2dd76b03a99b52651fd1325aff7dcd35422c35c01bac56571b0507f3deb AS build
 
 WORKDIR /src
 
@@ -69,11 +69,11 @@ COPY --from=web /repo/packages/envoy/listenerwire/envelope_generated.go ./listen
 COPY --from=web /repo/packages/dispatch/web/dist/THIRD_PARTY_NOTICES.txt /tmp/dispatch-web-notices
 RUN mkdir -p /out \
     && CGO_ENABLED=0 go-third-party-notices.sh /tmp/go-notices \
-      ./cmd/listener ./cmd/dispatch ./cmd/cipherd ./cmd/cipher ./cmd/event-jobs \
+      ./cmd/listener ./cmd/envoy-probe ./cmd/dispatch ./cmd/cipherd ./cmd/cipher ./cmd/event-jobs \
     && (cd infra && CGO_ENABLED=0 go-third-party-notices.sh /tmp/infra-notices ./cmd/envoy-infra) \
     && assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion Envoy image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs carry their terms in /usr/share/doc/<package>/copyright." \
-      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-dispatch, envoy-broker, agent-secrets and event-jobs" /tmp/go-notices \
+      "Go modules compiled into /usr/local/bin/envoy-listener, envoy-probe, envoy-dispatch, envoy-broker, agent-secrets and event-jobs" /tmp/go-notices \
       "Go modules compiled into /usr/local/bin/envoy-infra" /tmp/infra-notices \
       "npm packages inlined into, and the typeface shipped with, the Dispatch web app, /srv/dispatch-web (served as /THIRD_PARTY_NOTICES.txt)" /tmp/dispatch-web-notices \
       "The plain-words rules embedded in envoy-dispatch: ce-noslop (EveryInc/compound-engineering-plugin, skills/ce-noslop at ee46dde75a40)" ./internal/dispatch/writingcheck/plainwords/skill/LICENSE
@@ -85,6 +85,8 @@ RUN if [ -n "$LEGION_COMMIT" ] && ! printf '%s' "$LEGION_COMMIT" | grep -Eqx '[0
     && build="-X github.com/sjawhar/envoy/internal/buildversion.commit=${LEGION_COMMIT}" \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "$build" -o /out/envoy-listener ./cmd/listener \
+    && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
+    go build -ldflags "$build" -o /out/envoy-probe ./cmd/envoy-probe \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
     go build -ldflags "-X main.buildCommit=${LEGION_COMMIT} $build" -o /out/envoy-dispatch ./cmd/dispatch \
     && CGO_ENABLED=0 GOOS=linux GOARCH=$(go env GOARCH) \
@@ -106,7 +108,7 @@ COPY --from=web /repo/packages/dispatch/web/dist /srv/dispatch-web
 ENV DISPATCH_WEB_DIST=/srv/dispatch-web
 ENTRYPOINT ["/out/dispatchd-test"]
 
-FROM ghcr.io/cybermonklabs/legion/ci@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
+FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3
 
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
 
@@ -116,6 +118,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
     && chown -R envoy:envoy /home/envoy
 
 COPY --from=build /out/envoy-listener /usr/local/bin/envoy-listener
+COPY --from=build /out/envoy-probe /usr/local/bin/envoy-probe
 COPY --from=build /out/envoy-dispatch /usr/local/bin/envoy-dispatch
 COPY --from=build /out/envoy-broker /usr/local/bin/envoy-broker
 COPY --from=build /out/agent-secrets /usr/local/bin/agent-secrets

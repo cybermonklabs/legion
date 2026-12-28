@@ -26,7 +26,6 @@ import (
 )
 
 func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("LEGION_ROLE", "implementer")
 	t.Setenv("LEGION_ISSUE", "ACME-7")
@@ -46,13 +45,31 @@ func TestClaudeBridgeRefusesWhatItCannotRun(t *testing.T) {
 }
 
 func TestClaudeBridgeNamesAClaudeItCannotStart(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it runs `legion claude-bridge` in this process, which points the process's standard logger at the test's own stderr (podLogs).
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	t.Setenv("TMPDIR", testtmp.Dir(t, claudebridge.InboxLongestPath))
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{"legion", "claude-bridge", "--", "/nonexistent/claude", "--resume", "s"}, &stdout, &stderr)
 	if code != 1 || !strings.Contains(stderr.String(), "start /nonexistent/claude") {
 		t.Errorf("claude-bridge with no claude = %d %q", code, stderr.String())
+	}
+}
+
+func TestClaudeBridgeHoldsTheModelRouteOfARoleWithAKeyInItsEnvironment(t *testing.T) {
+	t.Parallel()
+	for key, want := range map[string]string{"the-deployments-key": "1", "": ""} {
+		t.Run("key="+key, func(t *testing.T) {
+			t.Parallel()
+			stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			seen := filepath.Join(t.TempDir(), "seen")
+			startClaudeBridge(t, "printf %s \"$CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST\" > \"$SEEN\"\ntouch \"$CLAUDE_STANDIN_READY\"\nexec sleep 86400\n",
+				stdout, "SEEN="+seen, "ANTHROPIC_API_KEY="+key, "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=")
+			if got, err := os.ReadFile(seen); err != nil || string(got) != want {
+				t.Errorf("Claude Code started with CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=%q (%v), want %q", got, err, want)
+			}
+		})
 	}
 }
 

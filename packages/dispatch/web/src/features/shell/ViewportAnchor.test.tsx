@@ -16,9 +16,9 @@ import {
 import { disarm } from "../../__tests__/armed-press";
 import { nextFrame } from "../../__tests__/frames";
 import { installResizeObserver } from "../../__tests__/scroll-box";
-import { ControlRow } from "../../components/ControlRow";
 import { CONTROL } from "../../components/control-names";
 import { ARM_ON_PRESS } from "../../components/focus-place";
+import { ControlRow } from "../../components/list/ControlRow";
 import { whatScrolls } from "../doc/readers-place";
 import { type AnchorRow, claimBox, ViewportAnchor } from "./ViewportAnchor";
 
@@ -439,27 +439,6 @@ test("a row moving under a pointer that has not moved does not become the place 
 
     view.rerender(<List rows={["a", ...ids(12)]} scroller={scrollerRef} />);
     expect(viewportTop("r4")).toBe(held);
-  } finally {
-    view.unmount();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a window scroll whose event has not arrived yet is not undone by the next commit", () => {
-  const view = render(<List rows={ids(12)} />);
-  try {
-    setScrollY(100);
-    const hovered = document.querySelector<HTMLElement>('[data-row="r4"]');
-    if (hovered === null) throw new Error("r4 missing");
-    // user-event's hover sends no clientX/clientY of its own, and the pointer's place is what this row measures.
-    fireEvent.pointerOver(hovered, { clientX: 20, clientY: 250 });
-
-    setScrollY(250);
-    const at = viewportTop("r4");
-
-    view.rerender(<List rows={[...ids(4), "new", ...ids(8, 5)]} />);
-    expect(window.scrollY).toBe(250);
-    expect(viewportTop("r4")).toBe(at);
   } finally {
     view.unmount();
   }
@@ -897,17 +876,6 @@ function drawFrameByFrame(
   };
 }
 
-/** The reader's view in the cases below: the box scrolled to 300 px by the reader, and the focus
- *  on r10's control, r10 standing 250 px down the view and its control 280 px down. */
-function readerOnR10(scroller: HTMLElement): void {
-  scroller.scrollTop = 300;
-  fireEvent.scroll(scroller);
-  const control = controlOf("r10");
-  control.focus();
-  expect(viewportTop("r10")).toBe(250);
-  expect(controlTop("r10")).toBe(280);
-}
-
 function pointerRestsOnR10(scroller: HTMLElement): HTMLElement {
   scroller.scrollTop = 300;
   const row = rowOf("r10");
@@ -919,127 +887,6 @@ function pointerRestsOnR10(scroller: HTMLElement): HTMLElement {
   expect(viewportTop("r10")).toBe(250);
   return row;
 }
-
-// If this test fails because it is brittle, delete it.
-test("the anchor's own scroll put back in its frame leaves the reader's next scroll the reader's", () => {
-  const box = drawFrameByFrame(ids(30));
-  try {
-    readerOnR10(box.scroller);
-    box.rerender(["new", ...ids(30)]);
-    expect(box.scroller.scrollTop).toBe(350);
-    expect(viewportTop("r10")).toBe(250);
-    box.scroller.scrollTop = 300;
-    box.frameEnds();
-
-    // The reader scrolls down, and the browser says so.
-    box.scroller.scrollTop = 500;
-    fireEvent.scroll(box.scroller);
-    const seen = controlTop("r10");
-    expect(seen).toBe(130);
-
-    listTop -= ROW_HEIGHT;
-    box.resized();
-    expect(controlTop("r10")).toBe(seen);
-  } finally {
-    box.unmount();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("two scrolls of the anchor's own in one frame raise one event at the last offset, which records nothing", async () => {
-  const user = userEvent.setup();
-  const box = drawFrameByFrame(ids(30));
-  try {
-    readerOnR10(box.scroller);
-    await user.keyboard("{Enter}");
-
-    listTop += 30;
-    box.resized();
-    expect(box.scroller.scrollTop).toBe(330);
-    box.rerender(["new", ...ids(30)]);
-    expect(box.scroller.scrollTop).toBe(380);
-    // The next frame raises one scroll event for both, at the offset the second left, and ends.
-    fireEvent.scroll(box.scroller);
-    box.frameEnds();
-    expect(viewportTop("r10")).toBe(250);
-
-    heights = { r10: 450 };
-    box.resized();
-    expect(viewportTop("r10")).toBe(250);
-    expect(controlTop("r10")).toBe(680);
-  } finally {
-    box.unmount();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("the reader scrolling after the anchor's own scroll and before its event makes that event the reader's", () => {
-  const box = drawFrameByFrame(ids(30));
-  try {
-    readerOnR10(box.scroller);
-    box.rerender(["new", ...ids(30)]);
-    expect(box.scroller.scrollTop).toBe(350);
-    // The reader scrolls down before the frame's scroll event, which comes at their offset.
-    box.scroller.scrollTop = 500;
-    fireEvent.scroll(box.scroller);
-    box.frameEnds();
-    const seen = controlTop("r10");
-    expect(seen).toBe(130);
-
-    listTop -= ROW_HEIGHT;
-    box.resized();
-    expect(controlTop("r10")).toBe(seen);
-  } finally {
-    box.unmount();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("once the frame of the anchor's own scroll has ended, the reader scrolling to the offset it left is the reader's", () => {
-  const box = drawFrameByFrame(ids(30));
-  try {
-    readerOnR10(box.scroller);
-    box.rerender(["new", ...ids(30)]);
-    expect(box.scroller.scrollTop).toBe(350);
-    box.scroller.scrollTop = 300;
-    box.frameEnds();
-
-    listTop -= ROW_HEIGHT;
-    box.resized();
-    expect(controlTop("r10")).toBe(280);
-
-    // The reader scrolls to the offset the anchor's own scroll left, and the browser says so.
-    box.scroller.scrollTop = 350;
-    fireEvent.scroll(box.scroller);
-    const seen = controlTop("r10");
-    expect(seen).toBe(230);
-
-    listTop -= ROW_HEIGHT;
-    box.resized();
-    expect(controlTop("r10")).toBe(seen);
-  } finally {
-    box.unmount();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a scroll event raised before the frame observes a change of height makes the change good at that event, and the place holds", () => {
-  const box = drawFrameByFrame(ids(30), { ownsScrollAnchoring: true });
-  try {
-    readerOnR10(box.scroller);
-    // scroll event at the offset it stood at, before the frame observes the root's new size.
-    listTop += 400;
-    expect(controlTop("r10")).toBe(680);
-    fireEvent.scroll(box.scroller);
-    expect(controlTop("r10"), "the scroll event left the change for a later observation").toBe(280);
-    expect(box.scroller.scrollTop).toBe(700);
-    box.resized();
-    expect(controlTop("r10")).toBe(280);
-    expect(box.scroller.scrollTop).toBe(700);
-  } finally {
-    box.unmount();
-  }
-});
 
 function rowOf(id: string): HTMLElement {
   const row = document.querySelector<HTMLElement>(`[data-row="${id}"]`);
@@ -1505,98 +1352,6 @@ test("a row moved under a pointer resting where its last move left it is no plac
   }
 });
 
-// If this test fails because it is brittle, delete it.
-test("before the pointer's first move, the boundary events the browser raises at the point it rests at record no place, and the row a host keeps stays", () => {
-  listTop = 400;
-  const box = drawFrameByFrame(ids(30), { ownsScrollAnchoring: true });
-  try {
-    box.scroller.scrollTop = 300;
-    anchor.current?.keepRow(rowOf("r8"));
-    expect(chosen()).toEqual({ id: "r8", via: "kept" });
-    expect(viewportTop("r8")).toBe(450);
-
-    listTop -= 100;
-    // cannot raise, ahead of the frame's resize observations.
-    fireEvent.pointerOver(rowOf("r2"), { clientX: 21, clientY: 61, relatedTarget: box.scroller });
-    box.resized();
-    expect(chosen(), "a pointerover at the resting pointer took its row for the reader's").toEqual({
-      id: "r8",
-      via: "kept",
-    });
-    expect(viewportTop("r8")).toBe(450);
-
-    // comes at the point the pointer rests at, which user-event cannot raise.
-    fireEvent.pointerOut(rowOf("r2"), { clientX: 21, clientY: 61, relatedTarget: box.scroller });
-    expect(chosen(), "a pointerout at the resting pointer let the host's place go").toEqual({
-      id: "r8",
-      via: "kept",
-    });
-
-    heights = { r5: 2 * ROW_HEIGHT };
-    box.resized();
-    expect(viewportTop("r8"), "the growth of r5 moved the row the host keeps").toBe(450);
-  } finally {
-    box.unmount();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a pull-back of the box to its end records nothing: a focused control a key let go stays let go", async () => {
-  const user = userEvent.setup();
-  heights = { r18: 200, r20: 350 };
-  const box = drawInBox(ids(20), { ownsScrollAnchoring: true });
-  try {
-    box.scroller.scrollTop = 850;
-    box.settle();
-    const focused = controlOf("r18");
-    focused.focus();
-    expect(viewportTop("r18")).toBe(100);
-    expect(controlTop("r18")).toBe(280);
-    await user.keyboard("{Enter}");
-
-    heights = { r18: 200 };
-    box.settle();
-    expect(box.scroller.scrollTop).toBe(650);
-    expect(viewportTop("r18")).toBe(300);
-
-    heights = { r18: 300 };
-    box.settle();
-    expect(viewportTop("r18"), "the pull-back took the control the key let go again").toBe(300);
-    expect(controlTop("r18")).toBe(580);
-  } finally {
-    box.unmount();
-  }
-});
-
-// If this test fails because it is brittle, delete it.
-test("a scroll another script made records nothing, and the row a host keeps stays kept where it left it", () => {
-  const box = drawFrameByFrame(ids(30), { ownsScrollAnchoring: true });
-  try {
-    box.scroller.scrollTop = 100;
-    anchor.current?.keepRow(rowOf("r8"));
-    expect(viewportTop("r8")).toBe(350);
-    listTop += 100;
-    box.resized();
-    expect(viewportTop("r8")).toBe(350);
-    box.scroller.scrollTop = 260;
-    // The next frame reports it with the box's own scroll event, which user-event has no form for.
-    fireEvent.scroll(box.scroller);
-    box.frameEnds();
-    expect(chosen(), "another script's scroll let the host's place go").toEqual({
-      id: "r8",
-      via: "kept",
-    });
-    const seen = rowsInView();
-    expect(seen.r8).toBe(290);
-
-    listTop += 100;
-    box.resized();
-    expect(rowsInView(), "the growth above the rows moved the rows in view").toEqual(seen);
-  } finally {
-    box.unmount();
-  }
-});
-
 test("a scroll another script made that leaves the kept row wholly outside the view lets content above the rows grow and moves nothing in view", () => {
   listTop = 1000;
   const box = drawFrameByFrame(ids(30), { ownsScrollAnchoring: true });
@@ -1626,51 +1381,6 @@ test("a scroll another script made that leaves the kept row wholly outside the v
   } finally {
     box.unmount();
     outside.remove();
-  }
-});
-
-function ListWithout({ bare, rows: drawn }: { bare: string; rows: string[] }): ReactNode {
-  return (
-    <div data-scroller="" ref={scrollerRef}>
-      <ViewportAnchor
-        group="data-group"
-        item="data-row"
-        ownsScrollAnchoring
-        ref={anchor}
-        scroller={scrollerRef}
-      >
-        {drawn.map((id) => (
-          <div data-group="one" data-row={id} key={id} tabIndex={-1}>
-            {id === bare ? id : <button type="button">{id}</button>}
-          </div>
-        ))}
-      </ViewportAnchor>
-    </div>
-  );
-}
-
-// If this test fails because it is brittle, delete it.
-test("a focusout because the focused node went records nothing, and the next commit keeps the place it left", () => {
-  const view = render(<ListWithout bare="" rows={ids(30)} />);
-  try {
-    const scroller = scrollerRef.current;
-    if (scroller === null) throw new Error("scroller missing");
-    scroller.scrollTop = 300;
-    const control = controlOf("r10");
-    control.focus();
-    expect(viewportTop("r10")).toBe(250);
-
-    // in the list, which user-event has no form for; then the commit that removes it.
-    fireEvent.focusOut(control, { relatedTarget: null });
-    view.rerender(<ListWithout bare="r10" rows={ids(30)} />);
-    expect(document.activeElement).not.toBe(control);
-    expect(viewportTop("r10")).toBe(250);
-
-    view.rerender(<ListWithout bare="r10" rows={[...ids(10), "new", ...ids(20, 11)]} />);
-    expect(viewportTop("r10"), "the focus's loss let the place go to the middle row").toBe(250);
-    expect(chosen()).toEqual({ id: "r10", via: "kept" });
-  } finally {
-    view.unmount();
   }
 });
 

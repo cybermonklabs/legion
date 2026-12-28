@@ -13,14 +13,48 @@ import { expect } from "@playwright/test";
 
 import { answerAsk, createAsk, createIssue, createProject } from "./api";
 import { modKey } from "./keyboard-palette";
-import { openSearchFromRail, searchSession, searchTerm, seedSearchFixture } from "./search";
+import {
+  openSearchFromRail,
+  searchable,
+  searchSession,
+  searchTerm,
+  seedSearchFixture,
+} from "./search";
+import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
+
+const abortsUnanswered = knownMisses(
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/search?q=conversation",
+    row: "each palette group is named by its owner row",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/search?q=zzqqxx",
+    row: "no results and short queries are stated, not silent",
+  },
+  {
+    project: "stub",
+    request: "GET //stub/api/v1/search?q=astrolabe",
+    row: "the rail Search control opens the palette and Escape returns focus to it",
+  },
+  {
+    project: "stub-phone",
+    request: "GET //stub/api/v1/search?q=astrolabe",
+    row: "phone search rows are at least 44px, do not overflow, and a comment result opens Conversation @phone @phone-only",
+  }
+);
+
+const ownerSearchTerm = "conversation";
 
 const test = stubbed(async () => ({
   ...(await seedSearchFixture()),
   hits: 3,
   missing: "zzqqxx",
 }));
+
+test.use({ abortsUnanswered });
 
 const phoneTest = stubbed(async () => {
   const fixture = await seedSearchFixture();
@@ -43,6 +77,7 @@ const phoneTest = stubbed(async () => {
 const groupTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Conversation view" });
+  await searchable(ownerSearchTerm, "issue", issue.key);
   return { issue: issue.key };
 });
 
@@ -125,7 +160,7 @@ groupTest("each palette group is named by its owner row", async ({ page, scene }
   await expect(page.getByRole("button", { name: /^search/i })).toBeVisible();
   await page.locator("body").focus();
   await page.keyboard.press(`${await modKey(page)}+k`);
-  await page.getByRole("combobox", { name: "Search" }).fill("conversation");
+  await page.getByRole("combobox", { name: "Search" }).fill(ownerSearchTerm);
   const group = page.getByRole("group", { name: new RegExp(`^${scene.issue}: `) });
   await expect(group).toBeVisible();
   await expect(group.getByRole("option").first()).toBeVisible();

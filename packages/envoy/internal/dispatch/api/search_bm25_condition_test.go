@@ -368,7 +368,7 @@ type bm25SearchItemsRead struct {
 	Loops                                             float64
 }
 
-var planAliasNumber = regexp.MustCompile(`\b([a-z]+)_[0-9]+\.`)
+var planAliasNumber = regexp.MustCompile(`\b([a-z]+)_[0-9]+\.|("\*SELECT\*) [0-9]+(")\.`)
 
 func bm25ReadsOutsideConditions(t testing.TB, plan json.RawMessage) (reads []bm25SearchItemsRead, inConditions []string) {
 	t.Helper()
@@ -396,7 +396,7 @@ func bm25ReadsOutsideConditions(t testing.TB, plan json.RawMessage) (reads []bm2
 			parent = nodes[node.Parent].Type
 		}
 		reads = append(reads, bm25SearchItemsRead{Type: node.Type, Relation: node.Relation, Index: node.Index,
-			IndexCond: planAliasNumber.ReplaceAllString(node.IndexCond, "$1."), OrderBy: planAliasNumber.ReplaceAllString(node.OrderBy, "$1."),
+			IndexCond: planAliasNumber.ReplaceAllString(node.IndexCond, "$1$2$3."), OrderBy: planAliasNumber.ReplaceAllString(node.OrderBy, "$1$2$3."),
 			Parent: parent, Loops: node.Loops})
 	}
 	return reads, inConditions

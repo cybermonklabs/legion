@@ -105,9 +105,6 @@ func init() {
 				dropped: "the issues' repoBefore, repoCorrectedAt, repoChangePending and repoChangeReason"},
 		},
 		answers: []Answer{
-			// This change's entry: what a live role's claim owes now (`api.OwedResponse`), which the
-			// end-of-turn reminder renders. The route arrives with the answer at this entry, so no
-			// contract below it records either.
 			{ID: AnswerOwed, Routes: []string{"POST /legion/v1/claims/owed"}, Since: repositoryCorrectionContract},
 		},
 		identityAnswers: []AnswerID{AnswerOwed},

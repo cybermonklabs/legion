@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -24,12 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// A pane commits as its role's App, minted for the owner of the repository its issue works: the
-// launch carries the six git identity variables every worker pane gets and the table of every
-// role's identity (runtime.RoleIdentitiesVariable), asked once per App, the claim's own first,
-// each for that same repository, nothing else of the Apps, and a launch whose own identity cannot
-// be resolved does not happen.
-//
 //nolint:paralleltest // it unsets environment variables of the whole process (Unset).
 func TestSpawnSpecCarriesTheRoleAppIdentity(t *testing.T) {
 	stateDir := t.TempDir()
@@ -38,16 +30,14 @@ func TestSpawnSpecCarriesTheRoleAppIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := supervise.Claim{Token: token, Issue: "S1-1", Tree: "S1-1", Role: claim.RoleImplementer}
-	if err := os.MkdirAll(filepath.Join(stateDir, "prompts"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(rolePromptPath(stateDir, token), []byte("implement\n"), 0o600); err != nil {
-		t.Fatal(err)
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
 	}
 	fixtureenv.Unset(t, stallLimitVariables...)
 	bot := runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}
 	var asked []string
-	s := specs{stateDir: stateDir, project: "s1", appOwners: noAppOwners,
+	s := specs{stateDir: stateDir, project: "s1", prompts: composer, appOwners: noAppOwners,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("zeta/tools"), DefaultBranch: "main"}, nil
 		},
@@ -108,13 +98,6 @@ func otherApp(role claim.Role) appauth.AppRole {
 	return appauth.Implement
 }
 
-// Every worker's launch carries LEGION_ROLE_IDENTITIES, the identity of each role of claim.Roles
-// as its own App mints it (appauth.AppRoleFor: the review App for the architect, the planner, the
-// tester and the reviewer, the implement App for the implementer and the merger), asked for the
-// repository the launch works, whatever role the launch is: the push step of `legion jj` reads it
-// to set each commit's author from its Legion-Role trailer, where the step's rules let it. Each
-// App is asked once, the claim's own first, since every role of an App commits as that App's one
-// identity. The controller's launch carries none.
 func TestEveryLaunchCarriesTheIdentityOfEachRole(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -169,11 +152,6 @@ func TestEveryLaunchCarriesTheIdentityOfEachRole(t *testing.T) {
 	}
 }
 
-// A launch whose other App's identity cannot be minted still happens: a claim of either App
-// commits as its own App's identity, and its table holds its own App's roles alone. The other
-// App's roles are left out, which the push step reads as roles with no identity, so a commit
-// whose trailer names one keeps its author. The other App is asked once rather than once per
-// role, and the daemon logs one warning naming the claim, that App and the mint's error.
 func TestALaunchWhoseOtherAppCannotBeMintedCarriesItsOwnAppsRoles(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -238,9 +216,6 @@ func TestALaunchWhoseOtherAppCannotBeMintedCarriesItsOwnAppsRoles(t *testing.T) 
 	}
 }
 
-// A launch whose context ends while the other App is being minted fails with that mint's error,
-// naming the claim, as one whose context ends during its own mint does, and logs no warning: an
-// ended context is no failure of the other App, so it is never read as one (roleIdentities).
 func TestALaunchWhoseContextEndsDuringTheOtherAppsMintFails(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -323,12 +298,6 @@ func (k *knownLaunchTokens) KnownIdentity(role appauth.AppRole) (runtime.GitIden
 	return k.identities[role], true
 }
 
-// A launch takes the other App's identity the daemon already holds (appauth.KnownIdentities, read
-// through workflowRuntime.knownIdentity) and mints that App no lease: the table holds all six
-// roles, each its own App's identity, the claim's own App is minted for the claim's own identity
-// even though its identity is known too, and the other App is read once and never minted. Where
-// the source does not know the other App's identity yet, or answers no such read at all, as every
-// other fake does, the other App is minted once, after the claim's own.
 func TestALaunchTakesTheOtherAppsKnownIdentityWithNoMint(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -391,10 +360,6 @@ func TestALaunchTakesTheOtherAppsKnownIdentityWithNoMint(t *testing.T) {
 	}
 }
 
-// A launch whose own App's lease cannot be minted does not happen, whatever the daemon knows of
-// either App's identity: the claim's own identity is a mint's (identity), never the known read,
-// and its failure fails the launch, carrying the mint's error and naming the claim, before the
-// other App is asked anything.
 func TestALaunchWhoseOwnAppCannotBeMintedFails(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())

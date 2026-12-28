@@ -328,7 +328,7 @@ func TestCoverageAnswersWhatMainsStatementAnswers(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	states := seedEveryCoverageState(t, database)
-	fillCounts(t, database)
+	recountCounts(t, database)
 	requireIssuesCurrent := func(stage string, mains, heads map[string]coverageRow, want int64) {
 		t.Helper()
 		for name, rows := range map[string]map[string]coverageRow{"main's statement": mains, "Coverage's read": heads} {
@@ -391,7 +391,7 @@ func TestCoverageReadsTheWindowKindsThroughABitmapOfBothIndexes(t *testing.T) {
 		{"analyzed", "analyze embeddings"},
 	} {
 		if statistics.statement != "" {
-			mustExec(t, database.Pool, statistics.statement)
+			mustMaintain(t, database.Pool, statistics.statement)
 		}
 		for _, profile := range coverageCostProfiles {
 			stage := statistics.name + ", " + profile.name
@@ -427,7 +427,7 @@ func TestNoOtherIndexCanReadTheWindowKinds(t *testing.T) {
 	database := storetest.Open(t)
 	ctx := context.Background()
 	seedEveryCoverageState(t, database)
-	mustExec(t, database.Pool, `analyze embeddings`)
+	mustMaintain(t, database.Pool, `analyze embeddings`)
 	for _, profile := range coverageCostProfiles {
 		plan := func() json.RawMessage {
 			tx, err := database.Pool.Begin(ctx)

@@ -11,6 +11,7 @@ import {
   definingBlockLink,
   framesTo,
   type Hand,
+  instructed,
   keptRewrite,
   openSurface,
   REWRITE_PROMPT,
@@ -21,6 +22,7 @@ import {
   selectWords,
   TESTER,
   tester,
+  withKept,
 } from "./ask-card";
 import { forgetModelRequests, modelRequests, setModelRules } from "./fake-model-helpers";
 import {
@@ -52,7 +54,7 @@ const STAND_IN_GAP_MS = 1_000;
 const PIECE_MS = 150;
 
 const BARS: Record<"define" | "rewrite", Bars> = {
-  define: { firstWordMs: 20_000, wholeMs: 20_000 },
+  define: { firstWordMs: 5_000, wholeMs: 20_000 },
   rewrite: { firstWordMs: 5_000, wholeMs: 20_000 },
 };
 
@@ -64,6 +66,8 @@ const WORDS = "flip audit";
 const MEANING = "The check that compares each ledger row with its mirror before the ledger moves.";
 const SIDE_ANSWER = "The flip audit is the nightly check of the ledger's mirror.";
 
+const INSTRUCTIONS = "shorter, keep the term flip audit";
+
 const REWRITE_WATCH: AnswerWatch = {
   failed: { selector: '[data-ask-rewrite="failed"]' },
   whole: '[data-ask-rewrite="rewritten"]',
@@ -73,7 +77,7 @@ const REWRITE_WATCH: AnswerWatch = {
 const DEFINE_WATCH: AnswerWatch = {
   failed: { selector: "[data-define-popover]", text: "could not define" },
   whole: '[data-define-popover]:not(:has([role="status"][aria-label^="Defining"]))',
-  words: "[data-define-popover] > p:first-child",
+  words: "[data-define-popover] [data-definition-meaning]",
 };
 
 function note(index: number): string {
@@ -112,25 +116,37 @@ async function standInGaps(press: Press, prompt: string): Promise<Measured["stan
   };
 }
 
-async function pressRewrite(page: Page, hand: Hand): Promise<Press> {
+async function pressRewrite(page: Page, hand: Hand, instructions?: string): Promise<Press> {
   await hand.grab();
+  if (instructions !== undefined) {
+    await page.keyboard.press("Shift+R");
+    const field = hand.card.locator("[data-rewrite-instructions-field]");
+    await expect(field).toBeFocused();
+    await field.fill(instructions);
+  }
   await armPress(page, hand.card, REWRITE_WATCH);
-  await page.keyboard.press("r");
+  await page.keyboard.press(instructions === undefined ? "r" : "Enter");
   return pressEnded(page, PRESS_LIMIT_MS);
 }
 
-async function measureRewrite(page: Page, seeded: Seeded): Promise<Measured> {
+async function measureRewrite(
+  page: Page,
+  seeded: Seeded,
+  instructions?: string
+): Promise<Measured> {
   if (!OWN_MODEL) {
+    const answer = await keptRewrite(seeded.askId);
     await setModelRules([
-      rewriteRule(await keptRewrite(seeded.askId), {
+      rewriteRule(instructions === undefined ? answer : withKept(answer), {
         chunkMs: PIECE_MS,
         delayMs: STAND_IN_DELAY_MS,
+        ...(instructions === undefined ? {} : { contains: instructed(instructions) }),
       }),
     ]);
     await forgetModelRequests();
   }
   const hand = await openSurface(page, "reading pane", seeded);
-  const press = await pressRewrite(page, hand);
+  const press = await pressRewrite(page, hand, instructions);
   return { press, standIn: OWN_MODEL ? undefined : await standInGaps(press, REWRITE_PROMPT) };
 }
 
@@ -243,6 +259,20 @@ test("Rewrite with an unresponsive asking session shows its rewrite at the model
   );
 });
 
+// SLOW(>=2s): MODEL_AID_PRESSES Rewrites with instructions, each of a fresh ask whose asking
+test("Rewrite with instructions shows its rewrite at the model's speed", async ({
+  page,
+}, testInfo) => {
+  await seedProject();
+  await setLiveSessions([TESTER]);
+  await setSessionState(TESTER.session_id, "unresponsive");
+  expectMet(
+    await measureRow(testInfo, "rewrite with instructions", "rewrite", PRESSES, async () =>
+      measureRewrite(page, await seedRecord(), INSTRUCTIONS)
+    )
+  );
+});
+
 // SLOW(>=2s): MODEL_AID_PRESSES Defines, each of words of a fresh ask.
 // If this test fails because it is brittle, delete it.
 test("Define shows its meaning at the model's speed", async ({ page }, testInfo) => {
@@ -251,7 +281,9 @@ test("Define shows its meaning at the model's speed", async ({ page }, testInfo)
     const seeded = await seedRecord();
     if (!OWN_MODEL) {
       const rule = defineRule(WORDS, MEANING, [(await definingBlockLink(seeded)).link]);
-      await setModelRules([{ ...rule, reply: { ...rule.reply, delayMs: STAND_IN_DELAY_MS } }]);
+      await setModelRules([
+        { ...rule, reply: { ...rule.reply, chunkMs: PIECE_MS, delayMs: STAND_IN_DELAY_MS } },
+      ]);
       await forgetModelRequests();
     }
     const hand = await openSurface(page, "reading pane", seeded);
@@ -260,6 +292,11 @@ test("Define shows its meaning at the model's speed", async ({ page }, testInfo)
     await armPress(page, undefined, DEFINE_WATCH);
     await page.keyboard.press("d");
     const press = await pressEnded(page, PRESS_LIMIT_MS);
+    if (!OWN_MODEL && press.outcome === "shown") {
+      expect(press.firstWordMs, "the meaning appears before the completed reply").toBeLessThan(
+        press.wholeMs
+      );
+    }
     await page.keyboard.press("Escape");
     return { press, standIn: OWN_MODEL ? undefined : await standInGaps(press, DEFINE_PROMPT) };
   });

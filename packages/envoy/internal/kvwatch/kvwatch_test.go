@@ -14,9 +14,9 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -606,6 +606,23 @@ func (s *startReadingStreams) Stream(ctx context.Context, name string) (jetstrea
 	return s.JetStream.Stream(ctx, name)
 }
 
+type heldStreamReads struct {
+	jetstream.JetStream
+	once             sync.Once
+	reading, release chan struct{}
+}
+
+func (s *heldStreamReads) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	held := false
+	s.once.Do(func() { held = true })
+	if !held {
+		return s.JetStream.Stream(ctx, name)
+	}
+	close(s.reading)
+	<-s.release
+	return nil, natsgo.ErrConnectionClosed
+}
+
 func TestAFirstStartFailingAfterARewatchLeavesTheLiveWatcherHealthy(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -691,6 +708,29 @@ func TestAFailedFirstStartLogsItsErrorOnlyWhileItIsTheLiveWatch(t *testing.T) {
 		eventually(t, "the live watcher's delivery", func() bool { return into.has("after-start") })
 		if logged := atError(records()); len(logged) != 0 {
 			t.Fatalf("the live watcher logged %v, want no ERROR", logged)
+		}
+	})
+
+	t.Run("stopped before it failed", func(t *testing.T) {
+		t.Parallel()
+		uri := testnats.URL(t)
+		_, kv := clientBucket(t, uri)
+		logger, records := jsonLogger(t)
+		streams := &heldStreamReads{JetStream: kv.Streams(), reading: make(chan struct{}), release: make(chan struct{})}
+		w := kvwatch.New("test cache", bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), streams), newSeen(), kvwatch.WithLogger(logger))
+
+		w.Start()
+		testwait.Receive(t, "Start to send its stream read", streams.reading)
+		w.Stop()
+		close(streams.release)
+		if err := w.WaitReady(testwait.Context(t)); err != nil {
+			t.Fatalf("WaitReady: %v", err)
+		}
+		if logged := records(); len(atError(logged)) != 0 || len(matching(logged, "INFO", replaced)) != 0 {
+			t.Fatalf("a first watch the shutdown cut after Stop logged %v, want nothing", logged)
+		}
+		if err := w.Err(); err != nil {
+			t.Fatalf("a first watch the shutdown cut after Stop recorded %v, want nothing", err)
 		}
 	})
 }

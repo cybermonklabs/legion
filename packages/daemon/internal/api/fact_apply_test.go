@@ -133,7 +133,8 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/claims/turn-outcome":          {none: "the claim's report to its own machine; " + noFact},
 		"POST /legion/v1/claims/activity":              {none: "the claim's report to its own machine; " + noFact},
 		"POST /legion/v1/claims/owed":                  {none: "a read of what the claim owes, from the record; " + noFact},
-		"POST /legion/v1/claims/release-records":       {none: "a read of the claim's release records; " + noFact},
+		"POST /legion/v1/claims/task":                  {none: "a read of the claim's task, from its machine and the record; " + noFact},
+		"POST /legion/v1/claims/release-records":       {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/claims/wait":                  {none: ownSecret + "; its fact, intake.WaitDeclared, writes a wait on the claim's own open run and ends no step"},
 		"POST /legion/v1/claims/wait-news":             {none: ownSecret + "; its fact, intake.WaitNews, ends the claim's declared wait and no step"},
 		"POST /legion/v1/repositories/visibility":      {none: "a read of repository visibility; " + noFact},
@@ -146,8 +147,8 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/claims/compact":               {none: controller},
 		"POST /legion/v1/claims/fresh-session":         {none: controller},
 		"POST /legion/v1/agents/stop":                  {none: controller},
-		"POST /legion/v1/agents/suspend":               {none: controller},
-		"POST /legion/v1/agents/resume":                {none: controller},
+		"POST /legion/v1/agents/suspend":               {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/agents/resume":                {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/agents/retry":                 {none: controller},
 		"POST /legion/v1/project/pause":                {none: controller},
 		"POST /legion/v1/project/resume":               {none: controller},
@@ -214,18 +215,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/children/park": {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/escalations":   {none: "it applies no fact: it queues the architect's escalation to the controller in a transaction of its own"},
 		"POST /legion/v1/stall/stopped": {none: "it applies no fact: it queues a root architect's stopped stall watch as an alert in a transaction of its own"},
-		"POST /legion/v1/phase/retry": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
-			seedTree(t, r.h, "LEGION-208", "LEGION-209")
-			setIssue(t, r.h, "LEGION-209", func(issue *record.Issue) {
-				issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Accepting}
-			})
-			architect := newLiveClaim(t, r.h, "LEGION-208", claim.RoleArchitect)
-			r.runs(t, "LEGION-209", acceptingPlace, architect.token)
-			return []agentRequest{{architect.token, func() *httptest.ResponseRecorder {
-				return r.h.request(http.MethodPost, "/legion/v1/phase/retry", map[string]any{
-					"grantId": architect.grant(t), "issue": "LEGION-209", "decision": "retry"}, nil)
-			}}}
-		}},
+		"POST /legion/v1/phase/retry":   {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/gates/register": {waits: func(t *testing.T, r *awaitRig) []agentRequest {
 			const artifact = "d2f1c6b4-8e07-4a53-9c1d-6b8f2e5a7093"
 			r.statuses.documents = map[string]string{artifact: "LEGION-208"}
@@ -264,12 +254,12 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/operator/claims":                        {none: noRequester},
 		"GET /legion/v1/operator/claims":                         {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/deliver":        {none: noRequester},
-		"POST /legion/v1/operator/claims/{token}/suspend":        {none: noRequester},
-		"POST /legion/v1/operator/claims/{token}/resume":         {none: noRequester},
+		"POST /legion/v1/operator/claims/{token}/suspend":        {none: "a removed route's refusal; " + noFact},
+		"POST /legion/v1/operator/claims/{token}/resume":         {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/operator/claims/{token}/stop":           {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/retry":          {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/compact":        {none: noRequester},
-		"POST /legion/v1/operator/claims/{token}/forget-session": {none: noRequester},
+		"POST /legion/v1/operator/claims/{token}/forget-session": {none: "a removed route's refusal; " + noFact},
 		"POST /legion/v1/operator/claims/{token}/release-names":  {none: noRequester},
 		"POST /legion/v1/operator/claims/{token}/close":          {none: noRequester},
 		"POST /legion/v1/operator/intake/replay":                 {none: noRequester},

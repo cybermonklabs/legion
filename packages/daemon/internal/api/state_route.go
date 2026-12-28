@@ -24,7 +24,7 @@ func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, []
 		state, claims, err = s.state.State(ctx, tx)
 		return err
 	}
-	if !s.readSnapshot(w, r, reading, "api: state source failed", read) {
+	if !s.readSnapshot(w, r, reading, "api: state source failed", s.flowSnapshotVersion(), read) {
 		return State{}, nil, false
 	}
 	if s.consumerLag != nil {
@@ -35,7 +35,7 @@ func (s *server) projectState(w http.ResponseWriter, r *http.Request) (State, []
 }
 
 func (s *server) observedState(w http.ResponseWriter, r *http.Request) (State, []supervise.Claim, bool) {
-	return s.boundedSnapshot(w, r, "api: observed state source failed", func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
+	return s.boundedSnapshot(w, r, "api: observed state source failed", s.flowSnapshotVersion(), func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
 		return s.state.ObservedState(ctx, tx)
 	})
 }
@@ -43,7 +43,7 @@ func (s *server) observedState(w http.ResponseWriter, r *http.Request) (State, [
 func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string, caller *runtime.CallerPod, named claim.Token) (Issue, bool, []supervise.Claim, bool) {
 	var issue Issue
 	var recorded bool
-	_, claims, ok := s.boundedSnapshot(w, r, "api: record source failed", func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
+	_, claims, ok := s.boundedSnapshot(w, r, "api: record source failed", nil, func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error) {
 		state, claims, err := s.state.Record(ctx, tx, key, caller)
 		if err != nil {
 			return State{}, nil, err
@@ -56,12 +56,19 @@ func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string,
 	return issue, recorded, claims, ok
 }
 
-func (s *server) boundedSnapshot(w http.ResponseWriter, r *http.Request, failed string, read func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)) (State, []supervise.Claim, bool) {
+func (s *server) flowSnapshotVersion() func() [2]uint64 {
+	if versioned, ok := s.state.(interface{ StateSnapshotVersion() [2]uint64 }); ok {
+		return versioned.StateSnapshotVersion
+	}
+	return nil
+}
+
+func (s *server) boundedSnapshot(w http.ResponseWriter, r *http.Request, failed string, version func() [2]uint64, read func(ctx context.Context, tx pgx.Tx) (State, []supervise.Claim, error)) (State, []supervise.Claim, bool) {
 	reading, cancel := context.WithTimeout(r.Context(), s.stateBound)
 	defer cancel()
 	var state State
 	var claims []supervise.Claim
-	if !s.readSnapshot(w, r, reading, failed, func(ctx context.Context, tx pgx.Tx) (err error) {
+	if !s.readSnapshot(w, r, reading, failed, version, func(ctx context.Context, tx pgx.Tx) (err error) {
 		state, claims, err = read(ctx, tx)
 		return err
 	}) {
@@ -70,33 +77,43 @@ func (s *server) boundedSnapshot(w http.ResponseWriter, r *http.Request, failed 
 	return state, claims, true
 }
 
-func (s *server) readSnapshot(w http.ResponseWriter, r *http.Request, reading context.Context, failed string, read func(ctx context.Context, tx pgx.Tx) error) bool {
+func (s *server) readSnapshot(w http.ResponseWriter, r *http.Request, reading context.Context, failed string, currentVersion func() [2]uint64, read func(ctx context.Context, tx pgx.Tx) error) bool {
 	if s.stateTransactions == nil {
 		s.log.Error("api: state transaction source is unset")
 		s.refuse(w, r, http.StatusInternalServerError, "state unavailable")
 		return false
 	}
 	failure := "api: begin state transaction failed"
-	err := store.TransactWith(reading, s.stateTransactions, pgx.TxOptions{
-		IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
-	}, func(ctx context.Context, tx pgx.Tx) error {
-		failure = "api: commit state transaction failed"
-		if _, err := tx.Exec(ctx, "set local statement_timeout = "+strconv.FormatInt(statementBound(s.stateBound), 10)); err != nil {
-			failure = "api: bound the state transaction's statements failed"
+	for range 3 {
+		var version [2]uint64
+		if currentVersion != nil {
+			version = currentVersion()
+		}
+		err := store.TransactWith(reading, s.stateTransactions, pgx.TxOptions{
+			IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly,
+		}, func(ctx context.Context, tx pgx.Tx) error {
+			failure = "api: commit state transaction failed"
+			if _, err := tx.Exec(ctx, "set local statement_timeout = "+strconv.FormatInt(statementBound(s.stateBound), 10)); err != nil {
+				failure = "api: bound the state transaction's statements failed"
+				return err
+			}
+			err := read(ctx, tx)
+			if err != nil {
+				failure = failed
+			}
 			return err
-		}
-		err := read(ctx, tx)
+		})
 		if err != nil {
-			failure = failed
+			s.logRequestFailure(r, err, failure)
+			s.refuse(w, r, http.StatusInternalServerError, "state unavailable")
+			return false
 		}
-		return err
-	})
-	if err != nil {
-		s.logRequestFailure(r, err, failure)
-		s.refuse(w, r, http.StatusInternalServerError, "state unavailable")
-		return false
+		if currentVersion == nil || version == currentVersion() {
+			return true
+		}
 	}
-	return true
+	s.refuse(w, r, http.StatusServiceUnavailable, "state changed while reading")
+	return false
 }
 
 func (s *server) stateRoute(w http.ResponseWriter, r *http.Request) {

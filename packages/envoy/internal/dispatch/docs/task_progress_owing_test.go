@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -145,8 +145,9 @@ func TestAVersionThisBuildCountsOwesNothing(t *testing.T) {
 }
 
 // A count a stamp of another rule vouches for is owed at the loop's boot: no trigger follows a
-// stamp, so nothing owes it before, and the boot round counts it again by this build's rule. The
-// control, an issue counted and stamped by this build, is not written.
+// stamp, so nothing owes it before, and the first round that leaves no drift has counted it again
+// by this build's rule. That is the boot round unless a limit ended its owe step on a slow machine.
+// The control, an issue counted and stamped by this build, is not written.
 func TestAStampOfAnotherRuleIsOwedAtBoot(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -163,13 +164,13 @@ func TestAStampOfAnotherRuleIsOwedAtBoot(t *testing.T) {
 
 	service, _ := hookedTaskProgressService(t, database, Deps{})
 	loop := runTaskProgressLoop(t, service)
-	loop.awaitRounds(t, 1, "the loop to end its boot round")
+	loop.awaitNoDriftLeft(t, "the loop to end a round with no drift left")
 	requireCounted(t, database, stale, 1, 2, 1)
 	requireCounted(t, database, control, 1, 2, 1)
 	if after := rowXmin(t, database, "issue_task_progress_rules", "issue_key", control); after != controlStamp {
 		t.Errorf("the control's stamp was written again (xmin %s, was %s)", after, controlStamp)
 	}
-	requireTaskOwed(t, database, "after the boot round,")
+	requireTaskOwed(t, database, "after the round with no drift left,")
 }
 
 // A count a stamp of another rule vouches for, written after the loop's boot, is owed once a
@@ -477,7 +478,7 @@ func TestAPublishThatFailsKeepsItsOwedRow(t *testing.T) {
 	keys := seedUncountedIssues(t, database, oneOfTwo, twoOfThree)
 	rig := newLifetimeRig(t, database)
 	beforeWrite, afterWrite := newParkOnce(t), newParkOnce(t)
-	rig.test.inPublish = func(_ context.Context, pid uint32) { beforeWrite.park(pid) }
+	rig.test.inPublish = func(_ context.Context, tx pgx.Tx) { beforeWrite.park(tx.Conn().PgConn().PID()) }
 	rig.test.publishWritten = func(_ context.Context, pid uint32) { afterWrite.park(pid) }
 	returned := reconcileInTheBackground(t, rig.service)
 	for _, point := range []struct {

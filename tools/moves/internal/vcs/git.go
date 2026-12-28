@@ -76,8 +76,6 @@ func statusSummary(status string) (string, error) {
 	return summary.String(), nil
 }
 
-// Refuse refuses a git operation in progress (inProgress) and any change of the tree, an
-// untracked file included.
 func (g *gitCheckout) Refuse(ctx context.Context) error {
 	if err := g.inProgress(ctx); err != nil {
 		return err
@@ -236,12 +234,6 @@ func (g *gitCheckout) WriteClean(ctx context.Context, m Merge, noCommit bool) er
 	return nil
 }
 
-// WriteConflict writes merge-tree's tree into the index and the work tree, so each conflicted
-// file holds its diff3 markers, then replaces each conflicted path's index entry with exactly the
-// unmerged entries merge-tree reported. merge-tree took U first, so its stage 2 is U and its
-// stage 3 the branch; the index takes git's own order for a merge into the branch, stage 2 the
-// branch (what `git checkout --ours` reads) and stage 3 U. git commit then refuses until the
-// author resolves each path and adds it.
 func (g *gitCheckout) WriteConflict(ctx context.Context, m Merge) error {
 	paths := m.Paths()
 	null := strings.Repeat("0", len(m.Head))

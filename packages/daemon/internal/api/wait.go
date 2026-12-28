@@ -13,11 +13,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// WaitRequest declares a wait for the authenticated session's current stored run.
 type WaitRequest struct {
 	ClaimToken claim.Token `json:"claimToken"`
 	SessionID  string      `json:"sessionId"`
@@ -26,7 +26,6 @@ type WaitRequest struct {
 	WakeAt     string      `json:"wakeAt"`
 }
 
-// WaitView identifies the stored run as well as its declaration and work stamps.
 type WaitView struct {
 	ID            string      `json:"id"`
 	Issue         string      `json:"issue"`
@@ -43,7 +42,6 @@ type WaitView struct {
 	TakenDelivery string      `json:"takenDelivery,omitempty"`
 }
 
-// WaitViewOf exposes the declaration on run without changing its stored identity.
 func WaitViewOf(run record.Run) *WaitView {
 	if run.Wait == nil || run.Wait.EndedAt != nil {
 		return nil
@@ -136,9 +134,20 @@ func (s *server) waitNews(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if record.IsUpdateAskKey(held.Token, req.DeliveryKey) {
-		s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{UpdateAsk: true})
-		return
+	if key, updateAsk := record.CanonicalUpdateAskKey(held.Token, req.DeliveryKey); updateAsk {
+		if held.RecordedSessionBackend() == runtime.BackendCodex {
+			var err error
+			updateAsk, err = store.PublishedNoticeKeyKept(r.Context(), s.pool, key)
+			if err != nil {
+				s.logRequestFailure(r, err, "api: a wait request failed", "route", r.URL.Path, "claim", held.Token, "code", "WAIT_READ_FAILED")
+				s.writeFailure(w, r, http.StatusInternalServerError, "WAIT_READ_FAILED", "could not read whether the update ask was issued")
+				return
+			}
+		}
+		if updateAsk {
+			s.writeAnswer(w, r, AnswerWaitNews, http.StatusOK, WaitNewsResponse{UpdateAsk: true})
+			return
+		}
 	}
 	result, err := s.apply(r.Context(), "api", waitNewsFactID(held.Token, req.WaitID), intake.WaitNews{
 		Issue: held.Issue, Claim: held.Token, Session: held.Session, ID: req.WaitID})

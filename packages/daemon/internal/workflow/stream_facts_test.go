@@ -21,18 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// TestStreamFactsApplyNothingYet drives the durable consumer, the decoder and Engine.Apply together
-// over the messages of cipher's GitHub Event Streams subscriber. The record holds a read of its head
-// with the checks concluded and one review request open. Cipher's read of that head answering
-// `mergeable: true` and `clean`, read later, GitHub's merge_conflict event and cipher's unwatched
-// notice are each decoded and applied as a fact, and none of them changes the record (its
-// mergeability, merge state, HeadChecks, count of review requests and StateReadAt among it) or
-// queues a read of GitHub: nothing acts on them until their handlers come, behind their own switch.
-// A read applied as a mergeability fact would replace the record's evidence whole, the checks and
-// the count with it.
-//
-// Control: a synchronize of the same pull request, a move the engine owes a read for in every
-// phase, queues one through the same consumer and engine, so the recorder of reads sees one.
 func TestStreamFactsApplyNothingYet(t *testing.T) {
 	t.Parallel()
 	const head = "stream-head"

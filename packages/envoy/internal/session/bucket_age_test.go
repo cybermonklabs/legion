@@ -5,20 +5,21 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // If this test fails because it is brittle, delete it.
 func TestANewSessionBucketOutlivesTheGoneHorizon(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
-	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1))
+	registry, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
 	t.Cleanup(registry.StopWatch)
 	want := GoneHorizon + time.Hour
 
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

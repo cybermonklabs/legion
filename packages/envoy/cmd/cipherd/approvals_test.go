@@ -12,20 +12,8 @@ import (
 	"testing"
 )
 
-// approvalsEntries is the file of scrubbed real grant-log entries the binary counts
-// (testdata/README.md): a wait of two names, a session's wait, its own revoke and its next wait,
-// written out of order, a line whose message is not the grant log's, and the pair of lines the
-// dev broker wrote for a request that expired undecided.
 const approvalsEntries = "testdata/approvals-entries.json"
 
-// TestApprovalsCountPrintsDecisionsAndWaitsBySecretAndClass: the built binary, in an empty
-// environment, so with no configuration, no database and no listener, counts approvalsEntries and
-// prints the totals, the classes with their scope-unverified parts, the waits without recorded
-// scope metadata and the names, in class and name order.
-//
-// The named reverts: read every entry whatever its message, and the line that is not the grant
-// log's is a fifth wait; order the lines as the file holds them, and the wait after the session's
-// own revoke is read beside the grant the revoke has not yet ended.
 // If this test fails because it is brittle, delete it.
 func TestApprovalsCountPrintsDecisionsAndWaitsBySecretAndClass(t *testing.T) {
 	t.Parallel()
@@ -83,7 +71,6 @@ func TestApprovalsCountPrintsDecisionsAndWaitsBySecretAndClass(t *testing.T) {
 
 var approvalsNumber = regexp.MustCompile(`-?[0-9]+`)
 
-// approvalsNumbers reads only a row's numeric values, not its explanatory prose.
 func approvalsNumbers(t *testing.T, values string) []int {
 	t.Helper()
 	var numbers []int

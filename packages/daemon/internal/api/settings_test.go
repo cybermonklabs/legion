@@ -4,8 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"maps"
-	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/redact"
 )
 
-// The tmux block shows the runtime whose claims the daemon takes over, and leaves the key out when
-// the file names none.
 func TestTheTmuxSettingsShowTheTakeOver(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -40,8 +36,6 @@ func TestTheTmuxSettingsShowTheTakeOver(t *testing.T) {
 	}
 }
 
-// The memory_guard block shows each pod kind's own settled block under its own key: different
-// numbers in the two come out each under its kind, and one kind off leaves the other on.
 func TestTheMemoryGuardSettingsShowEachPodKindsOwnBlock(t *testing.T) {
 	t.Parallel()
 	encoded, err := json.Marshal(kubernetesSettingsOf(&config.Kubernetes{MemoryGuard: config.MemoryGuardConfig{
@@ -83,11 +77,8 @@ var settingsPathKeys = map[string]string{
 	"settings.private_name_rules_file": "the deployment's private-name rule file, carried as a path alone and never its rules, exactly as `instructions` is",
 }
 
-// The maximal kubernetes file, with a type and a model of its own appended, resolves to a settings
-// block whose top-level, runtime.kubernetes and github_apps.implement key sets are exactly the
-// modelled ones, whose bytes carry none of the planted secrets, sources, paths or pod pieces, no
-// credential-shaped key and no null.
 func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T) {
+	t.Parallel()
 	settings := SettingsOf(apifixture.LoadSettings(t, settingsFixtureFile+"role_types: [security]\nmodels: [checker-model]\n"))
 	encoded, err := json.Marshal(settings)
 	if err != nil {
@@ -103,7 +94,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 		"launch_failure_limit", "prompt_failure_limit", "prompt_retire_limit",
 		"worker_wakes_per_minute", "worker_wake_burst", "envoy_url", "nats_urls",
 		"dispatch_url", "projects", "gates", "github_apps", "linger_hours", "production_check_hours",
-		"pod_update_grace_minutes", "stalled_tree_notice_hours", "worker_silence_minutes",
+		"pod_update_grace_minutes", "stalled_tree_notice_hours", "goal_check_interval_minutes", "worker_silence_minutes",
 		"worker_background_hours",
 		"pod_update_max_open_rounds", "pod_update_rounds_per_minute",
 		"controller", "controller_turn_bound_minutes", "controller_session_max_age_hours", "consumer_names",
@@ -119,13 +110,10 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	assertKeys(t, "settings.runtime.kubernetes", kubernetesKeys, []string{
 		"namespace", "image", "storage_class", "issue_volume", "scheduling", "resources", "session_store",
 		"capture_session_evidence", "agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk",
-		"repository_cache", "idle_release", "memory_guard", "volume_trim", "sandbox",
+		"repository_cache", "memory_guard", "volume_trim", "sandbox",
 	})
 	assertKeys(t, "settings.runtime.kubernetes.volume_trim", keysOf(t, kubernetesKeys["volume_trim"]), []string{
 		"enabled", "high_percent", "low_percent", "min_age_minutes", "interval_seconds",
-	})
-	assertKeys(t, "settings.runtime.kubernetes.idle_release", keysOf(t, kubernetesKeys["idle_release"]), []string{
-		"idle_minutes", "backstop_minutes",
 	})
 	memoryGuardKeys := keysOf(t, kubernetesKeys["memory_guard"])
 	assertKeys(t, "settings.runtime.kubernetes.memory_guard", memoryGuardKeys, []string{"issue_pods", "controller_pod"})
@@ -143,7 +131,7 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	projects := keysOf(t, top["projects"])
 	assertKeys(t, "settings.projects", projects, []string{"LEGION", "WIDGETS"})
 	assertKeys(t, "settings.projects.WIDGETS", keysOf(t, projects["WIDGETS"]), []string{
-		"slack_channels", "memory", "experiments", "production_check", "default_steps", "deploys",
+		"memory", "experiments", "production_check", "default_steps", "deploys",
 	})
 	if got := string(top["role_types"]); got != `["security"]` {
 		t.Errorf("settings.role_types = %s, want [\"security\"]", got)
@@ -229,9 +217,6 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	if issue := settings.Runtime.Kubernetes.Resources.Issue; issue != (ReservationSettings{CPU: "4", CPURequest: "4", Memory: "24Gi", MemoryRequest: "24Gi", EphemeralStorage: "80Gi", EphemeralStorageRequest: "6Gi"}) {
 		t.Errorf("resources.issue = %+v, want the file's cpu and memory, each requested in full, with the default disk bound", issue)
 	}
-	if want := []string{"C0123ABCD", "C0123ABCE"}; !slices.Equal(settings.Projects["LEGION"].SlackChannels, want) {
-		t.Errorf("projects.LEGION.slack_channels = %q, want %q", settings.Projects["LEGION"].SlackChannels, want)
-	}
 	if want := map[string]string{"pool-capacity": "the pool is sized by hand for the admission cap"}; !maps.Equal(settings.Capabilities.Decided, want) {
 		t.Errorf("capabilities.decided = %q, want %q", settings.Capabilities.Decided, want)
 	}
@@ -247,11 +232,6 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	}
 }
 
-// The sandbox rides the settings as the loader settles it. The maximal file names no block, so it
-// shows gVisor, `canary_issues` as `[]` and no `microvm`. A block shows each member the file
-// names, `runtime_class` as microvm, `default_memory` as 256 and `keep_volume` as false where it
-// names none. An inert microvm block, which no issue pod uses, shows no compute class, and its
-// storage class is runtime.kubernetes.storage_class. None of it is a credential.
 func TestSettingsOfTheSandboxShowsEachMember(t *testing.T) {
 	t.Parallel()
 	const pool = "example-project.svc.id.goog"
@@ -317,10 +297,6 @@ func TestSettingsOfTheSandboxShowsEachMember(t *testing.T) {
 	}
 }
 
-// endpointOf keeps an address's scheme, host and path, and shows one with userinfo, a user alone or
-// a user and password, by its scheme, `[a URL with credentials]` and its path: nothing after the
-// last "@", a password holding an "@" with a host after it or none included. "" stays "", and an
-// address that yields no scheme and host is xxxxx whole.
 func TestEndpointOfMasksUserinfoAndKeepsThePath(t *testing.T) {
 	t.Parallel()
 	const marked = "://" + redact.URLWithCredentials
@@ -346,8 +322,6 @@ func TestEndpointOfMasksUserinfoAndKeepsThePath(t *testing.T) {
 	}
 }
 
-// PluginSourceOf leaves a version and an absolute tarball path as written and rides the URL form
-// through endpointOf, marking an authority with userinfo and dropping its query and fragment.
 func TestPluginSourceOfMasksOnlyTheURLForm(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ source, want string }{
@@ -366,10 +340,6 @@ func TestPluginSourceOfMasksOnlyTheURLForm(t *testing.T) {
 	}
 }
 
-// A tmux file of the three required keys resolves to the defaults, with every optional block
-// absent and every collection empty rather than null; and a key the file sets is the file's.
-// The two pod-update round caps are the one exception: a file that names no limit carries them
-// as null, since an absent key is the one thing no number could say.
 func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 	t.Parallel()
 	settings := SettingsOf(minimalSettingsConfig(t))
@@ -392,7 +362,7 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 			t.Errorf("%s = %s, want %s", key, got, want)
 		}
 	}
-	for _, absent := range []string{"advertise_host", "omp_invocation", "instructions", "dispatch_url", "github_apps", "role_prompt_files"} {
+	for _, absent := range []string{"advertise_host", "omp_invocation", "instructions", "dispatch_url", "github_apps"} {
 		if raw, present := top[absent]; present {
 			t.Errorf("%s = %s, want absent", absent, raw)
 		}
@@ -415,50 +385,28 @@ func TestSettingsOfAMinimalConfigurationResolvesTheDefaults(t *testing.T) {
 	}
 }
 
-const rolePromptFileWords = "Write the job report from this file."
-
-func rolePromptFileSettings(t *testing.T, dir, body string) Settings {
-	t.Helper()
-	for _, name := range []string{"planner.md", "reviewer.md"} {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(rolePromptFileWords+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	path := filepath.Join(dir, "legion.yaml")
-	if err := os.WriteFile(path, []byte(body+"role_prompt_files: {planner: planner.md, reviewer: reviewer.md}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	cfg, err := config.Load(path, func(string) string { return "" })
-	if err != nil {
-		t.Fatalf("config.Load: %v", err)
-	}
-	return SettingsOf(cfg)
-}
-
-func TestSettingsOfRolePromptFilesShowsPathsNotContents(t *testing.T) {
+func TestSettingsShowTheGoalCheckIntervalInMinutes(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	encoded, err := json.Marshal(rolePromptFileSettings(t, dir, minimalSettingsFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var got map[string]string
-	if err := json.Unmarshal(keysOf(t, encoded)["role_prompt_files"], &got); err != nil {
-		t.Fatalf("decode role_prompt_files: %v", err)
-	}
-	want := map[string]string{"planner": filepath.Join(dir, "planner.md"), "reviewer": filepath.Join(dir, "reviewer.md")}
-	if !maps.Equal(got, want) {
-		t.Errorf("role_prompt_files = %v, want %v", got, want)
-	}
-	if bytes.Contains(encoded, []byte(rolePromptFileWords)) {
-		t.Error("settings expose the role prompt file's words")
+	for _, tc := range []struct{ name, line, want string }{
+		{"default", "", "60"},
+		{"decimal", "goal_check_interval_minutes: 1.5\n", "1.5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+tc.line))
+			encoded, err := json.Marshal(settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := string(keysOf(t, encoded)["goal_check_interval_minutes"]); got != tc.want {
+				t.Errorf("settings.goal_check_interval_minutes = %s, want %s", got, tc.want)
+			}
+		})
 	}
 }
 
-// The settings serve the models a role of an owner's plan may name (config.Config.ListedModels)
-// under `models`: the file's `models`, in the file's order, the list the owner is told and
-// register_plan judges a plan by. A file that lists none carries no such key.
 func TestSettingsOfServesTheListedModels(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, file, want string }{
 		{name: "the key", file: "models: [m-one]\n", want: `["m-one"]`},
 	} {
@@ -479,8 +427,6 @@ func TestSettingsOfServesTheListedModels(t *testing.T) {
 	}
 }
 
-// The settings show omp_launch_prefix as its program and how many arguments follow
-// (omplaunch.PrefixShown), never an argument: here a made-up token an `env` prefix sets.
 func TestSettingsShowTheLaunchPrefixWithoutItsArguments(t *testing.T) {
 	t.Parallel()
 	const token = "madeUpLaunchToken0123456789"
@@ -498,12 +444,6 @@ func TestSettingsShowTheLaunchPrefixWithoutItsArguments(t *testing.T) {
 	}
 }
 
-// The settings list a provider_keys variable that holds a token's run in any case by its entry
-// (`provider_keys entry <n>`), never as written: providerVarName takes capitals, so an upper-case
-// token pasted where the variable goes, such as an access key's id, passes the loader, and the
-// state route serves the settings to any caller and each boot sends them to Dispatch. An ordinary
-// variable is listed as written. The ids are made up, and joined so that no scanner of this file
-// reads one.
 func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
 	t.Parallel()
 	pasted := []string{"AKIA" + "MADEUP0123456789", "AKIA" + "QWERTYUIOPASDFGH"}
@@ -524,12 +464,8 @@ func TestSettingsListATokenShapedProviderVariableByItsEntry(t *testing.T) {
 	}
 }
 
-// The settings list a model as written, and a model that holds a token's run in any case
-// (redact.TokenShaped) by its entry, `models entry <n>` (config.Config.ModelsShown): the loader
-// takes any word there, a credential pasted where a model goes among them, and the state route
-// serves the settings to any caller. The bytes hold no 8-character piece of either token. The
-// tokens are made up, and joined so that no scanner of this file reads one.
 func TestSettingsNameATokenShapedModelByItsEntry(t *testing.T) {
+	t.Parallel()
 	pasted := []string{"sk-ant" + "-api03-" + "Fq7Zm2Xw9Rt4Pvn8Ys3Lgj5Kb6Hc1Nd0", "ghp" + "_" + "Qm4Vt8Lz2Wc6Rk0Jh5Nx3Bd7Gp9Fs1Yu2Ae4Ti"}
 	settings := SettingsOf(apifixture.LoadSettings(t, minimalSettingsFile+"models: ["+pasted[0]+", "+pasted[1]+", critic-model]\n"))
 	if want := []string{"models entry 1", "models entry 2", "critic-model"}; !slices.Equal(settings.Models, want) {
@@ -548,10 +484,6 @@ func TestSettingsNameATokenShapedModelByItsEntry(t *testing.T) {
 	}
 }
 
-// The deployment's private-name rule file reaches the settings by its path alone, under
-// private_name_rules_file, as `instructions` carries a path and never its text: the rules name the
-// deployment's private names, and the route that carries the settings every registered session reads. A
-// file that names none carries no key at all, so the shapes the state golden pins do not move.
 func TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone(t *testing.T) {
 	t.Parallel()
 	const path = "/etc/legion/private-names.toml"
@@ -572,8 +504,6 @@ func TestSettingsOfNamesThePrivateNameRuleFileByItsPathAlone(t *testing.T) {
 	}
 }
 
-// A project's commit_issue_trailer_repos reaches no `settings`, at any depth: the value names a
-// deployment's own repositories, and every registered session reads the route that carries the block.
 func TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories(t *testing.T) {
 	t.Parallel()
 	const stamped = "acme/stamped"
@@ -603,48 +533,6 @@ func TestSettingsOfLeavesOutTheCommitIssueTrailerRepositories(t *testing.T) {
 	}
 }
 
-// A project's watched_workflows reaches no `settings`, at any depth, as commit_issue_trailer_repos
-// does not: an entry names a deployment's own repository and its workflow, and every registered session reads
-// the route that carries the block. The list reaches the controller in
-// its registration's answer and the controller secret's, which authenticate it.
-func TestSettingsOfLeavesOutTheWatchedWorkflows(t *testing.T) {
-	t.Parallel()
-	const repository, file = "acme/watched", "nightly-only.yaml"
-	body := strings.Replace(settingsFixtureFile, "  WIDGETS:\n", "  WIDGETS:\n    watched_workflows:\n      - "+repository+"/"+file+"@schedule,push\n", 1)
-	if body == settingsFixtureFile {
-		t.Fatal("the fixture's WIDGETS project was not given the key")
-	}
-	cfg := apifixture.LoadSettings(t, body)
-	if got := cfg.Projects["WIDGETS"].WatchedWorkflows; len(got) != 1 || got[0].Repository.String() != repository || got[0].File != file {
-		t.Fatalf("the fixture's project carries %v, want %s/%s: the assertions below would prove nothing", got, repository, file)
-	}
-	encoded, err := json.Marshal(SettingsOf(cfg))
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	var document any
-	if err := json.Unmarshal(encoded, &document); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	for _, key := range everyKey(document, "settings") {
-		if strings.HasSuffix(key, ".watched_workflows") {
-			t.Errorf("settings carry the key %s: %s", key, encoded)
-		}
-	}
-	for _, named := range []string{repository, file} {
-		if bytes.Contains(encoded, []byte(named)) {
-			t.Errorf("settings carry the configured %s: %s", named, encoded)
-		}
-	}
-}
-
-// A project's `experiments` ride the settings as the file writes them: every block in the file's
-// order, under the name it is declared with, with its mode, its unit, the roles its arms reach
-// (absent where it names none), the arm `on` would give and its arms in the file's order, each
-// with its weight and its overlays. The paths are the
-// operator's own file names, as the `memory` block's are. A project that
-// declares none under the key carries `[]`, never no key at all, which the census above reads off
-// the fixture.
 func TestSettingsOfNamesAProjectsExperiments(t *testing.T) {
 	t.Parallel()
 	const declared = `    experiments:
@@ -689,7 +577,7 @@ func TestSettingsOfNamesAProjectsExperiments(t *testing.T) {
 	}
 	projects := keysOf(t, keysOf(t, encoded)["projects"])
 	assertKeys(t, "settings.projects.WIDGETS", keysOf(t, projects["WIDGETS"]), []string{
-		"slack_channels", "memory", "experiments", "production_check", "default_steps", "deploys",
+		"memory", "experiments", "production_check", "default_steps", "deploys",
 	})
 	if got := string(keysOf(t, projects["LEGION"])["experiments"]); got != "[]" {
 		t.Errorf("a project that declares no experiment under the key carries experiments = %s, want []: the key always rides the wire, so a reader tells such a project from a daemon too old to know it (contract 141)", got)
@@ -703,10 +591,6 @@ func TestSettingsOfNamesAProjectsExperiments(t *testing.T) {
 	}
 }
 
-// An arm's `plan` rides the settings as the file writes it, absent where the arm names none, and
-// the declared list the settings give back carries it on the same arm, so `legion state`, which
-// reads that list, sees how the issues of each arm are done. The fault caught is experimentsOf
-// leaving the word out.
 func TestTheSettingsCarryThePlanOfAVariant(t *testing.T) {
 	t.Parallel()
 	const declared = `    experiments:
@@ -745,10 +629,6 @@ func TestTheSettingsCarryThePlanOfAVariant(t *testing.T) {
 	}
 }
 
-// The two pod-update round caps ride the settings as the numbers the maximal file names, and as
-// null under the minimal one, which names neither: the key is always on the wire, and its null is
-// how a reader learns the deployment caps nothing. An omitted key would say only that the daemon
-// is too old to know the setting.
 func TestSettingsPodUpdateRounds(t *testing.T) {
 	t.Parallel()
 	maximal := SettingsOf(settingsFixtureConfig(t))
@@ -788,13 +668,6 @@ func TestSettingsPodUpdateRounds(t *testing.T) {
 	}
 }
 
-// The settings name every hook the daemon runs and no hook's words. A file that writes no
-// `hooks:` key — the minimal one, since the maximal file names a hook of its own — runs the one
-// default hook, which selects every move back: its `moves` is the one-element list `["any"]`,
-// the word the operator writes for that, never the empty list and never a null, and it carries
-// no `prompt_file`, since its words are the daemon's own. A file that names hooks carries each
-// as it wrote it, with `prompt_file` as the path the loader resolved and never the words of
-// either form.
 func TestSettingsOfTheHooksNamesEachHookAndNoWords(t *testing.T) {
 	t.Parallel()
 	byDefault := SettingsOf(minimalSettingsConfig(t))
@@ -912,9 +785,6 @@ func nullKeys(document any, prefix string) []string {
 	return keys
 }
 
-// runtime.kubernetes.agent_secrets.exchange_audience reaches the settings as the block's
-// exchange_audience where the file sets it, an audience and no credential, and is absent where it
-// does not, so a deployment that never set it reads byte for byte as before the key existed.
 func TestSettingsOfNamesTheExchangeAudienceOnlyWhereItIsSet(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ audience, want string }{
@@ -940,11 +810,6 @@ func TestSettingsOfNamesTheExchangeAudienceOnlyWhereItIsSet(t *testing.T) {
 	}
 }
 
-// runtime.kubernetes.test_postgres_disk reaches the settings as the size the file wrote where it
-// sets one, and is absent where it does not, so a deployment that never set it reads byte for byte
-// as before the key existed. The maximal fixture sets the test database and its disk, so that
-// the answer's field walk realises the key; each case takes those two lines out and writes its own
-// after the fixture's last line, which is in the runtime.kubernetes block.
 func TestPGDiskTheSettingsNameTheTestDatabasesDiskOnlyWhereItIsSet(t *testing.T) {
 	t.Parallel()
 	base := strings.Replace(settingsFixtureFile, "    test_postgres: true\n    test_postgres_disk: 8Gi\n", "", 1)
@@ -972,9 +837,6 @@ func TestPGDiskTheSettingsNameTheTestDatabasesDiskOnlyWhereItIsSet(t *testing.T)
 	}
 }
 
-// dispatch_token_broker reaches the settings as `true` where the file turns it on, a word about how
-// the daemon and its roles reach Dispatch and no credential, and is absent where it is off, so a
-// deployment that never set it reads byte for byte as before the key existed.
 func TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -1000,6 +862,7 @@ func TestSettingsOfNamesTheDispatchTokenBrokerOnlyWhereItIsOn(t *testing.T) {
 }
 
 func TestSettingsOfNamesBlockerMergeEndsWaitOnlyWhereItIsOn(t *testing.T) {
+	t.Parallel()
 	for name, tc := range map[string]struct {
 		on   bool
 		want string

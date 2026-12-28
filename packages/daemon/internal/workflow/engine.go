@@ -1,4 +1,3 @@
-// Package workflow applies the daemon-owned phase transition table inside intake's transaction.
 package workflow
 
 import (
@@ -18,9 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Hook is one hook of the deployment as the engine runs it: its words are the text, never a
-// path. The configuration holds the same hook with the path a deployment may have written
-// instead (config.Hook), and boot reads that file, so nothing here opens one.
 type Hook struct {
 	Name   string
 	On     string
@@ -30,22 +26,16 @@ type Hook struct {
 	Prompt string
 }
 
-// HookEventWorkBack is the one event a hook of this engine stands on: an issue's work went back
-// a phase, which the daemon counts by the move's own `<from>-<to>` pair (phase.MovePairs).
-// It is the word the configuration spells as well (config.HookEventWorkBack), written out again
-// here because this package imports no configuration: a hook reaches the engine with its event
-// as the operator wrote it, and recordPass fires the hooks that name this one.
 const HookEventWorkBack = "work_back"
 
-// Config supplies the project-scoped workflow limits and the clock used only to stamp durable
-// outbox deadlines. Zero limits take their shipped defaults.
 type Config struct {
 	Project              string
 	Pods                 Pods
 	IssueLocks           *issuelock.Locks
 	Steps                []record.DesignStep
 	Linger               time.Duration
-	WorkerSilence        time.Duration
+	GoalCheckInterval    time.Duration
+	TaskPluginFloor      int
 	LaunchFailureLimit   int
 	ProductionCheckBound time.Duration
 	ProductionCheckRole  claim.Role
@@ -62,10 +52,13 @@ type Config struct {
 	FollowIssue          func(key string)
 	ReadMergeState       func(pr PullRequestKey)
 	ResolveReview        func(ctx context.Context, review intake.PullRequestReview) (intake.PullRequestReview, error)
+	HeadContains         func(ctx context.Context, repo, head string, inputs map[string]string) (bool, error)
+	OpenPullRequestOn    func(ctx context.Context, repo, branch string) (*record.PullRequest, error)
 	ReadBaseMergeStates  func(repo, base string, reads []BaseRead)
 	BasePushed           func(repo, branch, before, after string)
 	HoldCatchUp          func(id int64, issue string)
 	MessageMarked        func(token claim.Token, mark time.Time)
+	BootRelaunches       func(token claim.Token) bool
 	PublishRoleHolders   func(ctx context.Context, tx pgx.Tx, issue string, nextAt time.Time) error
 	Hooks                []Hook
 	Experiments          []config.Experiment
@@ -73,11 +66,10 @@ type Config struct {
 	StepAgent            func(ctx context.Context, tx pgx.Tx, agent claim.Token) StepAgent
 	SlotRule             record.SlotRule
 	ReadTotals           func(ctx context.Context, agents []claim.Token) (FactReads, FactPendingFinals)
+	FinalWriteStarted    func(record.LaunchKey) bool
 	WorkspaceDir         WorkspaceDir
 }
 
-// Engine interprets the table of each issue's walk (Walk: Table, or the table of its plan's line)
-// and writes only records and outbox rows through the supplied Store.
 type Engine struct {
 	store                 record.Store
 	cfg                   Config
@@ -91,14 +83,14 @@ type Engine struct {
 
 var _ intake.Handler = (*Engine)(nil)
 
-// New constructs a workflow engine, taking the shipped production check bound, default steps,
-// deployment and clock for every one of them a caller omits, and the daemon's own slot rule
-// (record.MainRule) where it names none. The engine settles its issues through the workflow
-// core built by core (CoreDoor).
 func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engine {
 	if cfg.ProductionCheckBound <= 0 {
 		cfg.ProductionCheckBound = 336 * time.Hour
 	}
+	if cfg.GoalCheckInterval <= 0 {
+		cfg.GoalCheckInterval = config.DefaultGoalCheckInterval
+	}
+	cfg.GoalCheckInterval = max(cfg.GoalCheckInterval, time.Microsecond)
 	if cfg.Clock == nil {
 		cfg.Clock = time.Now
 	}
@@ -123,45 +115,27 @@ func New(store record.Store, cfg Config, log *slog.Logger, core CoreDoor) *Engin
 
 func (e *Engine) now() time.Time { return e.cfg.Clock().UTC() }
 
-// Now is the engine's clock, which a runner built over the engine reads (corerun.Clock), so the
-// times the workflow core writes are the engine's.
 func (e *Engine) Now() time.Time { return e.now() }
 
-// SlotRule is the slot rule this engine runs (Config.SlotRule, the daemon's own where its caller
-// named none): the rule the admission pass that shares the engine judges by too, so the slot mark
-// of each start and the pass's judgement read one rule.
 func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
 
-// ExperimentSource is the random source every `random` experiment is drawn with
-// (Config.ExperimentSource): this engine's draw of each child it records, and admission's of each
-// tree and issue it records, which reads it here rather than holding a second one.
 func (e *Engine) ExperimentSource() func(uint64) (uint64, error) { return e.cfg.ExperimentSource }
 
-// RepositoryRenames is the deployment's repository equivalence (Config.RepositoryRenames), which
-// admission hands the reads of the record it makes outside the engine (PhaseFinished,
-// PhaseWorkerOwedTurn), so a link and the row it names under the two names of a configured pair
-// are one pull request there as they are here.
 func (e *Engine) RepositoryRenames() ghrepo.Renames { return e.cfg.RepositoryRenames }
 
-// Apply changes workflow-owned phase state for one durable intake fact. It never performs I/O;
-// every externally visible consequence is an outbox row committed with the record change.
-//
-// After applying a fact, askMergeState schedules a read if the round needs one. A refused
-// fact asks for no read. The central switch keeps an early return from a handler from
-// silently stopping the ladder.
 func (e *Engine) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	result, err := e.apply(ctx, tx, fact)
 	if err != nil || result.Refusal != nil {
 		return result, err
+	}
+	if _, sync := fact.(intake.PullRequestSynchronized); sync {
+		return result, nil
 	}
 	return result, e.askMergeState(ctx, tx, fact)
 }
 
 func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	if refusal, err := e.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
-		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
-	}
-	if refusal, err := e.sinksHeldCall(ctx, tx, fact); err != nil || refusal != nil {
 		return intake.Result{Refusal: refusal, Unspent: refusal != nil}, err
 	}
 	switch fact := fact.(type) {
@@ -202,7 +176,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.PullRequestOpened:
 		return e.pullRequestOpened(ctx, tx, fact)
 	case intake.PullRequestSynchronized:
-		return e.pullRequestSynchronized(ctx, tx, fact)
+		return e.pullRequestSynchronized(ctx, tx, fact, true)
 	case intake.Push:
 		result, err := e.push(ctx, tx, fact)
 		if err != nil {
@@ -213,11 +187,7 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 	case intake.BasePush:
 		return e.basePush(ctx, tx, fact)
 	case intake.PullRequestChecks:
-		woken, err := e.wakeOnSettlement(ctx, tx, fact)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		return e.checks(ctx, tx, fact, woken)
+		return e.checks(ctx, tx, fact)
 	case intake.PullRequestMergeability:
 		return e.mergeability(ctx, tx, fact)
 	case intake.PullRequestReview:
@@ -230,8 +200,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.closed(ctx, tx, fact)
 	case intake.PullRequestBranchReadDone:
 		return e.pullRequestBranchRead(ctx, tx, fact)
-	case intake.StackedCarryReadDone:
-		return e.stackedCarryRead(ctx, tx, fact)
 	case intake.PullRequestDequeued:
 		return e.dequeued(ctx, tx, fact)
 	case intake.PullRequestReviewRequests:
@@ -284,8 +252,6 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.memoryGuardKill(ctx, tx, fact)
 	case intake.ControllerMemoryGuardKill:
 		return e.controllerMemoryGuardKill(ctx, tx, fact)
-	case intake.RetryOrEscalate:
-		return e.retryOrEscalate(ctx, tx, fact)
 	case intake.RestartPhase:
 		return e.restartPhase(ctx, tx, fact)
 	case intake.BackwardMove:
@@ -304,8 +270,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.lingerExpired(ctx, tx, fact)
 	case intake.DaemonBooted:
 		return e.booted(ctx, tx, fact)
-	case intake.CutoverMergerRepair:
-		return e.cutoverMergerRepair(ctx, tx, fact)
+	case intake.ProjectResumed:
+		return e.projectResumed(ctx, tx, fact)
 	case intake.OwnersAcceptanceRepair:
 		return intake.Result{}, e.ownersAcceptanceRepair(ctx, tx)
 	case intake.CheckReport:
@@ -328,21 +294,17 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.waitNews(ctx, tx, fact)
 	case intake.WaitDue:
 		return e.waitDue(ctx, tx, fact)
-	case intake.PodBackstopDue:
-		return e.podBackstopDue(ctx, tx, fact)
+	case intake.GoalCheckDue:
+		return e.goalCheckDue(ctx, tx, fact)
 	case intake.VolumeNearFull:
 		return e.volumeNearFull(ctx, tx, fact)
-	case intake.WorkerSilent:
-		return e.workerSilent(ctx, tx, fact)
-	case intake.WorkerBackgroundStalled:
-		return e.workerBackgroundStalled(ctx, tx, fact)
+	case intake.OlderPluginTask:
+		return e.olderPluginTask(ctx, tx, fact)
 	case intake.ControllerTick:
 		if err := e.keepStaleTodo(ctx, tx, fact.Observed); err != nil {
 			return intake.Result{}, err
 		}
 		return e.statusRepairTick(ctx, tx)
-	case intake.EntrySweep:
-		return intake.Result{}, e.expireDeferredReviews(ctx, tx)
 	default:
 		return intake.Result{}, nil
 	}
@@ -352,29 +314,9 @@ var binaryUnits = []string{"KiB", "MiB", "GiB", "TiB", "PiB", "EiB"}
 
 var acceptanceHolds = map[string]holdTexts{
 	signOffChildInWorkflow: {
-		holding: beneathHolding,
-		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + beneathHolding + ": %[2]s. " + beneathAccepted + ", on a head that need not carry its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit that carries every needed child's merge. Run each one to done: unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. " + endChildrenFirst("acceptance"),
-			actCloseRoot: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
-		},
-		retro:      beneathAccepted + ". Run each one to done, or end it.",
-		childRules: true,
-	},
-	signOffRestingRoot: {
-		holding: restingHolding,
-		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + restingHolding + ": %[2]s. " + restingAcceptedAfter + " Sign off again once each one is done or out of the workflow",
-			actCloseRoot: "%[1]s is not closed while " + restingHolding + ": %[2]s. " + restingAfter + " closes after them. " + restingTreeMover + " Close the tree again once each one is done or out of the workflow",
-		},
-		retro: restingAcceptedAfter,
+		close: "%[1]s is not closed while " + beneathHolding + ": %[2]s. Closing it would linger the tree and stop them mid-turn. Close the tree again when each of them has left the workflow. " + endChildrenFirst("close"),
 	},
 	signOffChildOpen: {
-		holding: openChildHolding,
-		refusals: map[architectAct]string{
-			actSignOff:   "%[1]s is not accepted while " + openChildHolding + ": %[2]s. " + childrenAcceptedAfter + " Unless the pull request of %[1]s has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held%[3]s; otherwise sign off again. " + ownTreeChildMover + " " + endChildrenFirst("acceptance"),
-			actCloseRoot: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
-		},
-		retro:      childrenAcceptedAfter + " " + ownTreeChildMover,
-		childRules: true,
+		close: "%[1]s is not closed while " + openChildHolding + ": %[2]s. A parent closes after its children, and a child that was never released holds the close until it is done or in icebox: close the tree again once none of them is open. " + otherProjectChild + " " + ownTreeChildMover + " " + endChildrenFirst("close"),
 	},
 }

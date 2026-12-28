@@ -81,6 +81,6 @@ func TestThePublicTasksHealthCheckPasses(t *testing.T) {
 	a.PrivateProjects = false
 	command, config := taskHealthCheck(t, a)
 	require.NotContains(t, config, "http:")
-	code, out := runTaskHealthCheck(t, config, command)
+	code, out := runTaskHealthCheck(t, config+"http: \"0.0.0.0:0\"\n", command)
 	require.Equal(t, 0, code, "the task's health check %q failed in the public task: %s", command, out)
 }

@@ -97,6 +97,8 @@ func TestRepositoryCorrectionOpensAnUpdateRoundNamingBothRepositories(t *testing
 	}
 }
 
+var roundTestRepository = ghrepo.MustParse(podUpdateRepo)
+
 func TestRepositoryCorrectionReplacesThePodAndRelaunchesEveryRoleOnItsSession(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
@@ -279,11 +281,13 @@ func TestThePodsRepositoryIsReadThroughTheSameClaimInAnyOrder(t *testing.T) {
 	architect := claim.Token(podUpdateIssue + "-architect")
 	implementer := claim.Token(podUpdateIssue + "-implementer")
 	reviewer := claim.Token(podUpdateIssue + "-reviewer")
+	rt.ScriptPodRepository(architect, "example/stale")
+	rt.ScriptIssuePod(podUpdateIssue, "pod-1")
 	rt.ScriptPodRepository(implementer, podUpdateRepo)
 	rt.ScriptPodRepository(reviewer, podUpdateCorrectedRepo)
 	claims := []supervise.Claim{
 		{Token: reviewer, Issue: podUpdateIssue, Locator: podUpdateLocator(reviewer, podUpdateIssue, "pod-1")},
-		{Token: architect, Issue: podUpdateIssue},
+		{Token: architect, Issue: podUpdateIssue, AwaitsPod: podUpdateLocator(architect, podUpdateIssue, "pod-1")},
 		{Token: implementer, Issue: podUpdateIssue, Locator: podUpdateLocator(implementer, podUpdateIssue, "pod-1")},
 	}
 	reversed := slices.Clone(claims)
@@ -294,6 +298,43 @@ func TestThePodsRepositoryIsReadThroughTheSameClaimInAnyOrder(t *testing.T) {
 			t.Fatalf("the pod read through claims in the order %v answered %q (%v), want %s through %s, the lowest token that records a process",
 				tokensOf(order), got, err, podUpdateRepo, implementer)
 		}
+	}
+}
+
+func TestThePodsRepositoryUsesAnAwaitedLocatorOnlyForItsConfirmedLivePod(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		live string
+		read bool
+		want string
+	}{
+		{name: "unread"},
+		{name: "gone", read: true},
+		{name: "different pod", live: "other-pod", read: true},
+		{name: "same live pod", live: "awaited-pod", read: true, want: podUpdateRepo},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rt := fake.NewRuntime()
+			token := mustClaimToken(t, podUpdateIssue, claim.RoleArchitect)
+			loc := podUpdateLocator(token, podUpdateIssue, "awaited-pod")
+			claims := []supervise.Claim{{Token: token, Issue: podUpdateIssue, AwaitsPod: loc}}
+			rt.ScriptPodRepository(token, podUpdateRepo)
+			if tc.read {
+				rt.ScriptIssuePod(podUpdateIssue, tc.live)
+			}
+			got, err := podRepository(t.Context(), rt, slices.Values(claims))
+			if err != nil || got != tc.want {
+				t.Fatalf("repo from awaited pod = %q, err=%v, want %q", got, err, tc.want)
+			}
+			calls := rt.CallsOf("PodRepository")
+			if tc.want == "" && len(calls) != 0 {
+				t.Fatalf("repository was read through an unconfirmed pod: %+v", calls)
+			}
+			if tc.want != "" && (len(calls) != 1 || podOf(calls[0].Pod.Locator) != "awaited-pod") {
+				t.Fatalf("repository read did not use its confirmed awaited locator: %+v", calls)
+			}
+		})
 	}
 }
 
@@ -317,7 +358,7 @@ func TestAPodGoneOnARepositoryRoundReadsThePodsRepositoryOffTheRound(t *testing.
 	want := implementerLostWith(podUpdateDrift,
 		keptVolumeMovedTo(podUpdateCorrectedRepo), pushedMovedTo(podUpdateCorrectedRepo))
 	if messages[0] != want {
-		t.Fatalf("the message on the issue =\n%s\nwant\n%s", messages[0], want)
+		t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
 	}
 }
 
@@ -349,7 +390,7 @@ func TestAPodGoneAfterASecondCorrectionNamesThePodsRepositoryAndTheRecordsNow(t 
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
 			if want := implementerLostWith(podUpdateRepositoryReason, tc.disk, tc.pushed); messages[0] != want {
-				t.Fatalf("the message on the issue =\n%s\nwant\n%s", messages[0], want)
+				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
 			}
 		})
 	}
@@ -389,7 +430,7 @@ func TestACorrectionWhileAnAccountRoundRunsNamesThePodsRepositoryWhenThePodGoes(
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
 			if want := implementerLostWith(recordedReasons(podUpdateDrift), tc.disk, pushedMovedTo(podUpdateCorrectedRepo)); messages[0] != want {
-				t.Fatalf("the message on the issue =\n%s\nwant\n%s", messages[0], want)
+				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
 			}
 		})
 	}
@@ -453,7 +494,7 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			ofThePods + " is lost.", pushedMovedTo(podUpdateCorrectedRepo)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))
+			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RolePlanner))
 			read := "Before the replacement, the daemon read the issue workspace. " +
 				"The read found work that " + tc.held + ". " +
 				"The workspace held one commit that " + tc.held + ": " + passedOverCommit + "."
@@ -480,7 +521,7 @@ func TestAReplacementOverAPassedOverRoleNamesThePodsRepositoryWhereTheIssueMoved
 			rig.settleAll()
 			rig.awaitReplacement(1, "once the implementer answered")
 
-			planner := holdName(t, claim.RolePlanner) + " (suspended)"
+			planner := holdName(t, claim.RolePlanner) + " (queued)"
 			notice := wantToldTaken(t, rig, planner)
 			want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 				"The reasons were: " + roundBreakingDrift + ". " +
@@ -540,7 +581,7 @@ func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) 
 				t.Fatalf("the issue was written on %d times, want once for the pod that went", len(messages))
 			}
 			if want := implementerLostWith(podUpdateDrift, tc.disk, podUpdatePushedUnread); messages[0] != want {
-				t.Fatalf("the message on the issue =\n%s\nwant\n%s", messages[0], want)
+				t.Fatalf("the comment on the issue =\n%s\nwant\n%s", messages[0], want)
 			}
 		})
 	}
@@ -549,7 +590,8 @@ func TestAPodGoneWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) 
 func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing.T) {
 	t.Parallel()
 	const held = "no branch or tag of the repository `" + podUpdateRepo + "` holds"
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RolePlanner, supervise.SuspendedByDaemon))
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), queuedRole(claim.RolePlanner))
+	rig.s.runtime = &podUpdateCacheRuntime{Runtime: rig.rt, ready: map[ghrepo.Repository]bool{roundTestRepository: true}}
 	rig.rt.ScriptWorkspaceWork(podUpdateIssue, runtime.WorkspaceWork{Head: passedOverHead, Commits: []string{passedOverCommit}, Count: 1})
 	rig.drifts(roundBreakingDrift)
 
@@ -557,13 +599,16 @@ func TestAReplacementWhileTheRecordCannotBeReadNamesThePodsRepository(t *testing
 	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RolePlanner, podUpdateRound)
 	rig.s.plan.recordedRepository = func(context.Context, string) (string, error) {
-		return "", errors.New("the store did not answer")
+		if len(rig.replacements()) > 0 {
+			return "", errors.New("the store did not answer")
+		}
+		return podUpdateRepo, nil
 	}
 	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.settleAll()
 	rig.awaitReplacement(1, "once the implementer answered")
 
-	planner := holdName(t, claim.RolePlanner) + " (suspended)"
+	planner := holdName(t, claim.RolePlanner) + " (queued)"
 	notice := wantToldTaken(t, rig, planner)
 	want := "The daemon replaced the pod of " + podUpdateIssue + " (pod " + podUpdatePod + ") for the update round " + podUpdateRound + ". " +
 		"The reasons were: " + roundBreakingDrift + ". " +

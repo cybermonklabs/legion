@@ -916,12 +916,15 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 		sessionTopic = "notifications.agent.s1"
 	)
 	for _, tc := range []struct {
-		name     string
-		resend   string
-		wantCopy bool
+		name        string
+		resend      string
+		destination string
+		wantCopy    bool
 	}{
-		{name: "the resend fails", resend: "failed", wantCopy: true},
-		{name: "the resend is sent", resend: "sent"},
+		{name: "the resend fails", resend: "failed", destination: sessionTopic, wantCopy: true},
+		{name: "the resend is sent", resend: "sent", destination: sessionTopic},
+		{name: "a Dispatch-form resend fails", resend: "failed", destination: "notifications.dispatch.agent.TT.s1", wantCopy: true},
+		{name: "a Dispatch-form resend is sent", resend: "sent", destination: "notifications.dispatch.agent.TT.s1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := poolguard.WithTransactionTracking(context.Background())
@@ -954,6 +957,11 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 				t.Fatal("published_at is null after the scan left s1's copy to the resend")
 			}
 			destinationsBefore, attemptsBefore := publishedDestinations(t, database, event.ID)
+			if _, err := database.Pool.Exec(ctx, `
+				update comment_fallback_copies set destination = $2 where comment_id = $1
+			`, commentID, tc.destination); err != nil {
+				t.Fatalf("record the fallback destination: %v", err)
+			}
 
 			if _, err := database.Pool.Exec(ctx, `update comment_deliveries set state = $2 where comment_id = $1`,
 				commentID, tc.resend); err != nil {
@@ -967,7 +975,7 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 			if err := json.Unmarshal(raw, &decoded); err != nil {
 				t.Fatalf("decode the event: %v", err)
 			}
-			if err := publish(ctx, deps, decoded, "", routing{route: &route}, publishedDestinationSet(destinationsBefore)); err != nil {
+			if err := publish(ctx, deps, decoded, "", routing{route: &route}, recordedSetOf(destinationsBefore)); err != nil {
 				t.Fatalf("publish the event again: %v", err)
 			}
 			if got := topicsOf(publisher.all()); !reflect.DeepEqual(got, wantTopics) {
@@ -998,13 +1006,96 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 			var settled, published bool
 			if err := database.Pool.QueryRow(ctx, `
 				select settled_at is not null, published from comment_fallback_copies where comment_id = $1 and destination = $2
-			`, commentID, sessionTopic).Scan(&settled, &published); err != nil {
+			`, commentID, tc.destination).Scan(&settled, &published); err != nil {
 				t.Fatalf("read the held copy: %v", err)
 			}
 			if !settled || published != tc.wantCopy {
 				t.Fatalf("held copy settled=%v published=%v, want settled and published=%v", settled, published, tc.wantCopy)
 			}
 		})
+	}
+}
+
+func TestRunDoesNotQueueAFallbackForAnInvalidStoredSession(t *testing.T) {
+	t.Parallel()
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	const session = "TT.victim"
+	claimIssue(t, database, "T-1", model.Actor{Kind: "session", ID: session})
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	commentID := seedComment(t, database, "T-1", alice, "Which day?", nil)
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "comment.created", Actor: alice,
+		Payload: model.CommentEventPayload{Comment: model.Comment{
+			ID: commentID, IssueKey: new("T-1"), Body: "Which day?", Mentions: mentionOf(session),
+		}},
+	})
+	seedMentionDelivery(t, database, commentID, session, "resumed")
+	publisher := &recordingPublisher{}
+	holding(t, Deps{Store: database, Publisher: publisher, Broker: broker}).scan(ctx, unfenced{})
+
+	if publishedAt(t, database, event.ID) == nil {
+		t.Fatal("the issue copy did not settle")
+	}
+	var copies int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from comment_fallback_copies where comment_id = $1`, commentID).Scan(&copies); err != nil {
+		t.Fatal(err)
+	}
+	if copies != 0 {
+		t.Fatalf("queued %d fallback copies for the invalid claimant, want none", copies)
+	}
+}
+
+func TestFallbackPassSettlesAnInvalidStoredSubjectWithoutSending(t *testing.T) {
+	t.Parallel()
+	ctx := poolguard.WithTransactionTracking(t.Context())
+	database := storetest.Open(t)
+	publisher := &recordingPublisher{}
+	var logged lockedBuffer
+	deps := Deps{
+		Store: database, Publisher: publisher, Broker: events.NewBroker(),
+		Logger: slog.New(slog.NewTextHandler(&logged, nil)),
+	}
+	commentID := seedHeldFallbackCopy(ctx, t, deps)
+	const invalid = "notifications.agent.TT.victim"
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comment_fallback_copies (comment_id, destination, event_id, session_id)
+		select comment_id, $2, event_id, session_id
+		from comment_fallback_copies where comment_id = $1 and destination = 'notifications.agent.s1'
+	`, commentID, invalid); err != nil {
+		t.Fatal(err)
+	}
+	before := len(publisher.all())
+	atRecord := commitAtStatementContaining("update comment_fallback_copies c set")
+	deps.Store = storetest.TracedStore(t, database, atRecord)
+	atRecord.Arm(func() {
+		if _, err := database.Pool.Exec(ctx, `
+			update comment_fallback_copies set next_attempt_at = now() - interval '1 second'
+			where comment_id = $1 and destination = $2
+		`, commentID, invalid); err != nil {
+			t.Fatal(err)
+		}
+	})
+	out := bareOutbox(deps, holdingProcess(t, database))
+	out.publishFallbackCopies(ctx, unfenced{})
+	if !atRecord.Fired() || readHeldCopy(t, database, commentID, invalid).settled {
+		t.Fatal("the superseded claim did not prevent the first pass from settling the invalid copy")
+	}
+	if strings.Contains(logged.String(), `msg="dispatch outbox: invalid direct session fallback"`) {
+		t.Error("the pass warned for an invalid fallback it did not settle")
+	}
+	out.publishFallbackCopies(ctx, unfenced{})
+
+	if got := topicsOf(publisher.all()[before:]); !slices.Equal(got, []string{"notifications.agent.s1"}) {
+		t.Errorf("fallbacks published to %v, want only the valid session", got)
+	}
+	if row := readHeldCopy(t, database, commentID, invalid); !row.settled || row.published || row.attempts != 0 {
+		t.Errorf("invalid fallback: %+v, want settled without publishing or retry", row)
+	}
+	if count := strings.Count(logged.String(), `msg="dispatch outbox: invalid direct session fallback"`); count != 1 {
+		t.Errorf("logged %d invalid fallback refusals, want one", count)
 	}
 }
 

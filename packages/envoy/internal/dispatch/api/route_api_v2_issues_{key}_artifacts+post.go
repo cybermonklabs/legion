@@ -6,7 +6,7 @@ import (
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/artifacts", Auth: authAny, Versions: onlyV2,
+		Method: http.MethodPost, Pattern: "/issues/{key}/artifacts", Caller: callerRule{Kind: callerSignedIn}, Versions: onlyV2,
 		Sight: sightPath,
 		Description: "Upload an issue document or file. " + artifactUploadText + " " + artifactUploadPreconditionText +
 			" " + artifactUploadRoleText + " " + artifactUploadAnswerText + " " + artifactUploadRefusals("") +
@@ -21,10 +21,12 @@ var _ = declareRow(func(s *server) routeRow {
 			OtherAdvice: []any{documentWriteAdvice{}}, Refusals: uploadPreconditionRefusalAnswers(),
 		},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
+		WritesContent:      true,
 		Replay:             replayKeptOrRecovered(s, s.replayUpload(s.replayedUploadV2)),
 		RefusesClosedOwner: true,
 		Refusals: documentContentRefusals(
-			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal, documentDeletedRefusal)...,
+			uploadBodyRefusals(issueMissingRefusal, documentPreconditionRefusal, roleDocumentNameRefusal, documentDeletedRefusal,
+				earlierPageRefusedRefusal, deletedSinceReadRefusal)...,
 		),
 	}
 })

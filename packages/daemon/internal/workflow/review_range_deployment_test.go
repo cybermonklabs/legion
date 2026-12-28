@@ -80,17 +80,6 @@ func resetCritic(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	return pool, returnEngine(), *issueRecord(t, pool, "LEGION-208")
 }
 
-// Only a completion of the entry that stands, on a row that holds that entry's task, moves a review
-// step's commit: a completion the route read before the reset of the tree's generation and
-// the engine applies after it writes no commit of the generation before into the new one. With the
-// promotion (StartPromotedWorker raises the critic's row to the next entry, whose task names no
-// commit), a completion of the entry before the reset is refused HANDOFF_STALE_ENTRY under the
-// fact's lock, since step ends with no handoff record and so nothing but its entry says which
-// entry's work it is (intake.BehindEntryClause): it moves nothing, and the step's commit stays empty. A
-// completion of no entry is judged by nothing of an entry: it moves the step and leaves its commit
-// empty, and the critic's next task names none; the control, a completion of the promoted entry,
-// writes X, which that task names. Without the promotion (the root waits in the line), the row
-// stands on the entry before the reset with no task, and a completion of that entry writes none.
 func TestACompletionOfTheEntryBeforeAResetMovesNoStepCommit(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -145,15 +134,6 @@ func TestACompletionOfTheEntryBeforeAResetMovesNoStepCommit(t *testing.T) {
 	}
 }
 
-// A review step of a role of the plan that is resumed, not started by a move, is told the commit
-// its agent last reviewed, as a resumed reviewer is (namingReviewRun reads the review history of
-// the role's phases row, record.PhaseRow.Reviews): the ready of the critic's claim at step 2 of
-// `implementer critic`, whose row's history holds X for that claim, sends a resume task naming X;
-// the same ready with the history holding no head or a non-head spelling names no commit. The
-// control: a row that holds X as its reviewed commit with no history of the claim's names none,
-// so the commit comes from the agent's own history alone. The critic's claim works the open run of
-// its step, started as the daemon's start writes it (startStep), with the type review, which
-// namingReviewRun reads from the run.
 func TestAResumedReviewStepIsToldTheCommitItsAgentReviewed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

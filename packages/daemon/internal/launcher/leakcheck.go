@@ -11,54 +11,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-// checkInstall is the pod's one install of the shared public leak check, shared by every role
-// manager of the launcher's container, the controller's single role included. The daemon reads the
-// check at the tag the launcher's hello names (its own environment's pin, leakguard.TagVariable)
-// and pushes it in launcher_leak_check slices before it starts a role; this holds the slices of one
-// sequence in memory, checks the whole body's digest, and installs it once for the process
-// (leakguard.InstallServed), so no role of the pod reads GitHub for it and each role's shim only
-// reads the install (leakguard.Installed).
-//
-// The install runs under mu, which every role's connection takes for every slice, so two roles
-// the daemon pushes the same check to install it once: the second finds the tag and digest
-// installed and is answered Installed at once.
 type checkInstall struct {
-	// pin is the launcher's own pin, "" when its environment names none; dir is where the check
-	// is installed, never "" (leakguard.InstallDir unless Config.LeakCheckDir names another).
 	pin, dir string
-	// buildDir is where the install unpacks its own copy of the served check and runs it
-	// (leakguard.ServedInstall.BuildDir), which newManagers names: never the staging copy under the
-	// scratch, which every role writes.
 	buildDir string
-	// start starts the install's run of the check (leakguard.ServedInstall.Start): the launcher's
-	// pidGuard, which holds that run out of PID 1's reaper until its own wait has read its exit.
-	start procgroup.Starter
-	// done is whether this process has installed its pin, which every hello says
-	// (LauncherHello.LeakCheckInstalled). It is read apart from mu, so a role's reconnect is not
-	// held up by another role's install in progress.
-	done atomic.Bool
-	// bytecode is the bytecode pair this process's install built (leakguard.InstallServed's
-	// answer, leakguard.BytecodeCheckerVar's value), "" until an install has built one. It is
-	// written under mu, as the install lands and before done, and read apart from mu
-	// (bytecodeChecker), so a role's start is not held up by another role's install in progress.
+	start    procgroup.Starter
+	done     atomic.Bool
 	bytecode atomic.Pointer[string]
 
-	mu sync.Mutex
-	// sequence is the id of the slice sequence being assembled, with the count and the digest its
-	// slices agree on, and slices what has arrived of it.
-	sequence string
-	count    int
-	digest   string
-	slices   [][]byte
-	// installedDigest is the digest of the check this process installed at its pin, "" until it
-	// has: a slice of any other tag is refused before mu is taken, so the digest alone names it.
+	mu              sync.Mutex
+	sequence        string
+	count           int
+	digest          string
+	slices          [][]byte
 	installedDigest string
 }
 
-// newCheckInstall is the install of a launcher whose environment pins tag pin ("" for none), into
-// dir ("" for leakguard.InstallDir), which builds the check's bytecode under buildDir, and whose
-// run of the check start starts. A nil start panics here, at the launcher's start, rather than at
-// the pod's first install.
 func newCheckInstall(pin, dir, buildDir string, start procgroup.Starter) *checkInstall {
 	if start == nil {
 		panic("launcher: the leak-check install was given no starter")
@@ -69,8 +36,6 @@ func newCheckInstall(pin, dir, buildDir string, start procgroup.Starter) *checkI
 	return &checkInstall{pin: pin, dir: dir, buildDir: buildDir, start: start}
 }
 
-// hello is what a hello says of the check: the launcher's pin, and whether this process has
-// installed it. A launcher with no pin says nothing of either.
 func (c *checkInstall) hello() (tag string, installed bool) {
 	if c == nil || c.pin == "" {
 		return "", false
@@ -78,13 +43,6 @@ func (c *checkInstall) hello() (tag string, installed bool) {
 	return c.pin, c.done.Load()
 }
 
-// receive takes one slice of the check. A slice whose tag is not the launcher's own pin is
-// refused, and one of the tag and digest already installed is answered Installed at once. The
-// sequence is rebuilt in memory and nothing is written anywhere until its digest matches the one
-// every slice declares; the last slice of a whole sequence runs the install and is answered
-// Installed, or refused with the pod's cause sentence. Either way the slices are dropped, so a
-// sequence pushed again after a refusal starts fresh. ctx is the container's: the install ends
-// with it, and leakguard.InstallServed bounds it besides. logf writes the role's own lines.
 func (c *checkInstall) receive(ctx context.Context, frame shimwire.LauncherLeakCheck, logf func(string, ...any)) shimwire.LauncherLeakCheckResult {
 	refuse := func(cause string) shimwire.LauncherLeakCheckResult {
 		return shimwire.LauncherLeakCheckResult{ID: frame.ID, Index: frame.Index, Error: cause}
@@ -137,8 +95,6 @@ func (c *checkInstall) receive(ctx context.Context, frame shimwire.LauncherLeakC
 	return shimwire.LauncherLeakCheckResult{ID: frame.ID, Index: frame.Index, OK: true, Installed: true}
 }
 
-// joined is a slice sequence's whole body once every slice has arrived, and nil while one has
-// not.
 func joined(slices [][]byte) []byte {
 	size := 0
 	for _, slice := range slices {
@@ -154,9 +110,6 @@ func joined(slices [][]byte) []byte {
 	return body
 }
 
-// bytecodeChecker is the bytecode pair this process's install built, which every role it starts
-// is told (bytecodeCheckerEnv): "" before an install, after one that built none, and for a
-// launcher with no install at all.
 func (c *checkInstall) bytecodeChecker() string {
 	if c == nil {
 		return ""
@@ -167,12 +120,6 @@ func (c *checkInstall) bytecodeChecker() string {
 	return ""
 }
 
-// bytecodeCheckerEnv is what a generation of this launcher is told of the shared check's bytecode
-// pair: leakguard.BytecodeCheckerVar as bytecode, the pair this launcher's install built, over
-// whatever the start command or the container carried, and none at all where bytecode is "" or
-// env names no deployment checker (leakguard.CheckerVar): a role's shim and guard hold the pair to
-// the check that checker names, and a pair is the launcher's word alone, never an operator's or a
-// spec's, which could name bytecode the install never built.
 func bytecodeCheckerEnv(env []string, bytecode string) []string {
 	env = shimwire.WithoutEnv(env, leakguard.BytecodeCheckerVar)
 	if bytecode == "" || shimwire.EnvValue(env, leakguard.CheckerVar) == "" {

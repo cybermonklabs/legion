@@ -43,6 +43,10 @@ func queueOwnReplyDismissal(ctx context.Context, b *store.WriteBatch, login, thr
 
 const ownAgentReplyLockRoot = `select 1 from messages where id = $1 for update`
 
+func queueOwnAgentReplyRootLock(b *store.WriteBatch, root string) {
+	b.QueueLockWait("lock the Agent thread root", ownAgentReplyLockRoot, root)
+}
+
 var ownAgentReplyMarksRead = inboxsql.MyAgentMarks + `
 	roots as (
 		select m.id as root_id from messages m

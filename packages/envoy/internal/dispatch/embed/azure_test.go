@@ -474,10 +474,21 @@ func TestAzureEmbedNeverFollowsARedirectWithTheCredential(t *testing.T) {
 	}
 }
 
-func TestNewAzureLeavesTheCallersClientAlone(t *testing.T) {
-	caller := &http.Client{}
+func TestACallersClientStillFollowsRedirectsAfterNewAzure(t *testing.T) {
+	t.Parallel()
+	mux := http.NewServeMux()
+	mux.HandleFunc("/start", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/done", http.StatusFound)
+	})
+	mux.HandleFunc("/done", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	caller := server.Client()
+
 	if _, err := NewAzure(AzureConfig{
-		Endpoint:        "https://resource.services.ai.azure.com/models",
+		Endpoint:        server.URL + "/models",
 		Deployment:      "embed-v-4-0",
 		TokensPerMinute: 300_000,
 		APIKey:          testAzureKey,
@@ -485,8 +496,13 @@ func TestNewAzureLeavesTheCallersClientAlone(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("NewAzure: %v", err)
 	}
-	if caller.CheckRedirect != nil {
-		t.Error("NewAzure wrote CheckRedirect onto the caller's own client, want it set on a copy")
+	response, err := caller.Get(server.URL + "/start")
+	if err != nil {
+		t.Fatalf("a GET on the caller's client after NewAzure: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("the caller's redirect returned HTTP %d, want %d from /done", response.StatusCode, http.StatusNoContent)
 	}
 }
 

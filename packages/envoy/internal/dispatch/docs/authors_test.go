@@ -62,16 +62,7 @@ func TestSettlementCreditsNoAuthorOfAnEditMadeAfterItsRead(t *testing.T) {
 
 func TestSettlementCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedReplaceText(service, artifactID, "First, alice.\n\nSecond.\n", alice); err != nil {
-		t.Fatalf("alice's edit: %v", err)
-	}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	service.addConnection(artifactID, 1, bob)
+	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 
 	var release func()
 	service.afterSettleAuthorsTake = func(room string) {
@@ -89,6 +80,12 @@ func TestSettlementCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.
 	if authors := latestVersionAuthors(t, service, artifactID); !slices.Equal(authors, []model.Actor{alice, bob}) {
 		t.Fatalf("version %d authors = %#v, want alice and bob: the settlement stored bob's edit with his credit", versioned, authors)
 	}
+	if actor := versionEventActor(t, service.store, artifactID, versioned); actor != bob {
+		t.Errorf("version %d names %+v on its artifact.version event, want bob, whose edit it stored last", versioned, actor)
+	}
+	if notice, named := readEditNotice(t, service, artifactID); !named || notice.lastEditor != bob {
+		t.Errorf("version %d's edit notice names %+v as its last editor (named %t), want bob, whose edit it stored last", versioned, notice.lastEditor, named)
+	}
 
 	service.afterSettleAuthorsTake = nil
 	release()
@@ -104,6 +101,15 @@ func TestSettlementCreditsAnEditMadeBetweenItsCreditBoundAndReadOnce(t *testing.
 	if authors := latestVersionAuthors(t, service, artifactID); slices.Contains(authors, bob) {
 		t.Fatalf("version %d authors = %#v, want no bob, whom version %d listed", latestVersionNumber(t, service, artifactID), authors, versioned)
 	}
+
+	t.Run("an indexed ask's changed question", func(t *testing.T) {
+		t.Parallel()
+		requireAskEditNamesBob(t, settleObserverCredited)
+	})
+	t.Run("a check block with ci_check and no negative_control", func(t *testing.T) {
+		t.Parallel()
+		requireCheckRefusalNamesBob(t, settleObserverCredited)
+	})
 }
 
 func TestSettlementKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *testing.T) {
@@ -147,16 +153,7 @@ func TestSettlementKeepsTheCreditOfAnEditItsAuthorMakesBeforeItCommits(t *testin
 
 func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	alice := model.Actor{Kind: "user", ID: "alice"}
-	if _, err := joinedReplaceText(service, artifactID, "First, alice.\n\nSecond.\n", alice); err != nil {
-		t.Fatalf("alice's edit: %v", err)
-	}
-	bob := model.Actor{Kind: "user", ID: "bob"}
-	service.addConnection(artifactID, 1, bob)
+	service, artifactID, alice, bob := aliceEditFixture(t, "First.\n\nSecond.\n")
 	release := holdPeerEdit(t, service, artifactID, &service.beforeObserveUpdate, replaceRun("Second.", "Second, bob."))
 
 	settleCurrentGeneration(t, service, artifactID)
@@ -165,6 +162,12 @@ func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *te
 	versioned := latestVersionNumber(t, service, artifactID)
 	if authors := latestVersionAuthors(t, service, artifactID); !slices.Equal(authors, []model.Actor{alice, bob}) {
 		t.Fatalf("version %d authors = %#v, want alice and bob: the settlement stored bob's edit with his credit", versioned, authors)
+	}
+	if actor := versionEventActor(t, service.store, artifactID, versioned); actor != bob {
+		t.Errorf("version %d names %+v on its artifact.version event, want bob, whose edit it stored last", versioned, actor)
+	}
+	if notice, named := readEditNotice(t, service, artifactID); !named || notice.lastEditor != bob {
+		t.Errorf("version %d's edit notice names %+v as its last editor (named %t), want bob, whose edit it stored last", versioned, notice.lastEditor, named)
 	}
 
 	release()
@@ -183,6 +186,15 @@ func TestAnEditReadBeforeItsObserverRunsIsCreditedOnTheVersionThatStoresIt(t *te
 		t.Fatalf("version %d authors = %#v, want no bob, whom version %d listed",
 			latestVersionNumber(t, service, artifactID), authors, versioned)
 	}
+
+	t.Run("an indexed ask's changed question", func(t *testing.T) {
+		t.Parallel()
+		requireAskEditNamesBob(t, settleReadCredited)
+	})
+	t.Run("a check block with ci_check and no negative_control", func(t *testing.T) {
+		t.Parallel()
+		requireCheckRefusalNamesBob(t, settleReadCredited)
+	})
 }
 
 func TestANewAskIsAttributedToTheUpdateThatIntroducedIt(t *testing.T) {

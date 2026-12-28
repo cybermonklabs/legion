@@ -10,21 +10,15 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 )
 
-// judgeAccount is the service account these judges present the identity token of, a placeholder
-// of the form secrets.ValidServiceAccountEmail takes, and gatewayAudience the audience the token
-// is minted for, the model gateway's.
 const (
 	judgeAccount    = "judge-model@example-project.iam.gserviceaccount.com"
 	gatewayAudience = "https://gateway.example"
 )
 
-// tokenModel is the Model NewModel builds on account, against the model stand-in, which speaks
-// Chat Completions and so is presented the token as Authorization: Bearer.
 func tokenModel(model *modelStandIn, account *ciphertoken.GoogleAccount) Model {
 	return NewModel(model.server.URL, testModel, string(agentloop.OpenAIChat), account)
 }
 
-// tokenData is the block these judges ask the model about. What it says does not matter here.
 func tokenData() Data {
 	return Data{
 		Keys:   []KeyData{{Name: testSecret}},
@@ -33,9 +27,6 @@ func tokenData() Data {
 	}
 }
 
-// TestTheJudgePresentsTheMetadataIdentityTokenWithNoAccount: with BROKER_JUDGE_MODEL_ACCOUNT
-// unset the judge presents the metadata server's identity token, as it always has, and asks IAM
-// Service Account Credentials nothing, though one is named for it to reach.
 func TestTheJudgePresentsTheMetadataIdentityTokenWithNoAccount(t *testing.T) {
 	ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)
@@ -55,9 +46,6 @@ func TestTheJudgePresentsTheMetadataIdentityTokenWithNoAccount(t *testing.T) {
 	}
 }
 
-// TestTheJudgePresentsTheMintedTokenWithAnAccount: with an account named the judge presents the
-// token generateIdToken mints for it, from one call of the shape Google's reference gives,
-// carrying the pod's own access token, and never asks the metadata server's identity path.
 func TestTheJudgePresentsTheMintedTokenWithAnAccount(t *testing.T) {
 	metadata := ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)
@@ -92,11 +80,6 @@ func TestTheJudgePresentsTheMintedTokenWithAnAccount(t *testing.T) {
 	}
 }
 
-// TestTheJudgeHandsTheRequestOverWhenTheMintIsRefused: a mint Google refuses leaves the judge no
-// token, so Ask answers no verdict of the model's but Deny beside an error naming the account and
-// the audience for the audit row, which is the run's sign to hand the request to its person, and
-// never calls the model, with the pod's own identity token or with none. The metadata server here
-// would still hand out an identity token, so a judge that fell back would have reached the model.
 func TestTheJudgeHandsTheRequestOverWhenTheMintIsRefused(t *testing.T) {
 	metadata := ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)

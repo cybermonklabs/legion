@@ -59,24 +59,6 @@ func seedRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	return implementer, run
 }
 
-// The report of the retro beside the merge, which the implementer does as a task of no phase while
-// its issue stands in merging. The claim whose worker took that retro's task completes with the
-// rating of the plan and its reason and no verdict: the route answers 200 and applies the one fact
-// of that report, and the workflow ends the retro passed by its report on the run's record, writes
-// the rating on the retro's step record and moves the issue nowhere. The same report that carries
-// a commit, as a plugin of the release before sends it (its `legion` tool reads the implementer in
-// merging as in its retro and attaches `@-`), is taken too: the fact carries no commit, no phases
-// row and no outbox row records it, and the retro ends with its rating as before. The retro goes on
-// while the issue is held from merging (heldByFailure), and its report is taken there in the
-// same way, with no commit. A report that carries a handoff report, as a plugin of the release
-// before attaches there (it reads the implementer held from merging as in implementing), is refused
-// HANDOFF_REPORT_UNEXPECTED, since no retro ends with a handoff, with nothing applied. The retro
-// goes on, too, once the pull request's merge, applied through the workflow, stands the issue in
-// verifying to wait for its close, and its report is taken there in the same way, with no commit,
-// or with the commit a plugin of the release before attaches there (it reads the implementer in
-// verifying as in its retro, as in merging), which is recorded nowhere, and the issue stays in
-// verifying. Each case is an issue of its own. The report of a retro after a close, whose issue is
-// done, is taken with a commit too, and with no rating (TestARetroReportWithNoRatingIsTaken).
 func TestTheReportOfARetroBesideTheMergeIsTaken(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

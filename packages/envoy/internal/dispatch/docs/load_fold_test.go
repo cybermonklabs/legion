@@ -130,7 +130,7 @@ func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open the rooms pool: %v", err)
 	}
-	requireNoSessionTimeouts(t, rooms, "a session of the rooms pool")
+	requireSessionTimeouts(t, rooms, "a session of the rooms pool", store.RoleStatementTimeout)
 	writer := newProofHistory(t, 101)
 	rows := [][]byte{writer.write("First.\n"), writer.write("First.\n\nSecond.\n")}
 	holding, waiting := createDocument(t, database, "holding"), createDocument(t, database, "waiting")
@@ -259,9 +259,11 @@ type boundedStatement struct {
 	sql      string
 	deadline time.Time
 	left     time.Duration
+	conn     *pgx.Conn
+	settled  bool
 }
 
-func (w *waitBounds) record(ctx context.Context, statements ...string) {
+func (w *waitBounds) record(ctx context.Context, conn *pgx.Conn, statements ...string) {
 	deadline, bounded := ctx.Deadline()
 	var left time.Duration
 	if bounded {
@@ -270,29 +272,46 @@ func (w *waitBounds) record(ctx context.Context, statements ...string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, sql := range statements {
-		w.statements = append(w.statements, boundedStatement{sql: sql, deadline: deadline, left: left})
+		w.statements = append(w.statements, boundedStatement{sql: sql, deadline: deadline, left: left, conn: conn})
 	}
 }
 
-func (w *waitBounds) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	w.record(ctx, data.SQL)
+func (w *waitBounds) settle(conn *pgx.Conn) {
+	if conn.PgConn().TxStatus() != 'I' {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for i := range w.statements {
+		if w.statements[i].conn == conn {
+			w.statements[i].settled = true
+		}
+	}
+}
+
+func (w *waitBounds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	w.record(ctx, conn, data.SQL)
 	return ctx
 }
 
-func (*waitBounds) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+func (w *waitBounds) TraceQueryEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceQueryEndData) {
+	w.settle(conn)
+}
 
-func (w *waitBounds) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+func (w *waitBounds) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	statements := make([]string, 0, len(data.Batch.QueuedQueries))
 	for _, queued := range data.Batch.QueuedQueries {
 		statements = append(statements, queued.SQL)
 	}
-	w.record(ctx, statements...)
+	w.record(ctx, conn, statements...)
 	return ctx
 }
 
 func (*waitBounds) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
-func (*waitBounds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+func (w *waitBounds) TraceBatchEnd(_ context.Context, conn *pgx.Conn, _ pgx.TraceBatchEndData) {
+	w.settle(conn)
+}
 
 func (w *waitBounds) mark() int {
 	w.mu.Lock()
@@ -301,11 +320,15 @@ func (w *waitBounds) mark() int {
 }
 
 func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
+	lift := strings.Join(strings.Fields(store.LiftDefaultStatementTimeout), " ")
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for _, statement := range w.statements[since:] {
 		sql := strings.Join(strings.Fields(statement.sql), " ")
-		if lower := strings.ToLower(sql); strings.Contains(lower, "lock_timeout") || strings.Contains(lower, "statement_timeout") {
+		lower := strings.ToLower(sql)
+		bounds := strings.Contains(lower, "lock_timeout") || strings.Contains(lower, "statement_timeout")
+		ended := statement.settled && (strings.HasPrefix(lower, "set local ") || (strings.Contains(lower, "set_config(") && strings.HasSuffix(lower, ", true)")))
+		if bounds && sql != lift && !ended {
 			return fmt.Sprintf("set a session timeout (%q)", sql)
 		}
 		if !statement.deadline.IsZero() && (notBefore.IsZero() || statement.deadline.Before(notBefore)) {
@@ -315,16 +338,17 @@ func (w *waitBounds) earlyEnd(since int, notBefore time.Time) string {
 	return ""
 }
 
-func requireNoSessionTimeouts(t *testing.T, pool interface {
+func requireSessionTimeouts(t *testing.T, pool interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
-}, what string) {
+}, what string, statement time.Duration) {
 	t.Helper()
-	var lock, statement string
-	if err := pool.QueryRow(context.Background(), `select current_setting('lock_timeout'), current_setting('statement_timeout')`).Scan(&lock, &statement); err != nil {
+	var lock string
+	var milliseconds int64
+	if err := pool.QueryRow(context.Background(), `select current_setting('lock_timeout'), (select setting::bigint from pg_settings where name = 'statement_timeout')`).Scan(&lock, &milliseconds); err != nil {
 		t.Fatalf("read the lock_timeout and statement_timeout of %s: %v", what, err)
 	}
-	if lock != "0" || statement != "0" {
-		t.Fatalf("%s starts with lock_timeout %s and statement_timeout %s, want both off", what, lock, statement)
+	if started := time.Duration(milliseconds) * time.Millisecond; lock != "0" || started != statement {
+		t.Fatalf("%s starts with lock_timeout %s and statement_timeout %s, want lock_timeout off and statement_timeout %s", what, lock, started, statement)
 	}
 }
 

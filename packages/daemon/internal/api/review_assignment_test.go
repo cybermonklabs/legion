@@ -32,6 +32,8 @@ const (
 	sideHead     = "51de000000000000000000000000000000000042"
 	nextSideHead = "51de000000000000000000000000000000000043"
 	movedOnHead  = "51de0000000000000000000000000000000000ff"
+	// sha256SideHead is the head of a pull request of a SHA-256 repository, 64 digits.
+	sha256SideHead = "51de000000000000000000000000000000000000000000000000000000000046"
 )
 
 func reviewAssignGitHub(t *testing.T, during func()) string {
@@ -39,7 +41,7 @@ func reviewAssignGitHub(t *testing.T, during func()) string {
 	var once sync.Once
 	heads := map[string]string{"/repos/acme/widgets/pulls/42": sideHead, "/repos/acme/widgets/pulls/43": nextSideHead,
 		"/repos/acme/widgets/pulls/50": sideHead, "/repos/acme/widgets/pulls/51": sideHead, "/repos/acme/gadgets/pulls/42": sideHead,
-		"/repos/acme/widgets/pulls/44": sideHead, "/repos/acme/widgets/pulls/45": sideHead}
+		"/repos/acme/widgets/pulls/44": sideHead, "/repos/acme/widgets/pulls/45": sideHead, "/repos/acme/widgets/pulls/46": sha256SideHead}
 	forks := map[string]string{"/repos/acme/widgets/pulls/44": `{"full_name":"outsider/widgets"}`, "/repos/acme/widgets/pulls/45": "null"}
 	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		head, known := heads[r.URL.Path]
@@ -118,6 +120,27 @@ func reviewAssignmentOf(t *testing.T, h *harness, issue string) *record.ReviewAs
 	return assigned
 }
 
+func TestAnArchitectAssignsItsReviewerAPullRequestOfASHA256Repository(t *testing.T) {
+	t.Parallel()
+	h := newReviewAssignHarness(t)
+	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
+	assign := func(head string) *httptest.ResponseRecorder {
+		return h.request(http.MethodPost, reviewAssignRoute,
+			map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209", "repo": "acme/widgets", "pullRequest": 46, "head": head}, nil)
+	}
+	for _, cut := range []string{sha256SideHead[:40], sha256SideHead[:63], strings.ToUpper(sha256SideHead)} {
+		if recorder := assign(cut); recorder.Code == http.StatusOK {
+			t.Errorf("an assignment at %q, no whole commit ID of the pull request's head, = %d %s, want a refusal", cut, recorder.Code, recorder.Body)
+		}
+	}
+	if recorder := assign(sha256SideHead); recorder.Code != http.StatusOK || strings.TrimSpace(recorder.Body.String()) != "{}" {
+		t.Fatalf("the assignment at the 64-digit head %s = %d %s, want 200 {}", sha256SideHead, recorder.Code, recorder.Body)
+	}
+	if got := reviewAssignmentOf(t, h, "LEGION-209"); got == nil || got.Number != 46 || got.Head != sha256SideHead {
+		t.Fatalf("LEGION-209's assignment = %+v, want acme/widgets#46 at %s", got, sha256SideHead)
+	}
+}
+
 func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
 	t.Parallel()
 	h := newReviewAssignHarness(t)
@@ -165,8 +188,6 @@ func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
 	}{
 		{name: "the reviewer's own grant", grant: func() string { return reviewer.grant(t) }, status: http.StatusForbidden, code: "ARCHITECT_REQUIRED"},
 		{name: "an architect of another tree", grant: func() string { return foreign.grant(t) }, status: http.StatusForbidden, code: "ISSUE_OUTSIDE_TREE"},
-		{name: "a pull request an issue records", body: map[string]any{"pullRequest": 50}, status: http.StatusConflict, code: "PULL_REQUEST_RECORDED"},
-		{name: "a pull request an issue links", body: map[string]any{"pullRequest": 51}, status: http.StatusConflict, code: "PULL_REQUEST_RECORDED"},
 		{name: "a short head", body: map[string]any{"head": sideHead[:12]}, status: http.StatusBadRequest, code: "INVALID_HEAD"},
 		{name: "a head GitHub does not answer", body: map[string]any{"head": movedOnHead}, status: http.StatusConflict, code: "HEAD_NOT_CURRENT"},
 		{name: "a pull request GitHub does not know", body: map[string]any{"pullRequest": 77}, status: http.StatusNotFound, code: "PULL_REQUEST_NOT_FOUND"},
@@ -187,9 +208,18 @@ func TestAnArchitectOfTheTreeAssignsItsReviewerAPullRequest(t *testing.T) {
 			}
 		})
 	}
+
+	for _, number := range []int{50, 51} {
+		if recorder := assign(architect.grant(t), map[string]any{"pullRequest": number}); recorder.Code != http.StatusOK {
+			t.Fatalf("assign the recorded or linked pull request #%d = %d %s, want 200", number, recorder.Code, recorder.Body)
+		}
+		if got := reviewAssignmentOf(t, h, "LEGION-209"); got == nil || got.Number != number || got.Head != sideHead {
+			t.Fatalf("LEGION-209's assignment = %+v, want acme/widgets#%d at %s", got, number, sideHead)
+		}
+	}
 }
 
-func TestAnAssignmentIsRefusedWhileTheIssuesOwnPullRequestIsOpen(t *testing.T) {
+func TestAnAssignmentIsRecordedWhileTheIssuesOwnPullRequestIsOpen(t *testing.T) {
 	t.Parallel()
 	h := newReviewAssignHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -197,14 +227,11 @@ func TestAnAssignmentIsRefusedWhileTheIssuesOwnPullRequestIsOpen(t *testing.T) {
 		return h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-208",
 			"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
 	}
-	recorder := assign()
-	body := recorder.Body.String()
-	refused(t, recorder, http.StatusConflict, "OWN_PULL_REQUEST_OPEN")
-	if !strings.Contains(body, "acme/widgets#50") {
-		t.Fatalf("the refusal %s does not name LEGION-208's open pull request acme/widgets#50", body)
+	if recorder := assign(); recorder.Code != http.StatusOK {
+		t.Fatalf("the assignment while LEGION-208's own pull request is open = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	if got := reviewAssignmentOf(t, h, "LEGION-208"); got != nil {
-		t.Fatalf("the refused assignment of LEGION-208 was recorded: %+v", got)
+	if got := reviewAssignmentOf(t, h, "LEGION-208"); got == nil || got.Number != 42 || got.Head != sideHead || got.OwnPullRequest != 50 {
+		t.Fatalf("the assignment = %+v, want acme/widgets#42 at %s beside #50", got, sideHead)
 	}
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-208", Repo: "acme/widgets",
@@ -215,7 +242,7 @@ func TestAnAssignmentIsRefusedWhileTheIssuesOwnPullRequestIsOpen(t *testing.T) {
 	if recorder := assign(); recorder.Code != http.StatusOK {
 		t.Fatalf("the assignment of LEGION-208 once its own pull request merged = %d %s, want 200", recorder.Code, recorder.Body)
 	}
-	if got := reviewAssignmentOf(t, h, "LEGION-208"); got == nil || got.Number != 42 || got.Head != sideHead {
+	if got := reviewAssignmentOf(t, h, "LEGION-208"); got == nil || got.Number != 42 || got.Head != sideHead || got.OwnPullRequest != 50 {
 		t.Fatalf("LEGION-208's assignment once its own pull request merged = %+v, want acme/widgets#42 at %s", got, sideHead)
 	}
 }
@@ -270,17 +297,17 @@ func TestAnAssignmentRacingANextChangeIsRefused(t *testing.T) {
 	}
 }
 
-func TestAnAssignmentRacingARecordOfItsPullRequestIsRefused(t *testing.T) {
+func TestAnAssignmentIsRecordedWhenALinkOrOwnPullRequestAppearsDuringIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		write func(ctx context.Context, tx pgx.Tx, records record.Store) error
-		code  string
+		own   int
 	}{
-		{name: "LEGION-208 links the pull request", code: "PULL_REQUEST_RECORDED", write: func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		{name: "LEGION-208 links the pull request", write: func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			return records.ReplacePullRequestLinks(ctx, tx, "LEGION-208", []record.PullRequestLink{{Repo: "acme/widgets", Number: 42}})
 		}},
-		{name: "LEGION-209 opens its own pull request", code: "OWN_PULL_REQUEST_OPEN", write: func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		{name: "LEGION-209 opens its own pull request", own: 60, write: func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-209", Repo: "acme/widgets",
 				Number: 60, Branch: "legion/LEGION-209", HeadSHA: strings.Repeat("6", 40), Failing: []string{}})
 		}},
@@ -290,11 +317,11 @@ func TestAnAssignmentRacingARecordOfItsPullRequestIsRefused(t *testing.T) {
 			architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 			recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
 				"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
-			if got := reviewAssignmentOf(t, h, "LEGION-209"); got != nil {
-				t.Fatalf("after %s inside the route (answered %d %s), LEGION-209 holds the assignment %+v",
-					tc.name, recorder.Code, strings.TrimSpace(recorder.Body.String()), *got)
+			got := reviewAssignmentOf(t, h, "LEGION-209")
+			if recorder.Code != http.StatusOK || got == nil || got.Number != 42 || got.Head != sideHead || got.OwnPullRequest != tc.own {
+				t.Fatalf("assignment while the record changes = %d %s, stored %+v; want 200 and acme/widgets#42 at %s beside own pull request %d",
+					recorder.Code, recorder.Body, got, sideHead, tc.own)
 			}
-			refused(t, recorder, http.StatusConflict, tc.code)
 		})
 	}
 }
@@ -359,7 +386,7 @@ func failedReviewerOn(t *testing.T, h *harness, tree, issue string, refusal erro
 	refusedLaunch := fake.SpawnResult{Err: refusal}
 	h.runtime.ScriptSpawn(refusedLaunch, refusedLaunch, refusedLaunch)
 	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: tree, Issue: issue,
-		Role: claim.RoleReviewer, State: supervise.StateQueued}, "role prompt")
+		Role: claim.RoleReviewer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
 	}
@@ -502,16 +529,16 @@ func TestAnAssignmentLeavesAReviewerTheOperatorStopped(t *testing.T) {
 		t.Fatalf("stop %s = %d, want 200; body %s", token, recorder.Code, recorder.Body)
 	}
 	before, launches := m.Claim(), launchesOf(h)
-	if before.State != supervise.StateRetired || before.FailureCause != supervise.CauseAssignedHeadMoved {
-		t.Fatalf("setup: the stopped reviewer is %s, failed %q; want retired, still carrying the moved head's failure", before.State, before.Failure)
+	if before.State != supervise.StateQueued || before.FailureCause != supervise.CauseAssignedHeadMoved {
+		t.Fatalf("setup: the stopped reviewer is %s, failed %q; want queued, still carrying the moved head's failure", before.State, before.Failure)
 	}
 	recorder := h.request(http.MethodPost, reviewAssignRoute, map[string]any{"grantId": architect.grant(t), "issue": "LEGION-209",
 		"repo": "acme/widgets", "pullRequest": 42, "head": sideHead}, nil)
 	if recorder.Code != http.StatusOK || reviewAssignmentOf(t, h, "LEGION-209") == nil {
 		t.Fatalf("the assignment = %d %s, recorded %+v; want 200 and recorded", recorder.Code, recorder.Body, reviewAssignmentOf(t, h, "LEGION-209"))
 	}
-	if got := m.Claim(); got.State != supervise.StateRetired || launchesOf(h) != launches {
-		t.Fatalf("after the assignment the stopped reviewer is %s, launched %d more times; want it retired, launched no more", got.State, launchesOf(h)-launches)
+	if got := m.Claim(); got.State != supervise.StateQueued || launchesOf(h) != launches {
+		t.Fatalf("after the assignment the stopped reviewer is %s, launched %d more times; want it queued, launched no more", got.State, launchesOf(h)-launches)
 	}
 }
 

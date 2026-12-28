@@ -12,7 +12,7 @@ DATABASE_URL="$DISPATCH_TEST_DATABASE_URL" \
 The scratch server must be PostgreSQL 18 with the pgvector and pg_textsearch extension files installed.
 Start that server with `pg_textsearch` in `shared_preload_libraries`.
 Set `pg_textsearch.compress_segments=off` in that scratch server's startup command for pg_textsearch 1.5.1.
-The login must be able to create databases and any required extensions not inherited from their template, and to run `CHECKPOINT` (superuser, or a member of `pg_checkpoint`).
+The login must be able to create databases and any required extensions not inherited from their template.
 On plain PostgreSQL, creating `pg_textsearch` requires a superuser; an installed extension inherited from the template needs no extension-creation privilege.
 These are scratch-server prerequisites; do not change production flags or restart a production server for the proof.
 The existing libpq guard requires `DATABASE_URL` to name exactly `127.0.0.1`, `localhost` or `::1` and refuses other inputs before any directory creation or build.
@@ -31,7 +31,10 @@ The cases check:
 
 - a: two HNSW heaps and one plain heap, each with live rows and dead row versions committed before the pass, including two indexes on one HNSW heap: the HNSW heaps freeze with zero index scans, and each one's catalog `relfrozenxid` equals the removable cutoff its run line names; the plain heap does not change.
   The live rows matter: only tuples that survive pruning can hold a vacuum without `FREEZE` short of the cutoff.
-  The case takes a checkpoint before it creates its tables and refuses a run in which another checkpoint is performed before the pass (predicate `checkpoint`): PostgreSQL also freezes a page without `FREEZE` when the vacuum writes its first full-page image after a checkpoint, so only then does the no-`FREEZE` wrong build fail.
+  Before the pass, a transaction deletes one live row of each HNSW heap and stays open until the case ends.
+  PostgreSQL also freezes a page without `FREEZE` when the vacuum writes the page's first full-page image after a checkpoint, for its prune or for a hint bit under data checksums, and the page would then be all-frozen.
+  The row being deleted keeps its page from becoming all-visible, so no vacuum freezes that page on its own: only `FREEZE` freezes the row's committed `xmin`, which is older than the cutoff, and the no-`FREEZE` wrong build fails `frozen_to_cutoff` whether or not a checkpoint runs before the pass.
+  Each HNSW heap's run must name a removable cutoff at or before that transaction's xid, and after every run is judged the transaction must still be open as the same transaction; either failure is a fixture failure.
 
 - b: a heap created after the first completed pass is discovered by a later pass.
   Before that heap is created, the case waits for the second pass to end and requires exactly one run for the first heap: each pass rereads the catalog, where that heap is now far below the threshold.
@@ -50,7 +53,8 @@ The cases check:
 Each case also checks a completed startup inventory, including below-threshold tables, against the population its first pass could read: every HNSW heap present before the process started, and nothing the catalog lacks at the check.
 The fixed inventory regression in `cmd/dispatch` separately checks each sampled age against its catalog bounds without shortening the production hourly interval.
 The process tests reuse these cases with isolated `storetest` databases, `startDispatchProcessWith`, `testwait` and an absolute age threshold of 10000.
-In CI, the inventory regression and process cases a–e and g run sequentially through `//packages/envoy/cmd/dispatch:dispatch_alone_test`, an `exclusive-if-local` target that Bazel runs alone in its test leg with the Postgres its services start, in every merge group, train and daily run.
+In CI, the inventory regression and process cases a, b, e and g, with case a run a second time with a `CHECKPOINT` just before its server starts, run one at a time (`-test.parallel=1`) through `//packages/envoy/cmd/dispatch:dispatch_alone_test`, on its `postgres` service; cases c and d run the same way through `//packages/envoy/cmd/dispatch:dispatch_autovacuum_test`, on its `postgres_autovacuum` service.
+Both are parts of `dispatch_test`, each medium with a moderate timeout and a 120-second deadline.
 `dispatch_test` itself leaves them out.
 This placement keeps other tests from changing PostgreSQL's server-wide XID counter or snapshot horizon during the freeze fixtures.
 Case f remains in the regular `dispatch_test` target.

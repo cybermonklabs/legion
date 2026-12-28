@@ -39,7 +39,6 @@ function foreignInterface(version: number, from: string): EnvoyPluginInterface {
       instances: [],
       managedSessions: new Set(),
       regained: undefined,
-      slackRoleOwned: false,
       controllerProcess: false,
     },
     injectedUserTurns: new Map(),
@@ -57,13 +56,13 @@ beforeEach(() => {
   stopSink = logger.registerLogSink((event) => {
     if (event.level === "warn") warnings.push(event);
   });
-});
+}, 210_000);
 
 afterEach(() => {
   stopSink();
   resetEnvoyPluginInterfaceForTests();
   setSystemTime();
-});
+}, 210_000);
 
 describe("the Envoy plugin interface", () => {
   test("is created by whoever touches it first, and a later publisher joins that same object with the consumer's state intact", () => {

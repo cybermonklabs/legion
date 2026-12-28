@@ -304,10 +304,6 @@ func answerNote(answer []byte) string {
 	return strings.TrimSpace(string(answer))
 }
 
-// TestDispatchJudgesAManagingArchitectFromTheDaemonsProof runs the proof with the project's
-// proven-sessions setting on, where every check holds, and off, its control, where Dispatch takes
-// the forged role holders and then the forged architect's todo (errTaken), and every other check
-// holds.
 func TestDispatchJudgesAManagingArchitectFromTheDaemonsProof(t *testing.T) {
 	t.Parallel()
 	for _, run := range []struct {

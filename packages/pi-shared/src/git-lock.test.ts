@@ -45,6 +45,12 @@ test("names each git lock the output reports that is still there, with how long 
   );
 });
 
+test("names the path from a double-quoted jj report", async () => {
+  const lock = await staleLock('index "quoted"\\path\nnext.lock', NOTE_AGE_MS);
+  const output = `The lockfile at "${lock}" might need manual deletion.`;
+  expect(await staleGitLockNote(output, NOW)).toBe(daemonNote(lock, AGE_WORDS));
+});
+
 test("says nothing of output that names no lock, or names one already gone", async () => {
   const gone = path.join(tmpdir(), "legion-git-lock-never-made", "index.lock");
   expect(await staleGitLockNote('Error: There is no jj repo in "."', NOW)).toBe("");

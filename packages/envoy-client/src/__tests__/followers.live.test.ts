@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import type { Server } from "bun";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
@@ -86,6 +87,7 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
+      useRowGuard(600_000);
       listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: serveListener });
       stack = await startDispatchStack({
         work: directories.stack,

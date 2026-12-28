@@ -1,5 +1,6 @@
-import { mkdirSync, rmSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, resolve } from "node:path";
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_HISTORY_PROBE,
@@ -123,6 +124,7 @@ import {
   PROJECT_NAME_MAX,
   RECEIPT_TIMEOUT_CAUSE,
   REFERENCE_TARGETS_MAX,
+  RESULT_CARRY_REASON_MAX,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
@@ -138,6 +140,7 @@ import {
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
 } from "../src/dispatch-api";
+import { EVENT_TYPE_MEMBERS } from "../src/dispatch-api-event-members";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
@@ -148,7 +151,12 @@ import {
   DISPATCH_TIMING_ID_HEADER,
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
+  DISPATCH_WEB_CAPABILITIES_HEADER,
   MINUTES_ATTRIBUTE_MAX,
+  PUSH_DEVICE_LABEL_MAX_RUNES,
+  WEB_CAPABILITIES_PARAM,
+  WEB_CAPABILITY_DOCUMENT_DELETE,
+  WEB_CAPABILITY_SEND_AT_COMMIT,
 } from "../src/dispatch-api-limits";
 import {
   COMMIT_ID_PATTERN,
@@ -200,6 +208,7 @@ import {
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
   GOING_ERROR_SERVER_BUSY,
+  GOING_ERROR_SERVER_RESTARTED,
   GOING_EVENT_CHANGED,
   GOING_EVENT_CUT,
   GOING_EVENT_END,
@@ -226,6 +235,7 @@ import {
   LEGION_PLAN_REASON_MAX,
 } from "../src/legion-roles";
 import {
+  AGENT_TOPIC_PREFIX,
   agentSubject,
   DISPATCH_ISSUE_TOPIC_PREFIX,
   dispatchIssueSubject,
@@ -257,7 +267,11 @@ import {
   renderDispatchFrameVerdicts,
 } from "./gen-go-dispatch-frame";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
+import { renderEnvoyNativeMarksGo } from "./gen-go-envoy-native-marks";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
+import { renderEnvoyNativeRoleCallsGo } from "./gen-go-envoy-native-role-calls";
+import { renderEnvoyNativeRoleChainGo } from "./gen-go-envoy-native-role-chain";
+import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderDispatchTools } from "./gen-go-tools";
@@ -423,7 +437,7 @@ func validateWireNonEmpty(fields map[string]json.RawMessage, field, path string)
 	return nil
 }
 
-const AgentTopicPrefix = "notifications.agent."
+const AgentTopicPrefix = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
 const RoleTopicPrefix = "notifications.role."
 
 // DispatchIssueTopicPrefix begins every issue's event, in either form. Generated from
@@ -613,8 +627,9 @@ const SearchDegradedMeaningTimeout = ${JSON.stringify(SEARCH_DEGRADED_MEANING_TI
 
 // SearchDegradedIndexesBuilding marks the answer of a search of the present that ran while a
 // search index it reads was missing or still being built: it answered from the indexes that were
-// built (the api package's searchIndexesMissing); runSearch marks the answer. An answer already
-// marked for its meaning half keeps that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
+// built, or, in a process that moves its database to BM25, from the built-in read (the api package's
+// searchRead); runSearch marks the answer. An answer already marked for its meaning half keeps
+// that mark. Generated from SEARCH_DEGRADED_INDEXES_BUILDING.
 const SearchDegradedIndexesBuilding = ${JSON.stringify(SEARCH_DEGRADED_INDEXES_BUILDING)}
 
 // SearchOperatorPhrase, SearchOperatorOr and SearchOperatorExclude are the operator forms
@@ -660,7 +675,7 @@ const GoingEventError = ${JSON.stringify(GOING_EVENT_ERROR)}
 // Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
 // model service answered that agentloop did not or could not wait out, left the call no time.
 // Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
-// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN and GOING_ERROR_SERVER_BUSY in
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_SERVER_BUSY and GOING_ERROR_SERVER_RESTARTED in
 // packages/contracts so the code the server writes and the wording the page keys on it cannot
 // drift apart.
 const GoingErrorAnswerDidNotArrive = ${JSON.stringify(GOING_ERROR_ANSWER_DID_NOT_ARRIVE)}
@@ -668,6 +683,7 @@ const GoingErrorNoModelConfigured = ${JSON.stringify(GOING_ERROR_NO_MODEL_CONFIG
 const GoingErrorAnswerFailed = ${JSON.stringify(GOING_ERROR_ANSWER_FAILED)}
 const GoingErrorAnswerWithdrawn = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN)}
 const GoingErrorServerBusy = ${JSON.stringify(GOING_ERROR_SERVER_BUSY)}
+const GoingErrorServerRestarted = ${JSON.stringify(GOING_ERROR_SERVER_RESTARTED)}
 
 // GoingAnswerWordMax is the most words an answer carries, past which the stream cuts it and says
 // so. Generated from GOING_ANSWER_WORD_MAX in packages/contracts so the server's cut and the
@@ -734,6 +750,8 @@ const MaxIssueAdvances = ${MAX_ISSUE_ADVANCES}
 const MaxIssueLabels = ${MAX_ISSUE_LABELS}
 const IssueLabelMax = ${ISSUE_LABEL_MAX}
 
+const PushDeviceLabelMaxRunes = ${PUSH_DEVICE_LABEL_MAX_RUNES}
+
 // MaxIssueComponents bounds the ids of a components input of mode explicit before deduplication.
 // Generated from MAX_ISSUE_COMPONENTS in packages/contracts so the server's refusal and the issue
 // tools' bound are one number.
@@ -791,6 +809,9 @@ const PostHistoryPageLimit = ${POST_HISTORY_PAGE_LIMIT}
 // server's refusal and the dashboard's title fields cannot drift apart.
 const IssueTitleMax = ${ISSUE_TITLE_MAX}
 
+// ResultCarryReasonMax is the maximum number of Unicode characters in the reason for carrying a pass.
+const ResultCarryReasonMax = ${RESULT_CARRY_REASON_MAX}
+
 // PriorityIDMax is the longest priority id, in characters, that POST /api/v1/priorities writes:
 // the bound of an id the caller names and the length the id it derives from a title is cut to.
 // Generated from PRIORITY_ID_MAX in packages/contracts so the server's refusal and the server's
@@ -819,6 +840,17 @@ const DispatchEventBodyMax = ${DISPATCH_EVENT_BODY_MAX}
 // fill's inventory test (internal/dispatch/textversions) does, learns of a new type from it.
 var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
+}
+
+// DispatchTextEventTypes is each event type, sorted, that can change the text Dispatch's keyword
+// search keeps versions of: an issue's title or primary document, or the body of a comment, a
+// message or an ask. Generated from the text effect each type declares in EVENT_TYPE_MEMBERS in
+// packages/contracts. The keyword fill (internal/dispatch/textversions) has a rule for each of these
+// types and for no other.
+var DispatchTextEventTypes = []string{
+${DISPATCH_EVENT_TYPES.filter((type) => EVENT_TYPE_MEMBERS[type] === "changes_text")
+  .map((type) => `\t${JSON.stringify(type)},`)
+  .join("\n")}
 }
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
@@ -1000,13 +1032,15 @@ const DocumentSchemaCloseCode = ${DOCUMENT_SCHEMA_CLOSE_CODE}
 const DocumentSchemaCloseReason = ${JSON.stringify(DOCUMENT_SCHEMA_CLOSE_REASON)}
 const DocumentRebuiltCloseReason = ${JSON.stringify(DOCUMENT_REBUILT_CLOSE_REASON)}
 
-// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket that is not
-// of the document its page read: the page carries a lower count of deletes than the document's
-// own, so it read the document before a delete that has committed since, or the room it joined is
-// stale, loaded before such a delete or holding an update the gate refused. The server sends them
-// in place of any sync when the socket's admission finds the count lower, and on a socket that
-// has joined a room when its token arrives. The page stops the provider, drops its copy of the
-// document and reads it again. Generated from DOCUMENT_DELETED_CLOSE_CODE and
+// DocumentDeletedCloseCode and DocumentDeletedCloseReason close a document websocket of a page with
+// the document-delete capability that is not of the document its page read: the page carries a
+// lower count of deletes than the document's own, or none at a count above 0, so it read the
+// document before a delete that has committed since, or the room it joined is stale, loaded before
+// such a delete or holding an update the gate refused. The server sends them in place of any sync
+// when the socket's admission finds the count lower, before any answer to the socket's token when
+// the count has moved since its admission, and where a delete closes the socket's room; an earlier
+// page is sent DocumentAdmissionRevokedCloseCode there instead. The page stops the provider, drops
+// its copy of the document and reads it again. Generated from DOCUMENT_DELETED_CLOSE_CODE and
 // DOCUMENT_DELETED_CLOSE_REASON in packages/contracts so the server's close and the dashboard's
 // reading of it cannot drift apart.
 const DocumentDeletedCloseCode = ${DOCUMENT_DELETED_CLOSE_CODE}
@@ -1064,8 +1098,11 @@ const DocumentNewerContentCloseReason = ${JSON.stringify(DOCUMENT_NEWER_CONTENT_
 
 // DocumentAdmissionRevokedCloseCode and DocumentAdmissionRevokedCloseReason close an open writable
 // document socket whose page the live server processes no longer admit, once the message in flight
-// on it is out, and an open document socket whose upgrade's Identity-Aware Proxy assertion has
-// expired. The Hocuspocus provider reconnects on the code, and the reconnect is admitted again.
+// on it is out, an open document socket whose upgrade's Identity-Aware Proxy assertion has
+// expired, every document socket of a room whose store failed, or did not hold within the
+// delivery limit, an edit the socket was to receive, and an earlier page's socket whose document
+// was deleted since its admission. The Hocuspocus provider reconnects on the code, and the
+// reconnect is admitted again and reads the document the store holds.
 // Generated from DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE and DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON
 // in packages/contracts so the server's close and the dashboard's reading of it cannot drift
 // apart.
@@ -1096,6 +1133,20 @@ const LiveSocketBuildRetiredClose = ${LIVE_SOCKET_BUILD_RETIRED_CLOSE}
 const DashboardEntryChunkPattern = ${JSON.stringify(DASHBOARD_ENTRY_CHUNK_PATTERN.source)}
 const DispatchWebBuildHeader = ${JSON.stringify(DISPATCH_WEB_BUILD_HEADER)}
 const LiveSocketWebBuildParam = ${JSON.stringify(LIVE_SOCKET_WEB_BUILD_PARAM)}
+
+// DispatchWebCapabilitiesHeader is the request header a page names what its code can do in on
+// every request, and WebCapabilitiesParam the query parameter its document socket names it in:
+// tokens separated by commas, each trimmed of spaces and matched exactly, every value counted. A
+// page that names its build and not WebCapabilityDocumentDelete is an earlier page
+// (internal/dispatch/webcaps). Generated from DISPATCH_WEB_CAPABILITIES_HEADER,
+// WEB_CAPABILITIES_PARAM and WEB_CAPABILITY_DOCUMENT_DELETE in packages/contracts so the server
+// and the pages name them once.
+const DispatchWebCapabilitiesHeader = ${JSON.stringify(DISPATCH_WEB_CAPABILITIES_HEADER)}
+const WebCapabilitiesParam = ${JSON.stringify(WEB_CAPABILITIES_PARAM)}
+const WebCapabilityDocumentDelete = ${JSON.stringify(WEB_CAPABILITY_DOCUMENT_DELETE)}
+
+// WebCapabilitySendAtCommit opts a direct browser Send in to the pending attempt at commit.
+const WebCapabilitySendAtCommit = ${JSON.stringify(WEB_CAPABILITY_SEND_AT_COMMIT)}
 
 // DispatchTimingHeader opts a dashboard request in to browser timing. DispatchTimingIDHeader
 // returns the fresh ID the request's access-log line names as request_id.
@@ -2089,11 +2140,22 @@ const envelope = (await Bun.file(envelopeFile).json()) as Schema;
 const blockSchema = (await Bun.file(blockSchemaFile).json()) as BlockSchemaDocument;
 
 const dispatchFrameSchema = renderDispatchFrameSchema();
+const renderedTools = renderDispatchTools();
 
 const outputs = [
   {
     path: resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go"),
     rendered: renderContracts(envelope),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/internal/contracts/topicprefix/agent_generated.go"),
+    rendered: `// Code generated by packages/contracts/scripts/gen-go.ts from src/subject.ts. DO NOT EDIT.
+
+package topicprefix
+
+const Agent = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
+`,
     language: "go",
   },
   {
@@ -2116,7 +2178,7 @@ const outputs = [
     rendered: renderBlockSchemaGo(blockSchema),
     language: "go",
   },
-  ...Object.entries(renderDispatchTools()).map(([name, rendered]) => ({
+  ...Object.entries(renderedTools).map(([name, rendered]) => ({
     path: resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec", name),
     rendered,
     language: "go" as const,
@@ -2179,43 +2241,74 @@ const outputs = [
     rendered: renderEnvoyNativeFramesGo(),
     language: "go",
   },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/roles_generated.go"),
+    rendered: renderEnvoyNativeRolesGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_calls_generated.go"),
+    rendered: renderEnvoyNativeRoleCallsGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/role_chain_generated.go"),
+    rendered: renderEnvoyNativeRoleChainGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/marks_generated.go"),
+    rendered: renderEnvoyNativeMarksGo(),
+    language: "go",
+  },
 ] satisfies { path: string; rendered: string; language: "go" | "ts" | "json" }[];
 
+function formatGo(gofmt: string, files: readonly string[]): void {
+  const formatted = Bun.spawnSync({
+    cmd: [gofmt, "-w", ...files],
+    stderr: "inherit",
+    stdout: "inherit",
+  });
+  if (formatted.exitCode !== 0) throw new Error("gofmt failed");
+}
+
+const checkOnly = process.argv.includes("--check");
+
 const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/dispatch/toolspec");
-if (!process.argv.includes("--check")) {
+if (!checkOnly) {
   mkdirSync(toolDirectory, { recursive: true });
 }
 const expectedTools = new Set(
-  Object.keys(renderDispatchTools()).map((name) => resolve(toolDirectory, name))
+  Object.keys(renderedTools).map((name) => resolve(toolDirectory, name))
 );
 for (const name of new Bun.Glob("dispatch_tool*_generated.go").scanSync(toolDirectory)) {
   const path = resolve(toolDirectory, name);
   if (expectedTools.has(path)) continue;
-  if (process.argv.includes("--check")) {
+  if (checkOnly) {
     throw new Error(`${path} is stale: remove it with bun run gen:go`);
   }
   rmSync(path);
 }
 const fmt = Bun.which("gofmt");
 
-if (process.argv.includes("--check")) {
+if (checkOnly) {
   if (fmt === null) {
     throw new Error("gen-go --check needs gofmt: the committed Go files are gofmt-formatted");
   }
-  for (const { path, rendered, language } of outputs) {
-    let expected = rendered;
-    if (language === "go") {
-      const gofmt = Bun.spawnSync({
-        cmd: [fmt],
-        stdin: new TextEncoder().encode(rendered),
-        stderr: "inherit",
-      });
-      if (gofmt.exitCode !== 0) {
-        throw new Error("gofmt failed");
-      }
-      expected = gofmt.stdout.toString();
+  const scratch = mkdtempSync(resolve(tmpdir(), "contracts-gofmt-"));
+  try {
+    const goFiles = new Map<string, string>();
+    for (const [index, { path, rendered, language }] of outputs.entries()) {
+      if (language !== "go") continue;
+      const file = resolve(scratch, `${index}-${basename(path)}`);
+      await Bun.write(file, rendered);
+      goFiles.set(path, file);
     }
-    if (expected !== (await Bun.file(path).text())) {
+    formatGo(fmt, [...goFiles.values()]);
+    for (const { path, rendered } of outputs) {
+      const file = goFiles.get(path);
+      const expected = file === undefined ? rendered : await Bun.file(file).text();
+      if (expected === (await Bun.file(path).text())) continue;
       Bun.spawnSync({
         cmd: ["diff", "-u", path, "-"],
         stdin: new TextEncoder().encode(expected),
@@ -2225,29 +2318,22 @@ if (process.argv.includes("--check")) {
       console.error(
         `${path} is stale: run \`bun run gen:go\` in packages/contracts and commit the result.`
       );
-      process.exit(1);
+      process.exitCode = 1;
+      break;
     }
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
-  process.exit(0);
-}
+} else {
+  for (const { path, rendered } of outputs) {
+    mkdirSync(dirname(path), { recursive: true });
+    await Bun.write(path, rendered);
+  }
 
-for (const { path, rendered } of outputs) {
-  mkdirSync(dirname(path), { recursive: true });
-  await Bun.write(path, rendered);
-}
-
-if (fmt) {
-  const gofmt = Bun.spawnSync({
-    cmd: [
+  if (fmt) {
+    formatGo(
       fmt,
-      "-w",
-      ...outputs.filter(({ language }) => language === "go").map(({ path }) => path),
-    ],
-    stderr: "inherit",
-    stdout: "inherit",
-  });
-
-  if (gofmt.exitCode !== 0) {
-    throw new Error("gofmt failed");
+      outputs.filter(({ language }) => language === "go").map(({ path }) => path)
+    );
   }
 }

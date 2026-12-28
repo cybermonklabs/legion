@@ -60,7 +60,7 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 	t.Run("createGoingRequest: a question of the private project", func(t *testing.T) {
 		ask := func(token, project string) func() *httptest.ResponseRecorder {
 			return func() *httptest.ResponseRecorder {
-				return rig.send(t, token, http.MethodPost, "/api/v1/going/requests", map[string]any{
+				return rig.send(t, token, http.MethodPost, "/api/v2/going-requests", map[string]any{
 					"words": "What is going on there?", "project": project,
 				})
 			}
@@ -68,7 +68,7 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		rig.refusedAsMissing(t, []string{private}, http.StatusNotFound, "PROJECT_NOT_FOUND", privateTestProject, missingProject,
 			ask(scopedToken, privateTestProject), ask(scopedToken, missingProject))
 		requireTaken(t, "the question of the token that names the private project", ask(namingToken, privateTestProject)(), http.StatusCreated)
-		requireTaken(t, "a person's question of a project that does not exist", rig.asPerson(t, http.MethodPost, "/api/v1/going/requests", map[string]any{
+		requireTaken(t, "a person's question of a project that does not exist", rig.asPerson(t, http.MethodPost, "/api/v2/going-requests", map[string]any{
 			"words": "What is going on there?", "project": missingProject,
 		}), http.StatusCreated)
 	})
@@ -310,6 +310,8 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 	result := decodeBody[recordedResult](t, recorded).Result.ID
 	ambiguous := rig.issue(t, brokerTestProject, "Holds a check of the private parent's id", map[string]any{"parent": parent})
 	uploadDocument(t, rig.handler, "/api/v1/issues/"+ambiguous, "verification.md", twoChecks)
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+parent, "verification.md",
+		strings.Replace(twoChecks, "The server records a result against a check.", "The server records a result only for the current words.", 1))
 	rig.makePrivate(t)
 
 	for _, route := range []struct{ name, path string }{
@@ -324,6 +326,12 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 			}
 			rig.refusedAsMissing(t, []string{own, parent}, http.StatusBadRequest, "UNKNOWN_CHECK", "k1", "k9",
 				record(scopedToken, "k1"), record(scopedToken, "k9"))
+			for _, pin := range []string{"@v1", "@v2"} {
+				privateRef := "dispatch://" + parent + "/artifact/verification-md#b-k1" + pin
+				missingRef := "dispatch://" + own + "/artifact/verification-md#b-k9" + pin
+				rig.refusedAsMissing(t, []string{own, parent}, http.StatusBadRequest, "UNKNOWN_CHECK", privateRef, missingRef,
+					record(scopedToken, privateRef), record(scopedToken, missingRef))
+			}
 			want := http.StatusCreated
 			if strings.HasSuffix(route.path, "/dry-run") {
 				want = http.StatusOK

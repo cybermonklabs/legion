@@ -5,6 +5,7 @@ import type { ReactNode, RefObject } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type { IssueCollaboratorPerson } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { pagePaperBg } from "../../theme/classes";
 import {
   pageInkText,
@@ -15,7 +16,6 @@ import {
 import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { AgentName } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
-import { Timestamp } from "../refs/Timestamp";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { groupsDrawn, useListPages } from "./details-leaves";
 import { pageChrome } from "./page-structure";
@@ -50,8 +50,6 @@ function Row({ detail, name }: { detail: ReactNode; name: ReactNode }): ReactNod
   );
 }
 
-/** How a collaborator worked the issue - `assignee`, `claimed`, `posted`, `answered` - in the
- *  page's words, and when they last did. */
 function Worked({
   lastAt,
   reasons,

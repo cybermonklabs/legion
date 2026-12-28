@@ -41,6 +41,11 @@ run() {
     printf '%s: exit %d, want %d\n%s\n' "$case_name" "$got" "$want" "$out" >&2
     return 1
   fi
+  if [ "$case_name" = good ] && [ "$want" -eq 0 ]; then
+    diff -u <(printf 'shard-partition-check: deal %s\n' \
+      '1 TestA' '1 TestD' '1 TestG' '2 TestB' '2 TestE' '3 TestC' '3 TestF') \
+      <(grep '^shard-partition-check: deal ' <<< "$out" | LC_ALL=C sort)
+  fi
 }
 
 run good 0
@@ -50,3 +55,15 @@ done
 run error 1
 run bad-exit 1
 run good 2 1
+
+lookup() {
+  local case_name=$1 want=$2 message=$3 got=0 out
+  out=$("$checker" "$SHARD_FIXTURE" 3 "--case=$case_name" 2>&1) || got=$?
+  if [ "$got" != "$want" ] || ! grep -Fxq "shard-partition-check: $message" <<< "$out"; then
+    printf '%s: exit %d, want %d and %s\n%s\n' "$case_name" "$got" "$want" "$message" "$out" >&2
+    return 1
+  fi
+}
+
+lookup TestE 0 "case TestE: shard 2 of 3"
+lookup Test 1 "no shard lists case Test"

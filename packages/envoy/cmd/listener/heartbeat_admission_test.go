@@ -13,8 +13,8 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -61,6 +61,10 @@ func (c *routeBounds) WithDeadline(ctx context.Context, at time.Time) (context.C
 	return c.Fake.WithDeadline(ctx, at)
 }
 
+func (c *routeBounds) WithDeadlineCause(ctx context.Context, at time.Time, cause error) (context.Context, context.CancelFunc) {
+	c.record(at)
+	return c.Fake.WithDeadlineCause(ctx, at, cause)
+}
 func (c *routeBounds) mark() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()

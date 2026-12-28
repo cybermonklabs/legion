@@ -3,6 +3,7 @@ import { firstGrapheme } from "@legion/contracts/text-cut";
 import { Fragment, type ReactNode, useMemo } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { type PageWords, usePageWords, useTooltips } from "../../components/tooltips";
 import { inlineWarningText, pageStateText } from "../../theme/classes";
 import { askResolutionBadge } from "./actor";
@@ -18,7 +19,6 @@ import {
   resolveAgent,
   SessionAgentName,
 } from "./SessionName";
-import { Timestamp } from "./Timestamp";
 
 const NO_TITLES: RegistryTitles = { title: () => undefined, titles: new Map() };
 
@@ -38,6 +38,7 @@ type AgentNameProps = AgentSubject &
     author?: boolean;
     className?: string;
     inline?: boolean;
+    state?: AgentState | undefined;
     stateWords?: AgentStateWords;
   };
 
@@ -85,6 +86,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
       <SessionAgentName
         className={props.className}
         inline={props.inline}
+        state={props.state}
         stateWords={props.stateWords}
         subject={{ sessionId: props.sessionId, storedTitle: props.storedTitle }}
         variant={props}
@@ -102,6 +104,7 @@ export function AgentName(props: AgentNameProps): ReactNode {
     <SessionAgentName
       className={props.className}
       inline={props.inline}
+      state={props.state}
       stateWords={props.stateWords}
       subject={{ actor }}
       variant={props}

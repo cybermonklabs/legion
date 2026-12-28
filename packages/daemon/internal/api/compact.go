@@ -11,35 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// CompactResponse is what became of the compaction, and it is the same answer through both
-// doors. Compacted is whether Oh My Pi's handoff shortened the session (stream's Conn.Compact);
-// Reason is why it did not, which is Oh My Pi's own words for a handoff it refused ("Cannot hand
-// off while a response is in progress", "Nothing to hand off (already compacted)"), the daemon's
-// for a handoff Oh My Pi answered with no document, and the daemon's for a wait that ran out or a
-// transport that failed, cut to reasonBound.
-//
-// A compaction that did not run is this answer and not a failure status, because the operation
-// still did the whole of what it promises: it asked Oh My Pi, and it gave the claim back and
-// sent it the task it owes again, or nothing when it owes none (supervise's compactEnded). So
-// this answer always carries the claim back, whatever it says of the compaction, and the CLI
-// prints both halves of it in one line (cmd/legion's printCompaction). What it promises of the
-// owed task is that nothing of the daemon's is left holding it: either the send ran, or the
-// claim came back into something whose own end sends it, and none of those ends leaves the
-// worker stopped. There are two shapes of that. A turn Oh My Pi started under the compaction
-// leaves the claim working for it and the end sends nothing at all: that turn's end gives the
-// claim back and sends the task (supervise's compactEnded, turnEnded). Where the end does
-// reach the send, the send itself can hold the task back — the paced turn of a launch parked
-// over the process, an open update round the worker has answered — and each of those ends of
-// the daemon's own accord with the task sent (supervise's sendPending).
-//
-// Every other outcome is a failure status and gives the claim back nothing here: a refusal made
-// before anything was asked — a claim in no state to be compacted, a Claude Code claim, a role
-// the request may not name — a take that did not happen at all
-// (supervise.ErrCompactNotTaken), an end the store would not write
-// (supervise.ErrCompactNotEnded), a claim that lost its process under the compaction, which
-// was given back nothing and sent nothing (supervise.ErrCompactProcessGone), and an end that
-// found a suspension held over the claim, which took the claim in place of its agent
-// (supervise.ErrCompactSuspended).
 type CompactResponse struct {
 	Compacted bool   `json:"compacted"`
 	Reason    string `json:"reason,omitempty"`
@@ -60,12 +31,11 @@ const compactInstructions = "Write the summary as text. " +
 	"Drop the full text of a file you read and the full output of a command that passed."
 
 var compactOp = agentAction{
-	name:                 "a compaction",
-	invalidRole:          "the controller does not compact its own session",
-	controllerPassesHold: true,
-	cutsTheTurn:          "Oh My Pi refuses a compaction's handoff in that turn",
-	reaches:              "A compaction reaches an agent that is ready or idle",
-	liveStates:           "ready or idle",
+	name:               "a compaction",
+	invalidRole:        "the controller does not compact its own session",
+	checksStepStanding: true,
+	cutsTheTurn:        "Oh My Pi refuses a compaction's handoff in that turn",
+	reaches:            "A compaction reaches an agent that is ready or idle",
 }
 
 func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
@@ -90,7 +60,7 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	answer, ok := s.compact(w, r, m, token, supervise.SuspendedByOperator)
+	answer, ok := s.compact(w, r, m, token, supervise.AskedByOperator)
 	if !ok {
 		return
 	}
@@ -101,11 +71,14 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
-	by supervise.SuspendSource) (CompactResponse, bool) {
-	if c := m.Claim(); s.backend != nil && runtime.Of(s.backend(c.Role)) == runtime.BackendClaude {
-		s.writeFailure(w, r, http.StatusConflict, claimNotOnOmp, fmt.Sprintf(
-			"%s runs on %s, which has no Oh My Pi session to compact; %s is what starts it again",
-			token, runtime.Backends[runtime.BackendClaude].Name, freshSessionName))
+	by supervise.Asker) (CompactResponse, bool) {
+	c := m.Claim()
+	backend := c.RecordedSessionBackend()
+	if backend == "" && s.backend != nil {
+		backend = s.backend(c.Role)
+	}
+	if runtime.Of(backend) != runtime.BackendOmp {
+		s.refuseCompactBackend(w, r, token, backend)
 		return CompactResponse{}, false
 	}
 	ctx, decided := s.decision(r, token)
@@ -116,9 +89,13 @@ func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Ma
 	if s.refusedWhilePaused(w, r, "compact", m.View().Claim) {
 		return CompactResponse{}, false
 	}
+	var backendRefusal *supervise.CompactBackendError
 	switch err := m.Compact(ctx, compactInstructions); {
 	case err == nil:
 		return CompactResponse{Compacted: true}, true
+	case errors.As(err, &backendRefusal):
+		s.refuseCompactBackend(w, r, token, backendRefusal.Backend)
+		return CompactResponse{}, false
 	case errors.Is(err, supervise.ErrCompactInstructions):
 		s.logFailure("api: the compaction carried no instructions", "claim", token, "error", err)
 		s.writeFailure(w, r, http.StatusInternalServerError, compactionFailed, err.Error())
@@ -136,15 +113,10 @@ func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Ma
 		s.writeFailure(w, r, http.StatusConflict, compactionFailed, fmt.Sprintf(
 			"%s lost its process while its session was being compacted: it was not given back, and the task it owes was not sent. %s", token, askAgainLater))
 		return CompactResponse{}, false
-	case errors.Is(err, supervise.ErrCompactSuspended):
-		s.log.Warn("api: a suspension held over the claim ended its compaction", "claim", token)
-		s.writeFailure(w, r, http.StatusConflict, compactionFailed, fmt.Sprintf(
-			"%s's session was compacted, and a suspension held over the claim ended that compaction rather than the claim coming back: it was not given back, and the task it owes was not sent. %s", token, askAgainLater))
-		return CompactResponse{}, false
 	default:
 		var refused *supervise.RefusedError
 		if errors.As(err, &refused) {
-			return CompactResponse{}, s.refuseState(w, r, m, token, refused.State, m.View(), by)
+			return CompactResponse{}, s.refuseState(w, r, m, token, refused.State, m.View())
 		}
 		reason := boundReason(runtime.RefusalReason(err))
 		if reason == "" {
@@ -156,6 +128,16 @@ func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Ma
 	}
 }
 
+func (s *server) refuseCompactBackend(w http.ResponseWriter, r *http.Request, token claim.Token, backend runtime.Backend) {
+	name := runtime.Backends[backend].Name
+	if name == "" {
+		name = string(backend)
+	}
+	s.writeFailure(w, r, http.StatusConflict, claimNotOnOmp, fmt.Sprintf(
+		"%s runs on %s, which has no Oh My Pi session to compact; %s is what starts it again",
+		token, name, freshSessionName))
+}
+
 func boundReason(text string) string {
 	kept, cut := redact.Bytes(text, reasonBound)
 	if cut {
@@ -165,11 +147,8 @@ func boundReason(text string) string {
 }
 
 func (s *server) refuseState(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
-	state supervise.ClaimState, view supervise.ClaimView, by supervise.SuspendSource) bool {
-	hold := view.HeldAgainst(by)
+	state supervise.ClaimState, view supervise.ClaimView) bool {
 	switch {
-	case view.SuspensionHeld:
-		return s.refuseHeldSuspension(w, r, token, state, view.Role, compactOp, hold)
 	case state == supervise.StateWorking && view.State != supervise.StateWorking:
 		s.refuseMovedClaim(w, r, token, compactOp)
 	case state == supervise.StateWorking && view.Compacting:
@@ -183,9 +162,9 @@ func (s *server) refuseState(w http.ResponseWriter, r *http.Request, m *supervis
 			s.refuseDeadController(w, r, token)
 			return false
 		}
-		s.refuseNotRunning(w, r, token, overADeadProcess, view.Claim, hold)
+		s.refuseNotRunning(w, r, token, overADeadProcess, view.Claim)
 	case startsAgain(state):
-		s.refuseNotRunning(w, r, token, string(state), view.Claim, hold)
+		s.refuseNotRunning(w, r, token, string(state), view.Claim)
 	default:
 		s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
 			"%s is %s. %s. %s", token, state, compactOp.reaches, askAgainLater))
@@ -195,13 +174,7 @@ func (s *server) refuseState(w http.ResponseWriter, r *http.Request, m *supervis
 
 const overADeadProcess = "stored working over a process that is no longer running"
 
-func (s *server) refuseNotRunning(w http.ResponseWriter, r *http.Request, token claim.Token, doing string, c supervise.Claim,
-	hold error) {
-	if _, heldBy, lifts, held := holdSentences(token, hold); held {
-		s.writeFailure(w, r, http.StatusConflict, claimNotRunning, fmt.Sprintf(
-			"%s is %s, so it runs no Oh My Pi session to compact; it is %s. %s", token, doing, heldBy, lifts))
-		return
-	}
+func (s *server) refuseNotRunning(w http.ResponseWriter, r *http.Request, token claim.Token, doing string, c supervise.Claim) {
 	s.writeFailure(w, r, http.StatusConflict, claimNotRunning, fmt.Sprintf(
 		"%s is %s, so it runs no Oh My Pi session to compact; %s starts it again instead",
 		token, doing, startsAgainName(c.Role)))
@@ -209,13 +182,13 @@ func (s *server) refuseNotRunning(w http.ResponseWriter, r *http.Request, token 
 
 func (s *server) refuseDeadController(w http.ResponseWriter, r *http.Request, token claim.Token) {
 	s.writeFailure(w, r, http.StatusConflict, claimNotRunning, fmt.Sprintf(
-		"%s is %s, so it runs no Oh My Pi session to compact. The daemon's controller keeper ends a controller stored working only once its turn has been open longer than controller_turn_bound_minutes, and does not resume one an operator suspended, so the operator starts it again now: `legion claims suspend --claim %s`, then `legion claims resume --claim %s`",
-		token, overADeadProcess, token, token))
+		"%s is %s, so it runs no Oh My Pi session to compact. The daemon's controller keeper ends a controller stored working only once its turn has been open longer than controller_turn_bound_minutes, so the operator starts it again now: `legion claims stop --claim %s`, after which the keeper launches the queued controller",
+		token, overADeadProcess, token))
 }
 
 const freshSessionName = "fresh_session (`legion claims retry --fresh-session`)"
 
-const controllerKeeperName = "the daemon's controller keeper (whose resume an operator's own suspension holds)"
+const controllerKeeperName = "the daemon's controller keeper"
 
 func startsAgainName(role claim.Role) string {
 	if role == claim.RoleController {

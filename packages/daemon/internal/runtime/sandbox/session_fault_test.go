@@ -1,9 +1,5 @@
 package sandbox
 
-// The Kubernetes side of dispatch://INFRA-714 R8: the launcher says which of the two session
-// refusals its start met, as one kind on its answer, and the runtime turns each into the
-// sentinel the supervisor acts on — the same two the tmux runtime answers with.
-
 import (
 	"errors"
 	"strings"
@@ -37,7 +33,6 @@ func TestALauncherStartRefusalCarriesItsSessionVerdict(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			// The refusal the runtime builds from the launcher's answer (launchers.start).
 			refused := startRefusal{token: claim.Token("legion-legion-209-tester"), generation: 4, reason: tc.result.Error,
 				session: tc.result.Session}
 
@@ -57,8 +52,6 @@ func TestALauncherStartRefusalCarriesItsSessionVerdict(t *testing.T) {
 	}
 }
 
-// The two kinds travel on the wire: a frame the launcher encodes and the daemon decodes carries
-// the kind, so the daemon never has to read an error's prose to tell them apart.
 func TestTheStartResultCarriesItsSessionVerdictOverTheWire(t *testing.T) {
 	t.Parallel()
 	for _, sent := range []shimwire.LauncherStartResult{

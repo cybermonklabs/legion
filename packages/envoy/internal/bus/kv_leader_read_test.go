@@ -21,7 +21,7 @@ func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(client.Close)
-	js, err := client.Conn.JetStream()
+	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}
@@ -83,7 +83,7 @@ func awaitRequestMarker(t *testing.T, sender, observer *nats.Conn) {
 	}
 	defer func() { _ = barrier.Unsubscribe() }()
 	ctx := testwait.Context(t)
-	if err := observer.FlushWithContext(ctx); err != nil {
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the wire marker subscription: %v", err)
 	}
 	if err := sender.Publish(marker, nil); err != nil {
@@ -124,7 +124,7 @@ func TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet(t *testi
 	if _, err := kv.Get(key); err != nil {
 		t.Fatalf("Get(%s): %v", key, err)
 	}
-	direct := requestFor(t, directGets, stream, testwait.Remaining(t, 30*time.Second))
+	direct := requestFor(t, directGets, stream, testwait.Remaining(t, testwait.Margin()))
 	if direct == nil {
 		t.Fatalf("Get(%s) sent no direct get of %s; this read is the one the leader need not answer", key, stream)
 	}
@@ -139,7 +139,7 @@ func TestTheLeaderReadSendsTheStreamMessageGetWhereGetSendsTheDirectGet(t *testi
 	if _, err := kv.GetFromLeader(ctx, key); err != nil {
 		t.Fatalf("GetFromLeader(%s): %v", key, err)
 	}
-	leader := requestFor(t, streamMsgGets, stream, testwait.Remaining(t, 30*time.Second))
+	leader := requestFor(t, streamMsgGets, stream, testwait.Remaining(t, testwait.Margin()))
 	if leader == nil {
 		t.Fatalf("GetFromLeader(%s) sent no stream message get of %s; a direct get would be answered by a copy that is behind", key, stream)
 	}
@@ -277,7 +277,7 @@ func TestTheNewestLeaderReadAnswersAMarkerAtTheSequenceItIsStoredAt(t *testing.T
 	source := testnats.LastSequence(t, conn, bucket, "ses_source")
 	copied := testnats.ServerCopiesKey(t, conn, bucket, "ses_copied", bucket, "ses_source")
 
-	js, err := conn.JetStream()
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
 	}

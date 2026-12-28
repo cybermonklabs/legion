@@ -10,7 +10,6 @@ import (
 	"strings"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testkernel"
@@ -169,9 +168,10 @@ func TestATerminalAttemptRecordsACtrlCTheLaunchExitsZeroOn(t *testing.T) {
 	job := &terminalJob{}
 	run := func(ctrlC bool) *os.ProcessState {
 		t.Helper()
-		release := filepath.Join(t.TempDir(), "release")
-		launch := `exec sh -c 'trap "" INT; while [ ! -e "$1" ] && kill -0 "$2" 2>/dev/null; do sleep 0.01; done; exit 0' sh ` +
-			shellprefix.Literal(release) + " " + shellprefix.Literal(strconv.Itoa(os.Getpid()))
+		dir := t.TempDir()
+		release, ready := filepath.Join(dir, "release"), filepath.Join(dir, "ready")
+		launch := `exec sh -c 'trap "" INT; : > "$3"; while [ ! -e "$1" ] && kill -0 "$2" 2>/dev/null; do sleep 0.01; done; exit 0' sh ` +
+			shellprefix.Literal(release) + " " + shellprefix.Literal(strconv.Itoa(os.Getpid())) + " " + shellprefix.Literal(ready)
 		cmd := exec.Command("sh", "-c", job.script(launch))
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		if err := cmd.Start(); err != nil {
@@ -197,7 +197,10 @@ func TestATerminalAttemptRecordsACtrlCTheLaunchExitsZeroOn(t *testing.T) {
 			testwait.Receive(t, "the attempt's shell to exit after its cleanup", exited)
 		}()
 		if ctrlC {
-			time.Sleep(300 * time.Millisecond)
+			testwait.Until(t, "the launch to start under the attempt's INT trap (the reading is the stat of its ready file)", func() (string, bool) {
+				_, err := os.Stat(ready)
+				return fmt.Sprint(err), err == nil
+			})
 			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
 				t.Fatal(err)
 			}

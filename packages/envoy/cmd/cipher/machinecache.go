@@ -16,20 +16,12 @@ import (
 )
 
 const (
-	// machineCacheLock is the file in the machine cache whose flock pairs key.pem and enrollment
-	// (lockMachineCache).
-	machineCacheLock = "lock"
-	// googleAudienceFile is the file in the machine cache that keeps the first Google exchange
-	// audience this machine found an identity for (keepGoogleAudience).
+	machineCacheLock   = "lock"
 	googleAudienceFile = "google-exchange-audience"
 )
 
 var errLockWouldBlock = errors.New("the machine cache lock is held")
 
-// machineCacheDir is ${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/machine, beside the
-// sign-ins (cipherclient.SignIns): state a reboot keeps, unlike the key directory, which is
-// runtime state, and so state a cron job of a user with no runtime directory has too. HOME is
-// homeGetenv's. It is "" where neither variable nor the password database names a directory.
 func machineCacheDir() string {
 	state := os.Getenv("XDG_STATE_HOME")
 	if state == "" {
@@ -42,17 +34,10 @@ func machineCacheDir() string {
 	return filepath.Join(state, "agent-secrets", "machine")
 }
 
-// machineCacheHolds reports whether dir holds a whole session: both key.pem and enrollment. A
-// cache left with one of the two by a write that was cut short holds none, and the next
-// registration writes both again.
 func machineCacheHolds(dir string) bool {
 	return dir != "" && exists(filepath.Join(dir, keyFile)) && exists(filepath.Join(dir, enrollmentFile))
 }
 
-// machineCacheName is how a message names the machine cache: by where it is, never by its path,
-// since it holds the machine session's key.pem. machineCacheKeyFile names that key.pem (loadKey),
-// machineCacheEnrollment the enrollment file beside it, and machineCacheAudienceFile the kept
-// Google exchange audience (googleAudienceFile).
 const (
 	machineCacheName         = "the machine cache (${XDG_STATE_HOME:-$HOME/.local/state}/agent-secrets/machine)"
 	machineCacheKeyFile      = "key.pem in " + machineCacheName
@@ -60,9 +45,6 @@ const (
 	machineCacheAudienceFile = googleAudienceFile + " in " + machineCacheName
 )
 
-// readMachineCache is the signer of the session the machine cache holds, or nil and no error
-// where it holds none, read under the cache's shared lock. A session there that cannot be read
-// is an error naming the file: the source is present but broken.
 func readMachineCache() (*fileSigner, error) {
 	dir := machineCacheDir()
 	if !machineCacheHolds(dir) {
@@ -76,7 +58,6 @@ func readMachineCache() (*fileSigner, error) {
 	return readMachineCacheHeld(dir)
 }
 
-// readMachineCacheHeld is readMachineCache's read of dir, by a caller already holding its lock.
 func readMachineCacheHeld(dir string) (*fileSigner, error) {
 	if !machineCacheHolds(dir) {
 		return nil, nil
@@ -92,11 +73,6 @@ func readMachineCacheHeld(dir string) (*fileSigner, error) {
 	return &fileSigner{key: key, enrollmentID: id, register: machineReregister}, nil
 }
 
-// readMachineCacheNow is readMachineCache for heldSigner, which must not wait: it takes the
-// cache's shared lock only where no writer holds it. A registration that holds the exclusive lock
-// across its token trade and enrollment (registerMachine) makes the cache hold nothing now, a
-// sourceAbsent, rather than a wait for that registration. Its signer never trades a machine
-// identity again: a lapsed session names the machine's session and agent-secrets self as its cure.
 func readMachineCacheNow() (*fileSigner, error) {
 	dir := machineCacheDir()
 	if !machineCacheHolds(dir) {
@@ -123,14 +99,6 @@ func readMachineCacheNow() (*fileSigner, error) {
 	return signer, nil
 }
 
-// registerMachine is this machine's session made under the machine cache's exclusive lock, held
-// from its read of the cache to its write. A session the cache holds whose enrollment is not
-// stale — any where stale is "", the first registration, and one another process registered in
-// the meantime where it is not — is the answer, and nothing is traded. Otherwise the identity
-// machineSource finds is traded, and a key made for this registration alone is registered under
-// the credential that trade mints and kept in the cache. It answers a sourceAbsent where the
-// machine proves no identity, and refuses, before anything is traded, a machine whose session
-// would have nowhere to be kept, since every command would then trade and enroll again.
 func registerMachine(ctx context.Context, stale string) (*fileSigner, error) {
 	dir := machineCacheDir()
 	if dir == "" {
@@ -176,9 +144,6 @@ func registerMachine(ctx context.Context, stale string) (*fileSigner, error) {
 	return &fileSigner{key: key, enrollmentID: id, register: machineReregister}, nil
 }
 
-// machineReregister is fileSigner.register for the machine's own session, which the broker said
-// is not live as stale: registerMachine's session, made again under a fresh key unless another
-// process of this machine already did.
 func machineReregister(ctx context.Context, stale string) (*ecdsa.PrivateKey, string, error) {
 	signer, err := registerMachine(ctx, stale)
 	if errors.Is(err, errSourceAbsent) {
@@ -190,9 +155,6 @@ func machineReregister(ctx context.Context, stale string) (*ecdsa.PrivateKey, st
 	return signer.key, signer.enrollmentID, nil
 }
 
-// writeMachineCache keeps key and enrollmentID as the machine's session in dir, each file written
-// whole (writeFileAtomic) in mode 0600 in a 0700 directory, by a caller holding the cache's
-// exclusive lock.
 func writeMachineCache(dir string, key *ecdsa.PrivateKey, enrollmentID string) error {
 	pemBytes, err := encodeKeyPEM(key)
 	if err != nil {
@@ -207,7 +169,6 @@ func writeMachineCache(dir string, key *ecdsa.PrivateKey, enrollmentID string) e
 	return nil
 }
 
-// ensureMachineCacheDir makes dir, and holds it to this user alone whether it made it or not.
 func ensureMachineCacheDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("make %s: %w", machineCacheName, redact.File(err))
@@ -224,9 +185,6 @@ func lockMachineCache(dir string, exclusive, wait bool) (func(), error) {
 	return lockFile(filepath.Join(dir, machineCacheLock), exclusive, wait)
 }
 
-// registerMachineSession trades identity, this machine's own, for a launcher credential,
-// registers key under it as this machine's session, and keeps the two in the machine cache dir,
-// whose exclusive lock the caller holds.
 func registerMachineSession(ctx context.Context, dir string, identity cipherclient.Source, key *ecdsa.PrivateKey) (string, error) {
 	base := brokerBaseURL()
 	if base.Empty() {
@@ -261,14 +219,6 @@ func registerMachineSession(ctx context.Context, dir string, identity cipherclie
 	return enrollmentID, nil
 }
 
-// checkGoogleAudience refuses a Google exchange audience other than the one this machine kept from
-// its broker at base (googleAudienceFile, keepGoogleAudience), and passes any audience where none
-// is kept or there is no machine cache directory. The broker's GET /v1/settings is
-// unauthenticated, and its answer chooses the audience of the identity token this machine mints
-// and hands over, so a broker that later names another audience — a wrong AGENT_SECRETS_URL, a
-// broker someone else now answers for — is refused before any token is minted for someone else's
-// service. It writes nothing: a machine with no identity of its own mints nothing, so it keeps no
-// audience, and a later audience or broker still gets the chain's no-source refusal.
 func checkGoogleAudience(base cipheraddr.Address, audience string) error {
 	dir := machineCacheDir()
 	if dir == "" {
@@ -284,9 +234,6 @@ func checkGoogleAudience(base cipheraddr.Address, audience string) error {
 	return sameGoogleAudience(base, audience, kept)
 }
 
-// keepGoogleAudience keeps audience as the one this machine's identity tokens are minted for,
-// once machineSource has found an identity to mint one and before anything is minted, unless an
-// audience is kept already, and refuses it where another writer kept a different one first.
 func keepGoogleAudience(base cipheraddr.Address, audience string) error {
 	dir := machineCacheDir()
 	if dir == "" {
@@ -302,9 +249,6 @@ func keepGoogleAudience(base cipheraddr.Address, audience string) error {
 	return sameGoogleAudience(base, audience, kept)
 }
 
-// sameGoogleAudience is the refusal of audience, which the broker at base names, where this
-// machine kept another one (machineCacheAudienceFile). Both audiences are text a broker's settings
-// answer wrote, so it prints them as base lets that text print (cipheraddr.Address.Words).
 func sameGoogleAudience(base cipheraddr.Address, audience, kept string) error {
 	if kept != audience {
 		return fmt.Errorf("the broker at %s names %s as its Google exchange audience, and this machine first read %s there (kept in %s): a broker's audience does not change, so this machine mints no identity token for another one. If the broker's audience did change, remove %s and run the command again",
@@ -313,11 +257,6 @@ func sameGoogleAudience(base cipheraddr.Address, audience, kept string) error {
 	return nil
 }
 
-// keepFirst writes value to path unless a file is already there, and answers what path holds.
-// Writers take the exclusive flock of path's own lock file (path + ".lock") in turn, so the first
-// of two at once writes and the second reads what it wrote; the write renames a finished file into
-// place, so a reader that holds no lock sees the whole value or none. It takes no hard link, so a
-// file system without them keeps a value as well.
 func keepFirst(path, value string) (string, error) {
 	unlock, err := lockFile(path+".lock", true, true)
 	if err != nil {
@@ -337,15 +276,6 @@ func keepFirst(path, value string) (string, error) {
 	return value, nil
 }
 
-// migrateKeyDirMachineSession moves a machine session a client before #4143 kept in the key
-// directory, marked machineSessionMarker, into the machine cache, under the cache's exclusive
-// lock: into an empty cache by rename, or by copy and remove where the two are on different file
-// systems; where the cache already holds a session, the key directory's is removed and the
-// cache's kept. The marker goes last, so a move cut short is finished by the next command, and a
-// second command that waited on the lock finds no marker and moves nothing. A key directory with
-// no marker is a launcher's, and nothing here touches it. Both directories hold a key.pem, so a
-// refusal names them by keyDirName and machineCacheName, with the system's reason alone
-// (redact.File).
 func migrateKeyDirMachineSession(keyDir string) error {
 	marker := filepath.Join(keyDir, machineSessionMarker)
 	if !exists(marker) {
@@ -388,7 +318,6 @@ func migrateKeyDirMachineSession(keyDir string) error {
 	return nil
 }
 
-// moveFile moves src to dst in mode 0600: a rename, else a whole copy and the source removed.
 func moveFile(src, dst string) error {
 	if err := os.Rename(src, dst); err == nil {
 		return os.Chmod(dst, 0o600)

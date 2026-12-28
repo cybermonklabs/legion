@@ -31,8 +31,7 @@ func githubUseViewAt(t *testing.T, view, statement, at string) (string, int) {
 	return statement, reads
 }
 
-func TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFirst(t *testing.T) {
-	store := migratedStore(t)
+func githubRefusedHourlyUsesOneInstant(t *testing.T, store *telemetrytest.Store) {
 	boundary := store.Query(t, telemetrytest.Admin, "SELECT toString(toStartOfHour(now('UTC')))")
 	b, err := time.ParseInLocation(time.DateTime, boundary, time.UTC)
 	if err != nil {
@@ -78,6 +77,13 @@ func TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFi
 		}
 	}
 	admin := store.Client(telemetrytest.Admin)
+	defer func() {
+		for _, view := range []string{"github_use_hourly", "github_refused_hourly"} {
+			if err := admin.Exec(t.Context(), views[view]); err != nil {
+				t.Errorf("put events.%s back: %v", view, err)
+			}
+		}
+	}()
 	install := func(view, at string) {
 		t.Helper()
 		statement, reads := githubUseViewAt(t, view, views[view], at)
@@ -115,10 +121,5 @@ func TestGithubRefusedHourlyGivesTheRowsOfOneInstantWhicheverViewReadsTheClockFi
 			continue
 		}
 		t.Logf("%s, %s and %s: events.github_refused_hourly gives the rows of one instant:\n%s", order.name, order.useAt, order.refusedAt, apart)
-	}
-	for _, view := range []string{"github_use_hourly", "github_refused_hourly"} {
-		if err := admin.Exec(t.Context(), views[view]); err != nil {
-			t.Fatalf("put events.%s back: %v", view, err)
-		}
 	}
 }

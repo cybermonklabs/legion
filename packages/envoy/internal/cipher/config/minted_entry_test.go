@@ -10,17 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
-// TestAPrivateUpstreamSettingIsRefusedUnlessEachEntryIsOne: BROKER_PROXY_PRIVATE_UPSTREAM is
-// whitespace-separated <host>=<url> entries, each read as that host and that URL in the order
-// written, and unset is none. A host named twice, the setting with no profiles file, an entry not
-// of that form, a host that is not one lower-case host name, and a URL that does not parse, is not
-// http or https, names no host or a port outside 1 to 65535, carries a user, a path, a query or a
-// fragment, or names a host every dial of the proxy refuses (localhost, a name under .localhost, a
-// loopback, link-local, unspecified or multicast address, a cloud metadata server's IPv6 address,
-// an IPv6 form carrying one) each refuse the start, naming the setting and the fault. No refusal
-// quotes the URL's user, path, query or fragment, where a credential can sit. A loopback URL that
-// BROKER_AIRLOCK_TEST_DIAL_ALLOW names with its port, the local stack's stand-in of Dispatch, is
-// read.
 // If this test fails because it is brittle, delete it.
 func TestAPrivateUpstreamSettingIsRefusedUnlessEachEntryIsOne(t *testing.T) {
 	const setting = "BROKER_PROXY_PRIVATE_UPSTREAM"
@@ -29,7 +18,7 @@ func TestAPrivateUpstreamSettingIsRefusedUnlessEachEntryIsOne(t *testing.T) {
 	}
 	for _, row := range []struct {
 		value, dialAllow string
-		want             []string // host=URL, in order
+		want             []string
 	}{
 		{"dispatch.test=http://dispatch.dispatch.svc.cluster.local:8766", "", []string{"dispatch.test=http://dispatch.dispatch.svc.cluster.local:8766"}},
 		{" dispatch.test=https://10.0.0.5/ ", "", []string{"dispatch.test=https://10.0.0.5/"}},
@@ -105,9 +94,6 @@ func TestAPrivateUpstreamSettingIsRefusedUnlessEachEntryIsOne(t *testing.T) {
 	}
 }
 
-// mintedEntry is the inline binding of a dpop block named name (policy.ProxyBlock's binding):
-// bound to dispatch.test alone, carried in Authorization alone, with an allow list. Each call
-// answers a rule of its own, so a row that spoils one spoils no other.
 func mintedEntry(name string) proxyrules.Binding {
 	return proxyrules.Binding{Name: name, Way: proxyrules.WayDPoP, Inline: &proxyrules.Kind{
 		Hosts: []string{"dispatch.test"}, Headers: []string{"Authorization"}, Ways: []string{proxyrules.WayDPoP},
@@ -115,8 +101,6 @@ func mintedEntry(name string) proxyrules.Binding {
 	}}
 }
 
-// plainRules is the rules of a file of one kind, plain on api.example.com, that one stored name is
-// behind, and no dpop block.
 func plainRules() proxyrules.Rules {
 	return proxyrules.Rules{
 		Kinds: []proxyrules.Kind{{Name: "plain", Hosts: []string{"api.example.com"}, Ways: []string{proxyrules.WaySwap}}},
@@ -124,13 +108,11 @@ func plainRules() proxyrules.Rules {
 	}
 }
 
-// dispatchUpstream is BROKER_PROXY_PRIVATE_UPSTREAM=dispatch.test=http://dispatch.dispatch.svc.cluster.local:8766.
 func dispatchUpstream(t *testing.T) PrivateUpstream {
 	t.Helper()
 	return upstreamsOf(t, "dispatch.test=http://dispatch.dispatch.svc.cluster.local:8766")[0]
 }
 
-// upstreamsOf is the private destinations value names.
 func upstreamsOf(t *testing.T, value string) []PrivateUpstream {
 	t.Helper()
 	upstreams, err := ParsePrivateUpstreams(value)
@@ -140,22 +122,6 @@ func upstreamsOf(t *testing.T, value string) []PrivateUpstream {
 	return upstreams
 }
 
-// TestEveryDPoPEntryIsHeldToItsOwnDestinationsHost: every dpop block - each a capability the
-// broker mints and holds, so a token minted for its grant goes to every host it binds, and each an
-// inline binding of way dpop in the file's rules - binds one exact host and no "*." name, has a
-// non-empty allow list none of whose entries is every path, is carried in Authorization alone (no
-// headers is the default, Authorization), and binds a private destination's host, so the token
-// goes to that service's own address and nowhere a name resolves to; no kind binds that host
-// (proxyrules.HostBound, so a kind of a "*." host over it counts, as does one of the host itself);
-// every destination needs a dpop block to bind its host; and dpop blocks need a destination. Two
-// dpop blocks may share one destination's host, each its own capability, two destinations each
-// take the blocks of their own host, and a kind of other hosts sits beside them. MintedEntryRules,
-// the part the profiles file alone decides, refuses the shape faults with no destination given;
-// with no destination and no dpop block, any rules are taken.
-// Each row whose refusal names the block's kind expects text that runs past the kind's word: a
-// block's kind is written `"kind": "dpop"` (policy.ProxyBlockKindDPoP), never the airlock way its
-// binding takes (proxyrules.WayDPoP), and a refusal that took its word from the way, once the way's
-// string moved, would name a longer word that a text stopping at `dpop` would still match.
 // If this test fails because it is brittle, delete it.
 func TestEveryDPoPEntryIsHeldToItsOwnDestinationsHost(t *testing.T) {
 	upstream := []PrivateUpstream{dispatchUpstream(t)}
@@ -190,7 +156,7 @@ func TestEveryDPoPEntryIsHeldToItsOwnDestinationsHost(t *testing.T) {
 	}
 	for _, c := range []struct {
 		name, says string
-		shape      bool // the profiles file alone decides it, so MintedEntryRules refuses it too
+		shape      bool
 		upstreams  []PrivateUpstream
 		spoil      func(*proxyrules.Rules)
 	}{
@@ -237,12 +203,6 @@ func TestEveryDPoPEntryIsHeldToItsOwnDestinationsHost(t *testing.T) {
 	}
 }
 
-// TestTheMintedEntryDigestCoversTheProfileAndTheDestination: a minted grant records the digest of
-// the dpop block it was made under and the private destination its token goes to, so a broker of
-// another block or destination on the same database serves none of its grants. The digest is 64
-// hex digits; it moves with the block's own digest, with the destination's scheme and with its
-// host; and it is "" for a block the profiles hold no digest of or a broker with no destination,
-// which serves no minted grant.
 func TestTheMintedEntryDigestCoversTheProfileAndTheDestination(t *testing.T) {
 	upstream := dispatchUpstream(t)
 	digest := MintedEntryDigest("profile-digest-a", upstream)

@@ -337,7 +337,7 @@ test("a bare address of an ask's part that writes the ask's id short reads nothi
   const view = body(`See ${address} first.`, client);
   try {
     await waitFor(() =>
-      expect(client.getQueryState(["references", "to", address])?.status).toBe("success")
+      expect(client.getQueryState(["references", "to", address, "node"])?.status).toBe("success")
     );
     await waitFor(() => expect(view.container.textContent).toBe("See CORE-1 · question first."));
     expect(api.getAsk).not.toHaveBeenCalledWith(short);
@@ -354,7 +354,12 @@ test("a #id reads as its question's own words, and an address of the same ask as
       questions: [{ ask: ASK_ID, block_id: "q2", reference: ASK }],
     })
   );
-  const source: TextSource = { id: MESSAGE_ID, issue: "CORE-1", kind: "message" };
+  const source: TextSource = {
+    document: "artifact-spec",
+    id: MESSAGE_ID,
+    issue: "CORE-1",
+    kind: "message",
+  };
   const citation = "CORE-1 · question by Release planner";
   const view = body(`Settle #q2 first, as ${ASK} asks.`, freshClient(), source);
   try {

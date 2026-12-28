@@ -24,7 +24,6 @@ import (
 )
 
 func TestAGitReadThatOutlivesItsBoundIsStoppedWithWhatItStarted(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process.
 	for _, tc := range []struct {
 		name, refused string
 		read          func(context.Context) error
@@ -64,7 +63,6 @@ func TestAGitReadThatOutlivesItsBoundIsStoppedWithWhatItStarted(t *testing.T) {
 }
 
 func TestAGitReadCutShortByWhatItStartedIsRefused(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it sets the package variable procgroup.WaitDelayBound.
 	previous := procgroup.WaitDelayBound
 	procgroup.WaitDelayBound = 100 * time.Millisecond
 	t.Cleanup(func() { procgroup.WaitDelayBound = previous })
@@ -262,7 +260,6 @@ func TestGhChildGitReadsNoConfigurationOfTheCallers(t *testing.T) {
 }
 
 func TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn(t *testing.T) {
-	// Not parallel: it changes the whole process's working directory.
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on this machine")
 	}
@@ -351,7 +348,6 @@ func TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn(t *testing.T) {
 }
 
 func TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("no git on this machine")
 	}
@@ -533,7 +529,6 @@ func TestGhChildGitRecursesIntoNoSubmodule(t *testing.T) {
 }
 
 func TestGhRepoGitConfigRefusalSeesWhatALaterGitReads(t *testing.T) {
-	// Not parallel: it changes the whole process's working directory.
 	git, err := exec.LookPath("git")
 	if err != nil {
 		t.Skip("no git on this machine")

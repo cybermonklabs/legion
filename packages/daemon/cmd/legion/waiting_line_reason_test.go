@@ -19,7 +19,6 @@ func waitingMember(key string, place, length int, part, reason string) api.Issue
 }
 
 func TestWaitingLineReasonIsPrintedUnderTheAdmissionCounts(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	returned := "Its work came back at 2026-11-10T15:11:32Z. It is 1st of 1 issue whose work came back, " +
 		"and it takes the free slots before the issues that have not started."
 	queued := "It has not started. It is %s of 2 issues that have not started, in Dispatch's delivery rank, " +

@@ -7,12 +7,6 @@ import (
 	"time"
 )
 
-// TestAWrongKeyIsRefusedBeforeALookupsError: a lookup that answers its enrolled thumbprint with
-// an error, as the broker's does for a person's pod its roster refuses, has the proof's key
-// compared first. A proof by any other key is ErrInvalid and never sees the error, so a caller who
-// holds only an enrollment id draws neither the error's answer nor its log line. The enrolled key
-// gets the error. A lookup that answers no thumbprint with its error, as a store that cannot
-// answer does, gives that error whatever the key, and so does the launcher hook.
 func TestAWrongKeyIsRefusedBeforeALookupsError(t *testing.T) {
 	enrolled, err := NewKey()
 	if err != nil {
@@ -43,8 +37,11 @@ func TestAWrongKeyIsRefusedBeforeALookupsError(t *testing.T) {
 		{"a launcher credential, another key", tp, "other", true, ErrInvalid, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			lookup := func(context.Context, string) (string, bool, error) { return row.answerTP, false, refused }
-			v := &Verifier{Skew: time.Minute, Lookup: lookup, LookupLauncher: lookup,
+			lookup := func(context.Context, string) (Enrollment, bool, error) {
+				return Enrollment{Thumbprint: row.answerTP}, false, refused
+			}
+			lookupLauncher := func(context.Context, string) (string, bool, error) { return row.answerTP, false, refused }
+			v := &Verifier{Skew: time.Minute, Lookup: lookup, LookupLauncher: lookupLauncher,
 				Replay: func(context.Context, string, time.Time) (bool, error) { return true, nil }}
 			key := enrolled
 			if row.key == "other" {

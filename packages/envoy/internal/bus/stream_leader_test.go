@@ -32,7 +32,7 @@ func TestEnsureKeyValueCreatesAThreeCopyBucketWhoseFirstElectionIsSlow(t *testin
 		t.Fatalf("open JetStream: %v", err)
 	}
 	const bucket = "envoy_create_test"
-	kv, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+	kv, err := EnsureKeyValue(t.Context(), conn, deadlineHandles(t, conn, js), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("ensure a three-copy bucket: %v", err)
 	}
@@ -121,7 +121,8 @@ func TestAStartThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *testing.T) {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
 	raiseAsAnotherProgram(t, wait, js, bucket)
-	kv, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
+	startJS := deadlineHandles(t, conn, js)
+	kv, err := EnsureKeyValue(wait, conn, startJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("a start that finds the raised bucket: %v", err)
 	}
@@ -143,7 +144,8 @@ func TestAStartAtOneCopyThatFindsAJustRaisedBucketAnswersOnceItHasALeader(t *tes
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
 	raiseAsAnotherProgram(t, wait, js, bucket)
-	kv, err := EnsureKeyValue(wait, conn, js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
+	startJS := deadlineHandles(t, conn, js)
+	kv, err := EnsureKeyValue(wait, conn, startJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
 	if err != nil {
 		t.Fatalf("a start at one copy that finds the raised bucket: %v", err)
 	}
@@ -229,7 +231,8 @@ func TestAStartAtOneCopyWhoseCreateMeetsAnotherStartsCreateAnswersOnceItHasALead
 		}
 		return listed, slices.Contains(listed, "KV_"+bucket)
 	})
-	kv, err := EnsureKeyValue(wait, conn, &missingOnceJetStream{JetStreamContext: js}, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
+	startJS := deadlineHandles(t, conn, js)
+	kv, err := EnsureKeyValue(wait, conn, &missingOnceJetStream{JetStreamContext: startJS}, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
 	if err != nil {
 		t.Fatalf("a start at one copy whose create met another start's: %v", err)
 	}
@@ -336,7 +339,7 @@ func TestAStartWhoseCreateIsAnsweredWithNoLeaderReadsTheStreamUntilItHasOne(t *t
 	t.Parallel()
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
 	script := &scriptedCreate{}
-	if _, err := ensureStreamWithConfig(rowWait(t), slog.Default(), script, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(rowWait(t), slog.Default(), script, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create was answered with no leader: %v", err)
 	}
 	script.mu.Lock()
@@ -351,7 +354,6 @@ func TestAStartWhoseCreateIsAnsweredWithNoLeaderReadsTheStreamUntilItHasOne(t *t
 
 func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testing.T) {
 	t.Parallel()
-	// Keep a meta quorum available while taking the three-copy stream's own quorum down.
 	cluster := testnats.StartCluster(t, 5)
 	desired := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
 	deployed := desired
@@ -362,8 +364,6 @@ func TestAReconnectRunThatFindsTheStreamWithNoLeaderRunsTheHooksAfterIt(t *testi
 		t.Fatalf("the surviving copy reported a serving leader: %+v", held.Info.Cluster)
 	}
 
-	// Connect directly to the surviving copy without running a startup reconcile, then
-	// run the same ensure hook that an owning client registers for reconnects.
 	client := connectForStreamRead(t, cluster.Servers[held.Kept].URL(), WithReplicas(3))
 	client.streamConfig = &desired
 	client.AddReconnectHook(client.ensureStreamOn)

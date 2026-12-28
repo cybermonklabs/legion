@@ -196,15 +196,34 @@ func TestTheCacheHoldsNoToken(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
 func TestRealGhRevalidatesARepeatedReadAndServesTheStoredAnswer(t *testing.T) {
 	t.Parallel()
-	candidates, _ := realGHCandidates()
+	var candidates []string
+	if tool := os.Getenv("LEGION_TEST_GH"); tool != "" {
+		candidates = []string{tool}
+	} else {
+		if os.Getenv("TEST_SRCDIR") != "" {
+			t.Fatal("Bazel must declare gh in the test's tools; LEGION_TEST_GH is unset")
+		}
+		candidates, _ = realGHCandidates()
+	}
 	if len(candidates) == 0 {
 		t.Skip("no real gh installed; stand-in cache table still runs")
 	}
 	env, proxy := ghRelayRig(t)
-	env["LEGION_GH_PATH"] = candidates[0]
+	found := false
+	for _, candidate := range candidates {
+		env["LEGION_GH_PATH"] = candidate
+		if probe := ghRelayRun(t, env, "--help"); probe.code != 0 {
+			t.Logf("cannot use GitHub CLI %s in the relay fixture: %s", candidate, probe.stderr)
+			continue
+		}
+		found = true
+		break
+	}
+	if !found {
+		t.Fatal("no GitHub CLI candidate can run in the relay fixture")
+	}
 	proxy.relayReplies("api.github.com", "GET", "/repos/acme/widgets/commits/main", ghRelayOK())
 	var first string
 	var lines []map[string]any

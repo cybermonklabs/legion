@@ -39,11 +39,9 @@ type outboxPlanCapture struct {
 	rows             int
 	relations        []outboxRelationCount
 	instrumentFailed bool
-	// singleProject is a capture of a single-project production profile; growth is how many
-	// times the profile's outbox it holds, and grown the same cases at ten times (clause 3).
-	singleProject bool
-	growth        int
-	grown         *outboxPlanCapture
+	singleProject    bool
+	growth           int
+	grown            *outboxPlanCapture
 }
 
 type outboxPlanChoice uint8
@@ -93,10 +91,6 @@ func requireOutboxStatement(t *testing.T, name string, statement *pgplan.Stateme
 		if measured.Form == pgplan.Custom {
 			choice, noBitmap = policy.custom, policy.noBitmapCustom
 		}
-		// On a single-project fixture the project-index, no-bitmap and per-scan bound
-		// clauses give way to clause 3 (reads stay flat when the project's outbox grows
-		// tenfold); only the multi-project fixture keeps every clause as written
-		// (verification v7, clause 3).
 		if !policy.singleProject {
 			single := *statement
 			single.Measured = []pgplan.Measurement{measured}
@@ -139,9 +133,6 @@ func requireOutboxStatement(t *testing.T, name string, statement *pgplan.Stateme
 	}
 }
 
-// The lane listing returns every row of its project. A single-project database can scan the
-// table, but no outbox row may be filtered out. With several projects, its project-keyed index
-// and a lossless scan keep rows of the other projects out.
 func requireLaneListingScope(t *testing.T, name string, measured pgplan.Measurement, singleProject bool) {
 	t.Helper()
 	physical := 0
@@ -165,9 +156,6 @@ func requireLaneListingScope(t *testing.T, name string, measured pgplan.Measurem
 	}
 }
 
-// requireFlatGrowth compares outbox reads beyond outbox-derived answers; for HolderClaims those
-// are the starts CTE's rows, not the unrelated claims returned by the statement. The lane listing
-// has its own scope check.
 func requireFlatGrowth(t *testing.T, name string, i int, base, grown *pgplan.Statement, policy outboxStatementPlan, baseRows, grownRows int) {
 	t.Helper()
 	if policy.laneListing {
@@ -190,7 +178,6 @@ func requireFlatGrowth(t *testing.T, name string, i int, base, grown *pgplan.Sta
 	}
 }
 
-// measuredForm is statement's measurement in form.
 func measuredForm(statement *pgplan.Statement, form pgplan.Form) (pgplan.Measurement, bool) {
 	for _, measured := range statement.Measured {
 		if measured.Form == form {
@@ -200,7 +187,6 @@ func measuredForm(statement *pgplan.Statement, form pgplan.Form) (pgplan.Measure
 	return pgplan.Measurement{}, false
 }
 
-// returnedRows is the rows an analyzed plan's root returned, over its loops.
 func returnedRows(t *testing.T, plan json.RawMessage) int64 {
 	t.Helper()
 	nodes := pgplan.Nodes(t, plan)
@@ -230,8 +216,8 @@ func returnedOutboxRows(t *testing.T, name string, plan json.RawMessage) int64 {
 	return 0
 }
 
-func measureProjectOutboxStatements(t *testing.T) {
-	t.Helper()
+func TestOutboxProjectReadsUseTheProjectIndex(t *testing.T) {
+	t.Parallel()
 	capture := captureProjectOutboxStatements(t)
 	if len(capture.cases) != 19 {
 		t.Fatalf("captured %d outbox cases, want 19", len(capture.cases))
@@ -277,9 +263,6 @@ func measureProjectOutboxStatements(t *testing.T) {
 	t.Logf("fixture total outbox rows: %d", capture.rows)
 }
 
-// captureProjectOutboxStatements captures every case on the shared fixture. On a single-project
-// production profile it captures them again with the project's outbox ten times as large
-// (outboxPlanCapture.grown), for clause 3 of c-outbox-index-plan.
 func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	t.Helper()
 	capture := captureProjectOutboxStatementsAt(t, 1)
@@ -292,8 +275,6 @@ func captureProjectOutboxStatements(t *testing.T) *outboxPlanCapture {
 	return capture
 }
 
-// captureProjectOutboxStatementsAt builds the fixture with growth times the profile's outbox rows
-// (the same generator over the same issues, so each issue's rows grow) and captures every case.
 func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCapture {
 	t.Helper()
 	t.Logf("building the shared outbox fixture at %dx", growth)
@@ -387,7 +368,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		}
 	}
 	if _, err := seed.Exec(ctx, `analyze outbox; analyze slots; analyze issues; analyze claims; analyze project_pauses;
-		analyze pod_resumes; analyze pending_task_deliveries; analyze issue_releases`); err != nil {
+		analyze pending_task_deliveries`); err != nil {
 		seed.Close()
 		t.Fatal(err)
 	}
@@ -397,7 +378,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		t.Fatal(err)
 	}
 	capture := &outboxPlanCapture{version: version, fixtureSource: fixtureSource, rows: n + 3, singleProject: profile != nil, growth: growth}
-	for _, relation := range []string{"outbox", "issues", "slots", "claims", "project_pauses", "pod_resumes", "pending_task_deliveries", "issue_releases"} {
+	for _, relation := range []string{"outbox", "issues", "slots", "claims", "project_pauses", "pending_task_deliveries"} {
 		var count int64
 		if err := seed.QueryRow(ctx, "select count(*) from "+pgx.Identifier{relation}.Sanitize()).Scan(&count); err != nil {
 			seed.Close()
@@ -416,9 +397,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			(select count(*) from outbox where split_part(issue, '-', 1) <> $1) +
 			(select count(*) from issues where project <> $1) +
 			(select count(*) from claims where project <> lower($1)) +
-			(select count(*) from pod_resumes where project <> lower($1)) +
-			(select count(*) from project_pauses where project <> $1) +
-			(select count(*) from issue_releases where project <> lower($1))`, projectKey).Scan(&outside)
+			(select count(*) from project_pauses where project <> $1)`, projectKey).Scan(&outside)
 		if err != nil || outside != 0 {
 			seed.Close()
 			t.Fatalf("fixture has %d rows outside %s: %v", outside, projectKey, err)
@@ -428,7 +407,6 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 			seed.Close()
 			t.Fatal(err)
 		}
-		// The two seeded starts have no matching claim; each adds one start-only result.
 		expectedHolders = heldClaims + 2
 		t.Logf("fixture project=%s outbox=%d outside_project=%d slotted_claims=%d expected_holders=%d",
 			projectKey, capture.rows, outside, heldClaims, expectedHolders)
@@ -533,7 +511,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 	for _, tc := range cases {
 		meter := pgplan.New(t, "outbox", openWrite)
 		witness := &pgplan.SourceWitness{Meter: meter}
-		st, err := store.OpenTraced(ctx, fixtureDSN, witness)
+		st, err := store.OpenGated(ctx, fixtureDSN, pg.Gate{}, witness)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -547,7 +525,7 @@ func captureProjectOutboxStatementsAt(t *testing.T, growth int) *outboxPlanCaptu
 		}
 		method, _, _ := strings.Cut(tc.name, "/")
 		caller := "record.(*Postgres)." + method
-		if method == "HeldTodoWake" { // a package function of record, not a store method
+		if method == "HeldTodoWake" {
 			caller = "record." + method
 		}
 		witness.Require(t, caller, oracle)

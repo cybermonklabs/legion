@@ -11,25 +11,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword/onepasswordtest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// testVault is the vault the store tests read: an id of 1Password's form, and no real vault's.
 const testVault = "vault0000000000000000000aa"
 
-// testPrefix is the title prefix the store tests list under.
 const testPrefix = "cipher-"
 
-// owned is the tags of a secret a person owns at the agent tier.
 func owned() map[string]string {
 	return map[string]string{"owner": "ada@example.com", "tier": "agent"}
 }
 
-// recordingClient is a Client that records the ids of each Get it passes on.
 type recordingClient struct {
 	onepassword.Client
 	mu    sync.Mutex
@@ -51,21 +47,18 @@ func (c *recordingClient) Get(ctx context.Context, ids ...string) ([]onepassword
 	return c.Client.Get(ctx, ids...)
 }
 
-// since is the Lists and the Gets' ids c has passed on after the counts lists and gets.
 func (c *recordingClient) since(lists, gets int) (int, [][]string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.lists - lists, slices.Clone(c.gets[gets:])
 }
 
-// mark is c's counts now, for since.
 func (c *recordingClient) mark() (int, int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.lists, len(c.gets)
 }
 
-// list is store's List under testPrefix, failing t on an error, by ID.
 func list(t *testing.T, store secretstore.Store, opts secretstore.ReadOptions) map[string]secretstore.Listing {
 	t.Helper()
 	listings, err := store.List(context.Background(), testPrefix, opts)
@@ -82,10 +75,6 @@ func list(t *testing.T, store secretstore.Store, opts secretstore.ReadOptions) m
 	return byID
 }
 
-// TestAListReadsOnlyChangedItems: a List reads in full, in one Get, only the items under the
-// prefix whose UpdatedAt moved since the store last read them: the first List every one of them
-// and none outside the prefix, the next after one item changed that item alone, and one after no
-// change none.
 func TestAListReadsOnlyChangedItems(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
 	client := &recordingClient{Client: fake}
@@ -119,9 +108,6 @@ func TestAListReadsOnlyChangedItems(t *testing.T) {
 	}
 }
 
-// TestTwoActiveItemsOfOneTitleAreMarked: two active items of one title are one listing whose
-// Duplicates holds both items' sources, from List and from Describe alike; an archived item of the
-// same title is not among them.
 // If this test fails because it is brittle, delete it.
 func TestTwoActiveItemsOfOneTitleAreMarked(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
@@ -150,9 +136,6 @@ func TestTwoActiveItemsOfOneTitleAreMarked(t *testing.T) {
 	}
 }
 
-// TestAValueReadUsesTheKeptItem: a value read right after a List answers the kept item, with no
-// call; one once that List is older than the store trusts it for lists the vault again and reads
-// no item whose UpdatedAt has not moved; and one after the item changed reads that item.
 // If this test fails because it is brittle, delete it.
 func TestAValueReadUsesTheKeptItem(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
@@ -197,12 +180,6 @@ func TestAValueReadUsesTheKeptItem(t *testing.T) {
 	}
 }
 
-// TestADescribesReadIsWhatTheNextValueReadKeeps: a Describe that reads an item changed since the
-// store's last List merges it into that List as an active item, so a value read right after it
-// answers the new value from what the store keeps, with no call. The SDK's Get answers an item
-// with no State (Item.State), and so does the fake's: a store that merged a read only where it
-// names a State would leave the List's older UpdatedAt beside the kept item, and the value read
-// would list the vault again.
 func TestADescribesReadIsWhatTheNextValueReadKeeps(t *testing.T) {
 	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
 	fake := &onepasswordtest.Fake{Now: at.Now}
@@ -226,8 +203,6 @@ func TestADescribesReadIsWhatTheNextValueReadKeeps(t *testing.T) {
 	}
 }
 
-// A miss-path Describe uses the last List even past ReadLag. A fresh Describe still
-// sees a write immediately, and the next List makes it visible to the miss path too.
 func TestAMissPathDescribeAnswersTheLastListRegardlessOfAge(t *testing.T) {
 	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
 	fake := &onepasswordtest.Fake{Now: at.Now}
@@ -275,10 +250,6 @@ func TestAMissPathDescribeAnswersTheLastListRegardlessOfAge(t *testing.T) {
 	}
 }
 
-// TestATitleOutsideTheSlugRuleIsNeverServed: the prefix match is byte for byte, so a title that
-// differs from it only in case is not listed; a title under the prefix whose rest breaks the
-// policy's slug rule - capitals, a trailing space - is listed and refused as name-malformed; and
-// none of them is served as DEEL_API_KEY, whose reread answers absent.
 // If this test fails because it is brittle, delete it.
 func TestATitleOutsideTheSlugRuleIsNeverServed(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
@@ -308,18 +279,8 @@ func TestATitleOutsideTheSlugRuleIsNeverServed(t *testing.T) {
 	}
 }
 
-// oneSource is one secret's two sources: the one the store lists it by, and the one the policy
-// serves it by, which a grant stores.
 type oneSource struct{ listed, served string }
 
-// TestTheSourcesAreTheFormAGrantStores pins the sources the 1Password store lists its secrets by,
-// and the policy serves them by, to literal values written out here. A grant stores its source in
-// Postgres (request_secrets.source), so a source that moves ends every live grant of a 1Password
-// deployment that upgrades. Nothing here builds a source from the package's constants, which would
-// compare the code with itself. It holds a stored secret and a typed one (google-login, which the
-// policy loads with no profile and serves by a mint: source), on a load (List, Load) and on a
-// reread of the one secret (Describe, LoadOne). Every source must also be of the form a real
-// vault answers: an item id is 26 lowercase letters and digits, as a vault id is.
 // If this test fails because it is brittle, delete it.
 func TestTheSourcesAreTheFormAGrantStores(t *testing.T) {
 	fake := &onepasswordtest.Fake{}
@@ -390,12 +351,6 @@ func TestTheSourcesAreTheFormAGrantStores(t *testing.T) {
 	}
 }
 
-// TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything pins what Read's
-// documentation and the operator guide say about a service account deleted or refused: a store
-// that read the vault keeps answering its kept value, with no call to 1Password, for up to ReadLag
-// after that read, and only then asks the service and fails. So deleting the service account does
-// not stop a read at once; expiry of the kept copy ends it. Control: a store that holds nothing
-// asks the refusing service on its first read and fails at once.
 func TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything(t *testing.T) {
 	t.Parallel()
 	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
@@ -431,10 +386,6 @@ func TestAWarmStoreAnswersItsKeptValueWhileTheServiceRefusesEverything(t *testin
 	}
 }
 
-// TestADeletedSecretsTimeIsItsLastChangeBeforeTheArchive: 1Password records no time of an archive,
-// and archiving does not move an item's UpdatedAt (measured against the test vault), so a deleted
-// secret's Deleted and LastChanged are the item's last change before the archive, however long
-// after it the archive came: here an hour.
 func TestADeletedSecretsTimeIsItsLastChangeBeforeTheArchive(t *testing.T) {
 	at := clocktest.New(time.Date(2026, 11, 23, 9, 0, 0, 0, time.UTC))
 	fake := &onepasswordtest.Fake{Now: at.Now}

@@ -284,7 +284,9 @@ func (s *keptForgetStore) tellingFailed(row int64) bool {
 type keptClaimStore struct{ *store.Store }
 
 func (s keptClaimStore) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	return c, s.PutClaim(ctx, c)
+	over, err := s.PutClaim(ctx, c)
+	c.Over = over
+	return c, err
 }
 
 func (keptClaimStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
@@ -357,6 +359,10 @@ type keptGate struct {
 const keptBusyRefusal = "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."
 
 var keptBusy = &keptRefusal{reason: keptBusyRefusal, code: shimwire.CodeSessionBusy}
+
+func busyAnswer(prompt shimwire.Prompt) shimwire.Response {
+	return shimwire.Response{ID: prompt.ID, Command: shimwire.TypePrompt, Success: false, Error: keptBusyRefusal, Code: shimwire.CodeSessionBusy}
+}
 
 const keptSendBound = 5 * time.Second
 
@@ -531,6 +537,7 @@ type keptRun struct {
 	told                             map[string][]keptTelling
 	rowGen                           map[int64]uint64
 	refIssue                         map[string]string
+	decoded                          map[int64]record.OutboxPayload
 	sent                             map[string]bool
 	keys                             map[string]bool
 	applied                          map[string]bool
@@ -558,118 +565,24 @@ type keptRun struct {
 	spentLines                       keptSpentLines
 }
 
-// A person's decision on a tree nobody in it can hear reaches an architect of that tree exactly
-// once, whatever order the machinery runs in and whatever runs beside it. The test drives random
-// interleavings of the real parts — record.RelayParkedDecision for the keeping,
-// workflow.Engine.ParkedDecisionTask and EnqueueNaming for the naming, the outbox runner for the
-// delivery and the forget, the supervisor's machines for the architects, admit.Admission for the
-// hand-over of a child into a tree of its own, and intake.ApplyFact for the ready — over a real
-// PostgreSQL, and holds each run to the invariant after every step:
-//
-//   - no decision is told twice (a start task prompt or a published catch-up naming it again),
-//     save for a task the machine itself took back from its confirmation and sent again, which its
-//     architect may hear once more and no oftener (tell, held);
-//   - every catch-up telling names the generation its root stood at when the daemon decided to
-//     send it — read where its publish began, not once the publish returned, since the publish is
-//     network I/O outside every transaction and a re-admission landing inside it is followed by
-//     that generation's own catch-up (observe) — and every start-task telling reaches a root that
-//     has an architect to hear it: a start task names no generation, and it is held on its claim,
-//     unsent, while its root is parked, lingering or waiting for its slot (supervise's
-//     Deps.RootHears);
-//   - once the run quiesces — every injected failure off, every row drained, what held a member
-//     out of the line finished, each architect ready and its turns ended, and each architect whose
-//     catch-up a refusal or a denial finished undelivered while its root heard relaunched once,
-//     which is what ends such a refusal in life (relaunchAfterRefusal) — every decision kept has
-//     been told once to the architect it was owed to, and nothing is left kept anywhere.
-//
-// Owed to whom follows the decision's issue: a decision is owed to the architect of the tree its
-// issue stands in, and every time that issue moves into another tree while the decision is still
-// owed inside the tree it leaves — kept there, claimed or not, or named by the unconfirmed task
-// held on that tree's architect's claim (owedRefs) — the debt moves with it, and only the new
-// tree's architect pays it (owedTree, pays). An issue moves five ways here, each the real
-// machinery's: the linger's hand-over of a child with its run, its hand-over of a child that
-// carries none (one held at phase.Admitted by an issue Dispatch has not finished), a person's todo
-// that orphans a parked child of a tree nobody runs, the hand-over of the grandchild beside its
-// parent in either order, and admission's adoption of a queued root into a live tree
-// (adoptQueuedRoots), which makes that root a member and its decisions that tree's architect's.
-// A decision told before its issue moved was told to the architect that owed the person an answer
-// then, and that pays it: the move carries only what is still owed. A telling to an architect that
-// was owed nothing is no telling of any debt, and is reported with the debt it left unpaid.
-//
-// Each seed's operations are its own: the generator is the only source of choices, the machines'
-// timers are armed and never fire (stillClock, whose Now is the wall clock), and every wait is
-// for a goroutine the step started. A run whose steps all ran one at a time replays exactly from
-// its seed; the two steps that run rows beside each other — raceRow, which holds one catch-up's
-// publish open while one other operation runs, and runTogether, which runs several claimed rows at
-// once on lanes of their own — are ordered by PostgreSQL and the Go scheduler as much as by the
-// seed, so a failure either reaches is reported with its seed and its whole trace and may need
-// more than one replay to come back.
-// LEGION_KEPT_PROPERTY_SEED runs one seed, LEGION_KEPT_PROPERTY_RUNS how many seeds and
-// LEGION_KEPT_PROPERTY_STEPS how many operations each drives.
-//
-// The operations a step chooses among are a person's decision on the root, on its child, on the
-// grandchild or on the queued root, the root's park (to backlog, or lingering after its close)
-// with the architect's suspend, its hand back to todo with no slot, its re-admission with the
-// start admission writes, the hand-over of its child with its run or without it, the hand-over of
-// the grandchild, a person's todo that orphans the parked child of a tree nobody runs, a person's
-// re-parenting of the queued root under a live tree, which admission adopts, the expiry of the
-// root's linger, which closes the tree for good and hands over what it still had in the workflow
-// (closeTree; each hand-over above is that same close, led by the member it names: closeTheTree),
-// one supervise or notice row of a driven tree that a lane could claim, run in no particular order
-// (finished, or its finish lost to a crash), several such rows run at once, one
-// catch-up run with its publish held open for another operation, an architect's agent coming up
-// on its launch, the ready fact the daemon's terminal hook then tells the workflow, its turn on
-// the task it holds, a turn the agent started on its own while a task nobody sent waits on the
-// claim, the send a turn of the agent's own confirmed and the agent then answered busy, which
-// takes that confirmation back (busyRefusalAfterAConfirmation), the shim's replayed refusal that
-// takes back a confirmation a foreign turn made (lateRefusalAfterAConfirmation), the death of the
-// process running a task's turn, which takes the task back for the relaunch (deathInTheTasksTurn),
-// the daemon's restart, the restart whose agent then answers get_state in a turn, the forget's
-// failure switched on and off, the runtime's refusal of every launch switched on and off, and the
-// listener switched between delivering, holding no session, refusing the delivery mode, not
-// confirming in time (the re-hold), denying the forward under its own NATS grant and failing to
-// forward at all.
-//
-// The close is the real one: the linger's expiry fact (intake.LingerExpired), whose
-// warnKeptDecisionsOfAClosedTree names every decision the tree still owes and whose hand-overs
-// the run then applies as Dispatch's labelled todos. It is the one writer of a hand-over row here,
-// as in production (workflow's lingerExpired, through handOver). Its log is read as far as the
-// invariant needs: a close must name every decision of its tree still owed, in a line of its own
-// (closeTheTree). What its tree_close rows then do — retiring each claim and running the tree's
-// cleanup through its lifecycle — is left to the tests of that machinery, so those rows are taken
-// off with the ones this run does not drive.
-//
-// The refused launch is what drives a claim through its launch budget
-// (supervise.Limits.LaunchFailures) into failed, which the run tells the workflow as the daemon's
-// terminal hook does (claimFailed), and from there through the start row's relaunch of a failed
-// claim and the catch-up the executor finishes because nobody will hold the architect's role again
-// (architectEnded). The denied forward finishes a catch-up undelivered as a refusal does; the
-// failed forward is none of the answers the executor classifies, so its row fails without
-// finishing and is retried: on its backoff in a lane, at once here (retryRow). Each run reports
-// how often each of these fired (keptCounts).
-//
-// Three the machinery has are left out. A newer decision on a reference already kept replaces its
-// row (Store.AddParkedDecision), so that reference is told twice by design and "told once per
-// reference" stops meaning anything; every decision here is made on a reference of its own. The
-// outbox's own parkDecision, which keeps the decision a spec-decision notice could not deliver,
-// reaches the same record.RelayParkedDecision this test calls directly, and adds only the notice
-// routing its own tests cover. The notice the executor cannot route (errNoticeUnroutable) needs a
-// record with no such issue, no tree or no recorded root, which the rest of the run reads as a
-// broken record rather than as a state the root can be in.
 func TestKeptDecisionsReachTheCurrentArchitectOnce(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_KEPT_PROPERTY_STEPS", keptPropertySteps)
+	var mu sync.Mutex
 	var all keptCounts
 	var seeds, failedSeeds int
 	var modeSeeds [keptModes]int
 	t.Run("seeds", func(t *testing.T) {
 		for _, seed := range keptPropertySeeds(t) {
 			t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
+				t.Parallel()
 				run := newKeptRun(t, seed, steps)
 				run.drive()
 				run.quiesce()
 				run.held()
 				run.report()
+				mu.Lock()
+				defer mu.Unlock()
 				all.add(run.counts)
 				seeds++
 				if run.counts.failedClaim > 0 {
@@ -749,6 +662,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		closeLog:   closeLog,
 		closed:     map[uint64]bool{},
 		rowGen:     map[int64]uint64{},
+		decoded:    map[int64]record.OutboxPayload{},
 		refIssue:   map[string]string{},
 		sent:       map[string]bool{},
 		keys:       map[string]bool{},
@@ -825,7 +739,7 @@ func (r *keptRun) restart() {
 		r.sup.stop()
 	}
 	answers := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
-	sup := newSupervisor(r.ctx, nil, "legion", "LEGION", r.stateDir, quietLogger())
+	sup := newSupervisor(r.ctx, r.claims.Store, "legion", "LEGION", r.stateDir, quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.claims, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
 		RootHears:      answers.rootHears,
@@ -944,7 +858,7 @@ func (r *keptRun) enabled() []func() {
 	if len(due) > 1 {
 		ops = append(ops, r.runTogether)
 	}
-	if len(r.keptCatchUps(due)) > 0 && len(r.raceOps(0)) > 0 {
+	if len(r.keptCatchUps(due)) > 0 && len(r.raceOps(0, due)) > 0 {
 		ops = append(ops, r.raceRow)
 	}
 	overs := r.handOvers()
@@ -1190,7 +1104,7 @@ func (r *keptRun) park() {
 	if !lingers {
 		r.closeTreeLifecycle(keptRoot)
 	}
-	r.enqueue(keptRoot, record.SuperviseRequest{Op: "suspend", Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
+	r.enqueue(keptRoot, record.SuperviseRequest{Op: "end_session", Tree: r.root.issue.Tree, Role: claim.RoleArchitect,
 		Generation: r.root.issue.Generation, Reason: "the tree left the workflow"})
 	r.tracef("park status=%s lingers=%t merge-ready-child=%t generation=%d suspend-row=%d", r.root.issue.Status, lingers,
 		mode == keptParkOverAMergeReadyChild, r.root.issue.Generation, r.lastRow())
@@ -1696,7 +1610,8 @@ func (r *keptRun) runTogether() {
 }
 
 func (r *keptRun) raceRow() {
-	catchUps := r.keptCatchUps(r.claimable())
+	due := r.claimable()
+	catchUps := r.keptCatchUps(due)
 	pick := r.soughtRace(catchUps)
 	if pick < 0 {
 		pick = r.rng.IntN(len(catchUps))
@@ -1706,7 +1621,7 @@ func (r *keptRun) raceRow() {
 	if err != nil {
 		r.fatalf("decode outbox row %d: %v", row.ID, err)
 	}
-	ops := r.raceOps(row.ID)
+	ops := r.raceOps(row.ID, due)
 	if len(ops) == 0 {
 		r.fatalf("no operation to interleave with the publish of outbox row %d", row.ID)
 	}
@@ -1772,7 +1687,7 @@ type keptRaceOp struct {
 	over   keptHandOver
 }
 
-func (r *keptRun) raceOps(publishing int64) []keptRaceOp {
+func (r *keptRun) raceOps(publishing int64, due []record.OutboxRow) []keptRaceOp {
 	var ops []keptRaceOp
 	for _, tree := range r.roots {
 		key, launch, told := r.readyFactEnabled(tree)
@@ -1782,11 +1697,11 @@ func (r *keptRun) raceOps(publishing int64) []keptRaceOp {
 		ops = append(ops, keptRaceOp{kind: "ready", tree: tree, key: key, launch: launch,
 			what: fmt.Sprintf("the ready fact of %s's architect at launch %d", tree.key, launch)})
 	}
-	for _, row := range r.claimable() {
+	for _, row := range due {
 		if row.ID == publishing || row.Kind != record.OutboxKindSupervise {
 			continue
 		}
-		payload, err := record.DecodeOutboxPayload(row)
+		payload, err := r.snapshotPayload(row)
 		if err != nil {
 			continue
 		}
@@ -2218,21 +2133,44 @@ func (r *keptRun) turn(tree *keptTree) {
 		r.fatalf("the architect claim of %s is gone", tree.key)
 	}
 	if machine.Claim().State != supervise.StateWorking {
-		r.handle(machine, supervise.StreamTurnStart{Claim: tree.token})
+		if !r.turnEvent(tree, machine, supervise.StreamTurnStart{Claim: tree.token}) {
+			return
+		}
 		r.waitMachines()
 	}
 	tree.conn.SetStreaming(false)
-	r.endTurn(tree, machine)
+	if !r.endTurn(tree, machine) {
+		return
+	}
 	r.waitMachines()
 	r.tracef("turn tree=%s state=%s pending=%t", tree.key, machine.Claim().State, machine.Claim().Pending != nil)
 }
 
-func (r *keptRun) endTurn(tree *keptTree, machine *supervise.Machine) {
+func (r *keptRun) endTurn(tree *keptTree, machine *supervise.Machine) bool {
 	pending := machine.Claim().Pending
-	r.handle(machine, supervise.StreamTurnEnd{Claim: tree.token})
-	if pending != nil && !pending.ConfirmedAt.IsZero() {
-		r.handle(machine, supervise.StreamPromptResult{Claim: tree.token, DeliveryID: pending.ID, AgentInvoked: true})
+	if !r.turnEvent(tree, machine, supervise.StreamTurnEnd{Claim: tree.token}) {
+		return false
 	}
+	if pending != nil && !pending.ConfirmedAt.IsZero() {
+		return r.turnEvent(tree, machine, supervise.StreamPromptResult{Claim: tree.token, DeliveryID: pending.ID, AgentInvoked: true})
+	}
+	return true
+}
+
+func (r *keptRun) turnEvent(tree *keptTree, machine *supervise.Machine, ev supervise.Event) bool {
+	r.t.Helper()
+	err := machine.Handle(r.ctx, ev)
+	if !errors.Is(err, supervise.ErrEvicted) {
+		if err != nil {
+			r.fatalf("handle %T: %v", ev, err)
+		}
+		return true
+	}
+	if held := machine.Published(); !supervise.ClaimOver(&held) {
+		r.fatalf("handle %T: %v, and the claim %s is not over (state %s)", ev, err, tree.token, held.State)
+	}
+	r.tracef("turn tree=%s: the claim is over, and its machine left the supervisor; the %T reached nothing", tree.key, ev)
+	return false
 }
 
 func (r *keptRun) awaitingConfirmation(tree *keptTree) bool {
@@ -2802,8 +2740,11 @@ func keptRefs(decisions []record.ParkedDecision) string {
 
 func (r *keptRun) observe() {
 	for _, tree := range r.roots {
-		generation := r.storedGeneration(tree.key)
 		prompts := tree.conn.Prompts()
+		if tree.prompts == len(prompts) {
+			continue
+		}
+		generation := r.storedGeneration(tree.key)
 		for ; tree.prompts < len(prompts); tree.prompts++ {
 			prompt := prompts[tree.prompts]
 			if r.sent[prompt.DeliveryID] {
@@ -2944,7 +2885,7 @@ func keptRowOfDelivery(id string) int64 {
 }
 
 func keptRowOfKey(key string) int64 {
-	row, _, ok := record.ParseOutboxKey(key)
+	row, _, _, ok := record.ParseOutboxKey(key)
 	if !ok {
 		return 0
 	}
@@ -2953,13 +2894,22 @@ func keptRowOfKey(key string) int64 {
 
 func (r *keptRun) rows(dueOnly bool) []record.OutboxRow {
 	r.t.Helper()
-	query := `select id, kind, issue, payload from outbox where issue = any($1) and kind = any($2)`
-	args := []any{r.rootKeys(), []string{string(record.OutboxKindSupervise), string(record.OutboxKindNotice)}}
+	query := keptDrivenRows
+	args := []any{r.rootKeys(), keptDrivenKinds}
 	if dueOnly {
 		query += " and next_at <= $3"
 		args = append(args, time.Now())
 	}
-	rows, err := r.pool.Query(r.ctx, query+" order by id", args...)
+	return r.listRows(query+" order by id", args...)
+}
+
+const keptDrivenRows = `select id, kind, issue, payload from outbox where issue = any($1) and kind = any($2)`
+
+var keptDrivenKinds = []string{string(record.OutboxKindSupervise), string(record.OutboxKindNotice)}
+
+func (r *keptRun) listRows(query string, args ...any) []record.OutboxRow {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, query, args...)
 	if err != nil {
 		r.fatalf("list the outbox rows: %v", err)
 	}
@@ -2968,7 +2918,7 @@ func (r *keptRun) rows(dueOnly bool) []record.OutboxRow {
 	for rows.Next() {
 		var row record.OutboxRow
 		var kind string
-		if err := rows.Scan(&row.ID, &kind, &row.Issue, &row.Payload); err != nil {
+		if err := rows.Scan(&row.ID, &kind, &row.Issue, (*[]byte)(&row.Payload)); err != nil {
 			r.fatalf("scan an outbox row: %v", err)
 		}
 		row.Kind = record.OutboxKind(kind)
@@ -3003,7 +2953,7 @@ func (r *keptRun) keptCatchUps(rows []record.OutboxRow) []record.OutboxRow {
 		if row.Kind != record.OutboxKindNotice {
 			continue
 		}
-		payload, err := record.DecodeOutboxPayload(row)
+		payload, err := r.snapshotPayload(row)
 		if err != nil {
 			continue
 		}
@@ -3015,11 +2965,16 @@ func (r *keptRun) keptCatchUps(rows []record.OutboxRow) []record.OutboxRow {
 }
 
 func (r *keptRun) snapshotRows() {
-	for _, row := range r.rows(false) {
+	known := make([]int64, 0, len(r.decoded))
+	for id := range r.decoded {
+		known = append(known, id)
+	}
+	for _, row := range r.listRows(keptDrivenRows+" and id <> all($3) order by id", r.rootKeys(), keptDrivenKinds, known) {
 		payload, err := record.DecodeOutboxPayload(row)
 		if err != nil {
 			continue
 		}
+		r.decoded[row.ID] = payload
 		switch value := payload.(type) {
 		case record.SuperviseRequest:
 			r.rowGen[row.ID] = value.Generation
@@ -3029,6 +2984,13 @@ func (r *keptRun) snapshotRows() {
 			}
 		}
 	}
+}
+
+func (r *keptRun) snapshotPayload(row record.OutboxRow) (record.OutboxPayload, error) {
+	if payload, ok := r.decoded[row.ID]; ok {
+		return payload, nil
+	}
+	return record.DecodeOutboxPayload(row)
 }
 
 func (r *keptRun) deliverRowsTheRunDoesNotDrive() {

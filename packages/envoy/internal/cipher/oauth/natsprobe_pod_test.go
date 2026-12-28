@@ -19,8 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// The daemon registers a role's key before the role trades its pod token. The probe must present
-// that key, not a fresh one: the broker refuses a trade for the role with any other key.
 // If this test fails because it is brittle, delete it.
 func TestNatsprobeTradesWithItsRegisteredPodKey(t *testing.T) {
 	t.Parallel()

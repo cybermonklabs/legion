@@ -17,7 +17,6 @@ func TestSessionEvidenceKeepsTheAppendedPromptAndWholeAgentEnd(t *testing.T) {
 	t.Parallel()
 	const session = "019d0000-0000-7000-8000-000000000123"
 	const prompt = "Role prompt\n\nTest the UTF-8 marker é and preserve trailing space. \n"
-	// Nothing in the shim's decoded AgentEnd contains this child pointer or the original spacing.
 	raw := append([]byte(`{ "type" : "agent_end", "messages" : [{"childSessionId":"019d0000-0000-7000-8000-000000000234","content":"`), bytes.Repeat([]byte("x"), 2<<20)...)
 	plain := []byte(" \t{ \"type\" : \"agent_end\", \"messages\" : [] }\t ")
 	raw = append(raw, []byte(`"}] }`)...)

@@ -138,8 +138,8 @@ func TestASettlementOfAPullRequestsChecksMarksItsIssue(t *testing.T) {
 	clearMarks(t, ctx, pool)
 	want("the settlement of acme/tools#70, attributed to ACME-1 and linked by ACME-2", settle(marksRepo, 70, h1),
 		map[string]int{marksIssue: 1, marksLinked: 1})
-	if checked := windowCheckRows(t, ctx, pool, marksRepo, 70, h1); checked != 1 {
-		t.Fatalf("the settlement of acme/tools#70, a repository of the merge window, left %d rows of the window's checks at %.7s, want 1", checked, h1)
+	if checked := windowCheckRows(t, ctx, pool, marksRepo, 70, h1); checked != 0 {
+		t.Fatalf("the settlement of acme/tools#70, a repository of the merge window, left %d rows of the window's checks at %.7s, want none", checked, h1)
 	}
 	clearMarks(t, ctx, pool)
 	want("the settlement of other/repo#76, outside the merge window", settle(marksOtherRepo, 76, h1), map[string]int{marksOther: 1})
@@ -159,7 +159,7 @@ func TestASettlementOfAPullRequestsChecksMarksItsIssue(t *testing.T) {
 func windowCheckRows(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int, head string) int {
 	t.Helper()
 	var rows int
-	if err := pool.QueryRow(ctx, `select count(*) from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3`,
+	if err := pool.QueryRow(ctx, `select count(*) from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3`,
 		repo, number, head).Scan(&rows); err != nil {
 		t.Fatalf("read the window's checks of %s#%d: %v", repo, number, err)
 	}

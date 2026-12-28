@@ -270,6 +270,9 @@ func TestRegistrationCompletionObservation(t *testing.T) {
 			if recorder.Code != row.status {
 				t.Fatalf("registration answered %d %s; want %d", recorder.Code, recorder.Body.String(), row.status)
 			}
+			if _, present := registrationKeyFields(t, recorder.Body.Bytes())["registration_proof"]; present {
+				t.Fatal("a refused record write returned a registration proof")
+			}
 			if row.status == http.StatusServiceUnavailable && recorder.Header().Get("Retry-After") != "1" {
 				t.Errorf("principal refusal carries Retry-After %q; want 1", recorder.Header().Get("Retry-After"))
 			}
@@ -367,7 +370,7 @@ func TestAKnownRecordWriteThatStallsPastItsBoundLandsOnARetryInTheWindow(t *test
 	const sessionID = "ses_record_retry_lands"
 	var attempts atomic.Int32
 	stalled := make(chan struct{}, 1)
-	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string) error {
+	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string, _ []byte) error {
 		if id != sessionID || attempts.Add(1) > 1 {
 			return nil
 		}
@@ -419,7 +422,7 @@ func TestAStalledRecordWriteAndARefusedRetryStillLeaveTheLeaderReadItsTime(t *te
 	refuse := make(chan struct{})
 	var refused sync.Once
 	t.Cleanup(func() { refused.Do(func() { close(refuse) }) })
-	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string) error {
+	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string, _ []byte) error {
 		if id != sessionID {
 			return nil
 		}
@@ -472,7 +475,7 @@ func TestARecordWriteThatLandedAndLostItsAnswerIsAnswered200AfterItsRetry(t *tes
 	var attempts atomic.Int32
 	var landing atomic.Bool
 	var firstRevision atomic.Uint64
-	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string) error {
+	rig.known.SetRegistrationWriteFault(func(ctx context.Context, id string, _ []byte) error {
 		if id != sessionID || landing.Load() || attempts.Add(1) > 1 {
 			return nil
 		}

@@ -12,7 +12,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -241,7 +241,8 @@ func sentStatementsSince(t *testing.T, sent *storetest.SentStatements, mark int)
 	all := sent.Statements()
 	out := make([]storetest.SentStatement, 0, len(all)-mark)
 	for _, stmt := range all[mark:] {
-		if strings.TrimSpace(stmt.SQL) == storetest.PoolPing {
+		sql := strings.TrimSpace(stmt.SQL)
+		if sql == storetest.PoolPing || stmt.ConnectionFirst && sql == store.RecordDefaultStatementTimeoutQuery {
 			continue
 		}
 		out = append(out, stmt)

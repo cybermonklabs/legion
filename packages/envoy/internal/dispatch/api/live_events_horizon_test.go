@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -506,7 +507,7 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLog(t *testing.T) {
 	`, logSize); err != nil {
 		t.Fatalf("fill the event log: %v", err)
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), rig.database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 	testwait.Receive(t, "the server's boot mark", rig.served.bootMark)
@@ -531,14 +532,17 @@ func TestTheRelaysFirstStartDoesNotReadTheWholeEventLogWhileAWriterFromBeforeBoo
 	}}, nil)
 	testwait.Receive(t, "the server's boot mark", rig.served.bootMark)
 	issue := createPlainIssue(t, rig.handler, "TEST")
-	if _, err := rig.database.Pool.Exec(t.Context(), `
+	if err := storetest.WithoutStatementTimeout(t.Context(), rig.database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `
 		insert into events (seq, type, actor, payload, notify, published_at)
 		select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
 		from generate_series(1, $1)
-	`, logSize); err != nil {
+	`, logSize)
+		return err
+	}); err != nil {
 		t.Fatalf("fill the event log: %v", err)
 	}
-	if _, err := rig.database.Pool.Exec(t.Context(), `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), rig.database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 	readSince := countEventsRead(t, rig.database, "TEST")
@@ -654,14 +658,17 @@ func TestTheRelaysFirstStartReadsAboveThePersistedHorizonWhileAnEventInsertFromB
 	const logSize = 200_000
 	first, database, _ := newTestServer(t, testServerOptions{store: countedStore(t)})
 	issue := createPlainIssue(t, first, "TEST")
-	if _, err := database.Pool.Exec(t.Context(), `
+	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, err := tx.Exec(t.Context(), `
 		insert into events (seq, type, actor, payload, notify, published_at)
 		select 0, 'test.filler', '{"kind":"system","id":"test"}', '{}', false, now()
 		from generate_series(1, $1)
-	`, logSize); err != nil {
+	`, logSize)
+		return err
+	}); err != nil {
 		t.Fatalf("fill the event log: %v", err)
 	}
-	if _, err := database.Pool.Exec(t.Context(), `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 	before := events.NewHorizon(database.Pool)

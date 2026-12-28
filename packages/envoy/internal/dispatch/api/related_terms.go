@@ -189,7 +189,7 @@ const (
 )
 
 func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project string) (searchTermRefresh, error) {
-	tx, err := pool.Begin(ctx)
+	tx, err := beginSearchTermRefresh(ctx, pool)
 	if err != nil {
 		return searchTermRefresh{}, err
 	}
@@ -217,6 +217,24 @@ func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project strin
 		return searchTermRefresh{}, err
 	}
 	return searchTermRefresh{Items: items, Mode: searchTermModeFull, Changes: items}, tx.Commit(ctx)
+}
+
+const searchTermRefreshStatementTimeout = 140 * time.Second
+
+func beginSearchTermRefresh(ctx context.Context, pool *store.Pool) (pgx.Tx, error) {
+	return beginBounded(ctx, pool, searchTermRefreshStatementTimeout)
+}
+
+func beginBounded(ctx context.Context, pool *store.Pool, bound time.Duration) (pgx.Tx, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(bound)); err != nil {
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+		return nil, err
+	}
+	return tx, nil
 }
 
 func RefreshEverySearchTermStats(ctx context.Context, pool *store.Pool) {

@@ -138,12 +138,12 @@ func specPaddingFile(n, size int) (string, error) {
 	if err != nil || size < len(shortest) {
 		return "", fmt.Errorf("a padding file of %d bytes: the shortest is %d bytes (%v)", size, len(shortest), err)
 	}
-	term.Definition = strings.Repeat("a", size-len(shortest)+1)
-	printed, err := term.Print()
-	if err != nil || len(printed) != size {
-		return "", fmt.Errorf("the padding file is %d bytes, want %d (%v)", len(printed), size, err)
+	const definition = "definition:\n  - a\n"
+	prefix, ok := strings.CutSuffix(shortest, definition)
+	if !ok {
+		return "", fmt.Errorf("the padding term's print does not end in %q", definition)
 	}
-	return printed, nil
+	return prefix + "definition:\n  - " + strings.Repeat("a", size-len(shortest)+1) + "\n", nil
 }
 
 const specResultsWorkflowPath = ".github/workflows/ci-results.yaml"
@@ -1014,6 +1014,21 @@ func TestOnlyAResultsTokenWritesTheRoute(t *testing.T) {
 	rig.broker.Says(session, named)
 	rig.refusedWith(t, rig.post(t, specResultsProject, session, passOf(probeCheck)), http.StatusForbidden, "RESULTS_SCOPE_REQUIRED")
 	rig.refusedWith(t, rig.asPerson(t, http.MethodPost, "/api/v1/projects/"+specResultsProject+"/results", passOf(probeCheck)), http.StatusForbidden, "RESULTS_SCOPE_REQUIRED")
+
+	for name, caller := range map[string]resolvedCaller{
+		"the shared token":     {actor: model.Actor{Credential: scopelessCredential}},
+		"no credential at all": {actor: model.Actor{Kind: "session", ID: "s-1"}},
+		"a credential that names a run and is no results token": {actor: model.Actor{Owner: new("alice@example.com"),
+			Credential: &model.Credential{CI: &oauthwire.Run{Repository: "example-org/example-repo", CheckRun: 1}}}},
+	} {
+		request := brokerRequest(t, http.MethodPost, "/api/v1/projects/"+specResultsProject+"/results", passOf(probeCheck), "", "")
+		request.SetPathValue("key", specResultsProject)
+		request = request.WithContext(context.WithValue(request.Context(), admittedCallerKey{}, caller))
+		response := httptest.NewRecorder()
+		withAPIVersion(apiV1, rig.served.recordSpecCheckResult)(response, request)
+		rig.refusedWith(t, response, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED")
+		t.Logf("the handler refused %s: %d %s", name, response.Code, strings.TrimSpace(response.Body.String()))
+	}
 }
 
 func TestAProjectNotTheTokensIsRefused(t *testing.T) {

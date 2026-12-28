@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,22 +46,17 @@ func Start(t *testing.T, topo Topology) *Servers {
 	if topo.Members == 1 {
 		srv, uri := testnats.Start(t)
 		s.Servers, s.URL = []*testnats.Server{srv}, uri
-	} else if electsOnEveryVote[natsserver.VERSION] {
-		s.Cluster = testnats.StartClusterOnMemoryFilesystem(t, topo.Members)
-		s.Servers, s.URL = s.Cluster.Servers, s.Cluster.URL()
 	} else {
-		s.Cluster = testnats.StartCluster(t, topo.Members)
+		s.Cluster = testnats.StartClusterOnMemoryFilesystem(t, topo.Members)
 		s.Servers, s.URL = s.Cluster.Servers, s.Cluster.URL()
 	}
 	s.Hooks = testnats.Hook(t)
 	return s
 }
 
-var electsOnEveryVote = map[string]bool{"2.15.4": true}
-
 var clampsStartToReplicaLast = map[string]bool{"2.10.29": true}
 
-func ClampsStartToReplicaLast() bool { return clampsStartToReplicaLast[natsserver.VERSION] }
+func replicasClampStart() bool { return clampsStartToReplicaLast[natsserver.VERSION] }
 
 var findsNoUnappliedConsumer = map[string]bool{"2.15.4": true}
 
@@ -68,10 +64,10 @@ func InfoFindsAnUnappliedConsumer() bool { return !findsNoUnappliedConsumer[nats
 
 func (s *Servers) AwaitEveryCopyStored(t *testing.T, conn *natsgo.Conn, stream string) {
 	t.Helper()
-	if !ClampsStartToReplicaLast() || s.Topology.Replicas < 2 {
+	if !replicasClampStart() || s.Topology.Replicas < 2 {
 		return
 	}
-	js, err := conn.JetStream(natsgo.MaxWait(30 * time.Second))
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,7 +130,7 @@ func (s *Servers) HoldTheMetaLeaderBeforeTheRemoval(t *testing.T, conn *natsgo.C
 	onLeader := testnats.OnServer(s.Servers[leader])
 	decoy := consumer + "-decoy"
 	meta := s.Hooks.Hold(testnats.MetaApply, onLeader, testnats.Stream(stream), testnats.Consumer(decoy))
-	js, err := conn.JetStream(natsgo.MaxWait(30 * time.Second))
+	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +322,35 @@ func (s *Servers) Restart(t *testing.T, stream string) *natsgo.Conn {
 		ready, why := s.consumersReady(conn, stream)
 		return why, ready
 	})
+	if s.Cluster != nil {
+		s.awaitStreamInterest(t, conn, stream)
+	}
 	return conn
+}
+
+func (s *Servers) awaitStreamInterest(t *testing.T, conn *natsgo.Conn, stream string) {
+	t.Helper()
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream after the restart: %v", err)
+	}
+	info, err := js.StreamInfo(stream)
+	if err != nil {
+		t.Fatalf("read stream %s after the restart: %v", stream, err)
+	}
+	for _, filter := range info.Config.Subjects {
+		s.Cluster.AwaitInterest(t, filterSubject(filter))
+	}
+}
+
+func filterSubject(filter string) string {
+	tokens := strings.Split(filter, ".")
+	for i, token := range tokens {
+		if token == "*" || token == ">" {
+			tokens[i] = "restart"
+		}
+	}
+	return strings.Join(tokens, ".")
 }
 
 func (s *Servers) campaign() (stop func()) {

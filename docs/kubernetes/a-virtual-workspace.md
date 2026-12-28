@@ -1,14 +1,21 @@
 # A virtual workspace
 
-Where `runtime.kubernetes.sandbox.virtual` names an issue, or its repository, and the issue's pod runs in a microVM, the issue's workspace is a virtual one.
+`runtime.kubernetes.sandbox.virtual` selects issues or repositories whose microVM pods mount virtual workspaces instead of checkouts.
 vwsd, the pod's `vws` sidecar, mounts one commit of the default branch, the issue's fork point, as a lower layer under an overlay, and jj's `vws` working copy writes into the overlay only what the issue's commit changes from that commit.
 A new issue writes no file, and no checkout walks the repository's tree.
-The block's keys are in `deploy/kubernetes/daemon/legion.yaml.example`; a change of them applies to each issue's next pod.
+See `deploy/kubernetes/daemon/legion.yaml.example` for the block's keys.
 
-The loader refuses the block beside `microvm.keep_volume: true`.
-A virtual pod's edits that jj has not snapshotted are in vwsd's upper layer on `vws-disk`, which goes with the pod, so a kept volume would not keep them, while the daemon tells the issue's next pod it finds the work the last one left.
-The refusal lifts once vwsd adopts a workspace's upper layer again on a kept disk and Legion keeps `vws-disk` with the issue's Sandbox under `keep_volume`.
-The loader also refuses a `state_dir` whose workspaces it would lay out under `/vws/workspaces`, where every workspace is read as a virtual one:
+A project can set both `virtual` and `microvm.keep_volume: true`.
+A virtual pod does not keep a volume:
+its unsnapshotted edits are on `vws-disk`, which is deleted with the pod.
+Ordinary microVM pods still keep their volumes.
+Changing the selector does not change a live pod.
+The selector applies to its next pod, except when the issue already has a kept checkout volume and `keep_volume` is still true.
+The next pod then uses that checkout and its claim; selecting the issue does not delete or abandon the claim.
+An issue admitted under `codex_issues` keeps its native checkout volume even when its repository is in `virtual.repositories` and `keep_volume` is false, and the loader refuses an issue named in both `codex_issues` and `virtual.issues`.
+Use an issue without a kept checkout volume to try virtual mode without risking existing work.
+
+The loader refuses a `state_dir` whose workspaces it would lay out under `/vws/workspaces`, where every workspace is read as a virtual one:
 `/vws` itself, or a `state_dir` under `/vws/workspaces`.
 Another `state_dir` under `/vws`, such as `/vws/legion`, loads.
 
@@ -46,14 +53,18 @@ The daemon's boot probe of a deployment that names the block runs `legion probe-
 
 - `/vws/commits/<40-hex commit>` is a read-only view of the lower layer's root, in which a lookup of a default-branch commit's id loads that commit's tree.
 
+The daemon requires `LEGION_VIRTUAL_METADATA_DENIAL_LABEL` when its configuration selects virtual workspaces.
+Set it to the qualified Kubernetes label key your admission and network policies use to deny virtual pods access to the node's metadata server, such as `example.org/metadata`.
+Legion sets the label to `denied`.
+
 ## The cache
 
-A virtual-mode pod reads its repository from the git cache, stock git served over HTTPS (INFRA-4651), and from no repository cache:
+A virtual-mode pod reads its repository from the git cache, stock git served over HTTPS, and from no repository cache:
 none is made or waited for, and the pod is told none.
-`runtime.kubernetes.sandbox.virtual.git_cache` is the git cache's base URL, `https://git-cache-serving.git-cache.svc.cluster.local` by default.
+Set `runtime.kubernetes.sandbox.virtual.git_cache` to your Git cache's HTTPS base URL when `issues` or `repositories` is nonempty.
 It is held to one character rule (`config.GitCacheAddress`), which `workspace-init` holds the pod's address to as well, so a base the loader takes is one the pod's init takes:
 the scheme is `https://` in lowercase (another case, such as `HTTPS://`, is refused by design);
-the host is letters, digits, `.` and `-`, with an optional `:port` of digits;
+the host is letters, digits, `.` and `-`, with an optional `:port` from 1 to 65535;
 and the path is empty or `/`-separated segments of the unreserved characters `A-Z a-z 0-9 - . _ ~` alone.
 So no `%` escape, `#`, `?`, `@`, empty segment or trailing `/` is taken.
 The pod reads the repository at `<git_cache>/<owner>/<repo>`, exactly as `--repo` names it:
@@ -84,7 +95,6 @@ The minute refresh copies it again, so a change of the ConfigMap reaches each li
 The daemon's Role needs `get` on that ConfigMap.
 
 Without `--virtual`, `workspace-init` reads no git cache: a checkout pod streams its repository cache as before.
-The checkout's own clone from a git cache is INFRA-4651's design step 6.
 
 ## The two sockets
 
@@ -131,7 +141,51 @@ A virtual workspace runs no file monitor.
 The pod's launcher serves no watchman: where the workspace it was told is under `/vws/workspaces`, it writes `launcher: watchman: off reason=the workspace "<dir>" is a virtual workspace, whose working copy runs no file monitor` and tells no role `WATCHMAN_SOCK` (`serveWatchman`, `internal/launcher/watchman.go`).
 A crawl would walk the tree through vwsd's mount, and the `vws` working copy reads only the paths it was told changed, so watchman ([Watchman in the pod](watchman-in-the-pod.md)) runs in checkout pods alone.
 
+## The warm pool
+
+`runtime.kubernetes.sandbox.virtual.warm_pool` (`owner/name: N`) has the daemon keep N pods of each repository it names started with no issue, so a new issue's first answer waits on no pod's placement and start.
+The loader refuses a repository the block's `repositories` does not name, a count below 1, and a repository named twice in any case.
+
+A warm pod is the virtual-mode pod of [The pod](#the-pod) for its repository, with these differences:
+
+- Its Sandbox and pod are named `pool-<project>-<owner>-<name>-<8 hex>-<index>`: every project's daemon shares the namespace, and the hash of the repository's lowercased name keeps two repositories whose slugs coincide apart.
+
+- Its Sandbox, pod template and pod carry `legion.dev/pool: guest` and the project's label, and no tree or issue label; its Sandbox carries the repository under `legion.dev/pool-repository`.
+
+- It runs the `vws` sidecar and no `workspace-init`, and its launcher runs `legion launcher --pool` with no `--workspace`.
+
+- It projects no issue's Secret.
+  Its one Secret is its own pool token, which names the pod and no issue, mounted under the roles directory.
+  Each role's launcher token and gh files are memory volumes the launcher writes; role-init binds each role's gh directory read-only in that role's namespace, so a role reads its gh files and writes none, as over a Secret volume.
+  The provisioning token and the git cache's CA are in `store-token`, a 1Mi memory volume the `vws` sidecar mounts read-only at both of the directories vwsd reads them from, and the roles container mounts under the roles directory, which role-init covers in every role's namespace, so no role reads it.
+
+The daemon keeps the pool every 15 seconds and at once after each adoption: it deletes a warm pod whose repository has no pool, that a make which did not finish left Suspended, whose template is not the one a warm pod is built from now, whose pod has ended, or that is one more than its repository's count, and makes one for each its repository lacks.
+
+A new issue adopts a warm pod where its pod would mount a virtual workspace, it keeps no volume, its plan adds no slot, its key fits a label value whole, and it has no Sandbox of its own yet.
+The daemon takes a ready warm pod's launch turn and:
+
+1. Patches `legion.dev/issue` onto the warm pod's Sandbox and its pod template in one JSON patch fenced to the object it read, then onto the running pod, and changes nothing else in either patch.
+   The namespace's admission policy of the issue label admits exactly such a write, and only from the project's own daemon.
+
+2. Writes the issue's tree label onto the Sandbox in a patch of its own, which names no issue label.
+
+3. Writes the pod's provisioning Secret and each role's Secret, as for any new issue pod, and records the issue, its repository, default branch, workspace and the workspace-init command on the provisioning Secret.
+
+4. Writes the gateway-class mark the issue's record asks for onto the warm pod's template, in a patch that names no issue label, as a launch that builds its pod does; Agent Sandbox copies it onto the pod.
+
+5. Sends the pod's launcher `launcher_adopt` on the pool connection with those secrets.
+   The launcher writes them, runs `workspace-init provision --virtual` as its child, answers, and only then starts its roles, each of which says hello with the launcher token it was given.
+   The provision runs within the bound the daemon gives an issue pod's workspace-init (`workspace.ProvisionBound`); one that runs past it is stopped with its process group, and the adoption is refused.
+
+The launcher refuses an adoption of another issue, writing nothing.
+The daemon sends the adoption again whenever it rewrites one of those Secrets: at a role's launch and at the minute refresh of the GitHub tokens.
+
+From its adoption on, the warm pod is the issue's pod: every launch of the issue's roles, the update round and the close find it through its issue label.
+The release deletes it as it deletes an issue's own Sandbox, so it never returns to the pool.
+A launch that cannot complete an adoption replaces the pod with an issue pod of its own shape in the same Sandbox.
+
 ## Turning it off
 
 Take the issue, or its repository, out of `runtime.kubernetes.sandbox.virtual`.
 The issue's next pod checks its workspace out; a live pod keeps the shape it was made with.
+Take a repository out of `warm_pool` to stop its warm pods: the next pass of the pool deletes every one no issue has adopted, and an adopted one stays its issue's pod.

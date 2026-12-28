@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The merge bot's staging refs have one prefix for each tester: `automation/merge-bot/` for the
+  GitHub tester and `automation/merge-bot-build/` for the build-service tester. The shadow's prefix
+  is `automation/merge-bot-shadow/`. Each ref is `<prefix><staging>/<n>`, numbered from 1. The
+  staging worker now pushes and deletes refs under each of the three prefixes, and refuses any
+  other ref. Only a push under `automation/merge-bot/` starts a run of `ci.yaml`.
+time: 2026-12-25T11:47:28Z
+custom:
+  Issue: INFRA-7964

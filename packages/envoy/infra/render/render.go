@@ -1,7 +1,3 @@
-// Package render is `envoy-infra render`: it prints what the AWS components register, from the
-// same inputs, through the same functions the components build it with, so a program that needs
-// one of those renderings outside Pulumi reads it here rather than rebuilding it. Each flag sets a
-// component input, and a value the component refuses is refused here, naming the flag.
 package render
 
 import (
@@ -29,8 +25,9 @@ const usageText = `usage: envoy-infra render {nats-start-script|webhook-listener
                         newline after it
   webhook-listener-env  aws:WebhookListener's non-secret container environment, one KEY=value line
                         per variable in the container's order; the secrets ECS injects are not printed
-  metric-filters        a component's log metric filters as a JSON array: each one's logicalName,
-                        pattern, metricName and metricNamespace
+  metric-filters        a component's log metric filters (aws:NatsService's, aws:WebhookListener's or
+                        aws:Dispatch's) as a JSON array: each one's logicalName, pattern, metricName
+                        and metricNamespace
 
 Each flag's help names the component input it sets, and a value the component refuses is refused
 here, naming the flag. "envoy-infra render <subcommand> --help" lists a subcommand's flags. Exit
@@ -146,7 +143,6 @@ func (s *subcommand) refusedInput(err error) int {
 	return s.refused(name, err)
 }
 
-// Command runs `envoy-infra render` on args, the words after "render", and returns its exit code.
 func Command(args []string, stdout, stderr io.Writer) int {
 	usage := func(problem string) int {
 		stderrf(stderr, "envoy-infra render: %s\n", problem)
@@ -304,15 +300,17 @@ func webhookListenerEnv(args []string, stdout, stderr io.Writer) int {
 
 func metricFilters(args []string, stdout, stderr io.Writer) int {
 	s := newSubcommand("metric-filters",
-		"--component nats-service|webhook-listener --metric-namespace <ns> --logical-name-prefix <p> --json", stderr, nil)
+		"--component nats-service|webhook-listener|dispatch --metric-namespace <ns> --logical-name-prefix <p> [--broker] --json", stderr, nil)
 	var component, namespace, prefix string
-	var asJSON bool
-	s.fs.StringVar(&component, "component", "", "nats-service (aws:NatsService) or webhook-listener (aws:WebhookListener)")
+	var asJSON, broker bool
+	s.fs.StringVar(&component, "component", "", "nats-service (aws:NatsService), webhook-listener (aws:WebhookListener) or dispatch (aws:Dispatch)")
 	s.fs.StringVar(&namespace, "metric-namespace", "", "metricNamespace: the namespace the filters' metrics are in")
 	s.fs.StringVar(&prefix, "logical-name-prefix", "",
-		"what the filters' logical names start with: a NatsService's metricFilterLogicalNamePrefix, a WebhookListener's own name")
+		"what the filters' logical names start with: a NatsService's metricFilterLogicalNamePrefix, a WebhookListener's or a Dispatch's own name")
+	s.fs.BoolVar(&broker, "broker", false, "broker: set for a Dispatch whose broker input is set, which adds its broker-caller filter")
 	s.fs.BoolVar(&asJSON, "json", false, "print JSON, the one output format")
-	if _, code, stop := s.parse(args, "component", "metric-namespace", "logical-name-prefix", "json"); stop {
+	given, code, stop := s.parse(args, "component", "metric-namespace", "logical-name-prefix", "json")
+	if stop {
 		return code
 	}
 	if !asJSON {
@@ -325,8 +323,13 @@ func metricFilters(args []string, stdout, stderr io.Writer) int {
 		filters = rendering.NatsMetricFilters(prefix, namespace)
 	case "webhook-listener":
 		filters = rendering.ListenerMetricFilters(prefix, namespace)
+	case "dispatch":
+		filters = rendering.DispatchMetricFilters(prefix, namespace, broker)
 	default:
-		return s.usage("--component is nats-service or webhook-listener")
+		return s.usage("--component is nats-service, webhook-listener or dispatch")
+	}
+	if given["broker"] && component != "dispatch" {
+		return s.usage("--broker is a dispatch flag: a " + component + " has no broker input")
 	}
 	var out bytes.Buffer
 	encoder := json.NewEncoder(&out)

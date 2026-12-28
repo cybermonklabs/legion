@@ -11,7 +11,7 @@ import (
 )
 
 func TestRenameScopesRootModuleSymbolsToItsYAMLSection(t *testing.T) {
-	testrepo.Isolate(t)
+	t.Parallel()
 	const target = ".github/legs.yaml"
 	const before = `# Keep internal/redact outside the module section.
 ".":
@@ -43,7 +43,7 @@ unrelated:
 		SymbolsScope: manifest.ScopeModule,
 		Writes:       []string{"internal/redact", "redact", target},
 	}
-	got, err := transform.Apply(context.Background(), r, tree, m)
+	got, err := transform.Apply(testrepo.Context(context.Background()), r, tree, m)
 	if err != nil {
 		t.Fatal(err)
 	}

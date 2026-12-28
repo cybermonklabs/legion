@@ -10,10 +10,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// A core-owned wait (plan_tasks.agent_wait_effect > 0) and a legacy wait (zero) are both read as
-// steps that wait for their agent, in one FIFO order, each carrying its marker: the legacy hand-on
-// must see the core-owned waiter as a blocker while it starts only the legacy one.
 func TestAgentWaitersCarryTheCoreWaitMarkerInFIFOOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
 	t0 := planGivenAt.Add(time.Minute)

@@ -28,7 +28,7 @@ func TestALaunchsOwnReplacementTellsTheArchitectWhatItTook(t *testing.T) {
 			t.Parallel()
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 			holder := &launchRounds{}
-			holder.bind(rig.s.roundPodEndsAtLaunch, rig.s.recordLaunchTakes, rig.s.tellLaunchTook, rig.s.pauseStopCovers, rig.s.recordPauseStopKept)
+			holder.bind(rig.s.roundPodEndsAtLaunch, rig.s.recordLaunchTakes, rig.s.tellLaunchTook)
 			taken := movedFacetTaken(rig, "launch-op-"+tc.name, tc.work, tc.err)
 			if err := holder.takes(rig.ctx, taken); err != nil {
 				t.Fatalf("the record of what the launch takes: %v", err)
@@ -66,10 +66,6 @@ func movedFacetTaken(r *podUpdateRig, operation string, work runtime.WorkspaceWo
 		Act: runtime.PodAct(podUpdatePod), Work: work, Err: err}
 }
 
-// The Legion reviewer's Minor on #5285 at 7da847c0 (podkeep.go:409): the notice of a launch's own
-// replacement opens on what its act took, and says the loss once. An act that deletes the issue's
-// Sandbox and the kept volume it owns opens on that Sandbox and its volume, also where the Sandbox
-// ran no pod of its own; an act that takes the pod opens on the pod.
 func TestALaunchsNoticeOpensOnWhatItsActTookAndSaysTheLossOnce(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, podUpdateIssue, claim.RoleImplementer)

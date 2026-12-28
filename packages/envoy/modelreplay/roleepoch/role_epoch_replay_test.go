@@ -9,12 +9,13 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/modelreplay"
 )
 
@@ -43,11 +44,6 @@ var storeProcesses = map[string]string{
 
 var replayedActions = []string{"grant", "renewal", "adoption", "hand-back mark", "release", "reap", "restore", "raise"}
 
-// TestTheRoleEpochCodeFollowsTheOneHolderModel replays each trace against a store.Registry on an
-// in-process NATS server, with a clock the trace sets, and compares each role's record with the
-// model's after every step: the holder, the hand-back mark and the epoch of a claim
-// (RoleClaim.HolderEpoch, read from the bucket stream's leader), the Envoy-Holder-Epoch header of a
-// delete marker, and no message where the model keeps nothing.
 func TestTheRoleEpochCodeFollowsTheOneHolderModel(t *testing.T) {
 	t.Parallel()
 	root := repositoryRoot(t)
@@ -129,6 +125,10 @@ func (r *replayer) open() {
 	reg, err := store.Open(r.t.Context(), r.conn, store.WithClock(r.clock.Now), store.WithEpochClock(r.clock.Now))
 	if err != nil {
 		r.t.Fatalf("open the registry: %v", err)
+	}
+	if err := reg.WaitForCacheReady(testwait.Context(r.t)); err != nil {
+		reg.StopWatch()
+		r.t.Fatalf("wait for the registry's caches: %v", err)
 	}
 	r.reg = reg
 }
