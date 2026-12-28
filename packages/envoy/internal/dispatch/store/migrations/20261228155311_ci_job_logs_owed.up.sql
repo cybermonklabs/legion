@@ -1,4 +1,4 @@
--- 20261224221846_ci_job_logs_owed.up.sql
+-- 20261228155311_ci_job_logs_owed.up.sql
 -- The workflow jobs whose log Dispatch reads once for GitHub's rate refusals, and the jobs it reads
 -- as unknown without a download (cievents.JobLogOwedHandler): a job the CI lane delivers completed
 -- failed or timed out, or whose refusal receipt (its last step's expanded name) counts a refusal,
@@ -22,7 +22,12 @@
 -- in each clock hour: the reader takes one before each download, and a take past the cap takes
 -- none (joblogrefusals.HourlyCap), so the processes that read logs share one count.
 --
--- It creates two tables and their indexes and takes no existing table's lock.
+-- dispatch_reader reads every column of both (no column holds a secret: a job's ids, repository,
+-- times, receipt and result; an owner's hourly download count), granted where the role exists, as
+-- 20261227104800_dispatch_reader_run_report_columns grants its columns.
+--
+-- It creates two tables and their indexes, grants their columns, and takes no existing table's
+-- lock.
 create table ci_job_logs_owed (
   job_id bigint primary key,
   repo text not null,
@@ -48,3 +53,13 @@ create table ci_job_log_downloads (
   downloads integer not null check (downloads >= 0),
   primary key (owner, hour)
 );
+do $$
+begin
+  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
+    return;
+  end if;
+  grant select (claimed_at, done_at, download, job_completed_at, job_id, job_started_at, owed_at,
+    receipt, repo, result, run_attempt, run_id) on public.ci_job_logs_owed to dispatch_reader;
+  grant select (downloads, hour, owner) on public.ci_job_log_downloads to dispatch_reader;
+end
+$$;
