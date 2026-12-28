@@ -490,7 +490,7 @@ func TestPrivateRecordValidationPrecedesScopeExemptions(t *testing.T) {
 	if err := rig.deps.sessions.Put(reader, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}, BrokerToken: true}); err != nil {
 		t.Fatal(err)
 	}
-	relays := &sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV")}
+	relays := &sessionRelays{sessions: rig.deps.sessions, private: listedCopy("PRIV", "ELSE")}
 	for _, direct := range []struct {
 		name string
 		data []byte
@@ -500,9 +500,10 @@ func TestPrivateRecordValidationPrecedesScopeExemptions(t *testing.T) {
 		{"direct_post", sent(t, model.Event{ID: 41, Seq: 7, Type: "comment.created", Actor: payloadPerson, Notify: true, CreatedAt: payloadCreated,
 			Payload: map[string]any{
 				"id": commentID, "issue_key": nil, "artifact_id": nil, "artifact_name": "", "direct_session_id": reader, "broadcast_id": nil,
-				"author": payloadPerson, "body": "Look at the build.", "ask_id": nil, "thread_root_id": commentID, "created_at": payloadCreated,
+				"author": payloadPerson, "body": "Look at the build.", "body_truncated": false, "reply_to": nil, "answers": nil, "ask_id": nil,
+				"thread_root_id": commentID, "created_at": payloadCreated, "edited_at": nil, "deleted_at": nil, "deleted_by": nil,
 				"mentions":   []model.Mention{{Target: target, Delivery: "steer", SessionID: &reader}},
-				"deliveries": []model.CommentDelivery{},
+				"deliveries": []model.CommentDelivery{}, "reply_block": nil,
 			}}, map[string]any{"attempt": 1, "mode": "steer", "comment_id": commentID, "target": target}, "m-2:steer", "")},
 	} {
 		for _, stored := range []struct {
