@@ -1916,7 +1916,7 @@ func otherWriterRows() []answersWriterRow {
 			if err := rig.served.settleOwedDeliveries(context.Background()); err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
-			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+mentionSupersededError, model.DeliveryStateSent)
+			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+overtakenTried, model.DeliveryStateSent)
 			rig.checkListing(t, "the sweep's settlement of the superseded attempt", post, true)
 		}},
 		{name: "the delivery sweep's settlement of an undeliverable mention", run: func(t *testing.T) {
@@ -1930,7 +1930,7 @@ func otherWriterRows() []answersWriterRow {
 			if err := rig.served.settleOwedDeliveries(context.Background()); err != nil {
 				t.Fatalf("sweep: %v", err)
 			}
-			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+undeliverableMentionGone)
+			rig.requireAttempts(t, post.id, model.DeliveryStateFailed+": "+mentionGoneTried)
 			rig.check(t, "the sweep's settlement of the undeliverable attempt")
 		}},
 		{name: "the outbox's settlement of an abandoned mention", run: func(t *testing.T) {

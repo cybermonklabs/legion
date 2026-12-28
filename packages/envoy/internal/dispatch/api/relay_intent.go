@@ -99,30 +99,35 @@ func (s *server) tryIntent(
 	if instead != nil {
 		return settle(*instead)
 	}
+	undo := func(stop error) error {
+		if err := attempt.undoStopped(ctx, fence); err != nil {
+			return err
+		}
+		return stop
+	}
 	switch err := turn.Await(ctx); {
 	case errors.Is(err, model.ErrSendTurnStopped):
-		if undoErr := attempt.undoStopped(ctx); undoErr != nil {
-			return model.IntentOutcome{}, undoErr
-		}
-		return model.IntentOutcome{}, err
+		return model.IntentOutcome{}, undo(err)
 	case err != nil:
 		return model.IntentOutcome{}, err
 	}
 	now, err := s.relayNow(ctx)
 	if err != nil {
-		if undoErr := attempt.undoStopped(ctx); undoErr != nil {
-			return model.IntentOutcome{}, undoErr
-		}
-		return model.IntentOutcome{}, err
+		return model.IntentOutcome{}, undo(err)
 	}
 	if !now.Before(intent.CreatedAt.Add(model.IntentMaxRetryAge)) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
 	}
 	if err := s.stampTry(ctx, attempt, fence); err != nil {
-		if undoErr := attempt.undoStopped(ctx); undoErr != nil {
-			return model.IntentOutcome{}, undoErr
+		stop := undo(err)
+		if !errors.Is(stop, model.ErrSendTurnStopped) {
+			return model.IntentOutcome{}, stop
 		}
-		return model.IntentOutcome{}, err
+		settled, err := settle(relaySettle{claim: state.claim, updateAttempt: true, answeredOnly: true})
+		if err != nil || settled.Settled {
+			return settled, err
+		}
+		return model.IntentOutcome{}, stop
 	}
 	outcome := s.sendResolvedDelivery(ctx, send)
 	fence.Answered()
@@ -170,11 +175,17 @@ func (s *server) stampTry(ctx context.Context, attempt relayedAttempt, fence mod
 		return err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	stamped, err := attempt.stampTry(ctx, tx)
-	if err != nil {
+	var stamped int64
+	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		attempt.queueStamp(b).Exec(func(tag pgconn.CommandTag) error {
+			stamped = tag.RowsAffected()
+			return nil
+		})
+		return nil
+	}); err != nil {
 		return err
 	}
-	if stamped.RowsAffected() == 0 {
+	if stamped == 0 {
 		return model.ErrSendTurnStopped
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
@@ -187,8 +198,8 @@ type relayedAttempt interface {
 	load(ctx context.Context) (found bool, err error)
 	inspectAndClaim(ctx context.Context) (relayAttemptState, error)
 	prepare(ctx context.Context, claim attemptClaim) (send resolvedDelivery, instead *relaySettle, err error)
-	stampTry(ctx context.Context, tx pgx.Tx) (pgconn.CommandTag, error)
-	undoStopped(ctx context.Context) error
+	queueStamp(b *store.WriteBatch) store.Queued
+	undoStopped(ctx context.Context, fence model.Fence) error
 	endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error)
 	createdAt() time.Time
 	answer(ctx context.Context, outcome sendOutcome) (relayAnswer, error)
@@ -401,11 +412,13 @@ const settleIntentSQL = `
 func stampTrySQL(table, where string) string {
 	return `
 		with owed as (
-			select 1 from ` + table + `
-			where ` + where + ` and state = 'pending'
-			for update
+			update ` + table + `
+			set claimed_at = now()
+			where ` + where + ` and state = 'pending' and ` + intentClaimHeldHere("$1") + `
+			returning claimed_at
 		)
-		update delivery_intents set first_tried_at = coalesce(first_tried_at, now())
+		update delivery_intents
+		set claimed_at = (select claimed_at from owed), first_tried_at = coalesce(first_tried_at, now())
 		where id = $1 and state = 'pending' and exists (select 1 from owed)`
 }
 

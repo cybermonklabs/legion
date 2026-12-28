@@ -183,8 +183,8 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/api/issue_patch.go":                           {"lockGitHubIssueLinks"},
 	"internal/dispatch/api/message_delivery.go":                      {"lockDeliveredMessage", "lockWithdrawnMessages"},
 	"internal/dispatch/api/own_dismiss.go":                           {"ownAgentReplyLockRoot", "queueOwnAgentReplyRootLock"},
-	"internal/dispatch/api/relay_comment_intent.go":                  {"lockCommentAttemptTx"},
-	"internal/dispatch/api/relay_message_intent.go":                  {"lockMessageAttemptTx"},
+	"internal/dispatch/api/relay_comment_intent.go":                  {"lockCommentAttemptSQL", "lockCommentAttemptTx", "queueStamp"},
+	"internal/dispatch/api/relay_message_intent.go":                  {"lockMessageAttemptSQL", "lockMessageAttemptTx", "queueStamp"},
 	"internal/dispatch/api/reply_blocks.go":                          {"queueReplyParentMessageLock"},
 	"internal/dispatch/api/session_moves.go":                         {"lockSessionMoves"},
 	"internal/dispatch/api/spec_terms.go":                            {"lockSpecTerms"},
@@ -289,8 +289,6 @@ var Exemptions = map[string]map[string][]exemption{
 		"searchTermTotalsMode":   {{"from search_term_totals where project_key = $1 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/relay_comment_intent.go": {
 		"inspectAndClaim": {{"from comment_deliveries d where d.comment_id = $1 and d.target = $2 and d.attempt = $3 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/api/relay_intent.go": {
-		"stampTrySQL": {{"and state = 'pending' for update ) update delivery_intents set first_tried_at", lockInsideALargerStatement}}},
 	"internal/dispatch/api/relay_message_intent.go": {
 		"inspectAndClaim": {{"from message_deliveries d where d.message_id = $1 and d.attempt = $2 for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/api/search_opened_hits.go": {

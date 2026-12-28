@@ -207,8 +207,8 @@ type SendTurn struct {
 }
 
 // ErrSendTurnStopped is what Await answers once an earlier turn of its chain was released as not
-// sent, and what a relay answers whose attempt or intent ended before its turn came: it makes no
-// send.
+// sent, and what a relay answers whose attempt another sender took before its turn came: it makes
+// no send.
 var ErrSendTurnStopped = errors.New("delivery intent relay: stopped at its turn, before its send")
 
 // NewSendTurn is the turn of an intent whose chain relays after as the turn of the intent before

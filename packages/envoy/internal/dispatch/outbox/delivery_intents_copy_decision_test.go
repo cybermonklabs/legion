@@ -405,8 +405,8 @@ func TestTheRelaysSettleFencesItsHoldAfterItsWrites(t *testing.T) {
 	}
 }
 
-// The relay stamps first_tried_at right before the send that first reaches the listener, after the
-// claims that try makes, and never again: the listener take-over window is counted from it
+// The relay stamps first_tried_at right before the send that first reaches the listener, with the
+// last claim that try makes, and never again: the listener take-over window is counted from it
 // (intentShouldRetry).
 func TestTheRelayStampsTheIntentsFirstTry(t *testing.T) {
 	t.Parallel()
@@ -428,8 +428,8 @@ func TestTheRelayStampsTheIntentsFirstTry(t *testing.T) {
 		t.Fatalf("the settled intent %+v names no first try, want the moment right before the relay's send: "+
 			"the listener take-over window is counted from it", settled)
 	}
-	if settled.ClaimedAt == nil || !settled.FirstTriedAt.After(*settled.ClaimedAt) {
-		t.Fatalf("the settled intent's first try %v is not after its claim %v, want it stamped once the try that sent it had claimed it",
+	if settled.ClaimedAt == nil || !settled.FirstTriedAt.Equal(*settled.ClaimedAt) {
+		t.Fatalf("the settled intent's first try %v is not its last claim %v, want it stamped with the claim renewed for the send",
 			settled.FirstTriedAt, settled.ClaimedAt)
 	}
 }
