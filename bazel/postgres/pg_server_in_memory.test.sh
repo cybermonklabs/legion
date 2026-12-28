@@ -21,7 +21,7 @@ trap finish EXIT
 cat >"$work/server" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
-echo "server on $PORT" >>"$TEST_UNDECLARED_OUTPUTS_DIR/postgres-$PORT.log"
+echo "server on $PORT with $*" >>"$TEST_UNDECLARED_OUTPUTS_DIR/postgres-$PORT.log"
 echo data >"$TEST_TMPDIR/pg-$PORT"
 [[ -z ${GROW_MIB:-} ]] || head -c "${GROW_MIB}M" /dev/zero >"$TEST_TMPDIR/pg-$PORT.grown"
 echo "$$ $TEST_TMPDIR" >"$WHERE.new"
@@ -29,11 +29,16 @@ mv -- "$WHERE.new" "$WHERE"
 exec sleep 600
 SH
 mkdir "$work/bin"
+cat >"$work/bin/du" <<'SH'
+#!/usr/bin/env bash
+PATH=${PATH#*:} du "$@"
+[[ -z ${DELETED_MEANWHILE:-} ]] || rm -f -- "$DELETED_MEANWHILE"
+SH
 cat >"$work/bin/stat" <<'SH'
 #!/usr/bin/env bash
 case "${*: -1} $*" in
   "$ON_DISK "*) echo ext2/ext3 ;;
-  *%a*) echo "$((TOTAL_MIB - $(du -sm -- "${*: -1}" | cut -f 1))) * 1048576" ;;
+  *%a*) echo "$((TOTAL_MIB - $(PATH=${PATH#*:} du -sm -- "${*: -1}" | cut -f 1))) * 1048576" ;;
   *) PATH=${PATH#*:} exec stat "$@" ;;
 esac
 SH
@@ -46,7 +51,7 @@ if [[ -n ${OUTLIVE_LAUNCHER:-} ]]; then
 fi
 PATH=${PATH#*:} exec setpriv "$@"
 SH
-chmod +x "$work/server" "$work/bin/stat" "$work/bin/setpriv"
+chmod +x "$work/server" "$work/bin/du" "$work/bin/stat" "$work/bin/setpriv"
 
 port=0
 start() {
@@ -57,7 +62,7 @@ start() {
     TOTAL_MIB="${total:-1000}" PORT=$port PG_SHM="$in_memory" PG_SHM_MIB="$mib" PG_SHM_STOP_MIB="${stop:-1000}" \
     PG_SERVER=server RUNFILES_DIR="$work" \
     TEST_TMPDIR="$own" TEST_UNDECLARED_OUTPUTS_DIR="$work/$name/outputs" \
-    "$launcher" 2>"$work/$name/stderr" &
+    "$launcher" -c max_connections=9 2>"$work/$name/stderr" &
   launched=$!
   launchers+=("$launched")
   until [[ -e $work/$name/where ]]; do
@@ -105,7 +110,8 @@ check "a server that runs keeps what it reserved, used or not" "$(is "$directory
 head -c 5M /dev/zero >"$in_memory/of-another-program"
 total=222 start beside-other-files 100
 check "beside another program's files, a second server has no room" "$(is "$directory" "$work/beside-other-files/tmp")"
-rm -- "$in_memory/of-another-program"
+DELETED_MEANWHILE=$in_memory/of-another-program total=222 start beside-deleted-files 100
+check "nor where they are deleted while the launcher reads the sizes" "$(is "$directory" "$work/beside-deleted-files/tmp")"
 total=222 start without-other-files 100
 check "without them it has, and what the first server wrote counts once" "$(within "$directory" 100)"
 
@@ -126,7 +132,7 @@ start stopped 1
 kill -TERM "$launched"
 wait "$launched" || true
 check "a stopped server's files are gone" "$(absent "$directory")"
-check "and its log is in the test's outputs" "$(is "$(cat -- "$work/stopped/outputs/postgres-$port.log")" "PostgreSQL: using memory: $directory"$'\n'"server on $port")"
+check "and its log is in the test's outputs" "$(is "$(cat -- "$work/stopped/outputs/postgres-$port.log")" "PostgreSQL: using memory: $directory"$'\n'"server on $port with -c max_wal_size=128MB -c max_connections=9")"
 
 start killed-server 1
 kill -KILL "$server"

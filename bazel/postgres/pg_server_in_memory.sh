@@ -13,8 +13,10 @@ memory=
 reason=
 server=
 
+free_mib() { echo $(($(stat -f -c '%a * %S' -- "$shm") / 1048576)); }
+
 take_memory() {
-  local entry gate lock written left unwritten=0 free
+  local entry gate lock running=() written left unwritten=0 before free
   if [[ $(stat -f -c %T -- "$shm" 2>/dev/null) != tmpfs ]]; then
     reason="$shm is not tmpfs"
     return
@@ -27,15 +29,21 @@ take_memory() {
     { exec {lock}<"$entry"; } 2>/dev/null || continue
     if flock -n "$lock"; then
       rm -rf -- "$entry"
-    elif [[ ${entry##*/} =~ ^([0-9]+)\. ]]; then
-      written=$(du -sm -- "$entry" 2>/dev/null | cut -f 1) || true
-      left=$((10#${BASH_REMATCH[1]} - written))
-      unwritten=$((unwritten + (left > 0 ? left : 0)))
+    elif [[ ${entry##*/} =~ ^[0-9]+\. ]]; then
+      running+=("$entry")
     fi
     exec {lock}<&-
   done
-  # Read last: what a server writes meanwhile then counts twice, not never.
-  free=$(($(stat -f -c '%a * %S' -- "$shm") / 1048576))
+  # The smaller of two readings: servers write and delete files while their directories are read.
+  before=$(free_mib)
+  for entry in "${running[@]}"; do
+    written=$(du -sm -- "$entry" 2>/dev/null | cut -f 1) || true
+    entry=${entry##*/}
+    left=$((10#${entry%%.*} - written))
+    unwritten=$((unwritten + (left > 0 ? left : 0)))
+  done
+  free=$(free_mib)
+  free=$((free < before ? free : before))
   if ((unwritten + PG_SHM_MIB > free)); then
     reason="$shm has $free MiB free, its servers may still write $unwritten MiB of what they reserved, and this one needs $PG_SHM_MIB MiB"
   elif memory=$(mktemp -d "$servers/$PG_SHM_MIB.XXXXXXXX" 2>/dev/null); then
@@ -83,7 +91,8 @@ fi
 
 (
   export TEST_TMPDIR=$memory ${outputs:+TEST_UNDECLARED_OUTPUTS_DIR="$memory/outputs"}
-  exec setpriv --pdeathsig KILL -- bash -c '((PPID == $1)) || exit 1; exec "${@:2}"' _ "$$" "$launcher" "$@"
+  # At PostgreSQL's 1 GB, the write-ahead log can take as much memory as the data.
+  exec setpriv --pdeathsig KILL -- bash -c '((PPID == $1)) || exit 1; exec "${@:2}"' _ "$$" "$launcher" -c max_wal_size=128MB "$@"
 ) &
 trap 'forward HUP' HUP
 trap 'forward INT' INT

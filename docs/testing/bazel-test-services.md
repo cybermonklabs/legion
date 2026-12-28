@@ -62,6 +62,7 @@ A PostgreSQL service of a test with `size = "small"` keeps its data directory an
 That directory is `/dev/shm/legion-test-servers-<uid>/<MiB>.<random>`: a server of any kind that keeps its files there names what it reserves, and a new one leaves the running ones what they reserved and have yet to write.
 A larger test's service stays in the test's own directories, and so does a small test's without that room or where `TEST_TMPDIR` is in memory already.
 A PostgreSQL service in `/dev/shm` can take more than it reserves, and is stopped only when its files pass 1,024 MiB, which fails its test: write less data in that test, or raise `_SHM_STOP_MIB` in `bazel/postgres/defs.bzl`.
+Until then it takes room that others reserved, so a test of any service there can fail with "No space left on device" beside such a service.
 The first line of `postgres-<port>.log` in the test's undeclared outputs says which place the service took and why, and the next service to start on the machine removes what a killed one left in `/dev/shm`.
 `bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
 Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.

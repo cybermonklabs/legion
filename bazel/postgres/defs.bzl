@@ -31,10 +31,11 @@ def postgres_server(
     running servers what they reserved and have yet to write, because servers that started together
     have written little. At 512 MiB each, 16 servers fit in 8 GiB.
 
-    A healthy server can take more than it reserves: 625 MiB in one of Dispatch's tests. So the
-    launcher stops a server only when its files pass _SHM_STOP_MIB, as a guard against a runaway,
-    and that fails the server's own test. The files can hold less than the memory in use for a
-    moment, so a full /dev/shm stays possible.
+    A healthy server can take more than it reserves, such as one that a test gives 200 MiB of
+    history. So the launcher stops a server only when its files pass _SHM_STOP_MIB, as a guard
+    against a runaway, and that fails the server's own test. Until then such a server takes up to
+    512 MiB, and what it writes between two checks a second apart, from the room that others
+    reserved. Where that fills /dev/shm, any server there can fail, of another kind too.
 
     Args:
       name: the service's name.
