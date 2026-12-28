@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
 func publishDelivery(t *testing.T, natsClient *bus.Client, topic, delivery string, fields map[string]string) {
@@ -115,8 +118,15 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 	seedDeployRun(t, ctx, pool, 77, base.Add(5*time.Hour), base.Add(6*time.Hour), DeliveryJobConclusionSuccess)
 
 	fake := deliveryGitHub(t, issue, base.Add(7*time.Hour))
+	var pullReads atomic.Int32
+	client := newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/pulls/42") {
+			pullReads.Add(1)
+		}
+		fake.mux.ServeHTTP(w, r)
+	}})
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), client, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
@@ -142,9 +152,13 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 		t.Fatalf("the merged pull request's row was not written: %v", err)
 	}
 	firstPR, firstRun := appliedEffects(t, ctx, pool, "delivery-pr"), appliedEffects(t, ctx, pool, "delivery-run")
+	readsBefore := pullReads.Load()
 
 	publishDelivery(t, natsClient, prTopic, "delivery-pr", merge)
 	awaitAcknowledged(t, natsClient)
+	if again := pullReads.Load() - readsBefore; again != 0 {
+		t.Errorf("the merge handed over again read the pull request or its commits %d times, want none: the delivery stored its row the first time", again)
+	}
 	publishDelivery(t, natsClient, runTopic, "delivery-run", run)
 	awaitAcknowledged(t, natsClient)
 

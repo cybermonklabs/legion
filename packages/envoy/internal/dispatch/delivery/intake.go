@@ -336,7 +336,7 @@ var (
 
 func timelineFinal(err error) bool {
 	return errors.Is(err, errWorkflowRunID) || errors.Is(err, githubapp.ErrNoInstallation) ||
-		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound)
+		errors.Is(err, ErrPullRequestNotFound) || errors.Is(err, ErrRunNotFound) || historyRefusedForGood(err)
 }
 
 func timelineRetry(err error) error {
@@ -598,6 +598,7 @@ type pullRequestWriter struct {
 	deadlines         deadlineClock
 	log               *slog.Logger
 	mergedHeadRecords CIRecords
+	historyErr        *error
 }
 
 // deadlineClock is the clock a writer's contexts end by, which bounds its commit read
@@ -634,6 +635,8 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	}
 	merge := payload["action"] == "closed" && payload["merged"] == "true"
 	storesMerge := merge && settings != nil
+	var historyErr error
+	w.historyErr = &historyErr
 	messages, headErr := w.recordPullRequestHead(ctx, payload, number)
 	headStored := true
 	if headErr != nil {
@@ -654,7 +657,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	var timelineErr error
 	if storesMerge {
 		var err error
-		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.pool, w.github, *settings, payload, number, messages)
+		wrote, err = w.attributor.storeMergedDelivery(ctx, w.clock, w.log, w.pool, w.github, *settings, payload, number, messages, historyErr)
 		timelineErr = deployTimelineRetry(err, repoFull, *settings)
 	}
 	if payload["action"] == "closed" && headStored {
@@ -668,7 +671,7 @@ func (w pullRequestWriter) apply(ctx context.Context, settings *DeliverySettings
 	return wrote, errors.Join(owed, timelineErr)
 }
 
-func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string) (bool, error) {
+func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, logger *slog.Logger, pool *store.Pool, github *githubapp.Client, settings DeliverySettings, payload map[string]string, number int, messages []string, historyErr error) (bool, error) {
 	repoFull, author := payload["repo"], payload["author"]
 
 	if containsString(settings.ExcludedRepos, repoFull) {
@@ -681,6 +684,12 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 	owner, repo, err := refs.SplitGitHubRepo(repoFull)
 	if err != nil {
 		return false, err
+	}
+	if claimed, err := effectClaimed(ctx, pool, effectPullRequest); err != nil || claimed {
+		return false, err
+	}
+	if historyErr != nil {
+		return false, fmt.Errorf("complete merged PR %s#%d: its head write failed to read its commits: %w", repoFull, number, historyErr)
 	}
 
 	fetched, fetchErr := FetchPullRequest(ctx, clock, github, owner, repo, number)
@@ -700,7 +709,7 @@ func (a *Attributor) storeMergedDelivery(ctx context.Context, clock pageClock, p
 		return false, DeletePullRequest(ctx, pool, repoFull, number)
 	}
 
-	return a.completePullRequest(ctx, clock, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
+	return a.completePullRequest(ctx, clock, logger, pool, github, owner, repo, repoFull, number, fetched, messages, envelopeEventTime(payload["updated_at"], receivedAt(ctx)))
 }
 
 func envelopeHeadMove(payload map[string]string) (before string, reopened bool) {
@@ -715,17 +724,21 @@ func envelopeHeadMove(payload map[string]string) (before string, reopened bool) 
 	return "", false
 }
 
-func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time) (bool, error) {
+func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, logger *slog.Logger, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string, mergeEventAt *time.Time) (bool, error) {
 	messages := read
 	if messages == nil {
-		paged, err := fetchCommitMessages(ctx, waits, github, owner, repo, number)
+		token := func() (string, error) { return github.RepositoryToken(ctx, owner, repo) }
+		history, _, err := readPullRequestHistory(ctx, waits, logger, github, token, owner, repo, number, fetched.history, nil)
 		if err != nil {
 			if limited, ok := githubapp.AsRateLimit(err); ok {
 				return false, limited
 			}
 			return false, fmt.Errorf("complete %s#%d: %w", repoFull, number, err)
 		}
-		messages = paged
+		if err := storeHistoryKeys(ctx, pool, repoFull, number, fetched.history, history); err != nil {
+			return false, err
+		}
+		messages = history
 	}
 	inputs := attributionInputsFrom(attributionFacts{
 		Repo: repoFull, URL: fetched.URL, Title: fetched.Title, Body: fetched.Body,
@@ -790,25 +803,24 @@ const maxCommitPages = 5
 
 const commitPageLimit = 16 << 20
 
-func fetchCommitMessages(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo string, number int) ([]string, error) {
-	token := func() (string, error) { return client.RepositoryToken(ctx, owner, repo) }
-	list, err := fetchCommitList(ctx, waits, client, token, owner, repo, number)
-	return list.Messages, err
-}
-
 func fetchCommitList(ctx context.Context, waits pageClock, client *githubapp.Client, token func() (string, error), owner, repo string, number int) (githubapp.CommitList, error) {
 	return client.PullRequestCommits(ctx, owner, repo, number, maxCommitPages, commitPageLimit, token, pageRetry(waits))
 }
 
 // commitHead is the head a commit read is filed under: its commit, its base branch, whether the
-// pull request is merged, and where the base came from. A commit list names no base, so a head
-// whose base came from neither GitHub's answer of the same read (baseRead) nor the event that
-// carries it (baseEvent) files no keys at all.
+// pull request is merged, and where the base came from. A commit list names no base, so only a
+// head whose base came from GitHub's answer of the same read (baseRead), or a merged pull
+// request's, whose base GitHub moves no more, files keys (readCommitKeys). commits and baseSHA are
+// GitHub's count of the pull request's commits and its base commit where the read that named the
+// head answered them (payloadCommitHead), so its whole history is read without another read of
+// the pull request.
 type commitHead struct {
 	sha, base string
 	merged    bool
 	baseRead  bool
 	baseEvent bool
+	commits   *int
+	baseSHA   string
 }
 
 var errCommitsOfNoHead = errors.New("the commit list names no head to file it under")
@@ -826,10 +838,15 @@ var errCommitsOfNoHead = errors.New("the commit list names no head to file it un
 // The list names no base either. The reconcile's refresh and the results read-through take the
 // base from GitHub's answer of the same read (baseRead, payloadCommitHead), so their pair is one
 // read's and their keys are filed under it. An intake takes the base from its envelope
-// (baseEvent): GitHub may have retargeted the pull request between the event and this read, so
+// (baseEvent): GitHub may have retargeted an open pull request between the event and this read, so
 // the list can be of another base. It decides that event's own issue, as every read before the
 // stored keys did, and the write files no keys from it (readCommitKeys), so no later event is
-// attributed from a pair no read named.
+// attributed from a pair no read named; a merged pull request's base moves no more, so its
+// intake files them.
+//
+// A list proves a head's commits, not all of them: GitHub lists 250 of a pull request's commits at
+// most, and readAt's comparison stops at its page bound, so such a list may be cut (mayBeCut), and
+// attributeHead credits a merged pull request from its whole history instead.
 func (at commitHead) proves(list githubapp.CommitList) bool {
 	return at.merged || at.sha != "" && (at.baseRead || at.baseEvent) &&
 		list.FirstPageOnly && list.Last == at.sha
@@ -848,7 +865,9 @@ func (at commitHead) proves(list githubapp.CommitList) bool {
 // makes one and drops it with its request, so no answer reaches another request (ReadCommitPulls).
 // Nil holds nothing and reads every time, which every other caller of the attribution passes: the
 // record-time read-through, the reconcile and the intakes. An intake reads no commit list for a
-// head and base whose commits' keys a write stored (storedCommitKeys).
+// head and base whose commits' keys a write stored (storedCommitKeys). A results read, which holds
+// a memo, asks GitHub nothing past the list for a list that may be cut: it takes the stored keys
+// where they exist and otherwise credits from the list, filing no keys (attributeHead).
 //
 // Each attribution files the messages only under the head the list proves (commitHead.proves);
 // where the list proves another head or none, readAt reads the head's own commits through GitHub's

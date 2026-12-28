@@ -227,7 +227,8 @@ A page past that bound fails the pulls read, so its commit reads as unknown, nev
 For each pull request that read names, Dispatch reads commit messages only for a head in the pull request's own repository.
 It skips that read if an external link, an eligible GitHub issue citation, the head branch, a title naming exactly one issue of the repository, or a body `Dispatch:` trailer decides attribution (`delivery.attributeHead`).
 It reads those messages once within the results read, however many of that read's pulls reads name the same pull request (`delivery.CommitMessageReads`).
-[`fetchCommitMessagesWithToken`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) defines the paging bounds.
+[`delivery.fetchCommitList`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/intake.go) defines the paging bounds (`maxCommitPages`).
+GitHub lists 250 of a pull request's commits at most, so a merged pull request's list of 250 or more may be cut: the results read takes the commit keys a whole read stored at its head and base where they exist, and otherwise credits from the list, storing neither its keys nor a digest of its inputs, and asks GitHub nothing past the list.
 A pulls read planned before an earlier application of the same read learns a head at that commit is discarded when applied and still counts.
 It compares each result commit against the default branch if a fresh stored branch answer does not place it.
 For a check CI proves it reads the newest pull request head in scope.
