@@ -32,6 +32,9 @@ func seedIssueAt(ctx context.Context, tx pgx.Tx, records record.Store, issue rec
 	if err := writesAsSeeded(ctx, tx, records, seeded); err != nil || o.unanswered {
 		return seeded, err
 	}
+	if answered, err := copyHoldsEligibility(ctx, tx); err != nil || !answered {
+		return seeded, err
+	}
 	project := seeded.Project
 	if project == "" {
 		project = claim.ProjectOfKey(seeded.Key)
@@ -40,6 +43,15 @@ func seedIssueAt(ctx context.Context, tx pgx.Tx, records record.Store, issue rec
 		return seeded, fmt.Errorf("give %s Dispatch's answer that it is eligible: %w", seeded.Key, err)
 	}
 	return seeded, nil
+}
+
+func copyHoldsEligibility(ctx context.Context, tx pgx.Tx) (bool, error) {
+	var holds bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from pg_attribute
+		where attrelid = to_regclass('dispatch_issues') and attname = 'eligible' and not attisdropped)`).Scan(&holds); err != nil {
+		return false, fmt.Errorf("read whether the store's copy of Dispatch holds its eligible answer: %w", err)
+	}
+	return holds, nil
 }
 
 func writesAsSeeded(ctx context.Context, tx pgx.Tx, records record.Store, seeded record.Issue) error {
