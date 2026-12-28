@@ -13,14 +13,13 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
-	closeStream = func() {}
-	closeNATS = func() {}
+func (state *startupState) connectMessageBus() (closeNATS func()) {
+	var clients []natsExitClient
+	closeNATS = func() { closeNATSOnExit(clock.Real(), clients...) }
 	returned := false
 	defer func() {
 		if !returned {
-			defer closeNATS()
-			defer closeStream()
+			closeNATS()
 		}
 	}()
 
@@ -46,7 +45,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			natsClient.Close()
 			state.exitBoot()
 		}
-		closeNATS = func() { closeNATSOnExit(clk, "publisher", natsClient.Close) }
+		clients = append(clients, natsExitClient{"publisher", natsClient.Close})
 		presence = newStreamPresence(streamState)
 		go presence.follow(state.ctx, natsClient, clk, logger)
 	}
@@ -70,7 +69,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
 			state.exitBoot()
 		}
-		closeStream = func() { closeNATSOnExit(clock.Real(), "agent-stream", streamConn.Close) }
+		clients = append(clients, natsExitClient{"agent-stream", streamConn.Close})
 		agentStream = agentstream.NewNATS(streamConn)
 	}
 
@@ -89,7 +88,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 	state.agentStream = agentStream
 	state.agentPublisher = agentPublisher
 	returned = true
-	return closeStream, closeNATS
+	return closeNATS
 }
 
 func serverBus() []bus.DialOption {

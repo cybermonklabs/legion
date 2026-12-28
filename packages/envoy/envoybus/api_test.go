@@ -24,7 +24,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"QueueBound", "QueueBound.Bytes", "QueueBound.Messages",
 		"Replies", "Replies.Dropped", "Replies.Read",
 		"RepliesConfirmed", "RepliesNotConnected", "RepliesPending", "RepliesRefused", "ReplyState",
-		"RoleService", "RoleService.AwaitReplies", "RoleService.Close", "RoleService.ReplyState", "RoleService.Request",
+		"RoleService", "RoleService.AwaitReplies", "RoleService.Close", "RoleService.ReplyState", "RoleService.Request", "RoleService.WasConfirmed",
 		"RoleServiceAnswer", "RoleServiceAnswer.Body", "RoleServiceAnswer.Headers", "RoleServiceAnswer.ReplySubject", "RoleServiceAnswer.Subject",
 		"RoleServiceOption",
 		"RoomDrops", "RoomDrops.Channel", "RoomDrops.Queue", "RoomDrops.Unverified",
@@ -33,7 +33,7 @@ func TestThePackageHandsOutNoRawHandle(t *testing.T) {
 		"RoomSubject", "RoomSubjectPrefix", "RoomSubscription", "RoomSubscription.Close", "RoomSubscription.Done",
 		"RoomSubscription.Dropped", "RoomSubscription.Lost", "RoomSubscription.PeakRetained", "RoomSubscription.Retained",
 		"Rooms", "Rooms.Close", "Rooms.Connected", "Rooms.ConnectionChanged", "Rooms.MaxPayload", "Rooms.Publish", "Rooms.Reply", "Rooms.Request", "Rooms.Subscribe",
-		"WithRoleServiceClock",
+		"ServerRefusal", "WithRoleServiceClock",
 	}
 	slices.Sort(want)
 	require.Equal(t, want, names, "review any change to the public API")

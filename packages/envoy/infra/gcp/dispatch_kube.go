@@ -697,6 +697,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(s.issueCreateOutageProjects) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ISSUE_CREATE_OUTAGE_PROJECTS", strings.Join(s.issueCreateOutageProjects, " ")))
 	}
+	if s.roleDelivery == dispatchRoleDeliveryService {
+		appEnv = append(appEnv, valueEnv("DISPATCH_ROLE_DELIVERY", s.roleDelivery))
+	}
 	nativeRemovalStep := "off"
 	if s.nativeRemovalStep {
 		nativeRemovalStep = "on"

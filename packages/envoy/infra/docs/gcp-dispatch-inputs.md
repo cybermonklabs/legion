@@ -902,6 +902,8 @@ The variable is never absent, so that a later Dispatch build that refuses to sta
 An unset input renders `off` too, so the first update that renders the variable replaces the app's pods once, as any change to its pod template does.
 `clusterOnly` refuses it, since that mode runs no Dispatch.
 
+`roleDelivery`, unset by default, is `listener` or `service`: how Dispatch delivers a message to a role ([Delivering role messages through the role service](gcp-dispatch-operations.md#delivering-role-messages-through-the-role-service)).
+
 ### Pod priority and disruption budgets
 
 `priorityClassName`, `appPdbMinAvailable`, `frontDoorPdbMinAvailable` and
@@ -1159,7 +1161,8 @@ already binds (above), an `apiV1End` that is not an RFC 3339 time (above), a `re
 `frontDoorReplicas` or `listenerReplicas` below 1, a
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
-other than `fixed` or `fresh`, a `priorityClassName` that is empty, not a DNS subdomain or a
+other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a
+`priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a
