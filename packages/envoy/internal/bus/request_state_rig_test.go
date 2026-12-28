@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -110,9 +113,10 @@ func (c *stateCell) subject() string {
 }
 
 type stateCell struct {
-	rig  *stateRig
-	form requestForm
-	own  context.Context
+	rig    *stateRig
+	form   requestForm
+	own    context.Context
+	asking atomic.Uint64
 }
 
 type stateAnswer struct {
@@ -123,6 +127,7 @@ type stateAnswer struct {
 func (c *stateCell) ask(ctx context.Context, on stateHandle) <-chan stateAnswer {
 	answers := make(chan stateAnswer, 1)
 	go func() {
+		c.asking.Store(goroutinetest.ID())
 		value, err := c.form.ask(ctx, c.rig.client, on)
 		answers <- stateAnswer{value: value, err: err}
 	}()
@@ -138,6 +143,14 @@ func (c *stateCell) waitingForItsReply(t *testing.T, ctx context.Context) <-chan
 		awaitBefore(t, answers, held.Flushed(), "the hold to forward the PONG of the request's flush")
 	}
 	return answers
+}
+
+func (c *stateCell) awaitReplyWait(t *testing.T, answers <-chan stateAnswer) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, "the request's goroutine to wait for the reply in nats.go", "the request", answers, func() (string, bool) {
+		trace, _ := goroutinetest.Trace(c.asking.Load())
+		return trace, strings.Contains(trace, ".(*Subscription).nextMsgWithContext(")
+	})
 }
 
 func awaitBefore(t *testing.T, answers <-chan stateAnswer, event <-chan struct{}, what string) {
