@@ -777,6 +777,7 @@ go_test(
         "lastseqfault_rig_test.go",
         "lastseqfault_takeover_test.go",
         "left_out_cache_test.go",
+        "legacy_move_refusal_test.go",
         "legacy_record_test.go",
         "legacy_subjects_route_test.go",
         "legion_agents_test.go",

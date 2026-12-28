@@ -267,6 +267,7 @@ type Deps struct {
 	// SessionMoveConsumers are the service accounts that may consume or record a session move
 	// assignment, each a subject bound to its issuer. Empty refuses every caller.
 	SessionMoveConsumers   []ServiceSubject
+	SessionMoveLegacy      SessionMoveLegacy
 	ExclusionRosterReaders map[string]string
 	// SearchHedgeAfter is how long a search of the present lets its meaning statement run alone
 	// before it starts its keyword statement beside it, on a second connection, under what is left
@@ -704,6 +705,7 @@ type DepsInput struct {
 	ProjectRepositoryReaders []ServiceSubject
 	// SessionMoveConsumers is DISPATCH_SESSION_MOVE_CONSUMERS. See Deps.SessionMoveConsumers.
 	SessionMoveConsumers   []ServiceSubject
+	SessionMoveLegacy      SessionMoveLegacy
 	ExclusionRosterReaders map[string]string
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter  time.Duration
@@ -925,6 +927,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		DeployRecorderRows:           input.DeployRecorderRows,
 		ProjectRepositoryReaders:     input.ProjectRepositoryReaders,
 		SessionMoveConsumers:         input.SessionMoveConsumers,
+		SessionMoveLegacy:            input.SessionMoveLegacy,
 		ExclusionRosterReaders:       input.ExclusionRosterReaders,
 		SearchHedgeAfter:             input.SearchHedgeAfter,
 		IssueStreamBound:             input.IssueStreamBound,

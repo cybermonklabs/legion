@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const sessionMoveWatch = "system:serviceaccount:agent-sessions:agent-session-watch"
@@ -886,5 +887,72 @@ func TestASessionMoveKeepsItsOwnIDOnOneSandbox(t *testing.T) {
 	}
 	if ask := readBlockAsk(t, rig.handler, approvalID); ask.Author.ID != sourceID || ask.Resolution == nil || ask.Resolution.Actor.ID != sourceID {
 		t.Fatalf("approval request after the pod's retraction = %+v, want it retracted by its own session %s", ask, sourceID)
+	}
+}
+
+// A legacy move's assignment is the current assignment the broker-token fence reads: once the
+// central watch records it, only a pod the broker attests to the target Sandbox for the recorded
+// person acts as the session. A pod token attested to the stopped source Sandbox, one attested to
+// the target for another person, and an unattested pod token are refused.
+func TestALegacyMoveFencesPodTokensToItsTargetSandbox(t *testing.T) {
+	t.Parallel()
+	const (
+		legacyAccount = "system:serviceaccount:agent-sessions:agent-session"
+		source        = "019a0000-1234-7000-8000-0000000000d1"
+		target        = "019a0000-1234-7000-8000-0000000000d2"
+		person        = "alice@example.com"
+	)
+	issuer := newServiceTokenIssuer(t)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/registry/"+brokerTestSession || r.URL.Query().Get("view") != listenerwire.StoppedMoveRegistrationView {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(listenerwire.StoppedMoveRegistration{
+			SessionID: brokerTestSession, Principal: "service:" + legacyAccount, KeyThumbprint: "old-key",
+		})
+	}))
+	testcleanup.Add(t, listener.Close)
+	watch := ServiceSubject{Issuer: "central", Subject: sessionMoveWatch}
+	rig := newBrokerTokenRigOn(t, testServerOptions{
+		envoyURL:             listener.URL,
+		oidc:                 oidc.NewVerifierSet([]oidc.NamedIssuer{{Name: "central", URL: issuer.URL()}}, serviceTokenAudience),
+		sessionMoveConsumers: []ServiceSubject{watch},
+		sessionMoveLegacy:    SessionMoveLegacy{Watch: watch, Account: legacyAccount},
+	})
+	caller := newBrokerCaller(t)
+	whoami := func(token, sandbox, who string) *httptest.ResponseRecorder {
+		answer := personScopedTokenAnswer(caller.jkt)
+		answer.Session, answer.Person, answer.PersonPod, answer.SandboxUID = brokerTestSession, who, true, sandbox
+		rig.broker.Says(token, answer)
+		return rig.serve(caller.presenting(t, http.MethodGet, "/api/v1/whoami", token, nil))
+	}
+	assigned := agentRequest(t, rig.handler, http.MethodPost, "/api/v2/session-moves/assign", map[string]string{
+		"session_id": brokerTestSession, "sandbox_uid": target, "person": person,
+		"generation": "2026-12-21T14:25:00.123456789Z", "legacy_source_sandbox_uid": source,
+	}, issuer.mintAs(t, sessionMoveWatch))
+	requireTaken(t, "the central watch assigns the legacy move", assigned, http.StatusOK)
+	if receipt := decodeBody[sessionMoveAssigned](t, assigned); receipt.SandboxUID != target || receipt.LegacySourceSandboxUID != source ||
+		receipt.PriorRegistration == nil || receipt.PriorRegistration.KeyThumbprint != "old-key" {
+		t.Fatalf("legacy receipt = %+v, want the target, the source and the keyed prior registration", receipt)
+	}
+	for _, row := range []struct {
+		name, sandbox, person string
+		want                  int
+	}{
+		{"moved pod on the target", target, person, http.StatusOK},
+		{"pod on the stopped source", source, person, http.StatusUnauthorized},
+		{"another person's pod on the target", target, "bob@example.com", http.StatusUnauthorized},
+		{"unattested pod", "", person, http.StatusUnauthorized},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			response := whoami(row.name, row.sandbox, row.person)
+			if row.want == http.StatusOK {
+				requireTaken(t, row.name, response, row.want)
+				return
+			}
+			requireRefused(t, response, row.want, "BROKER_TOKEN_NOT_A_SESSION")
+		})
 	}
 }
