@@ -839,21 +839,26 @@ func TestDeliveryCheckCatchUpKeepsAJobsListingsRestartAcrossAClear(t *testing.T)
 	requested := checksStart.Add(-time.Minute)
 	rig.request(requested)
 
+	pages := func() int {
+		rig.github.mu.Lock()
+		defer rig.github.mu.Unlock()
+		return served
+	}
 	rig.catchUp(checksStart)
-	if outcome, reason := rig.gapOutcome(requested, flaky); outcome != nil || served != 3 {
+	if outcome, reason := rig.gapOutcome(requested, flaky); outcome != nil || pages() != 3 {
 		t.Fatalf("control: after the first pass the gap of run %d holds outcome %s (reason %s) and GitHub served %d jobs pages; want it open after 3 pages: a changed count, its restart, and an empty page that proves nothing",
-			flaky, describeText(outcome), describeText(reason), served)
+			flaky, describeText(outcome), describeText(reason), pages())
 	}
 
 	rig.catchUp(checksStart.Add(5 * time.Minute))
 	if outcome, reason := rig.gapOutcome(requested, flaky); describeText(outcome) != "unavailable" || describeText(reason) != checkGapJobsListingChanged {
 		t.Fatalf("after the listing changed again in the next pass, the gap of run %d holds outcome %s and reason %s, with %d jobs pages served in all; want unavailable and %s: the restart from page 1 happens once, and the clear of the empty page's listing must not give the listing a second one",
-			flaky, describeText(outcome), describeText(reason), served, checkGapJobsListingChanged)
+			flaky, describeText(outcome), describeText(reason), pages(), checkGapJobsListingChanged)
 	}
 	one := 1
 	rig.requireFailedAttempt("after the listing changed again", requested, flaky, &one)
-	if served != len(script) {
-		t.Fatalf("GitHub served %d jobs pages, want %d: the pass reads no page after the second change", served, len(script))
+	if pages() != len(script) {
+		t.Fatalf("GitHub served %d jobs pages, want %d: the pass reads no page after the second change", pages(), len(script))
 	}
 }
 
@@ -999,4 +1004,35 @@ func TestDeliveryCheckCatchUpStopsOnlyAWindowThatCannotBeHalvedWhosePagesOutrunO
 	if got := newestCatchUpRequest(t, rig.ctx, rig.pool, repo); got.enumeratedAt != nil {
 		t.Fatalf("the stopped request is %s, want it never enumerated", got)
 	}
+}
+
+// TestDeliveryCheckCatchUpTreatsAJobOfAnotherAttemptAsAChangedJobsListing: GitHub answers the read
+// of a gap's run with attempt 1 completed, and every read of attempt 1's numbered jobs listing with
+// one job that names attempt 2. A job of another attempt is a change of the listing, as a changed
+// count is: the pass lists it again from page 1 once, and when that page names attempt 2 again the
+// gap ends unavailable with reason jobs_listing_changed and failed_attempt 1, in that one pass,
+// after two jobs reads. A read error that keeps the gap open would keep it open for ever.
+func TestDeliveryCheckCatchUpTreatsAJobOfAnotherAttemptAsAChangedJobsListing(t *testing.T) {
+	t.Parallel()
+	rig := newChecksRig(t)
+	const mixed = 70551
+	done := checksStart.Add(-20 * time.Minute)
+	served := 0
+	rig.storeARunWhoseCompletedAttemptsJobsAnswer(mixed, func(w http.ResponseWriter, _ *http.Request) {
+		served++
+		mustEncode(t, w, map[string]any{"total_count": 1, "jobs": []any{redTeamJob(mixed, 2, 1, "lint", &done)}})
+	})
+	requested := checksStart.Add(-time.Minute)
+	rig.request(requested)
+
+	rig.catchUp(checksStart)
+	rig.github.mu.Lock()
+	reads := served
+	rig.github.mu.Unlock()
+	if outcome, reason := rig.gapOutcome(requested, mixed); describeText(outcome) != "unavailable" || describeText(reason) != checkGapJobsListingChanged || reads != 2 {
+		t.Fatalf("after the pass the gap of run %d holds outcome %s and reason %s, after %d jobs reads; want unavailable and %s after 2: a job naming attempt 2 in attempt 1's listing changes the listing, which starts again once and then ends unknown",
+			mixed, describeText(outcome), describeText(reason), reads, checkGapJobsListingChanged)
+	}
+	one := 1
+	rig.requireFailedAttempt("after the pass", requested, mixed, &one)
 }
