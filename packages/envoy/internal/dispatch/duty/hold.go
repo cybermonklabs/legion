@@ -124,6 +124,11 @@ func TryHold(ctx context.Context, db Holds, name string, holder uuid.UUID, opts 
 
 func (h *Hold) Lost() <-chan struct{} { return h.lost }
 
+// Deadline is the current loss deadline: the send time of the last confirmed renewal (or the
+// take), plus TTL - Margin, or the moment Lost closed if that came first, read on the hold's clock
+// (HoldOptions.Clock). On the real clock it carries the monotonic reading, so a check of the hold's
+// clock's Now() before Deadline() is the check a holder makes before each act it
+// may make only while it holds the name. Once Lost has closed it never moves again.
 func (h *Hold) Deadline() time.Time {
 	h.mu.Lock()
 	defer h.mu.Unlock()
