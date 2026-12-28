@@ -409,6 +409,7 @@ func TestSearchReturnsMarkedKeywordHitsAfterMeaningTimeout(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
 	issue := createInteractionIssue(t, handler, "BOUND", title, "Routine upkeep notes.")
 	endSearchStatementsAt(t, served, 100*time.Millisecond)
+	served.searchFallbackBudget = pastTheRun
 	release := holdMeaningStatements(t, database)
 	answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(t.Context(), "/api/v1/search", "q="+query))
 	release()
@@ -465,6 +466,32 @@ func TestSearchReportsAKeywordStatementTheServerEnded(t *testing.T) {
 			release()
 			requireSearchTimedOut(t, ended, bound, issue.Key)
 		})
+	}
+}
+
+// The read of a search's words, which runs before the search and touches no table, reports the
+// server's end of it as every other statement of a search does: 503 SEARCH_TIMEOUT, naming the bound
+// in force on it, the role's. A ts_debug of the test's own stands before Postgres's on the server's
+// search_path and ends that read, which calls it for a query with operators, as a statement timeout
+// does.
+func TestSearchReportsTheReadOfItsWordsTheServerEnded(t *testing.T) {
+	t.Parallel()
+	base := storetest.Open(t)
+	seedExec(t, base, "end each read of a search's words", `
+		create schema ended_words;
+		create function ended_words.ts_debug(config regconfig, document text, out alias text, out description text, out token text,
+			out dictionaries regdictionary[], out dictionary regdictionary, out lexemes text[]) returns setof record language plpgsql as $$
+		begin
+			raise exception 'canceling statement due to statement timeout' using errcode = 'query_canceled';
+		end $$`)
+	ended := storetest.Reopened(t, base, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["search_path"] = "ended_words, pg_catalog, public"
+	})
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: ended})
+	issue := createInteractionIssue(t, handler, "WORDS", "Quillmotor gearbox maintenance", "Routine upkeep notes.")
+	for _, path := range []string{"/api/v1/search", "/api/v1/search/results"} {
+		answer := searchBeforeTheBinaryDeadline(t, handler, aliceSearch(context.Background(), path, url.Values{"q": {`"quillmotor gearbox"`}}.Encode()))
+		requireSearchTimedOut(t, answer, store.RoleStatementTimeout, issue.Key)
 	}
 }
 
