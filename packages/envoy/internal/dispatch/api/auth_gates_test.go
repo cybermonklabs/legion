@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
@@ -36,18 +35,19 @@ import (
 var whatIsNoGate = map[string][]string{
 	"the handler goes on to use what it reads, and an access clause only bounds it": {
 		"api.(*server).githubAccount", "api.(*server).issueChildBranch", "api.(*server).issueCoverage", "api.(*server).issueEventBasis",
-		"api.(*server).loadAskFor", "api.(*server).readEventPage", "api.(*server).readGoingRunWithPlan", "api.(*server).readIssueDetails",
-		"api.(*server).readIssueParts", "api.(*server).readPersonNodes", "api.(*server).relatedSearch", "api.(*server).resolveCheck",
-		"api.(*server).undoGoingEffects", "api.WaitingPairs", "api.attachAskReadFields", "api.readIssueWriteRows", "api.sendAskDetails",
+		"api.(*server).readEventPage", "api.(*server).readGoingRunWithPlan", "api.(*server).readIssueDetails",
+		"api.(*server).readIssueParts", "api.(*server).readOwnerAskRows", "api.(*server).readPersonNodes", "api.(*server).relatedSearch", "api.(*server).resolveCheck",
+		"api.(*server).undoGoingEffects", "api.WaitingPairs", "api.readIssueWriteRows", "api.sendAskDetails",
 		"deliveryrank.(*Loaded).readInputs", "deliveryrank.(*rankExplanation).readDone", "deliveryrank.readClosure", "deliveryrank.readStackLending",
 		"goingplan.readGoingPlan", "goingrun.LockOwned", "refs.IssueDescendants", "refs.loadArtifactNodes", "refs.loadCommentNodes",
 		"refs.readLinkRows",
 	},
-	"its answer is the same for every caller":                       {"api.(*server).readLegionIssue", "api.(*server).writeIssueAttempt", "api.readNewComment"},
-	"it asks who may make one change to a record":                   {"api.readIssuePriorityStanding"},
-	"it writes what the request asked for":                          {"docs.(*Ledger).runQueue"},
-	"it reads the grant a run stored, not the request's credential": {"api.(*server).goingGrantCallerChecked"},
-	"it is a read that requests share":                              {"api.(*gitHubSnippetFiles).read"},
+	"it shares its round trip with the content that the handler reads": {"api.(*server).getAsk", "api.(*server).readAskListDetails"},
+	"its answer is the same for every caller":                          {"api.(*server).readLegionIssue", "api.(*server).writeIssueAttempt", "api.readNewComment"},
+	"it asks who may make one change to a record":                      {"api.readIssuePriorityStanding"},
+	"it writes what the request asked for":                             {"docs.(*Ledger).runQueue"},
+	"it reads the grant a run stored, not the request's credential":    {"api.(*server).goingGrantCallerChecked"},
+	"it is a read that requests share":                                 {"api.(*gitHubSnippetFiles).read"},
 }
 
 var accessMark = regexp.MustCompile(regexp.QuoteMeta(access.Marker) + `|/\* visibility predicate: |\bvisibility = 'private'`)
@@ -70,7 +70,6 @@ var unmarkedGates = []string{
 	"select project_key from issues where key = $1",
 	"select exists (select 1 from projects where key = $1 and ",
 	"select count(*) from issues i join readable_projects p on p.key = i.project_key",
-	"from asks a" + inboxsql.AskedOfPersonJoins + "\n\t\twhere a.id = any($1::uuid[])",
 	goneNodeUnderIssueQuery,
 	projectNamedPeopleSQL,
 	projectsNameRepositoryQuery,
@@ -212,7 +211,7 @@ var namedByTheirCaller = []string{
 	"api.queryProjectControllerMatch", "api.projectControllerMatches",
 	"api.(*server).goingSignInStands", "api.goingSignInCurrent", "api.(*server).goingMembershipStands",
 	"api.currentGoingMembership", "identity.(*Membership).ConfirmCurrent",
-	"api.closureBudget.Query", "refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "api.(*server).readHeldV2", "api.projectNamedPeople", "goingrun.Read",
+	"api.closureBudget.Query", "refs.taggedQueryer.Query", "refs.taggedQueryer.QueryRow", "api.(*server).readHeldV2", "api.(*server).sendStage", "api.projectNamedPeople", "goingrun.Read",
 	"identity.CookieIdentity.Principal", "graphstore.ScopeOf", "specresults.IsProjectsDefaultRepository",
 }
 
@@ -586,6 +585,11 @@ func limitedMemberGateRows(t *testing.T, gates *gateReads) []gateRow {
 	send := func(method, path string, body any) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder { return f.send(t, method, path, body, accessRestricted) }
 	}
+	atPresentCut := func(path string) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder {
+			return f.send(t, http.MethodGet, path+"?as_of="+url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano)), nil, accessRestricted)
+		}
+	}
 	timed := &server{deps: f.deps}
 	timed.authSeconds = registerAuthSeconds(metrics.New())
 	limited := model.Viewer{Person: accessRestricted, Restricted: true, Sees: []string{namedPersonProject}}
@@ -602,6 +606,8 @@ func limitedMemberGateRows(t *testing.T, gates *gateReads) []gateRow {
 		{"their edit beside another person's", "api.(*server).participantsSeen", http.StatusConflict, inside(func(context.Context) error {
 			return &docs.ErrEditLost{ArtifactID: document, Participants: []model.Actor{{Kind: "user", ID: namedPersonAuthor}}}
 		})},
+		{"their read of an ask at a past time", "api.readAskSeen", http.StatusOK, atPresentCut("/api/v1/asks/" + ask)},
+		{"their read of an issue's asks at a past time", "api.(*server).sightOf", http.StatusOK, atPresentCut(issue + "/asks")},
 		{"their read of a past ask", "api.(*server).leaveOutPastWaitingOn", http.StatusOK, inside(func(ctx context.Context) error {
 			past := asof.WithCut(ctx, asof.CutAt(time.Now()))
 			return timed.leaveOutPastWaitingOn(past, []model.Ask{{ID: ask, WaitingOnPerson: accessRestricted}}, func(int) string { return "" })
