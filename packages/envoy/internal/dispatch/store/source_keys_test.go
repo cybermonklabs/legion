@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const oldSources = `
@@ -164,7 +165,7 @@ func TestASourceAtTheEndOfAChainIsFilledFromTheFirstOn(t *testing.T) {
 			if _, err := holder.Exec(t.Context(), `select from `+table+` where id = `+chainRow(held)+` for update`); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := database.FillSources(t.Context(), named); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable, "25P04") {
+			if _, err := database.FillSources(t.Context(), named); !ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 				t.Fatalf("fill past a held row = %v, want the end of its wait", err)
 			}
 			if filled, _ := chainKeys(t, database, table); filled != held-1 {
@@ -191,6 +192,26 @@ func TestASourceAtTheEndOfAChainIsFilledFromTheFirstOn(t *testing.T) {
 			if filled, copying := chainKeys(t, database, table); filled != length || copying != length-1 {
 				t.Errorf("%d rows have keys and %d hold the project of the first, want %d and %d", filled, copying, length, length-1)
 			}
+		})
+	}
+}
+
+func TestASourceIsFilledWhereOnlyTheFirstRunOfAConnectionOutlastsItsLimit(t *testing.T) {
+	t.Parallel()
+	for _, source := range []struct{ name, table, id string }{
+		{"a stored row", "asks", "9d000000-0000-4000-8000-000000000021"},
+		{"a session that wrote before its row", "agent_sessions", "s-old"},
+	} {
+		t.Run(source.name, func(t *testing.T) {
+			t.Parallel()
+			database := openOldSources(t)
+			fillClock(t, database)
+			slowFirstRun(t, database, source.table, "true")
+			got, err := database.FillSources(testwait.Context(t), []displaymodel.SearchProtection{oldSource(source.table, source.id)})
+			if err != nil || got[0].Unfilled {
+				t.Fatalf("the source is %+v, %v; want its keys from a later try on the same connection", got, err)
+			}
+			requireSlowFirstRun(t, database)
 		})
 	}
 }

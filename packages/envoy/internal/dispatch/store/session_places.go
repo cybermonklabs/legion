@@ -80,11 +80,14 @@ func (s *Store) PlaceSessions(ctx context.Context, sessions []string, around aro
 	for index, session := range sessions {
 		waiting[index].Session = session
 	}
-	batch, page, held := int(keyFillRows), sessionPageEntries, heldRow(0)
+	batch, page, tries := int(keyFillRows), sessionPageEntries, rowTries{}
 	for len(waiting) != 0 {
 		size := min(batch, len(waiting))
 		var unfinished []sessionPlace
+		var ran time.Duration
 		_, err := around(ctx, func() (bool, error) {
+			began := time.Now()
+			defer func() { ran = time.Since(began) }()
 			return false, s.fillBriefly(ctx, func(tx pgx.Tx) (err error) {
 				if _, err := tx.Exec(ctx, keyFillTableSetting("agent_sessions")+"; "+keyFillLockSetting); err != nil {
 					return err
@@ -96,7 +99,7 @@ func (s *Store) PlaceSessions(ctx context.Context, sessions []string, around aro
 		switch {
 		case err == nil:
 			waiting = append(unfinished, waiting[size:]...)
-			batch, page, held = min(2*batch, int(keyFillRows)), min(2*page, sessionPageEntries), 0
+			batch, page, tries = min(2*batch, int(keyFillRows)), min(2*page, sessionPageEntries), rowTries{}
 			continue
 		case ctx.Err() != nil:
 			return ctx.Err()
@@ -106,8 +109,8 @@ func (s *Store) PlaceSessions(ctx context.Context, sessions []string, around aro
 			batch = size / 2
 		case page > 1:
 			page /= 2
-		case !held.again(err):
-			return unfinishedRow("agent_sessions", fmt.Sprintf("%q", waiting[0].Session), err)
+		case !tries.again(err):
+			return unfinishedRow("agent_sessions", fmt.Sprintf("%q", waiting[0].Session), ran, err)
 		}
 		if err := s.clk().Sleep(ctx, keyFillPause); err != nil {
 			return err
@@ -120,6 +123,9 @@ func placeSessionsIn(ctx context.Context, tx pgx.Tx, from []sessionPlace, page i
 	sessions, at, entries := make([]string, len(from)), make([]*time.Time, len(from)), make([]int64, len(from))
 	for index, place := range from {
 		sessions[index], at[index], entries[index] = place.Session, place.At, place.Entry
+	}
+	if err := prepareBounded(ctx, tx, findSessionPlaces); err != nil {
+		return nil, err
 	}
 	rows, err := tx.Query(ctx, findSessionPlaces, sessions, at, entries, page)
 	if err != nil {
@@ -138,6 +144,9 @@ func placeSessionsIn(ctx context.Context, tx pgx.Tx, from []sessionPlace, page i
 		return nil
 	}); err != nil || len(found) == 0 {
 		return unfinished, err
+	}
+	if err := prepareBounded(ctx, tx, placeFoundSessions); err != nil {
+		return nil, err
 	}
 	_, err = tx.Exec(ctx, placeFoundSessions, found, projects)
 	return unfinished, err

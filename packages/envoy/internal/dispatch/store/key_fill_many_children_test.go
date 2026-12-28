@@ -288,7 +288,7 @@ func TestTheKeyFillGoesOnWithoutATableThatItCannotFinish(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "one row of handoffs") || !strings.Contains(err.Error(), refused) {
 		t.Errorf("the fill answers %v, want an error that names the handoff", err)
 	}
-	for _, words := range []string{"handoffs", refused, "write_suggestions"} {
+	for _, words := range []string{"handoffs", refused, "its last try ran", "write_suggestions"} {
 		if !strings.Contains(logged.String(), words) {
 			t.Errorf("the log does not name %s: %s", words, logged.String())
 		}
