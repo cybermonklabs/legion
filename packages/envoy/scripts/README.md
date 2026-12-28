@@ -1713,9 +1713,10 @@ example `gcloud auth
 print-access-token | docker login <region>-docker.pkg.dev -u oauth2accesstoken --password-stdin`,
 or `gcloud auth configure-docker <region>-docker.pkg.dev` run with that `DOCKER_CONFIG` set, which
 makes docker ask `docker-credential-gcloud` for each pull. With only the ghcr.io login, every
-Artifact Registry image prints `UNKNOWN`. The VM hub, the images' clients and the developer box
-are read by `lib/daemon-release-gate-read-vm-hub.sh`, `lib/daemon-release-gate-read-image-clients.sh`
-and `lib/daemon-release-gate-read-developer-box.sh`, which the gate sources.
+Artifact Registry image prints `UNKNOWN`. The VM hub, the running daemon, the images' clients and
+the developer box are read by `lib/daemon-release-gate-read-vm-hub.sh`,
+`lib/daemon-release-gate-read-running-daemon.sh`, `lib/daemon-release-gate-read-image-clients.sh` and
+`lib/daemon-release-gate-read-developer-box.sh`, which the gate sources.
 
 ## legacy-subjects-gate.sh
 
