@@ -83,12 +83,13 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 		ID: r.PathValue("id"), Issue: key, Project: &project, Source: input.Source,
 		Generation: input.Generation, Document: input.document(), Tasks: tasks,
 	}, actor, time.Now())
+	var other *workflowstore.OtherIssueError
 	switch {
 	case errors.Is(err, workflowstore.ErrPlanInput):
 		writeError(w, r, apicode.PlanInput, err.Error())
 		return
-	case errors.Is(err, workflowstore.ErrPlanOtherIssue):
-		writeError(w, r, apicode.PlanOtherIssue, err.Error())
+	case errors.As(err, &other):
+		s.writeOtherIssueError(w, r, tx, apicode.PlanOtherIssue, other)
 		return
 	case err != nil:
 		s.writeHandlerError(w, r, err)
@@ -98,6 +99,22 @@ func (s *server) putIssuePlanFrom(w http.ResponseWriter, r *http.Request, input 
 	s.commitRecordWrite(w, r, tx, actor, set, model.PlanRecordedEventType, func(changed []string) any {
 		return model.PlanRecordedEventPayload{PlanRecord: record, Changed: changed}
 	}, record)
+}
+
+func (s *server) writeOtherIssueError(w http.ResponseWriter, r *http.Request, q queryer, code apicode.Code, other *workflowstore.OtherIssueError) {
+	if viewerHidesRows(r.Context()) {
+		seen, err := keyedSourceExists(r.Context(), q, "issues", other.Issue)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if !seen {
+			writeError(w, r, code, other.Message(hiddenIssueHolder))
+			return
+		}
+	}
+	noteRefusalItem(r.Context(), refusalItem{Table: "issues", ID: other.Issue})
+	writeError(w, r, code, other.Error())
 }
 
 func (input planRecordInput) document() workflowstore.PlanDocument {
