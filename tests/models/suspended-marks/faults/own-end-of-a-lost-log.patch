@@ -1,7 +1,7 @@
 An end counts also in a log that came back from a backup.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -387,7 +387,7 @@
+@@ -391,7 +391,7 @@
      val newest = x.newest.get(op.s)
      val isAnswered = op.answer.id == op.mark.id and op.answer.st == "none"
      if (op.mark.st != "stands") "missing"

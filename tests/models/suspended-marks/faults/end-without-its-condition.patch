@@ -1,7 +1,7 @@
 An end is written although its key has changed since it was read.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -259,7 +259,6 @@
+@@ -263,7 +263,6 @@
    pure def endStep(x: World, t: str, op: Op): World = {
      if (op.at == 1) (if (x.marks.get(op.s).st == "stands") go(x, t, { ...op, mark: x.marks.get(op.s) }) else drop(x, t))
      else if (op.at == 2) (if (t == "O" or x.records.get(op.s).st == "running") go(x, t, op) else drop(x, t))

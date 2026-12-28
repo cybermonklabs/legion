@@ -1,7 +1,7 @@
 The owner takes an answer to an older mark for an answer to this one.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -165,7 +165,7 @@
+@@ -169,7 +169,7 @@
      mark.st == "stands" and mark.id == x.records.get(sessionOf(p)).id
    }
    pure def says(x: World, p: str, answer: Answer, st: str): bool =

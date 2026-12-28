@@ -1,7 +1,7 @@
 The owner only takes changes and never reads all its keys again.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -147,7 +147,7 @@
+@@ -151,7 +151,7 @@
    pure def deliver(x: World, p: str, key: str): World =
      if (isUp(x, p) and x.news.get(p).contains(key)) take(x, p, key) else x
    pure def breakReader(x: World, p: str): World = { ...x, news: x.news.set(p, Set()) }

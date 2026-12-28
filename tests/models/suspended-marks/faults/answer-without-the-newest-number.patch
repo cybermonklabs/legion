@@ -1,7 +1,7 @@
 Fan-out answers although it does not know the session's newest copy.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -403,7 +403,7 @@
+@@ -407,7 +407,7 @@
      else if (op.at == 1) go(x, f, { ...op, mark: x.marks.get(op.s) })
      else if (op.at == 2) go(x, f, { ...op, serial: if (isNew) x.seqs.get("log") else 0 })
      else if (op.at == 3) {

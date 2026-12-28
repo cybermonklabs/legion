@@ -1,7 +1,7 @@
 The owner writes a lost mark again for a suspended agent alone, not for one that it is starting.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -234,7 +234,7 @@
+@@ -238,7 +238,7 @@
    }
    pure def remark(x: World, p: str): World = {
      val s = sessionOf(p)

@@ -56,7 +56,7 @@ The records are those of `packages/contracts/src/envoy-native-marks.ts`.
 
 "Once every part runs" is a state of its own: from any state of a search, each part ends the acts under way and makes its passes by the same steps, and nothing else happens (`settle`).
 A store of marks that gives fan-out no answer stays so there, since mail has to wake its agent meanwhile.
-The search looks at that state in every sixteenth step.
+The whole search looks at that state in every state that it visits, and a search by chance in every sixteenth step.
 
 ### The exceptions
 
@@ -74,6 +74,15 @@ The search looks at that state in every sixteenth step.
 
 The model judges no role after an end that is not "resumed", nor after an operator's `complete`.
 How soon a soft claim gets the role then is the role service's rule.
+
+`listStays` judges the read service, and a list can still end under a mark in two ways that it does not judge:
+
+- **The read service is down for longer than the log keeps a list.**
+
+- **The read service judged a silent session before its mark was set,** and the list ends by the log's age after that.
+
+In both the agent has lost its topics, as after a loss of the log.
+Fan-out then says that mail waits, so once every part runs the agent has been started and has stated its topics again (`frozenHearsMail`).
 
 The third case that the design accepts, a loss of the role service's leases together with its keys of suspended roles, belongs to the role service's own model.
 

@@ -87,6 +87,18 @@ module suspended_marks_test {
     .then(whole(renew(w, "a"), "renew")).then(do(expireEntry(w, "a")))
     .expect(listStays)
 
+  // The list of a suspended agent ends by the log's age: the read service was down for so long, or it had
+  // judged the silent session before the mark was set.
+  run listEndsInAnOutageTest = from(asleep).then(do(stop(w, "D"))).then(do(expireEntry(ageList(w, "a"), "a")))
+    .expect(w.lists.get("a").st == "missing" and w.records.get("a").st == "suspended" and listStays)
+    .then(rests)
+    .expect(frozenHearsMail)
+  run listJudgedBeforeTheMarkTest = from(ready).then(do(ageList(goSilent(w, "a"), "a"))).then(whole(renew(w, "a"), "renew"))
+    .then(freezes("P")).then(do(expireEntry(w, "a")))
+    .expect(w.lists.get("a").st == "missing" and w.records.get("a").st == "suspended" and listStays)
+    .then(rests)
+    .expect(frozenHearsMail)
+
   // The log comes back from a backup without the session's newest list. The agent has not heard of it.
   run listOfALostLogCountsTest = from(ready).then(do(restoreLog(w))).then(do(copy(w, "F"))).then(freezes("P")).then(rests)
     .expect(frozenHearsMail)

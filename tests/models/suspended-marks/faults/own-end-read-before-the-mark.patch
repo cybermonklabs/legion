@@ -1,7 +1,7 @@
 Fan-out reads the end of a session first and the mark after it.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -376,7 +376,8 @@
+@@ -380,7 +380,8 @@
    pure def look(x: World, f: str, s: str): World =
      if (not(isIdle(x, f)) or not(leads(x, f)) or not(x.todo.get(f).contains(s))) x
      else begin({ ...x, todo: x.todo.setBy(f, old => old.exclude(Set(s))) }, f,
@@ -11,7 +11,7 @@ Fan-out reads the end of a session first and the mark after it.
    // What the slice's owner owes the mark in op. "Nothing waits" names the newest
    // copy that it was judged by, not the newest at the time of the write, and the stores that it holds
    // under. After a loss of one of them it becomes "waits since". A place of a lost mailbox
-@@ -404,7 +405,8 @@
+@@ -408,7 +409,8 @@
      else if (op.at == 2) go(x, f, { ...op, serial: if (isNew) x.seqs.get("log") else 0 })
      else if (op.at == 3) {
        if (x.passed < op.serial or x.newest.get(op.s) < 0) x

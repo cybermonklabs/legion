@@ -1,7 +1,7 @@
 The owner reads its record first and the key of the mark after it.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -257,8 +257,8 @@
+@@ -261,8 +261,8 @@
      else begin(x, p, { ...IDLE, kind: "end", s: s, verdict: "resumed" })
    }
    pure def endStep(x: World, t: str, op: Op): World = {

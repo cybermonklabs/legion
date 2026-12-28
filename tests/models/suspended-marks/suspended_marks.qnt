@@ -667,7 +667,7 @@ module suspended_marks {
   // part ends the acts under way and then makes its passes, by the same steps as above.
   pure def through(x: World, t: str): World =
     range(0, 8).foldl(x, (y, _) => if (y.ops.get(t).kind == "idle") y else advance(y, t))
-  pure def finish(x: World): World = x.ops.keys().filter(t => x.ops.get(t).kind != "idle").fold(x, through)
+  pure def finish(x: World): World = x.ops.keys().filter(t => x.ops.get(t).kind != "idle").fold(x, (y, t) => through(y, t))
   pure def leader(x: World): str = if (leads(x, "G")) "G" else "F"
   pure def copyAll(x: World): World = {
     val y = if (SLICES.exists(f => leads(x, f))) x else takeOver(x, "F")
@@ -688,7 +688,7 @@ module suspended_marks {
   }
   pure def agentPass(x: World, s: str): World = handle(through(signIn(x, s), "sign"), s)
   pure def round(x: World): World =
-    SESSIONS.fold(ownerPass(ownerPass(rolesPass(slicePass(copyAll(x))), "P"), "S"), agentPass)
+    SESSIONS.fold(ownerPass(ownerPass(rolesPass(slicePass(copyAll(x))), "P"), "S"), (y, s) => agentPass(y, s))
   pure def allUp(x: World): World =
     Set("P", "Q", "S", "F", "G", "R", "D").fold(x, (y, p) => if (isUp(y, p)) y else start(y, p))
   pure def settle(x: World): World = {

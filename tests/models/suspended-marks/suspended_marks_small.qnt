@@ -40,7 +40,7 @@ module suspended_marks_small {
     val roles = Set(x.roles.get("a"), r.roles).union(Set("P", "Q").map(t => ops.get(t).roles)).union(Set("P", "Q").map(o => views.get(o).roles))
     { ...x,
       news: S::ready.news, todo: S::ready.todo, follows: S::ready.follows, asked: S::ready.asked,
-      age: 0, seen: Set(), used: Set(), owed: Set(), gap: S::ready.gap,
+      age: 0, seen: Set(), used: Set(), owed: x.owed, gap: S::ready.gap,
       lists: S::ready.lists, passed: S::ready.passed, nextSig: S::ready.nextSig,
       seqs: x.seqs.set("log", S::ready.passed).set("marks", 1).set("fanout", mails.size()).set("roles", roles.size()),
       signed: x.signed.setBy("a", sig => if (sig == 0) 0 else 1),
@@ -78,6 +78,11 @@ module suspended_marks_small {
     val after = S::through(S::claim(S::goSilent(S::w, "a"), "a"), "claim")
     all { after.broken != Set(), becomes(after) }
   }
+  // What the parts come to once all of them run is looked at in every state.
+  action rests = {
+    val after = S::restsWell(S::w)
+    all { after.broken != Set(), becomes(after) }
+  }
   action step = any {
     { nondet t = Set("P", "Q").oneOf()
       becomes(S::advance(S::w, t)) },
@@ -90,6 +95,7 @@ module suspended_marks_small {
     all { S::w.sends < 1, becomes(S::copy(S::publish(S::w, "a"), "F")) },
     claims,
     all { S::w.losses < 1, becomes(S::lose(S::w, Set("marks"))) },
+    rests,
   }
 
   val holdsAtEachStep = S::w.broken == Set()

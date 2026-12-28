@@ -2127,6 +2127,12 @@
           "tests": ["listOfALostLogCountsTest"]
         },
         {
+          "name": "missing-list-is-not-noticed",
+          "patch": "tests/models/suspended-marks/faults/missing-list-is-not-noticed.patch",
+          "violates": "frozenHearsMail",
+          "tests": ["listEndsInAnOutageTest", "listJudgedBeforeTheMarkTest"]
+        },
+        {
           "name": "slice-knows-no-mark-without-the-store",
           "patch": "tests/models/suspended-marks/faults/slice-knows-no-mark-without-the-store.patch",
           "violates": "frozenHearsMail",
@@ -2190,6 +2196,7 @@
               "part": "scripted",
               "members": [
                 "list-of-a-lost-log-counts",
+                "missing-list-is-not-noticed",
                 "renewal-ignores-an-unknown-mark",
                 "own-end-names-no-sign-in",
                 "own-end-of-a-lost-log",
@@ -2300,6 +2307,12 @@
           "tests": ["completeBeforeTheMarksTest"]
         },
         {
+          "name": "old-end-hits-the-next-mark",
+          "patch": "tests/models/suspended-marks/faults/old-end-hits-the-next-mark.patch",
+          "violates": "holdsAtEachStep",
+          "tests": ["endAfterAQuietLossTest"]
+        },
+        {
           "name": "starting-agent-is-not-marked-again",
           "patch": "tests/models/suspended-marks/faults/starting-agent-is-not-marked-again.patch",
           "violates": "holdsAtEachStep",
@@ -2336,7 +2349,8 @@
                 "end-judged-before-the-key",
                 "end-before-the-agent-has-signed-in",
                 "freeze-by-an-old-process",
-                "mark-written-again-under-its-id"
+                "mark-written-again-under-its-id",
+                "old-end-hits-the-next-mark"
               ]
             },
             {
@@ -2354,8 +2368,8 @@
         },
         "deep": {
           "exhaustive": {
-            "workers": 2,
-            "heap": "2G",
+            "workers": 4,
+            "heap": "4G",
             "timeouts": {
               "hold": "60m",
               "witness": "10m",

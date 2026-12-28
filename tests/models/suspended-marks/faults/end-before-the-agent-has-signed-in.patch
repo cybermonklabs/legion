@@ -1,7 +1,7 @@
 The owner ends the mark once it has started the agent.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -253,12 +253,12 @@
+@@ -257,12 +257,12 @@
    // newer mark is either judged with its own record, or it refuses the write.
    pure def endMark(x: World, p: str): World = {
      val s = sessionOf(p)

@@ -1,7 +1,7 @@
 Fan-out answers a new mark without waiting for the log's last message.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -401,7 +401,7 @@
+@@ -405,7 +405,7 @@
      if (op.at == 1 and x.isMute) (if (op.answer.st != "none") drop(x, f)
        else go(x, f, { ...op, mark: { ...NO_MARK, st: "stands", id: op.answer.id } }))
      else if (op.at == 1) go(x, f, { ...op, mark: x.marks.get(op.s) })

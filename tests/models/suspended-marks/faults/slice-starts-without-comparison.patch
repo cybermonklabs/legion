@@ -1,7 +1,7 @@
 Fan-out compares nothing at the start of a slice and in no minute.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -330,7 +330,7 @@
+@@ -334,7 +334,7 @@
    pure def known(x: World, f: str): Set[str] = SESSIONS.filter(s =>
      x.follows.get(f).get(s).st != "missing" or (x.isMute and x.mail.get(s).st == "none"))
    // At the start of a slice, after a loss, and once a minute.

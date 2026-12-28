@@ -1,7 +1,7 @@
 Fan-out names the newest copy at the time of its write, not the one it judged by.
 --- a/tests/models/suspended-marks/suspended_marks.qnt
 +++ b/tests/models/suspended-marks/suspended_marks.qnt
-@@ -368,7 +368,7 @@
+@@ -372,7 +372,7 @@
    pure def putMail(x: World, op: Op, st: str): World = {
      val rev = x.seqs.get("fanout") + 1
      tell({ ...x, seqs: x.seqs.set("fanout", rev), mail: x.mail.set(op.s,
