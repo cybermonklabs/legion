@@ -3,7 +3,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -1173,80 +1172,7 @@ func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
 // managing architect's rerun of it (CHILD_STOPPED); a parked one keeps its state and any earlier
 // stop, since a new mark would change how it can resume.
 func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string, marksSource bool, move int64) (targets, walked, joined []string, err error) {
-	if marksSource {
-		targets = append(targets, source)
-	}
-	walk := []string{source}
-	seen := map[string]bool{source: true}
-	late := map[string]bool{}
-	// The walk grows while it is read, so its length is read on each pass.
-	for i := 0; i < len(walk); i++ {
-		parent := walk[i]
-		children, err := q.work.dispatch.ListChildren(ctx, parent)
-		if err != nil {
-			return nil, nil, nil, fmt.Errorf("read Dispatch children of %s for the stop or resume of %s: %w", parent, source, err)
-		}
-		for _, child := range children {
-			if seen[child.Key] || !claim.KeyOfProject(q.work.dispatchProject, child.Key) {
-				continue
-			}
-			seen[child.Key] = true
-			walk = append(walk, child.Key)
-			if late[parent] {
-				late[child.Key] = true
-				continue
-			}
-			if move > 0 {
-				after, err := q.joinedAfterStop(ctx, child.Key, source, move)
-				if err != nil {
-					return nil, nil, nil, err
-				}
-				if after {
-					late[child.Key] = true
-					continue
-				}
-			}
-			if !record.OutOfWorkflow(child.Status) {
-				targets = append(targets, child.Key)
-			}
-		}
-	}
-	for _, key := range walk[1:] {
-		if late[key] {
-			joined = append(joined, key)
-		} else {
-			walked = append(walked, key)
-		}
-	}
-	return targets, walked, joined, nil
-}
-
-func (q *taskIssueQueue) joinedAfterStop(ctx context.Context, key, source string, move int64) (bool, error) {
-	log, err := q.work.dispatch.EventsAfter(ctx, key, 0)
-	if err != nil {
-		return false, fmt.Errorf("read the event log of %s for its place beneath %s at the stop's event %d: %w", key, source, move, err)
-	}
-	return joinedTreeAfter(key, log, move)
-}
-
-func joinedTreeAfter(key string, log []json.RawMessage, move int64) (bool, error) {
-	for i, raw := range log {
-		var event struct {
-			ID      int64  `json:"id"`
-			Type    string `json:"type"`
-			Payload struct {
-				Changed []string `json:"changed"`
-			} `json:"payload"`
-		}
-		if err := json.Unmarshal(raw, &event); err != nil {
-			return false, fmt.Errorf("read event %d of %d of %s for its place at a stop: %w", i+1, len(log), key, err)
-		}
-		if event.ID > move && intake.IsIssueEvent(event.Type) &&
-			(event.Type == "issue.created" || slices.Contains(event.Payload.Changed, "parent")) {
-			return true, nil
-		}
-	}
-	return false, nil
+	return workflow.StopWalk(ctx, q.work.dispatch, q.work.dispatchProject, source, marksSource, move)
 }
 
 // stopNotTakenYet drops from the targets of source's stop at seq, the sequence of source's own move,
