@@ -1348,6 +1348,23 @@ _RELEASE_WEB_PHASES = [
 
 _MULTIPROCESS_PHASES = [
     (
+        "dashboard_old_%d" % shard,
+        [
+            "dashboard",
+            "--shard=%d/%d" % (shard, 21),
+        ],
+        _MULTIPROCESS_DASHBOARD_SPECS + [
+            "e2e/multiprocess-shard-weights.json",
+            ":layout_postgres_template",
+        ],
+        ["tar"],
+    )
+    for shard in range(
+        1,
+        21 + 1,
+    )
+] + [
+    (
         "dashboard_%d" % shard,
         [
             "dashboard",
