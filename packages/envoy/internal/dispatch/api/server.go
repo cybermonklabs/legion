@@ -325,8 +325,8 @@ type Deps struct {
 	Notices *pglisten.Hub
 	// PrivacyAnswer is the process's check of whether anything is restricted. While it holds open, an
 	// open socket keeps its access until a notice of a change (startSocketAccessRefresh), and goes on
-	// with it where the read after that notice fails (server.keptViewer). Nil, in a process with no
-	// NATS client, is a server that ends every socket's kept access at each refresh.
+	// with it where the read after that notice fails (server.keptViewer). Nil is a server that ends
+	// every socket's kept access at each refresh.
 	PrivacyAnswer *privacyanswer.Guard
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves), each closing at the first check that refuses the caller. The check

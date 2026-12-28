@@ -30,7 +30,8 @@ const hubTimeout = time.Second
 const lockKey = `hashtext('dispatch-privacy-answer'), 0`
 
 // Guard publishes the privacy answer before a restrictive transaction changes access.
-// Clock defaults to the real clock.
+// Clock defaults to the real clock. In a process with no NATS client, Client is nil: its checks answer for its own
+// sockets from the database and store nothing, and Restrict refuses.
 type Guard struct {
 	Client *envoybus.PrivacyAnswer
 	Clock  clock.Clock
@@ -100,6 +101,14 @@ func (g *Guard) write(ctx context.Context, value string, previous *uint64) error
 		return fmt.Errorf("store the %s privacy answer: %w", value, err)
 	}
 	return nil
+}
+
+// publish stores what a check found, where this process has a hub to store it in.
+func (g *Guard) publish(ctx context.Context, value string, previous *uint64) error {
+	if g.Client == nil {
+		return nil
+	}
+	return g.write(ctx, value, previous)
 }
 
 // Restrict takes the transaction's first mutation lock, stores a new restricted answer, and waits for open answers to
@@ -174,7 +183,7 @@ func (g *Guard) checkDatabase(ctx context.Context, db *store.Store) (unanswered,
 	}
 	if required {
 		g.endOpen()
-		return nil, g.write(ctx, envoybus.PrivacyAnswerRestricted, nil)
+		return nil, g.publish(ctx, envoybus.PrivacyAnswerRestricted, nil)
 	}
 	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -189,14 +198,18 @@ func (g *Guard) checkDatabase(ctx context.Context, db *store.Store) (unanswered,
 		return nil, nil
 	}
 	ctx = envoybus.WithLockHeld(ctx)
-	revision, unread := g.revision(ctx)
+	var revision uint64
+	var unread error
+	if g.Client != nil {
+		revision, unread = g.revision(ctx)
+	}
 	required, err = Required(ctx, tx)
 	if err != nil {
 		return err, nil
 	}
 	if required {
 		g.endOpen()
-		return nil, g.write(ctx, envoybus.PrivacyAnswerRestricted, nil)
+		return nil, g.publish(ctx, envoybus.PrivacyAnswerRestricted, nil)
 	}
 	if err := holdsLock(ctx, tx, "ShareLock"); err != nil {
 		return err, nil
@@ -208,7 +221,7 @@ func (g *Guard) checkDatabase(ctx context.Context, db *store.Store) (unanswered,
 		return nil, unread
 	}
 	// A refused write leaves a newer answer in place: that of a check beside this one, or a restricted one.
-	if err := g.write(ctx, envoybus.PrivacyAnswerOpen, &revision); !envoybus.PrivacyAnswerMoved(err) {
+	if err := g.publish(ctx, envoybus.PrivacyAnswerOpen, &revision); !envoybus.PrivacyAnswerMoved(err) {
 		return nil, err
 	}
 	return nil, nil

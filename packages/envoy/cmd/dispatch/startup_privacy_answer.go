@@ -9,6 +9,7 @@ import (
 )
 
 func (state *startupState) connectPrivacyAnswer() (closeAnswer func()) {
+	state.privacyAnswer = &privacyanswer.Guard{Clock: clock.Real()}
 	if state.natsClient == nil {
 		return func() {}
 	}
@@ -17,14 +18,11 @@ func (state *startupState) connectPrivacyAnswer() (closeAnswer func()) {
 		slog.Error("dispatch: connect the stored privacy answer", "error", err)
 		state.exitBoot()
 	}
-	state.privacyAnswer = &privacyanswer.Guard{Client: answer, Clock: clock.Real()}
+	state.privacyAnswer.Client = answer
 	return func() { closeNATSOnExit(clock.Real(), "privacy-answer", answer.Close) }
 }
 
 func (state *startupState) startPrivacyAnswer() {
-	if state.privacyAnswer == nil {
-		return
-	}
 	if err := state.privacyAnswer.Check(state.ctx, state.database); err != nil {
 		slog.Warn("dispatch: reconcile the stored privacy answer at startup", "error", err)
 	}

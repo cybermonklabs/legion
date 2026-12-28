@@ -87,7 +87,7 @@ type afterPrivacyRead struct {
 type afterPrivacyReadKey struct{}
 
 func (b *afterPrivacyRead) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "public.project_privacy_preparations") && b.reads.Add(1) == 2 {
+	if strings.Contains(data.SQL, RequiredSQL) && b.reads.Add(1) == 2 {
 		return context.WithValue(ctx, afterPrivacyReadKey{}, true)
 	}
 	return ctx

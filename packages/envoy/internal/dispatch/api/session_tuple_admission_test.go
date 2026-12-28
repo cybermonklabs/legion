@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -47,7 +48,7 @@ func TestAPublicRecordedSessionAddsNoStatementWithoutATupleMark(t *testing.T) {
 			viewers++
 		}
 		if strings.Contains(statement.sql, "session_tuple_marks") && statement.sql != access.VisibleProjectsSQL ||
-			strings.Contains(statement.sql, "project_privacy_preparations") {
+			strings.Contains(statement.sql, accessrule.PrivacyRequiredSQL) {
 			additional++
 		}
 	}

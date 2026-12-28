@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -392,7 +393,7 @@ func TestAPublicNamedSessionUseChecksItsMarkOnlyBeforeItIsRemembered(t *testing.
 	for _, statement := range later {
 		if statement.sql == sessionTuplesMarkedQuery ||
 			strings.Contains(statement.sql, "insert into public.agent_sessions") ||
-			strings.Contains(statement.sql, "project_privacy_preparations") {
+			strings.Contains(statement.sql, accessrule.PrivacyRequiredSQL) {
 			t.Fatalf("the remembered public named use repeated its record or mark/status work: %s", statement.sql)
 		}
 	}

@@ -161,7 +161,7 @@ func TestOpenCheckRereadsDatabaseAfterHubRevisionOnSameConnection(t *testing.T) 
 	reached, release := make(chan *pgx.Conn, 1), make(chan struct{})
 	defer close(release)
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "public.project_privacy_preparations") && reads.Add(1) == 2
+		return strings.Contains(data.SQL, RequiredSQL) && reads.Add(1) == 2
 	}, func(ctx context.Context, conn *pgx.Conn) {
 		reached <- conn
 		select {
@@ -191,7 +191,7 @@ func TestOpenCheckCASCannotReplaceLaterRestrictedWrite(t *testing.T) {
 	gate := storetest.NewStatementGate()
 	var reads atomic.Int32
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "public.project_privacy_preparations") && reads.Add(1) == 2
+		return strings.Contains(data.SQL, RequiredSQL) && reads.Add(1) == 2
 	}, func(ctx context.Context, _ *pgx.Conn) {
 		_, err := r.client.Write(ctx, bus.PrivacyAnswerRestricted, nil)
 		require.NoError(t, err)
@@ -499,18 +499,30 @@ func TestMissingBucketAndWriteGrantRefuseRestriction(t *testing.T) {
 	}
 }
 
+func TestAGuardWithoutNATSAnswersForItsSocketsFromTheDatabase(t *testing.T) {
+	r := newGuardRig(t)
+	guard := Guard{Clock: r.fake}
+	ended := 0
+	guard.OnRestricted(func() { ended++ })
+	require.NoError(t, guard.Check(t.Context(), r.db))
+	require.True(t, guard.HeldOpen())
+	_, err := r.db.Pool.Exec(t.Context(), `update projects set visibility = 'private' where key = 'FIRST'`)
+	require.NoError(t, err)
+	require.NoError(t, guard.Check(t.Context(), r.db))
+	require.False(t, guard.HeldOpen())
+	require.Equal(t, 1, ended)
+	require.Error(t, guard.Restrict(t.Context(), beginGuardTx(t, r.db)), "no listener would hear of the restriction")
+	_, err = r.kv.Get(bus.PrivacyAnswerKey)
+	require.ErrorIs(t, err, nats.ErrKeyNotFound)
+}
+
 func TestCheckReturnsWithoutHubAndRunChecksOnlyAtTicks(t *testing.T) {
 	r := newGuardRig(t)
-	unavailable := Guard{Clock: r.fake}
-	require.Error(t, unavailable.Check(t.Context(), r.db))
-	require.True(t, unavailable.HeldOpen(), "the database alone says that nothing is restricted")
 	disconnected := connectPrivacyAnswer(t, r.url, "")
 	disconnected.Close()
-	unavailable.Client = disconnected
-	r.fake.Advance(ListenerLifetime)
-	require.False(t, unavailable.HeldOpen())
+	unavailable := Guard{Client: disconnected, Clock: r.fake}
 	require.Error(t, unavailable.Check(t.Context(), r.db))
-	require.True(t, unavailable.HeldOpen())
+	require.True(t, unavailable.HeldOpen(), "the database alone says that nothing is restricted")
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	done := make(chan struct{})
