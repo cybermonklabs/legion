@@ -12,10 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 )
 
-// ErrPaneSessionHeld is what RegisterPaneSession's refusal (*PaneSessionHeldError) is: the session
-// name belongs to another person, the one the machine whose daemon first registered it acted for,
-// whose machines alone register it, whatever the name's rows.
-var ErrPaneSessionHeld = errors.New("another person holds this pane session name")
+// ErrPaneSessionHeld is what each *PaneSessionHeldError is: the refusal of a pane session name
+// that the registering machine's person does not hold. The name belongs to another person, whatever
+// the name's rows; or it was bound, before names were bound to a person, to another machine that no
+// exchange entry lists now or whose entry names no person now, and no other machine registers it; or
+// (Bound) an identity acting for another person holds its live session binding.
+var ErrPaneSessionHeld = errors.New("the registering machine's person does not hold this pane session name")
 
 // PaneSessionHeldError is RegisterPaneSession's refusal of a session name that belongs to another
 // person than the registering machine's, whether the name's rows are live, lapsed, released or

@@ -66,9 +66,9 @@ var sweepStatements = []sweepStatement{
 
 type sweepStatement struct{ what, sql string }
 
-// sweepDelete deletes the batch of table's rows that expired selects by key, and tests expired
-// again in the outer delete, so PostgreSQL tests the updated row's expiry if another transaction
-// renews it while the delete waits for the row lock.
+// sweepDelete builds the statement that deletes the batch of table's rows that expired selects by
+// key. The statement tests expired again in the outer delete, so PostgreSQL tests the updated row's
+// expiry if another transaction renews it while the delete waits for the row lock.
 func sweepDelete(what, table, key, expired string) sweepStatement {
 	match := key
 	if strings.Contains(key, ",") {
