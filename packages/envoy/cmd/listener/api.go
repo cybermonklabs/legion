@@ -520,10 +520,9 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
 		}
+		arrived := d.clk().Now()
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
-		enrollCtx, cancelEnroll := clock.WithShownTimeout(d.clk(), ctx, listenerSendRequestBudget-sendRequestBound(directSendPublishReserve))
-		defer cancelEnroll()
 		var body listenerwire.MessageBody
 		var targetSession string
 		var request listenerwire.SendRequest
@@ -829,6 +828,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			body.IdempotencyKey != "" && d.consumers != nil && hasEntry && sessionIsLive(recipientState) &&
 			target.Delivery == session.DeliveryConsumer && len(target.Capabilities) != 0 &&
 			bus.FirstHandlingEpoch(target.Epoch) && bus.FirstHandlingKey(send.MessageID) && send.Attempt > 0 {
+			window, cancel := d.clk().WithDeadline(ctx, arrived.Add(listenerSendRequestBudget-sendRequestBound(directSendPublishReserve)))
+			enrollCtx, _ := clock.WithShownDeadline(window)
 			current, found, enrollErr := d.sessions.StoredByWriter(enrollCtx, targetSession)
 			if enrollErr == nil && found && current.Epoch == target.Epoch &&
 				current.Delivery == session.DeliveryConsumer && len(current.Capabilities) != 0 {
@@ -837,6 +838,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 					epoch, streamID = current.Epoch, id
 				}
 			}
+			cancel()
 			if enrollErr != nil {
 				logger.Warn("listener could not enroll a direct Send for its first handling", slog.String("session_id", targetSession), slog.String("event_id", item.EventID), slog.String("error", enrollErr.Error()))
 			}
