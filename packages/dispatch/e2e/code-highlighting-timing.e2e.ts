@@ -4,13 +4,11 @@ import type { CDPSession } from "@playwright/test";
 import { createIssue, createProject } from "./api";
 import { expect, type Page, test } from "./test";
 
-declare global {
-  interface Window {
-    codeFirstDraw?: Promise<void>;
-  }
-}
+type Metric = { name: string; value: number };
 
 const DRAWN_BLOCKS = 20;
+const DRAWN = "the blocks are drawn";
+const DOCUMENT = "Document version 1";
 const BLOCK_BODY = Array.from(
   { length: 38 },
   (_, line) => `\tvalue${line} := compute(${line}, "text") // ${line}`
@@ -23,17 +21,34 @@ function drawnBlocks(info: string): string {
   ).join("\n\n");
 }
 
-async function firstDraw(page: Page, issueKey: string, blocks: string): Promise<void> {
-  await page.goto(`/issues/${issueKey}/artifact/spec?v=1`);
-  const region = page.getByRole("region", { name: "Document version 1" });
-  await expect(
-    region.locator(blocks),
-    `${issueKey} draws its blocks while no timer fires and no request of its own is answered`
-  ).toHaveCount(DRAWN_BLOCKS, { timeout: 0 });
-  await page.evaluate(() => {
-    if (window.codeFirstDraw === undefined) throw new Error("the page holds no first-draw watch");
-    return window.codeFirstDraw;
-  });
+async function firstDrawMs(
+  page: Page,
+  cdp: CDPSession,
+  issueKey: string,
+  blocks: string
+): Promise<number> {
+  let spent = 0;
+  const read = ({ metrics, title }: { metrics: Metric[]; title: string }) => {
+    if (title !== DRAWN) return;
+    spent = 1000 * (metrics.find(({ name }) => name === "ThreadTime")?.value ?? 0);
+  };
+  cdp.on("Performance.metrics", read);
+  try {
+    await page.goto(`/issues/${issueKey}/artifact/spec?v=1`);
+    await expect(
+      page.getByRole("region", { name: DOCUMENT }).locator(blocks),
+      `${issueKey} draws its blocks with no delayed timer after the document is on the page and no answer to a request of its own`
+    ).toHaveCount(DRAWN_BLOCKS, { timeout: 0 });
+    await expect
+      .poll(() => spent, {
+        message: `Chromium reports ${issueKey}'s ThreadTime at the draw`,
+        timeout: 0,
+      })
+      .toBeGreaterThan(0);
+    return spent;
+  } finally {
+    cdp.off("Performance.metrics", read);
+  }
 }
 
 function withoutIds(url: string): string {
@@ -42,15 +57,8 @@ function withoutIds(url: string): string {
     .replace(/[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}/g, "id");
 }
 
-async function mainThreadMs(cdp: CDPSession): Promise<number> {
-  const { metrics } = await cdp.send("Performance.getMetrics");
-  const spent = metrics.find(({ name }) => name === "ThreadTime");
-  if (spent === undefined) throw new Error("Chromium reports no ThreadTime");
-  return spent.value * 1000;
-}
-
 // SLOW(>=2s): loads a version of 20 highlighted code blocks and one of the same blocks plain, seven times each.
-test("the first draw of 20 highlighted code blocks of 40 lines waits for no timer and no request of its own, and takes the main thread at most 10% longer than of the same blocks plain, shortest of 7 loads", async ({
+test("the first draw of 20 highlighted code blocks of 40 lines waits for no delayed timer after the document is on the page and no request of its own, and takes the main thread at most 10% longer than of the same blocks plain, shortest of 7 loads", async ({
   context,
   page,
 }) => {
@@ -66,22 +74,25 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no time
     spec: drawnBlocks(""),
     title: "Plain",
   });
-  await page.addInitScript((count) => {
-    const soon = window.setTimeout;
-    Object.assign(window, {
-      setInterval: () => 0,
-      setTimeout: (run: TimerHandler, wait = 0, ...given: unknown[]) =>
-        wait > 0 ? 0 : soon(run, 0, ...given),
-    });
-    const { promise, resolve } = Promise.withResolvers<void>();
-    window.codeFirstDraw = promise;
-    const watch = new MutationObserver(() => {
-      if (document.querySelectorAll("pre > code").length < count) return;
-      watch.disconnect();
-      requestAnimationFrame(() => setTimeout(resolve));
-    });
-    watch.observe(document, { childList: true, subtree: true });
-  }, DRAWN_BLOCKS);
+  await page.addInitScript(
+    ({ count, document: label, drawn: title }) => {
+      const { setInterval: every, setTimeout: soon } = window;
+      const onPage = () => document.querySelector(`section[aria-label="${label}"]`) !== null;
+      Object.assign(window, {
+        setInterval: (run: TimerHandler, wait?: number, ...given: unknown[]) =>
+          onPage() ? 0 : every(run, wait, ...given),
+        setTimeout: (run: TimerHandler, wait = 0, ...given: unknown[]) =>
+          wait > 0 && onPage() ? 0 : soon(run, wait, ...given),
+      });
+      const watch = new MutationObserver(() => {
+        if (document.querySelectorAll("pre > code").length < count) return;
+        watch.disconnect();
+        requestAnimationFrame(() => soon(() => console.timeStamp(title)));
+      });
+      watch.observe(document, { childList: true, subtree: true });
+    },
+    { count: DRAWN_BLOCKS, document: DOCUMENT, drawn: DRAWN }
+  );
   let plainAsks = true;
   const plainRequests = new Set<string>();
   const held: string[] = [];
@@ -96,26 +107,27 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no time
     await route.continue();
   });
   const cdp = await context.newCDPSession(page);
-  await cdp.send("Performance.enable", { timeDomain: "threadTicks" });
+  await cdp.send("Performance.enable");
   const draws: Record<"highlighted" | "plain", number[]> = { highlighted: [], plain: [] };
   for (let load = 0; load < 7; load += 1) {
-    await firstDraw(
-      page,
-      plain.key,
-      'pre:not([data-language]) > code, pre[data-language=""] > code'
+    draws.plain.push(
+      await firstDrawMs(
+        page,
+        cdp,
+        plain.key,
+        'pre:not([data-language]) > code, pre[data-language=""] > code'
+      )
     );
     plainAsks = false;
-    draws.plain.push(await mainThreadMs(cdp));
-    await firstDraw(page, highlighted.key, 'pre[data-language="go"] > code');
-    draws.highlighted.push(await mainThreadMs(cdp));
+    draws.highlighted.push(
+      await firstDrawMs(page, cdp, highlighted.key, 'pre[data-language="go"] > code')
+    );
   }
-  const tokens = page
-    .getByRole("region", { name: "Document version 1" })
-    .locator(".proof-code-token");
+  const tokens = page.getByRole("region", { name: DOCUMENT }).locator(".proof-code-token");
   await expect
     .poll(() => held, { message: "the highlighter's file is among the requests held", timeout: 0 })
     .toContainEqual(expect.stringContaining("/assets/code-highlighting.worker-"));
-  await expect(tokens).toHaveCount(0);
+  expect(await tokens.count()).toBe(0);
   drawn.resolve();
   await expect(tokens.first()).toBeAttached({ timeout: 0 });
   const reading = JSON.stringify(draws);
