@@ -180,6 +180,13 @@ func oneRecord(t *testing.T, part int) {
 	options.NotificationLanes = []string{refusedLane}
 	options.KeepSchema = true
 	store := sharedStore.Start(t, options)
+	for what, query := range map[string]string{
+		"filled":  "SELECT arrayStringConcat(arraySort(groupUniqArray(table)), ' ') FROM system.parts WHERE active AND database = 'events' AND table != 'legion_schema_versions'",
+		"control": "SELECT count() FROM system.databases WHERE name = 'control'",
+		"view":    "SELECT cityHash64(as_select) FROM system.tables WHERE database = 'events' AND name = 'github_rate_mv'",
+	} {
+		t.Logf("PROBE part %d %s [%s]", part+1, what, strings.TrimSpace(store.Query(t, telemetrytest.Admin, query)))
+	}
 	store.Migrate(t)
 	store.GrantReaders(t)
 	for _, dir := range dirs {
