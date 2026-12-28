@@ -5,11 +5,15 @@ go_library(
     srcs = [
         "doc.go",
         "private_projects.go",
+        "requests.go",
         "rooms.go",
     ],
     importpath = "github.com/sjawhar/envoy/envoybus",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/internal/bus"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+    ],
 )
 
 go_test(
@@ -20,6 +24,7 @@ go_test(
         "export_test.go",
         "private_projects_test.go",
         "recorder_test.go",
+        "requests_test.go",
         "rooms_test.go",
     ],
     data = glob(["testdata/**"]),
