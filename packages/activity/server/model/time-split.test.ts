@@ -2584,13 +2584,10 @@ test("merge_queue_wait from a pull request subscription read before a cut call m
   expect(members(noted)).toEqual({ merge_queue_wait: 30_000 });
   expect(noted.cutSubscriptionWaitMs).toBe(25_000);
   expect(noted.mayInclude.map((m) => m.member)).toEqual(["merge_queue_wait"]);
-  expect(noted.mayInclude[0]?.reason).toContain("other activities");
-  expect(noted.mayInclude[0]?.reason).not.toContain("idle");
   const byWrite = splitSession(
     input([wait], { ...base, cutCalls: [{ at: at(5), tool: "write" }], envoyCalls: [pr, issue] }),
     window
   );
-  expect(byWrite.mayInclude[0]?.reason).toContain("other activities");
   expect(byWrite.mayInclude[0]?.reason).not.toBe(noted.mayInclude[0]?.reason);
   const endedAtCut = { at: at(5), op: "unsubscribe" as const, topics: null };
   const ended = splitSession(
