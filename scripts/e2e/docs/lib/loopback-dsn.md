@@ -143,7 +143,7 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
   is `require_loopback_dsn` on the DSN the variable NAME holds, read inside the function rather than passed by its caller.
   A caller's own `require_loopback_dsn VAR NAME "$NAME" WHAT` line carries the DSN, which a run under `bash -x` writes into its transcript, while this call carries the variable's name alone.
 
-- `run_database_url VAR NAME DSN DATABASE WHAT`
+- `run_database_url VAR NAME DSN DATABASE WHAT [--reject-sslpassword]`
 
   assigns VAR the connection string that names the run's own database DATABASE on the server DSN names, so nothing the run starts writes the database the caller's DSN itself names, and returns 0.
   For a DSN the helper refuses it assigns VAR that refusal line and returns 1, the contract `require_loopback_dsn` has, so the caller chooses how the run ends.
@@ -152,7 +152,7 @@ Each call site that [`lib/loopback-dsn.py`](#libloopback-dsnpy) lists has this f
   This mode refuses every DSN the guard refuses, and a value the rebuilt string cannot carry as well.
   [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) call it through `run_database_url_env` in their setup step as their one read of the DSN, before any build or service starts.
 
-- `run_database_url_env VAR NAME DATABASE WHAT`
+- `run_database_url_env VAR NAME DATABASE WHAT [--reject-sslpassword]`
 
   is `run_database_url` on the DSN the variable NAME holds, read inside the function rather than passed by its caller, as `require_loopback_env` reads it.
   [`envoy-session-delivery.sh`](../envoy-session-delivery.md#envoy-session-deliverysh), [`dispatch-session-settings.sh`](../dispatch-session-settings.md#dispatch-session-settingssh) and [`dispatch-live-stop.sh`](../dispatch-live-stop.md#dispatch-live-stopsh) call it.
