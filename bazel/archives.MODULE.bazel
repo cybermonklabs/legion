@@ -1,6 +1,22 @@
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
 
 http_archive(
+    name = "claude_envoy_18_2_13",
+    build_file_content = """
+exports_files(["package.json"], visibility = ["//visibility:public"])
+
+filegroup(
+    name = "plugin",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+""",
+    integrity = "sha512-b7hXrEUHzH+0/ztOh5Ed2jAOorQNxsWtmDzhK1uOHXvcKQEYBleYpestqxzi2rDEISSS4ckceuEuLWKJTxYNew==",
+    strip_prefix = "package",
+    urls = ["https://registry.npmjs.org/@sjawhar/claude-envoy/-/claude-envoy-18.2.13.tgz"],
+)
+
+http_archive(
     name = "clickhouse_linux_amd64",
     build_file_content = 'exports_files(["usr/bin/clickhouse"])',
     sha256 = "d64b69ce0a13a1e89960b5ffcc6f07ea471b314ae21348e457dd232c8fa5506e",
