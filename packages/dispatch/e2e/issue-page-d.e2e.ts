@@ -40,7 +40,7 @@ import {
   presetToolbar,
   viewportAt,
 } from "./issue-page";
-import { expectOpeningLanded, expectViewTookFocus, focusThePage } from "./issue-page-g";
+import { expectOpeningLanded, expectViewTookFocus, focusThePage, tree } from "./issue-page-g";
 import { focusedNodeId } from "./issue-page-i";
 import { seedTallSpec } from "./issue-page-j";
 import { withIssuePage } from "./issue-page-option";
@@ -412,6 +412,7 @@ test("Back from the loading Inbox refocuses the addressed comment @phone", async
         expect(await page.evaluate(() => window.innerWidth)).toBe(width);
         await expect.poll(() => focusedNodeId(page)).toBe(commentId);
         const issueUrl = page.url();
+        await tree(page).evaluate((outline) => Reflect.set(window, "outlineBeforeBack", outline));
 
         if (phone) {
           await page
@@ -430,6 +431,12 @@ test("Back from the loading Inbox refocuses the addressed comment @phone", async
         await page.goBack();
         await expect(page).toHaveURL(issueUrl);
         await issueRead(page);
+        expect(
+          await tree(page).evaluate(
+            (outline) => Reflect.get(window, "outlineBeforeBack") === outline
+          ),
+          "Back drew the issue page again rather than revealing the one the shell kept"
+        ).toBe(true);
         await expect
           .poll(() => focusedNodeId(page), {
             message: "Back did not return focus to the addressed comment",

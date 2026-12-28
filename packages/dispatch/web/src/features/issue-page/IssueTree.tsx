@@ -581,17 +581,26 @@ export function IssueTree({
       drawnAgain.current = undefined;
       if (again === undefined || again.signal.aborted) return;
       again.abort();
+      if (!focusIsLoose(body.current)) return;
       arrive(main);
     }, listening.signal);
     document.addEventListener(
       "focusout",
       (event) => {
         const held = opening.current;
-        if (held.done || held.from === undefined || event.target !== held.from) return;
+        if (held.from === undefined || event.target !== held.from) return;
         if (event.relatedTarget !== null || document.activeElement === held.from) return;
+        held.from = undefined;
         held.done = true;
         if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
         held.next = undefined;
+        taken.current?.acts.abort();
+        if (
+          held.landing?.signal.aborted === false ||
+          landingAsked.current?.signal.aborted === false
+        ) {
+          onScreenHold.current?.abort();
+        }
       },
       { capture: true, signal: listening.signal }
     );
