@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1738,6 +1739,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		{"host", text}, {"address", text}, {"peer", text}, {"user_agent", text},
 		{"status", number}, {"elapsed_ms", number}, {"bytes", number}, {"db_ms", number},
 		{"db_calls", number}, {"db_wait_ms", number}, {"roster_wait_ms", number}, {"github_calls", number},
+		{"commit", text},
 	}
 	aborted := append(slices.Clip(every),
 		member{"read_shape", text}, member{"credential", text}, member{"message_id", text}, member{"envoy_envelope_id", text},
@@ -1759,7 +1761,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"stream_hold_start_ms", number}, member{"stream_hold_ms", number}, member{"stream_fetches", number},
 		member{"first_byte_ms", number}, member{"stream_end", text}, member{"aborted", truth},
 	)
-	memberOf := append(slices.Clip(every[:12]), member{"member_of", text}, member{"credential", text})
+	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
 	t.Run("no field of the line is missing from these lists", func(t *testing.T) {
 		listed := slices.Concat(every, aborted, answered, streamed, memberOf)
 		for _, field := range lineFields(t) {
@@ -1927,7 +1929,7 @@ func TestMembersReadsEitherFormOfTheLineInOrder(t *testing.T) {
 		{"method", "GET"}, {"route", "/api/v1/issues/{key}"}, {"path", "/api/v1/issues/ACME-1"},
 		{"caller_kind", "user"}, {"caller", "alice"}, {"host", "example.com"}, {"address", "192.0.2.1"},
 		{"peer", "192.0.2.1"}, {"user_agent", "members test/1"}, {"status", "418"}, {"bytes", "0"},
-		{"db_ms", "0"}, {"db_calls", "0"}, {"db_wait_ms", "0"}, {"roster_wait_ms", "0"}, {"github_calls", "0"},
+		{"db_ms", "0"}, {"db_calls", "0"}, {"db_wait_ms", "0"}, {"roster_wait_ms", "0"}, {"github_calls", "0"}, {"commit", ""},
 		{"search_key", "0123456789abcdef"}, {"search_shape", "keyword"},
 	}
 	for form, got := range map[string]string{"JSON": line(t, logged), "text": line(t, text)} {
@@ -1966,6 +1968,97 @@ func TestRouteOfUsesTheRequestsRecorder(t *testing.T) {
 				}
 			}), nil)
 			handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/concrete-path?value=private", nil))
+		})
+	}
+}
+
+func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
+	const announcement = "dispatch: every live server process serves one build; announced it"
+	const announced = "fedcba9876543210fedcba9876543210fedcba98"
+	for _, row := range []struct{ name, commit string }{
+		{"a build stamped with its commit", "0123456789abcdef0123456789abcdef01234567"},
+		{"a build that carries none", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged, process := capture(t), &lockedBuffer{}
+			logtest.SetDefault(t, logging.NewCloudHandler(process))
+			mux := http.NewServeMux()
+			mux.Handle("GET /answers", Handler("/answers", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), KindSharedToken, "")
+				Note(r.Context(), KindSession, "session-0123456789abcdef")
+				slog.Info(announcement, "commit", announced, "seq", 1, "processes", 2)
+			}), nil))
+			mux.Handle("GET /fails", Handler("/fails", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+			}), nil))
+			mux.Handle("GET /aborts", Handler("/aborts", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				panic(http.ErrAbortHandler)
+			}), nil))
+			mux.Handle("GET /reads", Handler("/reads", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				Member(r, "/single", "/single", http.StatusServiceUnavailable, time.Millisecond, 7)
+			}), nil))
+			mux.HandleFunc("POST /refused", func(w http.ResponseWriter, r *http.Request) {
+				Refused(w, r, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) }, nil)
+			})
+			base := WithCommit(context.Background(), row.commit)
+			for _, request := range []*http.Request{
+				httptest.NewRequest(http.MethodGet, "/answers", nil),
+				httptest.NewRequest(http.MethodGet, "/fails", nil),
+				httptest.NewRequest(http.MethodGet, "/aborts", nil),
+				httptest.NewRequest(http.MethodPost, "/refused", nil),
+				httptest.NewRequest(http.MethodGet, "/reads", nil),
+			} {
+				func() {
+					defer func() {
+						if recovered := recover(); recovered != nil && recovered != http.ErrAbortHandler {
+							panic(recovered)
+						}
+					}()
+					mux.ServeHTTP(httptest.NewRecorder(), request.WithContext(base))
+				}()
+			}
+			lines := accesslogtest.Lines(logged.String())
+			if len(lines) != 6 {
+				t.Fatalf("want six access-log lines, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
+			}
+			const memberLine = 4
+			commits := func(line string) (values, after []string) {
+				previous := ""
+				for _, member := range accesslogtest.Members(line) {
+					if member[0] == "commit" {
+						values, after = append(values, member[1]), append(after, previous)
+					}
+					previous = member[0]
+				}
+				return values, after
+			}
+			for i, line := range lines {
+				place := "github_calls"
+				if i == memberLine {
+					place = "bytes"
+				}
+				if values, after := commits(line); !slices.Equal(values, []string{row.commit}) || !slices.Equal(after, []string{place}) {
+					t.Errorf("access-log line %q does not carry commit %q once, right after %s", line, row.commit, place)
+				}
+			}
+			carries(t, lines[0], `status=200`, `credential=shared-token`)
+			carries(t, lines[1], `status=500`)
+			carries(t, lines[2], `status=500`, `aborted=true`)
+			carries(t, lines[3], `route=`+RefusedRoute, `status=400`)
+			carries(t, lines[memberLine], `route=/single`, `member_of=/reads`, `status=503`)
+			carries(t, lines[5], `route=/reads`, `status=200`)
+			var announcements []string
+			for written := range strings.Lines(process.String()) {
+				if accesslogtest.Field(written, "message") == announcement {
+					announcements = append(announcements, written)
+				}
+			}
+			if len(announcements) != 1 {
+				t.Fatalf("the process's log holds the announcements %q, want one", announcements)
+			}
+			if values, _ := commits(announcements[0]); !slices.Equal(values, []string{announced}) {
+				t.Fatalf("the announcement written while a request was served reads %q, want its own commit %s alone", announcements[0], announced)
+			}
 		})
 	}
 }
