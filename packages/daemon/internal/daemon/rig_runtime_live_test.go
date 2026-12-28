@@ -79,6 +79,7 @@ func endRoleProcesses(stateHome string, generation uint64) []int {
 	if err != nil {
 		return nil
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	wanted := [][]byte{
 		[]byte("XDG_STATE_HOME=" + stateHome + "\x00"),
 		[]byte("LEGION_GENERATION=" + strconv.FormatUint(generation, 10) + "\x00"),

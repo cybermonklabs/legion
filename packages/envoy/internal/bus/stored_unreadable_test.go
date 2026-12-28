@@ -343,7 +343,7 @@ func TestADirectSendRecordThatLandsAfterTheWaitsEndReadIsSeen(t *testing.T) {
 		t.Fatalf("connect through the relays: %v", err)
 	}
 	t.Cleanup(client.Close)
-	writer, err := bus.Connect([]string{url})
+	writer, err := bus.Connect([]string{url}, answeredToTheGiveUp(t)...)
 	if err != nil {
 		t.Fatalf("connect the records' writer beside the relays: %v", err)
 	}
