@@ -303,7 +303,7 @@ func TestALossJudgedWithALongerSettleDoesNotPass(t *testing.T) {
 
 func TestTheStreamReadsAreWhatTheConsumersOfTheRunTook(t *testing.T) {
 	t.Parallel()
-	const read, unread = 700, 40
+	const read, unread, unseen = 700, 40, 30
 	of := func(kind string, change func(*StreamReads)) func(*PhaseRecord) {
 		return func(p *PhaseRecord) {
 			reads := p.StreamReads[kind]
@@ -339,8 +339,9 @@ func TestTheStreamReadsAreWhatTheConsumersOfTheRunTook(t *testing.T) {
 	}{
 		{"what a listener took after the comparison's last read", "h-v-job", job, listenerTook(read + unread), ""},
 		{"none of what was unread at the comparison's last read", "h-v-job", job, listenerTook(read), ""},
+		{"what it took in a minute in which nobody read its filter", "h-v-job", job, listenerTook(read + unread + unseen), ""},
 		{"one delivery fewer than the comparison shows", "h-v-job", job, listenerTook(read - 1), "listener took 699 deliveries"},
-		{"one delivery more than the stream held for it", "h-v-job", job, listenerTook(read + unread + 1), "listener took 741 deliveries"},
+		{"one delivery more than the stream held for it", "h-v-job", job, listenerTook(read + unread + unseen + 1), "listener took 771 deliveries"},
 		{"a consumer that ended before the ramp did", "h-v-job", job, stopped(-time.Second, madeSessions+1), "5 consumers of the kind session"},
 		{"one that ended before the first read, in the count", "h-v-job", job, stopped(time.Second, madeSessions+1), ""},
 		{"one that ended before the first read, not in it", "h-v-job", job, stopped(time.Second, madeSessions), ""},
@@ -358,12 +359,38 @@ func TestTheStreamReadsAreWhatTheConsumersOfTheRunTook(t *testing.T) {
 			p.ServiceConsumers.Consumers = append(p.ServiceConsumers.Consumers, serviceConsumerComparison{
 				Name: "listener-machine-0", Durable: "listener-machine-0", Created: p.StartedAt.Add(-time.Minute), Samples: 2,
 				FirstReadAt: p.RampEndAt.Add(5 * time.Second), LastReadAt: p.EndedAt.Add(-5 * time.Second), FilterSubjects: []string{"notifications.>"}, MaxDeliveredStreamSeq: read,
-				Eligible: read, Excluded: map[string]int{exclusionUnreadConsumer: unread, "filter_mismatch": p.Counts.Stored - read - unread}})
+				Eligible: read, Excluded: map[string]int{exclusionUnreadConsumer: unread, exclusionNoMinuteFilter: unseen, "filter_mismatch": p.Counts.Stored - read - unread - unseen}})
 			p.StreamReads[StreamReadListener] = StreamReads{Consumers: 1, Deliveries: read, Bytes: read * madeMessageBytes}
 			row.change(p)
 			p.StreamBytesRead = new(programStreamBytes(p.StreamReads))
 			p.StreamBytesPerDelivered = StreamBytesPerDeliveredMessage(*p.StreamBytesRead, p.Counts.Delivered)
 			report := judgeOK(t, sideAJudges(), row.check, c.jobj(), JudgeOptions{})
+			if said := report.Error + verdictText(report); report.Passed != (row.says == "") || !strings.Contains(said, row.says) {
+				t.Fatalf("the record reads %s, want it to say %q:\n%s", report.Status, row.says, said)
+			}
+		})
+	}
+}
+
+// The replay sends its phase's webhooks itself, so the load says nothing of them.
+func TestTheLoadOfAReplayCountsNoWebhook(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		change func(*StepLoad)
+		says   string
+	}{
+		{"none", func(*StepLoad) {}, ""},
+		{"how late one began", func(l *StepLoad) { l.Lag[actionWebhook] = latencySummary([]float64{1}) }, "how late 1 actions of the kind webhook began"},
+		{"one refused", func(l *StepLoad) {
+			l.RefusedActions[actionWebhook] = AxisRefusals{Explained: map[string]float64{}, Unexplained: map[string]float64{}, Expected: map[string]float64{"401": 1}}
+		}, "refused map[401:1] actions of the kind webhook"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			c := madeReplay()
+			row.change(c.phases[0].Load)
+			report := judgeOK(t, sideAJudges(), "h-v-replay", c.jobj(), JudgeOptions{})
 			if said := report.Error + verdictText(report); report.Passed != (row.says == "") || !strings.Contains(said, row.says) {
 				t.Fatalf("the record reads %s, want it to say %q:\n%s", report.Status, row.says, said)
 			}

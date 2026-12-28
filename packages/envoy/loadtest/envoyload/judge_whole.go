@@ -972,9 +972,11 @@ func (p jvPhase) streamReadIssues(read readTranscripts, sessions readRange) []st
 		if kind := serviceReadKind(c.Name, c.Durable); kind != "" {
 			shown, first := consumers[kind], deliveries[kind]
 			consumers[kind] = readRange{shown.least + 1, shown.most + 1}
-			// stream_reads goes on after the last read of this comparison, until the phase has settled, and
-			// a new consumer can begin at messages that were stored before it.
-			deliveries[kind] = readRange{first.least + c.Eligible, first.most + c.Eligible + c.Excluded[exclusionUnreadConsumer] + c.Excluded[exclusionCreatedAfterMessage]}
+			// stream_reads goes on after the last read of this comparison, until the phase has settled. A
+			// new consumer can begin at messages that were stored before it, and a minute in which nobody
+			// read the consumer's filter shows no message that it took.
+			more := c.Excluded[exclusionUnreadConsumer] + c.Excluded[exclusionCreatedAfterMessage] + c.Excluded[exclusionNoMinuteFilter]
+			deliveries[kind] = readRange{first.least + c.Eligible, first.most + c.Eligible + more}
 		}
 	}
 	if got, want := p.StreamReads[StreamReadSession], read.delivered; p.undisturbed() && missed == 0 {

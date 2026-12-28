@@ -1215,6 +1215,7 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 					sent := made(time.Parse(time.RFC3339Nano, row["started_at"].(string)))
 					from := made(time.Parse(time.RFC3339Nano, phaseOf(m, 0)["ramp_end_at"].(string)))
 					row["started_at"] = from.Add(sent.Sub(from) * 5 / 4)
+					row["scheduled_at"] = from.Add(sent.Sub(from)*5/4 - time.Millisecond)
 					return true
 				})
 			}},

@@ -51,6 +51,12 @@ func (s sentRequest) action() string {
 	return actionMessage
 }
 
+// scheduled is whether the phase's load made the request. The corpus's replay sends each webhook of
+// its phase, by a clock of its own.
+func (p jvPhase) scheduled(s sentRequest) bool {
+	return s.scheduled != nil && (p.ReplayRatePerS == nil || s.kind != actionWebhook)
+}
+
 func (p jvPhase) sentIssues(sent []sentRequest, copies map[uint64]StoredMessage) []string {
 	return slices.Concat(p.lagIssues(sent), p.registrationIssues(), p.refusalIssues(sent), p.publishedIssues(sent), p.addressedIssues(sent, copies), p.tcpIssues())
 }
@@ -62,7 +68,7 @@ func (p jvPhase) lagIssues(sent []sentRequest) []string {
 	}
 	began := map[string][]float64{actionMessage: nil, actionWebhook: nil}
 	for _, s := range sent {
-		if s.scheduled != nil {
+		if p.scheduled(s) {
 			began[s.action()] = append(began[s.action()], float64(s.started.Sub(*s.scheduled))/float64(time.Millisecond))
 		}
 	}
@@ -127,7 +133,7 @@ func (p jvPhase) refusalIssues(sent []sentRequest) []string {
 	}
 	actions, roles, steadyRoles := map[string]map[string]float64{actionMessage: {}, actionWebhook: {}}, map[string]float64{}, 0.0
 	for _, s := range sent {
-		if s.scheduled == nil || !s.refused() {
+		if !p.scheduled(s) || !s.refused() {
 			continue
 		}
 		actions[s.action()][s.status]++

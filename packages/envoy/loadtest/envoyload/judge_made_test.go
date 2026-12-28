@@ -836,7 +836,8 @@ func madeReplay() *madeCase {
 	rate := *c.run.Run.Phases[0].ReplayRatePerS
 	sent := int(rate * p.EndedAt.Sub(p.RampEndAt).Seconds())
 	lines := make([]workloadEventLine, 0, sent)
-	ms, statuses := make([]float64, sent), map[string]int{"200": sent - 1, "401": 1}
+	ms, fromSchedule, statuses := make([]float64, sent), []float64{}, map[string]int{"200": sent - 1, "401": 1}
+	window := &answerWindow{answerScope{p.Name, *p.Step}, p.StartedAt, p.RampEndAt, p.EndedAt}
 	for i := range sent {
 		started := p.RampEndAt.Add(time.Duration(float64(i) / rate * float64(time.Second)))
 		status, outcome := 200, "accepted"
@@ -844,7 +845,10 @@ func madeReplay() *madeCase {
 			status, outcome = 401, "refused"
 		}
 		answer := c.answer(p, "webhook", uint64(i+1), started)
-		answer.Status, ms[i] = fmt.Sprint(status), answer.MS
+		answer.Status, answer.ScheduledAt, ms[i] = fmt.Sprint(status), new(started.Add(-time.Millisecond)), answer.MS
+		if since, due := window.sinceScheduled(answer); due {
+			fromSchedule = append(fromSchedule, since)
+		}
 		row := struct {
 			workloadAnswer
 			Index         int    `json:"index"`
@@ -858,7 +862,7 @@ func madeReplay() *madeCase {
 	published, publish := c.published(p, uint64(sent+1))
 	lines = append(lines, published)
 	p.RequestAnswers = &ObservationParts{Parts: []string{c.part(lines...)}, Count: len(lines)}
-	webhooks := AnswerSummary{LatencySummary: latencySummary(ms), ByStatus: statuses}
+	webhooks := AnswerSummary{LatencySummary: latencySummary(ms), ByStatus: statuses, FromSchedule: new(latencySummary(fromSchedule))}
 	none := AnswerSummary{ByStatus: map[string]int{}}
 	p.Answers = &R3Answers{SendDirect: none, SendRole: none, Publish: publish, Webhook: webhooks}
 	corpus := c.run.Run.Corpus
