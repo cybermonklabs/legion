@@ -198,6 +198,11 @@ type answer struct {
 	} `json:"state"`
 }
 
+// isFor says whether a names no subject outside asked, which can have wildcards.
+func (a answer) isFor(asked string) bool {
+	return (a.Message == nil || a.Message.Subject == asked) && bus.SubjectContainsAll(asked, a.State.Subjects)
+}
+
 type config struct {
 	Metadata             map[string]string `json:"metadata"`
 	MaxAge               time.Duration     `json:"max_age"`
@@ -276,13 +281,18 @@ func (s *stream) write(ctx context.Context, msg *nats.Msg) (answer, error) {
 	return s.send(ctx, msg)
 }
 
-func (s *stream) ask(ctx context.Context, try time.Duration, msg *nats.Msg) (answer, error) {
-	for {
+func (s *stream) ask(ctx context.Context, try time.Duration, subject string, msg *nats.Msg) (answer, error) {
+	for others := 0; ; {
 		trying, cancel := context.WithTimeout(ctx, try)
 		a, err := s.send(trying, msg)
-		silent := err != nil && trying.Err() != nil
+		again := err != nil && trying.Err() != nil
 		cancel()
-		if !silent || ctx.Err() != nil {
+		if err == nil && !a.isFor(subject) {
+			others++
+			again = others < 2
+			a, err = answer{}, fmt.Errorf("%w: %s for %s answered for another subject", rolemailbox.ErrTryAgain, msg.Subject, subject)
+		}
+		if !again || ctx.Err() != nil {
 			return a, err
 		}
 	}
@@ -302,7 +312,7 @@ func (s *stream) info(ctx context.Context, request infoRequest) (answer, error) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
-	a, err := s.ask(ctx, try, s.request("STREAM.INFO", request))
+	a, err := s.ask(ctx, try, request.Subjects, s.request("STREAM.INFO", request))
 	if err != nil {
 		return answer{}, err
 	}
@@ -350,7 +360,7 @@ func (s *stream) read(ctx context.Context, subject string) (rolemailbox.Copy, er
 		Last string `json:"last_by_subj"`
 	}{subject})
 	for range 2 {
-		a, err := s.ask(ctx, readTry, get)
+		a, err := s.ask(ctx, readTry, subject, get)
 		if err == nil {
 			return copyOf(a)
 		}

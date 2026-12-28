@@ -66,6 +66,17 @@ func TestStoredKeysListsEveryKeyTheStreamHoldsAMessageOn(t *testing.T) {
 	}
 }
 
+func TestStoredKeysRefusesAPageWithASubjectOutsideItsFilter(t *testing.T) {
+	t.Parallel()
+	const bucket = "kv_stored_keys_two_filters"
+	uri, kv := leaderReadBucket(t, bucket)
+	put(t, kv.Legacy(), "asked.a")
+	put(t, kv.Legacy(), "other.a")
+	refusesOther(t, uri, bucket, "STREAM.INFO", []string{"asked.a"}, func(kv KeyValue) ([]string, error) {
+		return kv.StoredKeys(testwait.Context(t), "asked.*", 0)
+	})
+}
+
 func TestHeldEntriesLeavesOutAKeyWhoseNewestMessageIsAMarker(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_held_entries"

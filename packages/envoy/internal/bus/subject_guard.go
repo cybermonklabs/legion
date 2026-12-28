@@ -16,6 +16,10 @@ var ErrSubjectExists = errors.New("the subject holds a value")
 
 var ErrUnreadableSubject = errors.New("the stream's leader lists a message on the subject that it does not return")
 
+// ErrOtherSubject is the error of a read that asked twice and got two answers for a subject that it did not ask
+// for. Nothing is known then of the one that it asked for.
+var ErrOtherSubject = errors.New("the stream's leader answered for another subject")
+
 type UnreadableSubjectError struct {
 	Stream, Subject string
 }
@@ -144,13 +148,18 @@ func listedValueOnce(ctx context.Context, api JetStreamAPI, stream, subject stri
 }
 
 func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string) (bool, error) {
-	info, err := leaderInfo(ctx, api, stream, struct {
-		SubjectsFilter string `json:"subjects_filter"`
-	}{subject})
-	if err != nil {
-		return false, err
+	for range 2 {
+		info, err := leaderInfo(ctx, api, stream, struct {
+			SubjectsFilter string `json:"subjects_filter"`
+		}{subject})
+		if err != nil {
+			return false, err
+		}
+		if SubjectContainsAll(subject, info.State.Subjects) {
+			return info.State.Subjects[subject] > 0, nil
+		}
 	}
-	return info.State.Subjects[subject] > 0, nil
+	return false, ErrOtherSubject
 }
 
 func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subject, writer string, write func(ctx context.Context, expectedLastSubjectSeq uint64) (A, error)) (A, error) {

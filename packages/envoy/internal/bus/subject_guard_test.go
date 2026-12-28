@@ -497,6 +497,30 @@ func TestExpectEmptyGuardReadsAgainWhenTheLeaderFindsNoMessage(t *testing.T) {
 	}
 }
 
+func TestReadSubjectRefusesAPageThatListsAnotherSubject(t *testing.T) {
+	t.Parallel()
+	const (
+		other = `{"total":1,"state":{"messages":1,"subjects":{"s.b":1}},"cluster":{"leader":"n1"}}`
+		asked = `{"total":1,"state":{"messages":1,"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+		value = `{"message":{"subject":"s.a","seq":7}}`
+	)
+	for name, row := range map[string]struct {
+		answers []string
+		want    SubjectRead
+		err     error
+	}{
+		"one such page":  {[]string{other, asked, value}, SubjectRead{Listed: true, Seq: 7}, nil},
+		"two such pages": {[]string{other, other}, SubjectRead{}, ErrOtherSubject},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := ReadSubject(testwait.Context(t), JetStreamAPI{Requests: &scriptedRequests{answers: row.answers}}, "S", "s.a", guardWriter)
+			if !errors.Is(err, row.err) || got != row.want {
+				t.Fatalf("ReadSubject = %+v, %v; want %+v, %v", got, err, row.want, row.err)
+			}
+		})
+	}
+}
+
 type scriptedRequests struct {
 	answers []string
 	sent    []string
