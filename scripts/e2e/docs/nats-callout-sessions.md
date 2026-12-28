@@ -8,6 +8,7 @@ The optional `--real-hosts` run below needs live model credentials.
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/nats-callout-sessions.sh [--packed] [--wss] [--binaries <dir>]     # → "nats-callout-sessions: 24 of 24 checks passed (hosts: plugins)", exit 0
+LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
   bash scripts/e2e/nats-callout-sessions.sh --real-hosts
 ```
 
@@ -23,7 +24,7 @@ By default each plugin runs its own code under a stand-in host, in its own proce
 the Oh My Pi extension under the stand-in host its own suite drives (`packages/pi-envoy/scripts/role-takeover/omp-client.ts`, whose heartbeat the script ticks before each message, as the host's timer would),
 Claude Code's channel server under a stand-in `claude` that speaks MCP to it and plays the Legion inbox it writes each delivery to (`role-takeover/claude-client.ts --inbox`),
 and the Codex plugin, `@sjawhar/codex-envoy`, built and packed as the release packs it (`scripts/build.ts --codex-out`, `bun pm pack`) and installed where Codex installs it, under a stand-in `codex` (`role-takeover/codex-client.ts`, compiled into a binary named `codex`).
-The stand-in starts the plugin's MCP server from the installed manifest with only the manifest's `env_vars` and the variables Codex CLI 0.154.0 hands every MCP server, runs the plugin's hooks as Codex does (`SessionStart` at the first prompt and at `/new`), keeps the transcript the plugin reads, and answers the plugin's `codex queue`.
+The stand-in starts the plugin's MCP server from the installed manifest with only the manifest's `env_vars`, the variables Codex CLI 0.154.0 hands every MCP server and, where a run sets it, `NODE_EXTRA_CA_CERTS`, runs the plugin's hooks as Codex does (`SessionStart` at the first prompt and at `/new`), keeps the transcript the plugin reads, and answers the plugin's `codex queue`.
 
 `--packed`, for a change of the plugins' connections, runs the same stand-ins on every plugin as its release holds it:
 pi-envoy's `dist/envoy.js` out of the tarball `lib/pack-plugin.sh` packs, claude-envoy's `dist/envoy-channel.js` out of `scripts/build.ts`, and codex-envoy as in the default.
@@ -32,7 +33,7 @@ Each session token then lives 60 s, so a renewal falls inside the run, and it ad
 The hub also takes WebSocket clients over TLS, by a certificate that natsd makes for its own address, and the sessions that dial it there trust that certificate by `NODE_EXTRA_CA_CERTS`.
 In the default mode the Claude Code session dials that address and the others dial TCP.
 `--wss`, with or without `--packed`, has every session dial it, and the `dials-wss` check then runs for each (`27 of 27`, with `--packed` `35 of 35`).
-The stand-in `codex` hands `NODE_EXTRA_CA_CERTS` to the plugin's MCP server for that, which Codex CLI does not do; a hub behind a public certificate needs no such variable.
+Codex CLI does not hand that variable on, only its stand-in here does; a hub behind a public certificate needs no such variable.
 The probes dial TCP in every mode, and so do the sessions of `--real-hosts`.
 
 `--real-hosts`, run by hand on a Legion pod or any box given the pins and the model routes, is the hosts themselves:
@@ -41,7 +42,7 @@ and the pinned Codex CLI in a tmux server of the run's own with this checkout's 
 It needs a model route (`LEGION_E2E_MODEL_BASE_URL`, `LEGION_E2E_MODEL_KEY_FILE`, `LEGION_E2E_MODEL_ID`, `LEGION_E2E_CLAUDE_MODEL`), the omp binary (`LEGION_E2E_OMP_PATH`, default the build `.omp-pin` names where mise has it installed, else the `omp` on `PATH`, else the worker image's `/opt/omp/bin/omp`), its `--version` held to `.omp-pin`'s release and a mise install of oh-my-pi to its build, and the Claude Code pin (`LEGION_E2E_CLAUDE_CODE_PIN`, default the worker image's `/opt/legion/claude-code`), installed under `$TMPDIR` with `npm ci` and its `--version` held to the pin, as `envoy-session-states.sh` takes them.
 Codex needs a route of its own, an OpenAI Responses-compatible endpoint, and its pin: `LEGION_E2E_CODEX_BASE_URL` (the endpoint, its `/v1` included), `LEGION_E2E_CODEX_KEY_FILE` (its key, preflighted: `GET /models` must answer the key 200 and list the model, and answer no key otherwise), `LEGION_E2E_CODEX_MODEL`, `LEGION_E2E_CODEX_PATH` (the `codex` binary) and `LEGION_E2E_CODEX_VERSION` (the release the deployment pins, tested with 0.154.0), which `codex --version` must print as `codex-cli <version>`.
 A missing input refuses the run, naming it; it needs `tmux` too.
-It runs every check but `sent-while-away`, which freezes the stand-ins, and `receives-after-switch`, which drives each host's switch through its stand-in, and adds `transcript-in-evidence` for each Codex session (`17 of 17 checks passed (hosts: real)`).
+It runs every check but `sent-while-away`, which freezes the stand-ins, and `receives-after-switch`, which drives each host's switch through its stand-in, and `dials-wss`, and adds `transcript-in-evidence` for each Codex session (`17 of 17 checks passed (hosts: real)`).
 
 In both, the Oh My Pi session is told `NATS_AUTH=broker` in its environment and the Claude Code session `"natsAuth": "broker"` in its `envoy.json`, so both ways of naming the credential run.
 A Codex session can be told either way, so there are two: `codex-env`, told `NATS_AUTH=broker` in its environment alone, which reaches the plugin's MCP server only because the plugin's manifest names `NATS_AUTH` among its `env_vars`, and `codex-file`, told `"natsAuth": "broker"` in its `envoy.json`.
@@ -51,12 +52,12 @@ Each trades the stack's pod identity for a token naming its own session, which t
 | :--- | :--- |
 | `receives (omp)`, `receives (claude)`, `receives (codex-env)`, `receives (codex-file)` | a direct message (`POST /v1/messages/send`) reaches the session: its own consumer (`s-<id>`, `/jsz`) acks the stream sequence it was delivered, which the listener does only on the host's `done` (a Codex session's once `codex queue` stored the message); the hub lists the connection as admitted as `session/<id>` (`/connz?auth=true`), and the host shows the message |
 | `receives-after-listener-restart (…)` | the same, after the listener was restarted on its port |
-| `sent-while-away (…)` | for the restart of natsd that `receives-after-hub-restart` follows, the run stops every plugin's process, restarts natsd, sends each session a message while the hub lists no connection admitted as it, and lets the processes go on: the session's consumer acks the message and the host shows it once |
-| `receives-after-hub-restart (…)` | the same, after natsd was restarted on its address and port and store and the listener reconnected to it |
-| `token-renewed (…)` | `--packed` only: with nothing restarted, the hub's connection of the session is another one than at the start, and the hub still lists the session as admitted 2 s after the token of the first connection ended, which only a renewed token allows; it fails where the hub lists no connection of the session to begin with |
+| `sent-while-away (…)` | the run stops every plugin's process, restarts natsd, sends each session a message while the hub lists no connection admitted as it, and lets the processes go on: the session's consumer acks the message and the host shows it once; a list that cannot be read fails the row |
+| `receives-after-hub-restart (…)` | the same, after natsd was restarted once more on its address and port and store, while the plugins ran and so redialed a hub that was down, and the listener reconnected to it |
+| `token-renewed (…)` | `--packed` only: with nothing restarted, the hub lists a connection of the session that it did not list at the start, and the hub still lists the session as admitted 2 s after the token of the first connection ended, which only a renewed token allows; it fails where the hub listed none to begin with |
 | `receives-after-renewal (…)` | `--packed` only: the same as `receives`, on that connection |
 | `receives-after-switch (…)` | the same for the session ids each host switched to: Oh My Pi's `/new` (`omp-client.ts` `switch`), Claude Code's `/clear` (`claude-client.ts` `clear`, the handoff file the channel server adopts) and Codex's `/new` (`codex-client.ts` `new`, whose `SessionStart` hook writes that handoff file), each plugin moving its connection to the new id's token before it subscribes that id's subjects |
-| `dials-wss (…)` | the default mode and `--wss`: at the end of the run, the hub lists each connection admitted as the session as a WebSocket with a TLS version (`/connz`) |
+| `dials-wss (…)` | the default mode and `--wss`: at each receive of the run, the hub lists every connection admitted as the session as a WebSocket with a TLS version (`/connz`) |
 | `probe-refused-other-session` | `natsprobe` in the Oh My Pi session's environment is served its own channel and refused the Claude Code session's: `Permissions Violation for Subscription to "notifications.envoy.deliver.<id>"` |
 | `probe-refused-other-session (codex-env)`, `(codex-file)` | `natsprobe` in the environment the Codex session's plugin server got (read from its `/proc/<pid>/environ`, so as the manifest's `env_vars` filtered it), presenting the credential the plugin's own settings resolve there ([`codex-probe.ts`](../../../packages/pi-envoy/scripts/role-takeover/codex-probe.ts): the broker token, or none), is served its own channel and refused the Oh My Pi session's, and in the Oh My Pi session's environment it is refused the Codex session's |
 | `transcript-in-evidence (codex-env)`, `(codex-file)` | `--real-hosts` only, read after the teardown: the `sessions/` the teardown left in the evidence holds the Codex session's own transcript, the file its receives read, whose first line names the session's id; the row copies nothing itself |
@@ -67,7 +68,7 @@ Five negative controls, `NATS_CALLOUT_SESSIONS_CONTROL`:
 `untrusted-hub` (default mode) leaves the hub's certificate out of the environment of each session that dials `wss://`, so its plugin admits no connection: its receives FAIL `not admitted`, its `sent-while-away` and `dials-wss` FAIL, and every other row passes;
 `withhold-ack` (default mode) has the Claude Code stand-in take each delivery and never answer it, so the listener acks nothing: the first Claude Code receive FAILs `not acked` (the host shows it, its consumer acked nothing), the later ones FAIL `not acked` or held behind it, and the others, every probe row among them, pass;
 `withhold-ack-codex` (default mode) has each Codex stand-in take each message the plugin's `codex queue` hands it and never answer, so that command does not return while the session runs and the listener acks nothing: the first receive of each Codex session FAILs `not acked`, the later ones FAIL `not acked` or held behind it, and the Oh My Pi and Claude Code ones and every probe row pass;
-`manifest-drops-nats-auth` installs the Codex plugin with `NATS_AUTH` taken out of its manifest's `env_vars`, so Codex hands `codex-env`'s server no `NATS_AUTH` and it dials with no credential: `codex-env`'s receives FAIL `not admitted`, naming the manifest, its probe row FAILs, presenting none, and the others pass.
+`manifest-drops-nats-auth` installs the Codex plugin with `NATS_AUTH` taken out of its manifest's `env_vars`, so Codex hands `codex-env`'s server no `NATS_AUTH` and it dials with no credential: `codex-env`'s receives FAIL `not admitted`, naming the manifest, its `sent-while-away` FAILs, its probe row FAILs, presenting none, and the others pass.
 Each exits 1.
 
 In plugins mode, Claude startup normally waits for a successful `envoy_whoami` response before the driver emits `ready:true`.

@@ -30,10 +30,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-const (
-	readyPace = time.Second
-	wssPort   = 8443
-)
+const readyPace = time.Second
 
 func main() {
 	if err := run(os.Args[1:]); err != nil {
@@ -45,7 +42,7 @@ func main() {
 func run(args []string) error {
 	flags := flag.NewFlagSet("natsd", flag.ContinueOnError)
 	calloutDir := flags.String("callout-keys", "", "run behind an auth callout whose keys are in (or are made in) this directory")
-	calloutWSS := flags.Bool("callout-wss", false, fmt.Sprintf("with -callout-keys, also take WebSocket clients over TLS on port %d, by a certificate for the address that is in (or is made in) that directory: wss-cert.pem and wss-key.pem", wssPort))
+	calloutWSSPort := flags.Int("callout-wss-port", 0, "with -callout-keys, also take WebSocket clients over TLS on this port (-1: one that the kernel picks), by a certificate for the address that is in (or is made in) that directory: wss-cert.pem and wss-key.pem")
 	envoyStream := flags.Bool("envoy-stream", false, "provision the Envoy notification stream before reporting it ready")
 	clickHouseDurable := flags.Bool("clickhouse-durable", false, "with -envoy-stream, create ClickHouse's consumer on the stream, as a listener does")
 	privateProjects := flags.Bool("private-projects", false, "provision the private-projects topology row")
@@ -61,8 +58,8 @@ func run(args []string) error {
 	if (*envoyStream || *privateProjects) && *calloutDir != "" {
 		return errors.New("-envoy-stream and -private-projects cannot be used with -callout-keys")
 	}
-	if *calloutWSS && *calloutDir == "" {
-		return errors.New("-callout-wss needs -callout-keys")
+	if *calloutWSSPort != 0 && *calloutDir == "" {
+		return errors.New("-callout-wss-port needs -callout-keys")
 	}
 	if *clickHouseDurable && !*envoyStream {
 		return errors.New("-clickhouse-durable needs -envoy-stream")
@@ -81,12 +78,12 @@ func run(args []string) error {
 			return fmt.Errorf("read %s: %w", config, err)
 		}
 	}
-	if *calloutWSS {
+	if *calloutWSSPort != 0 {
 		certificate, err := wssCertificate(*calloutDir, host)
 		if err != nil {
 			return err
 		}
-		opts.Websocket.Port = wssPort
+		opts.Websocket.Port = *calloutWSSPort
 		opts.Websocket.TLSConfig = &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS12}
 	}
 	testnats.ListenOn(opts, host)
@@ -271,9 +268,25 @@ func writeCalloutKeys(dir string) (testnats.CalloutKeys, error) {
 
 func wssCertificate(dir, host string) (tls.Certificate, error) {
 	certFile, keyFile := filepath.Join(dir, "wss-cert.pem"), filepath.Join(dir, "wss-key.pem")
-	if pair, err := tls.LoadX509KeyPair(certFile, keyFile); !errors.Is(err, fs.ErrNotExist) {
-		return pair, err
+	_, certErr := os.Stat(certFile)
+	_, keyErr := os.Stat(keyFile)
+	hasCert, hasKey := !errors.Is(certErr, fs.ErrNotExist), !errors.Is(keyErr, fs.ErrNotExist)
+	if hasCert != hasKey {
+		return tls.Certificate{}, fmt.Errorf("%s holds one of wss-cert.pem and wss-key.pem without the other", dir)
 	}
+	if hasCert {
+		pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return pair, err
+		}
+		if now := time.Now(); pair.Leaf.VerifyHostname(host) == nil && now.After(pair.Leaf.NotBefore) && now.Before(pair.Leaf.NotAfter) {
+			return pair, nil
+		}
+	}
+	return makeWSSCertificate(certFile, keyFile, host)
+}
+
+func makeWSSCertificate(certFile, keyFile, host string) (tls.Certificate, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return tls.Certificate{}, err

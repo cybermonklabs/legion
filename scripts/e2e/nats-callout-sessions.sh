@@ -64,6 +64,7 @@ omp_install_refusal() {
 }
 codex_labels=(codex-env codex-file)
 declare -A told_by=([omp]=env [claude]=file [codex-env]=env [codex-file]=file)
+declare -A dials=([omp]=tcp [claude]=wss [codex-env]=tcp [codex-file]=tcp)
 told_nothing=false
 trusted=true
 withheld=()
@@ -83,6 +84,18 @@ esac
   refuse "--packed is for the default mode: --real-hosts runs every plugin as packed already"
 [ "$hosts" = plugins ] || { [ "$wss" = false ] && [ "$trusted" = true ]; } ||
   refuse "--wss and the untrusted-hub control are for the default mode: a real host dials the hub over TCP"
+if [ "$hosts" = real ]; then
+  dials[claude]=tcp
+elif [ "$wss" = true ]; then
+  for label in "${!dials[@]}"; do dials[$label]=wss; done
+fi
+dialled() {
+  dial_url=$NATS_URLS
+  dial_env=()
+  [ "${dials[$1]}" = wss ] || return 0
+  dial_url=$DEV_STACK_NATS_WSS_URL
+  [ "$trusted" = false ] || dial_env=(NODE_EXTRA_CA_CERTS="$DEV_STACK_NATS_WSS_CA")
+}
 told() {
   told_env=()
   told_file=false
@@ -99,6 +112,8 @@ withholds() {
   done
   return 1
 }
+# shellcheck source=scripts/e2e/lib/process-tree.sh
+source "$root/scripts/e2e/lib/process-tree.sh"
 # shellcheck source=scripts/e2e/lib/codex-host.sh
 source "$root/scripts/e2e/lib/codex-host.sh"
 # shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
@@ -412,23 +427,11 @@ broker_env=(
   AGENT_SECRETS_MACHINE_IDENTITY=kubernetes
   AGENT_SECRETS_MACHINE_TOKEN_FILE="$DEV_STACK_EXCHANGE_TOKEN_FILE"
 )
-hub_urls=$NATS_URLS
-claude_urls=$NATS_URLS
-claude_env=("${broker_env[@]}")
 over_wss=()
-if [ "$hosts" = plugins ]; then
-  trust=()
-  [ "$trusted" = false ] || trust=(NODE_EXTRA_CA_CERTS="$DEV_STACK_NATS_WSS_CA")
-  claude_urls=$DEV_STACK_NATS_WSS_URL
-  claude_env+=("${trust[@]}")
-  over_wss=(claude)
-  if [ "$wss" = true ]; then
-    NATS_URLS=$DEV_STACK_NATS_WSS_URL
-    broker_env+=("${trust[@]}")
-    over_wss=(omp claude "${codex_labels[@]}")
-  fi
-  note "over $DEV_STACK_NATS_WSS_URL: ${over_wss[*]}"
-fi
+for label in omp claude "${codex_labels[@]}"; do
+  [ "${dials[$label]}" = tcp ] || over_wss+=("$label")
+done
+[ "${#over_wss[@]}" = 0 ] || note "over $DEV_STACK_NATS_WSS_URL: ${over_wss[*]}"
 heartbeat_ms=5000
 client_reply_timeout=60
 # shellcheck source=packages/pi-envoy/scripts/role-takeover/clients.sh
@@ -458,14 +461,15 @@ isolated() {
 if [ "$hosts" = plugins ]; then
 omp_home=$work/omp-home
 mkdir -p "$omp_home/cwd"
-jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$NATS_URLS" \
+dialled omp
+jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" \
   '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
   >"$omp_home/envoy.json"
 client_fifo omp
 (close_held_fifos && cd -- "$root/packages/pi-envoy" &&
   exec env -i PATH="$PATH" HOME="$omp_home" TMPDIR="$scratch" ENVOY_CONFIG_FILE="$omp_home/envoy.json" \
     ENVOY_HEARTBEAT_MS="$heartbeat_ms" ROLE_TAKEOVER_CWD="$omp_home/cwd" \
-    ROLE_TAKEOVER_CLIENT_LOG="$work/logs/omp-notices.log" "${omp_plugin_env[@]}" "${broker_env[@]}" "${omp_auth[@]}" \
+    ROLE_TAKEOVER_CLIENT_LOG="$work/logs/omp-notices.log" "${omp_plugin_env[@]}" "${broker_env[@]}" "${dial_env[@]}" "${omp_auth[@]}" \
     bun --preload "$root/packages/pi-shared/test/host-stub.ts" "$drivers/omp-client.ts") \
   <"$work/omp.stdin" >"${client_out[omp]}" 2>"$work/logs/omp.err" &
 scenario_pids+=($!)
@@ -476,10 +480,11 @@ claude_config=$work/claude-config
 claude_state=$work/claude-state
 mkdir -p "$claude_config" "$claude_state"
 told claude
-jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$claude_urls" --argjson named "$told_file" \
+dialled claude
+jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" --argjson named "$told_file" \
   '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
     dispatch: {enabled: false}}' >"$claude_config/envoy.json"
-printf '%s\n' "${claude_env[@]}" >"$work/claude.env"
+printf '%s\n' "${broker_env[@]}" "${dial_env[@]}" >"$work/claude.env"
 claude_tmp=$(mktemp -d /tmp/ncs-claude.XXXXXX)
 client_fifo claude
 claude_flags=()
@@ -585,9 +590,25 @@ failed() {
   echo "FAIL $1: $2"
 }
 
+hub_connections() {
+  local listed
+  listed=$(curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024") || return 1
+  jq -ce --arg u "session/$1" '[.connections[]? | select(.authorized_user == $u)]' <<<"$listed"
+}
 admitted_as() {
-  curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" |
-    jq -e --arg u "session/$1" '[.connections[]? | select(.authorized_user == $u)] | length > 0' >/dev/null
+  local listed
+  listed=$(hub_connections "$1") && [ "$listed" != '[]' ]
+}
+declare -A wss_looks=() wss_missed=()
+dials_wss() {
+  local listed
+  listed=$(hub_connections "$1") &&
+    jq -e 'length > 0 and all(.type == "websocket" and .tls_version != null)' <<<"$listed" >/dev/null
+}
+look_at_dial() {
+  [ "${dials[$1]}" = wss ] || return 0
+  wss_looks[$1]=$((${wss_looks[$1]:-0} + 1))
+  wait_for 10 dials_wss "$2" || wss_missed[$1]+=" $3"
 }
 
 # shellcheck disable=SC2016 # jq's variables, not the shell's
@@ -681,6 +702,7 @@ message_each() {
     code=$(send_to "$session" "$marker" "$step-$label-send")
     acked=false
     wait_for 45 acked_past "$session" "$floor" >/dev/null && acked=true
+    look_at_dial "$label" "$session" "$step"
     consumer "$session" >"$evidence/answers/$step-$label-consumer.json" || true
     if [ "$acked" = true ]; then
       sequence=$(acked_past "$session" "$floor")
@@ -717,18 +739,19 @@ restart() {
 }
 
 signal_clients() {
-  local signal=$1 pid
+  local signal=$1 pid children
   local -a pids=("${scenario_pids[@]}")
   while [ "${#pids[@]}" -gt 0 ]; do
     pid=${pids[0]}
     pids=("${pids[@]:1}")
     kill "-$signal" "$pid" 2>/dev/null || continue
-    mapfile -t -O "${#pids[@]}" pids < <(pgrep -P "$pid" || true)
+    children=$(proc_children "$pid") || refuse "the children of a client's process $pid could not be read"
+    [ -z "$children" ] || mapfile -t -O "${#pids[@]}" pids <<<"$children"
   done
 }
 times_received() {
   send "$1" '{"op":"deliveries"}'
-  jq --arg m "$2" '[(.deliveries // []) + (.turns // []) | .[] | select(contains($m))] | length' <<<"$reply"
+  times=$(jq --arg m "$2" '[(.deliveries // []) + (.turns // []) | .[] | select(contains($m))] | length' <<<"$reply")
 }
 message_each_while_away() {
   local step=sent-while-away label session marker code times
@@ -741,22 +764,23 @@ message_each_while_away() {
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
     codes[$label]=$(send_to "$session" "nats-callout-sessions $step $label $run" "$step-$label-send")
-    away[$label]=true
-    ! admitted_as "$session" || away[$label]=false
+    away[$label]=$(hub_connections "$session") || away[$label]=unread
   done
   signal_clients CONT
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
     marker="nats-callout-sessions $step $label $run"
     code=${codes[$label]}
-    if [ "${away[$label]}" = false ]; then
+    if [ "${away[$label]}" = unread ]; then
+      failed "$step ($label)" "the hub's list of connections could not be read when the message was sent"
+    elif [ "${away[$label]}" != '[]' ]; then
       failed "$step ($label)" "the hub listed a connection admitted as session/$session when the message was sent"
     elif [[ $code != 2* ]]; then
       failed "$step ($label)" "the send answered $code while the session was away"
     elif ! wait_for 60 acked_past "$session" "${floors[$label]}" >/dev/null; then
       failed "$step ($label)" "s-$session acked nothing past stream sequence ${floors[$label]} within 60 s of the session's return"
     else
-      times=$(times_received "$label" "$marker")
+      times_received "$label" "$marker"
       if [ "$times" = 1 ]; then
         pass "$step ($label): sent with no connection admitted as session/$session, received once after the reconnect"
       else
@@ -765,24 +789,18 @@ message_each_while_away() {
     fi
   done
 }
-connection_of() {
-  curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" |
-    jq -r --arg u "session/$1" '[.connections[]? | select(.authorized_user == $u) | .cid] | sort | join(",")'
-}
-dials_wss() {
-  curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" |
-    jq -e --arg u "session/$1" '[.connections[]? | select(.authorized_user == $u) | .type == "websocket" and .tls_version != null] | length > 0 and all' >/dev/null
-}
+cids() { jq -r '[.[].cid] | sort | join(",")' <<<"$1"; }
 token_ends_at() {
-  curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&limit=1024" |
-    jq -r --arg u "session/$1" --argjson life "$token_seconds" '[.connections[]? | select(.authorized_user == $u) | .start | sub("\\.[0-9]+"; "") | fromdate] | if length == 0 then empty else min + $life | floor end'
+  jq -r --argjson life "$token_seconds" \
+    '[.[].start | sub("\\.[0-9]+"; "") | fromdate] | if length == 0 then empty else min + $life | floor end' <<<"$1"
 }
 outlived() {
   [ "$(date +%s)" -gt "$(($2 + 2))" ] && admitted_as "$1"
 }
 renewed_since() {
   local now
-  now=$(connection_of "$1") && [ -n "$now" ] && [ "$now" != "$2" ]
+  now=$(hub_connections "$1") &&
+    jq -en --argjson now "$now" --argjson before "$2" '[$now[].cid] - [$before[].cid] | length > 0' >/dev/null
 }
 
 for label in omp claude "${codex_labels[@]}"; do
@@ -793,19 +811,19 @@ message_each receives
 if [ "$packed" = true ]; then
   declare -A connected=() token_ends=()
   for label in omp claude "${codex_labels[@]}"; do
-    connected[$label]=$(connection_of "$(session_of "$label")")
-    token_ends[$label]=$(token_ends_at "$(session_of "$label")")
+    connected[$label]=$(hub_connections "$(session_of "$label")") || connected[$label]='[]'
+    token_ends[$label]=$(token_ends_at "${connected[$label]}")
   done
   for label in omp claude "${codex_labels[@]}"; do
     session=$(session_of "$label")
-    if [ -z "${connected[$label]}" ] || [ -z "${token_ends[$label]}" ]; then
+    if [ -z "${token_ends[$label]}" ]; then
       failed "token-renewed ($label)" "the hub listed no connection of session/$session to renew"
     elif ! wait_for 75 renewed_since "$session" "${connected[$label]}"; then
-      failed "token-renewed ($label)" "the hub still lists connection ${connected[$label]} of session/$session after 75 s"
+      failed "token-renewed ($label)" "the hub lists no connection of session/$session but $(cids "${connected[$label]}") after 75 s"
     elif ! wait_for 75 outlived "$session" "${token_ends[$label]}"; then
-      failed "token-renewed ($label)" "the hub lists no connection admitted as session/$session once the token of connection ${connected[$label]} had ended"
+      failed "token-renewed ($label)" "the hub lists no connection admitted as session/$session once the token of connection $(cids "${connected[$label]}") had ended"
     else
-      pass "token-renewed ($label): the hub's connection of session/$session went from ${connected[$label]} to $(connection_of "$session"), and is admitted after the first one's token ended"
+      pass "token-renewed ($label): the hub's connection of session/$session went from $(cids "${connected[$label]}") to $(cids "$(hub_connections "$session")"), and is admitted after the first one's token ended"
     fi
   done
   message_each receives-after-renewal
@@ -814,11 +832,8 @@ fi
 restart listener USR2
 message_each receives-after-listener-restart
 
-if [ "$hosts" = real ]; then
-  restart natsd USR1
-else
-  message_each_while_away
-fi
+[ "$hosts" = real ] || message_each_while_away
+restart natsd USR1
 message_each receives-after-hub-restart
 
 if [ "$hosts" = plugins ]; then
@@ -838,11 +853,10 @@ if [ "$hosts" = plugins ]; then
   done
   message_each receives-after-switch
   for label in "${over_wss[@]}"; do
-    session=$(session_of "$label")
-    if dials_wss "$session"; then
-      pass "dials-wss ($label): the hub lists the connection of session/$session as a WebSocket over TLS"
+    if [ -z "${wss_missed[$label]:-}" ]; then
+      pass "dials-wss ($label): at each of ${wss_looks[$label]} receives the hub listed the session's connection as a WebSocket over TLS"
     else
-      failed "dials-wss ($label)" "the hub lists no WebSocket connection over TLS admitted as session/$session"
+      failed "dials-wss ($label)" "the hub listed no connection of the session, or one that is no WebSocket over TLS, at${wss_missed[$label]}"
     fi
   done
 fi
@@ -853,10 +867,10 @@ probe() {
   shift
   probe_rc=0
   if [ -n "$probe_in" ]; then
-    probe_out=$(codex_probe "$probe_in" "$as" --servers "$hub_urls" "$@" 2>&1) || probe_rc=$?
+    probe_out=$(codex_probe "$probe_in" "$as" --servers "$NATS_URLS" "$@" 2>&1) || probe_rc=$?
   else
     probe_out=$(env -i PATH="$PATH" HOME="$work/probe-home" "${broker_env[@]}" AGENT_SECRETS_SESSION="$as" \
-      natsprobe --servers "$hub_urls" "$@" 2>&1) || probe_rc=$?
+      natsprobe --servers "$NATS_URLS" "$@" 2>&1) || probe_rc=$?
   fi
   printf '%s\n' "$probe_out" >>"$evidence/answers/probe.txt"
 }
