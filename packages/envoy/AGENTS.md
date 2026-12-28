@@ -67,9 +67,9 @@ Run each command from `packages/envoy`, unless it names another directory.
   - A write that can take a label off an issue: does it ask `checkLegionLabelRemoval` first (`internal/dispatch/api/issue_status_rights.go`)?
     Otherwise it can take the issue out of Legion.
 
-  - A write of `search_items`: does its transaction take `lockSearchItemsQuery` before it reads the item, and does it run outside a person's or an agent's write?
+  - A write of `search_items`: does its transaction take `lockSearchItemsQuery` (`internal/dispatch/store/search_items.go`) before it reads the item, and does it run outside a person's or an agent's write?
     Otherwise an older read can replace a newer row, or that write waits for the worker.
-    Database triggers already queue the item for the worker, so such a write does nothing more.
+    Database triggers already queue the item for the worker, so a write beside the worker's does nothing more.
 
   - A move of a document or an issue to another project: does a test make the move, and then search as a reader of each project for its comments, asks and messages?
     Otherwise search can miss them or show them in the wrong project.
@@ -100,8 +100,8 @@ Run each command from `packages/envoy`, unless it names another directory.
     Compare `markRequestKeyCommitted` (`internal/dispatch/api/request_keys.go`), which marks the request's `Idempotency-Key` in the transaction that makes the write.
     A statement on the pool itself marks no key.
 
-  - Text that is cut and that Dispatch draws with its links: does each reference in it stay whole, as in `refs.FirstLine` and `refs.BlockExcerpt` (`internal/dispatch/refs/heads.go`)?
-    Otherwise a part of an issue key can link to another issue.
+  - Text that is cut and that Dispatch draws with its links: can the cut leave a part of a reference, such as an issue key, which then links to something else?
+    Compare `refs.FirstLine` and `refs.BlockExcerpt` (`internal/dispatch/refs/heads.go`).
 
   - A link or a node of the graph that ends: does every row of `graph_nodes` and `graph_tuples` stay, so that a past time still reads as it was?
     Compare the removal of a document (`internal/dispatch/api/artifact_removal.go`).
