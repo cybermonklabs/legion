@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/sjawhar/envoy/internal/testimage"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -319,6 +321,8 @@ func smokeImage(t *testing.T) string {
 
 const smokeNATSURL = "nats://nats:4222"
 
+// startSmokeNATS runs the nats-server that go.mod links, built here, in the stock image: the release
+// job that runs this test can come before the first publication of testnats.HubImage.
 func startSmokeNATS(t *testing.T, options ...testcontainers.ContainerCustomizer) (*testcontainers.DockerNetwork, string) {
 	t.Helper()
 	ctx := context.Background()
@@ -333,11 +337,19 @@ func startSmokeNATS(t *testing.T, options ...testcontainers.ContainerCustomizer)
 		}
 	})
 
+	const server = "/linked-nats-server"
+	linked := cmdtest.BuildCommand(t, cmdtest.Command{
+		Name:   "nats-server",
+		Target: "github.com/nats-io/nats-server/v2",
+		Env:    append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+runtime.GOARCH),
+	})
 	options = append(options, network.WithNetwork([]string{"nats"}, net), capped(1, 512),
 		testbridge.NoPublish(),
+		testcontainers.WithFiles(testcontainers.ContainerFile{HostFilePath: linked, ContainerFilePath: server, FileMode: 0o755}),
+		testcontainers.WithEntrypoint(server),
 		testcontainers.WithWaitStrategy(wait.ForLog("Server is ready")),
 	)
-	natsC, err := tcnats.Run(ctx, testnats.HubImage, options...)
+	natsC, err := tcnats.Run(ctx, testnats.Image, options...)
 	testcontainers.CleanupContainer(t, natsC)
 	if err != nil {
 		t.Fatalf("start NATS: %v", err)
