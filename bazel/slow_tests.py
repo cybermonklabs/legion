@@ -37,7 +37,7 @@ import re
 import subprocess
 import sys
 import xml.etree.ElementTree as ElementTree
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 LIMIT = 60
@@ -46,6 +46,7 @@ SIZES = ("small", "medium", "large", "enormous")
 TIMEOUTS = ("short", "moderate", "long", "eternal")
 BAZEL_TIMEOUTS = (60, 300, 900, 3600)
 TARGET = "-"  # the case column of a row that moves a target's own limit
+WHOLE = "*"  # the case column of a row for the time of a target whose test.xml holds no case
 MOVED = re.compile(r"moved from (//\S+)(?: (.+))?")
 ATTEMPT_DIR = re.compile(r"run-\d+-shard-\d+-attempt-\d+|[0-9a-f]{64}|shard_\d+_of_\d+|run_\d+_of_\d+|test_attempts")
 REPORT = re.compile(r"test\.xml|attempt_\d+\.xml")
@@ -106,7 +107,7 @@ def seconds(element):
     return value
 
 
-def go_times(root, log):
+def go_times(root, log, threshold=LIMIT):
     """(case, seconds, how) for each top-level test of a stock rules_go test.xml."""
     paused = None
     for suite in root.iter("testsuite"):
@@ -116,7 +117,7 @@ def go_times(root, log):
         top = cases[0].get("name", "").split("/")[0]
         whole, longest = seconds(suite), max(map(seconds, cases))
         how = ""
-        if whole > LIMIT and whole > longest:
+        if whole > threshold and whole > longest:
             if paused is None:
                 paused = read_paused(log)
             if paused is None:
@@ -147,7 +148,7 @@ def bun_times(element, path=()):
             yield " > ".join((*path, child.get("name", ""))), seconds(child), ""
 
 
-def case_times(xml):
+def case_times(xml, threshold=LIMIT):
     """('go' | 'bun' | 'bazel' | 'other', [(case, seconds, how)]) of one test.xml; ValueError where
     unreadable. Only Go and Bun cases are timed: Bazel's own report holds no case, and another
     runner's (Playwright's) is counted, not timed."""
@@ -163,7 +164,7 @@ def case_times(xml):
     if root.tag != "testsuites" or root.attrib:
         return "other", [(case.get("name", ""), 0.0, "") for case in cases]
     log = xml.with_suffix(".log") if xml.name != "test.xml" else xml.with_name("test.log")
-    return "go", list(go_times(root, log))
+    return "go", list(go_times(root, log, threshold))
 
 
 def found_reports(dirs, bep=None):
@@ -195,9 +196,9 @@ def found_reports(dirs, bep=None):
 
 
 def read_bep(path):
-    """({target path: {label, ran, wrote, status, keys, cached}}, [never started], whether the file
-    holds Bazel's last event). keys holds each attempt's (run, shard, attempt); cached, those that
-    came from the cache."""
+    """({target path: {label, ran, wrote, keys, cached, status, millis}}, [never started], whether the
+    file holds Bazel's last event). keys counts the results of each (run, shard, attempt), one per
+    configuration; cached counts those that came from the cache; status and millis are per attempt."""
     attempts, summaries, read, last = {}, set(), 0, False
     with open(path) as events:
         for line in events:
@@ -220,16 +221,19 @@ def read_bep(path):
                 label, key = ids["label"], tuple(int(ids.get(field, 0)) for field in ("run", "shard", "attempt"))
                 wrote = any(output.get("name") == "test.xml" for output in result.get("testActionOutput") or [])
                 cached = bool(result.get("cachedLocally") or (result.get("executionInfo") or {}).get("cachedRemotely"))
+                millis = result.get("testAttemptDurationMillis")
+                millis = None if millis is None else int(millis)
             except (AttributeError, KeyError, TypeError, ValueError) as error:
                 raise ValueError(f"{path}: event {read} is no build event Bazel writes ({error!r})") from error
-            entry = attempts.setdefault(path_of(label), {"label": label, "ran": 0, "wrote": 0, "status": set(),
-                                                         "keys": set(), "cached": set()})
+            entry = attempts.setdefault(path_of(label), {"label": label, "ran": 0, "wrote": 0, "keys": Counter(),
+                                                         "cached": Counter(), "status": defaultdict(set), "millis": {}})
             entry["ran"] += 1
             entry["wrote"] += wrote
-            entry["status"].add(result.get("status", ""))
-            entry["keys"].add(key)
-            if cached:
-                entry["cached"].add(key)
+            entry["status"][key].add(result.get("status", ""))
+            entry["keys"][key] += 1
+            entry["cached"][key] += cached
+            if millis is not None:
+                entry["millis"][key] = max(millis, entry["millis"].get(key, 0))
     if not read:
         raise ValueError(f"{path} holds no build event")
     started = {entry["label"] for entry in attempts.values()}
@@ -252,7 +256,10 @@ def attempt_of(report, keys):
 
 
 def judge(dirs, rows, bep=None):
-    limits = {(unshard(path_of(label)), case): seconds for (label, case), (seconds, _) in rows.items() if case != TARGET}
+    limits = {(label, case): seconds for (label, case), (seconds, _) in rows.items() if case != TARGET}
+    lowest = defaultdict(lambda: LIMIT)
+    for (label, _), limit in limits.items():
+        lowest[label] = min(lowest[label], limit)
     reports, bare = found_reports(dirs, bep)
     attempts, never, complete = read_bep(bep) if bep else ({}, [], True)
     refused, unreadable, kinds = [], [], defaultdict(int)
@@ -276,40 +283,64 @@ def judge(dirs, rows, bep=None):
     unreadable.extend(f"{label_of(target)}: {directory} holds test.log and no test.xml"
                       for target, directories in sorted(bare.items()) if not bep or target in attempts
                       for directory in directories)
-    cached_targets = 0
+    cached_targets = target_timed = 0
     for target, found in sorted(reports.items()):
         entry = attempts.get(target)
         label = entry["label"] if entry else label_of(target)
-        cached_targets += bool(entry and entry["cached"])
-        slowest, target_kinds = {}, set()
+        row_label = unshard(re.sub(r"^@@?", "", label))
+        cached_targets += bool(entry and +entry["cached"])
+        slowest, caseless = {}, []
         for report, copies in sorted(found.items()):
             key = attempt_of(report, entry["keys"]) if entry else None
-            cached = bool(entry and entry["cached"]) and (key in entry["cached"] if key else
-                                                         entry["cached"] == entry["keys"])
+            cached = bool(entry) and (entry["cached"][key] == entry["keys"][key] > 0 if key else
+                                      +entry["cached"] == entry["keys"])
+            timed_out = bool(entry) and "TIMEOUT" in (entry["status"].get(key, set()) if key else
+                                                      set().union(*entry["status"].values()))
             for xml in copies:
                 try:
-                    kind, times = case_times(xml)
+                    kind, times = case_times(xml, lowest[row_label])
                 except ValueError as error:
                     unreadable.append(f"{label}: {error}")
                     continue
                 kinds[kind] += 1
-                target_kinds.add(kind)
                 if not times and kind != "bazel":
-                    unreadable.append(f"{label}: {xml} holds no case")
+                    if entry:
+                        caseless.append(key)
+                    else:
+                        unreadable.append(f"{label}: {xml} holds no case, and no build event file gives its time")
                     continue
+                if kind == "bazel" and timed_out:
+                    unreadable.append(f"{label}: {report} is from an attempt that timed out, and Bazel's own report "
+                                      "names no case, so which case hung is unknown")
                 if kind in ("bazel", "other"):
                     continue
                 for case, took, how in times:
                     if case not in slowest or took > slowest[case][0]:
                         slowest[case] = (took, how, cached)
-        if target_kinds == {"bazel"} and entry and "TIMEOUT" in entry["status"]:
-            unreadable.append(f"{label}: it timed out, and Bazel's own report names no case, so which case "
-                              "hung is unknown")
+        if caseless:
+            times = [entry["millis"][key] for key in caseless if key in entry["millis"]]
+            times = times if len(times) == len(caseless) else list(entry["millis"].values())
+            if not times:
+                unreadable.append(f"{label}: its test.xml holds no case, and {bep} gives no time for its attempts")
+            else:
+                target_timed += 1
+                took, limit = max(times) / 1000, limits.get((row_label, WHOLE))
+                allowed = LIMIT if limit is None else limit
+                listed = f", listed in {EXCEPTIONS} for {limit} s" if limit is not None else ""
+                if took <= allowed:
+                    print(f"slow tests: {label}: its test.xml holds no case, so it is judged by its target time: "
+                          f"{took:.1f} s{listed}")
+                elif limit is None:
+                    refused.append(f"{label} took {took:.1f} s as a whole, and its test.xml holds no case: over "
+                                   f"{LIMIT} s, and {EXCEPTIONS} has no row `{label} {WHOLE}`: cut it to {LIMIT} s or less")
+                else:
+                    refused.append(f"{label} took {took:.1f} s as a whole, and its test.xml holds no case: over the "
+                                   f"{limit} s its row `{label} {WHOLE}` gives: cut it to {limit} s or less")
         for case, (took, how, cached) in sorted(slowest.items()):
             timed += 1
             unknown += how == MISSING_LOG
             over += took > LIMIT
-            limit = limits.get((unshard(target), case))
+            limit = limits.get((row_label, case))
             allowed = LIMIT if limit is None else limit
             note = (f" ({how})" if how else "") + (CACHED if cached else "")
             if took <= allowed:
@@ -324,8 +355,9 @@ def judge(dirs, rows, bep=None):
             else:
                 refused.append(f"{label} {case} took {took:.1f} s, over the {limit} s its row in {EXCEPTIONS} "
                                f"gives: cut it to {limit} s or less{note}")
-    if bep and attempts and not timed and not kinds:
-        unreadable.append(f"{bep} names {len(attempts)} test target(s) that ran, and the step read no report of them")
+    if bep and attempts and not timed and not target_timed and not kinds["bazel"] + kinds["other"]:
+        unreadable.append(f"{bep} names {len(attempts)} test target(s) that ran, and the step judged none of them "
+                          "(no case and no target time)")
     if not reports and not (bep and not attempts and complete):
         unreadable.append(f"read no test.xml under {', '.join(map(str, dirs))}")
     annotate = "::error::" if os.environ.get("GITHUB_ACTIONS") == "true" else ""
@@ -339,7 +371,8 @@ def judge(dirs, rows, bep=None):
           f"(Go {kinds['go']}, Bun {kinds['bun']}; not timed: Bazel's own {kinds['bazel']}, other runners' {kinds['other']}); "
           f"{over} over {LIMIT} s, {len(refused)} refused, {len(unreadable)} unreadable, "
           f"{unknown} unknown (a parallel test whose suite took over {LIMIT} s and whose test.log is missing); "
-          f"{cached_targets} target(s) with attempts from the cache, which this job did not run")
+          f"{target_timed} target(s) whose test.xml holds no case, judged by target time; "
+          f"{cached_targets} target(s) with at least one attempt from the cache")
     return 1 if refused else 2 if unreadable else 0
 
 
@@ -383,6 +416,20 @@ def budgets(graph, caps, problems):
     return found
 
 
+def deadline_limits(graph, labels, problems):
+    """{label: its CI limit, or its lowest deadline: tag where that is lower} of the tests. Only an
+    existing target's tag is compared, so a change cannot raise it; a move counts the timeout alone."""
+    found = {}
+    for label in labels:
+        size, timeout, limit = labels[label]
+        tags = [tag.removeprefix("deadline:") for tag in graph.values(label, "tags") if tag.startswith("deadline:")]
+        if not all(map(str.isdigit, tags)):
+            problems.append(f"{label}: cannot read its deadline tags {tags}")
+            continue
+        found[label] = min([limit, *map(int, tags)])
+    return found
+
+
 def above(budget):
     size, timeout, limit = budget
     return size != "small" or timeout != "short" or limit > LIMIT
@@ -421,16 +468,22 @@ def timeout_caps(tree, problems):
 
 
 def rc_switches(tree):
-    """Each rc import of .bazelrc and each --bazelrc in a workflow: an rc file where a --test_timeout
-    can be set that timeout_caps does not read."""
-    found = set()
+    """Each rc import of .bazelrc and each --bazelrc in a workflow, counted by the file it is in, the
+    file it names and that file's text: an rc file whose --test_timeout timeout_caps does not read."""
+    found = Counter()
     for path in tree.paths():
         for line in (tree.read(path) or "").splitlines():
             if line.lstrip().startswith("#"):
                 continue
-            if path == ".bazelrc" and line.split()[:1] in (["import"], ["try-import"]):
-                found.add(line.strip())
-            found.update(re.findall(r"--bazelrc(?:=|\s+)?\S*", re.sub(r"[\"'\\]", "", line)))
+            words = line.split()
+            switches = [(words[0], (words[1:] or [""])[0])] if path == ".bazelrc" and words[:1] in (["import"], ["try-import"]) else []
+            names = re.findall(r"--bazelrc(?:=|\s+)?(\S*)", re.sub(r"[\"'\\]", "", line))
+            names += re.findall(r"--bazelrc(?:=|\s+)?(\"[^\"]*\"|'[^']*')", line)
+            switches += [("--bazelrc", name) for name in names]
+            for switch, name in switches:
+                named = name.strip("\"'").replace("%workspace%/", "").removeprefix("./")
+                text = tree.read(named) if named and "$" not in named and not named.startswith("/") else None
+                found[path, switch, name, text] += 1
     return found
 
 
@@ -493,9 +546,10 @@ def check(graph, base_graph, head=None, base=None):
     for category, new, old in zip(TIMEOUTS, head_caps, base_caps):
         if new > old:
             problems.append(f"the CI limit of {category} tests rose from {old} s to {new} s (--test_timeout)")
-    for switch in sorted(rc_switches(head) - rc_switches(base)):
-        problems.append(f"{switch!r} is new or changed: it reads an rc file whose --test_timeout this check "
-                        "does not compare; set test limits in .bazelrc itself")
+    for path, switch, name, _ in sorted(rc_switches(head) - rc_switches(base), key=str):
+        problems.append(f"{path}: {switch}{'=' if switch == '--bazelrc' else ' '}{name} is new, or the file it names "
+                        "changed: this check does not compare the --test_timeout of that file; set test limits in "
+                        ".bazelrc itself")
     now, before = budgets(graph, base_caps, problems), budgets(base_graph, base_caps, problems)
     for label in sorted(now.keys() & before.keys()):
         (size, timeout, limit), (old_size, old_timeout, old_limit) = now[label], before[label]
@@ -503,6 +557,10 @@ def check(graph, base_graph, head=None, base=None):
             problems.append(f"{label}: size rose from {old_size} to {size}")
         if TIMEOUTS.index(timeout) > TIMEOUTS.index(old_timeout):
             problems.append(f"{label}: timeout rose from {old_timeout} to {timeout}")
+    deadlines, old_deadlines = deadline_limits(graph, now, problems), deadline_limits(base_graph, before, problems)
+    for label in sorted(deadlines.keys() & old_deadlines.keys()):
+        if deadlines[label] > old_deadlines[label] and now[label][1] == before[label][1]:
+            problems.append(f"{label}: its limit rose from {old_deadlines[label]} s to {deadlines[label]} s (deadline: tag)")
     shards, old_shards = shard_counts(graph, now, problems), shard_counts(base_graph, before, problems)
     for label, count in sorted(shards.items()):
         if count > old_shards.get(label, 1):
@@ -524,7 +582,10 @@ def check(graph, base_graph, head=None, base=None):
                             "except a move, whose note reads `moved from <label> <case>` once per removed row")
             continue
         moved.add(source)
-        if case == TARGET:
+        if (case == WHOLE) != (source[1] == WHOLE):
+            problems.append(f"{EXCEPTIONS}: {label} {case} moves from {' '.join(source)}: a row for a target's "
+                            f"time ({WHOLE}) moves only from another such row")
+        elif case == TARGET:
             old = before.get(source[0])
             if old is None or not above(old) or (source[0] in now and above(now[source[0]])):
                 problems.append(f"{EXCEPTIONS}: {label} moves from {source[0]}, which is no test above {LIMIT} s "

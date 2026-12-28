@@ -185,6 +185,53 @@ class CaseTimes(unittest.TestCase):
         self.assertEqual(status, 2)
         self.assertIn("timed out", output)
 
+    def test_a_target_whose_report_holds_no_case_is_judged_by_its_time(self):
+        empty = {"logs/pkg/go_test/test.xml": "<testsuites></testsuites>"}
+        whole = "//pkg:go_test\t*\t75\tINFRA-0 cuts it\n"
+        for millis, rows, expected, line in (("10000", "", 0, "judged by its target time: 10.0 s"),
+                                             ("61000", "", 1, "took 61.0 s as a whole"),
+                                             ("61000", whole, 0, "listed in bazel/slow-tests.tsv for 75 s")):
+            with self.subTest(millis=millis, rows=rows):
+                status, output = self.judge(empty, rows, bep=[result("//pkg:go_test", testAttemptDurationMillis=millis)])
+                self.assertEqual(status, expected)
+                self.assertIn(line, output)
+
+    def test_a_target_that_ran_and_whose_report_is_missing_is_unreadable(self):
+        status, output = self.judge({"logs/README": ""}, bep=[result("//pkg:go_test", testAttemptDurationMillis="1000")])
+        self.assertEqual(status, 2)
+        self.assertIn("Bazel names 1 test.xml, and the directories hold 0", output)
+
+    def test_a_row_matches_its_own_label_not_one_with_the_same_path(self):
+        rows = "//pkg:nested/go_test\tTestSlow\t75\tslow\n"
+        status, _ = self.judge({"logs/pkg/nested/go_test/test.xml": go_report(70, ("TestSlow", 70))}, rows,
+                               bep=[result("//pkg/nested:go_test")])
+        self.assertEqual(status, 1)
+
+    def test_a_timed_out_shard_is_unreadable_beside_a_shard_with_cases(self):
+        bazel_report = ('<testsuites><testsuite name="pkg/go_test" tests="1"><testcase name="pkg/go_test" '
+                        'status="run" duration="300" time="300"></testcase></testsuite></testsuites>')
+        files = {"logs/pkg/go_test/run-1-shard-1-attempt-1/test.xml": go_report(3, ("TestFast", 3)),
+                 "logs/pkg/go_test/run-1-shard-2-attempt-1/test.xml": bazel_report}
+        status, output = self.judge(files, bep=[result("//pkg:go_test", 1), result("//pkg:go_test", 2, status="TIMEOUT")])
+        self.assertEqual(status, 2)
+        self.assertIn("timed out", output)
+
+    def test_a_paused_test_under_a_row_below_60_s_is_timed_by_its_longest_case(self):
+        rows = "//pkg:go_test\tTestSlow\t40\tslow\n"
+        files = {"logs/pkg/go_test/test.xml": go_report(50, ("TestSlow", 10)),
+                 "logs/pkg/go_test/test.log": "=== RUN   TestSlow\n=== PAUSE TestSlow\n=== CONT  TestSlow\n"}
+        status, _ = self.judge(files, rows)
+        self.assertEqual(status, 0)
+
+    def test_a_key_shared_by_two_configurations_is_not_called_cached(self):
+        cached = result("//pkg:go_test", cachedLocally=True)
+        cached["id"]["testResult"]["configuration"] = {"id": "one"}
+        fresh = result("//pkg:go_test")
+        fresh["id"]["testResult"]["configuration"] = {"id": "two"}
+        status, output = self.judge({"logs/pkg/go_test/test.xml": go_report(90, ("TestOther", 90))}, bep=[cached, fresh])
+        refusal = next(line for line in output.splitlines() if "TestOther took" in line)
+        self.assertNotIn("cache", refusal)
+
 
 def rule(label, size=None, timeout=None, shards=None, tags=()):
     attrs = [{"name": name, "stringValue": value} for name, value in (("size", size), ("timeout", timeout)) if value]
@@ -202,7 +249,7 @@ class Files:
         return self.files.get(path)
 
     def paths(self):
-        return list(self.files)
+        return [path for path in self.files if path == ".bazelrc" or path.startswith(".github/workflows/")]
 
 
 RC = {".bazelrc": "test:ci --test_timeout=70,310,910,4300\n"}  # values of this fixture alone
@@ -292,6 +339,42 @@ class Limits(unittest.TestCase):
                               {".github/workflows/t.yaml": workflow})
         self.assertEqual(len(problems), 1)
         self.assertIn("--bazelrc=slow.bazelrc", problems[0])
+
+    def test_a_changed_file_behind_an_old_bazelrc_is_refused(self):
+        workflow = {".github/workflows/t.yaml": "      - run: bazel --bazelrc=ci.rc test //...\n"}
+        problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")],
+                              {**workflow, "ci.rc": "test --test_timeout=900\n"}, {**workflow, "ci.rc": "test --test_timeout=70\n"})
+        self.assertEqual(len(problems), 1)
+        self.assertIn("--bazelrc=ci.rc is new, or the file it names changed", problems[0])
+
+    def test_a_row_for_a_target_time_is_added_or_moved_only_as_its_own_kind(self):
+        added = LISTED + "//pkg:go_test\t*\t75\tslow\n"
+        moved = "//pkg:go_test\t*\t75\tmoved from //pkg:go_test TestSlow\n"
+        for rows, expected in ((added, "is a row added after the change base"), (moved, "moves only from another such row")):
+            with self.subTest(rows=rows):
+                problems = self.check([rule("//pkg:go_test", "small")], [rule("//pkg:go_test", "small")], {ROWS_FILE: rows})
+                self.assertEqual(len(problems), 1)
+                self.assertIn(expected, problems[0])
+
+    def test_a_quoted_bazelrc_whose_name_changes_is_refused(self):
+        def workflow(name):
+            return {".github/workflows/t.yaml": f'      - run: bazel --bazelrc="config/rc {name}" test //...\n'}
+        problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")], workflow("slow"),
+                              workflow("fast"))
+        self.assertTrue(any("config/rc slow" in problem for problem in problems), problems)
+
+    def test_a_bazelrc_copied_into_another_workflow_is_refused(self):
+        line = "      - run: bazel --bazelrc=config/long.rc test //...\n"
+        problems = self.check([rule("//pkg:a_test", "small")], [rule("//pkg:a_test", "small")],
+                              {".github/workflows/a.yaml": line, ".github/workflows/b.yaml": line},
+                              {".github/workflows/a.yaml": line})
+        self.assertEqual(len(problems), 1)
+        self.assertIn(".github/workflows/b.yaml: --bazelrc=config/long.rc is new", problems[0])
+
+    def test_a_deadline_tag_raise_on_an_existing_target_is_refused(self):
+        problems = self.check([rule("//pkg:a_test", "medium", tags=["deadline:250"])],
+                              [rule("//pkg:a_test", "medium", tags=["deadline:70"])])
+        self.assertEqual(problems, ["//pkg:a_test: its limit rose from 70 s to 250 s (deadline: tag)"])
 
 
 if __name__ == "__main__":
