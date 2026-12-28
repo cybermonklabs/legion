@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 	"time"
 
@@ -81,6 +82,98 @@ func unreadAt(reads *bustest.UnreadableReads, seq uint64) bool {
 		}
 	}
 	return false
+}
+
+func TestADrainWhoseIndexCannotBeReadGivesUpNoReadableCopyTheIndexNamesBelowTheFloor(t *testing.T) {
+	t.Parallel()
+	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	harness, _ := heldSessionHarness(t, setupPublishTestClientOn(t, reads.URL()))
+	forwards := make(chan string, 8)
+	cfg := harness.config
+	cfg.forwardRole = inlineForward(func(_ string, item contracts.Envelope, _ string, _ time.Duration) error {
+		forwards <- item.EventID
+		return nil
+	})
+	cfg = wireTestRoleForwarder(t, cfg)
+	ctx := testwait.Context(t)
+	role := "unread-index-floor-" + id.New()
+	lane := keptLane{role: role}
+	const holder = "ses_unread_index_floor_holder"
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "unread-index-floor."+id.New())
+	kept, err := keepRoleMessage(cfg, role, item, bus.Keep{})
+	if err != nil {
+		t.Fatalf("keep a copy on role %s's lane: %v", role, err)
+	}
+	time.Sleep(2 * time.Second)
+	later := role + "-later"
+	if _, err := keepRoleMessage(cfg, later, listenerTestEnvelope(contracts.RoleTopicPrefix+later, "unread-index-floor-later."+id.New()), bus.Keep{}); err != nil {
+		t.Fatalf("keep a copy on role %s's lane: %v", later, err)
+	}
+	sweep := newKeptRoleSweep()
+	sweepAgain(t, cfg, sweep)
+	sweepAgain(t, cfg, sweep)
+	cfg.keptFloorAge = time.Second
+	sweepAgain(t, cfg, sweep)
+	stream, _, _, err := cfg.client.StreamPosition(ctx)
+	if err != nil {
+		t.Fatalf("read the stream's position: %v", err)
+	}
+	floor, cached := cfg.keptIndex.cachedFloor(stream, time.Now())
+	if !cached || floor.seq <= kept.sequence {
+		t.Fatalf("the floor the last pass read is %+v (kept %v), want it past role %s's copy at %d", floor, cached, role, kept.sequence)
+	}
+	index := cfg.keptIndex.view(lane)
+	if !index.ready || !slices.Contains(index.copies, kept.sequence) {
+		t.Fatalf("the index of role %s's lane is %+v, want a ready index that names the copy at %d", role, index, kept.sequence)
+	}
+	record, err := harness.client.LastStoredSequence(ctx, bus.KeptSweepSubject)
+	if err != nil || record == 0 {
+		t.Fatalf("read the sweep's record: %d, %v", record, err)
+	}
+	claimRoleWith(t, harness, holder, role, liveRoleActEntry)
+	walk := func() (roleKeepDrainResult, error) {
+		t.Helper()
+		head, err := readKeptLaneHead(ctx, harness.client, lane)
+		if err != nil {
+			t.Fatalf("read role %s's lane head: %v", role, err)
+		}
+		return walkKeptRole(ctx, cfg, lane, holder, liveRoleActEntry, head, time.Now, reportsInline)
+	}
+	requireNoFloorNotice := func(when string) {
+		t.Helper()
+		for _, notice := range givenUpNoticesOf(t, harness.client, role) {
+			if notice.Reason == bus.KeptGivenUpBelowFloor {
+				t.Fatalf("%s role %s's lane holds the given-up notice %+v; want none: the index names the copy at %d, which the stream still reads", when, role, notice, kept.sequence)
+			}
+		}
+	}
+
+	reads.FailSequence(index.through, -1)
+	reads.FailSequence(record, -1)
+	result, err := walk()
+	t.Logf("the walk while the index end at %d and the record at %d could not be read ended %v, forwarded %d (%v)", index.through, record, result.end, result.forwarded, err)
+	if !unreadAt(reads, index.through) || !unreadAt(reads, record) {
+		t.Fatalf("the walk did not read both the index end at %d and the record at %d, so it did not meet the fault:\n%s", index.through, record, harness.logs.String())
+	}
+	requireNoFloorNotice("after the walk that could not read the index,")
+	delivered := len(forwards)
+	if cursor, err := harness.client.ReadKeptRoleCursor(ctx, role); err != nil || delivered == 0 && cursor.Cursor.Kept >= kept.sequence {
+		t.Fatalf("role %s's cursor after the walk = %+v, %v, with %d forwards; want the copy at %d forwarded or left for a later walk", role, cursor, err, delivered, kept.sequence)
+	}
+
+	reads.Heal()
+	if delivered == 0 {
+		if result, err := walk(); err != nil || result.forwarded != 1 {
+			t.Fatalf("the walk once the index reads again forwarded %d (%v), want the copy at %d", result.forwarded, err, kept.sequence)
+		}
+	}
+	if forwarded := testwait.Receive(t, "the copy's forward", forwards); forwarded != item.EventID {
+		t.Fatalf("the walks forwarded event %s, want %s", forwarded, item.EventID)
+	}
+	requireNoFloorNotice("after the walks,")
+	if cursor, err := harness.client.ReadKeptRoleCursor(ctx, role); err != nil || cursor.Cursor.Kept < kept.sequence {
+		t.Fatalf("role %s's cursor after the walks = %+v, %v; want it past the copy at %d", role, cursor, err, kept.sequence)
+	}
 }
 
 func TestADuplicateKeepOfAnOlderCopyItCannotReadStoresASecondCopyAndTheHolderGetsOne(t *testing.T) {
