@@ -109,6 +109,7 @@ go_test(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/fixtureenv",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/programfile",
         "//packages/envoy/testexec",
         "//packages/envoy/testtransport",
