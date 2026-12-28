@@ -81,7 +81,7 @@ func backlogMsgID(p backlogPlan) string {
 }
 
 func runBacklog(args []string) error {
-	fs := flag.NewFlagSet("backlog", flag.ExitOnError)
+	fs := newCommandFlagSet("backlog", flag.ExitOnError)
 	stack := fs.String("stack", "", "stack.json path (default $LOADTEST_ROOT/stack.json)")
 	natsURL := fs.String("nats", "", "NATS URL (default: the stack's)")
 	sessions := fs.Int("sessions", 0, "number of sessions to publish to (ses-lg-0000 ...)")
@@ -90,7 +90,9 @@ func runBacklog(args []string) error {
 	idBase := fs.Int64("id-base", backlogIDBase, "event id of the first envelope")
 	out := fs.String("out", "", "write the summary here as well as to stdout")
 	wait := fs.Duration("ack-wait", 60*time.Second, "how long to wait for the acknowledgements once every envelope is sent")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	if *sessions <= 0 || *per <= 0 {
 		return fmt.Errorf("-sessions and -per are required and must be above 0")
 	}

@@ -62,7 +62,7 @@ func versionForm(ctx context.Context, q versions.Querier) (versions.Form, error)
 }
 
 func runReplayCheckSeed(args []string) error {
-	fs := flag.NewFlagSet("replay-check-seed", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-check-seed", flag.ContinueOnError)
 	var df dbFlags
 	df.register(fs)
 	bundleDir := fs.String("bundle", "", "replay bundle directory")
@@ -492,7 +492,7 @@ func checkSeed(ctx context.Context, conn *pgx.Conn, form versions.Form, b *repla
 }
 
 func runReplayChecksum(args []string) error {
-	fs := flag.NewFlagSet("replay-checksum", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-checksum", flag.ContinueOnError)
 	var df dbFlags
 	df.register(fs)
 	if err := parseArgs(fs, args); err != nil {

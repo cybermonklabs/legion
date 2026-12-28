@@ -3,21 +3,29 @@
 set -euo pipefail
 exec </dev/null
 
-readonly -a parts=(check-reset tunnel oslogin defects-credentials example modes-store)
+readonly -a parts=(check-reset tunnel oslogin defects-credentials example modes-store help)
 
+vm_test_usage() {
+  printf 'Run one part, from packages/envoy: bash loadtest/vm/vm.test.sh <part>. The parts:\n'
+  printf '  %s\n' "${parts[@]}"
+  printf 'bash loadtest/vm/vm.test.sh --parts prints the parts, one a line, and -h or --help prints this help.\n'
+  printf 'Run every part, each alone, failing when any part fails (in a subshell or a script):\n'
+  # shellcheck disable=SC2016 # the loop is printed for the reader's shell to expand
+  printf '  %s\n' 'rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do bash loadtest/vm/vm.test.sh "$p" || rc=1; done; exit "$rc"'
+}
 refuse_command_line() {
   {
     printf 'vm.test.sh: %s\n' "$1"
-    printf 'Run one part, from packages/envoy: bash loadtest/vm/vm.test.sh <part>. The parts:\n'
-    printf '  %s\n' "${parts[@]}"
-    printf 'Run every part, each alone, failing when any part fails (in a subshell or a script):\n'
-    # shellcheck disable=SC2016 # the loop is printed for the reader's shell to expand
-    printf '  %s\n' 'rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do bash loadtest/vm/vm.test.sh "$p" || rc=1; done; exit "$rc"'
+    vm_test_usage
   } >&2
   exit 2
 }
 if (($# == 1)) && [ "$1" = --parts ]; then
   printf '%s\n' "${parts[@]}"
+  exit 0
+fi
+if (($# == 1)) && { [ "$1" = -h ] || [ "$1" = --help ]; }; then
+  vm_test_usage
   exit 0
 fi
 (($# > 0)) || refuse_command_line 'name the part to run'
@@ -1279,6 +1287,62 @@ while IFS=$'\t' read -r target name kind spec; do
 done <<<"$given_to_containers"
 pass "every path up hands a container is reachable by the reader that reads it: a mounted path by the container's own user, an environment file by docker as root alone"
 
+}
+
+parser_flags() {
+  awk '
+    /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{ *$/ { fn = $1; sub(/\(\).*/, "", fn); next }
+    /^}/ { fn = ""; next }
+    /^[A-Za-z_][A-Za-z0-9_]*\(\) / || /^[[:space:]]*#/ { next }
+    fn != "" && fn != "main" && fn !~ /^cmd_/ { next }
+    match($0, /^[[:space:]]*parse "[^"]*" "[^"]*"/) {
+      n = split(substr($0, RSTART, RLENGTH), words, /[[:space:]"]+/)
+      for (i = 1; i <= n; i++) if (words[i] != "" && words[i] != "parse") print "--" words[i]
+      next
+    }
+    match($0, /^[[:space:]]*[-A-Za-z0-9_.*"'\'']+([[:space:]]*\|[[:space:]]*[-A-Za-z0-9_.*"'\'']+)*\)/) {
+      n = split(substr($0, RSTART, RLENGTH - 1), alts, /\|/)
+      for (i = 1; i <= n; i++) {
+        gsub(/[[:space:]]/, "", alts[i])
+        if (alts[i] ~ /^--?[A-Za-z][-A-Za-z0-9]*$/) print alts[i]
+      }
+    }
+    {
+      line = $0
+      while (match(line, /==? --?[A-Za-z][-A-Za-z0-9]* \]/)) {
+        flag = substr(line, RSTART, RLENGTH)
+        sub(/^==? /, "", flag)
+        sub(/ \]$/, "", flag)
+        print flag
+        line = substr(line, RSTART + RLENGTH)
+      }
+    }
+  ' "$@" | sort -u
+}
+
+part_help() {
+  local script flag status flags want
+  for script in vm.sh sample.sh; do
+    flags=$(parser_flags "$here/$script")
+    grep -qx -- --help <<<"$flags" && grep -qx -- -h <<<"$flags" ||
+      fail "$script: its parser takes no -h and --help: $flags"
+    for flag in --help -h; do
+      reset_fake
+      status=0
+      "$here/$script" "$flag" >"$tmp/help.out" 2>"$tmp/help.err" || status=$?
+      ((status == 0)) || fail "$script $flag exited $status: $(<"$tmp/help.err")"
+      [ ! -s "$tmp/help.err" ] || fail "$script $flag wrote to stderr: $(<"$tmp/help.err")"
+      [ ! -s "$fake/actions.log" ] && [ ! -e "$fake/ssh.log" ] && [ -z "$(ls -A -- "$tmp/root")" ] ||
+        fail "$script $flag reached a machine or made a run directory before it printed its help"
+      head -n 1 "$tmp/help.out" | grep -qF -- "$script" ||
+        fail "$script $flag does not open with its usage: $(head -n 1 "$tmp/help.out")"
+      while read -r want; do
+        grep -qE -- "(^|[^-A-Za-z0-9])$want([^-A-Za-z0-9]|\$)" "$tmp/help.out" ||
+          fail "$script $flag: the help names no $want, which its parser accepts"
+      done <<<"$flags"
+    done
+    pass "$script --help and -h print a help that names each flag its parser accepts, before any ssh"
+  done
 }
 
 "part_${part//-/_}"

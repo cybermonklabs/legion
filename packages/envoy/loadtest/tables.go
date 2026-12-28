@@ -26,15 +26,13 @@ type stepData struct {
 }
 
 func runTables(args []string) error {
-	fs := flag.NewFlagSet("tables", flag.ExitOnError)
+	fs := newCommandFlagSet("tables", flag.ExitOnError)
 	out := fs.String("out", "", "TABLES.md path (default: <dir>/TABLES.md for one step directory, ./TABLES.md for several)")
 	bin := fs.String("bin", filepath.Join(loadtestRoot(), "bin", "envoy-dispatch"), "Dispatch binary the profiles came from (omitted when absent)")
 	tops := fs.Bool("tops", true, "write each step directory's pprof tops and goroutines.summary.txt")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen tables [-out TABLES.md] [-bin envoy-dispatch] [-tops=false] <step dir>...")
-		fs.PrintDefaults()
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
 	}
-	_ = fs.Parse(args)
 	dirs := fs.Args()
 	if len(dirs) == 0 {
 		fs.Usage()

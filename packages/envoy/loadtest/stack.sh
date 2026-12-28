@@ -3,6 +3,7 @@
 # btree_gin and pg_textsearch 1.5.1, the 1 ms latency proxy toward it, nats-server with JetStream,
 # the Envoy listener and Dispatch, all state kept under LOADTEST_ROOT.
 #
+#   stack.sh -h | --help    print this help; it reads and writes nothing of LOADTEST_ROOT.
 #   stack.sh setup          build envoy-dispatch, envoy-listener, dev-oidc-issuer, fixturebuckets
 #                           and loadgen into $LOADTEST_ROOT/bin, build nats-server (the version
 #                           packages/envoy/go.mod pins), select an installed PostgreSQL 18, initdb,
@@ -51,8 +52,8 @@
 #                           keep running; its log to LOG, with reset's migration and readiness checks.
 #                           Refused, as reset is, where that database lacks a retired-fill creator
 #                           this build holds.
-#   stack.sh stop [NAME...] stop dispatch, envoy_proxy, listener, nats, proxy and postgres (or the named
-#                           ones).
+#   stack.sh stop [NAME...] stop dispatch, envoy_proxy, listener, issuer, nats, proxy and postgres (or
+#                           the named ones).
 #   stack.sh status         the stack's ports and the stack.json that records them; each process:
 #                           pid, alive, port.
 #   stack.sh build-info     print the Dispatch checkout's commit and whether its tree has uncommitted
@@ -64,31 +65,36 @@
 #                           into bin/dispatch-seed and run the patch's tests there (TestLen16Seed),
 #                           with every *.md under BUNDLE_DIR as the corpus; exits with their status.
 #   stack.sh replay-seed --bundle DIR [--keys-file FILE] [--stock] [--resume] [--out DIR] [-- ARGS]
-#                           the LINUX replay's seed: build Dispatch at 35efd326 (production's commit on
-#                           2026-10-26, migration 0114) with replay-seed-len16.patch (--stock: without)
-#                           into bin/dispatch-seed[-stock]; on database dispatch_replay_build (dropped
-#                           and recreated, or kept with --resume) start it while Postgres, the proxy,
-#                           NATS and the listener run, run `loadgen replay-seed -bundle DIR -db
-#                           dispatch_replay_build [-keys-file FILE] ARGS`, wait for Dispatch to owe no
-#                           work and go idle, stop it, vacuum, pg_dump the database (the smallest of
-#                           gzip:9 and the zstd levels this pg_dump accepts), split it into 24 MiB
-#                           parts linux-replay-seed-0114.dump.partNN under DIR of --out (default
+#                           the LINUX replay's seed of the bundle in DIR (loadgen replay-fetch's): build
+#                           Dispatch at 35efd326 (production's commit on 2026-10-26, migration 0114) with
+#                           replay-seed-len16.patch (--stock: without) into bin/dispatch-seed[-stock]; on
+#                           database dispatch_replay_build (dropped and recreated, or kept with --resume,
+#                           which goes on from a killed seed) start it while Postgres, the proxy, NATS
+#                           and the listener run, run `loadgen replay-seed -bundle DIR -db
+#                           dispatch_replay_build [-keys-file FILE] ARGS` (--keys-file: seed only the
+#                           issues FILE lists, the others as placeholders; ARGS after -- go to loadgen
+#                           replay-seed as given), wait for Dispatch to owe no work and go idle, stop
+#                           it, vacuum, pg_dump the database (the smallest of gzip:9 and the zstd
+#                           levels this pg_dump accepts), split it into 24 MiB parts
+#                           linux-replay-seed-0114.dump.partNN under the directory --out names (default
 #                           $LOADTEST_ROOT/replay-seed) and write seed.meta.json there.
 #   stack.sh replay-manifest --bundle-pack FILE --bundle DIR [--seed-dir DIR] [--part-version N] > MANIFEST
 #                           a replay manifest (schema 1, replay-2026-10-26.json) from replay-pack's
-#                           JSON, the bundle's bundle.meta.json and replay-seed's seed.meta.json
-#                           (without --seed-dir, "seed": null); every part's version is N (default
-#                           1). No lock, no stack.
+#                           JSON (--bundle-pack), the bundle's bundle.meta.json (--bundle) and
+#                           replay-seed's seed.meta.json (--seed-dir, its --out; without it, "seed":
+#                           null); every part's version is N (--part-version, default 1). No lock, no
+#                           stack.
 #   stack.sh replay-get [--manifest FILE] [--from-dir DIR]
-#                           the manifest's parts (default replay-2026-10-26.json) under
+#                           the parts the manifest FILE names (default replay-2026-10-26.json) under
 #                           $LOADTEST_ROOT/replay/parts, each kept when its sha256 matches, else
-#                           copied from DIR or downloaded from DISPATCH_URL with DISPATCH_TOKEN_FILE's
-#                           token, and refused on a sha256 mismatch; the bundle unpacked into
-#                           replay/bundle and verified file by file; the seed dump restored once into
-#                           the template dispatch_replay_seed (replay/seed-restored.json). The
-#                           manifest names no issue: LOADTEST_REPLAY_ISSUE names the issue the parts
-#                           are file artifacts of and is required, even with --from-dir. Needs
-#                           Postgres running when the manifest names a seed.
+#                           copied from DIR (--from-dir) or downloaded from DISPATCH_URL with
+#                           DISPATCH_TOKEN_FILE's token, and refused on a sha256 mismatch; the bundle
+#                           unpacked into replay/bundle and verified file by file; the seed dump
+#                           restored once into the template dispatch_replay_seed
+#                           (replay/seed-restored.json). The manifest names no issue:
+#                           LOADTEST_REPLAY_ISSUE names the issue the parts are file artifacts of and is
+#                           required, even with --from-dir. Needs Postgres running when the manifest
+#                           names a seed.
 #   stack.sh replay-prepare this build's replay template dispatch_replay_<key> (key: the first 16 hex
 #                           of bin/envoy-dispatch.json's dispatch_binary_sha256): from
 #                           dispatch_replay_seed, migrated by this build's Dispatch, its block-index
@@ -143,7 +149,7 @@
 # LOADTEST_SERVER_CPUS and LOADTEST_GENERATOR_CPUS, two CPU lists (common.sh, CPU pinning), empty
 # by default: every stack process starts under `taskset -c LOADTEST_SERVER_CPUS` (spawn), which
 # refuses a list other than the one the processes still running started on, and every loadgen
-# runs under `taskset -c LOADTEST_GENERATOR_CPUS`; every command but stop, status and build-info
+# runs under `taskset -c LOADTEST_GENERATOR_CPUS`; every command but help, stop, status and build-info
 # refuses a list taskset refuses, two lists that overlap and a generator list too wide for the
 # pod's CPU quota, and settles an unset or `auto` generator list beside the server list
 # (common.sh check_cpu_lists, generator_cpus), and every command that starts Dispatch refuses a
@@ -165,6 +171,11 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=packages/envoy/loadtest/common.sh
 # shellcheck disable=SC1091
 source "$here/common.sh"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  case ${1:-} in
+    -h | --help) help_text ;;
+  esac
+fi
 resolve_paths
 ENVOY_SRC=$SRC/packages/envoy
 BIN=$ROOT/bin

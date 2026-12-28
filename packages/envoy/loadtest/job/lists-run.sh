@@ -1,6 +1,45 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+case ${1:-} in
+  -h | --help)
+    cat <<'EOF'
+lists-run.sh: one run of INFRA-7293's read limits (c-limits) in the Kubernetes Job that
+lists-job.yaml describes. It takes its settings from the environment and no argument.
+
+  lists-run.sh -h | --help
+      Print this help.
+  lists-run.sh
+      Clone the repository at LISTS_HARNESS_COMMIT, with LOADTEST_DISPATCH_COMMIT beside it; run
+      stack.sh setup (PostgreSQL 18 from /usr/lib/postgresql/18/bin), start and seed --corpus
+      dispatch-seed; start loadgen roster-front -pad LISTS_PAD on the stack's Postgres port plus
+      2000 and point Dispatch's ENVOY_URL at it; run run-step.sh lists --probe with the
+      routes-INFRA-7293.txt mix; check that GET /api/v1/agents answered the padded roster; and
+      judge the window with loadgen accesslog -judge. Each file it makes goes to
+      LISTS_BUCKET/LISTS_RUN/ as it is made.
+
+It exits 0 when every route met the read limits, 3 when at least one did not, and 4 when the
+harness failed.
+
+The environment:
+  LISTS_HARNESS_COMMIT      the 40-hex commit whose loadtest runs; required
+  LOADTEST_DISPATCH_COMMIT  the 40-hex commit Dispatch is built from; required
+  LISTS_RUN                 the run's name: letters, digits, '.', '_' and '-'; required
+  LISTS_CPUS                the container's CPUs, Dispatch's GOMAXPROCS; required
+  LISTS_BUCKET              the gs://<bucket>/<prefix> the results go under; required
+  LISTS_REPO                the repository it clones (default https://github.com/cybermonklabs/legion.git)
+  LISTS_WORK                its scratch directory (default /scratch)
+  LISTS_SESSIONS            the step's registered sessions (default 1000)
+  LISTS_PAD                 the sessions the roster front answers (default 22890)
+  LISTS_EVENTS              the step's writes per second (default 20.6)
+  LISTS_WARMUP              the step's warm-up (default 5m)
+  LISTS_DURATION            the step's window (default 30m)
+  LOADTEST_MAX_BUSY_BEFORE  the quiet-box gate's bar (default 1, since the Job's node is shared)
+EOF
+    exit 0
+    ;;
+esac
+
 fail() {
   printf 'lists-run: FAILED: %s\n' "$*" >&2
   if [ -n "${bucket:-}" ] && [ -d "${work:-}" ]; then

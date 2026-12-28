@@ -154,7 +154,7 @@ func (f *rosterFront) sessions(w http.ResponseWriter, r *http.Request) {
 }
 
 func runRosterFront(args []string) error {
-	fs := flag.NewFlagSet("roster-front", flag.ExitOnError)
+	fs := newCommandFlagSet("roster-front", flag.ExitOnError)
 	listen := fs.String("listen", "", "the address the front listens on, host:port (required)")
 	upstream := fs.String("upstream", "", "the listener's base URL, such as http://127.0.0.1:<the stack's listener port> (required)")
 	pad := fs.Int("pad", 22890, "the sessions GET /v1/sessions answers: the listener's own, then synthetic ones up to this count")

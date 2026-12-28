@@ -308,7 +308,7 @@ func writePrivateProject(ctx context.Context, db issueListDB, corpus issuelistse
 }
 
 func runSeedIssueLists(args []string) error {
-	fs := flag.NewFlagSet("seed-issue-lists", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-issue-lists", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
 	corpusOut := fs.String("corpus-out", "", "where the corpus is written, which the {il_...} placeholders of a route read (default $LOADTEST_ROOT/"+issueListCorpusFileName+")")

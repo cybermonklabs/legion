@@ -1316,10 +1316,10 @@ type replayPlanOutput struct {
 }
 
 func runReplayPlan(args []string) error {
-	fs := flag.NewFlagSet("replay-plan", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-plan", flag.ContinueOnError)
 	rf := registerReplayFlags(fs)
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the issue sampling, the reads and the upload split")
-	if err := fs.Parse(args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-# polls-limits.sh: the polls' limits at two commits on one seed (README.md "The polls run").
+# polls-limits.sh: the polls' limits at two commits on one seed (README.md).
 #
+#   polls-limits.sh -h | --help
+#     print this help; it reads and writes nothing of LOADTEST_ROOT.
 #   polls-limits.sh <base> <head> <out> [--step all|base|head|control] [--control-src <dir>]
 #
 # Run it from a checkout of <head>, so that loadgen, stack.sh and routes-polls.txt are the head's;
@@ -53,6 +55,9 @@ here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 stack=$here/stack.sh
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/common.sh"
+case ${1:-} in
+  -h | --help) help_text ;;
+esac
 resolve_paths
 unset LOADTEST_DISPATCH_COMMIT LOADTEST_DISPATCH_SRC
 

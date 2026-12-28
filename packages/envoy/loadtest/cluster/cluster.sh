@@ -4,6 +4,8 @@
 # worker pod (INFRA-598). It installs the copy from manifests/, seeds it, runs loadgen steps from a
 # runner pod inside it, samples every copy container's cgroup, collects, and removes the copy.
 #
+#   cluster.sh -h | --help
+#       Print this help. It calls no kubectl and needs no --namespace.
 #   cluster.sh up --namespace NS --storage-class SC --dispatch-commit SHA --pg-major 18
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi] [--listener-image REF]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
@@ -133,6 +135,47 @@
 #       valid only with --keep) so it does not go stale while they are typed; cluster.sh hold
 #       extends that hold.
 #
+# The flags, each taken by the subcommands whose lines above name it:
+#   --namespace NS            the copy's Kubernetes namespace; every subcommand needs it (below).
+#   --run ID                  the run to act on, in place of the one the lock names (below).
+#   --storage-class SC        the storage class of the Postgres and NATS claims; for GKE, premium-rwo.
+#   --dispatch-commit SHA     the full 40-hex commit whose envoy image Dispatch runs.
+#   --pg-major N              Postgres's major version, which must equal production's (above).
+#   --production-repo OWNER/REPO
+#                             the deployment repository, where up reads production's databaseVersion
+#                             and listenerImage.
+#   --pg-volume SIZE          the Postgres data volume, a whole number of Gi (default 100Gi, at most
+#                             240Gi).
+#   --dispatch-memory SIZE    Dispatch's memory request and limit, 1Gi to 96Gi (default 32Gi).
+#   --listener-image REF      the listener's image (default: production's listenerImage).
+#   --stored-order-source SHA the commit whose INFRA-707 files build the stored-order checker into
+#                             the --dispatch-commit tree (The stored-order checker, below).
+#   --stored-order-checker-commit SHA
+#                             build the stored-order checker wholly from SHA instead (below).
+#   --browsertype-commit SHA  the commit whose browsertype types for --typing (Browser typing, below).
+#   --attribute-spend         require the copy's billing label (below).
+#   --profile quick|full      all's step and replay lengths, and whether it refines (above).
+#   --manifest FILE           the replay's manifest (default ../replay-2026-10-26.json).
+#   --from-dir DIR            copy the replay's parts from DIR instead of downloading them.
+#   --upload-issue KEY        the Dispatch issue that each of collect's tar parts goes to.
+#   --keep                    all leaves the run up and held instead of running down at its end.
+#   --keep-for DURATION       how long --keep holds the run (default 2h).
+#   --for DURATION            how long hold holds the run (default 2h).
+#   --duration D              the window of a step (default 10m), of each series step (10m) and of
+#                             soak (60m), or the drive's measured time in open-docs (1h).
+#   --schedule S              a step's rate inside the window, segment by segment: F1x:D1,F2x:D2,...
+#   --reads-only              a step's load with no events, only requests.
+#   --typing                  browser typing beside a step or a replay (below).
+#   --typing-peers N          browser typing's peers (default 2).
+#   --typing-rate R           each peer's keystroke updates per second (default 5).
+#   --typing-docs K           the documents typed into (default 20).
+#   --open-docs M             the open-documents drive at M × the reading beside a step or a replay
+#                             (below).
+#   --from D, --to D          a replay's sub-window, from the bundle's instant (default 0 and 39m).
+#   --multiple M              open-docs: M × the reading's documents held open, M from 1 to 100.
+#   --warmup D                open-docs: the drive's warm-up (default 5m).
+#   --updates-per-minute U    open-docs: each socket's typing rate (default 1).
+#
 # The deployment can set LOADTEST_BILLING_LABEL_KEY to attribute the copy's spend to a session.
 # up and all accept --attribute-spend to require that setting. With no key, the copy has no
 # billing label. With a key, the first nonempty OMP_SESSION_ID, DISPATCH_SESSION_ID or PI_SESSION_ID
@@ -211,8 +254,8 @@
 # <step>/browsertype.txt, and its exit and per-peer sums into <step>/browsertype.json; a peer
 # error is reported, never a step failure.
 #
-# The open-documents drive (open-docs, and step and replay --open-docs M; README "Open
-# documents"): loadgen open-docs holds M × the documents of the reading open-docs-2026-11-30.json
+# The open-documents drive (open-docs, and step and replay --open-docs M; README.md, Cluster copy):
+# loadgen open-docs holds M × the documents of the reading open-docs-2026-11-30.json
 # (packages/envoy/loadtest) open on the copy's Dispatch at its Service, each of its row's size with
 # its row's sockets, each socket typing at --updates-per-minute. It runs in a batch/v1 Job of the
 # copy's namespace, the Job drive (manifests/drive.yaml: 4 CPU / 8Gi, its container asleep until
@@ -297,7 +340,7 @@
 # end by themselves after the step's window, grace and drain, still loading the copy. down ends
 # them with the runner pod; to keep the copy, stop each by the pid it recorded before the next
 # step: kubectl -n NS exec runner -c runner -- sh -c 'kill -TERM "$(cat /work/logs/JOB.pid)"'
-# (README.md, "Clean up after a killed run"). What the killed step leaves on this pod ends on its
+# (README.md, Cluster copy). What the killed step leaves on this pod ends on its
 # own and stops no job: its disk watcher (pg_disk_watch) and the wait on its runner job
 # (runner_wait, a command substitution the kill does not reach either) are given the step shell's
 # pid and start time, and each ends at its next poll once that shell is gone, recording nothing
@@ -377,6 +420,11 @@ ENVOY_DIR=$(cd -- "$here/../.." && pwd)
 REPO_DIR=$(cd -- "$ENVOY_DIR/../.." && pwd)
 # shellcheck source=packages/envoy/loadtest/common.sh
 source "$here/../common.sh"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  case ${1:-} in
+    -h | --help) help_text ;;
+  esac
+fi
 export LC_ALL=C TZ=UTC
 
 CLUSTER_ROOT=${LOADTEST_CLUSTER_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest-cluster}

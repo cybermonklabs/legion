@@ -19,7 +19,7 @@ func seedTokens(ctx context.Context, ep endpoints, path string) (personTokens, e
 }
 
 func runSeedTokens(args []string) error {
-	fs := flag.NewFlagSet("seed-tokens", flag.ExitOnError)
+	fs := newCommandFlagSet("seed-tokens", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
 	tokensOut := fs.String("tokens-out", "", "where the people's agent tokens are written, mode 600 (default $LOADTEST_ROOT/"+tokensFileName+")")

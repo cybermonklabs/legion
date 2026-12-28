@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"net/http"
 	"net/url"
@@ -46,17 +47,21 @@ type result struct {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:]))
+	code, _ := run(os.Args[1:], os.Stdout, os.Stderr)
+	os.Exit(code)
 }
 
-func run(args []string) int {
+func run(args []string, stdout, stderr io.Writer) (int, *flag.FlagSet) {
 	cfg, err := parseFlags(args)
-	if errors.Is(err, flag.ErrHelp) {
-		return 0
+	var help helpRequest
+	if errors.As(err, &help) {
+		help.flags.SetOutput(stdout)
+		help.flags.Usage()
+		return 0, help.flags
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "browsertype: %v\n", err)
-		return 2
+		fmt.Fprintf(stderr, "browsertype: %v\n", err)
+		return 2, nil
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -85,13 +90,19 @@ func run(args []string) int {
 		if r.err != nil {
 			failures, message, failed = 1, r.err.Error(), true
 		}
-		fmt.Printf("artifact=%s peer=%d sent=%d skipped=%d errors=%d error=%q\n", r.artifact, r.peer, r.sent, r.skipped, failures, message)
+		fmt.Fprintf(stdout, "artifact=%s peer=%d sent=%d skipped=%d errors=%d error=%q\n", r.artifact, r.peer, r.sent, r.skipped, failures, message)
 	}
 	if failed {
-		return 1
+		return 1, nil
 	}
-	return 0
+	return 0, nil
 }
+
+type helpRequest struct{ flags *flag.FlagSet }
+
+func (helpRequest) Error() string { return flag.ErrHelp.Error() }
+
+func (helpRequest) Unwrap() error { return flag.ErrHelp }
 
 func parseFlags(args []string) (config, error) {
 	flags := flag.NewFlagSet("browsertype", flag.ContinueOnError)
@@ -119,7 +130,15 @@ func parseFlags(args []string) (config, error) {
 	flags.DurationVar(&cfg.connectTimeout, "connect-timeout", 30*time.Second, "how long a peer may take to connect and receive the room's document")
 	flags.Uint64Var(&cfg.seed, "seed", 1, "seed of the peers' random choices (each peer draws from its own stream of it)")
 	flags.Var(&protect, "protect", "text marking a paragraph the peers never edit: one whose text holds it, anywhere in the document (repeatable)")
-	if err := flags.Parse(args); err != nil {
+	usage := flags.Usage
+	flags.Usage = func() {}
+	err := flags.Parse(args)
+	flags.Usage = usage
+	if errors.Is(err, flag.ErrHelp) {
+		return config{}, helpRequest{flags}
+	}
+	if err != nil {
+		flags.Usage()
 		return config{}, err
 	}
 	if flags.NArg() > 0 {

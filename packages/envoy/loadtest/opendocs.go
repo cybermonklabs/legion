@@ -129,7 +129,7 @@ func openDocsDriveRun(args []string) error {
 }
 
 func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDriveDeps) error {
-	fs := flag.NewFlagSet("open-docs", flag.ExitOnError)
+	fs := newCommandFlagSet("open-docs", flag.ExitOnError)
 	baseURL := fs.String("url", "", "Dispatch's base URL, http://host:port (required)")
 	multiple := fs.Int("multiple", 0, "copies of each row of the mix to hold open, a whole number from 1 to 100 (required)")
 	mixPath := fs.String("mix", "", "the reading file whose rows the drive holds open (open-docs-day -mix-out); empty: the committed "+
@@ -145,7 +145,7 @@ func openDocsDriveRunWith(ctx context.Context, args []string, deps openDocsDrive
 	dials := fs.Int("dial-concurrency", 16, "socket dials in flight at most")
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the specs' text and of every socket's typing schedule")
 	out := fs.String("out", "", "directory to write open-docs.json in (required)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

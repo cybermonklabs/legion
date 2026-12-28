@@ -14,7 +14,7 @@ import (
 )
 
 func runReplayLogicalDump(args []string) error {
-	fs := flag.NewFlagSet("replay-logical-dump", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-logical-dump", flag.ContinueOnError)
 	var df dbFlags
 	df.register(fs)
 	out := fs.String("out", "", "output file")

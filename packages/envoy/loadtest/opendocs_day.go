@@ -32,11 +32,7 @@ func openDocsDayRun(args []string) error {
 }
 
 func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps) error {
-	fs := flag.NewFlagSet("open-docs-day", flag.ExitOnError)
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen open-docs-day -from <t> -to <t> -out DIR [flags]")
-		fs.PrintDefaults()
-	}
+	fs := newCommandFlagSet("open-docs-day", flag.ExitOnError)
 
 	project := fs.String("project", "", "GCP project id (required when calling Cloud Logging without -view, or Cloud Monitoring)")
 	fromStr := fs.String("from", "", "day start timestamp (RFC 3339, required)")
@@ -56,7 +52,9 @@ func openDocsDayRunWith(ctx context.Context, args []string, deps openDocsDayDeps
 	memoryOut := fs.String("memory-out", "", "write the memory extract read to this file")
 	outDir := fs.String("out", "", "output directory for series.json and peak.json (required)")
 
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 
 	if *fromStr == "" || *toStr == "" {
 		return fmt.Errorf("-from and -to are required")

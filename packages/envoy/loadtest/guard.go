@@ -196,7 +196,7 @@ type commandLineForm interface {
 }
 
 func parseArgs(fs *flag.FlagSet, args []string) error {
-	if err := fs.Parse(args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	var refused error

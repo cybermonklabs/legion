@@ -430,7 +430,7 @@ func (f *loopSeedExportFlags) resolve() error {
 }
 
 func runLoopSeedExport(args []string) error {
-	fs := flag.NewFlagSet("loop-seed-export", flag.ExitOnError)
+	fs := newCommandFlagSet("loop-seed-export", flag.ExitOnError)
 	var f loopSeedExportFlags
 	f.register(fs)
 	if err := parseArgs(fs, args); err != nil {

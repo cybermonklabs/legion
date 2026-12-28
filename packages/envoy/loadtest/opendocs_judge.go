@@ -94,11 +94,7 @@ func openDocsJudgeRun(args []string) error {
 }
 
 func openDocsJudgeRunWith(args []string, stdout io.Writer) error {
-	fs := flag.NewFlagSet("open-docs-judge", flag.ExitOnError)
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen open-docs-judge -series F [-target N] [-measured-from t -measured-to t] [-count drive|all] [-out DIR]")
-		fs.PrintDefaults()
-	}
+	fs := newCommandFlagSet("open-docs-judge", flag.ExitOnError)
 	seriesPath := fs.String("series", "", "the series.json to judge, of open-docs-series (a run) or open-docs-day (a day) (required)")
 	target := fs.Int("target", 0, "the target of documents, 1 or more (default: the series' target)")
 	fromText := fs.String("measured-from", "", "the measured window's start, RFC 3339, with -measured-to (default: the series' measured.from)")
@@ -106,7 +102,9 @@ func openDocsJudgeRunWith(args []string, stdout io.Writer) error {
 	count := fs.String("count", "", "the documents count judged: drive (the drive's own) or all (every document) "+
 		"(default: drive when the series has a drive, else all)")
 	outDir := fs.String("out", "", "directory to write judge.txt and open-docs-judge.json in")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 	given := map[string]bool{}
 	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	switch {

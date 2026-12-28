@@ -2,6 +2,18 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 
+cases=(migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers
+  replay-reuse seed-reuse start-dispatch seed-record replay-manifest-reuse help)
+case ${1:-} in
+  -h | --help)
+    printf 'usage: bash loadtest/stack.test.sh [CASE], from packages/envoy\n'
+    printf '  -h, --help  print this help\n'
+    printf '  CASE        run that case alone; with no CASE, every case runs:\n'
+    printf '                %s\n' "${cases[@]}"
+    exit 0
+    ;;
+esac
+
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 fixtures=$here/testdata
 work=$(mktemp -d)
@@ -669,6 +681,60 @@ case_replay_manifest_reuse() (
   expect_trace $'download\nseed-download\nrestore'
 )
 
+parser_flags() {
+  awk '
+    /^[A-Za-z_][A-Za-z0-9_]*\(\) *\{ *$/ { fn = $1; sub(/\(\).*/, "", fn); next }
+    /^}/ { fn = ""; next }
+    /^[A-Za-z_][A-Za-z0-9_]*\(\) / || /^[[:space:]]*#/ { next }
+    fn != "" && fn != "main" && fn !~ /^cmd_/ { next }
+    match($0, /^[[:space:]]*parse "[^"]*" "[^"]*"/) {
+      n = split(substr($0, RSTART, RLENGTH), words, /[[:space:]"]+/)
+      for (i = 1; i <= n; i++) if (words[i] != "" && words[i] != "parse") print "--" words[i]
+      next
+    }
+    match($0, /^[[:space:]]*[-A-Za-z0-9_.*"'\'']+([[:space:]]*\|[[:space:]]*[-A-Za-z0-9_.*"'\'']+)*\)/) {
+      n = split(substr($0, RSTART, RLENGTH - 1), alts, /\|/)
+      for (i = 1; i <= n; i++) {
+        gsub(/[[:space:]]/, "", alts[i])
+        if (alts[i] ~ /^--?[A-Za-z][-A-Za-z0-9]*$/) print alts[i]
+      }
+    }
+    {
+      line = $0
+      while (match(line, /==? --?[A-Za-z][-A-Za-z0-9]* \]/)) {
+        flag = substr(line, RSTART, RLENGTH)
+        sub(/^==? /, "", flag)
+        sub(/ \]$/, "", flag)
+        print flag
+        line = substr(line, RSTART + RLENGTH)
+      }
+    }
+  ' "$@" | sort -u
+}
+
+case_help() (
+  local script=$1 flag status want flags
+  local -a run=("$here/$script")
+  [ -x "$here/$script" ] || run=(bash "$here/$script")
+  flags=$(parser_flags "${@/#/$here/}")
+  grep -qx -- --help <<<"$flags" && grep -qx -- -h <<<"$flags" ||
+    fail "$script: its parser takes no -h and --help: $flags"
+  for flag in --help -h; do
+    status=0
+    rm -rf -- "$work/help-root"
+    LOADTEST_ROOT=$work/help-root LOADTEST_SERVER_CPUS=invalid "${run[@]}" "$flag" >"$work/help.out" 2>"$work/help.err" || status=$?
+    ((status == 0)) || fail "$script $flag exited $status: $(<"$work/help.err")"
+    [ ! -s "$work/help.err" ] || fail "$script $flag wrote to stderr: $(<"$work/help.err")"
+    [ ! -e "$work/help-root" ] || fail "$script $flag made LOADTEST_ROOT before it printed its help"
+    head -n 1 "$work/help.out" | grep -qF -- "${script##*/}" ||
+      fail "$script $flag does not open with its usage: $(head -n 1 "$work/help.out")"
+    while read -r want; do
+      grep -qE -- "(^|[^-A-Za-z0-9])$want([^-A-Za-z0-9]|\$)" "$work/help.out" ||
+        fail "$script $flag: the help names no $want, which its parser accepts"
+    done <<<"$flags"
+  done
+)
+
 run_case() {
   local name=$1 output=$work/output status
   shift
@@ -687,11 +753,8 @@ run_case() {
 }
 
 failed=0
-case ${1:-all} in
-  all | migrate-step | historical | record-without-key | no-metadata | migrate-fails | readyz-timeout | record-readers | replay-reuse | seed-reuse | start-dispatch | seed-record | replay-manifest-reuse) ;;
-  *) fail "unknown case: $1" ;;
-esac
-for name in migrate-step historical record-without-key no-metadata migrate-fails readyz-timeout record-readers replay-reuse seed-reuse start-dispatch seed-record replay-manifest-reuse; do
+[[ ${1:-all} == all || " ${cases[*]} " == *" $1 "* ]] || fail "unknown case: $1"
+for name in "${cases[@]}"; do
   [[ ${1:-all} == all || $1 == "$name" ]] || continue
   case $name in
     no-metadata)
@@ -701,6 +764,13 @@ for name in migrate-step historical record-without-key no-metadata migrate-fails
     record-readers)
       for fixture in build-record-before-migrate-step build-record-migrate-step; do
         run_case "record-readers/$fixture" case_record_readers "$fixture"
+      done
+      ;;
+    help)
+      run_case help/stack.sh case_help stack.sh replay.sh
+      for script in replay.sh run-step.sh run-series.sh restart-step.sh polls-check.sh polls-limits.sh \
+        job/issue-list-run.sh job/lists-run.sh job/v1-evidence-build.sh job/v2-tenfold-start-state.sh; do
+        run_case "help/$script" case_help "$script"
       done
       ;;
     *) run_case "$name" "case_${name//-/_}" ;;

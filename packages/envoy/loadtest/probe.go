@@ -115,7 +115,7 @@ func (p probeStep) restoreRevision(ctx context.Context, w *writer) string {
 }
 
 func runProbe(args []string) error {
-	fs := flag.NewFlagSet("probe", flag.ExitOnError)
+	fs := newCommandFlagSet("probe", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")

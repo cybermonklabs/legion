@@ -440,14 +440,14 @@ func runServerLatency(args []string) error {
 }
 
 func serverLatency(args []string, stdout, stderr io.Writer) error {
-	fs := flag.NewFlagSet("server-latency", flag.ContinueOnError)
+	fs := newCommandFlagSet("server-latency", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	logPath := fs.String("log", "", "the step's dispatch.log (required)")
 	fromText := fs.String("from", "", "the window's start, RFC 3339 (required): meta.json's window_start")
 	toText := fs.String("to", "", "the window's end, RFC 3339 (default: the log's end)")
 	routesPath := fs.String("routes", "", "the routes the run must cover, one `<METHOD> <route pattern>` a line; a route it does not list is not judged")
 	scheduledPath := fs.String("scheduled", "", "the step's summary.json: each listed route's schedule, summed over the mix lines whose path matches it, and set_aside (needs --routes)")
-	if err := fs.Parse(args); err != nil {
+	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {

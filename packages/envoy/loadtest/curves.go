@@ -750,14 +750,12 @@ func refineFactors(se *curveSeries, knees []knee, steps []*curveStep) []float64 
 func fmtFloat(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
 
 func runCurves(args []string) error {
-	fs := flag.NewFlagSet("curves", flag.ExitOnError)
+	fs := newCommandFlagSet("curves", flag.ExitOnError)
 	out := fs.String("out", "", "the directory that receives CURVES.md, curves.csv, KNEES.md, refine.txt and, with an hour step, TREND.md (required)")
 	seriesName := fs.String("series", clusterSeries.name, "the series rule these steps are judged by, "+curveSeriesNames()+": its grid, how narrow a knee's bracket is refined to, the criteria of its Pass table, and whether a starved generator voids a step")
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen curves -out <dir> [-series "+strings.ReplaceAll(curveSeriesNames(), " or ", "|")+"] <step dir>...")
-		fs.PrintDefaults()
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
 	}
-	_ = fs.Parse(args)
 	if *out == "" || fs.NArg() == 0 {
 		fs.Usage()
 		return fmt.Errorf("name -out and at least one step directory")

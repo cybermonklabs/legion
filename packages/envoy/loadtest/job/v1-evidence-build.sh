@@ -1,6 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+case ${1:-} in
+  -h | --help)
+    cat <<'EOF'
+usage: bash v1-evidence-build.sh EXPORTED_TREE SOURCE_SHA FIXED_UTC EVIDENCE_DIR BINARY [LATER_BINARY]
+       bash v1-evidence-build.sh -h | --help
+
+Builds an evidence envoy-dispatch for the issue list's v1-same check (job/issue-list-run.sh
+--help): in EXPORTED_TREE it wires a clock whose Now() answers FIXED_UTC into routes.mount, just
+before api.Register, and builds cmd/dispatch into BINARY, and with LATER_BINARY a second one whose
+Now() answers FIXED_UTC plus 1 ns. EVIDENCE_DIR gets this script, the router before and after, the
+overlay and its sha256s, the build commands, go env and the executables' sha256s.
+
+  EXPORTED_TREE  a `git archive` export of packages/envoy at SOURCE_SHA; the overlay changes it
+  SOURCE_SHA     the commit the tree was exported from, 40 lowercase hex characters
+  FIXED_UTC      the instant Now() answers, YYYY-MM-DDTHH:MM:SSZ (v1CompareNow)
+  EVIDENCE_DIR   the directory the evidence goes into; it must not exist
+  BINARY         the envoy-dispatch to build
+  LATER_BINARY   the second envoy-dispatch, at FIXED_UTC plus 1 ns
+  -h, --help     print this help
+
+A wrong argument, or a tree whose router holds no single api.Register anchor, exits 2.
+EOF
+    exit 0
+    ;;
+esac
+
 if (($# < 5 || $# > 6)); then
   printf 'usage: bash v1-evidence-build.sh EXPORTED_TREE SOURCE_SHA FIXED_UTC EVIDENCE_DIR BINARY [LATER_BINARY]\n' >&2
   exit 2

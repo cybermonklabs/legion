@@ -55,7 +55,7 @@ const (
 )
 
 func runReplaySeed(args []string) error {
-	fs := flag.NewFlagSet("replay-seed", flag.ContinueOnError)
+	fs := newCommandFlagSet("replay-seed", flag.ContinueOnError)
 	var df dbFlags
 	df.register(fs)
 	bundleDir := fs.String("bundle", "", "replay bundle directory")

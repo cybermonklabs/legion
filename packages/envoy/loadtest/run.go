@@ -108,7 +108,7 @@ func (c runConfig) loopPlanID() string {
 }
 
 func runLoad(args []string) error {
-	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	fs := newCommandFlagSet("run", flag.ExitOnError)
 	var ef endpointFlags
 	ef.register(fs)
 	events := fs.Float64("events", -1, "events per second, the step's total over both populations (required; 0 starts no event generator)")

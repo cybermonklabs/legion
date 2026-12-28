@@ -376,7 +376,7 @@ func writeAccessReport(w io.Writer, rows []routeReport, judged bool) error {
 }
 
 func runAccessLog(args []string) error {
-	fs := flag.NewFlagSet("accesslog", flag.ExitOnError)
+	fs := newCommandFlagSet("accesslog", flag.ExitOnError)
 	logPath := fs.String("log", "", "Dispatch's log: a step's dispatch.log, or production's textPayload lines (required)")
 	fromFlag := fs.String("from", "", "the window's start, RFC 3339 (a step's meta.json window_start); default: the log's first line")
 	toFlag := fs.String("to", "", "the window's end, RFC 3339 (a step's meta.json window_end); default: the log's last line")

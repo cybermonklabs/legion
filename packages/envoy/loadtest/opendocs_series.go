@@ -147,12 +147,7 @@ func openDocsSeriesRun(args []string) error {
 }
 
 func openDocsSeriesRunWith(ctx context.Context, args []string, deps openDocsSeriesDeps) error {
-	fs := flag.NewFlagSet("open-docs-series", flag.ExitOnError)
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen open-docs-series -cgroup <cgroup.jsonl> -drive <open-docs.json> "+
-			"(-project <p> -namespace <ns> -run <id> | -lines F | -access-log <process>=<file> ...) -out DIR [flags]")
-		fs.PrintDefaults()
-	}
+	fs := newCommandFlagSet("open-docs-series", flag.ExitOnError)
 	cgroupPath := fs.String("cgroup", "", "the run's cgroup.jsonl, the sampler's 5 s samples of each container (required)")
 	role := fs.String("role", "dispatch", "the role of cgroup.jsonl whose containers are Dispatch's processes, one a pod")
 	drivePath := fs.String("drive", "", "the drive's report, open-docs.json (required)")
@@ -170,7 +165,9 @@ func openDocsSeriesRunWith(ctx context.Context, args []string, deps openDocsSeri
 	settle := fs.Duration("log-settle", openDocsRunLogSettle, "read Cloud Logging no sooner than this after the drive's ended")
 	apiBase := fs.String("api", "", "override Google API base URL (test servers; sends no token)")
 	outDir := fs.String("out", "", "directory to write series.json in (required)")
-	_ = fs.Parse(args)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
+	}
 
 	cloud := *project != "" || *namespace != "" || *runID != ""
 	sources := 0

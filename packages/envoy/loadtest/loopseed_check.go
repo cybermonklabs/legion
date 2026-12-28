@@ -173,7 +173,7 @@ func (f *loopSeedCheckFlags) resolve() error {
 }
 
 func runLoopSeedCheck(args []string) error {
-	fs := flag.NewFlagSet("loop-seed-check", flag.ExitOnError)
+	fs := newCommandFlagSet("loop-seed-check", flag.ExitOnError)
 	var f loopSeedCheckFlags
 	f.register(fs)
 	if err := parseArgs(fs, args); err != nil {
