@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -64,3 +63,5 @@ func seedConversationFileComment(t *testing.T, database *store.Store) string {
 	`, fileComment, file)
 	return fileComment
 }
+
+const conversationSession = "session-0123456789abcdef"

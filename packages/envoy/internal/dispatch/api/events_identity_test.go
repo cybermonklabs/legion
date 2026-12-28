@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -8,14 +10,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -165,20 +165,6 @@ type documentSocketRig struct {
 	generation int64
 	cookie     *http.Cookie
 	artifactID string
-}
-
-var (
-	signInPoolKeyOnce sync.Once
-	signInPoolKey     *oidctest.Key
-)
-
-func documentSocketSigningKey(t *testing.T) *oidctest.Key {
-	t.Helper()
-	signInPoolKeyOnce.Do(func() { signInPoolKey = oidctest.NewKey(t, "signing-key") })
-	if signInPoolKey == nil {
-		t.Fatal("the sign-in pool's signing key was never generated: the rig that generated it failed first")
-	}
-	return signInPoolKey
 }
 
 func newDocumentSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fake) *documentSocketRig {
