@@ -1431,6 +1431,78 @@ func TestAVariableThatGivesItsPackageAnInitTaskChangesTheKey(t *testing.T) {
 	})
 }
 
+// Whether a package has an initialization task decides where its initialization runs, and the
+// compiler decides it. A package that holds one variable with an initializer that runs nothing has
+// a task (go tool nm lists its ..inittask) where its summary says so, and none where its summary
+// says none. One whose initializer runs code has a task in its summary, whatever the compiler makes
+// of it: a task too many moves keys, one too few leaves them where a run can change.
+func TestAPackageHasAnInitTaskWhereTheCompilerGivesItOne(t *testing.T) {
+	t.Parallel()
+	inert := []string{`1 + 2`, `"a" + "b"`, `len("abc")`, `T(nil)`, `(*S)(nil)`, `any(1)`, `[]any{1, "a"}`,
+		`[]byte("x")`, `[]rune("x")`, `[]rune("héllo, 世界")`, `R("x")`, `[][]rune{[]rune("a"), {'b'}}`,
+		`struct{ R []rune }{[]rune("a")}`, `&[]rune{'a'}`, `string(rune(65))`, `[]string{"a"}`, `f`,
+		`func() int { return f() }`, `S{A: 1, F: f}`, `&S{1, f}`, `[]*S{{A: 1}, {F: f}}`, `[...]int{3: 1}`,
+		`map[any]int{1: 1, "a": 2}`, `map[string]*S{"a": {A: 1}}`, `[]map[int]int{{1: 1}}`, `new(S)`,
+		`make(map[string]int)`, `make(chan int)`}
+	runs := []string{`f()`, `func() int { return 1 }()`, `g()`, `any([]byte("x"))`}
+	files, imports := map[string]string{}, ""
+	for i, form := range slices.Concat(inert, runs) {
+		pkg := fmt.Sprintf("z%02d", i)
+		files["inits/"+pkg+"/z.go"] = "package " + pkg + "\n\ntype T []int\n\ntype R []rune\n\ntype S struct {\n\tA int\n\tF func() int\n}\n\n" +
+			"func f() int { return 1 }\n\nvar n = 1\n\nfunc g() int { n++; return n }\n\nvar x = " + form + "\n"
+		imports += "\t_ \"example.com/fixture/inits/" + pkg + "\"\n"
+	}
+	files["inits/t/t_test.go"] = "package t\n\nimport (\n\t\"testing\"\n\n" + imports + ")\n\nfunc TestNothing(t *testing.T) {}\n"
+	c := newCheckout(t, files)
+	c.pkg = "./inits/t"
+	task := map[string]bool{}
+	for _, s := range c.run(engine()).Summaries {
+		task[s.Path] = s.Task
+	}
+	list := exec.Command("go", "list", "-export", "-f", "{{.ImportPath}} {{.Export}}", "./inits/...")
+	list.Dir, list.Env = c.dir, c.goEnv()
+	out, err := list.Output()
+	if err != nil {
+		t.Fatalf("go list -export: %v", err)
+	}
+	// go tool nm prints each symbol of several files after the name of its file.
+	compiled, archives := map[string]bool{}, map[string]string{}
+	for line := range strings.Lines(string(out)) {
+		if path, export, _ := strings.Cut(strings.TrimSpace(line), " "); export != "" {
+			compiled[path], archives[export] = false, path
+		}
+	}
+	nm, err := exec.Command("go", append([]string{"tool", "nm"}, slices.Sorted(maps.Keys(archives))...)...).Output()
+	if err != nil {
+		t.Fatalf("go tool nm: %v", err)
+	}
+	for line := range strings.Lines(string(nm)) {
+		file, symbol, _ := strings.Cut(line, ":")
+		if path, ok := archives[file]; ok && strings.HasSuffix(strings.TrimSpace(symbol), " "+path+"..inittask") {
+			compiled[path] = true
+		}
+	}
+	for i, form := range slices.Concat(inert, runs) {
+		path := fmt.Sprintf("example.com/fixture/inits/z%02d", i)
+		summarized, has := task[path]
+		got, built := compiled[path]
+		switch {
+		case !has || !built:
+			t.Errorf("var x = %s: the run read the package %t, the compiler built it %t", form, has, built)
+		case i < len(inert) && summarized != got:
+			t.Errorf("var x = %s: the summary says the package has a task %t, the compiler gives it one %t", form, summarized, got)
+		case i >= len(inert) && !summarized:
+			t.Errorf("var x = %s runs code, and the summary gives its package no task", form)
+		}
+	}
+	// The check is empty where the compiler builds fewer packages, or gives no package a task, or
+	// every one.
+	tasks := slices.Collect(maps.Values(compiled))
+	if n := len(compiled); n != len(inert)+len(runs) || !slices.Contains(tasks, true) || !slices.Contains(tasks, false) {
+		t.Errorf("the compiler built %d packages, and gave a task to %v of them: too few to judge", n, compiled)
+	}
+}
+
 func TestEachSettingOfTheGoCommandIsInEveryKey(t *testing.T) {
 	t.Parallel()
 	bin := &golist.Binary{Env: map[string]string{}}
