@@ -376,6 +376,9 @@ func (q *taskIssueQueue) applyStopNotice(ctx context.Context, event int64, fact 
 	for _, key := range beneath {
 		q.wakeLifecycleIssue(ctx, key)
 	}
+	if recipient != nil {
+		return q.wakeProvenRunsBeneath(ctx, fact.Issue, fact.By)
+	}
 	return nil
 }
 
@@ -1227,6 +1230,11 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		q.wakeLifecycleIssue(ctx, key)
 	}
+	if stop {
+		if err := q.wakeProvenRunsBeneath(ctx, hint.Issue, hint.Issue); err != nil {
+			return false, err
+		}
+	}
 	return resume || askedResumed, nil
 }
 
@@ -1489,24 +1497,58 @@ func joinedTreeAfter(key string, log []json.RawMessage, move int64) (bool, error
 // took the stop from its notice and has run again since on its own authorized move is new work, so
 // source's move arriving after it must not mark it. This only reads the fence: the workflow's stop
 // in the same transaction may still claim it. source itself is never fenced: its own move marks it.
+//
+// R4 rule (b): it also drops each descendant whose current run began on its own proven move
+// (record.Issue.Readmitted). Dispatch sequences belong to one issue each, so source's sequence says
+// nothing about that run; the descendant takes the stop only from its own issue.stopped notice,
+// judged on its own log against that readmission (settleStopReached), and wakeProvenRunsBeneath
+// reads it at once (R45).
 func stopNotTakenYet(ctx context.Context, tx pgx.Tx, targets []string, source string, seq int64) ([]string, error) {
-	if seq <= 0 {
-		return targets, nil
-	}
+	records := record.NewStore()
 	marking := make([]string, 0, len(targets))
 	for _, key := range targets {
 		if key != source {
-			seen, err := record.NewStore().StopsSeen(ctx, tx, key)
+			issue, err := records.Issue(ctx, tx, key)
 			if err != nil {
 				return nil, err
 			}
-			if took, found := seen[source]; found && took.BySeq >= seq {
+			if issue != nil && issue.Readmitted() != nil {
 				continue
+			}
+			if seq > 0 {
+				seen, err := records.StopsSeen(ctx, tx, key)
+				if err != nil {
+					return nil, err
+				}
+				if took, found := seen[source]; found && took.BySeq >= seq {
+					continue
+				}
 			}
 		}
 		marking = append(marking, key)
 	}
 	return marking, nil
+}
+
+// wakeProvenRunsBeneath reads again, at once, each issue recorded beneath key whose current run began
+// on its own proven move and that source's stop does not hold: a walk of that stop leaves it out (R4
+// rule (b), stopNotTakenYet and the workflow's walkReaches), so it takes the stop only from its
+// own notice, which its read finds in its log (R45: within 10 s while connected).
+func (q *taskIssueQueue) wakeProvenRunsBeneath(ctx context.Context, key, source string) error {
+	beneath, err := q.recordedBeneath(ctx, key)
+	if err != nil {
+		return err
+	}
+	for _, member := range beneath {
+		issue, err := q.readTaskIssue(ctx, "read whether a run beneath a stop began on its own proven move", member)
+		if err != nil {
+			return err
+		}
+		if issue != nil && issue.Readmitted() != nil && issue.StoppedBy != source {
+			q.wakeLifecycleIssue(ctx, member)
+		}
+	}
+	return nil
 }
 
 func (q *taskIssueQueue) requestRoster() {
