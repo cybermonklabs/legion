@@ -1064,3 +1064,95 @@ func TestACopyOfTheSeedHoldsNoMarkerOfAPrivateProjectsText(t *testing.T) {
 	}
 	t.Logf("scrub stage %.2f s; shift stage %.2f s", scrub, shift)
 }
+
+// TestACopyHoldsNoActorOriginOfAPublicProject writes, through the server as a proven session whose
+// origin holds the marker Predecessor in each member, a public project's issue, comment, ask that
+// the session then retracts, message, document and request for the spec's approval, and gives that
+// request an approval whose approver is that actor. Predecessor is a word of the server's code,
+// which the id rule keeps, and no row of a public project is a private row, so only the scrub of
+// actor origins removes it. Before the copy at multiple 2 each table that stores the actor or its
+// session's title holds the marker; after it no row of any table holds it, as text or as bytes.
+//
+//nolint:paralleltest // The broker verifier uses http.DefaultTransport.
+func TestACopyHoldsNoActorOriginOfAPublicProject(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	const marker = "Predecessor"
+	writeSmallCopySource(t, database, "PUBO", 1)
+	actor := model.Actor{Kind: "session", ID: "ses_loadgen_replay", Origin: &model.ActorOrigin{
+		Host: marker, Machine: marker + "-box", Cwd: "/home/" + marker, Tmux: marker, Pane: marker, SessionTitle: marker + " rollout",
+	}}
+	var ask, request struct {
+		ID string `json:"id"`
+	}
+	t.Run("write as the session", func(t *testing.T) {
+		send := copyProtocolWriter(t, database, "PUBO", false)
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if err := json.Unmarshal(send(http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": "PUBO", "title": "The ledger", "spec": "# Ledger\n\nThe plan.\n", "actor": actor,
+		}), &issue); err != nil {
+			t.Fatal(err)
+		}
+		send(http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "A comment.", "actor": actor})
+		if err := json.Unmarshal(send(http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+			"question": "Ship it?", "actor": actor, "options": []map[string]string{{"label": "Yes", "description": "Ship."}},
+		}), &ask); err != nil {
+			t.Fatal(err)
+		}
+		send(http.MethodPost, "/api/v1/asks/"+ask.ID+"/resolve", map[string]any{"reason": "No longer needed.", "kind": "retracted", "actor": actor})
+		send(http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{"body": "A message.", "actor": actor})
+		send(http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{"name": "notes.md", "content": "# Notes\n\nSome notes.\n", "actor": actor})
+		var spec string
+		if err := database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, issue.Key).Scan(&spec); err != nil {
+			t.Fatal(err)
+		}
+		var requested struct {
+			Ask *struct {
+				ID string `json:"id"`
+			} `json:"ask"`
+		}
+		if err := json.Unmarshal(send(http.MethodPost, "/api/v1/artifacts/"+spec+"/approval-requests", map[string]any{"actor": actor}), &requested); err != nil || requested.Ask == nil {
+			t.Fatalf("request the spec's approval: %v", err)
+		}
+		request.ID = requested.Ask.ID
+	})
+	if t.Failed() {
+		t.FailNow()
+	}
+	approved, err := json.Marshal(model.AskApprovalApproved{Version: 1, At: time.Now().UTC().Format(time.RFC3339), By: actor})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := database.Pool.Exec(ctx, `update asks set approval = jsonb_set(approval, '{approved}', $2::jsonb) where id = $1`, request.ID, approved); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("give the request an approval by the session: %v, %d rows", err, tag.RowsAffected())
+	}
+	before := copyMarkerRows(t, ctx, database.Pool, marker)
+	for _, table := range []string{"public.issues", "public.comments", "public.asks", "public.messages", "public.events", "public.session_titles", "public.graph_tuples"} {
+		if before[table].rows == 0 {
+			t.Errorf("the seed wrote no row of %s holding %s; the tables holding it: %v", table, marker, slices.Sorted(maps.Keys(before)))
+		}
+	}
+	var asks int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from asks where (id = $1 and resolution->'actor'->'origin'->>'cwd' = $3) or (id = $2 and approval->'approved'->'by'->'origin'->>'cwd' = $3)`,
+		ask.ID, request.ID, actor.Origin.Cwd).Scan(&asks); err != nil || asks != 2 {
+		t.Fatalf("the asks do not hold the session's origin in the retraction's resolution and the request's approval: %d of 2, %v", asks, err)
+	}
+	if t.Failed() {
+		t.FailNow()
+	}
+	if _, err := copyDatabase(ctx, newStoreTestCopyTarget(t, database), copyOptions{Multiple: 2, PrivateProjects: []string{}, SkipMigrate: true, RecoveryPoint: time.Now().UTC()}); err != nil {
+		t.Fatal(err)
+	}
+	after := copyMarkerRows(t, ctx, database.Pool, marker)
+	var held int64
+	var lines []string
+	for _, table := range slices.Sorted(maps.Keys(after)) {
+		held += after[table].rows
+		lines = append(lines, fmt.Sprintf("%s: %d rows, among them %s", table, after[table].rows, strings.Join(after[table].samples, " | ")))
+	}
+	if held > 0 {
+		t.Errorf("the copy holds the marker %s of an actor's origin in %d rows:\n%s", marker, held, strings.Join(lines, "\n"))
+	}
+}
