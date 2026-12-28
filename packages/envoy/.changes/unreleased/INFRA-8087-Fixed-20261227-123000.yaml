@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The store census reads embedded migration versions through `store.EmbeddedVersions()`
+  (`pgmigrate.LoadBuilt`) instead of compiling `libpg_query`'s WebAssembly parser at run time;
+  `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` continues to run full `pgmigrate.Load` on
+  the embedded migration files.
+time: 2026-12-27T12:30:00Z
+custom:
+  Issue: INFRA-8087
