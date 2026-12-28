@@ -196,7 +196,8 @@ If a transaction holds `document_blocks`, the attempt rolls back without queuing
 The recorded SQL and schema stay unchanged.
 
 A Dispatch process whose roles include `worker` builds the optional indexes that `deferredIndexVersion` names after it starts serving.
-Until each is valid, the reads it serves use a narrower index or scan their table.
+Until each is valid, the reads it serves use another index or scan their table.
+A build of `document_block_texts_first_version` reads a table of millions of rows, so it stays out of the start, whose time is limited.
 The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
 It logs the session, redacted query and transaction age of a lock holder while waiting.
 It keeps one `CREATE INDEX CONCURRENTLY` running until PostgreSQL finishes or the process stops: restarting the statement would take a new snapshot cutoff and could wait on a newer set of transactions.

@@ -18,39 +18,20 @@ import (
 
 var _ = declareNodeKind(graphstore.KindInteraction, credentialAuthoredKind(loadInteractionNodes).withAccess(storeSourceReadable(graphstore.KindInteraction)))
 
-// loadInteractionNodes resolves interaction nodes: each one run of the command bar
-// (spec requirement r-interaction), addressed `dispatch://interaction/<uuid>` by the
-// run's own uuid and written by the going POST (api's recordGoingRequest). A run stands under no
-// issue and on no node, so it answers no IssueKey and no Parent, and a route of
-// `/issues/{key}/nodes/{id}/…` finds none under any issue; its Project is the project it was asked
-// under, none for a run asked of every project. Its text is the words of the question, which its
-// row carries (graphstore.AttributeWords), so an edge at it shows the head of what was asked, cut
-// at excerptRunes as every edge's excerpt is, and a read of the run's own address answers every
-// word of them as the node's Text (Node, resolvedNode's wholeText), through the same predicate.
-//
-// A short answer is visible only to the credential that asked it. A command-bar run is visible
-// to credentials that prove its own person and hold the person scope. A gone node is absent.
-//
-// The loader reads no frame of a run: an edge whose far end is a run - the authored_by of every
-// run a person asked, the changed_by_run of every node a run changed - carries the run's excerpt
-// and no frames, since a run holds as many frames as its answer wrote and a read of edges has no
-// paging. Only a read of the run's own address answers them (Node, interactionFrames). A run is
-// readable for one hour; then the sweep states its node gone (api's sweepGoingRequests), and every
-// read here answers it as absent.
-func loadInteractionNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, VisibilityArg(who)}
-	readable, err := heldAccess(&args, who, graphstore.KindInteraction, "held.id", false)
+func loadInteractionNodes(read nodeRead, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
+	args := []any{graphstore.KindInteraction, ids, graphstore.StateGone, read.credential}
+	readable, err := heldAccess(&args, read.who, graphstore.KindInteraction, "held.id", false)
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(ctx, `
+	return read.query(graphstore.KindInteraction, `
 		select id, made_by, made_at, state, visibility, project_key, coalesce(attributes->>'`+graphstore.AttributeWords+`', '')
 		from graph_nodes held
-		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4")+readable, args...)
-	if err != nil {
-		return fmt.Errorf("load interaction nodes: %w", err)
-	}
-	defer rows.Close()
+		where kind = $1 and id = any($2) and state <> $3 and `+VisibleKindRow(graphstore.KindInteraction, "held", "$4")+readable,
+		func(rows pgx.Rows) error { return scanInteractionNodes(rows, nodes) }, args...)
+}
+
+func scanInteractionNodes(rows pgx.Rows, nodes map[[2]string]resolvedNode) error {
 	for rows.Next() {
 		node := model.GraphNode{Kind: graphstore.KindInteraction}
 		var madeBy []byte
