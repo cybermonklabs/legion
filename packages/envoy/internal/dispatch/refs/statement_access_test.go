@@ -329,6 +329,56 @@ func TestTheLinksInStatementLooksACitingDocumentUpOnce(t *testing.T) {
 	}
 }
 
+func TestALoaderHoldsARowToItsRuleWithNoSecondReadOfIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedNodeAccess(t, ctx, database.Pool)
+	kinds := []string{"issue", "artifact", "block"}
+	for _, item := range itemKinds {
+		kinds = append(kinds, string(item), item.BlockKind())
+	}
+	covered := map[string]bool{}
+	for _, kindCase := range nodeAccessCases() {
+		if !slices.Contains(kinds, kindCase.kind) {
+			continue
+		}
+		covered[kindCase.kind] = true
+		var rows []edgeRow
+		for _, id := range slices.Concat(kindCase.hidden, kindCase.readable) {
+			rows = append(rows, edgeRow{otherKind: kindCase.kind, otherID: id})
+		}
+		recorder := &statementRecorder{Queryer: database.Pool}
+		if _, err := resolveNodes(ctx, recorder, kindCase.outsider, kindCase.byRefKey, allScopes, rows); err != nil {
+			t.Fatalf("resolve the %s nodes for %s: %v", kindCase.kind, kindCase.outsider.ID, err)
+		}
+		held := 0
+		for _, sent := range recorder.statements {
+			if !strings.Contains(sent.sql, access.Marker) {
+				continue
+			}
+			held++
+			for _, mode := range explaintest.PlanCacheModes {
+				plan := explaintest.ExplainAfter(t, ctx, database.Pool, nil, explaintest.Statement{SQL: sent.sql, Args: sent.args}, mode, "json")
+				for _, node := range explaintest.Nodes(t, plan) {
+					if slices.Contains([]string{"source_document", "source_block", "source_item", "clause_issue"}, planAlias(node)) {
+						t.Errorf("the %s loader under %s reads %s again as %s to hold a row to its rule\n%s",
+							kindCase.kind, mode, node.Relation, node.Alias, explaintest.Outline(t, plan))
+					}
+				}
+			}
+		}
+		if held == 0 {
+			t.Errorf("the %s loader (by ref_key: %t) sends no statement that binds its rule", kindCase.kind, kindCase.byRefKey)
+		}
+	}
+	for _, kind := range kinds {
+		if !covered[kind] {
+			t.Errorf("the table holds no case of the kind %s", kind)
+		}
+	}
+}
+
 // TestTheHeldReferencesStatementsReadEachRuleByItsKey reads the plan of every statement a held
 // read sends - the edge statement of each arm, both closure statements and each loader's (the block
 // loader's at batches below and above blockNodesKeptPlan) - under both plan cache modes, with
