@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -21,23 +22,25 @@ const natsExitCloseBound = 2 * time.Second
 
 const shutdownExitReserve = 2*natsExitCloseBound + time.Second
 
-func closeNATSOnExit(clk clock.Clock, client string, closeClient func()) {
+func closeNATSOnExit(clk clock.Clock, client string, closeClient func()) (closed <-chan struct{}, expired bool) {
 	timer := clk.NewTimer(natsExitCloseBound)
 	defer timer.Stop()
-	closed := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
 		closeClient()
-		close(closed)
+		close(done)
 	}()
 	select {
-	case <-closed:
+	case <-done:
+		return done, false
 	case <-timer.C():
 		select {
-		case <-closed:
-			return
+		case <-done:
+			return done, false
 		default:
 		}
 		slog.Warn("dispatch: NATS close timed out at exit", "client", client, "bound", natsExitCloseBound)
+		return done, true
 	}
 }
 
@@ -68,6 +71,7 @@ var processStarted = time.Now()
 func startServing(cancel context.CancelFunc, server *http.Server, listener net.Listener) <-chan error {
 	serveErr := make(chan error, 1)
 	go func() {
+		defer close(serveErr)
 		slog.Info("dispatch: listening", "addr", listener.Addr().String(), "since_start_ms", time.Since(processStarted).Milliseconds())
 		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("dispatch: serve", "error", err)
@@ -92,11 +96,65 @@ type shutdownPlan struct {
 	outboxStopped   <-chan struct{}
 	httpDrain       time.Duration
 	probes          silenceBounds
+	continuation    shutdownContinuation
 }
 
 type shutdownStep struct {
 	name string
 	wait func()
+}
+
+type shutdownContinuation struct {
+	waitServing      func() error
+	normalIdle       func()
+	finishBackground func()
+}
+
+func (state *startupState) normalIdleContinuation() shutdownContinuation {
+	background, closeSource := state.background, state.closeAgentStream
+	outboxStopped, relay, producers, bodies := state.outboxStopped, &state.relayWork, &state.publisherProducers, &state.nonGitHubBodies
+	stopCIPolling, stopGitHubRate, closeReceipts := state.stopCIPolling, state.stopGitHubRate, state.closeReceipts
+	publisher, announcerRequests := state.publisherExit, &state.announcerRequests
+	privateProjectsStopped, privateProjectsCaptured := state.privateProjectsStopped, state.privateProjectsCaptured
+	return shutdownContinuation{
+		normalIdle: func() {
+			if stopCIPolling != nil {
+				stopCIPolling()
+			}
+			if outboxStopped != nil {
+				<-outboxStopped
+			}
+			relay.Close()
+			producers.Close()
+			if stopGitHubRate != nil {
+				stopGitHubRate()
+			}
+			if closeReceipts != nil {
+				closeReceipts()
+			}
+			if privateProjectsStopped != nil {
+				<-privateProjectsStopped
+			}
+			bodies.Close()
+			var captures sync.WaitGroup
+			if privateProjectsCaptured != nil {
+				captures.Go(privateProjectsCaptured)
+			}
+			if publisher != nil {
+				captures.Go(publisher.closeCaptured)
+			}
+			captures.Wait()
+			announcerRequests.Close()
+		},
+		finishBackground: func() {
+			if background.Wait != nil {
+				background.Wait()
+			}
+			if closeSource != nil {
+				closeSource()
+			}
+		},
+	}
 }
 
 func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, serveErr <-chan error, plan shutdownPlan) (time.Time, error) {
@@ -111,16 +169,20 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, serveErr 
 	plan.armExit(exitDeadline)
 	plan.pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), plan, exitDeadline)
-	select {
-	case err := <-serveErr:
-		return exitDeadline, err
-	default:
-		return exitDeadline, refused
+	plan.continuation.waitServing = func() error {
+		var serveFailure error
+		for err := range serveErr {
+			serveFailure = err
+		}
+		if serveFailure != nil {
+			return serveFailure
+		}
+		return refused
 	}
+	return exitDeadline, shutdown(clock.Real(), plan, exitDeadline)
 }
 
-func shutdown(c clock.Clock, plan shutdownPlan, exitDeadline time.Time) {
+func shutdown(c clock.Clock, plan shutdownPlan, exitDeadline time.Time) error {
 	steps := append(slices.Clip(plan.background), plan.intakes.handToShutdown()...)
 	drained := make(chan struct{})
 	go func() {
@@ -140,11 +202,26 @@ func shutdown(c clock.Clock, plan shutdownPlan, exitDeadline time.Time) {
 		slog.Warn("dispatch: shutdown document service", "error", err)
 	}
 	joined, joins := startJoins(drained, steps, plan.closeAfterDrain)
-	if waitUntilIdle(joined, joins, plan.running, plan.pool, plan.probes) {
+	idle := waitUntilIdle(joined, joins, plan.running, plan.pool, plan.probes)
+	if idle {
 		waitForOutbox(c, plan.outboxStopped, exitDeadline)
-		plan.deregister()
-		closePool(plan.pool, plan.probes)
 	}
+	var err error
+	if plan.continuation.waitServing != nil {
+		err = plan.continuation.waitServing()
+	}
+	if !idle {
+		return err
+	}
+	if err == nil && plan.continuation.normalIdle != nil {
+		plan.continuation.normalIdle()
+	}
+	if plan.continuation.finishBackground != nil {
+		plan.continuation.finishBackground()
+	}
+	plan.deregister()
+	closePool(plan.pool, plan.probes)
+	return err
 }
 
 func waitForOutbox(c clock.Clock, outboxStopped <-chan struct{}, by time.Time) {

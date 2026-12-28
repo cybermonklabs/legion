@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,7 +20,9 @@ type serverLiveState struct {
 	agentFrameRelayLatency *metrics.Histogram
 	liveKinds              map[string]liveKind
 
-	natsExit natsExitWait
+	consumersOnce   sync.Once
+	natsExit        natsExitWait
+	queuedPublishes duty.Work
 
 	liveWriterBeforePick      func(socket *liveSocket, takesStream bool)
 	brokerTokenCheck          func(*http.Request) error

@@ -92,7 +92,7 @@ func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connW
 	if unsent {
 		return c.unsentAtLoss(ctx, watch.conn, msg.Subject)
 	}
-	if !lost && !watch.closedUnder(err) {
+	if !lost && !watch.closedUnder(ctx, err) {
 		return err
 	}
 	return fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
@@ -171,7 +171,7 @@ func observe(conn *nats.Conn) connState {
 }
 
 func observeWithin(ctx context.Context, conn *nats.Conn) (connState, bool) {
-	return readWithin(ctx, func() connState { return observe(conn) })
+	return readWithin(ctx, conn, func() connState { return observe(conn) })
 }
 
 func confirmPublished(ctx context.Context, conn *nats.Conn, subject string, before connState) error {

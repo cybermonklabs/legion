@@ -125,7 +125,7 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 		if !live {
 			return
 		}
-		if admitted && nc.ForceReconnect() != nil {
+		if admitted && (keeperReconnect{ctx: ctx, conn: nc}).ForceReconnect() != nil {
 			return
 		}
 		for c.token() == presented {
@@ -160,6 +160,9 @@ func probe(nc *nats.Conn, user, token string) error {
 	opts.Secure, opts.TLSConfig, opts.TLSHandshakeFirst = from.Secure, from.TLSConfig, from.TLSHandshakeFirst
 	opts.TLSCertCB, opts.RootCAsCB = from.TLSCertCB, from.RootCAsCB
 	opts.Timeout, opts.Dialer, opts.CustomDialer, opts.SkipHostLookup = from.Timeout, from.Dialer, from.CustomDialer, from.SkipHostLookup
+	if separate, ok := from.CustomDialer.(interface{ ProbeDialer() nats.CustomDialer }); ok {
+		opts.CustomDialer = separate.ProbeDialer()
+	}
 	opts.ProxyPath, opts.Compression = from.ProxyPath, from.Compression
 	opts.WebSocketConnectionHeaders, opts.WebSocketConnectionHeadersHandler = from.WebSocketConnectionHeaders, from.WebSocketConnectionHeadersHandler
 	opts.User, opts.Password = user, token
