@@ -87,9 +87,9 @@ export async function commentOwnerResult(
   comment: Pick<Comment, "id" | "issue_key" | "artifact_id">,
   artifact?: Pick<Artifact, "id" | "project" | "slug">
 ): Promise<{ readonly label: string; readonly details: Record<string, unknown> }> {
-  const owner: CommentOwner =
+  const owner =
     artifact !== undefined && comment.issue_key === null
-      ? { kind: "document", artifact }
+      ? { kind: "document" as const, artifact }
       : await ownerOfComment(client, comment);
   switch (owner.kind) {
     case "issue":
