@@ -7,18 +7,22 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const stopOutside = "LEGION-6"
@@ -677,14 +681,43 @@ func TestAChildsOwnTodoDuringItsRootsStopReentersItAtTheRootsResume(t *testing.T
 		t.Run(by, func(t *testing.T) {
 			t.Parallel()
 			rig := seedStopTree(t, nil)
+			var mu sync.Mutex
+			var rereads []string
+			rig.admission.engine = workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+				Steps: config.DesignGate("").Steps(), Clock: func() time.Time { return fixedNow }, RereadIssue: func(key string) {
+					mu.Lock()
+					defer mu.Unlock()
+					rereads = append(rereads, key)
+				}}, nil, workflowtest.Core)
 			rig.personMove(ownerRoot, "backlog", true)
 			before := issue(t, rig.pool, ownerChild)
 			rig.moveBy(ownerChild, "todo", false, by)
+			moved := issue(t, rig.pool, ownerChild)
 			rig.personMove(ownerRoot, "todo", true)
 			settleOwedPasses(t, rig.pool, rig.admission)
+			if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done || got.Generation != before.Generation || got.TodoMoveSeq != 0 {
+				t.Fatalf("%s after a %s's todo during its root's stop and the root's resume stands at %s, generation %d, move %d; want it left at done, "+
+					"generation %d, with no move: the move its record held may come from before the stop", ownerChild, by, got.Phase, got.Generation,
+					got.TodoMoveSeq, before.Generation)
+			}
+			mu.Lock()
+			asked := 0
+			for _, key := range rereads {
+				if key == ownerChild {
+					asked++
+				}
+			}
+			mu.Unlock()
+			if asked != 1 {
+				t.Fatalf("re-reads of %s asked at its root's resume = %d (all: %v), want 1", ownerChild, asked, rereads)
+			}
+			parent := ownerRoot
+			read := dispatch.IssueSummary{Key: ownerChild, ResolvedRepo: moved.Repo, Title: moved.Title, Status: "todo", Parent: &parent,
+				Rank: moved.Rank, HandedOver: moved.HandedOver, LastSeq: moved.LastDispatchSeq}
+			reconcileListed(t, rig.pool, rig.admission, []intake.DispatchIssue{provenListing(read, moved.LastDispatchSeq)}, 10, 10, true)
 			if got := issue(t, rig.pool, ownerChild); got.Phase == phase.Done || got.Generation != before.Generation+1 {
-				t.Fatalf("%s after a %s's todo during its root's stop and the root's resume stands at %s, generation %d; want it re-entered at generation %d",
-					ownerChild, by, got.Phase, got.Generation, before.Generation+1)
+				t.Fatalf("%s after the re-read that proves its todo at %d stands at %s, generation %d; want it re-entered at generation %d",
+					ownerChild, moved.LastDispatchSeq, got.Phase, got.Generation, before.Generation+1)
 			}
 			if got := issue(t, rig.pool, ownerGrandchild); got.Phase != phase.Done {
 				t.Fatalf("%s, which had no todo of its own, stands at %s after its root's resume, want it still stopped", ownerGrandchild, got.Phase)
