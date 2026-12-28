@@ -1,6 +1,8 @@
 import { expect } from "bun:test";
 import { timeLeft } from "@legion/test-fixtures/wait";
-import { connect, type KV } from "nats";
+import { jetstream } from "@nats-io/jetstream";
+import { type KV, Kvm } from "@nats-io/kv";
+import { connect } from "@nats-io/transport-node";
 import { z } from "zod";
 import { deliverSubject } from "../src/consumer-delivery";
 import { STORED_WHILE_AWAY_SUFFIX } from "../src/delivery-ledger";
@@ -78,9 +80,9 @@ export async function runFreezeScenario(host: FreezeScenarioHost): Promise<void>
     timeout: timeLeft(),
   });
   try {
-    const sessions = await observer
-      .jetstream({ timeout: timeLeft() })
-      .views.kv("envoy_sessions", { bindOnly: true });
+    const sessions = await new Kvm(jetstream(observer, { timeout: timeLeft() })).open(
+      "envoy_sessions"
+    );
     let firstEpoch: string | undefined;
     await waitFor(
       async () => {
