@@ -938,7 +938,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		case !held && taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change):
 			q.work.log.Info("issue worker: a stop the worker missed is taken at its own event", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
-			if _, err := q.applyLifecycleEvent(ctx, missedEventSnapshot(snapshot, life.Issue), life.Hint, life.Change, life.Issue); err != nil {
+			if _, err := q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, life.Issue), snapshot, life.Hint, life.Change, life.Issue); err != nil {
 				return err
 			}
 			if err := settle(); err != nil {
@@ -964,8 +964,12 @@ func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.W
 }
 
 func (q *taskIssueQueue) applyLifecycleEvent(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, change intake.TaskIssueLifecycle, fact intake.DispatchIssue) (bool, error) {
+	return q.applyLifecycleEventShown(ctx, snapshot, snapshot, hint, change, fact)
+}
+
+func (q *taskIssueQueue) applyLifecycleEventShown(ctx context.Context, snapshot, shown dispatch.WorkflowSnapshot, hint intake.IssueHint, change intake.TaskIssueLifecycle, fact intake.DispatchIssue) (bool, error) {
 	if snapshot.Open && snapshot.Parent == nil && taskLifecycleStops(snapshot, change) {
-		history, err := q.recoverVerifiedCloseBeforeTaskStop(ctx, snapshot, hint.Revision)
+		history, err := q.recoverVerifiedCloseBeforeTaskStop(ctx, shown, hint.Revision)
 		if err != nil {
 			return false, err
 		}
