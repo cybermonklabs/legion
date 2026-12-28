@@ -1033,6 +1033,11 @@ async function writeFiles(paths: readonly string[]): Promise<number> {
 }
 
 if (import.meta.main) {
+  for (const stream of [process.stdout, process.stderr]) {
+    stream.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") throw error;
+    });
+  }
   const args = process.argv.slice(2);
   const write = args[0] === "--write";
   const paths = write ? args.slice(1) : args;
