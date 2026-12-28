@@ -1,3 +1,5 @@
+//go:build e2e && testhooks
+
 package main
 
 import (

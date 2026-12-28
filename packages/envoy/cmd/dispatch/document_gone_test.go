@@ -1,4 +1,4 @@
-//go:build basebuild
+//go:build basebuild && testhooks
 
 package main
 
