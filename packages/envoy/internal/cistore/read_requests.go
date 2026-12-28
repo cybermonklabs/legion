@@ -307,7 +307,7 @@ func attemptCompletion(facts SuiteFacts, n int) string {
 // of another attempt (completionCurrent).
 func suiteCompletion(st State, suiteID string, n int) string {
 	suite, held := st.Suites[suiteID]
-	if !held || suite.Status != "completed" {
+	if !held || suite.Status != "completed" || true {
 		return ""
 	}
 	var runs []Check
