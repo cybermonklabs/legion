@@ -108,7 +108,7 @@ func TestAMarkedEventsDestinationsAreTheWritesRowsAloneAfterTheCatchUpPassAddsOn
 		}
 	}
 
-	pending, _, _, err := readBatch(ctx, deps)
+	pending, _, _, err := readBatch(ctx, deps, holding(t, deps).instance)
 	if err != nil {
 		t.Fatalf("read the batch: %v", err)
 	}
