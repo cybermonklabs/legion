@@ -257,12 +257,6 @@ export function inboundUnavailable(
   };
 }
 
-/**
- * Wraps inboundUnavailable so that a github_withheld refusal suppressed by a deeper current outage
- * is still told as ended when that deeper outage recovers.  When the base tracker's say() drops
- * github_withheld because refused or unreached is current, the wrapper records it via refusalKind
- * and adds it to the restored list on accepted().
- */
 export function inboundUnavailableWithTopics(
   tell: (outage: InboundOutage) => void,
   options: InboundUnavailableOptions = {},

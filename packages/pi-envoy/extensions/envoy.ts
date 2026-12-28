@@ -484,6 +484,22 @@ export function resetNatsConnectForTests(): void {
   delete natsConnectStore[NATS_CONNECT];
 }
 
+const LISTENER_RETRY_DELAY = Symbol.for("legion.pi-envoy.listener-retry-delay");
+
+interface GlobalListenerRetryDelay {
+  [key: symbol]: number | undefined;
+}
+
+const listenerRetryDelayStore = globalThis as unknown as GlobalListenerRetryDelay;
+
+export function setListenerRetryDelayForTests(delayMs: number): void {
+  listenerRetryDelayStore[LISTENER_RETRY_DELAY] = delayMs;
+}
+
+export function resetListenerRetryDelayForTests(): void {
+  delete listenerRetryDelayStore[LISTENER_RETRY_DELAY];
+}
+
 const MODULE_DIRECTORY = dirname(fileURLToPath(import.meta.url));
 
 let buildSource: { readonly stamp: string; readonly packed: boolean } = {
@@ -1334,6 +1350,7 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
         client: createEnvoyClient({
           baseUrl: envoy.url,
           fetch: serverClock.observing(fetch),
+          retryDelayMs: listenerRetryDelayStore[LISTENER_RETRY_DELAY],
           credential: envoy.credential,
           noCredential: envoy.noCredential,
           withoutCredential: withoutCredentialOncePerSession(
@@ -6671,10 +6688,6 @@ function installRegistration(
   ): void => {
     if (githubWithheldNoticed) return;
     githubWithheldNoticed = true;
-    // The notice is enqueued via sendNotice. If the host cannot deliver it
-    // synchronously (boot, unsettled host) or asynchronously (promise
-    // rejection), the queue in UnwrittenFrames retries on the next
-    // handBackWithdrawn call. No second enqueue is needed on recovery.
     const text = recovered
       ? inboundRestoredNoticeText("github_withheld")
       : inboundUnavailableNoticeText(outage, retrying);
