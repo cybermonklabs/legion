@@ -5,11 +5,11 @@
 -- writes them: only the copying triggers of 20261225190405_delivery_relationships still do. No
 -- older build may run beside this migration.
 --
--- It takes every lock before it compares, each new table before the old one that its trigger
--- writes and the marks before the stagings, which is the order of the writers. A stronger lock
--- asked for after the comparison would deadlock with a staging that starts meanwhile. Readers of
--- merge_bot_marks, merge_bot_queue_reads and delivery_pull_requests go on; those of deploys and
--- merge_bot_stagings, which the dropped foreign keys name, wait until the commit.
+-- It takes every lock at once before it compares and waits for none: where a table is held, the
+-- runner starts it again. A wait for one table that holds another could close a circle with a staging
+-- that has written the marks and comes to the stagings next. Readers of merge_bot_marks,
+-- merge_bot_queue_reads and delivery_pull_requests go on; those of deploys and merge_bot_stagings,
+-- which the dropped foreign keys name, wait until the commit.
 --
 -- More rows in the new place are no difference: merge_bot_queue_reads keeps older reads of a queue,
 -- and a repository written in two spellings has two delivery rows. A difference leaves every table
@@ -19,15 +19,12 @@
 -- dropping them here would shut out those readers for the time of the comparison.
 set local lock_timeout = '500ms';
 
-lock table public.merge_bot_marks in share row exclusive mode;
+lock table public.merge_bot_marks, public.merge_bot_queue_reads, public.delivery_pull_requests
+    in share row exclusive mode nowait;
 lock table public.merge_bot_judgements, public.merge_bot_outcome_claims, public.merge_bot_staging_claims,
-    public.merge_bot_tree_claims in access exclusive mode;
-lock table public.merge_bot_queue_reads in share row exclusive mode;
-lock table public.merge_window_queues in access exclusive mode;
-lock table public.merge_bot_stagings, public.merge_bot_staging_prefixes in access exclusive mode;
-lock table public.deploys in access exclusive mode;
-lock table public.delivery_pull_requests in share row exclusive mode;
-lock table public.pull_request_deploys in access exclusive mode;
+    public.merge_bot_tree_claims, public.merge_window_queues, public.merge_bot_stagings,
+    public.merge_bot_staging_prefixes, public.deploys, public.pull_request_deploys
+    in access exclusive mode nowait;
 
 do $$
 declare

@@ -24,9 +24,10 @@ func (c keyConstraint) addSQL() string {
 	return fmt.Sprintf("alter table public.%s add constraint %s %s not valid;", pgx.Identifier{c.Table}.Sanitize(), pgx.Identifier{c.Name}.Sanitize(), c.Definition)
 }
 
-// keyConstraintMigrations gives each table of the held list files of its own, so that no transaction holds one of these
-// tables while it waits for the next. A check locks the readers of its table out. A foreign key locks only writers out,
-// but those of issues too, so its file takes both tables first, in the order in which one write takes them.
+// keyConstraintMigrations gives each table of the held list a file of its own, which may wait for its one lock. A file
+// that locks more than one table takes them all at once and never waits: it would hold some of them while it waits for
+// the next, and a write that holds that one could need the first. A check locks the readers of its table out. A foreign
+// key locks only writers out, but those of issues too.
 func keyConstraintMigrations(classes RowSecurityList) ([]RowSecurityMigration, error) {
 	constraints, err := classes.keyConstraints()
 	if err != nil {
@@ -53,20 +54,27 @@ func keyConstraintMigrations(classes RowSecurityList) ([]RowSecurityMigration, e
 	}
 	var migrations []RowSecurityMigration
 	add := func(name, header, lock string, constraints ...keyConstraint) {
+		timeout := "500ms"
+		if lock == "" {
+			timeout = "3s"
+		}
 		var up strings.Builder
-		fmt.Fprintf(&up, "-- %s.up.sql\n--\n%sset local lock_timeout = '500ms';\n\n%s", name, header, lock)
+		fmt.Fprintf(&up, "-- %s.up.sql\n--\n%sset local lock_timeout = '%s';\n\n%s", name, header, timeout, lock)
 		for _, constraint := range constraints {
 			up.WriteString(constraint.addSQL() + "\n")
 		}
 		migrations = append(migrations, RowSecurityMigration{Name: name, Up: up.String()})
 	}
-	lockWithIssues := func(constraints ...keyConstraint) string {
-		tables := []string{"issues"}
+	tablesOf := func(constraints []keyConstraint) []string {
+		var tables []string
 		for _, constraint := range constraints {
 			tables = append(tables, constraint.Table)
 		}
+		return tables
+	}
+	lockAtOnce := func(mode string, tables []string) string {
 		slices.SortStableFunc(tables, func(a, b string) int { return cmp.Compare(classes[a].place(), classes[b].place()) })
-		return "lock table public." + strings.Join(slices.Compact(tables), ",\n    public.") + " in share row exclusive mode;\n\n"
+		return "lock table public." + strings.Join(slices.Compact(tables), ",\n    public.") + "\n    in " + mode + " mode nowait;\n\n"
 	}
 	for index, check := range checks {
 		add(fmt.Sprintf("202612291101%02d_row_security_key_check_%s", index+1, check.Table), fmt.Sprintf(`-- Adds the check that a row of %s has all of its keys. NOT VALID reads no stored row: the server
@@ -74,19 +82,21 @@ func keyConstraintMigrations(classes RowSecurityList) ([]RowSecurityMigration, e
 `, check.Table), "", check)
 	}
 	add("20261229110200_row_security_key_checks", `-- Adds to each other keyed table the check that a row has all of its keys. NOT VALID reads no stored row: the
--- server validates the checks once it runs. This takes the tables in the order in which one write takes them, and
--- none of them is one that long reads hold.
-`, "", otherChecks...)
+-- server validates the checks once it runs. This takes all of its locks at once and waits for none: where a table
+-- is held, the runner starts it again. None of the tables is one that long reads hold.
+`, lockAtOnce("access exclusive", tablesOf(otherChecks)), otherChecks...)
 	for index, key := range keys {
 		add(fmt.Sprintf("202612291103%02d_row_security_issue_project_%s", index+1, key.Table), fmt.Sprintf(`-- Adds the foreign key that holds the project that a row of %s copied to the project of its issue. NOT
 -- VALID reads no stored row: the server validates the key once it runs. Writers of both tables wait until the
--- commit, and readers do not. The tables are locked first, in the order in which one write takes them.
-`, key.Table), lockWithIssues(key), key)
+-- commit, and readers do not. This takes both locks at once and waits for neither: where a table is held, the
+-- runner starts it again.
+`, key.Table), lockAtOnce("share row exclusive", []string{"issues", key.Table}), key)
 	}
 	add("20261229110400_row_security_issue_projects", `-- Adds to each other table with an issue the foreign key that holds the copied project to the issue's. NOT VALID
 -- reads no stored row: the server validates the keys once it runs. Writers of these tables wait until the commit,
--- and readers do not. The tables are locked first, in the order in which one write takes them.
-`, lockWithIssues(otherKeys...), otherKeys...)
+-- and readers do not. This takes all of its locks at once and waits for none: where a table is held, the runner
+-- starts it again.
+`, lockAtOnce("share row exclusive", append([]string{"issues"}, tablesOf(otherKeys)...)), otherKeys...)
 	return migrations, nil
 }
 

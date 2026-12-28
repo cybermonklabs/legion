@@ -1,21 +1,20 @@
--- 20261229100005_drop_session_tables.up.sql
+-- 20261229100006_drop_session_tables.up.sql
 --
 -- Drops session_projects, session_projects_filled, session_reached_projects and
 -- route_roster_session_projects. The release before this one reads none of them: who may read a
--- session's conversation stands in agent_sessions. Only the triggers dropped here still write them, and
--- one that stayed would make the removal of a grant or a change of owner fail.
+-- session's conversation stands in agent_sessions. Only the roster's trigger, dropped here, still writes one
+-- of them.
 --
 -- It refuses where a kept pair is not in its session's row, and where the roster lists a project for a
 -- session, which no build ever stored. A pair written after 20261225202759_historical_session_restrictions
 -- does not count: it records only that a person lost access, which no rule reads.
 --
--- It takes project_access and route_roster first, in the order in which their writers do, and their
--- readers wait until the commit.
+-- It takes route_roster and the four tables at once and waits for none: where one is held, the runner starts
+-- it again. Readers of route_roster wait until the commit.
 set local lock_timeout = '500ms';
 
-lock table public.project_access, public.route_roster in access exclusive mode;
-lock table public.session_projects, public.session_projects_filled, public.session_reached_projects,
-    public.route_roster_session_projects in access exclusive mode;
+lock table public.route_roster, public.session_projects, public.session_projects_filled,
+    public.session_reached_projects, public.route_roster_session_projects in access exclusive mode nowait;
 
 do $$
 declare
@@ -44,12 +43,10 @@ begin
 end
 $$;
 
-drop trigger project_access_grant_removed_reached on public.project_access;
 drop trigger route_roster_session_projects_sync on public.route_roster;
 drop function public.record_project_made_private();
 drop function public.projects_session_projects_swept();
 drop function public.record_project_owner_changed();
-drop function public.record_project_grant_removed();
 drop function public.sync_route_roster_session_projects();
 drop table public.session_projects, public.session_projects_filled, public.session_reached_projects,
     public.route_roster_session_projects;

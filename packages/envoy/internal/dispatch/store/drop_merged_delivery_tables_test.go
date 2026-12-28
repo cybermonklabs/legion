@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -204,10 +205,12 @@ func TestARowOfPullRequestTextsKeepsItsTable(t *testing.T) {
 	changeRow(t, database, `delete from pull_request_heads where repo = 'acme/texts'`)
 }
 
-func TestTheDropOfTheMergedDeliveryTablesWaitsForAnOpenWriteAndHoldsTheNext(t *testing.T) {
+func TestTheDropOfTheMergedDeliveryTablesStandsBackFromAnOpenWrite(t *testing.T) {
 	t.Parallel()
 	database := openMergedDeliveryStore(t)
 	ctx := testwait.Context(t)
+	shipped := shippedMigrations(t)
+	drop := shipped[slices.IndexFunc(shipped, func(m pgmigrate.Migration) bool { return m.Version == dropMergedDeliveryTables })]
 	open, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -216,26 +219,19 @@ func TestTheDropOfTheMergedDeliveryTablesWaitsForAnOpenWriteAndHoldsTheNext(t *t
 	if _, err := open.Exec(ctx, `update merge_bot_marks set judgement = 20 where kind = 'judgement'`); err != nil {
 		t.Fatal(err)
 	}
-	migrated := make(chan error, 1)
-	go func() { migrated <- database.migrate(ctx, migrationsThrough(t, dropMergedDeliveryTables)) }()
-	waiting := func(statement string) {
-		t.Helper()
-		testwait.Eventually(t, statement+" to wait for a lock", func() bool {
-			var blocked bool
-			err := database.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity
-				where datname = current_database() and wait_event_type = 'Lock' and query like $1)`, "%"+statement+"%").Scan(&blocked)
-			return err == nil && blocked
-		})
+	_, err = database.Pool.Exec(ctx, "begin;\n"+drop.SQL+"\ncommit;", pgx.QueryExecModeSimpleProtocol)
+	var held *pgconn.PgError
+	if !errors.As(err, &held) || held.Code != pgerrcode.LockNotAvailable || !strings.HasPrefix(held.Message, "could not obtain lock") {
+		t.Fatalf("the migration beside an open write returned %v, want that it obtains no lock and does not wait for one", err)
 	}
-	waiting("20261229100000_drop_merged_delivery_tables")
 	if _, err := open.Exec(ctx, insertMergedStaging, mergedStagingStarted); err != nil {
-		t.Fatalf("a staging that starts beside the waiting migration: %v", err)
+		t.Fatalf("a staging that starts after the migration stood back: %v", err)
 	}
 	if err := open.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := testwait.Receive(t, "the migration", migrated); err != nil {
-		t.Fatalf("the migration beside an open write: %v", err)
+	if err := database.migrate(ctx, migrationsThrough(t, dropMergedDeliveryTables)); err != nil {
+		t.Fatalf("the migration once the write has ended: %v", err)
 	}
 	var judgement, stagings int
 	if err := database.Pool.QueryRow(ctx, `select (select judgement from merge_bot_marks where kind = 'judgement'), (select count(*) from merge_bot_stagings)`).Scan(&judgement, &stagings); err != nil || judgement != 20 || stagings != 2 {

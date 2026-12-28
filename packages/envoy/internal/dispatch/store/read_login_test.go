@@ -245,6 +245,37 @@ func TestTheReadLoginsRuleChangesNoTableForRequests(t *testing.T) {
 	}
 }
 
+// The deployment's grants Job finds the policies that hold the limited role by the role's name in their own text, so
+// a table whose policy asks for the role inside a function would pass that search as one that shows every row.
+func TestNoPolicyAsksForTheLimitedRoleThroughAFunction(t *testing.T) {
+	t.Parallel()
+	const throughAFunction = `with recursive functions as materialized (
+			select oid, proname, coalesce(pg_catalog.pg_get_function_sqlbody(oid), prosrc) as body
+			from pg_catalog.pg_proc where pronamespace = 'public'::regnamespace
+		), asking as (
+			select oid, proname from functions where body ~ 'dispatch_row_limited'
+			union
+			select caller.oid, caller.proname from asking join functions caller on caller.body ~ ('\m' || asking.proname || '\M')
+		)
+		select policy.polrelid::regclass::text || ' ' || policy.polname || ' ' || asking.proname
+		from pg_catalog.pg_policy policy
+		join pg_catalog.pg_depend named on named.classid = 'pg_catalog.pg_policy'::regclass and named.objid = policy.oid
+			and named.refclassid = 'pg_catalog.pg_proc'::regclass
+		join asking on asking.oid = named.refobjid
+		order by 1`
+	tx, err := openTestStore(t).Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	readerWantStrings(t, tx, throughAFunction, nil)
+	readerExec(t, tx, `create function public.limited_inner() returns boolean language sql stable
+			as $$ select pg_catalog.pg_has_role(current_user, 'dispatch_row_limited', 'USAGE') $$;
+		create function public.limited_outer() returns boolean language sql stable as $$ select public.limited_inner() $$;
+		create policy limited_control on public.projects as restrictive for select using ((select not public.limited_outer()))`)
+	readerWantStrings(t, tx, throughAFunction, []string{"projects limited_control limited_outer"})
+}
+
 func TestTheReadLoginAsksForEveryNodeThatARowNames(t *testing.T) {
 	t.Parallel()
 	named := regexp.MustCompile(`^p\.kind = case t\.(\w+) when 'lens_block' then 'block' else t\.\w+ end and p\.id = t\.(\w+)`)

@@ -12,7 +12,7 @@ import (
 
 const (
 	keepSessionRestrictions = 20261229100003
-	dropSessionTables       = 20261229100005
+	dropSessionTables       = 20261229100006
 )
 
 var oldSessionTables = []string{"route_roster_session_projects", "session_projects", "session_projects_filled", "session_reached_projects"}
