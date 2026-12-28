@@ -112,6 +112,7 @@ done
   trap '' HUP INT QUIT TERM
   while sleep 1 2>/dev/null >&2 && kill -0 "$server" 2>/dev/null; do
     used=$(du -sm -- "$memory" 2>/dev/null | cut -f 1) || true
+    if ((used > ${peak:-0})); then peak=$used; [[ -z $outputs ]] || printf 'peak %s MiB of %s reserved\n' "$peak" "$PG_SHM_MIB" >>"$outputs/shm-peak-$PORT.txt"; fi
     if ((used > 2 * PG_SHM_MIB)); then
       say "stopped: its files take $used MiB of $shm, over twice the $PG_SHM_MIB MiB that it reserved (shm_mib in bazel/postgres/defs.bzl)"
       kill -KILL "$server"
