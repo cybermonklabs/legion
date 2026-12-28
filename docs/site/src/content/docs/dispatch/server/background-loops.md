@@ -15,7 +15,7 @@ The horizon cannot use its fast path while the attempt holds that id; a baseline
 GitHub does not announce a webhook that failed or never arrived, so the delivery reconcile, the architecture import and the webhook redelivery sweep keep a timer.
 It does not announce its rate counters either, so the GitHub rate reading keeps one too.
 A failed rate reading in a counter's last minute schedules no further reading for that reset, because retries could keep asking GitHub until the reset.
-Every server with the App's private key takes its own rate readings without a lease, because each reading also reports the calls of that one process.
+Every server with the App's private key, but one that runs `rooms` alone, takes its own rate readings without a lease, because each reading also reports the calls of that one process.
 
 The delivery reconcile, architecture import and webhook redelivery sweep draw a new wait after each pass, so that the passes of two processes drift apart instead of starting together.
 The webhook redelivery sweep takes a lease so that several processes do not each spend the App's GitHub limit on the same listing.
@@ -42,7 +42,7 @@ At its start, a process moves the rows that wait in the outbox of the delivery c
 
 ## Embeddings and search
 
-With an embedder configured, Dispatch repairs the coverage of issues itself after a process registers.
+With an embedder configured, Dispatch repairs the coverage of issues itself after a `worker` process registers.
 A window row lost from a document, comment, message or ask comes back only once its owner is marked owed, as `rebuild-refs` marks comments, messages and asks at once, and documents as they are indexed again.
 A row with text to embed that died under the configured embedder needs a new text, or `dead = false` and `confirmed_failures = 0` set by hand.
 During a roll to another embedder, the vectors of the earlier one remain until no live process carries it.

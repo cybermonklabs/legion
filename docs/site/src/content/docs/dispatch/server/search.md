@@ -134,7 +134,7 @@ Otherwise a bad deployment name or credential could remove the only available ve
 Embedding repair keeps checking for other identities because a process with the earlier configuration can keep embedding during a roll, and the scan does not select its completed vectors.
 It also keeps recording issues' inputs, because until a run records an issue's new ones, later changes of its embeddings row can build and hash its text.
 Checking the recorded inputs of 335 issues with nothing to repair took about 5 ms on a test database, against 150 ms to hash every issue's text.
-An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a process with an embedder starts, and again after a failed one.
+An issue written with its embedding triggers disabled keeps its old embedding text until a title or spec write, or until a whole repair pass: one runs when a `worker` process with an embedder starts, and again after a failed one.
 Coverage repair runs separately from queue draining so a large repair does not stop the queue embedding rows already added.
 The queue's two loops each take a connection mark of their own (`poolguard.ForConcurrentRead`), because the pool refuses a second connection to a caller whose mark says that it holds one, and loops that shared a mark would refuse each other while either had a cursor open.
 
@@ -153,6 +153,7 @@ Index scans remain enabled because oldest-wait probes need the first matching in
 A queue must start after its process registers so processes starting with different embedders agree on one active identity rather than dropping each other's vectors.
 A process with a different identity can return keyword-only results without a degradation mark because search compares only vectors of its own identity.
 After an identity change, meaning search finds only text embedded under the new identity until the queue catches up, and a search at a past time never finds by meaning what was embedded again after that time; the absence of a degradation mark does not prove complete coverage.
+With the roles in processes of their own, nothing embeds from the stop of the last old `worker` process to that of the last old process: the work waits in the queue.
 
 A model change on Azure takes a new deployment name or endpoint host, since the embedder's identity names the host and the deployment, not the model behind them.
 Background embedding shares one token bucket across processes because a provider's quota belongs to the account or deployment, not one process; a call whose reservation fails goes out without it.

@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"time"
@@ -11,8 +12,11 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// SettlementResumeInterval is how often the server arms the settlements documents still owe that no
-// settlement committed.
+// SettlementResumeInterval is the default interval at which the server arms the settlements
+// documents still owe that no settlement committed. RunSettlementResumption uses it when neither
+// the service's resume period nor its interval is set. Either, which only a test sets (the
+// server's DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD, else DISPATCH_TEST_LEASE_INTERVAL), replaces the
+// ticker and lease period, not settlementResumeAge.
 const SettlementResumeInterval = time.Minute
 
 const settlementResumeAge = time.Minute
@@ -21,8 +25,8 @@ const settlementResumeBatch = 50
 
 const settlementResumptionLease = "settlement-resumption"
 
-func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases) {
-	period := s.resumePeriod
+func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Leases, interval time.Duration) {
+	period := cmp.Or(s.resumePeriod, interval)
 	if period <= 0 {
 		period = SettlementResumeInterval
 	}
