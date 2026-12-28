@@ -398,3 +398,97 @@ func TestARetryKeepsTheCopyOfTheEditThatAddedTheMention(t *testing.T) {
 		})
 	}
 }
+
+// TestAFormerHoldersCopyDoesNotWaitForARetryThatCannotGetThrough: attempt 1 names the role's former
+// holder and failed for the moment, and the Retry's attempt cannot reach the new one. The relay
+// sends attempt 1 no more while the Retry is pending, so the former holder's copy goes out rather
+// than wait for it, under its event's own key.
+func TestAFormerHoldersCopyDoesNotWaitForARetryThatCannotGetThrough(t *testing.T) {
+	t.Parallel()
+	const role, former, holder = "r-moved", "s-former-holder", "s-new-holder"
+	const target = "role:" + role
+	listener := newStandInListener(t, map[string]string{former: answersOutage, holder: answersOutage}, map[string]string{role: former})
+	rig := newRelayRig(t, listener)
+	claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: former})
+	timers := clocktest.New(time.Time{})
+	_, atRest := rig.runRelay(t, timers)
+	comment := rig.mention(t, "Whoever holds r-moved, a word.", nil, target)
+	first := requireCommittedIntents(t, rig.database, comment, 1)[0]
+	created := eventOfPost(t, rig.database, "comment.created", comment)
+	awaitFailedTry(t, rig.database, first.ID, 1)
+	atRest("the former holder resting with attempt 1 backed off")
+	listener.moveRole(role, holder)
+	retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+comment+"/deliveries",
+		map[string]any{"delivery": "steer", "target": target})
+	if attempt := createdAttempt(t, "the mention's Retry", retried); attempt != 2 {
+		t.Fatalf("the Retry opened attempt %d, want 2 beside attempt 1", attempt)
+	}
+	second := intentsOfPost(t, rig.database, comment)[1]
+	awaitFailedTry(t, rig.database, second.ID, 1)
+	if session := commentAttemptSession(t, rig.database, comment, target, 2); session == nil || *session != holder {
+		t.Fatalf("attempt 2 names the session %v, want %s, which holds the role", session, holder)
+	}
+
+	awaitFiring(t, timers, "the comment's event published", func() bool {
+		return publishedAt(t, rig.database, created) != nil
+	})
+
+	for _, intent := range []string{first.ID, second.ID} {
+		if waiting := intentByID(t, rig.database, intent); waiting.State != model.IntentPending {
+			t.Errorf("the intent %+v settled, want both attempts pending while neither session can be reached", waiting)
+		}
+	}
+	if copies := countOfCopies(listener.lanes.of(former), envelopeKey(created)); copies != 1 {
+		t.Errorf("%s's subject holds %d copies of the comment's event (%+v), want 1", former, copies, listener.lanes.of(former))
+	}
+}
+
+// TestACommentsCopyDoesNotWaitForTheMentionItsEditAdded: an edit adds a mention of a role, a Retry
+// of it failed at the holder of that time, and the issue's claimant holds the role now. The relay
+// sends attempt 1 only with the edit's event, which comes after the comment's on the claimant's
+// chain, so the comment's copy goes out first and the mention follows it.
+func TestACommentsCopyDoesNotWaitForTheMentionItsEditAdded(t *testing.T) {
+	t.Parallel()
+	const role, claimant, former, named = "r-added", "s-claimant", "s-former-holder", "s-named"
+	const target = "role:" + role
+	listener := newStandInListener(t, map[string]string{claimant: answersStored, former: answersStored, named: answersStored},
+		map[string]string{role: claimant})
+	rig := newRelayRig(t, listener)
+	claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: claimant})
+	comment := rig.mention(t, "Please look.", nil, "session:"+named)
+	created := eventOfPost(t, rig.database, "comment.created", comment)
+	if edited := dispatchAs(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+comment,
+		map[string]any{"body": "Please look, [reviewer](dispatch://role/" + role + ")."}); edited.Code != http.StatusOK {
+		t.Fatalf("edit the comment: status=%d body=%s", edited.Code, edited.Body.String())
+	}
+	first := requireCommittedIntents(t, rig.database, comment, 2)[1]
+	retried := dispatchAs(t, rig.handler, http.MethodPost, "/api/v1/comments/"+comment+"/deliveries",
+		map[string]any{"delivery": "steer", "target": target})
+	if attempt := createdAttempt(t, "the mention's Retry", retried); attempt != 2 {
+		t.Fatalf("the Retry opened attempt %d, want 2 beside attempt 1", attempt)
+	}
+	second := intentsOfPost(t, rig.database, comment)[2]
+	if *first.EventID == created || *second.EventID != created {
+		t.Fatalf("attempt 1 is on event %d and the Retry on %d, want the edit's and the comment's, %d", *first.EventID, *second.EventID, created)
+	}
+	execOne(t, rig, "leave the Retry failed at the former holder",
+		`update comment_deliveries set state = 'failed', session_id = $3 where comment_id = $1 and target = $2 and attempt = 2`, comment, target, former)
+	execOne(t, rig, "leave its intent so", `update delivery_intents set state = 'failed', settled_at = now() where id = $1`, second.ID)
+
+	timers := clocktest.New(time.Time{})
+	rig.runRelay(t, timers)
+	awaitFiring(t, timers, "both events published", func() bool {
+		return publishedAt(t, rig.database, created) != nil && publishedAt(t, rig.database, *first.EventID) != nil
+	})
+
+	if settled := awaitIntentSettled(t, rig.database, first.ID); settled.State != model.IntentSent {
+		t.Errorf("the mention's intent settled as %+v, want sent", settled)
+	}
+	lane := listener.lanes.of(claimant)
+	if comments, mentions := countOfCopies(lane, envelopeKey(created)), countOfCopies(lane, sendOf(first.DedupeID)); comments != 1 || mentions != 1 {
+		t.Fatalf("the claimant's subject holds %d copies of the comment and %d of its mention, want 1 of each (%+v)", comments, mentions, lane)
+	}
+	if indexOf(lane, envelopeKey(created)) > indexOf(lane, sendOf(first.DedupeID)) {
+		t.Errorf("the mention came before the comment's copy (%+v)", lane)
+	}
+}

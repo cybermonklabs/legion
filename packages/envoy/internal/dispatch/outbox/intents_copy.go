@@ -30,14 +30,14 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // names no session: the listener keeps it for the role's next holder, so it reached nobody yet.
 //   - if any attempt of one of them ended sent or queued naming sessionID, returns skip = true
 //     (the session already got the comment through the mention);
-//   - if one of them is still pending for sessionID - an attempt naming it, or an unpinned
-//     attempt of a role target this session may hold (copyWaitsForIntentAttempt) - returns
-//     errIntentCopyWaits, so the copy waits for the mention's outcome rather than going under
-//     the event's own key;
-//   - if the newest attempt of the event's own (ofEventSQL) it read of one of them ended failed -
-//     one naming sessionID, one of a session:<sessionID> target, or one of a role that names no
-//     session - returns dedupeKey = contracts.AgentSendDedupeKey(sessionID, mentionKey) so a host
-//     that already holds the mention drops the copy;
+//   - if one of them is still pending for sessionID and the relay's to send before this copy
+//     (copyWaitsForIntentAttempt) - an attempt naming it, or an unpinned attempt of a role target
+//     this session may hold - returns errIntentCopyWaits, so the copy waits for the mention's
+//     outcome rather than going under the event's own key;
+//   - if, of the attempts it read that are of this event (ofEventSQL), the newest for one of those
+//     mentions failed - one naming sessionID, one of a session:<sessionID> target, or one of a role
+//     that names no session - returns dedupeKey = contracts.AgentSendDedupeKey(sessionID,
+//     mentionKey), so a host that already holds the mention drops the copy;
 //   - otherwise returns skip = false, dedupeKey = "" (the copy goes under the event's own key).
 //
 // A copy no mention of the event can name reads nothing at all (intentCopyTargets): the read
@@ -61,7 +61,8 @@ func decidePostIntentCopy(
 			       `+intentAttemptStateSQL+`,
 			       d.session_id is null and d.target like 'role:%',
 			       `+model.MentionAbandonedSQL("d")+`,
-			       `+ofEventSQL("$4")+`
+			       `+ofEventSQL("$4")+`,
+			       `+model.MentionAttemptStandsSQL("d")+`
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			left join `+attemptIntentSQL+`
@@ -78,7 +79,7 @@ func decidePostIntentCopy(
 		}
 		attempts, qErr = pgx.CollectRows(rows, func(row pgx.CollectableRow) (intentCopyAttempt, error) {
 			var read intentCopyAttempt
-			return read, row.Scan(&read.target, &read.mode, &read.attempt, &read.dedupeID, &read.state, &read.unpinnedRole, &read.abandoned, &read.ofEvent)
+			return read, row.Scan(&read.target, &read.mode, &read.attempt, &read.dedupeID, &read.state, &read.unpinnedRole, &read.abandoned, &read.ofEvent, &read.stands)
 		})
 		return qErr
 	}); err != nil {
@@ -137,10 +138,10 @@ var intentAttemptStateSQL = `case when d.state = 'pending' and ` + model.Mention
 
 // ofEventSQL is whether the attempt whose intent is joined as i (attemptIntentSQL) is of the event
 // whose id is param, the one event whose copies may go under that attempt's key while it has not
-// delivered. A Retry's attempt is of the comment's own event and an edit's of the edit's, so two
-// events can carry one mention, and a host that read both copies under one key would drop the
-// second, whose text is another. An attempt that records no event counts as the copy's: an older
-// build recorded none, and keyed the copies of the comment's own event alone.
+// delivered. A Retry's attempt is of the comment's own event, where it has one, and an edit's of
+// the edit's, so two events can carry one mention, and a host that read both copies under one key
+// would drop the second, whose text is another. An attempt that records no event counts as the
+// copy's: an older build recorded none, and keyed the copies of the comment's own event alone.
 func ofEventSQL(param string) string { return `coalesce(i.event_id = ` + param + `, true)` }
 
 const attemptIntentSQL = `delivery_intents i on i.post_kind = 'comment' and i.post_id = d.comment_id
@@ -150,13 +151,15 @@ const attemptIntentSQL = `delivery_intents i on i.post_kind = 'comment' and i.po
 // and the key its sends go under (mentionAttempt), the attempt's state, whether it is an attempt
 // of a role target that names no session yet, whether it reads abandoned
 // (model.MentionAbandonedSQL), which bounds the wait on one whose role the batch cannot resolve,
-// and whether it is of the copy's event (ofEventSQL).
+// whether it is of the copy's event (ofEventSQL), and whether no later attempt stands in its place
+// (model.MentionAttemptStandsSQL).
 type intentCopyAttempt struct {
 	mentionAttempt
 	state        string
 	unpinnedRole bool
 	abandoned    bool
 	ofEvent      bool
+	stands       bool
 }
 
 // intentCopyTargets are the targets among targets whose attempts can name sessionID: the
@@ -178,6 +181,11 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 // read (D4). An attempt that names sessionID, or whose target is session:<sessionID>, is the
 // mention on its way to it, and the copy waits for its outcome.
 //
+// It waits for no attempt that the relay sends only once this copy is out of the way. The relay
+// leaves an attempt alone while a later one is pending, for as long as that one's session cannot be
+// reached. And it sends attempt 1 with its own event, which can be a later one on this session's
+// chain: an edit's, where the edit added the mention and a Retry put it on the comment's event too.
+//
 // An attempt of a role target that names no session yet is on its way to that role's holder
 // alone, which the batch resolves here (resolveRole, the claim store the outbox reads, not the
 // listener the relay resolves through): only the holder's copy waits for it. Were every session's
@@ -193,6 +201,9 @@ func intentCopyTargets(sessionID string, targets []string) []string {
 func copyWaitsForIntentAttempt(
 	ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string,
 ) bool {
+	if !read.stands || (read.attempt == 1 && !read.ofEvent) {
+		return false
+	}
 	if !read.unpinnedRole {
 		return true
 	}
@@ -211,7 +222,7 @@ func copyWaitsForIntentAttempt(
 // copy bound for no session at all - a topic - is sent under the event's own key.
 func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendState, error) {
 	if forward := send.dest.forward; forward != nil && forward.keptFor != "" {
-		skip, keys, err := decideKeptIntentCopy(ctx, deps, send.dest.postIntentComment, send.dest.postIntentEvent, forward.keptFor, send.dest.postIntentTargets)
+		skip, keys, err := decideKeptIntentCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, forward.keptFor, send.dest.postIntentTargets)
 		switch {
 		case err != nil:
 			return unsent, err
@@ -232,7 +243,7 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 		send.intentDecided = true
 		return unsent, nil
 	}
-	skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, send.dest.postIntentEvent, sessionID, send.dest.postIntentTargets)
+	skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, sessionID, send.dest.postIntentTargets)
 	switch {
 	case errors.Is(err, errIntentCopyWaits):
 		return waiting, nil

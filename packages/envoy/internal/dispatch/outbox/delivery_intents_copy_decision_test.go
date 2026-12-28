@@ -166,7 +166,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 			if route.forward.keptFor != role {
 				t.Fatalf("the route's forward for an unclaimed role keeps for %q, want %q", route.forward.keptFor, role)
 			}
-			send := &chainSend{dest: *route}
+			send := &chainSend{event: batched, dest: *route}
 			state, err := decideIntentCopy(ctx, deps, send)
 			if err != nil {
 				t.Fatalf("decide the route's copy: %v", err)
@@ -236,6 +236,20 @@ func TestACopyGoesOutWhileARoleMentionTheSessionDoesNotHoldIsStillPending(t *tes
 	if session := commentAttemptSession(t, rig.database, comment, "role:"+role, 1); session != nil {
 		t.Fatalf("the role mention's attempt names the session %q, want none: this test reads the copy decision made "+
 			"while an attempt of a role names no session", *session)
+	}
+}
+
+// A role mention whose attempt names no session yet is on its way to the role's holder, so the
+// holder's copy waits for it.
+func TestTheRoleHoldersCopyWaitsForAMentionThatNamesNoSessionYet(t *testing.T) {
+	t.Parallel()
+	const role, holder = "d4-reviewer", "s-d4-role-holder"
+	const target = "role:" + role
+	rig := newRelayRig(t, newStandInListener(t, map[string]string{holder: answersStored}, map[string]string{role: holder}))
+	comment := rig.mention(t, "the reviewer, please read the order.", nil, target)
+	created := eventOfPost(t, rig.database, "comment.created", comment)
+	if skip, key, err := decidePostIntentCopy(t.Context(), rig.deps(t), comment, created, holder, []string{target}); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
+		t.Fatalf("the holder's copy is decided skip=%v key=%q err=%v, want it to wait for the mention", skip, key, err)
 	}
 }
 
@@ -319,15 +333,6 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 		t.Helper()
 		return decidePostIntentCopy(t.Context(), rig.deps(t), comment, eventOfPost(t, rig.database, "comment.created", comment), holder, []string{target})
 	}
-	t.Run("the only attempt is on its way to the role's holder", func(t *testing.T) {
-		t.Parallel()
-		listener := newStandInListener(t, map[string]string{holder: answersStored}, map[string]string{role: holder})
-		rig := newRelayRig(t, listener)
-		comment := rig.mention(t, "the reviewer, please read the order.", nil, target)
-		if skip, key, err := decide(t, rig, comment); skip || key != "" || !errors.Is(err, errIntentCopyWaits) {
-			t.Fatalf("the holder's copy is decided skip=%v key=%q err=%v, want it to wait for the mention", skip, key, err)
-		}
-	})
 	for _, older := range []string{model.DeliveryStatePending, model.DeliveryStateFailed} {
 		t.Run("an older attempt reads "+older, func(t *testing.T) {
 			t.Parallel()

@@ -1294,12 +1294,11 @@ type destinations struct {
 	// non-intent copies of the comment go on their chain behind the intent and decide
 	// skip/dedupeKey in sendChains. intentTargets are the targets of those intents - the
 	// mentions this event carries - which that decision reads the attempts of, and no other
-	// mention of the comment (decidePostIntentCopy). commentID is the id of the event's comment and
-	// eventID the event's, for a comment event that names a mention.
+	// mention of the comment (decidePostIntentCopy). commentID is the id of the event's comment,
+	// for a comment event that names a mention.
 	hasIntents    bool
 	intentTargets []string
 	commentID     string
-	eventID       int64
 	// followers are the sessions the comment's thread reaches because they follow it, whose
 	// copies say so (destination.followsThread).
 	followers map[string]bool
@@ -1311,7 +1310,6 @@ type destinations struct {
 func (d *destinations) markPostIntentCopy(dest *destination) {
 	if d.hasIntents && d.commentID != "" {
 		dest.postIntentComment = d.commentID
-		dest.postIntentEvent = d.eventID
 		dest.postIntentTargets = d.intentTargets
 	}
 }
@@ -1521,7 +1519,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	}
 	if (event.Type == "comment.created" || (event.Type == "comment.edited" && d.hasIntents)) && payloadHasMentions(event.Payload) {
 		commentID := payloadString(event.Payload, "id")
-		d.commentID, d.eventID = commentID, event.ID
+		d.commentID = commentID
 		if !d.hasIntents {
 			if d.mentions, err = look.mentionDeliveries(commentID); err != nil {
 				return d, err
