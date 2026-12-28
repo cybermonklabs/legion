@@ -152,7 +152,7 @@ func Run(ctx context.Context, cfg Config) error {
 	// refreshes; it is stopped and waited for when Run returns.
 	if cfg.Pool {
 		poolCtx, stopPool := context.WithCancel(ctx)
-		workspace, served, err := servePool(poolCtx, cfg, address, pids)
+		workspace, served, err := servePool(poolCtx, cfg, address, dial, pids)
 		defer func() {
 			stopPool()
 			if served != nil {
