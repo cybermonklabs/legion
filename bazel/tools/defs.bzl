@@ -134,6 +134,7 @@ TOOLS = {
     "go_sdk": struct(path = ["//bazel/tools:go"]),
     "gofmt": struct(path = ["//bazel/tools:gofmt"]),
     "go_licenses": struct(files = {"GO_LICENSES": "//bazel/tools:go-licenses"}),
+    "golangci_lint": struct(path = ["//bazel/tools:golangci_lint"]),
     "helm": struct(path = ["//bazel/tools:helm"]),
     "jj": struct(path = ["//bazel/tools:jj"]),
     "jq": struct(path = ["//bazel/tools:jq"]),
