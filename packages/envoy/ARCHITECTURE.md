@@ -207,7 +207,7 @@ The three share one module, which pins their dependency versions, and one image;
   A new claim wakes that project's pending feeds; the outbox's ordinary retries still run if the claim wake is missed.
   An unread takeover copy that the listener reports expired waits in Dispatch under its takeover key, not a second expiring keep.
 
-- Dispatch interprets the daemon's queued notices at a dedicated authenticated route, using the same source-party recognizer the daemon's public body bridge exposes for acceptance.
+- Dispatch interprets the daemon's queued notices at a dedicated authenticated route, using the same source-party recognizer that the public `dispatchbody` package exposes to the daemon for acceptance.
   Raw input meets ordinary item and canonical request bounds before the receiver adds escapes and an optional bounded artifact-refusal sentence.
   Generated source uses the ordinary comment transaction and is checked for delivering parties and decision blocks before any write.
   The escapes and the refusal sentence come after the raw text is checked, so a stored notice can exceed the ordinary block count and block size, and no reader of a stored comment may rest on either.
