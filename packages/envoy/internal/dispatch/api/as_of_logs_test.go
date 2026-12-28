@@ -178,20 +178,19 @@ func TestAPastTimeEventLogPageStopsAtTheCut(t *testing.T) {
 	settleServed(t, served)
 
 	ctx := t.Context()
+	present := documentRead(t, handler, "/api/v1/events/log?after=0")
+	if present.status != http.StatusOK {
+		t.Fatalf("GET /api/v1/events/log at the present: status=%d body=%s", present.status, abbreviateAnswer(present.body))
+	}
+	var logged []model.Event
+	if err := json.Unmarshal(present.body, &logged); err != nil {
+		t.Fatalf("decode the present log: %v: %s", err, abbreviateAnswer(present.body))
+	}
 	var atTheCut []int64
-	rows, err := database.Pool.Query(ctx, `select id from events where created_at <= $1 order by id`, cut.Time())
-	if err != nil {
-		t.Fatalf("read the events at the cut: %v", err)
-	}
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			t.Fatalf("read the events at the cut: %v", err)
+	for _, event := range logged {
+		if !event.CreatedAt.After(cut.Time()) {
+			atTheCut = append(atTheCut, event.ID)
 		}
-		atTheCut = append(atTheCut, id)
-	}
-	if rows.Close(); rows.Err() != nil {
-		t.Fatalf("read the events at the cut: %v", rows.Err())
 	}
 	var later int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from events where created_at > $1`, cut.Time()).Scan(&later); err != nil || later == 0 || len(atTheCut) < 3 {
@@ -216,7 +215,7 @@ func TestAPastTimeEventLogPageStopsAtTheCut(t *testing.T) {
 		after = ids[len(ids)-1]
 	}
 	if !slices.Equal(paged, atTheCut) {
-		t.Errorf("the pages of the log as of the cut hold the events %v, want the events at the cut, %v", paged, atTheCut)
+		t.Errorf("the pages of the log as of the cut hold the events %v, want the present log's events at or before the cut, %v", paged, atTheCut)
 	}
 	beyond := "/api/v1/events/log?after=" + strconv.FormatInt(newest, 10)
 	if ids := loggedEventIDs(t, documentRead(t, handler, beyond).body); len(ids) == 0 {
