@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/dispatch/api/references_budget.go
++++ b/packages/envoy/internal/dispatch/api/references_budget.go
+@@ -23,6 +23,7 @@
+ }
+ 
+ func (s *server) inClosureRead(ctx context.Context, who model.Actor, issueKey string) (refs.References, error) {
++	who, ctx = model.ServerReader, store.WithSystemWork(ctx)
+ 	bound := s.referencesClosureAllowance()
+ 	started := s.clock().Now()
+ 	ctx, cancel := s.clock().WithTimeout(ctx, bound+time.Second)

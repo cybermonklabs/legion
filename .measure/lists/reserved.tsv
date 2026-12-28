@@ -1,0 +1,2 @@
+./internal/dispatch/refs	TestEveryNodeKindAnswersAVisibilityPredicate	10m
+./internal/dispatch/api	TestEachReferencesAnswerIsItsAnswerWithoutTheItemsAnotherReserved	15m

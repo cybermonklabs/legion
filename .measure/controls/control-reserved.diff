@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/refs/visibility.go
++++ b/packages/envoy/internal/dispatch/refs/visibility.go
+@@ -707,7 +707,7 @@
+ // person, with no read of the table to find it. authorIs is the comparison of the row's author with the acting
+ // credential that its kind states. Row security on graph_nodes decides which rows a request holds at all.
+ func visibleHeldRow(alias, authorIs string) string {
+-	return `(` + alias + `.visibility <> '` + graphstore.VisibilityAuthor + `' or ` + authorIs + `)`
++	return `(` + alias + `.visibility <> '` + graphstore.VisibilityAuthor + `' or true or ` + authorIs + `)`
+ }
+ 
+ func visibleWhere(kindExpr, address, authorIs string) string {
