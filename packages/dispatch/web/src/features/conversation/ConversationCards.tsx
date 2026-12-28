@@ -267,9 +267,11 @@ function CommentDeliveryList({
                 capabilities={capabilities}
                 onRetry={(mode) => onRetry({ ...delivery, delivery: mode }, recipient)}
                 retrying={retrying}
+                state={delivery.state}
                 targetName={recipient}
                 used={delivery.delivery}
                 variant="link"
+                withdrawn={withdrawn}
               />
             )}
             {canRetry ? null : (

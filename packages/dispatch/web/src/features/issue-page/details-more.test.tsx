@@ -1817,7 +1817,7 @@ test("the facts of a comment say what each mention's Retry is and offer its othe
       [],
       [CONTROL_LABELS.retry, "Use Aside instead", "Use Send instead"],
       ["Use Aside instead", "Use BTW instead"],
-      ["Use Aside instead", "Use Send instead"],
+      ["Send again as Aside", "Send again"],
     ]);
     expect(rows()[1]?.text).toContain(`${RECEIPT_TIMEOUT_CAUSE} ${retryGuidance}`);
 
