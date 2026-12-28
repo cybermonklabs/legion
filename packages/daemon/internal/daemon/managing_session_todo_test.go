@@ -46,9 +46,6 @@ func decodedChildMove(t *testing.T, actor map[string]any, status, statusRole str
 func runningChild(t *testing.T, taskSync bool) *childArchitectRig {
 	t.Helper()
 	rig := newChildArchitectRig(t)
-	if taskSync {
-		rig.handlers[1].(*workflow.Engine).UseTaskSynchronize()
-	}
 	rig.written("release", childAt("todo", 2))
 	rig.drain()
 	if got := readIssue(t, rig.pool, doorChild); got == nil || !record.InWorkflow(*got) {

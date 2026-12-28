@@ -24,9 +24,6 @@ func doneChildTodoBy(by string, seq int64) intake.DispatchIssue {
 func sessionTodoRig(t *testing.T, taskSync bool, at phase.Phase, status string) *waitRig {
 	t.Helper()
 	rig := newWaitRig(t, "")
-	if taskSync {
-		rig.engine.UseTaskSynchronize()
-	}
 	rig.seedRoot(phase.Implementing, "in_progress")
 	rig.seedChild(waitChild, at, status)
 	seedArchitectClaim(t, rig.pool, waitRoot)
@@ -85,9 +82,6 @@ func TestATreeArchitectSessionsStatusThatNeedsNoReentryIsKept(t *testing.T) {
 			t.Run(sessionTodoRoutes[taskSync]+"/"+tc.name, func(t *testing.T) {
 				t.Parallel()
 				rig := newWaitRig(t, "")
-				if taskSync {
-					rig.engine.UseTaskSynchronize()
-				}
 				if tc.key == waitRoot {
 					rig.seedRoot(tc.at, tc.status)
 				} else {

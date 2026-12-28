@@ -47,7 +47,6 @@ func TestANativeStopNoticeReadAgainWakesNoOtherIssue(t *testing.T) {
 	}
 	worker := func() *taskIssueQueue {
 		engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-		engine.UseTaskSynchronize()
 		queue := nativeStopQueue(t, pool, records, board, engine)
 		queue.client = perIssueSnapshots{board: board}
 		return queue

@@ -167,7 +167,6 @@ func newOperatorParkRig(t *testing.T) *operatorParkRig {
 	w.dispatch = board
 	handlers := admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
 	w.handlers = handlers
-	w.engine.UseTaskSynchronize()
 	snaps := &heldChildSnapshots{snapshot: dispatch.WorkflowSnapshot{Issue: writeRoot, Project: "CAPTURE", Open: true, Labeled: true,
 		Status: "in_progress", Revision: 1}}
 	queue, err := newTaskIssueQueue(w, snaps, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })

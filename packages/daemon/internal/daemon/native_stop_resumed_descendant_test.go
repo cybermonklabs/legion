@@ -100,7 +100,6 @@ func TestAStopWalkLeavesADescendantOnItsOwnProvenRunToItsOwnNotice(t *testing.T)
 					},
 				}
 				engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-				engine.UseTaskSynchronize()
 				queue := nativeStopQueue(t, pool, records, board, engine)
 				queue.client = perIssueSnapshots{board: board}
 				frozen := time.Date(2026, 12, 28, 9, 0, 0, 0, time.UTC)

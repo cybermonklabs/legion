@@ -38,7 +38,6 @@ func TestAStopWalkJudgesAnIntermediateByTheNewerMirrorAlone(t *testing.T) {
 			ctx := context.Background()
 			pool := migratedPool(t)
 			engine := readsAfter(3 * time.Minute)
-			engine.UseTaskSynchronize()
 			records := record.NewStore()
 			rootIssue := liveRootOf(t, pool, root, 0)
 			seedAt(t, pool, record.Issue{Key: middle, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",

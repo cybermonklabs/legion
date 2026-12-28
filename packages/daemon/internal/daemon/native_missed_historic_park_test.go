@@ -111,7 +111,6 @@ func TestAControllersParkTheWorkerMissedIsTakenWhileDispatchShowsTheRootBackAtWo
 				t.Fatalf("premise: Dispatch's row %+v and the workflow snapshot %+v disagree", board.row, snapshot)
 			}
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-			engine.UseTaskSynchronize()
 			queue := nativeStopQueue(t, pool, records, board, engine)
 			queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
 			before := ends()
