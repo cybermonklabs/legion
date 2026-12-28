@@ -1,7 +1,12 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
+	"maps"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,9 +18,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func TestLiveEventReplayByteBoundMeasuresOnlyReadersVisibleEvents(t *testing.T) {
@@ -649,70 +657,273 @@ func TestLiveDeliveryLogHeadUsesReadersVisibleChangesAcrossDeliveryAndLegionView
 	})
 }
 
+// hiddenRowsChange names the values that a reader inside the hidden project reads otherwise, so that an equal answer
+// for the outsider is not one of a value that the hidden rows never touch.
+var hiddenRowsChange = []string{
+	"the start of a replay", "the issues whose role nobody holds", "the route of an issue", "the claim of an issue", "Legion's blocked issues",
+	"timeline.position", "timeline.prs", "timeline.session_groups", "timeline.freshness", "timeline.measures",
+	"measures.position", "measures.measures", "measures.unowned_p0", "pipeline.position", "pipeline.pr_checks",
+	"legion.header", "legion.columns", "legion_issue.state", "legion_issue.read",
+	"the recipients of a write", "the badge of a push",
+}
+
 func TestOutsiderMatchesNoPrivateDatabaseOnDeliveryCountsAndLogHead(t *testing.T) {
 	t.Parallel()
+	const insider, outsider = "alice", "bob"
 	t0 := noonToday()
-	stampedAt := t0.Add(-30 * time.Minute).Truncate(time.Microsecond)
+	hidden := readBesideHiddenRows(t, t0, true, outsider, insider)
+	clean := readBesideHiddenRows(t, t0, false, outsider)
+	for _, value := range slices.Sorted(maps.Keys(clean[outsider])) {
+		if got, want := hidden[outsider][value], clean[outsider][value]; got != want {
+			t.Errorf("%s of the outsider differs:\nwith the hidden rows:    %s\nwithout the hidden rows: %s", value, got, want)
+		}
+	}
+	for value := range hidden[outsider] {
+		if _, held := clean[outsider][value]; !held {
+			t.Errorf("the outsider reads %s only beside the hidden rows: %s", value, hidden[outsider][value])
+		}
+	}
+	for _, value := range hiddenRowsChange {
+		if got, held := hidden[insider][value]; !held || got == hidden[outsider][value] {
+			t.Errorf("%s is the same inside the hidden project (read: %t), so the hidden rows do not test it: %s", value, held, got)
+		}
+	}
+}
 
-	runOn := func(t *testing.T, withHidden bool) (seq string, changedAt *time.Time, unfetchable int) {
+// readBesideHiddenRows answers what each login reads of a database whose visible rows are always the same. The hidden
+// rows come after them, so that both logs give the visible ones the same positions.
+func readBesideHiddenRows(t *testing.T, t0 time.Time, withHidden bool, logins ...string) map[string]map[string]string {
+	t.Helper()
+	const openAgent, vaultAgent, silentAgent, heldRole = "session-of-open", "session-of-the-vault", "session-of-the-vault-long-silent", "reviewer"
+	agents := map[string][]string{openAgent: {}}
+	if withHidden {
+		agents[vaultAgent], agents[silentAgent] = []string{heldRole}, []string{}
+	}
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		row := func(id string) map[string]any {
+			state, lastSeen := "live", t0
+			if id == silentAgent {
+				state, lastSeen = "unresponsive", t0.Add(-48*time.Hour)
+			}
+			return map[string]any{"session_id": id, "title": "An agent", "state": state, "last_seen": lastSeen.UnixMilli(),
+				"roles": agents[id], "capabilities": []string{"btw", "steer"}, "topics": []string{"notifications.dispatch.issue.OPEN.>"}, "updated_at": t0.UnixMilli()}
+		}
+		role, ofRole := strings.CutPrefix(r.URL.Path, "/v1/roles/")
+		id, ofAgent := strings.CutPrefix(r.URL.Path, "/v1/registry/")
+		switch {
+		case r.URL.Path == "/v1/sessions" || r.URL.Path == "/v1/interests/":
+			rows := []map[string]any{}
+			for id := range agents {
+				rows = append(rows, row(id))
+			}
+			WriteJSON(w, http.StatusOK, rows)
+		case ofAgent && agents[id] != nil:
+			WriteJSON(w, http.StatusOK, row(id))
+		case ofRole && withHidden && role == heldRole:
+			WriteJSON(w, http.StatusOK, listenerwire.RoleHolder{Role: role, Holder: vaultAgent, HolderState: "live"})
+		case ofRole:
+			WriteJSON(w, http.StatusNotFound, listenerwire.RoleRefusal{Error: "no holder for role " + role, Reason: "unclaimed"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	testcleanup.Add(t, listener.Close)
+	database := storetest.Open(t)
+	seedPeople(t, database, "alice", "bob")
+	clock := clocktest.New(t0)
+	rig := newLiveSocketRig(t, testServerOptions{
+		store: database, envoyURL: listener.URL, clock: clock, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
+	}, nil)
+	rig.served.rosters.ttl = 0
+	rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: database}, ids)
+	}
+	rig.hubOnClock(clock)
+
+	create := func(fields map[string]any) string {
 		t.Helper()
-		database := storetest.Open(t)
-		seedPeople(t, database, "alice", "bob")
-		clock := clocktest.New(t0)
-		rig := newLiveSocketRig(t, testServerOptions{
-			store: database, clock: clock, liveSocketPingClock: clocktest.Held(), liveSocketClock: clocktest.Held(),
-		}, nil)
-		rig.hubOnClock(clock)
-		public := createPlainIssue(t, rig.handler, "OPEN")
-		var hidden string
-		if withHidden {
-			hidden = createPlainIssue(t, rig.handler, "VAULT")
-			hideSocketProject(t, rig)
+		return requireCreatedIssue(t, dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", fields, "alice")).Key
+	}
+	use := func(session, project string) {
+		t.Helper()
+		if _, err := store.RecordSessionUse(t.Context(), database.Pool, store.SessionUse{Session: session, Person: "alice", Project: project, Broker: true}); err != nil {
+			t.Fatalf("record the use of %s: %v", session, err)
 		}
-		seedHubSettings(t, database)
+	}
+	mergedPR := func(number int, issue string, unfetchable bool, sessions ...string) {
+		t.Helper()
+		pr := hubPR(number, t0.Add(-3*time.Hour))
+		pr.IssueKey, pr.Partial, pr.Sessions = &issue, unfetchable, sessions
+		upsertPR(t, database, pr)
+		if unfetchable {
+			if err := delivery.MarkPullRequestUnfetchable(t.Context(), database.Pool, pr.Repo, pr.Number, "gone"); err != nil {
+				t.Fatalf("mark #%d unfetchable: %v", number, err)
+			}
+		}
+	}
+	failedChecks := func(number int, issue, job string) {
+		t.Helper()
+		seedExec(t, database, "the head of a pull request", `insert into pull_request_heads (repo, number, head_sha, state, issue_key, event_at)
+			values ('acme/widgets', $1, repeat(($1 % 10)::text, 40), 'open', $2, $3)`, number, issue, t0)
+		started := t0.Add(-3 * time.Hour)
+		seedPipelineRun(t, database.Pool, delivery.DeliveryRun{
+			RunID: int64(number), Kind: delivery.DeliveryRunKindPRChecks, StartedAt: started, CreatedAt: &started, CompletedAt: new(started.Add(time.Hour)),
+			Conclusion: new(delivery.DeliveryRunConclusionFailure), Event: new("pull_request"), PRNumber: &number,
+		}, []pipelineFixtureJob{{name: job, conclusion: "failure", start: started, end: started.Add(time.Hour)}})
+	}
+	working := func(issue string) {
+		t.Helper()
+		seedLegionObservation(t, database, "OPEN", issue, legion.FieldPhase, `"implementing"`, t0.Add(-time.Hour))
+		seedLegionObservation(t, database, "OPEN", issue, legion.FieldSlot, "1", t0.Add(-time.Hour))
+	}
+	ifHidden := func(rows ...string) []string {
+		if !withHidden {
+			return nil
+		}
+		return rows
+	}
 
-		publicPR := hubPR(1, t0.Add(-3*time.Hour))
-		publicPR.IssueKey = &public
-		publicPR.Partial = true
-		upsertPR(t, database, publicPR)
-		if err := delivery.MarkPullRequestUnfetchable(t.Context(), database.Pool, publicPR.Repo, publicPR.Number, "gone"); err != nil {
-			t.Fatalf("mark public PR unfetchable: %v", err)
-		}
-		if _, err := database.Pool.Exec(t.Context(), `update delivery_changes set at = $1`, stampedAt); err != nil {
-			t.Fatalf("stamp visible change time: %v", err)
-		}
+	createTestProject(t, rig.handler, "OPEN")
+	routed := create(map[string]any{"project": "OPEN", "title": "A routed issue"})
+	claimed := create(map[string]any{"project": "OPEN", "title": "A claimed issue"})
+	urgent := create(map[string]any{"project": "OPEN", "title": "An urgent issue that nobody owns", "priority": 0})
+	queued := create(map[string]any{"project": "OPEN", "title": "An issue in the waiting line"})
+	held := create(map[string]any{"project": "OPEN", "title": "An issue behind another one"})
+	requireTaken(t, "route the issue", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v1/issues/"+routed,
+		map[string]string{"route": "role:" + heldRole}, "alice"), http.StatusOK)
+	seedExec(t, database, "claim the issue", `update issues set claimed_by = jsonb_build_object('kind', 'session', 'id', $2::text), claimed_at = $3 where key = $1`,
+		claimed, silentAgent, t0.Add(-time.Hour))
+	use(openAgent, "OPEN")
+	seedHubSettings(t, database)
+	mergedPR(1, routed, true)
+	mergedPR(2, routed, false, openAgent)
+	mergedPR(3, routed, false, ifHidden(vaultAgent)...)
+	failedChecks(4, routed, "the visible job")
+	createSessionGroup(t, database, "The crew of OPEN", openAgent)
+	seedExec(t, database, "date the visible group", `update delivery_session_groups set created_at = $1, updated_at = $1`, t0.Add(-time.Hour))
+	nameLegionDaemon(t, rig.handler, "OPEN", "http://legion-open.internal:13370")
+	seedLegionRead(t, database, "OPEN", t0.Add(-2*time.Hour), "")
+	for _, issue := range []string{urgent, queued, held} {
+		working(issue)
+	}
+	seedExec(t, database, "date the visible changes", `update delivery_changes set at = $1`, t0.Add(-30*time.Minute))
+	visibleHead, err := delivery.ChangesHead(t.Context(), database.Pool)
+	if err != nil {
+		t.Fatalf("read the head of the visible changes: %v", err)
+	}
+	since := eventHead(t, database)
+	seedEvents(t, database, routed, 1, 0)
 
-		if withHidden {
-			hiddenPR := hubPR(2, t0.Add(-2*time.Hour))
-			hiddenPR.IssueKey = &hidden
-			hiddenPR.Partial = true
-			upsertPR(t, database, hiddenPR)
-			if err := delivery.MarkPullRequestUnfetchable(t.Context(), database.Pool, hiddenPR.Repo, hiddenPR.Number, "gone"); err != nil {
-				t.Fatalf("mark hidden PR unfetchable: %v", err)
+	admission := map[string]any{"cap": 3, "p0Holders": 1, "active": []string{urgent}, "trees": []string{urgent, queued, held}, "waiting": []string{queued}}
+	if withHidden {
+		createTestProject(t, rig.handler, "VAULT")
+		secret := create(map[string]any{"project": "VAULT", "title": "A hidden urgent issue", "priority": 0})
+		secretQueued := create(map[string]any{"project": "VAULT", "title": "A hidden issue in the waiting line"})
+		hideSocketProject(t, rig)
+		use(vaultAgent, "VAULT")
+		use(silentAgent, "VAULT")
+		mergedPR(5, secret, true, vaultAgent)
+		failedChecks(6, secret, "the hidden job")
+		createSessionGroup(t, database, "The crew of VAULT", vaultAgent)
+		// The change of a session group names no issue, so every reader sees it in the log, on purpose.
+		seedExec(t, database, "take the hidden group's change from the log", `delete from delivery_changes where kind = 'session_group' and seq > $1`, visibleHead.Seq)
+		working(secret)
+		legionExec(t, database, `insert into legion_reads (project, read_at, ok, bytes, kind, projects) values ('OPEN', $1, true, 512, 'events', array['VAULT'])`, t0.Add(-time.Minute))
+		admission = map[string]any{
+			"cap": 3, "p0Holders": 2, "active": []string{secret, urgent}, "trees": []string{secret, urgent, queued, held},
+			"waiting": []string{secretQueued, queued}, "blocked": []map[string]any{{"issue": held, "blockedBy": []string{secret}}},
+		}
+		seedExec(t, database, "questions on a hidden issue", `insert into asks (issue_key, author, question, asked_of)
+			select $1, '{"kind":"user","id":"alice"}', 'A hidden question', login from unnest(array['alice', 'bob']) login`, secret)
+		seedEvents(t, database, secret, 17, 1<<20)
+	}
+	encoded, err := json.Marshal(admission)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedLegionObservation(t, database, "OPEN", legion.AdmissionKey, legion.FieldAdmission, string(encoded), t0.Add(-time.Hour))
+
+	readings := map[string]map[string]string{}
+	for _, login := range logins {
+		read := map[string]string{}
+		readings[login] = read
+		start := subscribeEventsStart(t, rig.dialBuild(t, "dev", asUser(login)), "events", &since)
+		read["the start of a replay"] = fmt.Sprintf("where it was asked: %t, complete: %t", start.Since == strconv.FormatInt(since, 10), start.ReplayComplete)
+
+		client := rig.dialBuild(t, "dev", asUser(login))
+		for name, view := range map[string]DeliveryLiveView{
+			"timeline":     timelineRange(t0.Add(-48*time.Hour), t0.Add(time.Hour), ""),
+			"measures":     measuresRange(t0.Add(-48*time.Hour), t0.Add(time.Hour), ""),
+			"pipeline":     livePipelineView(&t0),
+			"legion":       legionView("OPEN"),
+			"legion_issue": legionIssueSubscription(queued),
+		} {
+			client.send(t, deliverySubscribe(name, view))
+			snapshot := snapshotPastFreshness(t, client, login+"'s "+name)
+			read[name+".position"] = fmt.Sprintf("%s at %s", snapshot.Seq, snapshot.ChangedAt)
+			var members map[string]json.RawMessage
+			if err := json.Unmarshal(snapshot.Body, &members); err != nil {
+				t.Fatalf("decode %s's %s: %v", login, name, err)
+			}
+			for member, value := range members {
+				read[name+"."+member] = uuidPattern.ReplaceAllString(string(value), "<id>")
 			}
 		}
 
-		bob := rig.dialBuild(t, "dev", asUser("bob"))
-		bob.send(t, deliverySubscribe("timeline", timelineRange(t0.Add(-48*time.Hour), t0.Add(time.Hour), "")))
-		snap := bob.snapshot(t, "timeline")
-		var body struct {
-			Freshness delivery.DeliveryFreshnessView `json:"freshness"`
+		get := func(path string) *httptest.ResponseRecorder {
+			t.Helper()
+			return dispatchRequest(t, rig.handler, http.MethodGet, path, nil, login)
 		}
-		if err := json.Unmarshal(snap.Body, &body); err != nil {
-			t.Fatalf("decode snapshot freshness: %v", err)
+		type issueReach struct {
+			model.IssueRouteReach
+			model.IssueClaimLiveness
 		}
-		return snap.Seq, snap.ChangedAt, body.Freshness.UnfetchableCount
+		reachOf := func(issue string) issueReach {
+			t.Helper()
+			return decodeBody[struct {
+				Reach issueReach `json:"reach"`
+			}](t, get("/api/v2/issues/"+issue+"?include=reach")).Reach
+		}
+		route, asked := reachOf(routed), time.Now()
+		read["the route of an issue"] = reachText(route.RouteStatus, route.RouteHolder)
+		read["the claim of an issue"] = claimLivenessText(reachOf(claimed).IssueClaimLiveness, asked, time.Now())
+		for value, filter := range map[string]string{"the issues whose role nobody holds": "route_status=no_holder", "the issues whose claim can be taken": "claim=takeable"} {
+			rows, total := crossRankListed(t, get("/api/v2/issues?project=OPEN&"+filter))
+			read[value] = fmt.Sprintf("%v of %d", slices.Sorted(slices.Values(crossRankRowKeys(rows))), total)
+		}
+		read["Legion's blocked issues"] = readingOf(get("/api/v2/legion/admission-blocks"))
+
+		written := dispatchRequest(t, rig.handler, http.MethodPost, "/api/v2/issues/"+routed+"/comments", map[string]any{"body": "The build is green."}, login)
+		recipients := decodeBody[struct {
+			Recipients model.WriteRecipients `json:"write_recipients"`
+		}](t, written).Recipients
+		if len(recipients.EventIDs) == 0 {
+			t.Fatalf("%s's comment is answered %d %s, want the recipients of its event", login, written.Code, written.Body)
+		}
+		recipients.EventIDs = nil
+		shown, err := json.Marshal(recipients)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read["the recipients of a write"] = string(shown)
 	}
 
-	gotSeq, gotAt, gotUnfetchable := runOn(t, true)
-	wantSeq, wantAt, wantUnfetchable := runOn(t, false)
-	if gotSeq != wantSeq {
-		t.Fatalf("outsider seq with hidden rows = %q, clean all-public DB = %q", gotSeq, wantSeq)
+	f := newPushTransportFixtureOn(t, database)
+	owners := map[string]string{f.device.Endpoint: "bob", f.enroll("alice").Endpoint: "alice"}
+	pushSQL(t, database, `insert into asks (issue_key, author, question, asked_of)
+		select 'PUSH-1', '{"kind":"session","id":"session-asker"}', 'Can we publish?', login from unnest(array['alice', 'bob']) login`)
+	f.start(f.config())
+	f.clock.AwaitArmedAt(t, "both questions compared and sent", f.clock.Now().Add(time.Minute))
+	for _, request := range f.service.Requests() {
+		var message struct {
+			AppBadge *int `json:"app_badge"`
+		}
+		if err := json.Unmarshal(request.Plaintext, &message); err != nil || message.AppBadge == nil {
+			t.Fatalf("a push without a badge: %v: %s", err, request.Plaintext)
+		}
+		if read, held := readings[owners[request.Endpoint]]; held {
+			read["the badge of a push"] = strconv.Itoa(*message.AppBadge)
+		}
 	}
-	if (gotAt == nil) != (wantAt == nil) || (gotAt != nil && !gotAt.Equal(*wantAt)) {
-		t.Fatalf("outsider changed_at with hidden rows = %v, clean all-public DB = %v", gotAt, wantAt)
-	}
-	if gotUnfetchable != wantUnfetchable || gotUnfetchable != 1 {
-		t.Fatalf("outsider unfetchable_count with hidden rows = %d, clean all-public DB = %d (want 1)", gotUnfetchable, wantUnfetchable)
-	}
+	return readings
 }

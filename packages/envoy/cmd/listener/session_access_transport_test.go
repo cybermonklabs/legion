@@ -646,9 +646,15 @@ func occupyPublicTransportReports(t *testing.T, rig *privateRig, fault *publicTr
 	for index := range 16 {
 		go func() {
 			defer func() { completed <- struct{}{} }()
-			_, _ = rig.deps.sessionAccess.Request(ctx, bus.DispatchSessionAccessRequest{
-				Session: fmt.Sprintf("occupied-report-%d", index), Credential: &listenerwire.SessionCredential{Person: "alice"},
-			})
+			// A report that began before can hold a slot still, and the service then turns one of these away.
+			for {
+				_, err := rig.deps.sessionAccess.Request(ctx, bus.DispatchSessionAccessRequest{
+					Session: fmt.Sprintf("occupied-report-%d", index), Credential: &listenerwire.SessionCredential{Person: "alice"},
+				})
+				if err == nil || err.Error() != "session access busy" {
+					return
+				}
+			}
 		}()
 	}
 	for range 16 {

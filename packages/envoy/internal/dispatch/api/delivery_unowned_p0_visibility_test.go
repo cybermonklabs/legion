@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"net/http"
 	"slices"
@@ -33,6 +32,10 @@ func TestLiveDeliveryUnownedP0KeepsVisibleChildrenOfHiddenP0Parents(t *testing.T
 	hiddenParent := create(map[string]any{"project": "VAULT", "title": "Private P0 parent", "priority": 0})
 	hiddenDirect := create(map[string]any{"project": "VAULT", "title": "Private unowned P0", "priority": 0})
 	visibleChild := create(map[string]any{"project": "OPEN", "title": "Public child inheriting P0", "parent": hiddenParent})
+	visibleTop := create(map[string]any{"project": "OPEN", "title": "Public P0 above a private issue", "priority": 0})
+	hiddenMiddle := create(map[string]any{"project": "VAULT", "title": "Private issue inheriting P0", "parent": visibleTop})
+	visibleBelow := create(map[string]any{"project": "OPEN", "title": "Public issue below the private one", "parent": hiddenMiddle})
+	visible := map[string]bool{visibleChild: true, visibleTop: true, visibleBelow: true}
 	hideSocketProject(t, rig)
 	seedHubSettings(t, database)
 
@@ -40,13 +43,15 @@ func TestLiveDeliveryUnownedP0KeepsVisibleChildrenOfHiddenP0Parents(t *testing.T
 		login string
 		want  map[string]bool
 	}{
-		{"bob", map[string]bool{visibleChild: true}},
-		{"alice", map[string]bool{visibleChild: true, hiddenParent: true, hiddenDirect: true}},
+		{"bob", visible},
+		{"alice", map[string]bool{
+			visibleChild: true, visibleTop: true, visibleBelow: true, hiddenParent: true, hiddenDirect: true, hiddenMiddle: true,
+		}},
 	} {
 		client := rig.dialBuild(t, "dev", asUser(reader.login))
 		for _, kind := range []string{deliveryLiveTimeline, deliveryLiveMeasures} {
 			client.send(t, deliverySubscribe(kind, presetView(kind, 7, "")))
-			body := snapshotPastFreshness(t, client, reader.login+"'s "+kind)
+			body := snapshotPastFreshness(t, client, reader.login+"'s "+kind).Body
 			if got := unownedP0Keys(t, body, kind); !maps.Equal(got, reader.want) {
 				t.Errorf("%s's %s lists unowned P0 issues %v, want %v", reader.login, kind, got, reader.want)
 			}
@@ -71,21 +76,21 @@ func TestLiveDeliveryUnownedP0KeepsVisibleChildrenOfHiddenP0Parents(t *testing.T
 		})
 		sendMarker(t, client)
 		hub.clock.Advance(deliveryLiveRetry)
-		if got := unownedP0Keys(t, snapshotPastFreshness(t, client, "the "+kind+" read again"), kind); !maps.Equal(got, map[string]bool{visibleChild: true}) {
-			t.Errorf("once its filter answers, bob's %s lists unowned P0 issues %v, want %s alone", kind, got, visibleChild)
+		if got := unownedP0Keys(t, snapshotPastFreshness(t, client, "the "+kind+" read again").Body, kind); !maps.Equal(got, visible) {
+			t.Errorf("once its filter answers, bob's %s lists unowned P0 issues %v, want %v", kind, got, visible)
 		}
 		client.next(t, "the verdict after "+kind)
 		hub.settlePastQuiet(t)
 	}
 }
 
-func snapshotPastFreshness(t *testing.T, client *socketClient, what string) json.RawMessage {
+func snapshotPastFreshness(t *testing.T, client *socketClient, what string) DeliveryLiveSnapshot {
 	t.Helper()
 	for {
 		switch frame := client.next(t, what+" snapshot").(type) {
 		case DeliveryLiveFreshness:
 		case DeliveryLiveSnapshot:
-			return frame.Body
+			return frame
 		default:
 			t.Fatalf("%s answer = %+v, want a snapshot", what, frame)
 		}
