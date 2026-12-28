@@ -14,6 +14,7 @@ import { type FakeSession, setLiveSessions } from "./agents";
 import { withAnswerCard } from "./answer-card-option";
 import {
   baseUrl,
+  createAsk,
   createBroadcast,
   createComment,
   createIssue,
@@ -164,6 +165,7 @@ interface Seeded {
   readonly agentArtifact: string;
   readonly broadcast: string;
   readonly document: string;
+  readonly inheritedAsk: string;
   readonly issue: string;
   readonly issueArtifact: string;
   readonly issueFile: string;
@@ -171,6 +173,8 @@ interface Seeded {
 }
 
 async function seedEveryRoute(dist: Dist): Promise<Seeded> {
+  expect(process.env.PLAYWRIGHT_BASE_URL, "the walk needs an isolated stack").toBeUndefined();
+  expect(process.env.DISPATCH_E2E_MODELS, "the walk uses the stand-in answer model").toBe("fake");
   await setModelRules([
     {
       model: "stand-in-command-bar",
@@ -190,10 +194,19 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
   expect((await syncArchitectureSource("CORE", "acme/architecture")).last_error).toBeNull();
   const issue = await createIssue({
     project: "CORE",
+    priority: 1,
     spec: `# Rollout\n\n${shown.spec}`,
     title: shown.issue,
   });
-  await createIssue({ parent: issue.key, project: "CORE", title: shown.child });
+  const child = await createIssue({ parent: issue.key, project: "CORE", title: shown.child });
+  const inheritedAsk = await createAsk(
+    child.key,
+    {
+      options: [{ label: "Proceed" }, { label: "Wait" }],
+      question: "Can the rollout proceed?",
+    },
+    messageAuthor
+  );
   await createComment(issue.key, { body: shown.comment });
   await createMessage(
     issue.key,
@@ -272,6 +285,7 @@ async function seedEveryRoute(dist: Dist): Promise<Seeded> {
     agentArtifact,
     broadcast: broadcast.id,
     document: document.artifact.slug,
+    inheritedAsk: inheritedAsk.id,
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
     issueFile: issueFile.artifact.slug,
@@ -335,6 +349,10 @@ function hasChunk(dist: Dist, name: string): boolean {
   );
 }
 
+const tooltipPopupChunk = /^\/assets\/TooltipPopup-[A-Za-z0-9_-]+\.js$/;
+
+const prListChunk = /^\/assets\/PRList-[A-Za-z0-9_-]+\.js$/;
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
@@ -344,10 +362,23 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   const answersInBar = [...dist.files.keys()].some((file) => goingCardChunk.test(file));
   const deliveryPage = hasChunk(dist, "DeliveryPage");
+  const tooltipPopup = [...dist.files.keys()].some((file) => tooltipPopupChunk.test(file));
+  const prList = [...dist.files.keys()].some((file) => prListChunk.test(file));
   return [
-    { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
-      loads: ["compose"],
+      after: async (page) => {
+        if (!tooltipPopup) return;
+        const tag = page.locator(`[data-inbox-row="${seed.inheritedAsk}"] [data-inbox-priority]`);
+        const words = `P1, from ${seed.issue}`;
+        await expect(tag).toHaveAccessibleName(words);
+        await tag.hover();
+        await expect(page.getByRole("tooltip").filter({ hasText: words })).toBeVisible();
+      },
+      route: "/",
+      shows: (page) => [heading(page, "Inbox")],
+      url: "/",
+    },
+    {
       press: (page) => controlRow(page).getByRole("button", { exact: true, name: "New message" }),
       route: "/",
       shows: (page) => [
@@ -637,12 +668,12 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     { route: "/settings", shows: (page) => [heading(page, "Settings")], url: "/settings" },
     {
       after: async (page) => {
-        if (hasChunk(dist, "PRList")) {
-          await page.getByRole("button", { exact: true, name: "List" }).click();
-          await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
-        }
+        if (!prList) return;
+        await page.getByRole("button", { exact: true, name: "List" }).click();
+        await expect(page.getByRole("table", { name: "Merged pull requests" })).toBeVisible();
+        await expect(page.locator("tbody tr[data-pr-row]")).toHaveCount(2);
       },
-      loads: deliveryPage ? (hasChunk(dist, "PRList") ? ["echarts", "pr-list"] : ["echarts"]) : [],
+      loads: deliveryPage ? (prList ? ["echarts", "pr-list"] : ["echarts"]) : [],
       route: "/delivery",
       shows: (page) =>
         deliveryPage
@@ -668,6 +699,14 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     { route: "*", shows: (page) => [heading(page, "Page not found")], url: "/no-such-page" },
     {
+      after: async (page) => {
+        const search = searchBar(page);
+        if (answersInBar) {
+          await expect(search.getByTestId("going-answer-text")).toHaveText(shown.answer);
+        }
+        await search.getByRole("combobox", { name: "Search" }).press("Escape");
+        await expect(search).toBeHidden();
+      },
       asks: askedInBar,
       loads: ["answer-card"],
       press: (page) => page.getByRole("button", { name: /^Search/ }),

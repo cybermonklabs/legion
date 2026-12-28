@@ -1007,6 +1007,10 @@ export function createLegionTool(deps: {
         "A failed read or a record with no current pod UID does not show whether Legion kept the pod.\n" +
         "  - Wait for resume on `PROJECT_PAUSED` or `POD_HELD_BY_PAUSE`. The latter means the project paused after Legion read it as running. " +
         "No update round opens while paused. If no reader can read the pod, the `workspace-no-reader` notice tells the issue's architect what to do.\n" +
+        "  - On `POD_UPDATE_ADMISSION_CONFLICT`, the `codex_issues` selection differs from the issue's recorded admission. " +
+        "On `POD_UPDATE_DISK_INCOMPATIBLE`, the storage settings cannot reuse the retained disk. " +
+        "Ask the operator to apply the selection the refusal names, or to restore compatible storage settings, and retry after that configuration is active. " +
+        "This request opens no new round, replaces no pod and deletes no disk.\n" +
         "  - Retry after the reported change, limit or delay clears (`POD_CHANGING`, `POD_UPDATE_LIMITED`, `POD_UPDATE_BUSY`). " +
         "On `NO_CLAIM`, check the issue's project. For your project, wait for a live claim. " +
         "For another project, leave the pod to that project's controller. For `NO_POD`, check the message. " +

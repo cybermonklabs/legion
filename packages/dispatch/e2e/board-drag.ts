@@ -1,5 +1,4 @@
 import type { Locator, Page } from "@playwright/test";
-import { clicksDelivered } from "./drop-clicks";
 
 async function boardAtRest(page: Page): Promise<void> {
   await page.getByRole("region", { name: "Project board" }).evaluate(async (board) => {
@@ -9,6 +8,30 @@ async function boardAtRest(page: Page): Promise<void> {
         return;
       }
       await Promise.allSettled(running.map((animation) => animation.finished));
+    }
+  });
+}
+
+export async function clicksDelivered(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    const probe = document.body.appendChild(document.createElement("div"));
+    let delivered = false;
+    probe.addEventListener("click", () => {
+      delivered = true;
+    });
+    try {
+      for (;;) {
+        delivered = false;
+        probe.dispatchEvent(new MouseEvent("click"));
+        if (delivered) {
+          return;
+        }
+        const turn = Promise.withResolvers<void>();
+        setTimeout(turn.resolve, 0);
+        await turn.promise;
+      }
+    } finally {
+      probe.remove();
     }
   });
 }

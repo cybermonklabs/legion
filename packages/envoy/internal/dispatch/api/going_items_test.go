@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+var goingTestViewer = *model.ServerViewer
+
 func mustExecItemText(t *testing.T, pool *store.Pool, sql string, args ...any) {
 	t.Helper()
 	if _, err := pool.Exec(context.Background(), sql, args...); err != nil {
@@ -71,7 +73,7 @@ func TestAHitsBodyIsThePassageSearchMatched(t *testing.T) {
 	markdown = markdown[:10000]
 	seeded := seedBlockDocument(t, database.Pool, markdown, 7000, 38)
 	hit := seeded.blockHit("The <mark>marker</mark> word")
-	texts, err := goingItemText(context.Background(), database.Pool, []going.Hit{hit}, 600)
+	texts, _, err := goingItemText(context.Background(), database.Pool, goingTestViewer, []going.Hit{hit}, 600)
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
@@ -92,7 +94,7 @@ func TestAHitWithNoBlockIsGivenItsSnippet(t *testing.T) {
 	gone := seeded.blockHit("the snippet of a block that is gone")
 	gone.Block = "0f0e0d0c-0000-4000-8000-000000000000"
 	gone.Href = "/issues/ITEM-1/artifacts/notes#b-" + text.EncodeBlockID(gone.Block)
-	texts, err := goingItemText(context.Background(), database.Pool, []going.Hit{comment, gone}, 12)
+	texts, _, err := goingItemText(context.Background(), database.Pool, goingTestViewer, []going.Hit{comment, gone}, 12)
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
@@ -115,7 +117,7 @@ func TestThePassageIsCutToRunes(t *testing.T) {
 	seeded := seedBlockDocument(t, database.Pool, markdown, start, len([]rune(sentences[12])))
 	hit := seeded.blockHit("")
 	for _, runes := range []int{3, 9, 13, 600} {
-		texts, err := goingItemText(context.Background(), database.Pool, []going.Hit{hit}, runes)
+		texts, _, err := goingItemText(context.Background(), database.Pool, goingTestViewer, []going.Hit{hit}, runes)
 		if err != nil {
 			t.Fatalf("goingItemText cut to %d runes: %v", runes, err)
 		}
@@ -133,7 +135,7 @@ func TestGoingItemTextReadsOnePageInOneStatement(t *testing.T) {
 	recorder := &storetest.StatementRecorder{}
 	pool := storetest.Traced(t, database.Pool, recorder, nil)
 	hits := []going.Hit{seeded.blockHit("a"), {Kind: "comment", ID: "00000000-0000-4000-8000-00000000000d", Snippet: "b"}}
-	if _, err := goingItemText(context.Background(), pool, hits, 100); err != nil {
+	if _, _, err := goingItemText(context.Background(), pool, goingTestViewer, hits, 100); err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
 	if statements := recorder.Statements(); len(statements) != 1 {
@@ -192,7 +194,7 @@ func TestAnIssueHitCarriesItsFields(t *testing.T) {
 		{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Snippet: "The heron count"},
 		{Kind: "issue", ID: "ITEM-8", Href: "/issues/ITEM-8", Snippet: "A quiet issue"},
 	}
-	texts, err := goingItemText(context.Background(), database.Pool, hits, 600)
+	texts, _, err := goingItemText(context.Background(), database.Pool, goingTestViewer, hits, 600)
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
@@ -217,7 +219,7 @@ func TestAnIssueHitsPassageStaysWithinItsCapBesideItsFields(t *testing.T) {
 		insert into pull_request_heads (repo, number, head_sha, state, issue_key, url)
 		values ('acme/heron', 12, 'aaaaaaaa', 'merged', 'ITEM-7', 'https://github.com/acme/heron/pull/12')`)
 	hit := going.Hit{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Snippet: strings.Repeat("heron ", contracts.GoingHitRuneMax)}
-	texts, err := goingItemText(context.Background(), database.Pool, []going.Hit{hit}, contracts.GoingHitRuneMax)
+	texts, _, err := goingItemText(context.Background(), database.Pool, goingTestViewer, []going.Hit{hit}, contracts.GoingHitRuneMax)
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
 	}
@@ -247,7 +249,7 @@ func TestAnIssueHitCarriesItsPullRequests(t *testing.T) {
 		       ('ITEM-7', 'https://github.com/acme/heron/pull/9', 'url'),
 		       ('ITEM-7', 'https://github.com/acme/other/pull/20', 'url'),
 		       ('ITEM-7', 'https://example.test/the-heron-notes', 'url')`)
-	texts, err := goingItemText(context.Background(), database.Pool,
+	texts, _, err := goingItemText(context.Background(), database.Pool, goingTestViewer,
 		[]going.Hit{{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Snippet: "The heron count"}}, 600)
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
@@ -271,7 +273,7 @@ func TestAPullRequestStoredUnderTwoSpellingsIsNamedOnce(t *testing.T) {
 		       ('acme/widgets', 12, 'bbbbbbbb', 'open', 'ITEM-7', 'https://github.com/acme/widgets/pull/12')`)
 	mustExecItemText(t, database.Pool, `
 		insert into issue_external_links (issue_key, url, kind) values ('ITEM-7', 'https://github.com/acme/widgets/pull/12', 'url')`)
-	texts, err := goingItemText(context.Background(), database.Pool,
+	texts, _, err := goingItemText(context.Background(), database.Pool, goingTestViewer,
 		[]going.Hit{{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Snippet: "The heron count"}}, 600)
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
@@ -293,7 +295,7 @@ func TestAnIssueHitNamesItsNewestTenPullRequests(t *testing.T) {
 	mustExecItemText(t, database.Pool, `
 		insert into issue_external_links (issue_key, url, kind)
 		select 'ITEM-7', 'https://github.com/acme/heron/pull/' || n, 'url' from generate_series(1, 50) n`)
-	texts, err := goingItemText(context.Background(), database.Pool,
+	texts, _, err := goingItemText(context.Background(), database.Pool, goingTestViewer,
 		[]going.Hit{{Kind: "issue", ID: "ITEM-7", Href: "/issues/ITEM-7", Snippet: "The heron count"}}, 600)
 	if err != nil {
 		t.Fatalf("goingItemText: %v", err)
