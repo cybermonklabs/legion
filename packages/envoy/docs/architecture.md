@@ -2433,8 +2433,19 @@ notification topic, so they receive it. No session's own set (`Session`, `Sessio
 read it: no consumer filter takes it, no session may register an interest reaching it, those sets
 hold no stream read, and the publish route refuses it. A legacy host's sessions that share its
 `Host` user share that user's reach. Dispatch's outbox reads the notices from the stream every
-30 seconds, and after every scan, with the stored-message read it already holds
-(`readKeptExpiries`). Its cursor in `outbox_kept_expiry_cursor` names the stream it counts in by
+30 seconds, and after every scan, through Envoy's public reader, `envoybus.KeptExpiries`, which
+`startOutbox` opens on a connection of its own (`envoybus.ConnectKeptExpiries`) and closes once the
+outbox has stopped, and which makes that stored-message read (`readKeptExpiries`). Only a process
+that runs the outbox, one with the role `worker`, opens it. While that connection alone is down the
+reader answers at once (`nats.ErrDisconnected`) and the notices wait at the cursor: the outbox's
+other sends do not wait, the process keeps the publisher hold, and the next scan or tick after the
+reader's return reads them. A read holds the outbox for at most 2 seconds, whatever its client waits
+for, and after one that the stream did not answer the reader asks nothing for 30 seconds, on a new
+connection too. A connection that stays away for 72 hours loses notices, since the stream drops them
+unread at its maximum age; the client logs its loss and its return under the connection's name. Each
+notice the reader hands over carries the whole message id the notice was stored under, as the server
+reads it (`KeptExpiryEvent.DeliveryID`, empty for none), its stream sequence, its subject and its
+body as stored. Its cursor in `outbox_kept_expiry_cursor` names the stream it counts in by
 the stream's identity (`bus.StreamIDMetadataKey`), which the outbox reads at most every 30
 seconds: a stream created again numbers its notices below a cursor of the one before it, so the
 outbox sets such a cursor back to the new stream's start, with one Error line, and reads its
@@ -2451,7 +2462,14 @@ this assumes it has no per-subject limit, which would remove older messages mid-
 passed-over notice writes no row, so nothing is kept again and nothing is recorded undelivered.
 It records each other notice in `outbox_role_copy_expiries`, keyed by the event, the role and
 the attempt, which is the outbox's own next attempt for that pair (the notice's own attempt is
-logged), so a repeated notice reopens the event's delivery to that role once. It then keeps the
+logged), so a repeated notice reopens the event's delivery to that role once. In the same holder
+transaction, each notice it accepts, of an outbox copy or of a kept delivery, records its whole
+stored id in `outbox_role_expiry_deliveries`: the notice's receipt mark, apart from the semantic
+row of `outbox_role_copy_expiries` (or `kept_delivery_expiries`) and from the cursor. Two notices
+of one copy under two ids are two marks and one expiry; a notice stored under no id, and a notice
+passed over, record no mark; and a mark already recorded, as a stream created again can reuse
+`envoy.kept-expired.<role>.<sequence>` for another copy, never skips the record of the expiry or
+the cursor's move. It then keeps the
 event's copy again, read
 back from the kept lane by its sequence, under the next attempt (`bus.KeptAttemptMsgID`), or
 forwards it to the session that holds the role by then (`keepExpiredCopiesAgain`); nothing else
