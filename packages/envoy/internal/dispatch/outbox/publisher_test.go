@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -62,15 +61,6 @@ type deadlineWindow struct {
 	deadline func() time.Time
 }
 
-func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
-	if w.passed() {
-		answer := make(chan bus.BatchOutcome, 1)
-		answer <- bus.BatchOutcome{Err: fmt.Errorf("test window: %w", bus.ErrWindowDeadline)}
-		return bustest.FanOutBatch(len(items), answer)
-	}
-	return w.Sender.PublishBatchAsync(ctx, items)
-}
-
 func (w deadlineWindow) passed() bool {
 	return w.deadline != nil && !defaultHoldClock().Now().Before(w.deadline())
 }
@@ -98,16 +88,6 @@ func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelo
 	return w.Sender.PublishStoredAsync(subject, item, msgID)
 }
 
-func relayBatch(sends bus.BatchSends, act func(bus.BatchOutcome)) bus.BatchSends {
-	outcome := make(chan bus.BatchOutcome, 1)
-	go func() {
-		answered := <-sends.Outcome
-		act(answered)
-		outcome <- answered
-	}()
-	return bus.BatchSends{Answers: sends.Answers, Outcome: outcome}
-}
-
 var fixtureTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
 
 var (
@@ -118,8 +98,6 @@ var (
 type unfenced struct{}
 
 func (unfenced) Deadline() time.Time { return openDeadline }
-
-func (unfenced) TakeID() uuid.UUID { return uuid.Nil }
 
 var errMentionPending = errors.New("a mention's delivery is still undecided")
 
@@ -2012,28 +1990,6 @@ func TestRunSettlesAPriorityEventPublishedWithoutASend(t *testing.T) {
 func run(t *testing.T, database *store.Store, publisher Publisher, broker *events.Broker) func() {
 	t.Helper()
 	return runOn(t, outboxOn(database, publisher, broker))
-}
-
-func scanOn(t *testing.T, database *store.Store, outbox *Outbox) func() {
-	t.Helper()
-	holdRow(t, database, outbox.instance)
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() { outbox.scan(ctx, unfenced{}); close(done) }()
-	return func() {
-		cancel()
-		testwait.Receive(t, "the outbox's scan to return once its context ended", done)
-	}
-}
-
-type takenOverPublisher struct {
-	Publisher
-	takeOver func()
-}
-
-func (p takenOverPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
-	p.takeOver()
-	return p.Publisher.WindowUntil(deadline)
 }
 
 func outboxOn(database *store.Store, publisher Publisher, broker *events.Broker) *Outbox {

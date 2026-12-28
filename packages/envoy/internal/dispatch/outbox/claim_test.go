@@ -21,10 +21,8 @@ func TestReadingABatchWritesNoRow(t *testing.T) {
 	seedIssue(t, database, "T-1", nil)
 	seeded := seedUnpublishedEvents(t, database, broker, 3)
 
-	deps := Deps{Store: database}
-	holder := holding(t, deps).instance
 	for read := range 2 {
-		pending, stopped, _, err := readBatch(ctx, deps, holder)
+		pending, stopped, _, err := readBatch(ctx, Deps{Store: database})
 		if err != nil || stopped {
 			t.Fatalf("read %d: stopped=%v err=%v", read, stopped, err)
 		}
@@ -61,8 +59,7 @@ func TestAPendingEventIsNeverRead(t *testing.T) {
 	})
 	ready := seedUnpublishedEvents(t, database, broker, 1)
 
-	deps := Deps{Store: database}
-	pending, stopped, _, err := readBatch(ctx, deps, holding(t, deps).instance)
+	pending, stopped, _, err := readBatch(ctx, Deps{Store: database})
 	if err != nil || stopped {
 		t.Fatalf("read past the pending command: stopped=%v err=%v", stopped, err)
 	}
@@ -105,8 +102,7 @@ func TestAnEventThatIsNotDueIsReadOnlyAsABlockerOfItsOwner(t *testing.T) {
 	}
 	fresh := message("T-1", "fresh")
 
-	deps := Deps{Store: database}
-	pending, _, _, err := readBatch(ctx, deps, holding(t, deps).instance)
+	pending, _, _, err := readBatch(ctx, Deps{Store: database})
 	if err != nil {
 		t.Fatalf("read the batch: %v", err)
 	}

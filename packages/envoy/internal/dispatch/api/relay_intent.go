@@ -30,19 +30,9 @@ var (
 
 func (s *server) relayIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
-) (relayed model.IntentOutcome, err error) {
-	sendMade := false
-	defer func() {
-		switch {
-		case sendMade:
-		case err != nil:
-			err = model.RelayUnsent(err)
-		default:
-			relayed.Unsent = true
-		}
-	}()
+) (model.IntentOutcome, error) {
 	ctx = store.OnRelayPool(ctx)
-	outcome, err := s.tryIntent(ctx, intent, turn, fence, &sendMade)
+	outcome, err := s.tryIntent(ctx, intent, turn, fence)
 	if err == nil || !intent.GivesUp() || !isUndecodable(err) {
 		return outcome, err
 	}
@@ -68,7 +58,7 @@ func isUndecodable(err error) bool {
 }
 
 func (s *server) tryIntent(
-	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence, sendMade *bool,
+	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	attempt := s.relayedAttemptOf(intent)
 	settle := func(in relaySettle) (model.IntentOutcome, error) {
@@ -128,7 +118,6 @@ func (s *server) tryIntent(
 		return s.settlePastBoundIntent(ctx, intent, attempt, state.claim, fence)
 	}
 	outcome := s.sendResolvedDelivery(ctx, send)
-	*sendMade = outcome.sendMade
 	fence.Answered()
 
 	if intentMayRetry(outcome) {
@@ -145,7 +134,6 @@ func (s *server) tryIntent(
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
-	*sendMade = *sendMade || answer.outcome.sendMade
 	if answer.cutoff != nil {
 		settled, err := settle(relaySettle{claim: answer.claim, updateAttempt: true, answeredOnly: true})
 		if err != nil || settled.Settled {

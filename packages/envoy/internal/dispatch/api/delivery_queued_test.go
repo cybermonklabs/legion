@@ -25,7 +25,6 @@ type fakeSession struct {
 	capabilities []string
 	stopped      bool
 	crashed      bool
-	dropsSends   bool
 	hold         *sendHold
 }
 
@@ -144,9 +143,6 @@ func (l *queueingListener) writeSend(t *testing.T, w http.ResponseWriter, r *htt
 	l.mu.Lock()
 	l.sends = append(l.sends, request)
 	l.mu.Unlock()
-	if session.dropsSends {
-		panic(http.ErrAbortHandler)
-	}
 	if session.hold != nil {
 		session.hold.once.Do(func() { close(session.hold.arrived) })
 		<-session.hold.release
