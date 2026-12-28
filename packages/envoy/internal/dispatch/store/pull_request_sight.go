@@ -30,7 +30,6 @@ type PullRequestSight struct {
 // repository holds tens of thousands of pull requests.
 var pullRequestSightQuery = sync.OnceValue(func() string {
 	viewer := requestRowViewer
-	viewer.ProjectRows = "select unnest((select public.dispatch_viewer_projects()))"
 	viewer.ClosedRepositories = "(select case when source then '{}'::text[] else array[lower($1)] end from repository)"
 	viewer.HiddenNamedRepositories = "(select case when unread then '{}'::text[] else array[lower($1)] end from repository)"
 	var records []string

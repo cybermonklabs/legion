@@ -86,7 +86,7 @@ const eventKeyHeader = `-- The operators that read inside an event's payload, it
 // cannot prove from a parameter. One that takes an array of names keeps one plan, because PostgreSQL would plan its search
 // again at each call, and a read at a cut calls once a row.
 func RowSecurityEventKeySQL(classes RowSecurityList) (string, error) {
-	predicate, err := RowSecurityPredicate(classes, "events", "t", requestRowViewer)
+	predicate, err := RowSecurityPredicate(classes, "events", "t", requestRowViewer.forFewRows())
 	if err != nil {
 		return "", err
 	}

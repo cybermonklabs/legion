@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -65,6 +66,14 @@ func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCalle
 	call := callerCall{actor: actor, human: human, viewer: viewer, path: mount.pathValues(send.target)}
 	_, call.dpop = ciphertoken.Presented(presented)
 	call.hidden = w.hidesTarget(t, mount, presented, call)
+	// No sight check resolves a document, so hidesTarget says nothing of it. The rule of an unsubscribe reads it itself.
+	if id, document := call.path["id"]; document && mount.rule().Kind == callerSubscriptionRemover {
+		if err := w.database.Pool.QueryRow(context.Background(),
+			`select not exists (select 1 from artifacts where id = $1::uuid and ($2 or project_key = any($3)))`,
+			id, viewer.All, viewer.Sees).Scan(&call.unseenDocument); err != nil {
+			t.Fatalf("read whether %s sees the document of %s: %v", kind.id, mount.name(), err)
+		}
+	}
 	if strings.HasPrefix(presented.Header.Get("Content-Type"), "application/json") {
 		var body struct {
 			Actor *model.Actor `json:"actor"`
@@ -110,6 +119,8 @@ type callerCall struct {
 	supplied *model.Actor
 	json     bool
 	path     map[string]string
+
+	unseenDocument bool
 }
 
 func (call callerCall) proves() string {
@@ -355,6 +366,9 @@ func callerPathSessionRule(_ *callerWorld, mount callerMount, call callerCall) c
 		if !viewerReads(call.viewer, project) {
 			return callerRefusesLate
 		}
+	}
+	if call.unseenDocument && !mount.route.decoded() {
+		return callerRefusesLate
 	}
 	writer, ok := call.proves(), true
 	if writer == "" {

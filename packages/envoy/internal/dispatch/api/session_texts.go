@@ -2,8 +2,8 @@ package api
 
 import (
 	"context"
-	"fmt"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -17,14 +17,38 @@ func (s *server) shownSessions(ctx context.Context, ids []string) (func(id strin
 	if err != nil {
 		return nil, err
 	}
-	if viewerSeesEveryRow(viewer) {
-		return everyOne, nil
+	named := make([]contracts.DispatchWorkflowActor, len(ids))
+	for index, id := range ids {
+		named[index] = contracts.DispatchWorkflowActor{Kind: "session", ID: id}
 	}
-	seen, err := s.sessionsInList(ctx, ids, viewer)
+	hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, named)
 	if err != nil {
-		return nil, fmt.Errorf("read which of the named sessions the caller sees: %w", err)
+		return nil, err
 	}
-	return func(id string) bool { return seen[id] }, nil
+	return func(id string) bool { return !hides(contracts.DispatchWorkflowActor{Kind: "session", ID: id}) }, nil
+}
+
+func (s *server) hideStepSessions(ctx context.Context, tasks []model.StepTask) error {
+	var ids []string
+	for _, task := range tasks {
+		for _, step := range task.Steps {
+			if step.Session != "" {
+				ids = append(ids, step.Session)
+			}
+		}
+	}
+	shown, err := s.shownSessions(ctx, ids)
+	if err != nil {
+		return err
+	}
+	for _, task := range tasks {
+		for index := range task.Steps {
+			if step := &task.Steps[index]; step.Session != "" && !shown(step.Session) {
+				step.Session = ""
+			}
+		}
+	}
+	return nil
 }
 
 func (s *server) hideHandoffSessions(ctx context.Context, handoffs ...*model.HandoffSummary) error {

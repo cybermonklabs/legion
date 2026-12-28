@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -32,11 +31,13 @@ var agentFieldsJudgedElsewhere = map[string][]string{
 		"delivery.DeliveryTimelineResponse.session_titles", "delivery.DeliveryTimelineResponse.session_pr_counts",
 	},
 	"its handler empties it": {
-		"api.commentRead.replaced_session", "api.newIssueSettings.session",
+		"api.askReach.claimant", "api.commentRead.replaced_session", "api.newIssueSettings.session",
 		"api.projectControllerRecord.session", "api.projectControllerRecord.status_session",
 		"model.HandoffSummary.step_session", "model.IssueRouteReach.route_holder", "model.NearCopyCheck.actor_id",
+		"model.StepRecord.session",
 	},
-	"actingAgents finds it by its shape": {
+	"FindDispatchAgents finds it beside its actor": {"displaymodel.CheckResult.session"},
+	"FindDispatchAgents finds it by its shape": {
 		"api.definitionAgent.session", "model.ActorAct.session", "model.MyAgreementToken.session", "model.MyAnswerToken.session",
 	},
 	"it is part of an actor, which redactHiddenActors replaces": {"model.ActorOrigin.session_title"},
@@ -164,9 +165,6 @@ func TestAPlaceIsBlankOnlyWhereItsAgentIsHidden(t *testing.T) {
 		kept   bool
 		places int
 	}{
-		{"steps under their tasks", []model.StepTask{{Steps: []model.StepRecord{{Session: hidden}, {Session: "agent-seen"}, {}}}}, false, 1},
-		{"a result whose words hold the same text", displaymodel.CheckResult{Session: hidden, Observed: `"session":"agent-hidden"`}, false, 1},
-		{"an embedded reach", askThread{askReach: askReach{Claimant: new(hidden), Route: new("session:" + hidden)}}, false, 1},
 		{"a colleague's file", fileOf(by(hidden, "colleague")), false, 2},
 		{"the reader's own file", fileOf(person), true, 2},
 		{"a file of the reader's agent", fileOf(by("helper", reader.Person)), true, 2},
@@ -186,8 +184,7 @@ func TestAPlaceIsBlankOnlyWhereItsAgentIsHidden(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			blank := strings.NewReplacer(`"session":"`+hidden+`"`, `"session":""`, `"claimant":"`+hidden+`"`, `"claimant":null`,
-				`"session_id":"`+hidden+`"`, `"session_id":null`, `"ref_key":"agent/`+hidden+`/notes"`, `"ref_key":""`,
+			blank := strings.NewReplacer(`"session_id":"`+hidden+`"`, `"session_id":null`, `"ref_key":"agent/`+hidden+`/notes"`, `"ref_key":""`,
 				`"ref":"`+file+`"`, `"ref":""`, `"address":"`+file+`"`, `"address":""`)
 			want := string(encoded)
 			if !row.kept {

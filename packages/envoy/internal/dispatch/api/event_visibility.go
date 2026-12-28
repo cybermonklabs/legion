@@ -27,63 +27,17 @@ func projectionViewer(ctx context.Context) model.Viewer {
 	return *model.ServerViewer
 }
 
-func approvalAskSource(ask model.Ask) string {
-	if ask.IssueKey != nil {
-		project, _ := contracts.IssueProject(*ask.IssueKey)
-		return project
-	}
-	if ask.ApprovalArtifact != nil {
-		return ask.ApprovalArtifact.Project
-	}
-	return ""
-}
-
-func visibleApprovalAsk(ctx context.Context, ask model.Ask) model.Ask {
-	if ask.Kind != "approval" || !viewerHidesRows(ctx) {
-		return ask
-	}
-	source := approvalAskSource(ask)
-	ask.Author = visibleArtifactActor(ctx, source, ask.Author)
-	if ask.Approval != nil && ask.Approval.Approved != nil {
-		approved := *ask.Approval.Approved
-		if by := visibleArtifactActor(ctx, source, approved.By); by != approved.By {
-			approval := *ask.Approval
-			approved.By = by
-			approval.Approved = &approved
-			ask.Approval = &approval
-		}
-	}
-	if ask.Resolution != nil {
-		if actor := visibleArtifactActor(ctx, source, ask.Resolution.Actor); actor != ask.Resolution.Actor {
-			resolution := *ask.Resolution
-			resolution.Actor = actor
-			ask.Resolution = &resolution
-		}
-	}
-	return ask
-}
-
-func hiddenApprovalFollower(follower model.AskFollower, source string, sees func(string) bool) bool {
-	return follower.FollowedBy.Kind == "session" && follower.FollowedBy.ID == follower.SessionID &&
-		hidesDispatchActor(follower.FollowedBy, source, sees)
+func hiddenApprovalFollower(sessionID string, by model.Actor, hides func(model.Actor) bool) bool {
+	return by.Kind == "session" && by.ID == sessionID && hides(by)
 }
 
 func (s *server) projectAskThreads(ctx context.Context, viewer model.Viewer, threaded []model.Ask, threads []*askThread) error {
 	if viewerSeesEveryRow(viewer) {
 		return nil
 	}
-	projection := withHeldViewer(ctx, viewer)
 	lists := make([]askFollowerList, len(threads))
 	for index, thread := range threads {
-		ask := threaded[index]
-		lists[index] = askFollowerList{ask: ask, followers: &thread.Followers}
-		if ask.Kind != "approval" {
-			continue
-		}
-		source := approvalAskSource(ask)
-		for i := range thread.Edits {
-			thread.Edits[i].EditedBy = visibleArtifactActor(projection, source, thread.Edits[i].EditedBy)
-		}
+		lists[index] = askFollowerList{ask: threaded[index], followers: &thread.Followers}
 	}
 	return s.projectAskFollowers(ctx, viewer, lists)
 }
@@ -152,9 +106,9 @@ type eventReader struct {
 	readsReference         func(kind, id string) bool
 	people                 map[string][]string
 	sessions               map[string]bool
-	acting                 map[string]bool
 	pullRequests           map[delivery.PullRequestKey]bool
 	posts                  map[string]bool
+	hides                  func(contracts.DispatchWorkflowActor) bool
 }
 
 func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count int, eventAt func(int) model.Event) (eventReader, error) {
@@ -170,7 +124,8 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 	}
 	ctx = store.WithViewer(asof.WithoutCut(ctx), storeViewerOf(viewer))
 	people := namedPeopleFilter{ctx: ctx, q: s.deps.Store.Pool, viewer: viewer}
-	var sessions, acting, posts []string
+	var sessions, posts []string
+	var agents []contracts.DispatchWorkflowActor
 	pullRequests := map[delivery.PullRequestKey]bool{}
 	for index := range count {
 		event := eventAt(index)
@@ -184,8 +139,10 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
 		}
 		sessions = append(sessions, named...)
-		acting = append(acting, eventActingAgents(event)...)
 		raw, _ := event.Payload.(json.RawMessage)
+		if agents, err = appendEventAgents(agents, event, raw, named); err != nil {
+			return eventReader{}, fmt.Errorf("decode event %d: %w", event.ID, err)
+		}
 		for _, post := range namedPosts(raw) {
 			posts = append(posts, post.id)
 		}
@@ -200,6 +157,9 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		}
 	}
 	reader.people = people.byScope
+	if reader.hides, err = hiddenAgents(ctx, s.deps.Store.Pool, viewer, agents); err != nil {
+		return eventReader{}, err
+	}
 	if len(pullRequests) > 0 {
 		if reader.pullRequests, err = s.visiblePullRequests(ctx, pullRequests); err != nil {
 			return eventReader{}, err
@@ -210,9 +170,6 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 			return eventReader{}, err
 		}
 	}
-	if reader.acting, err = s.projectVisibleSessions(ctx, acting, viewer); err != nil {
-		return eventReader{}, err
-	}
 	if len(sessions) == 0 {
 		return reader, nil
 	}
@@ -220,6 +177,18 @@ func (s *server) newEventReader(ctx context.Context, viewer model.Viewer, count 
 		return eventReader{}, err
 	}
 	return reader, nil
+}
+
+func appendEventAgents(agents []contracts.DispatchWorkflowActor, event model.Event, payload json.RawMessage, sessions []string) ([]contracts.DispatchWorkflowActor, error) {
+	agents = append(agents, workflowActor(event.Actor), agentOfAct(event.Actor))
+	for _, session := range sessions {
+		agents = append(agents, contracts.DispatchWorkflowActor{Kind: "session", ID: session})
+	}
+	for _, follower := range event.ApprovalFollowers {
+		agents = append(agents, workflowActor(follower))
+	}
+	named, err := contracts.FindDispatchAgents(payload)
+	return append(agents, named.Named()...), err
 }
 
 // eventPayloadFor returns the payload of event as receiver reads it, and whether that differs from the stored one. It
@@ -362,7 +331,7 @@ func (reader eventReader) sees(project string) bool {
 }
 
 func (reader eventReader) hidesActorOf(event *model.Event) bool {
-	if hidesDispatchActor(event.Actor, event.Project, reader.sees) {
+	if reader.hides(workflowActor(event.Actor)) {
 		return true
 	}
 	if reader.viewer.Open || !projectOwnEvents[event.Type] {
@@ -384,6 +353,8 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 	if reader.hidesActorOf(event) {
 		event.Actor = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
 		changed = true
+	} else if shown, hidden := withoutHiddenAct(event.Actor, reader.hides); hidden {
+		event.Actor, changed = shown, true
 	}
 	payload, ok := event.Payload.(json.RawMessage)
 	if !ok {
@@ -399,13 +370,11 @@ func projectEventRelationships(event *model.Event, reader eventReader) (bool, er
 	if shown, blanked := blankPosts(payload, namedPosts(payload), reader.posts); blanked {
 		payload, changed = shown, true
 	}
-	if shown, hidden := reader.hideActs(event, payload); hidden {
-		payload, changed = shown, true
-	}
-	redacted, hidden, err := contracts.RedactDispatchActors(payload, event.Project, reader.sees)
+	agents, err := contracts.FindDispatchAgents(payload)
 	if err != nil {
 		return false, fmt.Errorf("project event %d: %w", event.ID, err)
 	}
+	redacted, hidden := agents.Hide(reader.hides)
 	event.Payload = json.RawMessage(redacted)
 	return changed || hidden, nil
 }
@@ -531,7 +500,7 @@ func projectEventFields(event *model.Event, payload json.RawMessage, reader even
 		return nil, err
 	}
 	changed = changed || blanked
-	projected, err := projection.Apply(payload, fields, event.Project, reader.sees, reader.seesUnknownReplySource, reader.readsReference)
+	projected, err := projection.Judged(payload, fields, reader.hides, reader.sees, reader.seesUnknownReplySource, reader.readsReference)
 	if err != nil || projected != nil || !changed {
 		return projected, err
 	}
@@ -563,86 +532,6 @@ func (reader eventReader) projectFollowers(event *model.Event, fields map[string
 		fields["approval_followers"], _ = json.Marshal(event.ApprovalFollowers)
 	}
 	return changed, nil
-}
-
-func hidesDispatchActor(actor model.Actor, source string, sees func(string) bool) bool {
-	attribution := contracts.DispatchWorkflowActor{Kind: actor.Kind, ID: actor.ID}
-	if actor.Project != nil {
-		attribution.Project = *actor.Project
-	}
-	if actor.Act != nil {
-		attribution.ActingSession = actor.Act.Session
-	}
-	return attribution.HiddenFrom(source, sees)
-}
-
-func visibleArtifactActor(ctx context.Context, source string, actor model.Actor) model.Actor {
-	if viewerHidesRows(ctx) && hidesDispatchActor(actor, source, referenceSeen(ctx)) {
-		return model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
-	}
-	return actor
-}
-
-func visibleVersionAuthors(ctx context.Context, source string, authors []model.Actor) []model.Actor {
-	if !viewerHidesRows(ctx) {
-		return authors
-	}
-	sees := referenceSeen(ctx)
-	hidden := func(actor model.Actor) bool { return hidesDispatchActor(actor, source, sees) }
-	if !slices.ContainsFunc(authors, hidden) {
-		return authors
-	}
-	return slices.DeleteFunc(slices.Clone(authors), hidden)
-}
-
-func visibleArtifactAttribution(ctx context.Context, artifact model.Artifact) model.Artifact {
-	if !viewerHidesRows(ctx) {
-		return artifact
-	}
-	artifact.CreatedBy = visibleArtifactActor(ctx, artifact.Project, artifact.CreatedBy)
-	if artifact.DeletedBy != nil {
-		if deletedBy := visibleArtifactActor(ctx, artifact.Project, *artifact.DeletedBy); deletedBy != *artifact.DeletedBy {
-			artifact.DeletedBy = &deletedBy
-		}
-	}
-	artifact.Approval = visibleArtifactApproval(ctx, artifact.Project, artifact.Approval)
-	var copied bool
-	for i, version := range artifact.Versions {
-		authors := visibleVersionAuthors(ctx, artifact.Project, version.Authors)
-		if len(authors) == len(version.Authors) {
-			continue
-		}
-		if !copied {
-			artifact.Versions = slices.Clone(artifact.Versions)
-			copied = true
-		}
-		artifact.Versions[i].Authors = authors
-	}
-	return artifact
-}
-
-func visibleArtifactApproval(ctx context.Context, source string, stored *model.ArtifactApproval) *model.ArtifactApproval {
-	if stored == nil || !viewerHidesRows(ctx) {
-		return stored
-	}
-	approval := *stored
-	changed := false
-	if approval.By != nil {
-		if by := visibleArtifactActor(ctx, source, *approval.By); by != *approval.By {
-			approval.By = &by
-			changed = true
-		}
-	}
-	if approval.RequestedBy != nil {
-		if by := visibleArtifactActor(ctx, source, *approval.RequestedBy); by != *approval.RequestedBy {
-			approval.RequestedBy = &by
-			changed = true
-		}
-	}
-	if !changed {
-		return stored
-	}
-	return &approval
 }
 
 func projectChildEventParent(event *model.Event, viewer model.Viewer) bool {

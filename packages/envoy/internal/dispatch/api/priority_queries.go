@@ -28,41 +28,35 @@ const priorityClosedWindow = "7 days"
 
 const priorityNoneWritten = "No priority is live now, so the list is empty. Write one, then say which work advances it."
 
-const (
-	priorityMemberChildrenTerm = "member_children"
-	priorityMemberChildrenCTE  = "CTE " + priorityMemberChildrenTerm
-)
-
-// passes (refuseParentTooDeep), so a descendant the cap cuts off is one no chain could have
-var priorityMemberTerms = priorityMemberChildrenTerm + ` as materialized (
-		select parent_key collate "C" as parent_key, key from issues where parent_key is not null
-	), ` + priorityMemberSeedTerm + `, ` + priorityMemberWalk + `, members as materialized (
-		select distinct key, priority from members_spread
-	)`
-
-var priorityMemberSeedTerm = `members_seed as (
-		select newest.from_id as key, newest.to_id as priority
-		from (
-			` + prioritystore.AdvancesTupleRead(`, t.asserted`, `and t.to_id = any($1::text[])`) + `
-		) newest
-		where newest.asserted
-	)`
-
-var priorityMemberWalk = prioritystore.AdvancesMemberWalk(priorityMemberChildrenTerm, parentDepthCap)
-
-var priorityStoredMemberTerms = `members as materialized (
-		select m.issue_key as key, m.priority_id as priority, m.own
-		from priority_members m
-		where m.priority_id = any($1::text[])
-	), members_seed as (
-		select key, priority from members where own
-	)`
-
 var priorityProjectFilter = priorityProjectFilterOn("i")
 
 func priorityProjectFilterOn(issue string) string {
 	return `(cardinality($2::text[]) = 0 or ` + issue + `.project_key = any($2::text[]))`
 }
+
+const priorityFaultRowColumns = `'key', i.key, 'title', i.title, 'project', i.project_key, 'status', i.status,
+			'assignee', i.assignee, 'claimed_by', i.claimed_by, 'claimed_at', i.claimed_at, 'changed_at', i.updated_at`
+
+const (
+	priorityNewestEventTerm = "member_event"
+	priorityBacklogListTerm = "backlog_listed"
+)
+
+var priorityStoredFieldTerms = `members as materialized (
+		select m.issue_key as key, m.priority_id as priority, m.own, m.inherited,
+		       m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq, m.project_key
+		from priority_members m
+		where m.priority_id = any($1::text[])
+			and ` + priorityProjectFilterOn("m") + `
+	)`
+
+var priorityStoredOriginTerms = `backlog_origins as (
+		select m.key, m.priority
+		from members m
+		where m.own and not m.inherited
+			and m.closed_at is null
+			and m.status in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
+	)`
 
 func priorityBacklogTerms(stated string) string {
 	return `backlog_keys as (
@@ -93,48 +87,6 @@ func priorityBacklogTerms(stated string) string {
 		where c.key is null
 	)`
 }
-
-const priorityFaultRowColumns = `'key', i.key, 'title', i.title, 'project', i.project_key, 'status', i.status,
-			'assignee', i.assignee, 'claimed_by', i.claimed_by, 'claimed_at', i.claimed_at, 'changed_at', i.updated_at`
-
-const (
-	priorityMemberIssueTerm = "member_issue"
-	priorityNewestEventTerm = "member_event"
-	priorityBacklogListTerm = "backlog_listed"
-
-	priorityMemberIssueCTE = "CTE " + priorityMemberIssueTerm
-	priorityNewestEventCTE = "CTE " + priorityNewestEventTerm
-	priorityBacklogListCTE = "CTE " + priorityBacklogListTerm
-)
-
-var priorityReadIssuesQuery = `with recursive ` + priorityStoredMemberTerms + `, ` + priorityMemberIssueTerm + ` as materialized (
-		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
-		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq, m.key is not null as member
-		from issues i
-		left join (select distinct key collate "C" as key from members) m on m.key = i.key
-		where ` + priorityProjectFilter + `
-			and (m.key is not null or (i.closed_at is null and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)))
-	), ` + priorityNewestEventTerms(`member_issue.member and `) + `, unplaced as (
-		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at
-		from member_issue i
-		where not i.member
-	), ` + priorityReadParts
-
-var priorityStoredFieldTerms = `members as materialized (
-		select m.issue_key as key, m.priority_id as priority, m.own, m.inherited,
-		       m.status, m.closed_at, m.claimed, m.last_seq, m.last_event_at, m.last_event_at_seq, m.project_key
-		from priority_members m
-		where m.priority_id = any($1::text[])
-			and ` + priorityProjectFilterOn("m") + `
-	)`
-
-var priorityStoredOriginTerms = `backlog_origins as (
-		select m.key, m.priority
-		from members m
-		where m.own and not m.inherited
-			and m.closed_at is null
-			and m.status in (` + store.QuoteLiterals(priorityBacklogStatuses) + `)
-	)`
 
 // A reader who may not see every issue counts as parked the work that no issue they see above it carries, which the
 // stored flag, made from the whole tree, does not say.
@@ -210,97 +162,12 @@ func priorityReadQueryOf(origins, advances string) string {
 		`select distinct m.project_key as project from members m join in_backlog b on b.key = m.key`)
 }
 
-var priorityReadWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + priorityWalkReads + priorityReadParts
-
-var priorityReadReaderWalkQuery = `with recursive ` + priorityReaderMemberTerms + `, ` + priorityWalkReads +
-	priorityReadPartsOf(priorityWalkOriginTerms, issueAdvancesValuesTerm(priorityMemberValuesTerm, false))
-
-const priorityMemberValuesTerm = "member_values"
-
-var priorityReaderMemberTerms = issueInheritedValuesTerm(priorityMemberValuesTerm, `select i.key from issues i where `+priorityProjectFilter) + `, members as materialized (
-		select distinct v.issue_key as key, held.priority
-		from ` + priorityMemberValuesTerm + ` v cross join unnest(v.ids || v.inherited) as held(priority)
-		where held.priority = any($1::text[])
-	), ` + priorityMemberSeedTerm
-
-var priorityWalkReads = priorityMemberIssueTerm + ` as materialized (
-		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
-		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq
-		from (select distinct key collate "C" as key from members) m
-		join issues i on i.key = m.key
-		where ` + priorityProjectFilter + `
-	), ` + priorityNewestEventTerms(``) + `, unplaced as (
-		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at` + priorityUnplacedFrom + `
-	), `
-
 var priorityUnplacedFrom = `
 		from issues i
 		where i.closed_at is null
 			and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
 			and ` + priorityProjectFilter + `
 			and not exists (select 1 from members m where m.key = i.key)`
-
-func priorityNewestEventTerms(member string) string {
-	return priorityNewestEventTerm + ` as materialized (
-		select member_issue.key,
-		       case when member_issue.last_event_at_seq = member_issue.last_seq then member_issue.last_event_at
-		            else (select last_seq_event.created_at
-		                  from events last_seq_event
-		                  where last_seq_event.issue_key = member_issue.key and last_seq_event.seq = member_issue.last_seq)
-		       end as created_at
-		from member_issue
-		where ` + member + `member_issue.last_seq > 0
-	)`
-}
-
-var priorityWalkOriginTerms = priorityBacklogTerms(`members_seed s join member_issue i on i.key = s.key`)
-
-var priorityReadParts = priorityReadPartsOf(priorityWalkOriginTerms, issueAdvancesTerms)
-
-func priorityReadPartsOf(origins, advances string) string {
-	return origins + `, in_backlog as (
-		select p.key, p.title, p.project_key, p.status, p.assignee, p.claimed_by, p.claimed_at, p.updated_at
-		from member_issue p
-		where p.key in (select key from backlog_origins)
-	), ` + priorityBacklogListTerm + ` as (
-		select p.*, moved.created_at as moved_at, moved.actor as moved_by
-		from in_backlog p
-		` + backlogMoveLateral("p", "") + `
-		order by moved.created_at desc nulls last, p.key collate "C" asc
-		limit ` + strconv.Itoa(priorityFaultRows) + `
-	), subjects as (
-		select key from backlog_listed
-	), ` + advances + priorityReadSelect(
-		`(
-			select m.priority, i.status, i.project_key as project,
-			       count(*) filter (where i.closed_at is null) as open,
-			       count(*) filter (where i.closed_at is null and i.claimed_by is not null) as claimed,
-			       coalesce(sum(open_asks.total) filter (where i.closed_at is null), 0)::bigint as asks,
-			       count(*) filter (where i.closed_at >= now() - interval '`+priorityClosedWindow+`') as closed
-			from members m
-			join member_issue i on i.key = m.key
-			left join (
-				select a.issue_key, count(*) as total
-				from asks a
-				where a.state = 'open' and a.issue_key in (select key from member_issue)
-				group by a.issue_key
-			) open_asks on open_asks.issue_key = i.key
-			group by m.priority, i.status, i.project_key
-		 ) counted`,
-		`
-			select m.priority, max(member_event.created_at) as newest_at
-			from members m
-			join member_event on member_event.key = m.key
-			group by m.priority`,
-		`(
-			           select * from unplaced
-			           order by updated_at desc, key collate "C" asc
-			           limit `+strconv.Itoa(priorityFaultRows)+`
-			         ) i`,
-		`i`,
-		`backlog_listed i`,
-		`select distinct project_key as project from in_backlog`)
-}
 
 func priorityReadSelect(counts, newest, unplaced, moved, parked, parkedProjects string) string {
 	return `
@@ -334,12 +201,6 @@ func priorityReadSelect(counts, newest, unplaced, moved, parked, parkedProjects 
 			         ` + issueAdvancesJoin + `)) as parked`
 }
 
-var prioritySummaryOriginTerms = priorityBacklogTerms(`members_seed s join issues i on i.key = s.key and ` + priorityProjectFilter)
-
-var prioritySummaryWalkQuery = `with recursive ` + priorityMemberTerms + `, ` + prioritySummaryOriginTerms + prioritySummaryCounts
-
-var prioritySummaryReaderWalkQuery = `with recursive ` + priorityReaderMemberTerms + `, ` + prioritySummaryOriginTerms + prioritySummaryCounts
-
 var prioritySummaryCounts = `
 	select count(*) filter (where member_key.key is null),
 	       (select count(distinct key) from backlog_origins),
@@ -350,21 +211,6 @@ var prioritySummaryCounts = `
 	where i.closed_at is null
 		and i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)
 		and ` + priorityProjectFilter
-
-var prioritySummaryIssuesQuery = `with recursive ` + priorityStoredMemberTerms + `, open_issue as materialized (
-		select i.key, i.status, i.closed_at, i.project_key
-		from issues i
-		where i.closed_at is null
-			and i.status in (` + store.QuoteLiterals(slices.Concat(priorityInFlightStatuses, priorityBacklogStatuses)) + `)
-			and ` + priorityProjectFilter + `
-	), ` + priorityBacklogTerms(`members_seed s join open_issue i on i.key = s.key`) + `
-	select count(*) filter (where member_key.key is null),
-	       (select count(distinct key) from backlog_origins),
-	       coalesce(array_agg(distinct i.project_key) filter (where member_key.key is null), '{}'::text[]),
-	       array(select distinct parked.project_key from open_issue parked where parked.key in (select key from backlog_origins))
-	from open_issue i
-	left join (select distinct key from members) member_key on member_key.key = i.key
-	where i.status in (` + store.QuoteLiterals(priorityInFlightStatuses) + `)`
 
 var prioritySummaryQuery = `with recursive ` + priorityStoredFieldTerms + `, ` + priorityStoredOriginTerms + prioritySummaryCounts
 
@@ -386,34 +232,10 @@ func backlogMoveLateral(issue, gate string) string {
 		) moved on true`
 }
 
-func (s *server) priorityMembersFilled(ctx context.Context) bool {
-	return s.priorityMembers.done(ctx, s.clock(), s.deps.Store.PriorityMembersFillDone,
-		"dispatch: read whether the priority_members fill is finished; the priorities read walks the issues until a read answers")
-}
-
-func (s *server) priorityMembersFieldsFilled(ctx context.Context) bool {
-	return s.priorityMembersFields.done(ctx, s.clock(), s.deps.Store.PriorityMembersFieldsFillDone,
-		"dispatch: read whether the priority_members fields fill is finished; the priorities read takes the fields from issues until a read answers")
-}
-
-func (s *server) priorityMembersOrderFilled(ctx context.Context) bool {
-	return s.priorityMembersOrder.done(ctx, s.clock(), s.deps.Store.PriorityMembersOrderFillDone,
-		"dispatch: read whether the priority_members order fill is finished; a priority's page sends the listing's text until a read answers")
-}
-
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (displaymodel.Priorities, int, error) {
 	read, summarize := priorityReadQuery, prioritySummaryQuery
-	membersFilled := s.priorityMembersFilled(ctx)
-	fieldsFilled := membersFilled && s.priorityMembersFieldsFilled(ctx)
-	switch hides := viewerHidesRows(ctx); {
-	case hides && fieldsFilled:
+	if viewerHidesRows(ctx) {
 		read, summarize = priorityReadReaderQuery, prioritySummaryReaderQuery
-	case hides:
-		read, summarize = priorityReadReaderWalkQuery, prioritySummaryReaderWalkQuery
-	case !membersFilled:
-		read, summarize = priorityReadWalkQuery, prioritySummaryWalkQuery
-	case !fieldsFilled:
-		read, summarize = priorityReadIssuesQuery, prioritySummaryIssuesQuery
 	}
 	nodes, err := prioritystore.List(ctx, s.deps.Store.Pool)
 	if err != nil {

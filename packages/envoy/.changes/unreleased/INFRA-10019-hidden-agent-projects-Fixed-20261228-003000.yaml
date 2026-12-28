@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch hides an agent also by the project that it stores for the agent, and not only by the project on the actor. An agent of a project that the reader cannot see reads as `{"kind":"system","id":"dispatch"}`, whatever credential it wrote with.
+  A project on the actor that does not exist hides nobody. Where neither project is known, a full member still reads the agent, and a limited member, or an agent that acts for one, reads only an agent that works for that member.
+  An act that such an agent made for a person keeps its token's name and scopes, and its `session` is `dispatch`, without the person's `origin` and without `session_proven`. The same holds for the `session` of `through_token` and of a definition's `agent`.
+  An answer about references or link targets that a reader fetched before a project turned private is no longer confirmed with `304` afterwards.
+time: 2026-12-28T00:30:00Z
+custom:
+  Issue: INFRA-10019

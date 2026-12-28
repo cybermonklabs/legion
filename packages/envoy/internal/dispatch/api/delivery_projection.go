@@ -5,7 +5,9 @@ import (
 	"maps"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 const scopedDeliveryFreshnessError = "delivery reconcile failed"
@@ -141,8 +143,21 @@ func (s *server) projectDeliveryTimeline(ctx context.Context, answer deliveryTim
 		}
 	}
 	answer.SessionGroups = slices.Clone(answer.SessionGroups)
+	var by []model.Actor
 	for i := range answer.SessionGroups {
 		texts = append(texts, &answer.SessionGroups[i].Name)
+		by = append(by, answer.SessionGroups[i].CreatedBy, answer.SessionGroups[i].UpdatedBy)
+	}
+	hides, err := hiddenActorsOf(ctx, s.deps.Store.Pool, by...)
+	if err != nil {
+		return deliveryTimelineWithMeasures{}, err
+	}
+	for i := range answer.SessionGroups {
+		for _, actor := range [...]*model.Actor{&answer.SessionGroups[i].CreatedBy, &answer.SessionGroups[i].UpdatedBy} {
+			if hides(*actor) {
+				*actor = model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}
+			}
+		}
 	}
 	answer.SessionTitles = maps.Clone(answer.SessionTitles)
 	titles := make(map[string]*string, len(answer.SessionTitles))

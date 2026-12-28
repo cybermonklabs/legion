@@ -1,8 +1,9 @@
 -- Keeps global search machinery owner-only while indexed scans expose only protected candidates.
 -- Every mode is a fixed query shape; the index is selected from a closed list, never caller SQL.
+-- user_threads_login(text) stays untouched to preserve main's keptCountManifest; its login normalization is written out here.
 create function public.dispatch_search_items_statement(mode text, index_name text, by_items boolean, by_ids boolean)
 returns text
-language plpgsql immutable
+language plpgsql immutable parallel safe
 set search_path = pg_catalog, public, pg_temp
 as $$
 declare
@@ -24,8 +25,8 @@ declare
       else false end
     and coalesce((select n.visibility <> 'author' or coalesce(
       case
-        when coalesce(n.made_by->>'owner', '') <> '' then jsonb_build_object('kind', 'person', 'id', public.user_threads_login(n.made_by->>'owner'))
-        when n.made_by->>'kind' = 'user' and coalesce(n.made_by->>'id', '') <> '' then jsonb_build_object('kind', 'person', 'id', public.user_threads_login(n.made_by->>'id'))
+        when coalesce(n.made_by->>'owner', '') <> '' then jsonb_build_object('kind', 'person', 'id', lower(btrim(n.made_by->>'owner', E' \t\n\x0b\f\r')))
+        when n.made_by->>'kind' = 'user' and coalesce(n.made_by->>'id', '') <> '' then jsonb_build_object('kind', 'person', 'id', lower(btrim(n.made_by->>'id', E' \t\n\x0b\f\r')))
         when coalesce(n.made_by->>'id', '') <> '' and (n.made_by->>'kind' <> 'session' or n.made_by->>'proven' = 'true') then jsonb_build_object('kind', n.made_by->>'kind', 'id', n.made_by->>'id')
         when coalesce(n.made_by->>'service', '') <> '' then jsonb_build_object('kind', 'service', 'id', n.made_by->>'service')
       end = $11->'author', false)
@@ -164,15 +165,6 @@ $$;
 revoke all on function public.dispatch_search_condition_words(tsquery, integer, interval, jsonb) from public;
 grant execute on function public.dispatch_search_condition_words(tsquery, integer, interval, jsonb) to dispatch_app;
 
-create function public.dispatch_embedding_project_keys_filled() returns boolean
-language sql stable security definer
-set search_path = pg_catalog, public, pg_temp
-as $$
-  select done from public.embeddings_project_key_backfill
-$$;
-revoke all on function public.dispatch_embedding_project_keys_filled() from public;
-grant execute on function public.dispatch_embedding_project_keys_filled() to dispatch_app;
-
 -- pg_stats hides a row-secured table's statistics from the request role, so the path choice reads
 -- the labelled share of the viewer's own named projects here.
 create function public.dispatch_search_project_share(projects text[]) returns float8
@@ -183,7 +175,7 @@ as $$
     from pg_stats s
    cross join lateral unnest(s.most_common_vals::text::text[], s.most_common_freqs) as m(project, frequency)
    where s.schemaname = 'public' and s.tablename = 'search_items' and s.attname = 'project_key'
-     and m.project = any(projects) and m.project = any((select public.dispatch_viewer_projects())::text[])
+     and m.project = any(projects) and m.project in (select unnest((select public.dispatch_viewer_projects())))
 $$;
 revoke all on function public.dispatch_search_project_share(text[]) from public;
 grant execute on function public.dispatch_search_project_share(text[]) to dispatch_app;

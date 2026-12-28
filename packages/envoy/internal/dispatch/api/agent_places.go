@@ -12,24 +12,52 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // agentPlaces are the members that name an agent as plain text, by its id or by an address made of it, each with the
 // JSON that a reader gets who may not see that agent. A member that holds an actor needs no place: redactHiddenActors
-// finds it by its shape, and actingAgents the one that acted for a person. TestEveryFieldThatCanNameAnAgentIsJudged holds
+// finds it by its shape, as it finds the agent that acted for a person. TestEveryFieldThatCanNameAnAgentIsJudged holds
 // the table to the types of the answers.
 var agentPlaces = map[reflect.Type]map[string]string{
-	reflect.TypeFor[askReach]():                 {"claimant": `null`},
-	reflect.TypeFor[displaymodel.CheckResult](): {"session": `""`},
-	reflect.TypeFor[model.StepRecord]():         {"session": `""`},
-	reflect.TypeFor[artifactV2]():               {"session_id": `null`, "ref_key": `""`},
-	reflect.TypeFor[model.Artifact]():           {"session_id": `null`, "ref_key": `""`},
-	reflect.TypeFor[model.ReferenceMember]():    {"address": `""`},
-	reflect.TypeFor[model.GraphNode]():          {"ref": `""`},
-	reflect.TypeFor[model.NodeParent]():         {"ref": `""`},
-	reflect.TypeFor[model.ChangedReference]():   {"ref": `""`},
+	reflect.TypeFor[artifactV2]():             {"session_id": `null`, "ref_key": `""`},
+	reflect.TypeFor[model.Artifact]():         {"session_id": `null`, "ref_key": `""`},
+	reflect.TypeFor[model.ReferenceMember]():  {"address": `""`},
+	reflect.TypeFor[model.GraphNode]():        {"ref": `""`},
+	reflect.TypeFor[model.NodeParent]():       {"ref": `""`},
+	reflect.TypeFor[model.ChangedReference](): {"ref": `""`},
+}
+
+// placedAgent is a place of an encoded answer that tells of the agent id, and the JSON that a reader gets there who may
+// not see that agent.
+type placedAgent struct {
+	id         string
+	start, end int
+	hidden     string
+}
+
+func blankAgentPlaces(encoded []byte, found []placedAgent, hides func(id string) bool) ([]byte, bool) {
+	size := len(encoded)
+	for _, place := range found {
+		size += max(0, len(place.hidden)-(place.end-place.start))
+	}
+	var shown []byte
+	at := 0
+	for _, place := range found {
+		if !hides(place.id) {
+			continue
+		}
+		if shown == nil {
+			shown = make([]byte, 0, size)
+		}
+		shown = append(append(shown, encoded[at:place.start]...), place.hidden...)
+		at = place.end
+	}
+	if shown == nil {
+		return encoded, false
+	}
+	return append(shown, encoded[at:]...), true
 }
 
 // placeMakers names the member that tells who made an object of the type. Whoever sends a file to an agent may write
@@ -288,16 +316,18 @@ func (s *server) hidePlacedAgents(ctx context.Context, r *http.Request, status i
 	if len(found) == 0 {
 		return encoded, false, nil
 	}
-	ids := make([]string, len(found))
+	named := make([]contracts.DispatchWorkflowActor, len(found))
 	for index, place := range found {
-		ids[index] = place.id
+		named[index] = contracts.DispatchWorkflowActor{Kind: "session", ID: place.id}
 	}
-	seen, err := s.projectVisibleSessions(ctx, ids, viewer)
+	hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, named)
 	if err != nil {
 		return nil, false, err
 	}
 	typed := r.PathValue("session_id")
-	shown, blanked := blankAgentPlaces(encoded, found, func(id string) bool { return id != typed && !seen[id] })
+	shown, blanked := blankAgentPlaces(encoded, found, func(id string) bool {
+		return id != typed && hides(contracts.DispatchWorkflowActor{Kind: "session", ID: id})
+	})
 	return shown, blanked, nil
 }
 
@@ -330,7 +360,7 @@ func (reader eventReader) hideChangedFiles(event *model.Event, fields map[string
 	}
 	own := readersOwnID(reader.viewer, event.Actor)
 	shown, hidden := blankAgentPlaces(raw, files, func(id string) bool {
-		return !reader.sessions[id] && (own == "" || own == id)
+		return reader.hides(contracts.DispatchWorkflowActor{Kind: "session", ID: id}) && (own == "" || own == id)
 	})
 	if hidden {
 		fields[model.ReferencesChangedKey] = shown

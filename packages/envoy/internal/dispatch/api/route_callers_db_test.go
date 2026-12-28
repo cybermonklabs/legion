@@ -192,8 +192,12 @@ func (mount callerMount) outcomeCode(outcome callerOutcome) string {
 }
 
 func (mount callerMount) changedTo(reply callerReply, outcome callerOutcome) callerReply {
-	return callerReply{status: outcome.status, code: mount.outcomeCode(outcome), connection: reply.connection,
+	changed := callerReply{status: outcome.status, code: mount.outcomeCode(outcome), connection: reply.connection,
 		namesKey: outcome.keyed, namesExpiry: reply.namesExpiry}
+	if outcome.status < http.StatusBadRequest {
+		changed.cacheControl = reply.cacheControl
+	}
+	return changed
 }
 
 func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, got callerReply, base, public func(string) (callerAnswer, bool)) (string, callerReply, bool) {

@@ -10,21 +10,35 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-func redactHiddenActors(ctx context.Context, encoded []byte) ([]byte, bool, error) {
+func (s *server) redactHiddenActors(ctx context.Context, encoded []byte, kept ...string) ([]byte, bool, error) {
 	if !viewerHidesRows(ctx) {
 		return encoded, false, nil
 	}
-	return contracts.RedactDispatchActors(encoded, "", referenceSeen(ctx))
+	agents, err := contracts.FindDispatchAgents(encoded)
+	if err != nil {
+		return nil, false, err
+	}
+	viewer, _ := viewerFrom(ctx)
+	hides, err := hiddenAgents(ctx, s.deps.Store.Pool, viewer, agents.Named())
+	if err != nil {
+		return nil, false, err
+	}
+	redacted, changed := agents.Hide(func(agent contracts.DispatchWorkflowActor) bool {
+		own := viewer.Person != "" && agentOwner(viewer, agent) == viewer.Person
+		return !(own && slices.Contains(kept, agent.ID)) && hides(agent)
+	})
+	return redacted, changed, nil
 }
 
 func (s *server) hideSessionActors(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		r = r.WithContext(context.WithValue(r.Context(), askedPostsKey{}, &askedPosts{}))
-		r = r.WithContext(withNamedAgents(r.Context()))
+		ctx := context.WithValue(r.Context(), askedPostsKey{}, &askedPosts{})
+		r = r.WithContext(withNamedAgents(context.WithValue(ctx, askedAgentsKey{}, &askedAgents{})))
 		answer := &actorAnswer{ResponseWriter: w, server: s, request: r}
 		next(answer, r)
 		answer.finish()
@@ -129,18 +143,19 @@ func (w *actorAnswer) finish() {
 	redacted, changed, err := w.server.hidePlacedAgents(ctx, w.request, w.status, w.held.Bytes())
 	if err == nil {
 		var hidden bool
-		redacted, hidden, err = redactHiddenActors(ctx, redacted)
+		redacted, hidden, err = w.server.redactHiddenActors(ctx, redacted, agentsNamedBy(w.request)...)
 		changed = changed || hidden
+	}
+	if err != nil && w.status >= http.StatusBadRequest && !namesPlacedAgents(ctx, w.status) {
+		var agents contracts.DispatchAgents
+		if agents, err = contracts.FindDispatchAgents(w.held.Bytes()); err == nil {
+			redacted, changed = agents.Hide(namesAgent)
+		}
 	}
 	if err == nil {
 		var blanked bool
 		redacted, blanked, err = w.server.hideNamedPosts(ctx, redacted)
 		changed = changed || blanked
-	}
-	if err == nil {
-		var acted bool
-		redacted, acted, err = w.server.hideActs(ctx, w.request, redacted)
-		changed = changed || acted
 	}
 	header := w.Header()
 	switch {
@@ -178,6 +193,19 @@ func (w *actorAnswer) retagged(redacted []byte) bool {
 	}
 	header["Content-Type"] = contentType
 	return false
+}
+
+func actorAnswerBelow(w http.ResponseWriter) *actorAnswer {
+	for {
+		if answer, ok := w.(*actorAnswer); ok {
+			return answer
+		}
+		wrapped, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		w = wrapped.Unwrap()
+	}
 }
 
 func passProjectedAnswer(w http.ResponseWriter) {

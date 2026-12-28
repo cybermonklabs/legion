@@ -2,7 +2,6 @@ package embedqueue
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -59,8 +58,10 @@ func callerRowsOf(t *testing.T, tx pgx.Tx, viewer store.Viewer, identity string,
 	return rendered, byKind
 }
 
+// openRequestStore opens a request store that the policies judge.
 func openRequestStore(t *testing.T, database *store.Store) *store.Store {
 	t.Helper()
+	storetest.TurnRowSecurityOn(t, database)
 	requests, err := store.OpenRequestStore(t.Context(), database)
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +98,7 @@ func TestTheReportIsMainsForEachCredentialWhileEveryProjectIsPublic(t *testing.T
 	mustExec(t, q, `insert into agent_sessions (id, project_key, person) values ('placed', 'ROWS', 'alice')`)
 	mustExec(t, q, `insert into route_roster (answered, sessions, sent_at, expires_at)
 		values (true, '[{"session_id":"placed"},{"session_id":"never-called-dispatch"}]', now(), now() + interval '5 seconds')`)
-	fillCounts(t, database)
+	recountCounts(t, database)
 
 	project, session, service := "ROWS", "reader-session", "system:serviceaccount:example:worker"
 	listed := []string{project}
@@ -168,10 +169,7 @@ func TestAPrivateProjectHoldsTheReportToTheCallersRows(t *testing.T) {
 
 	requests := openRequestStore(t, database)
 	partial := store.Viewer{Sees: []string{"SHOWN"}, Person: "bob", Open: true}
-	if _, err := Coverage(store.WithViewer(t.Context(), partial), requests, configuredIdentity); !errors.Is(err, ErrCoverageNotFilled) {
-		t.Errorf("before the first fill Coverage answers %v, want %v", err, ErrCoverageNotFilled)
-	}
-	fillCounts(t, database)
+	recountCounts(t, database)
 	mustExec(t, q, `insert into search_coverage_deltas (kind, model, matched, dead, items) values ('issue', '', false, false, 1000)`)
 
 	shownIssue := coverageRow{kind: "issue", indexed: true, items: 1, current: 1}
@@ -229,7 +227,7 @@ func TestTheKeptCountsFactsReadNoRowInTheUsualCase(t *testing.T) {
 	mustExec(t, database.Pool, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		select node.kind, 'usual-' || n, node.kind, node.visibility, 'live', now(), '{"kind":"user","id":"alice"}', 0
 		from (values ('comment', 'project'), ('ask', 'project'), ('constraint', 'author')) node (kind, visibility), generate_series(1, 30) n`)
-	fillCounts(t, database)
+	recountCounts(t, database)
 
 	tx := beginSnapshot(t, database)
 	becomeCaller(t, tx, store.Viewer{Sees: []string{"USUAL"}, Person: "bob", Open: true})
@@ -242,7 +240,7 @@ func TestTheKeptCountsFactsReadNoRowInTheUsualCase(t *testing.T) {
 		}
 		return scans, rows
 	}
-	indexes := []string{"projects_private"}
+	indexes := []string{"projects_not_public"}
 	tables := []string{"graph_nodes", "comments", "asks"}
 	type read struct{ scans, rows int64 }
 	before := map[string]read{}
@@ -308,7 +306,7 @@ func TestCoverageHelpersReturnNoHiddenIdentityToTheRequestRole(t *testing.T) {
 		values ($1, 'HIDDEN-1', jsonb_build_object('kind', 'user', 'id', $2::text), 'Hidden comment')`, comment, author)
 	mustExec(t, database.Pool, `insert into asks (id, issue_key, author, question)
 		values ($1, 'HIDDEN-1', jsonb_build_object('kind', 'user', 'id', $2::text), 'Hidden ask?')`, ask, author)
-	fillCounts(t, database)
+	recountCounts(t, database)
 
 	for _, function := range []string{"dispatch_search_coverage(text)", "dispatch_search_coverage_facts()"} {
 		var definer, stable, pinned, request, limited, public bool

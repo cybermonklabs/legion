@@ -12,9 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -227,21 +225,7 @@ func TestAPrivateProjectsDaemonOpensItsOutageByItsList(t *testing.T) {
 			r := newOutageRig(t)
 			const owner = "outage-owner"
 			seedPeople(t, r.database, owner)
-			tx, err := r.database.Pool.Begin(t.Context())
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer tx.Rollback(t.Context())
-			by := model.Actor{Kind: "user", ID: owner}
-			if _, _, err := access.SetOwner(t.Context(), tx, r.deps.Events, brokerTestProject, owner, by); err != nil {
-				t.Fatalf("give %s to %s: %v", brokerTestProject, owner, err)
-			}
-			if _, _, err := access.SetVisibility(t.Context(), tx, r.deps.Events, brokerTestProject, model.ProjectPrivate, by); err != nil {
-				t.Fatalf("make %s private: %v", brokerTestProject, err)
-			}
-			if err := tx.Commit(t.Context()); err != nil {
-				t.Fatal(err)
-			}
+			makeProjectPrivateTo(t, r.database, r.deps.Events, brokerTestProject, owner)
 			seedMember(t, r.database, r.deps, brokerTestPerson, memberKind, "")
 			joined := r.send(t, "private-join", outageJoin(1, 21, "A/x", "launch refused: no pod"))
 			if joined.Code != http.StatusOK {

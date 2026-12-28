@@ -31,27 +31,33 @@ var issueReaderPriorityTerms = IssuePriorityReadTerms("subjects", "priority_reso
 // walks.
 func IssuePriorityReadTermsOn(chain, resolved string) string {
 	walk := resolved + "_read"
-	return walk + `_chain as (
-		select c.start, c.key, c.parent_key, c.priority, c.depth
-		from ` + chain + ` c
-		where c.priority_open
-	), ` + issuePriorityAnswer(walk) + `, ` + retainedPriorityTerms(walk, resolved)
+	return IssuePriorityTermsNamed(walk, chain) + `, ` + retainedPriorityTerms(walk, resolved)
 }
 
 func retainedPriorityTerms(walk, resolved string) string {
 	cut := resolved + "_truncated"
-	return cut + ` as materialized (
-		select array_agg(c.start) as starts
-		from ` + walk + `_chain c
-		where c.priority is null and c.parent_key is not null and c.depth < ` + issueDepthCapSQL + `
-		  and not exists (
-			select 1 from ` + walk + `_chain above
-			where above.start = c.start and above.depth = c.depth + 1
-		  )
-	), ` + resolved + ` as (
+	return belowHiddenParentTerm(cut, walk+"_chain", "c.priority is null and ") + `, ` + resolved + ` as (
 		select w.key, w.priority, w.source from ` + walk + ` w
 		union all
 		select ` + InheritedPriority(cut) + `
+	)`
+}
+
+// BelowHiddenParentTerm is a term called name whose one row lists in starts the issues whose climb
+// in chain, a term of IssueChainTerm, ends below a parent the reader cannot see.
+func BelowHiddenParentTerm(name, chain string) string {
+	return belowHiddenParentTerm(name, chain, "")
+}
+
+func belowHiddenParentTerm(name, chain, only string) string {
+	return name + ` as materialized (
+		select array_agg(c.start) as starts
+		from ` + chain + ` c
+		where ` + only + `c.parent_key is not null and c.depth < ` + issueDepthCapSQL + `
+		  and not exists (
+			select 1 from ` + chain + ` above
+			where above.start = c.start and above.depth = c.depth + 1
+		  )
 	)`
 }
 

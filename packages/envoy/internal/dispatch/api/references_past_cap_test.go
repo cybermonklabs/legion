@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -118,6 +121,69 @@ func TestAKindPastTheCapIsNamedOnlyToAReaderOfEveryProject(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestAKindPastTheCapIsNamedToAFullMemberForItsPublicItems: a comment names as many public issues as an event lists, and
+// one of the project LATER. While LATER is public, a full member outside another private project is told of the kind, as
+// one who sees every project is. A comment written while LATER is private never tells them, and one written before stops
+// telling them. A limited member is never told.
+func TestAKindPastTheCapIsNamedToAFullMemberForItsPublicItems(t *testing.T) {
+	t.Parallel()
+	const later = "LATER"
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	full, limited := followerReaders[0], followerReaders[1]
+	rig.seedReader(t, full)
+	rig.seedReader(t, limited)
+	requireTaken(t, "create "+later, rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": later, "name": later}), http.StatusCreated)
+	issue := rig.issue(t, brokerTestProject, "Visible issue", nil)
+	visible := surveyIssues(t, rig, brokerTestProject, refs.CountedChangeLimit)
+	text := readKeys(append(slices.Clone(visible), surveyIssues(t, rig, later, 1)...)...)
+	rig.makePrivate(t)
+	turn := func(visibility string) {
+		t.Helper()
+		accessWrite(t, rig.database, "make "+later+" "+visibility, func(tx pgx.Tx) error {
+			by := model.BrowserActor(brokerTestPerson)
+			if _, _, err := access.SetOwner(t.Context(), tx, rig.deps.Events, later, brokerTestPerson, by); err != nil {
+				return err
+			}
+			_, _, err := access.SetVisibility(t.Context(), tx, rig.deps.Events, later, visibility, by)
+			return err
+		})
+	}
+	comment := func() string {
+		t.Helper()
+		return createdID(t, rig.asPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": text}))
+	}
+	require := func(when, id string, listed []string, told map[string]bool) {
+		t.Helper()
+		for _, reader := range []string{brokerTestPerson, full.login, limited.login} {
+			var kinds []string
+			if told[reader] {
+				kinds = []string{"issue"}
+			}
+			for _, version := range []string{"v1", "v2"} {
+				named := referencesNamedBy(t, rig, reader, version, issue, "comment.created", id)
+				if named.Cut != told[reader] || !slices.Equal(named.CutKinds, kinds) || !slices.Equal(named.issues(), listed) {
+					t.Errorf("%s: %s gets the kinds %v past the cap and %d issues on %s, want %v and %d",
+						when, reader, named.CutKinds, len(named.issues()), version, kinds, len(listed))
+				}
+				if strings.Contains(string(named.payload), "references_changed_truncated_projects") {
+					t.Errorf("%s: %s gets the counts that only the server needs on %s: %s", when, reader, version, named.payload)
+				}
+			}
+		}
+	}
+	everyProject, andFull := map[string]bool{brokerTestPerson: true}, map[string]bool{brokerTestPerson: true, full.login: true}
+
+	before := comment()
+	require("written while LATER is public", before, []string{}, andFull)
+	turn(model.ProjectPrivate)
+	during := comment()
+	require("written before LATER turned private", before, []string{}, everyProject)
+	require("written while LATER is private", during, visible, everyProject)
+	turn(model.ProjectPublic)
+	require("written before LATER was private", before, []string{}, andFull)
+	require("written while LATER was private", during, visible, everyProject)
 }
 
 // TestAGuessedKeyInANewSpecCountsAsOneOfNoIssue: an outsider files an issue whose spec names as many visible issues as an

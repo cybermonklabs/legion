@@ -93,6 +93,10 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 	relays := func(copied *privateProjects) *sessionRelays {
 		return &sessionRelays{sessions: rig.deps.sessions, private: copied}
 	}
+	resultSubject := contracts.DispatchIssueSubject("INFRA", "INFRA-1", "result.recorded")
+	recordedOn := func(issue string) []byte {
+		return routed(t, issueEvent("INFRA", "result.recorded", map[string]string{"issue": issue}), resultSubject, "")
+	}
 	for _, row := range []struct {
 		name    string
 		copied  *privateProjects
@@ -107,6 +111,8 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		{"a broker session, a public project", known, "ses_infra", "notifications.dispatch.issue.PUB.PUB-1.comment.created", nil, framePass},
 		{"a broker session, its own agent subject", known, "ses_infra", "notifications.agent.PRIV.ses_infra", []byte(`{"topic":"notifications.agent.PRIV.ses_infra"}`), framePass},
 		{"a broker session, a subject of no project", known, "ses_infra", "notifications.github.acme.widgets.pr", nil, framePass},
+		{"a broker session, a result that an issue of PRIV recorded", known, "ses_infra", resultSubject, recordedOn("PRIV-1"), frameDrop},
+		{"a broker session, a result that its own project recorded", known, "ses_infra", resultSubject, recordedOn("INFRA-2"), framePass},
 		{"a service session, PRIV private", known, "ses_service", privEvent, nil, framePass},
 		{"no entry, PRIV private", known, "ses_unadmitted", privEvent, nil, frameGiveBack},
 		{"no entry, a public project", known, "ses_unadmitted", infraEvent, nil, framePass},

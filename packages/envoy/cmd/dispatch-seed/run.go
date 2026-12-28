@@ -33,8 +33,6 @@ type seedRun struct {
 
 	tableRow string
 
-	searchItems, excerptFreshness, excerptOwed, taskProgressRules, taskProgressOwed bool
-
 	subject subjects
 }
 
@@ -76,21 +74,6 @@ func (r *seedRun) do(ctx context.Context) error {
 		return err
 	}
 	r.form = form
-	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
-		return err
-	}
-	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {
-		return err
-	}
-	if r.excerptOwed, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_owed"); err != nil {
-		return err
-	}
-	if r.taskProgressRules, err = schemaCarriesTable(ctx, r.database, "issue_task_progress_rules"); err != nil {
-		return err
-	}
-	if r.taskProgressOwed, err = schemaCarriesTable(ctx, r.database, "task_progress_owed"); err != nil {
-		return err
-	}
 
 	planned := time.Now()
 	if err := r.startDraw(); err != nil {
@@ -109,7 +92,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		run  func(context.Context) error
 	}{
 		{"projects", r.writeProjects},
-		{"meaning vector partitions", r.ensureMeaningVectorPartitions},
+		{"meaning vector partitions", r.database.EnsureMeaningVectorPartitions},
 		{"architecture", r.writeArchitecture},
 		{"issues", r.writeIssues},
 		{"issue links", r.writeIssueLinks},
@@ -140,14 +123,6 @@ func (r *seedRun) do(ctx context.Context) error {
 	return r.report(ctx)
 }
 
-func (r *seedRun) ensureMeaningVectorPartitions(ctx context.Context) error {
-	present, err := schemaCarriesTable(ctx, r.database, "meaning_vectors")
-	if err != nil || !present {
-		return err
-	}
-	return r.database.EnsureMeaningVectorPartitions(ctx)
-}
-
 func (r *seedRun) inBatches(ctx context.Context, label string, total, size int, write func(context.Context, pgx.Tx, int, int) error) error {
 	if total == 0 {
 		return nil
@@ -176,17 +151,6 @@ func (r *seedRun) inTransaction(ctx context.Context, write func(context.Context,
 		return err
 	}
 	return tx.Commit(ctx)
-}
-
-func (r *seedRun) hasColumn(ctx context.Context, table, column string) (bool, error) {
-	var has bool
-	if err := r.database.Pool.QueryRow(ctx, `select exists (
-		select 1 from information_schema.columns
-		where table_schema = current_schema() and table_name = $1 and column_name = $2
-	)`, table, column).Scan(&has); err != nil {
-		return false, fmt.Errorf("read whether %s carries %s: %w", table, column, err)
-	}
-	return has, nil
 }
 
 const progressInterval = 5 * time.Second

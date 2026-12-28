@@ -50,7 +50,6 @@ func seedProjectAccess(t *testing.T, vault bool) projectAccessFixture {
 
 func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) projectAccessFixture {
 	t.Helper()
-	ctx := context.Background()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{projectAccessWord: queryVector()}}
 	answerer := &scriptedAnswerer{searches: map[string][]string{projectAccessQuestion: {projectAccessWord}}}
 	var answering Answerer = answerer
@@ -109,21 +108,7 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	processAllPending(t, database, embedder)
 	seedMember(t, database, deps, "bob", "full", "")
 	if vault {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the access writes: %v", err)
-		}
-		defer tx.Rollback(ctx)
-		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
-			t.Fatalf("give VAULT to alice: %v", err)
-		}
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-			t.Fatalf("make VAULT private: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the access writes: %v", err)
-		}
+		makeProjectPrivateTo(t, database, deps.Events, "VAULT", "alice")
 	}
 	fixture.token = mintPersonalToken(t, handler, "alice", "reader", nil).Token
 	awaitBackgroundWrites(t, served)
@@ -804,8 +789,6 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 	})
 
 	t.Run("search coverage", func(t *testing.T) {
-		fillCoverageCounts(t, held.database)
-		fillCoverageCounts(t, absent.database)
 		for _, target := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
 			if refused := dispatchRequest(t, held.handler, http.MethodGet, target, nil, "bob"); refused.Code != http.StatusNotFound ||
 				!strings.Contains(refused.Body.String(), `"code":"NOT_FOUND"`) {
@@ -1016,8 +999,8 @@ func TestAWritesCheckReadsItsCallersAccessWithinItsAllowance(t *testing.T) {
 }
 
 // TestAnUnlabelledVectorOfAProjectTheCallerMayNotReadTakesNoCandidatePlace: the issue arm's walk
-// takes labelled vectors of the projects its caller may read, and the vectors the label fill has
-// not reached are read through their issue before a limit of their own (meaning_issue_unlabelled),
+// takes labelled vectors of the projects its caller may read, and the vectors that name no project
+// are read through their issue before a limit of their own (meaning_issue_unlabelled),
 // so 101 issues of VAULT whose vectors are nearer the query than OPEN's issue and carry no label
 // push nothing out of bob's answer: bob reads the same items and the same total with them
 // unlabelled as with them labelled, OPEN-1 among them, in a generic plan and in a custom one.

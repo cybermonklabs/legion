@@ -153,8 +153,21 @@ func (s *server) seenSessions(ctx context.Context, ids []string) (map[string]boo
 var everyProjectStatement = `select ` + access.EveryProjectClause("$1")
 
 func (s *server) seesEveryProject(ctx context.Context, viewer model.Viewer) (bool, error) {
+	return readSeesEveryProject(ctx, s.deps.Store.Pool, viewer)
+}
+
+func callerMissesProject(ctx context.Context, q store.Queryer) (bool, error) {
+	viewer, held := viewerFrom(ctx)
+	if !held || viewerSeesEveryRow(viewer) {
+		return false, nil
+	}
+	every, err := readSeesEveryProject(ctx, q, viewer)
+	return !every, err
+}
+
+func readSeesEveryProject(ctx context.Context, q store.Queryer, viewer model.Viewer) (bool, error) {
 	var every bool
-	if err := s.deps.Store.Pool.QueryRow(ctx, everyProjectStatement, access.VisibilityArgument(viewer)).Scan(&every); err != nil {
+	if err := q.QueryRow(ctx, everyProjectStatement, access.VisibilityArgument(viewer)).Scan(&every); err != nil {
 		return false, fmt.Errorf("read whether the caller sees every project: %w", err)
 	}
 	return every, nil

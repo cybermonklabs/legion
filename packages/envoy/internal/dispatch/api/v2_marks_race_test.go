@@ -1041,6 +1041,8 @@ func TestAgentMarksFilterUnreadOnlySessionsWithoutReadingHiddenMessages(t *testi
 	}
 }
 
+// TestAMarkUnderARunningKeyIsJudgedByTheFirstRequest: one person sends the key of a mark that still runs again. A changed
+// request is told which one took the key, and one that waits to send its body, like the same request, to ask again.
 func TestAMarkUnderARunningKeyIsJudgedByTheFirstRequest(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)

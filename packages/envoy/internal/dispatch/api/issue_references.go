@@ -97,7 +97,7 @@ func (s *server) issueReferenceMembers(
 			return model.Issue{}, nil, refs.References{}, fmt.Errorf("reference target %q disappeared while loading closure", closureMember.RefKey)
 		}
 		members = append(members, model.ReferenceMember{
-			Artifact: visibleArtifactAttribution(ctx, *artifact),
+			Artifact: *artifact,
 			Kind:     closureMember.Kind,
 			Address:  closureMember.Address,
 			Depth:    closureMember.Depth,

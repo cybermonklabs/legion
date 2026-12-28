@@ -299,11 +299,7 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 }
 
 func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
-	return projectVisibleSessionsOn(ctx, s.deps.Store.Pool, ids, viewer)
-}
-
-func projectVisibleSessionsOn(ctx context.Context, q store.Queryer, ids []string, viewer model.Viewer) (map[string]bool, error) {
-	seen, _, err := sessionRows(ctx, q, ids, viewer)
+	seen, _, err := sessionRows(ctx, s.deps.Store.Pool, ids, viewer)
 	return seen, err
 }
 

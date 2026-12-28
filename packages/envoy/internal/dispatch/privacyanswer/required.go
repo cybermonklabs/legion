@@ -11,7 +11,7 @@ import (
 // RequiredSQL is the boolean SQL condition answering whether the database requires recipient checks,
 // including a project's latest closing preparation.
 const RequiredSQL = `public.dispatch_privacy_active()
-	or exists (select 1 from public.people where member_kind = 'restricted')`
+	or exists (select 1 from public.people where member_kind is distinct from 'full')`
 
 // Required reports whether the database requires recipient checks, including a project's latest closing preparation.
 func Required(ctx context.Context, q store.Queryer) (bool, error) {

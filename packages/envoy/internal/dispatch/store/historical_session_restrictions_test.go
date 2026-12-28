@@ -14,20 +14,23 @@ import (
 
 const (
 	seenBeforeColumnVersion  = 20261225193553
-	historicalSessionVersion = 20261225202759
+	historicalSessionVersion = 20261227030012
 )
 
 const seenBeforeColumnGranted = `grant select (seen_before) on public.agent_sessions to dispatch_reader;`
 
-const historicalSessionPairsLocked = `lock table public.session_reached_projects in share mode;`
+const historicalSessionsLocked = `lock table public.agent_sessions, public.session_reached_projects in exclusive mode nowait;`
 
 const historicalSessionListed = `
       union
       select listed ->> 'session_id' from public.route_roster roster, jsonb_array_elements(roster.sessions) listed`
 
-const historicalSessionLocked = `    perform pg_advisory_xact_lock(1397052243, hashtext(older_id));`
-
 const historicalSessionExistingMarked = `update public.agent_sessions set seen_before = true where not seen_before;`
+
+const (
+	historicalSessionFirstUseOff = `alter table public.agent_sessions disable trigger agent_sessions_first_use;`
+	historicalSessionFirstUseOn  = `alter table public.agent_sessions enable trigger agent_sessions_first_use;`
+)
 
 const historicalSessionCopied = `where held.id = reached.session_id`
 
@@ -43,7 +46,7 @@ const (
 var historicalSessionControls = map[string][]string{
 	"copy":           {historicalSessionCopied, historicalSessionCopied + ` and false`},
 	"existing-copy":  {historicalSessionCopied, historicalSessionCopied + ` and held.first_at = now()`},
-	"pair-lock":      {historicalSessionPairsLocked, ``},
+	"pair-lock":      {historicalSessionsLocked, `lock table public.agent_sessions in exclusive mode nowait;`},
 	"listener-rows":  {historicalSessionListed, ``},
 	"existing-mark":  {historicalSessionExistingMarked, ``},
 	"actor":          {historicalSessionActor, `false`},
@@ -53,11 +56,11 @@ var historicalSessionControls = map[string][]string{
 	"mark-every-row": {`new.seen_before := new.seen_before`, `new.seen_before := true`},
 	"owner-run":      {`language plpgsql volatile security definer`, `language plpgsql volatile security invoker`},
 	"mark-order":     {`create trigger agent_sessions_seen_before_insert`, `create trigger aa_seen_before_insert`},
-	"row-lock":       {historicalSessionWriterMarked, ``, historicalSessionExistingMarked, historicalSessionExistingMarked + "\n" + historicalSessionWriterMarked},
-	"session-lock": {historicalSessionLocked, `    null;`,
-		historicalSessionPairsLocked, historicalSessionPairsLocked + ` drop trigger if exists agent_sessions_first_use on public.agent_sessions;`},
-	"read-reached": {},
-	"reader-grant": {},
+	"session-lock":   {historicalSessionsLocked, `lock table public.session_reached_projects in exclusive mode nowait;`},
+	"first-use-off":  {historicalSessionFirstUseOn, ``},
+	"first-use-each": {historicalSessionFirstUseOff, ``},
+	"read-reached":   {},
+	"reader-grant":   {},
 }
 
 var historicalSessionControl = flag.String("historical-session-control", "",
@@ -146,6 +149,7 @@ func wantHistoricalSession(t *testing.T, database *Store, session, want string) 
 
 func wantTranscript(t *testing.T, database *Store, session string, outside bool) {
 	t.Helper()
+	turnRowSecurityOnForTest(t, database)
 	request, err := OpenRequestPool(context.Background(), database.Pool)
 	if err != nil {
 		t.Fatalf("open the request pool: %v", err)
@@ -229,30 +233,25 @@ func TestASessionThatNoRowCanHoldStopsNoMigration(t *testing.T) {
 func TestTheHistoricalMigrationWaitsForAnOpenWrite(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, session, write, waits, want string
-		args, on                          []any
+		name, session, write, want string
 	}{
 		{
 			name:    "of a pair",
 			session: "open",
 			write:   `insert into session_reached_projects (session_id, project_key) values ('open', 'HISTQ')`,
-			waits:   `relation = 'public.session_reached_projects'::regclass and mode = 'ShareLock'`,
 			want:    "- - - {HISTQ} seen before",
 		},
 		{
 			name:    "that names an older session",
 			session: "open",
-			write:   `select pg_advisory_xact_lock_shared($1, hashtext($2))`,
-			args:    []any{SessionLockNamespace, "open"},
-			waits:   `locktype = 'advisory' and classid = $2 and objsubid = 2`,
-			on:      []any{uint32(SessionLockNamespace)},
-			want:    "- - - {} seen before",
+			write: `insert into events (seq, type, actor, payload, notify)
+				values (0, 'user_agent_state.updated', '{"kind":"user","id":"inside"}', '{"login":"inside","session_id":"open"}', false)`,
+			want: "- - - {} seen before",
 		},
 		{
 			name:    "of a session's row",
 			session: "unlisted",
 			write:   `insert into agent_sessions (id) values ('unlisted')`,
-			waits:   `relation = 'public.agent_sessions'::regclass and mode = 'ShareRowExclusiveLock'`,
 			want:    "- - - {} seen before",
 		},
 	} {
@@ -268,28 +267,116 @@ func TestTheHistoricalMigrationWaitsForAnOpenWrite(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer writer.Rollback(context.Background())
-			if _, err := writer.Exec(ctx, row.write, row.args...); err != nil {
+			if _, err := writer.Exec(ctx, row.write); err != nil {
 				t.Fatalf("%s: %v", row.write, err)
 			}
 			migrations, migration := shippedMigrations(t), historicalSessionMigration(t)
+			fake := underLocking(database, 0)
+			pause := fake.Now().Add(pgmigrate.LockRefusedRetryPause)
 			applied := make(chan error, 1)
 			go func() { applied <- database.applyMigration(ctx, migrations, migration) }()
-			testwait.UntilBeforeAnswer(t, "the migration to wait for the open write", "the migration", applied, func() (bool, bool) {
-				var waiting bool
-				if err := database.Pool.QueryRow(ctx, `select exists (select from pg_locks where `+row.waits+` and not granted and pid in (`+runnerBackend+`))`,
-					append([]any{migrationLockKey}, row.on...)...).Scan(&waiting); err != nil {
-					t.Fatalf("read pg_locks: %v", err)
-				}
-				return waiting, waiting
+			testwait.UntilBeforeAnswer(t, "the migration to be refused beside the open write", "the migration", applied, func() (bool, bool) {
+				armed := slices.ContainsFunc(fake.Armed(), pause.Equal)
+				return armed, armed
 			})
 			if err := writer.Commit(ctx); err != nil {
 				t.Fatalf("commit the open write: %v", err)
 			}
+			fake.Advance(pgmigrate.LockRefusedRetryPause)
 			if err := testwait.Receive(t, "the migration after the write's commit", applied); err != nil {
 				t.Fatalf("apply the historical session restrictions: %v", err)
 			}
 			wantHistoricalSession(t, database, row.session, row.want)
 		})
+	}
+}
+
+func plantRoster(t *testing.T, database *Store, sessions int) {
+	t.Helper()
+	changeRow(t, database, `insert into route_roster (answered, sessions, sent_at, expires_at)
+		select true, jsonb_agg(jsonb_build_object('session_id', 'older ' || n, 'title', 'An older session')), now(), now() from generate_series(1, $1::integer) n
+		on conflict (id) do update set sessions = excluded.sessions`, sessions)
+}
+
+// TestTheHistoricalMigrationsRowIsTheTriggersRow holds the rows that the migration makes with agent_sessions_first_use
+// off to the rows that a later insert makes with it on, and holds that insert to the session's own lock.
+func TestTheHistoricalMigrationsRowIsTheTriggersRow(t *testing.T) {
+	t.Parallel()
+	database := openBeforeHistoricalSessions(t)
+	plantRoster(t, database, 1)
+	applyHistoricalSessions(t, database)
+	ctx := testwait.Context(t)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	if _, err := tx.Exec(ctx, `insert into agent_sessions (id, seen_before) values ('later', true)`); err != nil {
+		t.Fatalf("make a row through the triggers: %v", err)
+	}
+	var locks int
+	var made, later string
+	if err := tx.QueryRow(ctx, `select
+		(select count(*) from pg_locks where pid = pg_backend_pid() and locktype = 'advisory' and classid = $1),
+		(select replace((to_jsonb(held) - 'first_at')::text, 'older 1', '<id>') from agent_sessions held where id = 'older 1'),
+		(select replace((to_jsonb(held) - 'first_at')::text, 'later', '<id>') from agent_sessions held where id = 'later')`,
+		uint32(SessionLockNamespace)).Scan(&locks, &made, &later); err != nil {
+		t.Fatalf("read both rows: %v", err)
+	}
+	if made != later {
+		t.Errorf("the migration made the row\n%s\nand the triggers make\n%s", made, later)
+	}
+	if locks != 1 {
+		t.Errorf("an insert after the migration holds %d first-use locks, want 1", locks)
+	}
+}
+
+// TestTheHistoricalMigrationsLocksDoNotGrowWithTheSessions counts the locks other than those of whole relations that the
+// migration's transaction holds at its end, for a few and for many older sessions. A relation is locked once whatever its
+// rows, but which indexes a plan locks changes once the plan is reused.
+func TestTheHistoricalMigrationsLocksDoNotGrowWithTheSessions(t *testing.T) {
+	t.Parallel()
+	database := openBeforeHistoricalSessions(t)
+	migration := historicalSessionMigration(t)
+	held := func(sessions int) int {
+		t.Helper()
+		plantRoster(t, database, sessions)
+		ctx := testwait.Context(t)
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(context.Background())
+		var locks, rows int
+		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
+			t.Fatalf("apply the historical session restrictions: %v", err)
+		}
+		if err := tx.QueryRow(ctx, `select (select count(*) from pg_locks where pid = pg_backend_pid() and locktype <> 'relation'), (select count(*) from agent_sessions)`).Scan(&locks, &rows); err != nil {
+			t.Fatalf("count the locks: %v", err)
+		}
+		if rows != sessions {
+			t.Fatalf("the migration made %d rows, want %d", rows, sessions)
+		}
+		return locks
+	}
+	few, many := held(5), held(400)
+	if many > few {
+		t.Errorf("the migration holds %d locks for 5 older sessions and %d for 400", few, many)
+	}
+}
+
+// TestTheHistoricalMigrationFindsItsIndexes holds the migration behind the indexes that each new row's propagation reads.
+func TestTheHistoricalMigrationFindsItsIndexes(t *testing.T) {
+	t.Parallel()
+	database := openBeforeHistoricalSessions(t)
+	for _, index := range []string{"events_user_agent_session", "write_suggestions_suggested", "session_owners_pair"} {
+		var valid bool
+		if err := database.Pool.QueryRow(testwait.Context(t), `select coalesce((select indisvalid from pg_index where indexrelid = to_regclass($1)), false)`, "public."+index).Scan(&valid); err != nil {
+			t.Fatalf("read the index %s: %v", index, err)
+		}
+		if !valid {
+			t.Errorf("the migration runs before the index %s is there", index)
+		}
 	}
 }
 

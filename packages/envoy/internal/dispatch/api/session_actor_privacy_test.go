@@ -363,7 +363,9 @@ func TestAnswersHideSessionActorsHoweverTheyAreWritten(t *testing.T) {
 		body   = `{"author":` + actor + `,"body":"Readable"}`
 		tagged = `"the-tag-of-the-unredacted-body"`
 	)
-	served := &server{}
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	rig.makePrivate(t)
+	served := rig.served
 	holder := model.IssueClaim{At: time.Unix(0, 0).UTC(), Actor: model.Actor{
 		Kind: "session", ID: hiddenWriterSession, Project: new(privateTestProject), Origin: &model.ActorOrigin{SessionTitle: hiddenWriterTitle},
 	}}

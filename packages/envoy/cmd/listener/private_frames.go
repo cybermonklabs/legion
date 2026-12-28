@@ -165,7 +165,7 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		}
 		return nil, withheldDispatchProjectUnread, issue
 	}
-	project, child, placed, err := dispatchEventProjects(event)
+	project, second, placed, err := dispatchEventProjects(event)
 	if err != nil {
 		return nil, frameKeyWithheld(err).reason, issue
 	}
@@ -175,8 +175,8 @@ func privateFrameProjects(sessionID string, msg bus.SessionMessage) (named []str
 		if project != contracts.NoProject {
 			named = append(named, project)
 		}
-		if child != "" {
-			named = append(named, child)
+		if second != "" {
+			named = append(named, second)
 		}
 		return named, "", projectable
 	case placed || delivery == nil:

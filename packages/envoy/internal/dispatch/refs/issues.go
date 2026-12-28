@@ -372,11 +372,16 @@ func IssuePriorityTermsOver(subjects, resolved string) string {
 }
 
 func IssuePriorityTermsOn(chain string) string {
-	return `priority_resolved_chain as (
+	return IssuePriorityTermsNamed("priority_resolved", chain)
+}
+
+// IssuePriorityTermsNamed is IssuePriorityTermsOn with its answer in a term called resolved.
+func IssuePriorityTermsNamed(resolved, chain string) string {
+	return resolved + `_chain as (
 		select c.start, c.key, c.parent_key, c.priority, c.depth
 		from ` + chain + ` c
 		where c.priority_open
-	), ` + issuePriorityAnswer("priority_resolved")
+	), ` + issuePriorityAnswer(resolved)
 }
 
 func issuePriorityAnswer(resolved string) string {

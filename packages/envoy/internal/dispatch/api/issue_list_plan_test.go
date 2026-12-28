@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -108,7 +109,11 @@ func analyzedPlanOf(t *testing.T, raw []byte) (analyzedNode, string) {
 	return plans[0].Plan, string(raw)
 }
 
-func asListProjectReader() context.Context {
+// asListProjectReader is a limited member of LIST. While one exists the policies judge each request, so it turns row
+// security on.
+func asListProjectReader(t *testing.T, database *store.Store) context.Context {
+	t.Helper()
+	storetest.TurnRowSecurityOn(t, database)
 	return store.WithViewer(context.Background(), store.Viewer{Sees: []string{"LIST"}})
 }
 
@@ -131,9 +136,9 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 		{name: "a limited viewer's paged pinned listing", limited: true, statement: listingTextsV1Limited.walk.pinnedPaged, arguments: pinned, limit: 2},
 	} {
 		t.Run(listing.name, func(t *testing.T) {
-			viewer, wantWalks, wantValues := asRequest(fixture.server), speedPageWalks, 0
+			viewer, wantWalks := asRequest(fixture.server), speedPageWalks
 			if listing.limited {
-				viewer, wantWalks, wantValues = asListProjectReader(), 1, 1
+				viewer, wantWalks = asListProjectReader(t, fixture.database), 2
 			}
 			plan, text := analyzePlanOn(t, viewer, fixture.server.deps.Store.Pool, listing.statement, listing.arguments...)
 			name, limit := listing.name, listing.limit
@@ -166,9 +171,9 @@ func TestAPagedListingResolvesItsPageAlone(t *testing.T) {
 						name, node.name(), node.Loops, base.Rows, base.Loops, limit, text)
 				}
 			}
-			if walks != wantWalks || values != wantValues {
-				t.Errorf("%s runs %d parent walks and %d reads of the inherited values, want %d and %d; a viewer who sees every row runs %s, and a limited one the first alone:\n%s",
-					name, walks, values, wantWalks, wantValues, speedPageWalksAre, text)
+			if walks != wantWalks || values != 0 {
+				t.Errorf("%s runs %d parent walks and %d reads of the inherited values, want %d and none, since no parent here is hidden; a viewer who sees every row runs %s, and a limited one the first and the last:\n%s",
+					name, walks, values, wantWalks, speedPageWalksAre, text)
 			}
 		})
 	}
@@ -274,10 +279,10 @@ func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 	}
 	for _, limited := range []bool{false, true} {
 		viewer, statement, reader := asRequest(fixture.server), listingTextsV1.walk.unpaged, ""
-		climb, climbedBy, function := "CTE priority_inherited_chain", "Recursive Union", ""
+		climb := "CTE priority_inherited_chain"
 		if limited {
-			viewer, statement, reader = asListProjectReader(), listingTextsV1Limited.walk.unpaged, ", read by a limited viewer"
-			climb, climbedBy, function = "CTE priority_inherited_values", "Function Scan", inheritedValuesFunction
+			viewer, statement, reader = asListProjectReader(t, fixture.database), listingTextsV1Limited.walk.unpaged, ", read by a limited viewer"
+			climb = "CTE priority_inherited_read_chain"
 		}
 		for _, listing := range []struct {
 			name    string
@@ -310,9 +315,9 @@ func TestThePriorityFilterClimbsOnceFromItsProjectsIssues(t *testing.T) {
 						continue
 					}
 					climbs++
-					if node.NodeType != climbedBy || node.FunctionName != function || len(node.Plans) == 0 {
-						t.Fatalf("%s plans the priority filter's climb as %s %s with %d inputs, want a %s %s with its base term:\n%s",
-							name, node.name(), node.FunctionName, len(node.Plans), climbedBy, function, text)
+					if node.NodeType != "Recursive Union" || len(node.Plans) == 0 {
+						t.Fatalf("%s plans the priority filter's climb as %s with %d inputs, want a recursive union with its base term:\n%s",
+							name, node.name(), len(node.Plans), text)
 					}
 					base := node.Plans[0]
 					switch {

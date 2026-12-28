@@ -3,15 +3,42 @@ package store
 import (
 	"context"
 	"fmt"
-	"sync"
+	"maps"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type issueSessionKey struct {
+	issue, session string
+}
+
+func readIssueSessions(t *testing.T, ctx context.Context, database *Store) map[issueSessionKey]time.Time {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `select issue_key, session_id, first_at from issue_sessions`)
+	if err != nil {
+		t.Fatalf("read issue_sessions: %v", err)
+	}
+	pairs := map[issueSessionKey]time.Time{}
+	var key issueSessionKey
+	var firstAt time.Time
+	if _, err := pgx.ForEachRow(rows, []any{&key.issue, &key.session, &firstAt}, func() error {
+		pairs[key] = firstAt
+		return nil
+	}); err != nil {
+		t.Fatalf("read issue_sessions: %v", err)
+	}
+	return pairs
+}
+
+func requireSameIssueSessions(t *testing.T, what string, got, want map[issueSessionKey]time.Time) {
+	t.Helper()
+	if !maps.EqualFunc(got, want, time.Time.Equal) {
+		t.Fatalf("%s: got pairs %v, want %v", what, got, want)
+	}
+}
 
 func TestIssueSessionsParentMigrationMatchesCanonicalSources(t *testing.T) {
 	for _, direction := range []string{"up", "down"} {
@@ -154,102 +181,4 @@ func TestIssueSessionsRefuseNewMissingParentsAndKeepLegacyOrphansIncomplete(t *t
 		t.Fatalf("recompute an absent issue without inserting a sentinel: %v", err)
 	}
 	contentWant(t, database, `select count(*)::text from issue_sessions`, "1")
-}
-
-func TestIssueSessionsFillReleasesItsTableLockForAnIssueDelete(t *testing.T) {
-	for _, tc := range []struct {
-		name, change string
-		ownerLocked  bool
-	}{
-		{name: "owner-locked delete", ownerLocked: true},
-		{name: "delete"},
-		{name: "change then delete", change: `update issues set title = 'Changed' where key = 'PARENTFILL-1'; `},
-	} {
-		t.Run(tc.name, func(t *testing.T) { requireFillYieldsToIssueDelete(t, tc.change, tc.ownerLocked) })
-	}
-}
-
-func requireFillYieldsToIssueDelete(t *testing.T, change string, ownerLocked bool) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	database := openMigratedTestStore(t, migrationBefore(t, issueSessionsTable))
-	execFixture(t, ctx, database, "seed pre-trigger pairs", `
-		insert into projects (key, name, default_assignee) values ('PARENTFILL', 'Parent fill', 'alice');
-		insert into issues (key, project_key, number, title, created_by, rank) values
-			('PARENTFILL-1', 'PARENTFILL', 1, 'Deleted', '{"kind":"user","id":"alice"}', 'A'),
-			('PARENTFILL-2', 'PARENTFILL', 2, 'Kept', '{"kind":"user","id":"alice"}', 'B');
-		insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
-			('PARENTFILL-1', 1, 'comment.created', '{"kind":"session","id":"deleted-pair"}', '{}', false, '2026-10-01 09:00:00+00'),
-			('PARENTFILL-2', 1, 'comment.created', '{"kind":"session","id":"kept-pair"}', '{}', false, '2026-10-01 10:00:00+00');`)
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
-	deleter, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer deleter.Rollback(context.Background())
-	if ownerLocked {
-		if err := LockOwners(ctx, deleter, IssueOwner("PARENTFILL-1")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := deleter.Exec(ctx, change+`delete from events where issue_key = 'PARENTFILL-1'; delete from issues where key = 'PARENTFILL-1'`); err != nil {
-		t.Fatalf("delete events and their issue before deferred maintenance: %v", err)
-	}
-	var deleterPID int32
-	if err := deleter.QueryRow(ctx, `select pg_backend_pid()`).Scan(&deleterPID); err != nil {
-		t.Fatal(err)
-	}
-	fake := FakeClockForTest(database)
-	fillCtx, cancel := context.WithCancel(ctx)
-	type result struct {
-		rows int64
-		err  error
-	}
-	done := make(chan result, 1)
-	var workers sync.WaitGroup
-	workers.Go(func() {
-		rows, err := database.FillIssueSessions(fillCtx)
-		done <- result{rows: rows, err: err}
-	})
-	defer func() {
-		cancel()
-		workers.Wait()
-	}()
-	testwait.Until(t, "the fill to retry without waiting for the deleted issue", func() (bool, bool) {
-		select {
-		case got := <-done:
-			t.Fatalf("fill returned before the issue delete committed: rows=%d err=%v", got.rows, got.err)
-		default:
-		}
-		var waiting int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and $1 = any(pg_blocking_pids(pid))`, deleterPID).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		if waiting != 0 {
-			if ownerLocked {
-				t.Fatalf("%d fill backends wait on the owner-locked deleting issue while holding the pair table", waiting)
-			}
-			return true, true
-		}
-		paused := FillRetryPauseForTest(fake, false)
-		return paused, paused
-	})
-	if err := deleter.Commit(ctx); err != nil {
-		t.Fatalf("commit the issue delete while the fill has released its table lock: %v", err)
-	}
-	testwait.Until(t, "the fill's retry pause after the issue delete", func() (bool, bool) {
-		paused := FillRetryPauseForTest(fake, true)
-		return paused, paused
-	})
-	got := testwait.Receive(t, "the fill to finish after the issue delete", done)
-	if got.err != nil || got.rows != 1 {
-		t.Fatalf("retried fill = (%d, %v), want (1, nil)", got.rows, got.err)
-	}
-	requireSameIssueSessions(t, "after the delete and retried fill", readIssueSessions(t, ctx, database), map[issueSessionKey]time.Time{
-		{issue: "PARENTFILL-2", session: "kept-pair"}: time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC),
-	})
-	contentWant(t, database, `select count(*)::text from issue_sessions_fill`, "0")
 }

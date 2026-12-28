@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -50,17 +51,24 @@ func (s *server) projectDeliveryRowsOn(ctx context.Context, q store.Queryer, pop
 	if err != nil {
 		return err
 	}
-	visibleSessions, err := projectVisibleSessionsOn(ctx, q, sessions, viewer)
+	named := make([]contracts.DispatchWorkflowActor, len(sessions))
+	for i, id := range sessions {
+		named[i] = contracts.DispatchWorkflowActor{Kind: "session", ID: id}
+	}
+	hides, err := hiddenAgents(ctx, q, viewer, named)
 	if err != nil {
 		return err
+	}
+	hidesSession := func(id string) bool {
+		return hides(contracts.DispatchWorkflowActor{Kind: "session", ID: id})
 	}
 	project := func(rows []delivery.DeliveryPullRequest) []delivery.DeliveryPullRequest {
 		rows = slices.DeleteFunc(slices.Clone(rows), func(row delivery.DeliveryPullRequest) bool {
 			return denied[delivery.PullRequestKey{Repo: refs.RepoKey(row.Repo), Number: row.Number}] || row.IssueKey != nil && hidden[*row.IssueKey]
 		})
 		for i := range rows {
-			if slices.ContainsFunc(rows[i].Sessions, func(id string) bool { return !visibleSessions[id] }) {
-				rows[i].Sessions = slices.DeleteFunc(slices.Clone(rows[i].Sessions), func(id string) bool { return !visibleSessions[id] })
+			if slices.ContainsFunc(rows[i].Sessions, hidesSession) {
+				rows[i].Sessions = slices.DeleteFunc(slices.Clone(rows[i].Sessions), hidesSession)
 			}
 		}
 		return rows

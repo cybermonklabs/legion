@@ -46,8 +46,8 @@
 // constant, and assigns it only from literals or constants (foldableLocals), as asks'
 // heldAnswerStatement holds its row lock in locking. And it reads a select or a perform whose only
 // work is a call of a function, in schema public or none, that the migrations define with a body
-// that does nothing but take a lock that waits (LockFunctions), as store's lockPriorityMembersQuery
-// calls priority_members_lock. What reads a field is beyond it. A value that is not text, as
+// that does nothing but take a lock that waits (LockFunctions), as priority_members_lock does.
+// What reads a field is beyond it. A value that is not text, as
 // store's ownerLockExclusive is, holds its statements in fields (ownerLockLevel{statement:
 // ownersLock}) that lockOwnersAt reads, and no call carries their text: the claim
 // of such a site rests on review and on its package's lock-wait test. A reference to a value that is
@@ -174,7 +174,6 @@ const (
 // module-relative file and then by location: a function, a package-level value, or value.field
 // (site). Each claim is checked from the source (the package doc says how and how far).
 var HelperSites = map[string][]string{
-	"cmd/dispatch-seed/term_statistics.go":                           {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
 	"internal/dispatch/access/store.go":                              {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
 	"internal/dispatch/api/agent_artifacts.go":                       {"lockAgentArtifacts"},
 	"internal/dispatch/api/agent_mark_recovery.go":                   {"lockAgentMarkRecoveryKey"},
@@ -241,7 +240,6 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/refs/excerpts.go":                             {"ClearExcerpts"},
 	"internal/dispatch/refs/item_blocks.go":                          {"queueStateLock"},
 	"internal/dispatch/refs/pull_request_lock.go":                    {"PullRequestHeadLock", "PullRequestHeadsLock"},
-	"internal/dispatch/store/cursor_fill.go":                         {"lockPriorityMembers", "lockPriorityMembersQuery"},
 	"internal/dispatch/store/github_link_flow.go":                    {"lockPendingLink"},
 	"internal/dispatch/store/graph_relationships_locks.go":           {"LockGraphSources", "QueueGraphSourceLocks", "graphSourceLockStatement"},
 	"internal/dispatch/store/github_snippets.go":                     {"lockSnippetCachePublication"},
@@ -249,6 +247,7 @@ var HelperSites = map[string][]string{
 	"internal/dispatch/store/ownerlock.go": {
 		"OwnerLockStatement", "OwnersLockShared", "QueueLockOwner", "ownerLock", "ownerLockExclusive",
 		"ownerLockShared", "ownersLock", "ownersLockShared"},
+	"internal/dispatch/store/policy_switch.go":             {"LockRestriction"},
 	"internal/dispatch/store/pool.go":                      {"TakeGraphQLSlot"},
 	"internal/dispatch/store/row_security_copy_refresh.go": {"lockCopiedMessages", "lockCopiedRowSources", "lockCopiedRows"},
 	"internal/dispatch/store/search_items.go":              {"bm25CountsFillLockQuery", "lockBM25CountsFillRows", "lockSearchItems", "lockSearchItemsQuery"},
@@ -454,16 +453,6 @@ var Exemptions = map[string]map[string][]exemption{
 	"internal/dispatch/refs/one_source_seed.go": {
 		"oneSourceSeedCursorQuery": {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}},
 		"SeedOneSourceBatch":       {{"select kind, after_id::text from refs_one_source_seed_cursor where done_at is null order by position limit 1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/cursor_fill.go": {
-		"cursorQuery": {{"select cursor, done from for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/document_search_fill.go": {
-		"fillDocumentSearchBatchQuery": {{"with progress as ( select artifact_id from document_search_backfill for update )", lockInsideALargerStatement}}},
-	"internal/dispatch/store/embedding_project_key_fill.go": {
-		"fillEmbeddingProjectKeysBatch": {
-			{"select kind, id from embeddings_project_key_backfill for update", rowLockReadsItsAnswer},
-			{"with batch as materialized ( select e.kind, e.id,", lockInsideALargerStatement}},
-		"fillEmbeddingProjectKeysBatchQuery":  {{"with batch as materialized ( select e.kind, e.id,", lockInsideALargerStatement}},
-		"fillEmbeddingProjectKeysCursorQuery": {{"select kind, id from embeddings_project_key_backfill for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/embeddings_write_counts_triggers.go": {
 		"InstallEmbeddingsWriteCountsTriggers": {{"lock table public.embeddings in share row exclusive mode", lockUnderABoundOfItsOwn}}},
 	"internal/dispatch/store/github_connection_refresh.go": {
@@ -487,14 +476,12 @@ var Exemptions = map[string]map[string][]exemption{
 		"EndSubject": {{"select coalesce(sub, '') from people where email = $1 for update", rowLockReadsItsAnswer}},
 		"signIn":     {{"select coalesce(sub, ''), signin_epoch from people", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/search_items.go": {
-		"fillBM25CountsBatch":        {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}},
-		"fillSearchItemsBatch":       {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}},
-		"fillSearchItemsCursorQuery": {{"select kind, id, done from search_items_fill for update", rowLockReadsItsAnswer}}},
+		"fillBM25CountsBatch": {{"select kind, id, done, force from search_items_bm25_terms_fill for update", rowLockReadsItsAnswer}}},
+	"internal/dispatch/store/session_places.go": {
+		"placeFoundSessions": {{"with held as materialized ( select session.id, named.project from public.agent_sessions session", lockInsideALargerStatement}},
+		"placeSessionsIn":    {{"with held as materialized ( select session.id, named.project from public.agent_sessions session", lockInsideALargerStatement}}},
 	"internal/dispatch/store/session_tuples.go": {
 		"StepSessionTuples": {{"from public.session_tuple_marks where session_id = $1 for update", rowLockReadsItsAnswer}}},
-	"internal/dispatch/store/session_titles_fill.go": {
-		"fillSessionTitlesBatch":       {{"select session_id from session_titles_backfill for update", rowLockReadsItsAnswer}},
-		"fillSessionTitlesCursorQuery": {{"select session_id from session_titles_backfill for update", rowLockReadsItsAnswer}}},
 	"internal/dispatch/store/text_tree_partitions.go": {
 		"guardedDropTextTreePartition": {{"in access exclusive mode", lockUnderABoundOfItsOwn}},
 		"withTextTreePartitionKey":     {{"select pg_advisory_xact_lock($1)", lockUnderABoundOfItsOwn}}},

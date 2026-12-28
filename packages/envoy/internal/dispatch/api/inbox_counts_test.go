@@ -508,6 +508,7 @@ func TestTheInboxRepliesAndBulkReadOmitAHiddenProject(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
 	createTestProject(t, handler, countsPublicProject, countsPrivateProject)
+	storetest.TurnRowSecurityOn(t, database)
 	replyOn := func(project string) string {
 		t.Helper()
 		issue := requireCreatedIssue(t, dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -616,6 +617,7 @@ func TestTheAskReadDoesNotMixOldAccessWithNewAsks(t *testing.T) {
 			handler, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, commits)})
 			writer, _, deps := newTestServer(t, testServerOptions{store: database})
 			createTestProject(t, writer, countsPrivateProject)
+			storetest.TurnRowSecurityOn(t, database)
 			issue := requireCreatedIssue(t, dispatchRequest(t, writer, http.MethodPost, "/api/v1/issues",
 				map[string]any{"project": countsPrivateProject, "title": "Release checklist", "assignee": "bob"}, "alice"))
 
@@ -659,6 +661,7 @@ func TestAnAskThreadHydratesInItsListSnapshot(t *testing.T) {
 			reader, _, _ := newTestServer(t, testServerOptions{store: storetest.TracedStore(t, database, commits)})
 			writer, _, deps := newTestServer(t, testServerOptions{store: database})
 			createTestProject(t, writer, countsPrivateProject)
+			storetest.TurnRowSecurityOn(t, database)
 			issue := requireCreatedIssue(t, dispatchRequest(t, writer, http.MethodPost, "/api/v1/issues",
 				map[string]any{"project": countsPrivateProject, "title": "Release checklist"}, "alice"))
 			ask := openAskAs(t, writer, issue.Key, "session-snapshot-thread", "Which checklist should we use?")

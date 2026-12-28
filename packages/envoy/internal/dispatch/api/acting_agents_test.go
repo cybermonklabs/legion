@@ -8,43 +8,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func TestAHiddenAgentThatActedForAPersonStaysAnAct(t *testing.T) {
-	t.Parallel()
-	for _, test := range []struct{ name, encoded, want string }{
-		{"a person's actor",
-			`{"author":{"kind":"user","id":"alice","act":{"session":"hidden","session_proven":true,"token_name":"laptop","scopes":["person"]}},"body":"b"}`,
-			`{"author":{"kind":"user","id":"alice","act":{"session":"dispatch","session_proven":false,"token_name":"laptop","scopes":["person"]}},"body":"b"}`},
-		{"an answer to a question, in a stored payload's spacing",
-			`{"answer": {"act": {"scopes": ["person"], "session_proven": true, "session": "hidden"}, "text": "x", "user": "alice"}}`,
-			`{"answer": {"act": {"scopes": ["person"], "session_proven": false, "session": "dispatch"}, "text": "x", "user": "alice"}}`},
-		{"the token that an answer came through",
-			`{"through_token":{"session":"hidden","token_name":"laptop","scopes":[]}}`, `{"through_token":{"session":"dispatch","token_name":"laptop","scopes":[]}}`},
-		{"the agent of a definition",
-			`{"agent":{"state":"waiting","session":"hidden","question":"q"}}`, `{"agent":{"state":"waiting","session":"dispatch","question":"q"}}`},
-		{"two people, one behind an agent that the reader sees",
-			`[{"act":{"session":"seen","session_proven":true}},{"act":{"session":"hidden"}}]`,
-			`[{"act":{"session":"seen","session_proven":true}},{"act":{"session":"dispatch"}}]`},
-		{"the agent that reads", `{"act":{"session":"reader"}}`, `{"act":{"session":"reader"}}`},
-		{"the daemon of a hidden project", `{"act":{"session":"legion-daemon:PRIV"}}`, `{"act":{"session":"dispatch"}}`},
-		{"the daemon of a project that the reader sees", `{"act":{"session":"legion-daemon:PUB"}}`, `{"act":{"session":"legion-daemon:PUB"}}`},
-		{"a token without an agent", `{"act":{"token_id":"t1"}}`, `{"act":{"token_id":"t1"}}`},
-		{"an act that is hidden already", `{"act":{"session":"dispatch","session_proven":true}}`, `{"act":{"session":"dispatch","session_proven":true}}`},
-		{"the name of a step's agent", `{"agent":"hidden","verb":"act"}`, `{"agent":"hidden","verb":"act"}`},
-		{"words that look like an act", `{"body":"{\"act\":{\"session\":\"hidden\"}}"}`, `{"body":"{\"act\":{\"session\":\"hidden\"}}"}`},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			seen := map[string]bool{"seen": true, "legion-daemon:PRIV": true, "legion-daemon:PUB": true}
-			sees := func(project string) bool { return project == "PUB" }
-			shown, changed := blankAgentPlaces([]byte(test.encoded), actingAgents([]byte(test.encoded)), func(id string) bool {
-				return hidesAgent(id, model.Viewer{Session: "reader"}, seen, sees)
-			})
-			if string(shown) != test.want || changed != (test.want != test.encoded) {
-				t.Errorf("shown = %s, changed = %t, want %s", shown, changed, test.want)
-			}
-		})
-	}
-}
-
 func TestAnAnswerKeepsTheAgentThatItsRequestNamesAndTheOneItsPersonSees(t *testing.T) {
 	t.Parallel()
 	const own, missing = "worker-of-the-outsider", "worker-that-does-not-exist"

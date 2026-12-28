@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -125,29 +125,38 @@ func actListExec(b *testing.B, database *store.Store, what, statement string, ar
 	}
 }
 
-// logActingAgentsPlan prints the plan of the question that hideActs asks for the agents of a list, as a request sends it.
-// Its buffers count the reads inside the function that judges each agent.
+// logActingAgentsPlan prints the plan of the question that hiddenAgents asks for the agents of a list, as a request sends
+// it. Its buffers count the reads inside the function that judges each agent.
 func logActingAgentsPlan(b *testing.B, database *store.Store) {
 	b.Helper()
+	const person = "alice"
 	requests := storetest.Request(b, database)
 	viewer := model.Viewer{Person: fullOutsider, Open: true, AnyPrivate: true, Sees: []string{"FEED"}}
 	ctx := store.WithViewer(b.Context(), storeViewerOf(viewer))
-	agents := make([]string, actListAgents)
+	agents := make([]contracts.DispatchWorkflowActor, actListAgents)
+	ids, owners := make([]string, actListAgents), make([]*string, actListAgents)
 	for index := range agents {
-		agents[index] = "agent-" + strconv.Itoa(index+1)
+		ids[index], owners[index] = "agent-"+strconv.Itoa(index+1), new(person)
+		agents[index] = contracts.DispatchWorkflowActor{Kind: "session", ID: ids[index], Owner: person}
 	}
-	seen, err := projectVisibleSessionsOn(ctx, requests.Pool, agents, viewer)
+	hides, err := hiddenAgents(ctx, requests.Pool, viewer, agents)
 	if err != nil {
 		b.Fatalf("ask for the agents: %v", err)
 	}
-	if len(seen) != actListAgents/2 {
-		b.Fatalf("the reader sees %d of %d agents, want half", len(seen), actListAgents)
+	hidden := 0
+	for _, agent := range agents {
+		if hides(agent) {
+			hidden++
+		}
+	}
+	if hidden != actListAgents/2 {
+		b.Fatalf("%d of %d agents are hidden from the reader, want half", hidden, actListAgents)
 	}
 	var role string
 	if err := requests.Pool.QueryRow(ctx, `select current_user::text`).Scan(&role); err != nil {
 		b.Fatalf("read the role of a request: %v", err)
 	}
-	rows, err := requests.Pool.Query(ctx, `explain (analyze, buffers) `+access.RosterSessionsSQL, agents, access.VisibilityArgument(viewer))
+	rows, err := requests.Pool.Query(ctx, `explain (analyze, buffers) `+agentFactsStatement, ids, owners, []string(nil))
 	if err != nil {
 		b.Fatalf("explain the question for the agents: %v", err)
 	}
@@ -156,8 +165,5 @@ func logActingAgentsPlan(b *testing.B, database *store.Store) {
 		b.Fatalf("read the plan: %v", err)
 	}
 	plan := strings.Join(lines, "\n")
-	if strings.Contains(plan, "Seq Scan on agent_sessions") {
-		b.Errorf("the agents are not found by index")
-	}
 	b.Logf("%d agents of %d, asked as %s:\n%s", actListAgents, actListSessions, role, plan)
 }

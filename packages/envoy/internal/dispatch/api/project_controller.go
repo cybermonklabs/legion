@@ -144,26 +144,56 @@ func (s *server) getProjectController(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	record := state.projectControllerRecord
-	sessions := [...]**string{&record.Session, &record.StatusSession}
-	var ids []string
-	for _, session := range sessions {
-		if *session != nil {
-			ids = append(ids, **session)
-		}
-	}
-	shown, err := s.shownSessions(ctx, ids)
+	record, err := s.shownController(ctx, state.projectControllerRecord)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	for _, session := range sessions {
-		if *session != nil && !shown(**session) {
+	w.Header().Set("Cache-Control", "private, no-store")
+	WriteJSON(w, http.StatusOK, record)
+}
+
+func (s *server) shownController(ctx context.Context, record projectControllerRecord, sent ...*string) (projectControllerRecord, error) {
+	named := func(session *string) bool {
+		return slices.ContainsFunc(sent, func(id *string) bool { return id != nil && *id == *session })
+	}
+	stored := make([]**string, 0, 2)
+	var ids []string
+	for _, session := range [...]**string{&record.Session, &record.StatusSession} {
+		if *session != nil && !named(*session) {
+			stored, ids = append(stored, session), append(ids, **session)
+		}
+	}
+	shown, err := s.shownSessions(ctx, ids)
+	if err != nil {
+		return projectControllerRecord{}, err
+	}
+	for _, session := range stored {
+		if !shown(**session) {
 			*session = nil
 		}
 	}
-	w.Header().Set("Cache-Control", "private, no-store")
-	WriteJSON(w, http.StatusOK, record)
+	return record, nil
+}
+
+func (s *server) projectKeyedController(ctx context.Context, body []byte) ([]byte, bool, error) {
+	var kept projectControllerRecord
+	if err := json.Unmarshal(body, &kept); err != nil {
+		return nil, false, fmt.Errorf("read a kept controller answer: %w", err)
+	}
+	var session, statusSession *string
+	if decoded, read := ctx.Value(v2RequestKey{}).(*v2Request); read {
+		if input, ok := decoded.body.(projectControllerInput); ok {
+			_ = json.Unmarshal(input.Session, &session)
+			_ = json.Unmarshal(input.StatusSession, &statusSession)
+		}
+	}
+	shown, err := s.shownController(ctx, kept, session, statusSession)
+	if err != nil || stringPointersEqual(shown.Session, kept.Session) && stringPointersEqual(shown.StatusSession, kept.StatusSession) {
+		return body, false, err
+	}
+	projected, err := json.Marshal(shown)
+	return projected, true, err
 }
 
 const controllerPublicationRefusal = "only this project's Legion daemon can publish a controller, with its own broker credential holding legion-status"
@@ -250,6 +280,10 @@ func (s *server) putProjectController(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	stored, err := s.storeProjectController(ctx, key, writer, session, statusSession, revision)
 	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if stored, err = s.shownController(ctx, stored, session, statusSession); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

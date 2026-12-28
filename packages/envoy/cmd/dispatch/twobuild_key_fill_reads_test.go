@@ -20,18 +20,22 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
 	noStoredRow      = "it answers from the build, its settings or the process, and from no stored row"
-	outsideTheServer = "it asks GitHub, the secrets broker, the session stream, a metrics store or a bucket, and this test runs none"
+	outsideTheServer = "it asks GitHub, the secrets broker, the listener's interests, the session stream, a Legion daemon, a metrics store or a bucket, and this test runs none"
 	aModelsRun       = "its rows come from a run of a text model, and this test runs none"
 	aServiceAlone    = "a service account alone may read it, and this test signs in as a person"
+	aBrowserAlone    = "a person's verified browser sign-in alone may read it, and this test has none"
+	anAdministrators = "an administrator alone may read it, and this test's person is none"
 	ofTheProcesses   = "it lists the processes that serve the database, which this test starts and stops"
 	readByTheAsker   = "the test of the short answers reads it, as the person who asked"
 	readWithGitHub   = "the test of the reads that ask GitHub reads it, beside a stand-in"
@@ -50,6 +54,7 @@ var unreadRoutes = func() map[string]string {
 		outsideTheServer: {
 			"/agents/pods", "/agents/{session_id}/stream/history",
 			"/credential-grants", "/credential-requests", "/machine-logins", "/me/signins", "/signins",
+			"/artifacts/{id}/subscribers", "/issues/{key}/subscribers", "/projects/{key}/legion/board",
 		},
 		readWithGitHub: {
 			"/ci-verification", "/github/app-installation/{owner}/{repo}", "/repositories/{owner}/{repo}/app-installation",
@@ -69,6 +74,12 @@ var unreadRoutes = func() map[string]string {
 		aServiceAlone: {
 			"/access/person", "/projects/{key}/exclusion-roster",
 			"/projects/{key}/membership", "/projects/{key}/privacy-state",
+		},
+		aBrowserAlone: {
+			"/me/github-account",
+		},
+		anAdministrators: {
+			"/members",
 		},
 		ofTheProcesses: {
 			"/dashboard/builds", "/dashboard-builds", "/server-processes",
@@ -313,7 +324,8 @@ func writeRowsOfEveryKind(t *testing.T, builds *twoBuilds) *keylessWorld {
 	)
 
 	w.later = databaseCutNow(t, builds.database)
-	awaitDatabaseClockPast(t, builds.database, w.later.Time())
+	// The keyword fill stores the time of its last pass less one second, and it makes no pass without a new event.
+	awaitDatabaseClockPast(t, builds.database, w.later.Time().Add(time.Second))
 	p.call(t, http.MethodPatch, "/api/v1/comments/"+corrected, `{"body":"A comment corrected after the cut."}`, http.StatusOK)
 	awaitNothingOwed(t, builds.database)
 	awaitKeywordFillPast(t, builds.database, w.later, 0)
@@ -358,16 +370,23 @@ func (w *keylessWorld) queries() map[string][]url.Values {
 	}
 	address := "dispatch://" + w.issue
 	ofProject, ofOther := url.Values{"project": {w.project}}, url.Values{"project": {w.elsewhere}}
-	word := url.Values{"q": {readBackEarlierWord}, "project": {w.project}}
+	// A build before the issues' passages shows the title of an issue whose documents match, and ranks it elsewhere, so
+	// one word stands in the title alone and the other is asked of the documents.
+	titled := url.Values{"q": {"back"}, "project": {w.project}}
+	inDocuments := url.Values{"q": {readBackEarlierWord}, "project": {w.project}, "kind": {"document"}}
 	day := url.Values{"day": {w.later.Time().UTC().Format(time.DateOnly)}}
-	window := url.Values{"from": {asof.CutAt(w.later.Time().Add(-24 * time.Hour)).String()}, "to": {w.later.String()}}
+	dayBefore := asof.CutAt(w.later.Time().Add(-24 * time.Hour)).String()
+	window := url.Values{"from": {dayBefore}, "to": {w.later.String()}}
 	sessions := url.Values{"id": {intentSessionOne, seedFollower, "a-session-nobody-saw"}}
 	targets := url.Values{"ref": {address, address + "/ask/" + w.ask}}
 	ofRepository := url.Values{"repo": {rolloutRepo}}
 	repositoryDay := url.Values{"repo": {rolloutRepo}, "day": day["day"]}
 
+	both("/agents/states", url.Values{"id": {intentSessionOne}})
 	v1("/agents/known", sessions)
 	v2("/known-sessions", sessions)
+	v1("/agents/{session_id}/answers", url.Values{"since": {dayBefore}})
+	v2("/agents/{session_id}/answers", url.Values{"from": {dayBefore}})
 	v1("/artifacts/{id}/changes", url.Values{"from": {"1"}, "to": {"2"}})
 	v2("/artifacts/{id}/changes", url.Values{"version_from": {"1"}, "version_to": {"2"}})
 	v1("/artifacts/{id}/spec-form", url.Values{"version": {"1"}})
@@ -401,10 +420,10 @@ func (w *keylessWorld) queries() map[string][]url.Values {
 	v1("/references/questions", url.Values{"kind": {"artifact"}, "id": {w.spec}})
 	v1("/related-checks", ofProject)
 	v2("/related-check-stats", ofProject)
-	v1("/search", word)
-	v1("/search/results", word, url.Values{"q": {readBackEarlierWord}, "keywords_only": {"true"}, "kind": {"comment"}})
-	v2("/search-results", word, url.Values{"q": {readBackEarlierWord}, "kind": {"ask"}})
-	both("/search-records", url.Values{"to": {w.searched.String()}})
+	v1("/search", titled, inDocuments)
+	v1("/search/results", titled, inDocuments, url.Values{"q": {readBackEarlierWord}, "keywords_only": {"true"}, "kind": {"comment"}})
+	v2("/search-results", titled, inDocuments, url.Values{"q": {readBackEarlierWord}, "kind": {"ask"}})
+	both("/search-records", url.Values{"from": {w.later.String()}, "to": {w.searched.String()}})
 	both("/words", url.Values{"reader": {dispatchTestLogin}})
 	return queries
 }
@@ -463,6 +482,9 @@ func readWithoutClocks(t *testing.T, p *dispatchProcess, caller readHeader) func
 	return func(read versionRead) versionAnswer {
 		t.Helper()
 		answer := through(read)
+		answer.header.Del(contracts.DispatchAsOfHeader)
+		// Its size decides whether an answer is compressed, and a member that only one build sends adds to the size.
+		answer.header.Del("Content-Encoding")
 		if !strings.HasPrefix(answer.header.Get("Content-Type"), "application/json") {
 			return answer
 		}
@@ -631,6 +653,7 @@ func requireEachReadAnswersAsThePreviousBuild(t *testing.T, caller readCaller, f
 	migrateWithoutFill(t, builds)
 	if filled {
 		finishKeyFill(t, builds)
+		storetest.TurnRowSecurityOn(t, builds.database)
 	}
 	current := builds.startCurrent(t, env)
 	if filled {
@@ -666,7 +689,7 @@ func requireEachReadAnswersAsThePreviousBuild(t *testing.T, caller readCaller, f
 }
 
 // On the day of a release the database holds the rows that the release before wrote, without the keys that row security
-// reads, and the key fill waits for an operator. While nothing is private, each read then answers as before.
+// reads, the key fill waits for an operator and row security is off. Each read then answers as before.
 func TestEachReadAnswersAsThePreviousBuildWhileTheKeyFillIsPaused(t *testing.T) {
 	t.Parallel()
 	requireEachReadAnswersAsThePreviousBuild(t, signedInPerson(), false)
@@ -678,7 +701,8 @@ func TestEachReadOfASessionAnswersAsThePreviousBuildWhileTheKeyFillIsPaused(t *t
 	requireEachReadAnswersAsThePreviousBuild(t, sessionWithTheSharedToken(), false)
 }
 
-// Once the key fill has given the previous build's rows their keys, each read still answers as that build did.
+// Once the key fill has given the previous build's rows their keys, row security can be turned on. While nothing is
+// private, each read that the policies judge still answers as that build did.
 func TestEachReadAnswersAsThePreviousBuildOnceTheKeyFillHasEnded(t *testing.T) {
 	t.Parallel()
 	requireEachReadAnswersAsThePreviousBuild(t, signedInPerson(), true)

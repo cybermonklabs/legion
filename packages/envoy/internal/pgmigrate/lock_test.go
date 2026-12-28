@@ -36,11 +36,14 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 		var timedOut *LockTimeoutError
 		return errors.As(err, &timedOut) && timedOut == lockTimeout
 	}
-	pgTimeout := &pgconn.PgError{Code: lockNotAvailable}
-	isPgTimeout := func(err error) bool {
-		var pgErr *pgconn.PgError
-		return errors.As(err, &pgErr) && pgErr == pgTimeout
+	isError := func(want *pgconn.PgError) func(error) bool {
+		return func(err error) bool {
+			var pgErr *pgconn.PgError
+			return errors.As(err, &pgErr) && pgErr == want
+		}
 	}
+	pgTimeout := &pgconn.PgError{Code: lockNotAvailable}
+	deadlock := &pgconn.PgError{Code: deadlockDetected}
 	production := append([]time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second}, slices.Repeat([]time.Duration{10 * time.Second}, 16)...)
 	for _, row := range []struct {
 		name     string
@@ -50,8 +53,10 @@ func TestALockingsRetriesPauseOnItsClock(t *testing.T) {
 	}{
 		{"RetryLockTimeouts of a *LockTimeoutError", Locking.RetryLockTimeouts, lockTimeout, isLockTimeout},
 		{"RetryVersionTableLockTimeouts of a *LockTimeoutError", Locking.RetryVersionTableLockTimeouts, lockTimeout, isLockTimeout},
-		{"RetryVersionTableLockTimeouts of SQLSTATE 55P03", Locking.RetryVersionTableLockTimeouts, pgTimeout, isPgTimeout},
-		{"RetryTableLockTimeouts of SQLSTATE 55P03", retryTable, pgTimeout, isPgTimeout},
+		{"RetryVersionTableLockTimeouts of SQLSTATE 55P03", Locking.RetryVersionTableLockTimeouts, pgTimeout, isError(pgTimeout)},
+		{"RetryTableLockTimeouts of SQLSTATE 55P03", retryTable, pgTimeout, isError(pgTimeout)},
+		{"RetryLockTimeouts of SQLSTATE 40P01", Locking.RetryLockTimeouts, deadlock, isError(deadlock)},
+		{"RetryTableLockTimeouts of SQLSTATE 40P01", retryTable, deadlock, isError(deadlock)},
 	} {
 		for _, budget := range []struct {
 			name   string
@@ -1241,6 +1246,123 @@ func TestAFirstLockOutwaitsAHolderThatEndsWithinItsRetries(t *testing.T) {
 	}
 	if !triggerExists {
 		t.Error("held_noop_trg does not exist after RetryLockTimeouts returned nil")
+	}
+}
+
+func TestARefusedLockIsTriedAgainSoonAndAWaitThatRanOutLater(t *testing.T) {
+	t.Parallel()
+	refused := &pgconn.PgError{Code: lockNotAvailable, Message: `could not obtain lock on relation "held"`}
+	waited := &pgconn.PgError{Code: lockNotAvailable, Message: "canceling statement due to lock timeout"}
+	ends := []error{refused, refused, waited, refused, &pgconn.PgError{Code: deadlockDetected}, refused, nil}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	done := make(chan error, 1)
+	go func() {
+		n := 0
+		done <- retryTable(Locking{Clock: fake}, context.Background(), "held", func(context.Context) error {
+			n++
+			return ends[n-1]
+		})
+	}()
+	pauses, err := driveRetry(t, fake, done)
+	short := LockRefusedRetryPause
+	if want := []time.Duration{short, short, 2 * time.Second, short, 4 * time.Second, short}; err != nil || !slices.Equal(pauses, want) {
+		t.Errorf("the retry paused %v and returned %v, want the pauses %v and no error", pauses, err, want)
+	}
+}
+
+// TestAMigrationThatLosesADeadlockRunsAgain closes the circle in one order: the migration holds first and stops at an
+// advisory lock until the save waits for first, and only then asks for second, which the save holds. The save's own
+// deadlock check comes an hour later, so the migration's finds the circle and Postgres ends the migration's attempt.
+func TestAMigrationThatLosesADeadlockRunsAgain(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	runner, saver, observer := connect(t, ctx, url), connect(t, ctx, url), connect(t, ctx, url)
+	if _, err := observer.Exec(ctx, "create table first (id integer); create table second (id integer); select pg_advisory_lock(1)"); err != nil {
+		t.Fatal(err)
+	}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	done, attemptEnded := retryExec(t, ctx, Locking{Timeout: time.Hour, Clock: fake}, runner, Migration{Version: 1, Name: "0001_circle.up.sql", SQL: `
+		set local deadlock_timeout = '10ms';
+		lock table first in exclusive mode;
+		select pg_advisory_xact_lock(1);
+		lock table second in exclusive mode;
+		alter table first add column seen integer;`})
+	holds := func(what string, conn *pgx.Conn, granted bool) {
+		t.Helper()
+		testwait.Until(t, what, func() (string, bool) {
+			var seen bool
+			if err := observer.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and relation = 'first'::regclass
+				and mode in ('ExclusiveLock', 'RowExclusiveLock') and granted = $2)`, conn.PgConn().PID(), granted).Scan(&seen); err != nil {
+				t.Fatal(err)
+			}
+			return "not seen in pg_locks", seen
+		})
+	}
+	holds("the migration to hold first", runner, true)
+	saved := goUntilCleanup(t, ctx, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, saver, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, "set local deadlock_timeout = '1h'; insert into second values (1); insert into first values (1)")
+			return err
+		})
+	})
+	holds("the save to wait for first", saver, false)
+	if _, err := observer.Exec(ctx, "select pg_advisory_unlock(1)"); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Receive(t, "the migration's first attempt to lose the deadlock", attemptEnded)
+	if err := testwait.Receive(t, "the save to end", saved); err != nil {
+		t.Fatalf("the save returned %v, want it kept", err)
+	}
+	awaitRetryPause(t, fake, done, "the pause after the lost deadlock", fake.Now().Add(LockTimeoutRetryPause))
+	fake.Advance(LockTimeoutRetryPause)
+	if err := testwait.Receive(t, "the migration's second attempt", done); err != nil {
+		t.Fatalf("the migration after a lost deadlock = %v, want it applied", err)
+	}
+	var inFirst, inSecond int
+	if err := observer.QueryRow(ctx, `select (select count(*) from first where seen is null), (select count(*) from second)`).Scan(&inFirst, &inSecond); err != nil || inFirst != 1 || inSecond != 1 {
+		t.Fatalf("the save's rows after the migration = %d and %d, %v; want 1 and 1", inFirst, inSecond, err)
+	}
+}
+
+// TestALockStatementWithNowaitWaitsForAVacuumOnEachOfItsTables holds the second table as a vacuum does. NOWAIT alone
+// would refuse every attempt; the first lock waits, long enough for Postgres to cancel a routine autovacuum.
+func TestALockStatementWithNowaitWaitsForAVacuumOnEachOfItsTables(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	url := testpg.URL(t)
+	runner, holder, observer := connect(t, ctx, url), connect(t, ctx, url), connect(t, ctx, url)
+	if _, err := observer.Exec(ctx, "create table first (id integer); create table second (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	vacuum, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = vacuum.Rollback(context.Background()) })
+	if _, err := vacuum.Exec(ctx, "lock table second in share update exclusive mode"); err != nil {
+		t.Fatal(err)
+	}
+	if FirstLockTimeout <= time.Second {
+		t.Fatalf("FirstLockTimeout is %s, want it above deadlock_timeout's 1s, after which Postgres cancels an autovacuum that a lock waits for", FirstLockTimeout)
+	}
+	fake := clocktest.New(time.Unix(0, 0).UTC())
+	done, _ := retryExec(t, ctx, Locking{Timeout: time.Hour, Clock: fake}, runner, Migration{Version: 1, Name: "0001_both.up.sql", SQL: `
+		lock table public.first, public.second in share row exclusive mode nowait;
+		alter table second add column seen integer;`})
+	testwait.Until(t, "the first lock to wait for the vacuum on second", func() (string, bool) {
+		var waiting bool
+		if err := observer.QueryRow(ctx, `select exists (select from pg_locks where pid = $1 and relation = 'second'::regclass
+			and mode = 'ShareUpdateExclusiveLock' and not granted)`, runner.PgConn().PID()).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return "no waiting first lock in pg_locks", waiting
+	})
+	if err := vacuum.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the migration to end after the vacuum", done); err != nil {
+		t.Fatalf("the migration beside a vacuum that ended = %v, want it applied at its first attempt", err)
 	}
 }
 

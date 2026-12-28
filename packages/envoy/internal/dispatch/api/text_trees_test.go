@@ -283,6 +283,8 @@ func TestAWrittenTextReadsTheSameBeforeItsTreeIsStoredAsAfter(t *testing.T) {
 	if !served.deps.Store.Pool.IsRequest() {
 		t.Fatal("the server has no request store, so the cache write cannot reproduce a request's privilege refusal")
 	}
+	createTestProject(t, handler, countsPrivateProject)
+	makeInboxFixtureProjectPrivate(t, database, deps)
 	requestContext := store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true})
 	var role string
 	if err := served.deps.Store.Pool.QueryRow(requestContext, `select current_user::text`).Scan(&role); err != nil || role != store.RequestRole {
