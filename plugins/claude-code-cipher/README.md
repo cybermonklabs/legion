@@ -42,7 +42,7 @@ To pack the tarball from this checkout, run from this directory:
 bun pm pack --destination "$(mktemp -d)"
 ```
 
-The prepack, `scripts/cipher-pack-skills.sh` (at the repository root), copies each skill whose front matter names `claude-code-cipher` into `skills/`; the postpack removes them.
+The prepack, `scripts/fronted-pack-skills.sh` (at the repository root), copies each skill whose front matter names `claude-code-cipher` into `skills/`; the postpack removes them.
 
 ## Local checks
 

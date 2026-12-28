@@ -7,11 +7,11 @@ export const PLUGINS = [
   "pi-legion",
   "pi-cipher",
   "claude-envoy",
-  "codex-envoy",
-  "claude-code-cipher",
-  "codex-cipher",
   "claude-code-dispatch",
+  "claude-code-cipher",
+  "codex-envoy",
   "codex-dispatch",
+  "codex-cipher",
 ] as const;
 
 export type Plugin = (typeof PLUGINS)[number];

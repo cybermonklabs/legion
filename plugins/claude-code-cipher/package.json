@@ -14,7 +14,7 @@
     "url": "https://github.com/cybermonklabs/legion"
   },
   "scripts": {
-    "prepack": "bash ../../scripts/cipher-pack-skills.sh",
-    "postpack": "bash ../../scripts/cipher-pack-skills.sh --restore"
+    "prepack": "bash ../../scripts/fronted-pack-skills.sh",
+    "postpack": "bash ../../scripts/fronted-pack-skills.sh --restore"
   }
 }

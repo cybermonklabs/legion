@@ -13,7 +13,7 @@ _SRCS = glob(
 _PACK_DATA = _SRCS + [
     "README.md",
     "//:bun_install_inputs",
-    "//scripts:cipher-pack-skills.sh",
+    "//scripts:fronted-pack-skills.sh",
     "//scripts:plugin-skills.ts",
     "//skills:tree",
 ]

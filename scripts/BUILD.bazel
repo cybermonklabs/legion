@@ -728,7 +728,7 @@ tool_harness_test(
 exports_files(
     [
         "bundled-dependencies.ts",
-        "cipher-pack-skills.sh",
+        "fronted-pack-skills.sh",
         "daemon-contract.sh",
         "pi-plugin-prepack.sh",
         "plugin-skills.ts",
