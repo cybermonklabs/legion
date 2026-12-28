@@ -148,24 +148,18 @@ func (l *Listener) installed(ctx context.Context, trigger installedTrigger) erro
 		})
 	}
 	var errs []error
-	now := l.now()
 	for _, r := range recs {
 		if !covers(r) {
 			continue
 		}
 		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
-			switch {
-			case current.TopicOnly && !current.Resolved:
-				current.Owe("")
-				current.NextReadAt = 0
-			case !current.TopicOnly && (current.AwaitsEvent == AwaitsInstallation || current.AwaitsEvent == "" && current.waits(now)):
-				current.AwaitsEvent, current.NextReadAt = "", 0
-			case !current.TopicOnly && current.Claim != nil:
-				current.Owe("")
-			default:
+			if current.Closed || current.MovedTo != nil || !current.readPending() {
 				return ErrUnchanged
 			}
-			current.InstallationRetries, current.FreshRead = eventRetries, true
+			current.Owe("")
+			current.NextReadAt = 0
+			current.InstallSeq = max(current.InstallSeq, current.TokenSeq) + 1
+			current.InstallationRetries = eventRetries
 			return nil
 		})
 		errs = append(errs, err)
@@ -331,8 +325,8 @@ func (l *Listener) pruneOne(p PullRequest, now time.Time) error {
 			return err
 		}
 		if !r.TopicOnly && !r.Merged {
-			compact := Record{PullRequest: r.PullRequest, OwedSeq: r.OwedSeq, Closed: true,
-				Told: r.Told, Delivered: r.Delivered, Queued: r.Queued}
+			compact := Record{PullRequest: r.PullRequest, OwedSeq: r.OwedSeq, InstallSeq: r.InstallSeq, TokenSeq: r.TokenSeq,
+				Closed: true, Told: r.Told, Delivered: r.Delivered, Queued: r.Queued}
 			value, err = json.Marshal(compact)
 			if err != nil {
 				return err
@@ -403,12 +397,15 @@ func (l *Listener) scanOne(p PullRequest) error {
 			}
 		}
 		r.InterestUntil = ms(now.Add(3 * ScanInterval))
-		if r.OwedSeq == 0 || (fresh && r.Standing == nil) {
+		switch {
+		case r.OwedSeq == 0 || (fresh && r.Standing == nil):
 			r.Owe("")
 			r.Resolved = false
 			if p.TopicOnly {
 				r.NextReadAt = 0
 			}
+		case fresh && r.waits(now) && r.Claim != nil && ms(now) < r.Claim.Until:
+			r.Owe("")
 		}
 		if fresh {
 			r.wake(now)

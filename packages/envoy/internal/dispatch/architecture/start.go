@@ -1,6 +1,7 @@
 package architecture
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -21,20 +22,20 @@ const startPassPeriod = 5 * time.Minute
 // Run makes the importer's one pass as the process starts and returns. The pass reads each
 // enabled source no read has reached since it was saved, and each one a push marked whose import
 // no process finished; a read that fails records the failure, so the pass leaves that source to
-// its next event. Two processes that start within five minutes of each other make one pass between
-// them. Every other read follows an event: a push of the source's branch (Pushed), a grant of the
-// App's access after a read the App was refused (Granted), a save of the source in Settings
-// (Saved), or a person's sync.
-func Run(ctx context.Context, importer *Importer, leases duty.Leases) {
+// its next event. Two processes that start within one period (five minutes, or the period a test
+// names) of each other make one pass between them. Every other read follows an event: a push of
+// the source's branch (Pushed), a grant of the App's access after a read the App was refused
+// (Granted), a save of the source in Settings (Saved), or a person's sync.
+func Run(ctx context.Context, importer *Importer, leases duty.Leases, period time.Duration) {
 	if !importer.HasApp() {
 		slog.Info("dispatch architecture: no GitHub App key — the architecture importer is idle")
 		return
 	}
-	syncAllLeased(ctx, importer, leases, time.Now())
+	syncAllLeased(ctx, importer, leases, time.Now(), cmp.Or(period, startPassPeriod))
 }
 
-func syncAllLeased(ctx context.Context, importer *Importer, leases duty.Leases, due time.Time) {
-	duty.Exclusive(ctx, nil, leases, architectureImportLease, due, duty.LeasePeriod(startPassPeriod), func(caller context.Context) {
+func syncAllLeased(ctx context.Context, importer *Importer, leases duty.Leases, due time.Time, period time.Duration) {
+	duty.Exclusive(ctx, nil, leases, architectureImportLease, due, duty.LeasePeriod(period), func(caller context.Context) {
 		ctx, attempt := githubreads.Begin(caller, githubreads.ArchitectureImport)
 		defer githubreads.Finish(caller, attempt, importer.GitHubReads, nil)
 		syncAll(ctx, importer)

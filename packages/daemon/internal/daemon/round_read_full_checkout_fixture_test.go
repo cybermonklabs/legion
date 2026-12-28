@@ -298,14 +298,17 @@ func (f *fullCheckoutRun) seed(s *fullCheckoutStep) {
 func (f *fullCheckoutRun) taskTitle() string { return "full-checkout round-read proof: " + f.issue }
 
 func (f *fullCheckoutRun) plan(version int) planmodel.Plan {
-	followUp := []planmodel.Step{{Role: string(claim.RoleReviewer)}}
-	if version > 1 {
-		followUp = []planmodel.Step{{Role: string(claim.RoleImplementer), Key: "followup"}, {Role: string(claim.RoleReviewer)}}
+	reviewer := []planmodel.Step{{Role: string(claim.RoleReviewer)}}
+	a := planmodel.Task{ID: "a", Text: f.taskTitle(), Steps: []planmodel.Step{{Role: string(claim.RoleImplementer)}, {Role: string(claim.RoleTester)}}}
+	b := planmodel.Task{ID: "b", Text: "full-checkout round-read proof: the work beside " + f.issue, Needs: []string{"a"}, Steps: reviewer}
+	if version == 1 {
+		return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{a, b}}
 	}
-	return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{
-		{ID: "a", Text: f.taskTitle(), Steps: []planmodel.Step{{Role: string(claim.RoleImplementer)}, {Role: string(claim.RoleTester)}}},
-		{ID: "b", Text: "full-checkout round-read proof: the work after " + f.issue, Needs: []string{"a"}, Steps: followUp},
-	}}
+	followUp := planmodel.Step{Role: string(claim.RoleImplementer), Key: "followup"}
+	b.Needs, b.Steps = nil, []planmodel.Step{followUp}
+	c := planmodel.Task{ID: "c", Text: "full-checkout round-read proof: the join of the work of " + f.issue, Needs: []string{"a", "b"},
+		Steps: append([]planmodel.Step{followUp}, reviewer...)}
+	return planmodel.Plan{ArtifactID: upgradePlanDocument, Version: version, Tasks: []planmodel.Task{a, b, c}}
 }
 
 func (f *fullCheckoutRun) overrides() overrides {

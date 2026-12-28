@@ -37,6 +37,7 @@ go_test(
         "claim_clock_replay_test.go",
         "closed_identity_review_test.go",
         "delivery_review_test.go",
+        "fresh_token_review_test.go",
         "interest_review_test.go",
         "mergestate_test.go",
         "move_review_test.go",

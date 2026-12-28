@@ -71,7 +71,9 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 
   The NATS configuration reloader and the Dispatch document comparison each build from one module.
   `pinned_go_module_proxy` (`bazel/go/module_proxy.bzl`) acquires and verifies just that module's `go.mod` and `go.sum` dependencies during Bazel repository loading.
-  A sandboxed action unpacks the resulting archive with the pinned `tar`; the build reads only that proxy.
+  The build reads only the proxy extracted by the sandboxed action.
+  That action runs the pinned GNU tar binary without the package's shell wrapper and keys on `host-runtime.json`, the Debian repository's record of the libraries resolved on the Bazel client.
+  The execution image supplies the dynamic loader and shared libraries.
 
 - `go_module_graph` is `go` with the offline tree `@go_module_proxy_graph//:proxy` as its module source.
   It includes `go mod download all` at the root, in the worker image's workspace and in each module, plus what `go mod tidy -diff` and `go work sync` fetch over `//bazel/go:workspace_import_skeleton`.

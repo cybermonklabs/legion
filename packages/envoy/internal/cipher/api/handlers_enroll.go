@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -157,6 +159,15 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 		writeError(w, http.StatusForbidden, "OPERATOR_MISMATCH", err.Error())
 		return
 	case errors.Is(err, enroll.ErrSessionHeld):
+		note := answer.RefusalNote{Session: derefOr(body.SessionID, "")}
+		var held *oauthstore.SessionHeldError
+		if errors.As(err, &held) {
+			note.Holder = held.Holder
+			if held.DeclaredFrom != "" {
+				note.Reason = "the session name's holder is not the one BROKER_SESSION_HANDOVERS declares"
+			}
+		}
+		answer.FromWriter(w).NoteRefusal(note)
 		writeError(w, http.StatusForbidden, "SESSION_HELD", err.Error())
 		return
 	case errors.Is(err, enroll.ErrProjectsInvalid):

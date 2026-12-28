@@ -6244,7 +6244,9 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
 		sends := listener.hold(listenerSend)
-		pair := startPair(t, listener.quickSweepEnv())
+		env := listener.quickSweepEnv()
+		env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+		pair := startPair(t, env)
 		holder, _ := waitForPublisher(t, pair, takeOverWithin)
 		project := uniqueProjectKey(t, "RSM")
 		pair.a.createProject(t, project, "Resumed deliveries")
@@ -6256,18 +6258,30 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/issues/"+issue+"/comments",
 			fmt.Sprintf(`{"body":"A mention","mentions":[{"target":"session:%s"}]}`, resumeSession.SessionID))
 		mention := sends.next(t, "the mention's send")
-		pair.a.call(t, http.MethodPost, "/api/v1/broadcasts", fmt.Sprintf(
+		if !strings.Contains(mention.subject, ":session:"+resumeSession.SessionID+":") {
+			t.Fatalf("the send after the direct message's is %s %s, want the mention's: the 5 s call window no longer ends a held call, so no retry of one comes first", mention.route, mention.subject)
+		}
+		var broadcast struct {
+			Recipients []struct {
+				Message struct {
+					ID string `json:"id"`
+				} `json:"message"`
+			} `json:"recipients"`
+		}
+		answer := pair.a.call(t, http.MethodPost, "/api/v1/broadcasts", fmt.Sprintf(
 			`{"body":"A broadcast","delivery":"steer","session_ids":[%q]}`,
 			resumeSession.SessionID), http.StatusCreated)
-		broadcast := sends.next(t, "the broadcast recipient's send")
+		if err := json.Unmarshal(answer, &broadcast); err != nil || len(broadcast.Recipients) != 1 || broadcast.Recipients[0].Message.ID == "" {
+			t.Fatalf("read the broadcast's one recipient: %v: %s", err, answer)
+		}
 
 		holder.kill(t)
-		requireAbandoned(t, direct, mention, broadcast)
+		requireAbandoned(t, direct, mention)
 		sends.Release()
 		requireDeliveredOnce(t, pair, listener, relayWait,
 			messageDelivery("the direct message", direct.subject),
 			mentionDelivery("the mention", mention.subject),
-			messageDelivery("the broadcast recipient's message", broadcast.subject),
+			messageDelivery("the broadcast recipient's message", broadcast.Recipients[0].Message.ID+":steer"),
 		)
 	})
 
@@ -6276,7 +6290,9 @@ func TestADeliveryAKilledProcessLeftPendingIsSentByTheOther(t *testing.T) {
 		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
 		lookups := listener.hold(listenerRegistry)
-		pair := startPair(t, listener.quickSweepEnv())
+		env := listener.quickSweepEnv()
+		env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+		pair := startPair(t, env)
 		holder, _ := waitForPublisher(t, pair, takeOverWithin)
 		pair.a.sendInBackground(http.MethodPost, "/api/v1/agents/"+resumeSession.SessionID+"/messages",
 			`{"body":"Stored, then killed","delivery":"steer"}`)
@@ -6842,6 +6858,7 @@ type architectureGitHub struct {
 	head        string
 	commits     map[string]map[string]string
 	holdBlobsOf string
+	served      []string
 }
 
 func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[string]string) *architectureGitHub {
@@ -6920,7 +6937,7 @@ func startArchitectureGitHub(t *testing.T, head string, commits map[string]map[s
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = io.WriteString(w, "[]")
 	})
-	fake.server = githubtest.Serve(t, githubtest.Spec{Handle: mux.ServeHTTP})
+	fake.server = githubtest.Serve(t, githubtest.Spec{Record: fake.record, Handle: mux.ServeHTTP})
 	t.Cleanup(fake.releaseHeld)
 	return fake
 }
@@ -6938,6 +6955,25 @@ func (f *architectureGitHub) moveHead(commit string) {
 }
 
 func (f *architectureGitHub) releaseHeld() { f.releaseOnce.Do(func() { close(f.release) }) }
+
+func (f *architectureGitHub) record(r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.served = append(f.served, r.URL.Path)
+}
+
+// readsOf counts the requests served about repo, such as GET /repos/acme/arch/commits/main.
+func (f *architectureGitHub) readsOf(repo string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	reads := 0
+	for _, path := range f.served {
+		if strings.HasPrefix(path, "/repos/"+repo+"/") || path == "/repos/"+repo {
+			reads++
+		}
+	}
+	return reads
+}
 
 func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 	t.Parallel()

@@ -45,9 +45,13 @@ type Event struct {
 	Identity    *PullRequest `json:"identity,omitempty"`
 }
 
+// Claim is a reader's hold on a record while it calls GitHub for it: Seq is the OwedSeq the call
+// answers and InstallSeq the InstallSeq it saw. A listener of an earlier release rewrites a claim
+// without InstallSeq, so a reply finds its claim by Until and Seq alone.
 type Claim struct {
-	Until int64  `json:"until"`
-	Seq   uint64 `json:"seq"`
+	Until      int64  `json:"until"`
+	Seq        uint64 `json:"seq"`
+	InstallSeq uint64 `json:"install_seq,omitempty"`
 }
 
 type Delivery struct {
@@ -55,36 +59,43 @@ type Delivery struct {
 	Session string `json:"session"`
 }
 
+// Record is the merge-state record of a pull request, or of a subscription topic (TopicOnly). The
+// listener and every Dispatch process write it, each release with the fields it knows.
+//
+// InstallSeq counts the installation events that covered the record while its read was owed, or
+// that covered the topic whose resolution wrote it, and TokenSeq is the highest InstallSeq for
+// which a call for the record held a token minted after that event. A token minted before
+// repositories were added to an installation may not see them, so while TokenSeq < InstallSeq the
+// record's next call reads with a token minted after the event (FreshToken). Neither falls: the
+// listener sets InstallSeq one past both, and a reply raises TokenSeq only to the InstallSeq its
+// claim saw, so a reply never spends a newer event.
+//
+// AwaitsEvent names the event a read waits for instead of the 30-second ladder:
+// AwaitsInstallation after ErrNoInstalledRepository, AwaitsPullRequest after ErrNoPullRequest.
+// Once the wait's retries are spent it sets NextReadAt waitBound on, and the paths that end the
+// wait at once (an installation event, a webhook that owes the record a read, a new session, a
+// listener's first scan) clear both. The bound is the backstop for a wake that is lost with no
+// redelivery, as when GitHub's answers lag an installation event past its retries, and for a
+// rollback: a release that knows no such field, or a listener that rewrites the record without
+// it, follows the same NextReadAt, about once a day for each waiting record.
+//
+// InstallationRetries and PullRequestRetries are how many more ErrNoInstalledRepository and
+// ErrNoPullRequest answers retry at LadderWait before the record waits: an installation event
+// grants eventRetries of the first, and a webhook that owes the record a read, a new session or a
+// listener's first scan grant eventRetries of the second. GitHub answers each delivery once, and
+// it has answered App server-to-server tokens with false 404s during replication lag
+// (https://www.githubstatus.com/incidents/dnslv7xdl4fj), so the read after one can still find no
+// installation or no pull request.
 type Record struct {
 	PullRequest
-	Base       string `json:"base,omitempty"`
-	Owed       bool   `json:"owed,omitempty"`
-	OwedSeq    uint64 `json:"owed_seq,omitempty"`
-	Resolved   bool   `json:"resolved,omitempty"`
-	NextReadAt int64  `json:"next_read_at,omitempty"`
-	// FreshRead marks the record's first claim or resolution after an installation event, which
-	// reads with a token minted for it (FreshToken): a token cached from before repositories were
-	// added to an installation may not see them. A read or listing that drops the cached token
-	// spends it (FreshTokenMinted), so one that fails before then, as an installations listing
-	// GitHub answers 502 does, leaves it for the next try, and one that fails after then retries
-	// with the token it minted.
-	FreshRead bool `json:"fresh_read,omitempty"`
-	// AwaitsEvent names the event a read waits for instead of the 30-second ladder:
-	// AwaitsInstallation after ErrNoInstalledRepository, AwaitsPullRequest after ErrNoPullRequest.
-	// Once the wait's retries are spent it sets NextReadAt waitBound on, and the paths that end the
-	// wait at once (an installation event, a webhook that owes the record a read, a new session, a
-	// listener's first scan) clear both. The bound is the backstop for a wake that is lost with no
-	// redelivery, as when GitHub's answers lag an installation event past its retries, and for a
-	// rollback: a release that knows no such field, or a listener that rewrites the record without
-	// it, follows the same NextReadAt, about once a day for each waiting record.
-	AwaitsEvent string `json:"awaits_event,omitempty"`
-	// InstallationRetries and PullRequestRetries are how many more ErrNoInstalledRepository and
-	// ErrNoPullRequest answers retry at LadderWait before the record waits: an installation event
-	// grants eventRetries of the first, and a webhook that owes the record a read, a new session or a
-	// listener's first scan grant eventRetries of the second. GitHub answers each delivery once, and
-	// it has answered App server-to-server tokens with false 404s during replication lag
-	// (https://www.githubstatus.com/incidents/dnslv7xdl4fj), so the read after one can still find no
-	// installation or no pull request.
+	Base                string              `json:"base,omitempty"`
+	Owed                bool                `json:"owed,omitempty"`
+	OwedSeq             uint64              `json:"owed_seq,omitempty"`
+	Resolved            bool                `json:"resolved,omitempty"`
+	NextReadAt          int64               `json:"next_read_at,omitempty"`
+	InstallSeq          uint64              `json:"install_seq,omitempty"`
+	TokenSeq            uint64              `json:"token_seq,omitempty"`
+	AwaitsEvent         string              `json:"awaits_event,omitempty"`
 	InstallationRetries int                 `json:"installation_retries,omitempty"`
 	PullRequestRetries  int                 `json:"pull_request_retries,omitempty"`
 	Unknown             int                 `json:"unknown,omitempty"`
@@ -105,6 +116,8 @@ type Record struct {
 	Merged              bool                `json:"merged,omitempty"`
 }
 
+// Answer is GitHub's answer for one pull request of a query. NotFound is GitHub's NOT_FOUND for the
+// number (ErrNoPullRequest), and such an answer holds nothing else.
 type Answer struct {
 	PullRequest
 	State     string `json:"state"`
@@ -112,9 +125,7 @@ type Answer struct {
 	Base      string `json:"base"`
 	Mergeable string `json:"mergeable"`
 	Seq       uint64 `json:"seq"`
-	// NotFound is GitHub's NOT_FOUND for the number (ErrNoPullRequest): the answer holds nothing
-	// else.
-	NotFound bool `json:"not_found,omitempty"`
+	NotFound  bool   `json:"not_found,omitempty"`
 }
 
 var keyCleaner = strings.NewReplacer(".", "=", "*", "_", ">", "_", " ", "_")
@@ -169,16 +180,33 @@ func (r *Record) Owe(base string) {
 }
 
 func (r *Record) Take(now time.Time) Claim {
-	r.Claim = &Claim{Until: ms(now) + ClaimWait.Milliseconds(), Seq: r.OwedSeq}
+	r.Claim = &Claim{Until: ms(now) + ClaimWait.Milliseconds(), Seq: r.OwedSeq, InstallSeq: r.InstallSeq}
 	return *r.Claim
 }
 
+// Fail ends the claim of a call GitHub did not answer. A claim taken before the record's last owe
+// answered an older trigger, so it leaves the newer owe's schedule as it is.
 func (r *Record) Fail(now time.Time, err error) {
-	if r.Claim != nil && r.Claim.Seq != r.OwedSeq {
-		err = nil
-	}
-	r.retryAfter(now, err)
+	stale := r.Claim != nil && r.Claim.Seq != r.OwedSeq
 	r.Claim = nil
+	if !stale {
+		r.retryAfter(now, err)
+	}
+}
+
+func (r Record) holds(c Claim) bool {
+	return r.Claim != nil && r.Claim.Until == c.Until && r.Claim.Seq == c.Seq
+}
+
+func (r Record) needsFreshToken() bool { return r.TokenSeq < r.InstallSeq }
+
+func (r *Record) heldFreshToken(c Claim) { r.TokenSeq = max(r.TokenSeq, c.InstallSeq) }
+
+func (r Record) readPending() bool {
+	if r.TopicOnly {
+		return !r.Resolved
+	}
+	return r.Owed || r.Claim != nil
 }
 
 // The events a record's read can wait for (Record.AwaitsEvent).
@@ -240,14 +268,14 @@ func (r *Record) Apply(a Answer, now time.Time) bool {
 	if a.Seq != r.OwedSeq {
 		return false
 	}
-	r.InstallationRetries, r.PullRequestRetries, r.AwaitsEvent, r.FreshRead = 0, 0, "", false
+	r.InstallationRetries, r.PullRequestRetries, r.AwaitsEvent = 0, 0, ""
 	if r.Standing != nil && (a.State != "OPEN" || a.Mergeable == Mergeable || a.Head != r.Standing.Head) {
 		r.Standing = nil
 	}
 	if a.State != "OPEN" {
 		*r = Record{PullRequest: r.PullRequest, Told: r.Told, Delivered: r.Delivered,
-			Observed: r.Observed, Queued: r.Queued, OwedSeq: r.OwedSeq, Closed: true, ClosedAt: r.ClosedAt,
-			Merged: r.Merged || a.State == "MERGED"}
+			Observed: r.Observed, Queued: r.Queued, OwedSeq: r.OwedSeq, InstallSeq: r.InstallSeq, TokenSeq: r.TokenSeq,
+			Closed: true, ClosedAt: r.ClosedAt, Merged: r.Merged || a.State == "MERGED"}
 		if r.ClosedAt == 0 {
 			r.ClosedAt = t
 		}

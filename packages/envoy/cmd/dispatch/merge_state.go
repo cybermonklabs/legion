@@ -113,10 +113,6 @@ func (g *appMergeStates) MergeStates(ctx context.Context, owner, repo string, nu
 	return answers, err
 }
 
-// recheck looks the repository's installation up past the client's cache after GitHub refused a
-// read. A query that answered NOT_FOUND on a repository the lookup finds installed marks the
-// repository's next read to mint a fresh token: the cached one may predate the repository's
-// addition to the installation.
 func (g *appMergeStates) recheck(ctx context.Context, owner, repo string, err error, notFound bool) error {
 	name := owner + "/" + repo
 	g.mu.Lock()

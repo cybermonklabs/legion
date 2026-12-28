@@ -273,6 +273,7 @@ func TestMergeStateAppAnswersLastingAuthorityErrorsAsNoInstalledRepository(t *te
 }
 
 type mergeStateMemBucket struct {
+	mu       sync.Mutex
 	revision uint64
 	values   map[string]mergeStateMemValue
 }
@@ -283,6 +284,8 @@ type mergeStateMemValue struct {
 }
 
 func (b *mergeStateMemBucket) Get(key string) ([]byte, uint64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	v, ok := b.values[key]
 	if !ok {
 		return nil, 0, nats.ErrKeyNotFound
@@ -291,6 +294,8 @@ func (b *mergeStateMemBucket) Get(key string) ([]byte, uint64, error) {
 }
 
 func (b *mergeStateMemBucket) Create(key string, value []byte) (uint64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if _, ok := b.values[key]; ok {
 		return 0, nats.ErrKeyExists
 	}
@@ -300,6 +305,8 @@ func (b *mergeStateMemBucket) Create(key string, value []byte) (uint64, error) {
 }
 
 func (b *mergeStateMemBucket) Update(key string, value []byte, last uint64) (uint64, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if v, ok := b.values[key]; !ok || v.revision != last {
 		return 0, nats.ErrKeyRevisionMismatch
 	}
@@ -309,6 +316,8 @@ func (b *mergeStateMemBucket) Update(key string, value []byte, last uint64) (uin
 }
 
 func (b *mergeStateMemBucket) Delete(key string, revision uint64) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	if v, ok := b.values[key]; ok && v.revision <= revision {
 		delete(b.values, key)
 	}
@@ -316,8 +325,15 @@ func (b *mergeStateMemBucket) Delete(key string, revision uint64) error {
 }
 
 func (b *mergeStateMemBucket) Scan(_ context.Context, _ string, visit func(string, []byte) error) error {
-	for key, v := range b.values {
-		if err := visit(key, slices.Clone(v.value)); err != nil {
+	b.mu.Lock()
+	keys := slices.Sorted(maps.Keys(b.values))
+	values := make([][]byte, len(keys))
+	for i, key := range keys {
+		values[i] = slices.Clone(b.values[key].value)
+	}
+	b.mu.Unlock()
+	for i, key := range keys {
+		if err := visit(key, values[i]); err != nil {
 			return err
 		}
 	}

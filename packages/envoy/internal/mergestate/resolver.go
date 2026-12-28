@@ -35,46 +35,53 @@ type RepositoryCatalog interface {
 	ReadInstallationRepositoriesByID(context.Context, int64) ([]string, error)
 }
 
-type freshToken struct{ minted bool }
+type freshToken struct {
+	minted   bool
+	uncached bool
+}
 
 type freshTokenKey struct{}
 
-func withFreshToken(ctx context.Context, fresh bool) (context.Context, *freshToken) {
-	if !fresh {
-		return ctx, nil
-	}
-	state := &freshToken{}
+func withFreshToken(ctx context.Context, uncached bool) (context.Context, *freshToken) {
+	state := &freshToken{uncached: uncached}
 	return context.WithValue(ctx, freshTokenKey{}, state), state
 }
 
+func freshTokenOf(ctx context.Context) *freshToken {
+	state, _ := ctx.Value(freshTokenKey{}).(*freshToken)
+	return state
+}
+
 // FreshToken reports whether a RepositoryCatalog's ReadInstallationRepositoriesByID or a GitHub's
-// MergeStates should read with a token minted for the read: the reader asks for it on the first
-// resolution or read after an installation event, since a token minted before repositories were
-// added to an installation may not see them.
+// MergeStates should read with a token minted for the read, since a token minted before
+// repositories were added to an installation may not see them. The reader asks for it when no call
+// for the record has held a token minted after its last installation event (Record.TokenSeq is
+// below Record.InstallSeq), or when this process has not minted the installation's token since it
+// first saw that event; it shares a token another call of the pass minted, unless the event came
+// after the pass listed the records.
 func FreshToken(ctx context.Context) bool {
-	_, fresh := ctx.Value(freshTokenKey{}).(*freshToken)
-	return fresh
+	return freshTokenOf(ctx) != nil
 }
 
 // FreshTokenMinted records that the call no longer reads with the token cached before it: it
 // minted and cached a replacement, or dropped the cached token so that the next call mints. The
-// reader spends the record's one fresh read only then, so a call that fails before that, such as
-// an installations listing GitHub answers 502, leaves the fresh read for the next try instead of
-// retrying with the old token.
+// reader counts the call as one that held a token minted after the event only then, so a call
+// that fails before that, such as an installations listing GitHub answers 502, leaves the next
+// try to ask for a fresh token again instead of retrying with the old one.
 func FreshTokenMinted(ctx context.Context) {
-	if state, fresh := ctx.Value(freshTokenKey{}).(*freshToken); fresh {
+	if state := freshTokenOf(ctx); state != nil {
 		state.minted = true
 	}
 }
 
-type catalogRepositories struct {
-	names  []string
-	err    error
-	minted bool
+func uncached(ctx context.Context) bool {
+	state := freshTokenOf(ctx)
+	return state != nil && state.uncached
 }
 
-type catalogListing struct {
-	id    int64
+type catalogRepositories struct {
+	names []string
+	err   error
 	fresh bool
 }
 
@@ -83,11 +90,11 @@ type catalogSnapshot struct {
 	installations   []Installation
 	installationErr error
 	loaded          bool
-	repositories    map[catalogListing]catalogRepositories
+	repositories    map[int64]catalogRepositories
 }
 
 func (s *catalogSnapshot) ReadInstallations(ctx context.Context) ([]Installation, error) {
-	if !s.loaded {
+	if !s.loaded || uncached(ctx) {
 		s.installations, s.installationErr = s.source.ReadInstallations(ctx)
 		s.loaded = true
 	}
@@ -95,25 +102,26 @@ func (s *catalogSnapshot) ReadInstallations(ctx context.Context) ([]Installation
 }
 
 func (s *catalogSnapshot) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
-	listing := catalogListing{id: id, fresh: FreshToken(ctx)}
-	for _, key := range []catalogListing{{id: id, fresh: true}, listing} {
-		if result, ok := s.repositories[key]; ok {
-			if result.minted {
-				FreshTokenMinted(ctx)
-			}
-			return result.names, result.err
+	fresh := FreshToken(ctx)
+	if listed, ok := s.repositories[id]; ok && !uncached(ctx) && (listed.fresh || !fresh) {
+		if fresh {
+			FreshTokenMinted(ctx)
 		}
+		return listed.names, listed.err
 	}
-	if s.repositories == nil {
-		s.repositories = make(map[catalogListing]catalogRepositories)
+	call, state := ctx, (*freshToken)(nil)
+	if fresh {
+		call, state = withFreshToken(ctx, false)
 	}
-	call, fresh := withFreshToken(ctx, listing.fresh)
 	names, err := s.source.ReadInstallationRepositoriesByID(call, id)
-	minted := fresh != nil && fresh.minted
+	minted := state != nil && state.minted
 	if minted {
 		FreshTokenMinted(ctx)
 	}
-	s.repositories[listing] = catalogRepositories{names: names, err: err, minted: minted}
+	if s.repositories == nil {
+		s.repositories = make(map[int64]catalogRepositories)
+	}
+	s.repositories[id] = catalogRepositories{names: names, err: err, fresh: minted}
 	return names, err
 }
 

@@ -6,19 +6,33 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
+	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const PassInterval = 5 * time.Second
 
 type RepositoryResolver func(context.Context, PullRequest) ([]PullRequest, error)
 
+// Reader is Dispatch's merge-state reader: each Pass claims the due records and reads them from
+// GitHub. A call reads with an installation token minted after the record's last installation event
+// while no call for the record has held one (Record.TokenSeq below Record.InstallSeq), and also
+// while this process has not minted that installation's token since it first saw the event, since
+// each Dispatch process holds its own token. A topic is such an event the first time a process sees
+// it: its resolution decides that no installation holds the repository, and a repository added
+// before the subscription woke no record. The claims whose event a pass saw when it listed the
+// records share the first token a call of the pass minted for the installation; a claim whose event
+// came later mints its own.
 type Reader struct {
 	Bucket      func() (Bucket, error)
 	GitHub      GitHub
 	Now         func() time.Time
 	Log         *slog.Logger
 	NewResolver func() RepositoryResolver
+	tokens      processTokens
 }
 
 func (r *Reader) Pass(ctx context.Context) time.Time {
@@ -34,72 +48,203 @@ func (r *Reader) Pass(ctx context.Context) time.Time {
 		r.log().Warn("merge state pass could not list the records", slog.String("error", err.Error()))
 		return next
 	}
-	var resolve RepositoryResolver
-	for i, rec := range recs {
-		if !validNumber(rec.Number) || !rec.TopicOnly || r.NewResolver == nil || !rec.Due(r.now()) {
-			continue
-		}
-		if resolve == nil {
-			resolve = r.NewResolver()
-		}
-		resolveCtx, fresh := withFreshToken(ctx, rec.FreshRead)
-		canonicals, err := resolve(resolveCtx, rec.PullRequest)
-		if fresh != nil && fresh.minted {
-			spendFreshRead(b, rec.PullRequest)
-		}
-		if err == nil && len(canonicals) == 0 {
-			err = fmt.Errorf("%w: merge-state topic resolves to no canonical repositories", ErrNoInstalledRepository)
-		}
-		if err == nil {
-			for _, canonical := range canonicals {
-				canonical.TopicOnly = false
-				_, _, err = update(b, canonical, true, func(current *Record) error {
-					if !current.Merged {
-						if current.Standing == nil {
-							current.Owe("")
-						}
-						current.InterestUntil = max(current.InterestUntil, rec.InterestUntil)
-						current.InstallationRetries = max(current.InstallationRetries, rec.InstallationRetries)
-						for _, session := range rec.Observed {
-							if !slices.Contains(current.Observed, session) {
-								current.Observed = append(current.Observed, session)
-							}
-						}
-					}
-					return nil
-				})
-				if err != nil {
-					break
-				}
+	scope := r.tokens.begin(recs)
+	if r.NewResolver != nil {
+		var resolve RepositoryResolver
+		for _, topic := range scope.freshFirst(recs) {
+			if !topic.Due(r.now()) {
+				continue
 			}
-		}
-		if err == nil {
-			_, _, err = update(b, rec.PullRequest, false, func(current *Record) error {
-				if current.OwedSeq == rec.OwedSeq {
-					current.Resolved, current.InstallationRetries, current.AwaitsEvent, current.FreshRead = true, 0, "", false
-				}
-				return nil
-			})
-		}
-		if err != nil {
-			r.log().Warn("merge state repository resolution failed", "repo", rec.Owner+"/"+rec.Repo, "error", err)
-			at := r.now()
-			recs[i].retryAfter(at, err)
-			_, _, _ = update(b, rec.PullRequest, false, func(current *Record) error {
-				if current.OwedSeq != rec.OwedSeq || current.Resolved {
-					return ErrUnchanged
-				}
-				current.retryAfter(at, err)
-				return nil
-			})
+			if resolve == nil {
+				resolve = r.NewResolver()
+			}
+			r.resolveTopic(ctx, b, scope, resolve, topic)
 		}
 	}
 	for _, chunk := range dueChunks(recs, now) {
-		if err := r.readChunk(ctx, b, chunk); err != nil {
+		if err := r.readChunk(ctx, b, scope, chunk); err != nil {
 			r.log().Warn("merge state read failed", slog.String("repo", chunk[0].Owner+"/"+chunk[0].Repo), slog.String("error", err.Error()))
 		}
 	}
 	return next
+}
+
+type processTokens struct {
+	mu     sync.Mutex
+	pass   uint64
+	seen   map[string]seenInstall
+	minted map[string]uint64
+}
+
+type seenInstall struct{ seq, pass uint64 }
+
+type passScope struct {
+	tokens *processTokens
+	pass   uint64
+	seen   map[string]uint64
+}
+
+type claimed struct {
+	key   string
+	claim Claim
+	need  bool
+	topic bool
+}
+
+func (t *processTokens) begin(recs []Record) *passScope {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.pass++
+	if t.minted == nil {
+		t.minted = map[string]uint64{}
+	}
+	seen := make(map[string]seenInstall, len(recs))
+	scope := &passScope{tokens: t, pass: t.pass, seen: make(map[string]uint64, len(recs))}
+	for _, rec := range recs {
+		key := Key(rec.PullRequest)
+		scope.seen[key] = rec.InstallSeq
+		if first, ok := t.seen[key]; ok && first.seq == rec.InstallSeq {
+			seen[key] = first
+		} else {
+			seen[key] = seenInstall{seq: rec.InstallSeq, pass: t.pass}
+		}
+	}
+	t.seen = seen
+	return scope
+}
+
+func ownerKey(owner string) string {
+	return strings.ToLower(contracts.SanitizeSubjectSegment(owner))
+}
+
+func (s *passScope) needs(c claimed, owner string) bool {
+	return c.need || (c.topic || c.claim.InstallSeq > 0) && s.tokens.minted[ownerKey(owner)] < s.tokens.seen[c.key].pass
+}
+
+func (s *passScope) call(ctx context.Context, owner string, claims ...claimed) (context.Context, func() bool) {
+	key := ownerKey(owner)
+	t := s.tokens
+	t.mu.Lock()
+	mintedInPass := t.minted[key] == s.pass
+	force, uncached := false, false
+	for _, c := range claims {
+		switch {
+		case !s.needs(c, owner):
+		case c.claim.InstallSeq > s.seen[c.key]:
+			force, uncached = true, true
+		case !mintedInPass:
+			force = true
+		}
+	}
+	t.mu.Unlock()
+	if !force {
+		return ctx, func() bool { return mintedInPass }
+	}
+	call, state := withFreshToken(ctx, uncached)
+	return call, func() bool {
+		if state.minted {
+			t.mu.Lock()
+			t.minted[key] = s.pass
+			for _, c := range claims {
+				if c.claim.InstallSeq > t.seen[c.key].seq {
+					t.seen[c.key] = seenInstall{seq: c.claim.InstallSeq, pass: s.pass}
+				}
+			}
+			t.mu.Unlock()
+		}
+		return state.minted
+	}
+}
+
+func (s *passScope) served(record, topic string, installSeq uint64) {
+	t := s.tokens
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	first := t.seen[topic]
+	if first.seq != installSeq {
+		first = seenInstall{seq: installSeq, pass: s.pass}
+	}
+	t.seen[record] = first
+}
+
+func (s *passScope) freshFirst(recs []Record) []Record {
+	s.tokens.mu.Lock()
+	defer s.tokens.mu.Unlock()
+	var topics []Record
+	var needs []bool
+	for _, rec := range recs {
+		if rec.TopicOnly && validNumber(rec.Number) {
+			topics = append(topics, rec)
+			needs = append(needs, s.needs(claimed{key: Key(rec.PullRequest), claim: Claim{InstallSeq: rec.InstallSeq}, need: rec.needsFreshToken(), topic: true}, rec.Owner))
+		}
+	}
+	var first, rest []Record
+	for i, topic := range topics {
+		if needs[i] {
+			first = append(first, topic)
+		} else {
+			rest = append(rest, topic)
+		}
+	}
+	return append(first, rest...)
+}
+
+func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, resolve RepositoryResolver, rec Record) {
+	ctx, cancel := context.WithTimeout(ctx, ClaimWait-5*time.Second)
+	defer cancel()
+	current, taken, err := takeRecord(b, rec.PullRequest, r.now())
+	if err != nil {
+		r.log().Warn("merge state could not claim a topic", "repo", rec.Owner+"/"+rec.Repo, "error", err)
+	}
+	if !taken {
+		return
+	}
+	rec = current
+	claim := *rec.Claim
+	need := rec.needsFreshToken()
+	call, done := scope.call(ctx, rec.Owner, claimed{key: Key(rec.PullRequest), claim: claim, need: need, topic: true})
+	canonicals, err := resolve(call, rec.PullRequest)
+	held := done()
+	if err == nil && len(canonicals) == 0 {
+		err = fmt.Errorf("%w: merge-state topic resolves to no canonical repositories", ErrNoInstalledRepository)
+	}
+	if err == nil {
+		for _, canonical := range canonicals {
+			canonical.TopicOnly = false
+			var written Record
+			written, _, err = update(b, canonical, true, func(current *Record) error {
+				if !current.Merged {
+					if current.Standing == nil {
+						current.Owe("")
+					}
+					current.InterestUntil = max(current.InterestUntil, rec.InterestUntil)
+					current.InstallationRetries = max(current.InstallationRetries, rec.InstallationRetries)
+					current.InstallSeq = max(current.InstallSeq, claim.InstallSeq)
+					if held || !need {
+						current.heldFreshToken(claim)
+					}
+					for _, session := range rec.Observed {
+						if !slices.Contains(current.Observed, session) {
+							current.Observed = append(current.Observed, session)
+						}
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				break
+			}
+			if written.InstallSeq == claim.InstallSeq {
+				scope.served(Key(written.PullRequest), Key(rec.PullRequest), claim.InstallSeq)
+			}
+		}
+	}
+	if err != nil {
+		r.log().Warn("merge state repository resolution failed", "repo", rec.Owner+"/"+rec.Repo, "error", err)
+	}
+	if err := settleTopic(b, rec.PullRequest, claim, held, r.now(), err); err != nil {
+		r.log().Warn("merge state could not record a topic's resolution", "repo", rec.Owner+"/"+rec.Repo, "error", err)
+	}
 }
 
 func dueChunks(recs []Record, now time.Time) [][]PullRequest {
@@ -141,21 +286,21 @@ func compareNumbers(a, b string) int {
 	return 0
 }
 
-func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) error {
+func (r *Reader) readChunk(ctx context.Context, b Bucket, scope *passScope, chunk []PullRequest) error {
 	ctx, cancel := context.WithTimeout(ctx, ClaimWait-5*time.Second)
 	defer cancel()
 	claims := map[string]Claim{}
 	var numbers []string
-	fresh := false
+	var taken []claimed
 	for _, p := range chunk {
-		claim, claimFresh, ok, err := take(b, p, r.now())
+		claim, need, ok, err := take(b, p, r.now())
 		if err != nil {
 			return err
 		}
 		if ok {
 			claims[p.Number] = claim
 			numbers = append(numbers, p.Number)
-			fresh = fresh || claimFresh
+			taken = append(taken, claimed{key: Key(p), claim: claim, need: need})
 		}
 	}
 	if len(numbers) == 0 {
@@ -168,13 +313,9 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	readCtx, minted := withFreshToken(ctx, fresh)
+	readCtx, done := scope.call(ctx, owner, taken...)
 	answers, readErr := r.GitHub.MergeStates(readCtx, owner, repo, numbers)
-	if minted != nil && minted.minted {
-		for _, n := range numbers {
-			spendFreshRead(b, PullRequest{Owner: owner, Repo: repo, Number: n})
-		}
-	}
+	held := done()
 	var errs []error
 	if readErr != nil {
 		errs = append(errs, readErr)
@@ -188,10 +329,10 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 			if cause == nil && a.NotFound {
 				cause = fmt.Errorf("%w: %s/%s#%s", ErrNoPullRequest, owner, repo, n)
 			}
-			errs = append(errs, fail(b, p, claims[n], at, cause))
+			errs = append(errs, fail(b, p, claims[n], held, at, cause))
 			continue
 		}
-		if _, err := apply(b, a, claims[n], at); err != nil {
+		if _, err := apply(b, a, claims[n], held, at); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -199,38 +340,32 @@ func (r *Reader) readChunk(ctx context.Context, b Bucket, chunk []PullRequest) e
 }
 
 func take(b Bucket, p PullRequest, now time.Time) (Claim, bool, bool, error) {
-	var claim Claim
-	var fresh bool
-	_, taken, err := update(b, p, false, func(r *Record) error {
+	current, taken, err := takeRecord(b, p, now)
+	if !taken {
+		return Claim{}, false, false, err
+	}
+	return *current.Claim, current.needsFreshToken(), true, err
+}
+
+func takeRecord(b Bucket, p PullRequest, now time.Time) (Record, bool, error) {
+	return update(b, p, false, func(r *Record) error {
 		if !r.Due(now) {
 			return ErrUnchanged
 		}
-		claim = r.Take(now)
-		fresh = r.FreshRead
-		return nil
-	})
-	return claim, fresh, taken, err
-}
-
-// spendFreshRead clears the record's one fresh read, once a call for it has minted and cached a
-// token: until then the record keeps it, so the next try mints instead of reading with the token
-// the wake was meant to replace.
-func spendFreshRead(b Bucket, p PullRequest) {
-	_, _, _ = update(b, p, false, func(current *Record) error {
-		if !current.FreshRead {
-			return ErrUnchanged
-		}
-		current.FreshRead = false
+		r.Take(now)
 		return nil
 	})
 }
 
-func apply(b Bucket, a Answer, claim Claim, now time.Time) (bool, error) {
+func apply(b Bucket, a Answer, claim Claim, held bool, now time.Time) (bool, error) {
 	var decided bool
 	a.Seq = claim.Seq
 	_, _, err := update(b, a.PullRequest, false, func(r *Record) error {
-		if r.Claim == nil || *r.Claim != claim {
+		if !r.holds(claim) {
 			return ErrUnchanged
+		}
+		if held {
+			r.heldFreshToken(claim)
 		}
 		decided = r.Apply(a, now)
 		return nil
@@ -238,12 +373,36 @@ func apply(b Bucket, a Answer, claim Claim, now time.Time) (bool, error) {
 	return decided, err
 }
 
-func fail(b Bucket, p PullRequest, claim Claim, now time.Time, readErr error) error {
+func fail(b Bucket, p PullRequest, claim Claim, held bool, now time.Time, readErr error) error {
 	_, _, err := update(b, p, false, func(r *Record) error {
-		if r.Claim == nil || *r.Claim != claim {
+		if !r.holds(claim) {
 			return ErrUnchanged
 		}
+		if held {
+			r.heldFreshToken(claim)
+		}
 		r.Fail(now, readErr)
+		return nil
+	})
+	return err
+}
+
+func settleTopic(b Bucket, p PullRequest, claim Claim, held bool, now time.Time, resolveErr error) error {
+	_, _, err := update(b, p, false, func(r *Record) error {
+		if !r.holds(claim) {
+			return ErrUnchanged
+		}
+		if held {
+			r.heldFreshToken(claim)
+		}
+		if resolveErr != nil {
+			r.Fail(now, resolveErr)
+			return nil
+		}
+		r.Claim = nil
+		if claim.Seq == r.OwedSeq {
+			r.Resolved, r.InstallationRetries, r.AwaitsEvent = true, 0, ""
+		}
 		return nil
 	})
 	return err

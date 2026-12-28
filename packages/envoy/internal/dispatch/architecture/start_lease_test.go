@@ -33,7 +33,7 @@ func TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing(t *testing.T) {
 	}()
 	testwait.Receive(t, "the other caller to take the architecture-import lease", taken)
 
-	syncAllLeased(ctx, importer, leases, time.Now())
+	syncAllLeased(ctx, importer, leases, time.Now(), startPassPeriod)
 	if trees, blobs := fake.reads(); trees != 0 || blobs != 0 {
 		t.Fatalf("the pass read %d trees and %d blobs under a lease held elsewhere; want none", trees, blobs)
 	}
@@ -45,7 +45,7 @@ func TestAnImportPassWhoseLeaseIsHeldElsewhereReadsNothing(t *testing.T) {
 		t.Fatal("the other caller never held the lease, so the pass was free to import")
 	}
 
-	syncAllLeased(ctx, importer, leases, time.Now())
+	syncAllLeased(ctx, importer, leases, time.Now(), startPassPeriod)
 	if trees, _ := fake.reads(); trees == 0 {
 		t.Fatal("the pass read no tree with the lease free")
 	}
