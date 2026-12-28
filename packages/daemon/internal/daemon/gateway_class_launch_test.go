@@ -126,7 +126,7 @@ func (r *launchMarkRig) spawnFailing(key string) claim.Token {
 		r.t.Fatal(err)
 	}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims",
-		api.SpawnRequest{Tree: key, Issue: key, Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}, true)
+		api.SpawnRequest{Tree: key, Issue: key, Role: claim.RoleArchitect, OldPrompt: "Reply ready and wait."}, true)
 	if status != http.StatusInternalServerError || !strings.Contains(string(body), errMarkRefused.Error()) {
 		r.t.Fatalf("spawn = %d %s, want the launch's failure on the refused mark", status, body)
 	}
@@ -139,7 +139,7 @@ func (r *launchMarkRig) awaitFailed(token claim.Token) {
 	testwait.Eventually(r.t, string(token)+" failed at its launch budget", func() bool {
 		for _, c := range r.d.claims() {
 			if c.Token == token {
-				return c.State == "failed"
+				return c.State == string(api.ClaimFailedToStart)
 			}
 		}
 		return false
@@ -232,7 +232,7 @@ func (r *launchMarkRig) awaitSettled(target runtime.GatewayClassTarget) int {
 	r.t.Helper()
 	testwait.Eventually(r.t, "no gateway_class row left", func() bool { return len(gatewayRows(r.t, r.st.Pool())) == 0 })
 	asked := len(r.writesTo(target))
-	time.Sleep(liveSettle)
+	testwait.Holds(liveSettle, testwait.Poll, func() bool { return len(r.writesTo(target)) != asked })
 	if again := len(r.writesTo(target)); again != asked {
 		r.t.Fatalf("%d writes of %+v after the rows ended, want none", again-asked, target)
 	}

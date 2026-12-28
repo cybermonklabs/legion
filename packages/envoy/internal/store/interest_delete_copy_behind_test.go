@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/kvwatch"
 )
 
 type interestCopyBehindKV struct {
@@ -23,7 +25,7 @@ func (kv interestCopyBehindKV) Get(key string) (natsgo.KeyValueEntry, error) {
 	return kv.older, nil
 }
 
-func TestAnInterestDeleteRemovesTheRecordACopyBehindAnswers(t *testing.T) {
+func TestADeregistrationEmptiesTheRowACopyBehindAnswers(t *testing.T) {
 	t.Parallel()
 	const sessionID = "ses_interest_copy_behind"
 	for _, tc := range []struct {
@@ -38,8 +40,7 @@ func TestAnInterestDeleteRemovesTheRecordACopyBehindAnswers(t *testing.T) {
 			t.Parallel()
 			conn, cleanup := connectNATS(t)
 			defer cleanup()
-			r := openRegistry(t, conn)
-			bucket := r.watcher.KV().Legacy()
+			r, bucket := coldRegistry(t, conn)
 			putInterest(t, bucket, Interest{SessionID: sessionID, MachineID: "m1", Topics: []string{"notifications.agent." + sessionID}}, r.now)
 			first, err := bucket.Get(sessionID)
 			if err != nil {
@@ -51,19 +52,17 @@ func TestAnInterestDeleteRemovesTheRecordACopyBehindAnswers(t *testing.T) {
 				t.Fatalf("read %s's latest row = %v (%v), want a revision past the first row's %d", sessionID, latest, err, first.Revision())
 			}
 			answered := tc.answer(first, latest)
-			useKV(t, r, interestCopyBehindKV{KeyValue: bucket, key: sessionID, older: answered})
+			r.watcher = kvwatch.New("interest registry", withTwin(interestCopyBehindKV{KeyValue: bucket, key: sessionID, older: answered}, r.watcher.KV()), interestCache{r})
 			read, err := r.watcher.KV().Get(sessionID)
 			switch {
 			case answered == nil && !errors.Is(err, natsgo.ErrKeyNotFound),
 				answered != nil && (err != nil || read.Revision() != answered.Revision()):
 				t.Fatalf("a direct get of %s through the copy = %v (%v), want %v: the copy is not as the row needs it", sessionID, read, err, answered)
 			}
-			if err := r.deleteInterest(t.Context(), sessionID, nil); err != nil {
-				t.Fatalf("delete %s's interest: %v", sessionID, err)
+			if _, err := r.Remove(t.Context(), sessionID, nil, RoleReleaseAuthority{Force: true}, nil); err != nil {
+				t.Fatalf("deregister %s: %v", sessionID, err)
 			}
-			if _, err := bucket.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
-				t.Fatalf("the bucket holds %s's interest after its delete (read: %v), want no record: the record the copy behind answered was kept", sessionID, err)
-			}
+			requireRowWithNoTopics(t, bucket, sessionID, "m1", "the deregistration")
 		})
 	}
 }

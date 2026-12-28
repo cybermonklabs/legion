@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2317,SC2329 # cleanup is trap-invoked and each reader is invoked by name
 set -euo pipefail
+set +x
 
 refuse_old_bash() {
   if (($1 < 5 || ($1 == 5 && $2 < 1))); then
@@ -20,6 +21,8 @@ HELD_PORT="$REPO_ROOT/scripts/e2e/lib/held-port.py"
 . "$SCRIPT_DIR/lib/exec-env.sh"
 # shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/host-tools.sh
 . "$REPO_ROOT/scripts/e2e/lib/host-tools.sh"
+# shellcheck source-path=SCRIPTDIR source=../../../scripts/e2e/lib/loopback-dsn.sh
+. "$REPO_ROOT/scripts/e2e/lib/loopback-dsn.sh"
 
 DEFAULT_STOP_GRACE_SECONDS=10
 DEFAULT_READINESS_REQUEST_SECONDS=5
@@ -33,9 +36,10 @@ Usage: dev-stack.sh [--database-url <postgres url>] [--binaries <dir>] [--callou
 Boot dev-oidc-issuer, the secrets broker, a throwaway NATS, the Envoy listener and the Dispatch
 server on one machine, each on a port the kernel chooses, and print the exports a second shell
 drives them with. The Postgres URL is this one option, else LEGION_TEST_PG_DSN, else
-DATABASE_URL; this run creates and drops two databases of its own on that server. Prefer either
-variable to the option for a URL that holds a password: a process's arguments are in the process
-list for any user of the machine to read, and its environment is not.
+DATABASE_URL, and it must name this machine's loopback: 127.0.0.1, localhost or ::1. This run
+creates and drops two databases of its own on that server. Prefer either variable to the option
+for a URL that holds a password: a process's arguments are in the process list for any user of the
+machine to read, and its environment is not.
 
 With --binaries, run the prebuilt broker, dev-oidc-issuer, dispatch, listener, agent-secrets,
 agent-secrets-helper, natsd, natsprobe and fixturebuckets in <dir> in place of building them, and
@@ -192,8 +196,13 @@ postgres://postgres:dispatch@127.0.0.1:55432/postgres?sslmode=disable.
 EOF
   exit 2
 fi
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
+url_inputs="--database-url, LEGION_TEST_PG_DSN or DATABASE_URL"
+db_host=''
+require_loopback_env db_host ADMIN_URL "this run creates and drops databases there" --reject-sslpassword ||
+  { printf 'dev-stack: %s: %s\n' "$url_inputs" "${db_host#ADMIN_URL }" >&2; exit 2; }
 if ! [[ "$ADMIN_URL" =~ ^(postgres(ql)?://[^/?]+)/[^/?]*(\?.*)?$ ]]; then
-  echo "dev-stack: the Postgres URL must be postgres://<user>@<host>:<port>/<database>" >&2
+  echo "dev-stack: $url_inputs: must be postgres://<user>@<host>:<port>/<database>" >&2
   exit 2
 fi
 POSTGRES_SERVER="${BASH_REMATCH[1]}"
@@ -498,12 +507,12 @@ await() {
 answered_at() { curl -sf --max-time "$READINESS_REQUEST_SECONDS" "$1" >/dev/null && echo answered; }
 
 issuer_url_in() { grep -o 'issuer listening url=[^ ]*' "$1" | head -n1 | cut -d= -f2-; }
-broker_addr_in() { jq -Rnr '[inputs | fromjson? | select(.message == "broker listening") | .addr][0] // empty' "$1"; }
+broker_addr_in() { jq -Rnr '[inputs | fromjson? | objects | select(.message == "broker listening") | .addr][0] // empty' "$1"; }
 nats_address_in() {
   grep -q 'Server is ready' "$1" || return 1
   sed -n 's/.*Listening for client connections on \([^ ]*:[0-9][0-9]*\)$/\1/p' "$1" | head -n1
 }
-listener_addr_in() { jq -Rnr '[inputs | fromjson? | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1"; }
+listener_addr_in() { jq -Rnr '[inputs | fromjson? | objects | select(.msg == "envoy-listener listening") | .addr][0] // empty' "$1"; }
 dispatch_addr_in() { sed -n 's/.*msg="dispatch: listening" addr=\([^ ]*\).*/\1/p' "$1" | head -n1; }
 kept_port_in() { grep -o '^[0-9][0-9]*$' "$1" | head -n1; }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net"
 	"os"
@@ -145,9 +146,6 @@ func (p *poolLink) run(ctx context.Context, address string) <-chan struct{} {
 	return done
 }
 
-// serve is one pool connection: the pool hello, its acknowledgement, then adoptions, each answered
-// once handled, until the connection ends. It reports whether the daemon acknowledged the hello,
-// and why the connection ended.
 func (p *poolLink) serve(ctx context.Context, address string) (acknowledged bool, err error) {
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 	if err != nil {
@@ -156,6 +154,10 @@ func (p *poolLink) serve(ctx context.Context, address string) (acknowledged bool
 	defer conn.Close()
 	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	defer stopClose()
+	return p.converse(ctx, conn, address)
+}
+
+func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) (acknowledged bool, err error) {
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{Token: p.token, Sandbox: p.cfg.Sandbox, PodUID: p.cfg.PodUID, LauncherID: p.launcherID, Pool: true}
 	if err := writer.WriteFrame(hello); err != nil {
@@ -267,18 +269,106 @@ func (p *poolLink) writeAdoption(f shimwire.LauncherAdopt) error {
 		}
 	}
 	for _, role := range slices.Sorted(maps.Keys(f.Roles)) {
-		files := f.Roles[role]
-		if err := writeAdopted(filepath.Join(p.cfg.RolesDir, role, RoleLauncherDir), LauncherTokenFile, files.LauncherToken+"\n"); err != nil {
-			return fmt.Errorf("launcher: write role %s's launcher token: %w", role, err)
+		if err := writeRoleFiles(filepath.Join(p.cfg.RolesDir, role), f.Roles[role]); err != nil {
+			return fmt.Errorf("launcher: write role %s's credentials: %w", role, err)
 		}
-		gh := filepath.Join(p.cfg.RolesDir, role, RoleGHDir)
-		for _, name := range slices.Sorted(maps.Keys(files.GH)) {
-			if err := writeAdopted(gh, name, files.GH[name]); err != nil {
-				return fmt.Errorf("launcher: write role %s's gh file %s: %w", role, name, err)
+	}
+	return nil
+}
+
+func (m *manager) refreshGitHub(f shimwire.LauncherRefreshGitHub) shimwire.LauncherRefreshGitHubResult {
+	answer := shimwire.LauncherRefreshGitHubResult{ID: f.ID}
+	if err := writeGitHubFiles(m.ghRoot(nil), f.GH); err != nil {
+		answer.Error = err.Error()
+		return answer
+	}
+	answer.OK = true
+	return answer
+}
+
+func writeRoleFiles(slot string, files shimwire.LauncherAdoptRole) error {
+	if err := writeAdopted(filepath.Join(slot, RoleLauncherDir), LauncherTokenFile, files.LauncherToken+"\n"); err != nil {
+		return fmt.Errorf("write the launcher token: %w", err)
+	}
+	return writeGitHubFiles(filepath.Join(slot, RoleGHDir), files.GH)
+}
+
+func writeGitHubFiles(dir string, files map[string]string) error {
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if err := writeAdopted(dir, name, files[name]); err != nil {
+			return fmt.Errorf("write GitHub file %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func prepareRoleFiles(cfg Config, brokerTokenFile string) error {
+	if cfg.RolesDir == "" {
+		return nil
+	}
+	source, err := os.OpenRoot(filepath.Join(cfg.RolesDir, RoleCredentialsDir))
+	if err == nil {
+		defer source.Close()
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("launcher: open role credentials: %w", err)
+	} else if !cfg.Pool {
+		return nil
+	}
+
+	dirs := []string{RoleLauncherDir, RoleGHDir, RolePrivateDir, RoleStateDir}
+	_, brokerErr := os.Stat(brokerTokenFile)
+	for _, role := range cfg.Roles {
+		slot := filepath.Join(cfg.RolesDir, role)
+		for _, name := range dirs {
+			if err := os.MkdirAll(filepath.Join(slot, name), 0o700); err != nil {
+				return fmt.Errorf("launcher: make slot %s's %s directory: %w", role, name, err)
+			}
+		}
+		if brokerErr == nil {
+			if err := os.MkdirAll(brokerKeysForSlot(cfg.RolesDir, role), 0o700); err != nil {
+				return fmt.Errorf("launcher: make slot %s's broker key directory: %w", role, err)
+			}
+		}
+		if source != nil {
+			if err := copyProjectedRole(source, role, slot); err != nil {
+				return fmt.Errorf("launcher: copy slot %s's projected credentials: %w", role, err)
 			}
 		}
 	}
 	return nil
+}
+
+func copyProjectedRole(source *os.Root, role, slot string) error {
+	root, err := source.OpenRoot(role)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	token, err := root.ReadFile(filepath.Join(RoleLauncherDir, LauncherTokenFile))
+	if err != nil {
+		return err
+	}
+	files := shimwire.LauncherAdoptRole{LauncherToken: strings.TrimSpace(string(token))}
+	if gh, err := root.OpenRoot(RoleGHDir); err == nil {
+		defer gh.Close()
+		files.GH = make(map[string]string)
+		if err := fs.WalkDir(gh.FS(), ".", func(name string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			body, err := gh.ReadFile(filepath.FromSlash(name))
+			if err != nil {
+				return err
+			}
+			files.GH[name] = string(body)
+			return nil
+		}); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return writeRoleFiles(slot, files)
 }
 
 // provision runs the adoption's workspace provision, `legion workspace-init provision` as the

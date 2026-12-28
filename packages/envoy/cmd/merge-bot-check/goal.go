@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"net/url"
@@ -21,6 +22,31 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/runner"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
+
+func goalCommand() subcommand {
+	command := newSubcommand("goal", "Checks R10 over the days from the cutover: the top-ranked 10% of ready pull requests wait at most 2 hours at the median and 4 hours at each hourly reading, merges a day hold their floor, no more are ready and not merged at the end than at the start, under 20% of group runs are cancelled, and no commit the bot merged adds a failed test.\nEvidence: main's first-parent history, GitHub's pull requests and group runs, and Dispatch's recorded groups, staging runs and merge journal. For a failed sole ci job, read bazel-bep and report any named tests. For a split run, read each failed leg's artifact and compare to the main record at the last merge. Use --job-minutes-file for both weeks' runner job-minutes. These minutes do not affect the verdict.",
+		collectGoal, checkGoal)
+	command.flags = func(fs *flag.FlagSet, o *options) {
+		fs.StringVar(&o.from, "from", "", "the cutover's time, RFC 3339 (2026-12-09T05:00:00Z); the window starts there")
+		fs.IntVar(&o.days, "days", 7, "number of days")
+		fs.StringVar(&o.githubTokenCommand, "github-token-command", "", "a shell command that prints a GitHub token, run in place of GH_TOKEN for the first token, again 50 minutes after each token it gave, after a wait for a rate-limit reset and on a 401; what it prints is never shown or recorded")
+		fs.StringVar(&o.jobMinutesFile, "job-minutes-file", "", "the file job-minutes.sh writes for the same --from and --days: each week's runner job-minutes, recorded with the rest; without it they are UNKNOWN")
+		fs.StringVar(&o.mainRef, "main-ref", "origin/main", "the ref of main, in the checkout goal runs in (BUILD_WORKSPACE_DIRECTORY under bazel run), whose first-parent history counts the merges into main; fetch it first; a ref that starts with '-' is refused")
+	}
+	command.args = func(o *options) error {
+		if o.days < 1 {
+			return errors.New("--days must be positive")
+		}
+		return nil
+	}
+	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+		if _, err := time.Parse(time.RFC3339, o.from); err != nil {
+			return errors.New("--from must be the cutover's time, RFC 3339 (2026-12-09T05:00:00Z)")
+		}
+		return nil
+	}
+	return command
+}
 
 const (
 	goalMedianLimit = 2 * time.Hour
@@ -173,7 +199,7 @@ func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) er
 	r.JobMinutes, r.JobMinutesError = goalReadJobMinutes(o.jobMinutesFile)
 	end := r.end()
 	r.MainHistory = goalMainHistory(ctx, os.Getenv("BUILD_WORKSPACE_DIRECTORY"), o.mainRef, end)
-	c.budget = &goalBudget{remaining: -1}
+	c.budget = &goalBudget{remaining: -1, clock: c.clock}
 	if o.githubTokenCommand != "" {
 		c.tokenCommand = o.githubTokenCommand
 		if err := c.renewToken(ctx); err != nil {
@@ -498,11 +524,25 @@ func knownFailedCI(e runEvidence) bool {
 	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
 }
 
+const (
+	mainCacheWorkflowPath = ".github/workflows/main-cache.yaml"
+	mainCacheJob          = "main-cache"
+)
+
+func knownFailedMainCache(e runEvidence) bool {
+	if len(e.Jobs) != 1 || e.Jobs[0].Name != mainCacheJob || e.Run.Path != mainCacheWorkflowPath ||
+		e.Run.Status != "completed" || !cievidence.Conclusion(e.Run.Conclusion).IsExactFailure() {
+		return false
+	}
+	j := e.Jobs[0]
+	return j.ID > 0 && j.Status == "completed" && cievidence.Conclusion(j.Conclusion).IsExactFailure()
+}
+
 func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged workflowRun, targets []mergebot.FailedTarget) (*mainBazelContext, error) {
 	var listing struct {
 		Runs []workflowRun `json:"workflow_runs"`
 	}
-	path := fmt.Sprintf("/repos/%s/actions/workflows/ci.yaml/runs?branch=main&event=push&per_page=10&created=%s", repo,
+	path := fmt.Sprintf("/repos/%s/actions/workflows/main-cache.yaml/runs?branch=main&event=push&per_page=10&created=%s", repo,
 		url.QueryEscape("<="+staged.CreatedAt.UTC().Format(time.RFC3339)))
 	if err := c.get(ctx, path, &listing); err != nil {
 		return nil, err
@@ -511,7 +551,7 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged wo
 		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
 	})
 	for _, run := range listing.Runs {
-		if run.ID <= 0 || run.HeadSHA == "" || run.Path != ciWorkflowPath || run.HeadRepository.FullName != repo ||
+		if run.ID <= 0 || run.HeadSHA == "" || run.Path != mainCacheWorkflowPath || run.HeadRepository.FullName != repo ||
 			run.Event != "push" || run.HeadBranch != "main" || run.Attempt != 1 || run.Status != "completed" ||
 			run.UpdatedAt.IsZero() || run.UpdatedAt.After(staged.CreatedAt) || !cievidence.Conclusion(run.Conclusion).IsExactFailure() {
 			continue
@@ -520,7 +560,7 @@ func (c *apiClient) mainBazelContext(ctx context.Context, repo string, staged wo
 		if err != nil {
 			return nil, err
 		}
-		if !knownFailedCI(runEvidence{Run: run, Jobs: jobs}) {
+		if !knownFailedMainCache(runEvidence{Run: run, Jobs: jobs}) {
 			continue
 		}
 		file, err := c.goalBazelEvidence(ctx, repo, run)

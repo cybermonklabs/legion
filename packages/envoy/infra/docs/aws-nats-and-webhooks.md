@@ -44,7 +44,7 @@ secrets broker run their database clients by digest and, on a tailnet, alarm whe
 runs no task. To retain the previous settings, set `databaseTls: "require"`,
 `databaseMasterSecretProtection: "none"` on a database Dispatch makes, and `ecsExec: true` on each
 service; `alarmTopicEncryption: "none"` on each component that makes its alarm topic;
-`databaseClientImage: "postgres:16.11-alpine"` on Dispatch and `"postgres:17.11-alpine"` on the
+`databaseClientImage: "postgres:17.12-alpine"` on Dispatch and `"postgres:17.11-alpine"` on the
 broker; and `runningTaskAlarm: false` on Dispatch and the broker. For a made task group in a named
 network, set `ingressFromVpcCidr: true` to retain the VPC CIDR rule. Do not pass
 `databaseMasterSecretProtection` with `existingDatabaseServer`, `alarmTopicEncryption` with
@@ -95,12 +95,14 @@ deployment. Every stack with Exec off rolls once at its first apply of this vers
 the label, as does every later change of `ecsExec`. NATS, and Dispatch on a tailnet, stop the old
 task before starting the new one, so each such roll is a short outage for them.
 
-Dispatch's database bootstrap and restore run `postgres:16.11-alpine`, and the broker's bootstrap
+Dispatch's database bootstrap and restore run `postgres:17.12-alpine`, and the broker's bootstrap
 `postgres:17.11-alpine`, by the digest each component's nightly dump already runs. ECS resolves a
 tag to a digest only for a service, so a task run once by a tag runs whatever the tag names when it
 starts. `databaseClientImage` takes another image for the bootstrap and the restore, a tag
 included; the dumps keep their digests. For Dispatch the image must be Alpine-based: the restore
-runs `apk add aws-cli`, and its installed package is not pinned by the image digest. At the first
+runs `apk add aws-cli`, and its installed package is not pinned by the image digest. Dispatch also
+refuses the official `postgres` image below 17, whose `pg_restore` cannot read the dumps that its
+backup writes ([The PostgreSQL version](aws-dispatch.md#the-postgresql-version)). At the first
 apply of this version each bootstrap runs once more, and the restore's task definition takes a new
 revision; no service restarts.
 
@@ -346,7 +348,15 @@ the cutover marker that keeps failing after the rebuild, which `/healthz` names 
 marker read` with its bucket and key), `<N>-stream-subject-dropped` (a start that
 dropped another deployment's overlapping stream subject), `<N>-durable-refused` (a start that
 refused its durable consumer, or whose NATS grant refused the durable's read, create or update),
-`<N>-subscribe-exhausted` (a start that gave up binding its durable subscription) and
+`<N>-subscribe-exhausted` (a start that gave up binding its durable subscription),
+`<N>-interest-row-held` (a rebuild of a session consumer's filter that found the session's
+interest row missing while the session is not gone, so the consumer keeps the filter it had and
+skips no followed-topic message; the hold ends within two heartbeats, or when the session is
+gone), `<N>-handover-pending` (a role handover that copies nothing because the replaced
+session has no known-session record while its subject holds unread messages, or its mail check
+times out or returns `bus.ErrUnreadableSubject` while the parent context remains active:
+messages wait until the handover record ends after the stream's retention or the replaced
+session registers again as the successor's principal, and the successor was told once) and
 `<N>-bucket-missing` (a missing required copied bucket is logged every 30 seconds, so the alarm
 holds until the operator creates it with [`envoy-infra buckets create`](buckets.md)).
 For `envoy_known_sessions`, a WARN is logged once per start:
@@ -354,6 +364,22 @@ For `envoy_known_sessions`, a WARN is logged once per start:
 listener runs, or `the known-session bucket is not open ...` with `bucket is missing` in `error`
 if it is missing at startup.
 That WARN raises the alarm for one five-minute period; it clears even while the bucket stays missing.
+`<N>-interest-row-held` stays raised while the listener holds any session: it logs the line at the
+held rebuild and again each minute for each session it still holds. A re-check each minute drops a
+session once the buckets' leaders show its row stored or the session gone, and a relay restart of
+the session drops it once the interest bucket's leader shows its row stored. Read the session's
+registration errors and the interest bucket's health.
+Holds across many sessions at once mean `envoy_interests` lost rows (a restore, an expiry,
+damage). During a rolling release a listener of the earlier build still deletes a session's row at
+a deregistration (an unsubscribe of every topic, or `DELETE /v1/interests/<session_id>`), so a
+session such a listener deregistered holds its rebuilds on a listener of this build until its next
+registration writes the row, or, for a session that stopped with no clean stop, until it is gone.
+`<N>-handover-pending` stays raised while the handover waits: each five-minute handover pass that
+finds the mail waiting logs the line again, naming `role`, `previous_session_id`, `session_id`,
+`record_ends_at`, when the handover record ends, and `mail_check`, `found mail`.
+A pass whose mail check times out or returns `bus.ErrUnreadableSubject` while the parent context remains active logs the line too, with `mail_check` `did not finish`, since mail may wait.
+Each five-minute pass repeats the line on either check failure while its parent remains active, whether or not the subject holds mail; other immediate read errors return without that alert.
+Find why `envoy_known_sessions` lost the replaced session's record, and write no known-session record by hand: nothing verifies that a written copy is the session's last registration.
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
 the redeliveries Dispatch's sweep asks for over 72 hours, is logged

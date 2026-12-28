@@ -1,0 +1,117 @@
+name: Stage worker notice sources
+description: Prepare the notices required by the selected worker recipe.
+inputs:
+  source-directory:
+    description: Checkout containing the selected worker recipe and notice pins.
+    required: true
+outputs:
+  build-contexts:
+    description: Named BuildKit notice context when the selected recipe consumes one.
+    value: ${{ steps.stage.outputs.build-contexts }}
+runs:
+  using: composite
+  steps:
+    - name: Read the selected worker recipe's notice inputs
+      id: recipe
+      shell: bash
+      working-directory: ${{ inputs.source-directory }}
+      run: |
+        set -euo pipefail
+        recipe=packages/daemon/docker/worker.Dockerfile
+        if ! grep -Fxq 'COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES' "$recipe"; then
+          echo "::error::The selected worker recipe does not install its third-party notices."
+          exit 1
+        fi
+        if grep -Fq 'worker-notice-sources' "$recipe"; then
+          echo 'mode=staged' >> "$GITHUB_OUTPUT"
+        elif grep -Fq 'assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES' "$recipe"; then
+          echo 'mode=inline' >> "$GITHUB_OUTPUT"
+          echo "The selected worker recipe collects its own notice sources."
+        else
+          echo "::error::The selected worker recipe declares neither staged nor inline notices."
+          exit 1
+        fi
+    - uses: ./.github/actions/setup-bazel
+      if: steps.recipe.outputs.mode == 'staged'
+      env:
+        CI_TOOLS_MANIFEST: ${{ github.workspace }}/.github/ci-tools.yaml
+      with:
+        restore-repository-cache: 'false'
+    - name: Restore the worker notice repository cache
+      if: steps.recipe.outputs.mode == 'staged'
+      id: notice-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/worker-notice-repository-cache
+        key: >-
+          worker-notice-repository-${{ runner.os }}-${{ runner.arch }}-${{
+          hashFiles(format('{0}/bazel/images/worker_notice_sources.bzl', inputs.source-directory),
+          format('{0}/.omp-pin', inputs.source-directory), format('{0}/packages/daemon/docker/worker.Dockerfile', inputs.source-directory),
+          format('{0}/packages/daemon/docker/codegraph/package.json', inputs.source-directory),
+          format('{0}/packages/daemon/docker/codegraph/bun.lock', inputs.source-directory)) }}
+        restore-keys: worker-notice-repository-${{ runner.os }}-${{ runner.arch }}-
+    - name: Build the worker notice source context
+      id: stage
+      if: steps.recipe.outputs.mode == 'staged'
+      shell: bash
+      working-directory: ${{ inputs.source-directory }}
+      run: |
+        set -euo pipefail
+        bazel=bazel
+        if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then
+          case "$(uname -m)" in
+            x86_64) row=bazel; machine=x86_64 ;;
+            aarch64 | arm64) row=bazel-aarch64; machine=arm64 ;;
+            *) echo '::error::No Bazel pin for this runner architecture.' >&2; exit 1 ;;
+          esac
+          pins=$(python3 -P - "$row" "$GITHUB_WORKSPACE" <<'PY'
+        from pathlib import Path
+        import re
+        import sys
+        import yaml
+
+        def pin(root):
+            tools = yaml.safe_load((root / ".github/ci-tools.yaml").read_text())["tools"]
+            [tool] = [item for item in tools if item["name"] == sys.argv[1]]
+            version, digest = tool["version"], tool["digest"]
+            if not (isinstance(version, str) and re.fullmatch(r"[0-9][A-Za-z0-9._-]*", version)
+                    and version == (root / ".bazelversion").read_text().strip()
+                    and isinstance(digest, str) and re.fullmatch(r"[a-f0-9]{64}", digest)):
+                sys.exit("::error::Pin the same Bazel version in .bazelversion and .github/ci-tools.yaml with a SHA-256 checksum.")
+            return version, digest
+
+        print(*pin(Path.cwd()), *pin(Path(sys.argv[2])))
+        PY
+          )
+          read -r version digest trusted_version trusted_digest <<< "$pins"
+          bazel="$RUNNER_TEMP/bazelisk/downloads/sha256/$trusted_digest/bin/bazel"
+          if [[ "$version" != "$trusted_version" || "$digest" != "$trusted_digest" ]]; then
+            url="https://releases.bazel.build/$version/release/bazel-$version-linux-$machine"
+            checksum=$(curl --fail --silent --show-error --location --max-time 30 "$url.sha256")
+            if [[ "${checksum%%[[:space:]]*}" != "$digest" ]]; then
+              echo '::error::The selected Bazel checksum does not match the official release.' >&2
+              exit 1
+            fi
+            source "$GITHUB_WORKSPACE/.github/scripts/ci-tools.sh"
+            bazel="$RUNNER_TEMP/worker-notice-bazel"
+            ci_tools_curl "$bazel" 60 "$url"
+            actual=$(sha256sum -- "$bazel")
+            if [[ "${actual%% *}" != "$digest" ]]; then
+              echo '::error::The downloaded Bazel binary does not match the official release checksum.' >&2
+              exit 1
+            fi
+            chmod +x "$bazel"
+          fi
+        fi
+        prefix="$RUNNER_TEMP/worker-notice-bazel-"
+        "$bazel" build --symlink_prefix="$prefix" --repository_cache="$RUNNER_TEMP/worker-notice-repository-cache" \
+          //bazel/images:worker_notice_sources
+        mkdir "$RUNNER_TEMP/worker-notice-sources"
+        tar -xf "${prefix}bin/bazel/images/worker-notice-sources.tar" -C "$RUNNER_TEMP/worker-notice-sources"
+        printf 'build-contexts=worker-notice-sources=%s\n' "$RUNNER_TEMP/worker-notice-sources" >> "$GITHUB_OUTPUT"
+    - name: Save the worker notice repository cache on main
+      if: steps.recipe.outputs.mode == 'staged' && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.notice-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/worker-notice-repository-cache
+        key: ${{ steps.notice-cache.outputs.cache-primary-key }}

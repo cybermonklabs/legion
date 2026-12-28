@@ -2,7 +2,6 @@ import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 
 import {
   infiniteQueryOptions,
-  keepPreviousData,
   type QueryFunctionContext,
   queryOptions,
   replaceEqualDeep,
@@ -26,8 +25,6 @@ import { anyPendingMutation, subscribeToPendingMutations } from "./pending-write
 import { queryRetry } from "./query-client";
 import type {
   DeliveryLiveView,
-  DeliveryLiveWindow,
-  DeliveryTimelineWithMeasures,
   InboxRow,
   IssueDetails,
   LegionIssueResponse,
@@ -41,6 +38,13 @@ export const whoAmIQuery = () =>
   queryOptions({
     queryKey: ["whoami"],
     queryFn: () => api.whoAmI(),
+  });
+
+export const goingCapabilityQuery = () =>
+  queryOptions({
+    queryKey: ["going-capability"],
+    queryFn: () => api.getGoingCapability(),
+    staleTime: 60_000,
   });
 
 const inboxAnswerTimes = new WeakMap<InboxRow[], number>();
@@ -141,16 +145,33 @@ export const issueArtifactsQuery = (key: string | undefined) =>
     },
   });
 
-export const issueCoverageQuery = (key: string) =>
+export const issueCoverageQuery = (key: string, trees = true) =>
   queryOptions({
-    queryKey: ["issue", key, "coverage"],
-    queryFn: () => api.getIssueCoverage(key),
+    queryKey: trees ? ["issue", key, "coverage"] : ["issue", key, "coverage", "plain"],
+    queryFn: () => (trees ? api.getIssueCoverage(key) : api.getIssueCoverage(key, false)),
   });
 
 export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
     queryFn: () => api.getIssueResults(key),
+  });
+
+export const standingResultsQuery = (key: string, trees: boolean) =>
+  queryOptions({
+    queryKey: ["issue", key, "results", "standing", trees],
+    queryFn: () =>
+      api.getIssueResults(
+        key,
+        trees ? { results: "standing" } : { results: "standing", comparisons: "none" },
+        trees
+      ),
+  });
+
+export const checkHistoryQuery = (key: string, check: string) =>
+  queryOptions({
+    queryKey: ["issue", key, "results", "check", check],
+    queryFn: () => api.getIssueResults(key, { check }),
   });
 
 export const issueCollaboratorsQuery = (key: string | undefined) =>
@@ -167,6 +188,8 @@ export const issueStepsQuery = (key: string) =>
     queryKey: ["issue", key, "steps"],
     queryFn: () => api.listSteps(key),
   });
+
+export const issueCommentsKey = (key: string) => ["comments", key] as const;
 
 export const issueAsksQuery = (key: string) =>
   queryOptions({
@@ -311,6 +334,13 @@ export const agentMessagesQuery = (sessionId: string) =>
     queryFn: () => api.listAgentMessages(sessionId),
   });
 
+export const agentMessageThreadQuery = (sessionId: string, messageId: string | undefined) =>
+  queryOptions({
+    enabled: messageId !== undefined,
+    queryKey: [...agentMessagesQuery(sessionId).queryKey, "message", messageId],
+    queryFn: () => api.getMessageThread(messageId ?? ""),
+  });
+
 export const broadcastQuery = (id: string) =>
   queryOptions({
     queryKey: ["broadcast", id],
@@ -366,31 +396,6 @@ export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
     queryFn: () => api.listProjectArchitectureSources(project),
-  });
-
-const PROJECT_FLOW_POLL_MS = 60_000;
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-
-export const projectDeliveryQuery = (project: string, window: DeliveryLiveWindow) =>
-  queryOptions({
-    queryKey: ["project-flow", project, "delivery", window],
-    queryFn: () => {
-      if ("from" in window) return api.getProjectDelivery(project, window);
-      const to = Date.now();
-      return api.getProjectDelivery(project, {
-        from: new Date(to - window.preset * DAY_MS).toISOString(),
-        to: new Date(to).toISOString(),
-      });
-    },
-    refetchInterval: PROJECT_FLOW_POLL_MS,
-  });
-
-export const projectPipelineQuery = (project: string) =>
-  queryOptions({
-    queryKey: ["project-flow", project, "pipeline"],
-    queryFn: () => api.getProjectPipeline(project),
-    refetchInterval: PROJECT_FLOW_POLL_MS,
   });
 
 export const projectDefaultAssigneesQuery = () =>
@@ -533,7 +538,6 @@ const GITHUB = {
 } as const;
 
 interface DeliveryLiveBodies {
-  readonly timeline: DeliveryTimelineWithMeasures;
   readonly legion_issue: LegionIssueResponse;
 }
 
@@ -547,20 +551,6 @@ function subscribeLive<K extends keyof DeliveryLiveBodies>(
 }
 
 export { GITHUB, LIVE, subscribeLive };
-
-export const deliveryTimelineQuery = (view: DeliveryLiveView & { kind: "timeline" }) =>
-  queryOptions({
-    ...LIVE,
-    placeholderData: keepPreviousData,
-    queryKey: ["delivery", "timeline", view],
-    queryFn: (context) => subscribeLive(context, view),
-  });
-
-export const deliveryRunQuery = (id: number) =>
-  queryOptions({
-    queryKey: ["delivery", "run", id],
-    queryFn: () => api.getDeliveryRun(id),
-  });
 
 export const deliverySettingsQuery = () =>
   queryOptions({
