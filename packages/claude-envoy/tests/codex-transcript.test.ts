@@ -505,7 +505,13 @@ describe("transcriptReader", () => {
     ).toEqual([
       {
         ...times,
-        item: { activity: "started", id: "child", path: "/root/code_child", type: "activity" },
+        item: {
+          activity: "started",
+          call: undefined,
+          id: "child",
+          path: "/root/code_child",
+          type: "activity",
+        },
       },
     ])
     expect(transcriptEvents(item({ type: "SubAgentActivity", kind: "started" }))).toEqual([])

@@ -16,6 +16,7 @@ const multiAgent = lines("work-0.174.0-multi-agent-v1.jsonl")
 const codeMode = lines("work-0.174.0-code-mode.jsonl")
 const failedChild = lines("work-0.174.0-failed-child.jsonl")
 const followup = lines("work-0.174.0-followup.jsonl")
+const followupCodeMode = lines("work-0.174.0-followup-code-mode.jsonl")
 
 const at = (time: string): number => Date.parse(`2026-12-28T${time}Z`)
 const BEFORE_LINES = at("21:00:00.000")
@@ -355,16 +356,6 @@ test("a subagent still running when a turn starts stays, and a stopping host end
   ])
 })
 
-test("a collaboration subagent that starts again after it completed runs again", () => {
-  const view = watching(BEFORE_LINES)
-  view.feed(through(collaboration, '"kind":"completed"'))
-  expect(view.last().subagents[0]?.state).toBe("completed")
-  view.line(edited(only(collaboration, '"kind":"started"'), "21:26:40.000", () => {}))
-  expect(view.last().subagents).toEqual([
-    { id: CHILD, startedAt: 1_798_493_189_132, state: "running", title: "notes_checker" },
-  ])
-})
-
 test("a failed spawn starts no subagent, and an undated start is incomplete with no start time", () => {
   const failed = watching(BEFORE_LINES)
   const spawn = '"type":"CollabAgentToolCall","id":"spawn_1"'
@@ -495,4 +486,54 @@ test("a Guardian stop fails a running child and a shut-down one is incomplete; o
     }),
   )
   expect(completed.last().subagents).toMatchObject([{ id: CHECKER, state: "completed" }])
+})
+
+test("followup_task runs an ended child again and brings its row back in a later turn; send_message does not", () => {
+  const view = watching(BEFORE_LINES)
+  view.feed(through(followup, '"kind":"completed"'))
+  expect(view.last().subagents).toMatchObject([{ id: CHECKER, state: "completed" }])
+  view.feed(through(followup, '"id":"follow_1"'))
+  expect(view.last().subagents).toEqual([
+    { id: CHECKER, startedAt: 1_798_500_534_651, state: "running", title: "notes_checker" },
+  ])
+  view.feed(through(followup, '"id":"wait_2"'))
+  const second: AgentStreamSubagent = {
+    endedAt: 1_798_500_534_835,
+    id: CHECKER,
+    startedAt: 1_798_500_534_651,
+    state: "completed",
+    title: "notes_checker",
+  }
+  expect(view.last().subagents).toEqual([second])
+  view.feed(through(followup, '"id":"send_1"'))
+  expect(view.last().subagents).toEqual([second])
+  view.feed(through(followup, "CODEX-SECOND"))
+  expect(view.last().subagents).toEqual([])
+  view.feed(through(followup, '"id":"follow_2"'))
+  expect(view.last().subagents).toEqual([
+    { id: CHECKER, startedAt: 1_798_500_536_316, state: "running", title: "notes_checker" },
+  ])
+  view.feed(followup)
+  expect(view.last().subagents).toEqual([
+    {
+      endedAt: 1_798_500_536_383,
+      id: CHECKER,
+      startedAt: 1_798_500_536_316,
+      state: "completed",
+      title: "notes_checker",
+    },
+  ])
+})
+
+test("in Code Mode a follow-up and a message write the same record, so neither changes an ended child", () => {
+  const view = watching(BEFORE_LINES)
+  view.feed(through(followupCodeMode, "Child check 1 finished."))
+  const first = view.last().subagents
+  expect(first).toMatchObject([{ state: "completed", title: "notes_checker" }])
+  view.feed(through(followupCodeMode, '"kind":"interacted"'))
+  expect(view.last().subagents).toEqual(first)
+  view.feed(through(followupCodeMode, "CODEX-SECOND"))
+  expect(view.last().subagents).toEqual([])
+  view.feed(followupCodeMode)
+  expect(view.last().subagents).toEqual([])
 })
