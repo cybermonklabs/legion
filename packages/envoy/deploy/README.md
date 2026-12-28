@@ -283,7 +283,12 @@ passes. Dispatch serves while NATS is down or refuses its credential, so a
 `200` alone would keep an image whose NATS connection fails; such an image is
 rolled back instead, as it was when Dispatch exited at boot without NATS. A
 NATS outage fails the check for the previous image too, so its rollback then
-reports that it did not become healthy. After health succeeds, the deployer
+reports that it did not become healthy. `/healthz` answers `503` while the
+NATS server refuses a new Dispatch the outbox's inbox, which Dispatch's grant for
+`DISPATCH_MACHINE_ID` must hold, so a deployment whose outbox would send nothing
+fails the check. The deployer then stops it and restores the previous image,
+unless the failed image changed the applied migrations (below). So grant the row
+on the NATS hub before you set `DISPATCH_MACHINE_ID`. After health succeeds, the deployer
 reads `DISPATCH_SERVER_URL` from `compose/.env` and checks that `/auth/start`
 emits exactly `$DISPATCH_SERVER_URL/auth/callback`. It persists the new
 `ENVOY_IMAGE_TAG` only after both checks. A pull that fails keeps the previous image serving.
@@ -434,6 +439,7 @@ If the auth service does not yet grant a listener's read, the listener fails clo
 Once the bucket exists, a rolling update of a listener reads it at once, and listener releases keep the order "Contract discipline" in `docs/kubernetes/contract-discipline.md` sets for envelope changes.
 A listener that connects as a static NATS user (`NATS_NKEY_SEED` or `NATS_NKEY_SEED_FILE`) reads no bucket, treats no project as private, and needs none of the steps.
 A Dispatch that connects as one writes no bucket and logs `dispatch: the private-projects bucket is not written` once at start.
+A listener with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`, the one beside Dispatch, reads no bucket either: it takes no broker token, which the setting refuses beside `ENVOY_AGENT_SECRETS_URL`, and relays no session.
 
 ### Listener settings
 
@@ -453,6 +459,7 @@ A Dispatch that connects as one writes no bucket and logs `dispatch: the private
 | `ENVOY_SENDER_MESSAGE_BURST` | no | How many of those messages one session may send at once: a whole number of 1 or more. Unset, it equals the rate. Set with no `ENVOY_SENDER_MESSAGES_PER_MINUTE`, or with a rate of `0`, it refuses startup naming the variable, and so does any other value. |
 | `ENVOY_CONSUMER_NAMES` | no | How the listener names its session consumers and its own durable: `fixed` (the default, and the value when unset) keeps today's names, `s-<session id>` and `listener-<machine id>`; `fresh` gives each creation a new name, `<prefix>~<random>` (22 characters drawn from `crypto/rand`), which a selection record in the `envoy_session_consumers` bucket names, and refuses every consumer call (`503 consumer_error`, `/healthz` `degraded` naming what is missing) until that bucket, its sentinel and the cutover's `done` marker exist. While a fresh listener has not bound its durable because the bucket is missing, its cutover is not done, or its sentinel `envoy.bucket` is absent, malformed or of another family, `/healthz` answers `503` with `status` `not_ready`, `bucket` and `reason` (and `key` for each but the missing bucket), and the start logs a sentinel's state once each time it changes. Read once at start and reported by `/healthz` as `consumer_names`, which reads `UNKNOWN`, with `consumer_names_unknown` saying why, when the durable's read fails; any other value refuses startup naming the variable and the value. The start logs it before its first NATS connect, in the line `session consumer naming mode` (`consumer_names`), which also carries `ENVOY_STREAMS_OPERATOR_MADE` as set (`streams_operator_made`, `null` when unset). In the fixed mode the start reads the bucket's marker and refuses to run over a bucket the cutover converted, naming this variable; after each reconnect the listener reads the marker again before it makes any session-consumer call or creates or binds its durable, answering registrations `503 consumer_error` naming the marker until that read says the bucket is not converted, and stops on a converted one. The listener beside Dispatch, which connects as Dispatch's NATS user, stays `fixed` until that user's grant reads the bucket (Dispatch's fresh-names change adds the read): run `fresh` before that and its start's durable check is refused and it exits; and run the session consumers' convert before that, and its refused read of the marker counts as no marker, so it creates its converted `listener-<machine id>` again, a create of the same name. |
 | `ENVOY_LISTENER_ROLE` | no | `host` for the listener of a host, which connects as the NATS user that host's sessions share (`HostPermissions`); unset otherwise. A host's listener runs fixed names for good and reads no cutover marker, which its user may not read; `ENVOY_CONSUMER_NAMES=fresh` beside it refuses startup naming both, and any other value, a padded one among them, refuses startup naming the variable. Its user holds no stream's create or update, so it owns no stream: its start reads `ENVOY_NOTIFICATIONS` and ends naming it when the server holds none, and it opens only the buckets it finds at `ENVOY_NATS_REPLICAS` copies, so a listener of a user of its own must have made them. For the same reason `ENVOY_SESSION_MAX_AGE` beside it refuses startup naming both: the host's listener adopts the age the session bucket carries. `host:Listener` renders it only under its `hostUser: true` input. |
+| `ENVOY_NO_SESSION_CONSUMER_GRANT` | no | `true` for a listener whose NATS user holds none of the session consumers' calls and no read of their selection bucket, as Dispatch's user (`natsgrant.Dispatch`) holds none; `false`, empty or unset otherwise, and any other value refuses startup naming the variable. Such a listener sends none of those calls, each of which its hub would refuse and both sides would log at ERROR: it answers every registration `503 no_grant` with no call, runs no takeover pass, holds no copy for a session's consumer, sends no request for ClickHouse's durable, deletes no consumer of a session its reaper takes (it still deletes the session's record), relays no session and lists no consumers when it gains its durable binding, writes no session's consumer filter after an unsubscribe or a role takeover (answering as a refused write answers), and reads no cutover marker at its start or at a reconnect, running fixed names as a refused read would have it. A role claim through it keeps the machine the session's record names and writes that machine on its interest row too, so the session's own listener goes on relaying it and holding its messages. It reads no list of private projects either, so it may take no broker token. `ENVOY_CONSUMER_NAMES=fresh`, `ENVOY_EDGE_PROJECTS` and `ENVOY_AGENT_SECRETS_URL` beside it each refuse startup naming both variables. Set it only while the user's grant holds none of those calls: a grant that gains the bucket's read, as Dispatch's fresh-names change gives Dispatch's user, needs the marker read, so that change unsets it. `gcp:Dispatch` renders it on the dispatch-listener. A listener build older than the variable ignores it. |
 | `ENVOY_LISTENER_PORT` | no | Defaults to `9020`. |
 | `ENVOY_LISTEN_HOST` | no | Defaults to `127.0.0.1`. |
 | `ENVOY_LISTEN_FD` | no | An inherited listening TCP socket, by descriptor number, the listener serves on instead of binding, for a process a test harness starts: the harness opens the socket on port 0 and holds the port the kernel chose until the listener serves on it. Not for a container, since Docker cannot pass a host descriptor into one. `ENVOY_LISTEN_HOST` and the listener's `PORT` (which the compose files set from `ENVOY_LISTENER_PORT`), when set, must name the socket's address (`PORT=0` never does); a descriptor that is not a listening TCP socket, or a setting that names another address, refuses startup naming the variable, with nothing bound in its place. The API auth rule below judges the socket's own address. |
@@ -708,13 +715,15 @@ scripts/up-dispatch.sh
 curl "http://$(tailscale ip -4):8766/healthz"
 ```
 
-Compose passes `DISPATCH_SERVER_URL` and `NATS_URLS` from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
+Compose passes `DISPATCH_SERVER_URL`, `NATS_URLS` and `DISPATCH_MACHINE_ID` (as `ENVOY_MACHINE_ID`) from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
 The service does not mount an agent's `envoy.json`.
 Set `DISPATCH_NATS_DISABLED=1` when no NATS connection is available.
 When NATS is enabled, provision `ENVOY_NOTIFICATIONS` on the bus before starting Dispatch.
 A shared Envoy listener creates it.
 If NATS confirms the stream is missing, Dispatch exits before serving.
 If NATS is unreachable or the stream read fails, Dispatch starts and checks again in the background.
+The service's health check reads `/healthz`, which answers `503` while Postgres does not answer or the NATS server has refused the outbox's inbox and not confirmed it since Dispatch started, so `docker compose ps` shows Dispatch unhealthy then.
+Docker restarts a container only when it exits, never for a failed health check, and no service here waits on Dispatch's health; the auto-deployer reads `/healthz` itself and stops a release that fails it ([Auto-deployer](#auto-deployer)).
 
 See the [Dispatch configuration reference](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) for server settings.
 This table lists what this Compose deployment requires or sets.
@@ -724,6 +733,7 @@ This table lists what this Compose deployment requires or sets.
 | `DATABASE_URL` | Compose requires the URL of an external PostgreSQL server because it does not run PostgreSQL. |
 | `DISPATCH_SERVER_URL` | Compose requires a value. |
 | `NATS_URLS` | Compose requires a value even when `DISPATCH_NATS_DISABLED=1`. |
+| `DISPATCH_MACHINE_ID` | Optional. The machine id of Dispatch's NATS grant, which Dispatch reads as `ENVOY_MACHINE_ID`: the outbox's NATS connection takes its replies under the inbox that it keys, and the outbox sends a lane's events in fast batches. Missing or empty, the outbox takes its replies under `_INBOX.` and sends one publish at a time. It is a line of its own beside the listener's `ENVOY_MACHINE_ID` in the same `compose/.env`, so the listener's id does not set it before the hub's grant holds the inbox. |
 | `ENVOY_ALLOW_REMOTE_NATS` | Compose sets `1`. |
 | `DISPATCH_AGENT_TOKEN` | Compose requires a value. |
 | `DISPATCH_LISTEN_HOST` | Compose defaults to `127.0.0.1` and direct tailnet access needs the host's Tailscale IPv4 address (`tailscale ip -4`), never `0.0.0.0`. |
