@@ -155,7 +155,8 @@ func newBootReadsServer(t *testing.T, files []string) *bootReadsServer {
 	bustest.ProvisionURL(t, s.natsURL, 3)
 	conn := testnats.Connect(t, s.natsURL)
 	t.Cleanup(conn.Close)
-	rows := slices.DeleteFunc(hubtopology.Declared(), func(store hubtopology.Store) bool { return store.Reserved })
+	// The fixture makes the copied buckets with no byte limit, and Apply refuses to lower one to its row's.
+	rows := slices.DeleteFunc(hubtopology.Declared(), func(store hubtopology.Store) bool { return store.Reserved || store.Copied })
 	changes, err := topologyapply.Apply(testwait.Context(t), conn, rows, topologyapply.Options{})
 	if err != nil {
 		t.Fatalf("apply the hub's topology before the server starts: %v", err)
