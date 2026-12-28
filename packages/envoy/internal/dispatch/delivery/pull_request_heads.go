@@ -1201,7 +1201,7 @@ func answeredHeadsRelation(first int, keeps string) string {
 // GitHub and stored nowhere (ReadCommitPulls), as that request's reads of the results path take
 // them: column by column, the parameters of answeredHeadsRelation, in the order the request read
 // them, and the merges among them, each of whose merge commits is on its base branch by the yes a
-// writer's store of it would have written (MergedOnBranch). The request's reader makes one
+// writer's store of it would have written (mergeLearnedOnBranch). The request's reader makes one
 // and drops it with the request, so no answer reaches another request. Its zero value holds no
 // answer, which is what a writer's read passes, and every read over it answers as a writer's read
 // of the stored rows does.
@@ -1465,18 +1465,25 @@ var (
 // answers is what the caller's own request learned from GitHub and stored nowhere (HeadAnswers): a
 // writer's read passes none and reads the stored rows, and a read-only caller's read passes its
 // own and reads the stored rows with them laid on.
+// A proposed basis instead previews the edit against stored heads only.
 //
 // sharedCommits restricts the read to the first pull request, by repository and number, that held
 // both commits as heads. Current and former heads share one statement because a push can move a
-// commit between them. This stored-only evidence takes no request answers.
-func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, sharedCommits *[2]string) ([]AttributedHead, error) {
+// commit between them. This stored-only evidence takes no request answers or proposed basis.
+func (a *Attributor) HeadsAttributedTo(ctx context.Context, q store.Queryer, issueKey string, answers HeadAnswers, proposed *ProposedHeadBasis, sharedCommits *[2]string) ([]AttributedHead, error) {
 	var rows pgx.Rows
 	var err error
 	switch {
-	case sharedCommits != nil && !answers.empty():
-		return nil, fmt.Errorf("read the pull request heads of %s: shared commits are read from stored rows alone, with no answers", issueKey)
+	case sharedCommits != nil && (proposed != nil || !answers.empty()):
+		return nil, fmt.Errorf("read the pull request heads of %s: shared commits are read from stored rows alone, with no answers and no proposed basis", issueKey)
 	case sharedCommits != nil:
 		rows, err = q.Query(ctx, sharedPullRequestHeadRepoQuery, issueKey, sharedCommits[0], sharedCommits[1])
+	case proposed != nil:
+		var urls []string
+		if proposed.Links != nil {
+			urls = *proposed.Links
+		}
+		rows, err = q.Query(ctx, headsAttributedAfterRead, issueKey, proposed.Repo, proposed.Links != nil, urls)
 	case answers.empty():
 		rows, err = q.Query(ctx, headsAttributedWriterRead, issueKey)
 	default:
@@ -1498,6 +1505,18 @@ var sharedPullRequestHeadRepoQuery = "with attributed as (" + headsAttributedWri
 	))
 	order by repo, number
 	limit 1`
+
+var headsAttributedAfterRead = "with recursive " + linkedPullsTerm("\n\t"+storedIssueLinkURLs+` and not $3::boolean
+	union all
+	select unnest($4::text[]) where $3::boolean`, "", "link.repo is distinct from lower($2::text)") +
+	",\n\t" + storedHeadsRelation + "\n" + headsAttributedQuery
+
+// ProposedHeadBasis previews a repository or link edit against stored pull request heads.
+// A nil Links field keeps the issue's stored links.
+type ProposedHeadBasis struct {
+	Repo  *string
+	Links *[]string
+}
 
 func scanAttributedHeads(rows pgx.Rows, err error, issueKey string) ([]AttributedHead, error) {
 	if err != nil {
@@ -2657,21 +2676,12 @@ func (a *Attributor) ReadPullRequestHead(
 		}
 		return CommitPulls{Heads: []PullRequestHead{read.head}}, nil
 	}
-	pulls, stampErr := StampPullRequestHead(ctx, pool, repoFull, number, now, answers)
-	return pulls, errors.Join(err, stampErr)
-}
-
-// StampPullRequestHead answers the row a refused refresh of repoFull#number stamps: the row a
-// reader that holds answers reads, checked at now, and none where that reader holds no row.
-// A read-only caller passes the answers of its own read that a writer would have stored, so
-// the stamp lands only on a row the writer's refresh would stamp.
-func StampPullRequestHead(ctx context.Context, q store.Queryer, repoFull string, number int, now time.Time, answers HeadAnswers) (CommitPulls, error) {
-	head, found, err := headForRefresh(ctx, q, repoFull, number, answers)
-	if err != nil || !found {
-		return CommitPulls{}, err
+	head, found, readErr := headForRefresh(ctx, pool, repoFull, number, answers)
+	if readErr != nil || !found {
+		return CommitPulls{}, errors.Join(err, readErr)
 	}
 	head.CheckedAt = &now
-	return CommitPulls{Heads: []PullRequestHead{head}, stamped: true}, nil
+	return CommitPulls{Heads: []PullRequestHead{head}, stamped: true}, err
 }
 
 // RepositoryUnreadable reports whether err is the App saying it cannot read a repository: it is
@@ -2743,12 +2753,6 @@ type CommitPulls struct {
 	AtHead    bool
 	OtherBase bool
 	stamped   bool
-}
-
-// Stamped reports whether the read answers a refused refresh's stamp of a row it did not read
-// from GitHub (StampPullRequestHead).
-func (pulls CommitPulls) Stamped() bool {
-	return pulls.stamped
 }
 
 // ReadCommitPulls is the read half of ReadThroughCommitPulls, and writes nothing: it asks GitHub
@@ -2875,10 +2879,8 @@ func StoreCommitPulls(ctx context.Context, pool *store.Pool, broker *events.Brok
 	return written, nil
 }
 
-// MergedOnBranch reports whether a merge among the answers puts sha on branch of repoFull: the
-// branch answer a writer's store of that merge writes (UpsertPullRequestHead).
-func (a HeadAnswers) MergedOnBranch(repoFull, branch, sha string) bool {
-	for _, head := range a.merges {
+func mergeLearnedOnBranch(answers HeadAnswers, repoFull, branch, sha string) bool {
+	for _, head := range answers.merges {
 		if strings.EqualFold(head.Repo, repoFull) && head.BaseRef == branch && head.MergeCommitSHA == sha {
 			return true
 		}

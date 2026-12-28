@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -956,6 +957,159 @@ func TestAStatusChangeDryRunStoresNoHeadItDiscovers(t *testing.T) {
 		t.Errorf("close stored %d new heads attributed to %s, want one", got, issue)
 	}
 	closeCheckStatus(t, database, issue, "done", true)
+}
+
+// A dry run answers from its one read and confirms nothing, so inputs that change while a close
+// would confirm leave its answer as its read gave it.
+func TestAStatusChangeDryRunConfirmsNothing(t *testing.T) {
+	t.Parallel()
+	handler, database, served, fake := readThroughGitHub(t, closeCheckRepo)
+	issue := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A dry run answers from its one read").Key
+	closeCheckDocument(t, handler, issue, ciCheckBlock("k1", ciCheckOrdinary))
+	closeCheckStoredMerge(t, database, issue)
+	closeCheckResult(t, handler, issue, "k1", "pass", headCommit)
+	fake.answers(openPullAt(91, issue))
+	forgetCommitPullReads(t, served)
+	var confirmations atomic.Int64
+	served.closeConfirming = func(context.Context, string) func() {
+		confirmations.Add(1)
+		closeCheckResult(t, handler, issue, "k1", "pass", headCommit)
+		return nil
+	}
+	preview := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(issue),
+		map[string]any{"status": "done", "dry_run": true}, "alice")
+	requireTaken(t, "a dry run whose inputs change at each confirmation", preview, http.StatusOK)
+	if got := confirmations.Load(); got != 0 {
+		t.Errorf("the dry run confirmed %d reads, want none", got)
+	}
+	closeCheckStatus(t, database, issue, "triage", false)
+}
+
+// A status change confirms every issue it closes before it writes any: once one issue's read
+// again stores a pull request that other issues' reads can read, each issue confirmed before that
+// store is confirmed again before the first write.
+func TestAStatusChangeConfirmsEachClosingIssueAgainAfterAnotherStoresAHead(t *testing.T) {
+	t.Parallel()
+	handler, database, served, fake := readThroughGitHub(t, closeCheckRepo)
+	parent := issueInRepository(t, handler, "CLOSE", closeCheckRepo, "A group close whose named issue stores a head again").Key
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "CLOSE", "title": "The child the group close closes first", "parent": parent}, "alice")
+	requireTaken(t, "create the child", created, http.StatusCreated)
+	child := decodeBody[model.Issue](t, created).Key
+	closeCheckDocument(t, handler, parent, ciCheckBlock("k1", ciCheckOrdinary))
+	closeCheckStoredMerge(t, database, parent)
+	closeCheckResult(t, handler, parent, "k1", "pass", headCommit)
+	fake.answers(openPullAt(91, parent))
+	forgetCommitPullReads(t, served)
+	var mu sync.Mutex
+	confirmed := map[string]int{}
+	served.closeConfirming = func(_ context.Context, key string) func() {
+		mu.Lock()
+		confirmed[key]++
+		first := key == parent && confirmed[key] == 1
+		mu.Unlock()
+		if first {
+			closeCheckResult(t, handler, parent, "k1", "pass", headCommit)
+			seedExec(t, database, "the named issue's discovered head goes before its first confirmation", `
+				delete from pull_request_heads where repo = $1 and number = 91
+			`, closeCheckRepo)
+			forgetCommitPullReads(t, served)
+		}
+		return nil
+	}
+	childAtFirstWrite := -1
+	served.statusChangeAfterStep = func(_ context.Context, index int) {
+		if index == 0 {
+			mu.Lock()
+			childAtFirstWrite = confirmed[child]
+			mu.Unlock()
+		}
+	}
+	answer := dispatchRequest(t, handler, http.MethodPost, legionStatusChangePath(parent),
+		map[string]any{"status": "done", "include_children": true}, "alice")
+	requireTaken(t, "the group close", answer, http.StatusOK)
+	mu.Lock()
+	atFirstWrite := childAtFirstWrite
+	mu.Unlock()
+	if atFirstWrite != 3 {
+		t.Errorf("the child was confirmed %d times when its write committed, want 3: before the named issue's read again "+
+			"stored #91, after it, and in its write", atFirstWrite)
+	}
+	closeCheckStatus(t, database, child, "done", true)
+	closeCheckStatus(t, database, parent, "done", true)
+	if got := countRows(t, database, `select count(*) from pull_request_heads where repo = $1 and number = 91 and issue_key = $2`, closeCheckRepo, parent); got != 1 {
+		t.Errorf("the reads stored %d heads #91 of %s, want one", got, parent)
+	}
+}
+
+// A fact the close's snapshot does not hold moves the stored decision only towards not known: a
+// landing set no statement read is unread rather than empty, a read of another issue's facts or
+// of the newest head fails, and a commit no statement asked about reads as a discovery that
+// failed. Such a miss alone refuses no decision whose answers all pass.
+func TestACloseSnapshotThatLacksAFactAnswersItNotKnown(t *testing.T) {
+	t.Parallel()
+	const issue, other, branch = "CLOSE-1", "CLOSE-2", "integration/work"
+	lacking := func() *storedFacts {
+		return newStoredFacts(issue, delivery.CloseFacts{}, closeKeySet{}, &closeCopies{}, time.Now())
+	}
+	t.Run("a landing set", func(t *testing.T) {
+		t.Parallel()
+		facts := lacking()
+		if pulls, err := facts.Landings(t.Context(), closeCheckRepo, branch, headCommit); !errors.Is(err, errCloseFactMissing) || pulls != nil {
+			t.Errorf("the landings of a set no statement read = %v, %v; want the set unread", pulls, err)
+		}
+		if facts.misses.keys.size() != 1 {
+			t.Errorf("the read recorded misses %+v, want the one landing set", facts.misses.keys)
+		}
+		reader := newReader(&server{}, noCommitNamed, lacking(), map[string]repositoryAnswer{})
+		if _, state := reader.landingOf(t.Context(), closeCheckRepo, branch, headCommit); state != mergeUnknown {
+			t.Errorf("the landing on a branch whose set no statement read is %v, want not known (%v)", state, mergeUnknown)
+		}
+	})
+	t.Run("another issue's facts and the newest head", func(t *testing.T) {
+		t.Parallel()
+		facts := lacking()
+		reads := map[string]error{}
+		_, reads["Heads"] = facts.Heads(t.Context(), other)
+		_, reads["Merges"] = facts.Merges(t.Context(), other)
+		_, reads["MergesIn"] = facts.MergesIn(t.Context(), other, closeCheckRepo)
+		_, reads["LinkedRepositories"] = facts.LinkedRepositories(t.Context(), other)
+		_, _, reads["NewestHead"] = facts.NewestHead(t.Context(), issue)
+		for read, err := range reads {
+			if !errors.Is(err, errCloseFactMissing) {
+				t.Errorf("%s answered %v, want the snapshot's missing fact", read, err)
+			}
+		}
+		if !facts.misses.other {
+			t.Error("the reads recorded no miss")
+		}
+	})
+	t.Run("a commit's discovery", func(t *testing.T) {
+		t.Parallel()
+		facts := lacking()
+		if answer := facts.Predicate(t.Context(), closeCheckRepo, headCommit, issue); !answer.failed {
+			t.Errorf("the discovery at a commit no statement asked about = %+v, want failed", answer)
+		}
+		if facts.misses.keys.size() != 1 {
+			t.Errorf("the read recorded misses %+v, want the one commit", facts.misses.keys)
+		}
+		asked := newStoredFacts(issue, delivery.CloseFacts{Predicates: []delivery.CloseHeadFact{{Repo: closeCheckRepo, Commit: headCommit}}},
+			closeKeySet{}, &closeCopies{}, time.Now())
+		if answer := asked.Predicate(t.Context(), closeCheckRepo, headCommit, issue); answer != (predicateAnswer{}) {
+			t.Errorf("the discovery at an asked commit storage holds no head of = %+v, want neither learned nor failed", answer)
+		}
+	})
+	t.Run("a decision whose answers all pass", func(t *testing.T) {
+		t.Parallel()
+		decided := storedDecision{answers: map[string]string{"k1": model.PassStandsYes}, misses: closeMisses{other: true}}
+		if !decided.passes() {
+			t.Error("a decision whose every answer is yes refused for a miss its answers do not use")
+		}
+		decided.answers["k2"] = model.PassStandsUnknown
+		if decided.passes() {
+			t.Error("a decision with a check not known passed")
+		}
+	})
 }
 
 type closeCheckBeforeSettlementDocs struct {
