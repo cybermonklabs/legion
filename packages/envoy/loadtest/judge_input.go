@@ -741,6 +741,7 @@ func runIdentity(step string, meta metaFile, sum summary, facts *copyFacts, ws, 
 		run.CreatesByProject = sum.Mix.CreatesByProject
 		run.CopyRecordSHA256 = sum.Mix.CopySHA256
 		run.Schedule = sum.Mix.Schedule
+		run.Callers = sum.Mix.Callers
 		run.Multiples = reportMultiples{
 			Corpus:  sum.Mix.CorpusMultiple,
 			Rate:    sum.Mix.RateMultiple,

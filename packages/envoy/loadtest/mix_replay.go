@@ -259,6 +259,7 @@ type mixSetup struct {
 	pin              int
 	credentials      mixCredentials
 	edits            *mixEditWalks
+	callers          *mixCallers
 }
 
 func (s *mixSetup) mode() string {

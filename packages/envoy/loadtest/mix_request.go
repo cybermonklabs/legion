@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -101,7 +100,7 @@ func (d *mixDrawer) pick(u float64) *mixEntry {
 func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	s := d.s
 	e := d.pick(r.Float64())
-	req := e.drawCaller(r, d.ids)
+	req := e.drawCaller(r, d.ids, s.pools.people)
 	var b strings.Builder
 	holes := s.holes[e.Name]
 	hi := 0
@@ -222,7 +221,7 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	return req, true
 }
 
-func (e *mixEntry) drawCaller(r *rand.Rand, ids []string) mixRequest {
+func (e *mixEntry) drawCaller(r *rand.Rand, ids, people []string) mixRequest {
 	req := mixRequest{entry: e, method: e.Method, caller: e.callerKind(r.Float64())}
 	switch req.caller {
 	case mixPersonKind:
@@ -230,7 +229,9 @@ func (e *mixEntry) drawCaller(r *rand.Rand, ids []string) mixRequest {
 		if c, ok := e.source.Peers.CallerKinds[mixPersonKind]; ok && c.Callers > 0 {
 			callers = c.Callers
 		}
-		req.who = who{person: "person-" + strconv.Itoa(r.IntN(callers))}
+		if n := min(callers, len(people)); n > 0 {
+			req.who = who{person: people[r.IntN(n)]}
+		}
 		req.reader = req.who.person
 		req.conditional = e.Method == "GET" && !e.poll
 		req.browser = e.drawBrowser(r)
