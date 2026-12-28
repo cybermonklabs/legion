@@ -172,6 +172,15 @@ func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, 
 	}, epoch, first, last, after.raw, after.receipt, after.guid, limit, s.Publisher.CopyStream())
 }
 
+// rangeHoldsLease answers whether a receipt of the range from $2 to $3 of epoch $1 on raw stream $4
+// holds a claim whose lease has not ended. The claim's read may have lost its answer, and the release
+// of a lapsed claim opens no finished range, so the range does not finish until the lease ends or
+// lapses and the claim is released.
+const rangeHoldsLease = `select exists (select 1 from ci_receipt_debts
+	where stream_epoch = $1 and raw_seq between $2 and $3 and raw_stream = $4 and claimed_through > 0
+		and claimed_through >= raw_seq and raw_seq > answered_through and not recovery_checked
+		and claimed_at is distinct from 'infinity')`
+
 // rewindLossCursors moves each cursor of epoch's ranges, and of its interior scan, that has passed a
 // receipt of released back to just before the earliest such receipt, at its sequences with no
 // delivery, and gives each such range the first turn, so a claim released at the start of a pass
@@ -330,6 +339,14 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			}
 			finished = len(page) == 0 && c.after == (lossPosition{}) &&
 				!coveredAt.Before(c.observed.Add(contracts.GitHubCIReceiptTTL))
+			if finished {
+				var held bool
+				if err := s.Pool.QueryRow(ctx, rangeHoldsLease, c.epoch, c.first, c.last, s.Publisher.CopyStream()).
+					Scan(&held); err != nil {
+					return err
+				}
+				finished = !held
+			}
 		} else if processed != 0 {
 			r := page[processed-1]
 			next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}

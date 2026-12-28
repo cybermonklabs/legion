@@ -293,6 +293,21 @@ const timeOlderClaims = `update ci_receipt_debts set claimed_at = clock_timestam
 	where raw_stream = $1 and claimed_through > 0 and claimed_through > answered_through
 		and (claimed_at is null or lease_through is distinct from claimed_through)`
 
+// settleMissedReceipts settles each claimed receipt on raw stream $1 that an answer of its object
+// missed: an answer through a boundary settles every receipt of its object at or before it
+// (finishReceipt), and a receipt that another intake inserts while the answer applies copies the
+// claim but not the answer. Unsettled, such a receipt keeps its commit's CI evidence incomplete.
+const settleMissedReceipts = `update ci_receipt_debts d set answered_through = (
+		select max(o.answered_through) from ci_receipt_debts o
+		where o.repo = d.repo and o.head_sha = d.head_sha and o.kind = d.kind and o.object_id = d.object_id
+			and o.context = d.context and o.attempt = d.attempt and o.stream_epoch = d.stream_epoch
+			and o.raw_stream = d.raw_stream)
+	where d.raw_stream = $1 and d.claimed_through > 0 and d.raw_seq > d.answered_through
+		and exists (select 1 from ci_receipt_debts o
+			where o.repo = d.repo and o.head_sha = d.head_sha and o.kind = d.kind and o.object_id = d.object_id
+				and o.context = d.context and o.attempt = d.attempt and o.stream_epoch = d.stream_epoch
+				and o.raw_stream = d.raw_stream and o.answered_through >= d.raw_seq)`
+
 // answerStart is the start of the search for a claim's read answer, over the claim's unanswered
 // receipts: the earliest of their answer_after, the earliest time the answer can have been stored,
 // or NULL, unknown, where any of them has none or holds no lease of the claim (lease_through is not
@@ -373,7 +388,8 @@ type answerSearchKey struct {
 	through int64
 }
 
-// releaseLapsedClaims first times the claims that hold no lease of their own (timeOlderClaims), then,
+// releaseLapsedClaims first times the claims that hold no lease of their own (timeOlderClaims) and
+// settles the claimed receipts an answer of their object missed (settleMissedReceipts), then,
 // for each claim whose lease lapsed, the longest lapsed first, looks for its read's answer on the
 // notification stream (searchStoredAnswer) from the claim's answerStart: where the broker holds it,
 // the claim's lease ends and the claim stays, so the object is not read again and the answer settles
@@ -388,6 +404,9 @@ type answerSearchKey struct {
 func (s *RepairStep) releaseLapsedClaims(ctx context.Context) error {
 	stream, lease := s.Publisher.CopyStream(), s.claimLease().Microseconds()
 	if _, err := s.Pool.Exec(ctx, timeOlderClaims, stream); err != nil {
+		return err
+	}
+	if _, err := s.Pool.Exec(ctx, settleMissedReceipts, stream); err != nil {
 		return err
 	}
 	type lapsed struct {
