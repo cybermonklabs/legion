@@ -674,7 +674,7 @@ go_test_part(
     name = "api_phrase_bound_test",
     size = "medium",
     timeout = "moderate",
-    of = "api_test",
+    of = "api_issue_list_filters_test",
     args = [
         "-test.run",
         anchored(_TEST_MEMBERSHIP["phrase_bound"]),
@@ -682,6 +682,7 @@ go_test_part(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_phrase_bound_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 300,
+    env = _API_ENV,
     shared = True,
     tags = ["resources:memory:9600"],
 )
@@ -691,7 +692,7 @@ go_test_part(
     name = "api_phrase_bound_main_test",
     size = "medium",
     timeout = "moderate",
-    of = "api_test",
+    of = "api_issue_list_filters_test",
     args = [
         "-test.run",
         anchored(_TEST_MEMBERSHIP["phrase_bound_main"]),
@@ -699,6 +700,7 @@ go_test_part(
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/api_phrase_bound_main_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     deadline = 300,
+    env = _API_ENV,
     shared = True,
     tags = ["resources:memory:9600"],
 )
