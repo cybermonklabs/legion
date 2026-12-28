@@ -491,6 +491,23 @@ func (r *scopedCostRig) measure(t *testing.T, target string, trees bool, etag st
 			count.RoundTrips++
 		}
 	}
+	if strings.Contains(target, "/search") && os.Getenv("TEST_SHARD_INDEX") != "never" {
+		compact := func(sql string) string { return strings.Join(strings.Fields(sql), " ") }
+		for _, statement := range r.sent.StatementsSince(statements) {
+			t.Logf("DUMP %s %s stmt setup=%t failed=%t %.170s", target, pass, scopedReadConnectionSetup(statement), statement.Failed, compact(statement.SQL))
+		}
+		for _, trip := range r.sent.RoundTripsSince(trips) {
+			var sqls []string
+			for _, statement := range trip.Statements {
+				sqls = append(sqls, fmt.Sprintf("%.60s", compact(statement.SQL)))
+			}
+			var prepared []string
+			for _, sql := range trip.Prepared {
+				prepared = append(prepared, fmt.Sprintf("%.60s", compact(sql)))
+			}
+			t.Logf("DUMP %s %s trip %s statements=%q prepared=%q closes=%d", target, pass, trip.Kind, sqls, prepared, trip.Closes)
+		}
+	}
 	return response, count
 }
 
