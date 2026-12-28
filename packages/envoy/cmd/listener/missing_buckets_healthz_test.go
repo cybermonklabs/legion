@@ -83,9 +83,7 @@ func TestHealthzNamesOnlyTheBucketsAReadFindsMissing(t *testing.T) {
 	client := setupTestNATS(t)
 	const consumer = "listener-healthz-names-the-missing-bucket"
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	if err := bustest.Provision(client.Conn, 1); err != nil {
-		t.Fatalf("provision: %v", err)
-	}
+	bustest.ProvisionURL(t, client.Conn.ConnectedUrl(), 1)
 	if err := client.JS().DeleteKeyValue(bus.RoleClaimBucket); err != nil {
 		t.Fatalf("delete the role bucket: %v", err)
 	}
@@ -124,9 +122,7 @@ func TestAWatcherEndedByADeletedBucketIsAnsweredAsTheMissingBucket(t *testing.T)
 	client := setupTestNATS(t)
 	const consumer = "listener-healthz-watcher-ended"
 	bindBoundDurable(t, client, consumer, func(msg *natsgo.Msg) { _ = msg.Ack() })
-	if err := bustest.Provision(client.Conn, 1); err != nil {
-		t.Fatalf("provision: %v", err)
-	}
+	bustest.ProvisionURL(t, client.Conn.ConnectedUrl(), 1)
 	if err := client.JS().DeleteKeyValue(bus.SessionBucket); err != nil {
 		t.Fatalf("delete the session bucket: %v", err)
 	}

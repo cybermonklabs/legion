@@ -419,6 +419,7 @@ go_binary(
     name = "listener_test_store_wait",
     embed = [":listener_lib"],
     race = "off",
+    visibility = ["//packages/envoy/infra/core:__pkg__"],
     x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"]},
 )
 
@@ -452,10 +453,10 @@ go_binary(
     embed = [":listener_lib"],
     race = "off",
     visibility = ["//packages/envoy/infra/core:__pkg__"],
-    x_defs = {
-        "main.relayPauseFirstBuild": "250ms",
-        "main.relayReceiptWaitBuild": "500ms",
-    },
+    x_defs = {key: value for key, value in _LISTENER_DEFS["store_wait"] + [
+        ("main.relayPauseFirstBuild", "250ms"),
+        ("main.relayReceiptWaitBuild", "500ms"),
+    ]},
 )
 
 _OBSERVATION_DEFS = {

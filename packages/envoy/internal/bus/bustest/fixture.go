@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -85,12 +86,21 @@ func ensureCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamCon
 	return err
 }
 
-func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, jsOpts ...natsgo.JSOpt) error {
-	js, err := conn.JetStream(jsOpts...)
+func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen) error {
+	var connectionOptions, requests []natsgo.JSOpt
+	if end, bounded := ctx.Deadline(); bounded {
+		left := time.Until(end)
+		if left <= 0 {
+			return context.DeadlineExceeded
+		}
+		connectionOptions = append(connectionOptions, natsgo.MaxWait(left))
+		requests = append(requests, natsgo.Context(ctx))
+	}
+	js, err := conn.JetStream(connectionOptions...)
 	if err != nil {
 		return err
 	}
-	if _, err := js.StreamInfo(MarkerStream); err == nil {
+	if _, err := js.StreamInfo(MarkerStream, requests...); err == nil {
 		return nil
 	} else if !errors.Is(err, natsgo.ErrStreamNotFound) {
 		return fmt.Errorf("read %s: %w", MarkerStream, err)
@@ -100,7 +110,7 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 			return fmt.Errorf("create %s: %w", bucket, err)
 		}
 	}
-	if _, err := js.AddStream(&natsgo.StreamConfig{Name: MarkerStream, Subjects: []string{markerSubject}, Storage: natsgo.MemoryStorage}); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
+	if _, err := js.AddStream(&natsgo.StreamConfig{Name: MarkerStream, Subjects: []string{markerSubject}, Storage: natsgo.MemoryStorage}, requests...); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
 		return fmt.Errorf("mark the server as a fixture's (%s): %w", MarkerStream, err)
 	}
 	return nil
@@ -110,8 +120,21 @@ func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.Connect
 	t.Helper()
 	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision"), bus.WithEnvironment(testnats.SeedOnly(""))}, options...)...))
 	defer Close(t, client)
-	testnats.AwaitJetStream(t, client.Connection())
-	if err := provision(testwait.Context(t), Fixture(client.Connection()), replicas, ensureCopied, testnats.MaxWait(t)); err != nil {
+	conn := client.Connection()
+	ctx := testwait.Context(t)
+	if _, bounded := ctx.Deadline(); bounded {
+		js, err := conn.JetStream()
+		if err != nil {
+			t.Fatalf("open JetStream at %s: %v", uri, err)
+		}
+		testwait.Until(t, fmt.Sprintf("JetStream at %s to answer the fixture", uri), func() (error, bool) {
+			_, err := js.AccountInfo(natsgo.Context(ctx))
+			return err, err == nil
+		})
+	} else {
+		testnats.AwaitJetStream(t, conn)
+	}
+	if err := provision(ctx, Fixture(conn), replicas, ensureCopied); err != nil {
 		t.Fatalf("provision %s with the buckets a listener copies: %v", uri, err)
 	}
 }

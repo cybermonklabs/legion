@@ -8,11 +8,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func ProvisionStream(t testing.TB, urls []string, s testnatsstream.Settings) natsgo.StreamConfig {
 	t.Helper()
+	if s.GiveUp.IsZero() {
+		s.GiveUp, _ = testwait.GiveUpAt(t)
+	}
 	config, err := testnatsstream.Provision(urls, s)
 	if err != nil {
 		t.Fatal(err)

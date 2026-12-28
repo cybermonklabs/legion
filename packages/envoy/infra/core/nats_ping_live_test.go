@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -118,9 +119,10 @@ func readNATSMonitor(t *testing.T, ctx context.Context, monitor, path string, ou
 }
 
 type connz struct {
-	Cid    uint64 `json:"cid"`
-	Name   string `json:"name"`
-	Reason string `json:"reason"`
+	Cid     uint64 `json:"cid"`
+	Name    string `json:"name"`
+	Reason  string `json:"reason"`
+	OutMsgs int64  `json:"out_msgs"`
 }
 
 func connection(t *testing.T, ctx context.Context, monitor, state, name string) (connz, bool) {
@@ -183,6 +185,20 @@ func shortPings(t *testing.T, config string) string {
 	return before + "\nping_interval: \"1s\"\n" + after
 }
 
+func withTestAuthorizationTimeout(t *testing.T, config string) string {
+	t.Helper()
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return config
+	}
+	left := time.Until(end)
+	require.Positive(t, left, "time left to start the authorization fixture")
+	const renderedTimeout = "\n  timeout: 2\n}\n"
+	require.Equal(t, 1, strings.Count(config, renderedTimeout), "the authorization block must contain one rendered timeout")
+	seconds := int64(math.Ceil(left.Seconds()))
+	return strings.Replace(config, renderedTimeout, fmt.Sprintf("\n  timeout: %d\n}\n", seconds), 1)
+}
+
 func awaitStaleConnection(t *testing.T, ctx context.Context, monitor, name string) {
 	t.Helper()
 	closed := testwait.Until(t, "the broker to record the closure of "+name, func() (connz, bool) {
@@ -198,20 +214,25 @@ func TestAHungReplicaLeavesTheCalloutsQueueGroup(t *testing.T) {
 	opts := pingSettings(t, config)
 	require.Equal(t, 20*time.Second, opts.PingInterval)
 	require.Equal(t, 2, opts.MaxPingsOut)
-	server := startRelease(t, shortPings(t, config), "")
-	rig.connectService(t, server.URL, calloutQueue, natsgo.Name("example-replica-b"))
+	server := startRelease(t, withTestAuthorizationTimeout(t, shortPings(t, config)), "")
+	answeredByB := rig.connectService(t, server.URL, calloutQueue, natsgo.Name("example-replica-b"))
 	proxy, cid := startPingReplica(t, rig, server)
 	proxy.Freeze()
 
 	ctx := testwait.Context(t)
 	awaitStaleConnection(t, ctx, server.MonitorURL, replicaA)
 	awaitSubscriptionGone(t, ctx, server.MonitorURL, replicaA, cid)
+	before := answeredByB.Load()
 	for i := range clientsAfterTheHang {
 		conn, err := testnats.ConnectSeed(t, server.URL, "", natsgo.Token(sessionToken))
 		require.NoError(t, err, "client %d after replica A left", i)
 		conn.Close()
 	}
-	rig.requireRequests(t, clientsAfterTheHang, "the healthy replica answered every client")
+	answered := testwait.Until(t, "replica B to answer the admitted clients", func() (int64, bool) {
+		count := answeredByB.Load() - before
+		return count, count >= clientsAfterTheHang
+	})
+	require.EqualValues(t, clientsAfterTheHang, answered)
 }
 
 func TestWithoutThePingLinesAHungReplicaKeepsItsPlace(t *testing.T) {
@@ -220,16 +241,56 @@ func TestWithoutThePingLinesAHungReplicaKeepsItsPlace(t *testing.T) {
 	config := rig.render(t, true)
 	without, found := strings.CutSuffix(config, calloutPingLines)
 	require.True(t, found, "the control must remove the rendered ping settings")
-	server := startRelease(t, without, "")
+	server := startRelease(t, withTestAuthorizationTimeout(t, without), "")
+	ctx := testwait.Context(t)
 	var settings natsserver.Varz
-	readNATSMonitor(t, testwait.Context(t), server.MonitorURL, "/varz", &settings)
+	readNATSMonitor(t, ctx, server.MonitorURL, "/varz", &settings)
 	require.Equal(t, 2*time.Minute, settings.PingInterval, "without the pin the broker uses its default")
 	proxy, cid := startPingReplica(t, rig, server)
 	proxy.Freeze()
 
-	_, err := testnats.ConnectSeed(t, server.URL, "", natsgo.Token(sessionToken))
-	require.ErrorIs(t, err, natsgo.ErrAuthorization)
-	requireSubscriptionListed(t, testwait.Context(t), server.MonitorURL, replicaA, cid)
+	if _, bounded := ctx.Deadline(); bounded {
+		cancelPendingAuthorization(t, ctx, server, cid)
+	} else {
+		conn, err := testnats.ConnectSeed(t, server.URL, "", natsgo.Token(sessionToken))
+		if conn != nil {
+			conn.Close()
+		}
+		require.ErrorIs(t, err, natsgo.ErrAuthorization)
+	}
+	requireSubscriptionListed(t, ctx, server.MonitorURL, replicaA, cid)
+}
+
+func cancelPendingAuthorization(t *testing.T, ctx context.Context, server *releaseServer, cid uint64) {
+	t.Helper()
+	before, listed := connection(t, ctx, server.MonitorURL, "open", replicaA)
+	require.True(t, listed, "the broker still lists the hung replica")
+	require.Equal(t, cid, before.Cid)
+	probe := testnats.StartProxy(t, server.URL)
+	result := make(chan error, 1)
+	go func() {
+		conn, err := testnats.ConnectSeed(t, probe.URL(), "", natsgo.Token(sessionToken))
+		if conn != nil {
+			conn.Close()
+		}
+		result <- err
+	}()
+	testwait.Until(t, "the broker to send the authorization request to the hung replica", func() (connz, bool) {
+		select {
+		case err := <-result:
+			t.Fatalf("client authorization ended before the request reached the hung replica: %v", err)
+		default:
+		}
+		now, open := connection(t, ctx, server.MonitorURL, "open", replicaA)
+		return now, open && now.Cid == cid && now.OutMsgs > before.OutMsgs
+	})
+	select {
+	case err := <-result:
+		t.Fatalf("client authorization ended while the hung replica held the request: %v", err)
+	default:
+	}
+	probe.Cut()
+	require.Error(t, testwait.Receive(t, "the pending client to exit after its connection closes", result))
 }
 
 func TestAClientStaysConnectedAfterOneUnansweredPing(t *testing.T) {
@@ -239,7 +300,7 @@ func TestAClientStaysConnectedAfterOneUnansweredPing(t *testing.T) {
 	opts := pingSettings(t, config)
 	require.Greater(t, opts.PingInterval, 15*time.Second)
 	require.Equal(t, 2, opts.MaxPingsOut)
-	server := startRelease(t, shortPings(t, config), "")
+	server := startRelease(t, withTestAuthorizationTimeout(t, shortPings(t, config)), "")
 	conn, wire := stalledClientWire(t, server.URL, rig.staticSeed)
 	ctx := testwait.Context(t)
 	before, open := connection(t, ctx, server.MonitorURL, "open", stalledClient)
@@ -263,7 +324,7 @@ func TestAClientWithTwoUnansweredPingsIsClosed(t *testing.T) {
 	rig := newCalloutRig(t, false)
 	config := rig.render(t, true)
 	require.Equal(t, 2, pingSettings(t, config).MaxPingsOut)
-	server := startRelease(t, shortPings(t, config), "")
+	server := startRelease(t, withTestAuthorizationTimeout(t, shortPings(t, config)), "")
 	_, wire := stalledClientWire(t, server.URL, rig.staticSeed)
 	for i := range 2 {
 		line, err := wire.ReadString('\n')

@@ -802,7 +802,11 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
 	if d.natsURL != "" {
-		if _, err := testnatsstream.Provision([]string{d.natsURL}, testnatsstream.Settings{Environment: environLookup(d.env)}); err != nil {
+		settings := testnatsstream.Settings{Environment: environLookup(d.env)}
+		if _, bounded := t.Deadline(); bounded {
+			settings.GiveUp, _ = testwait.Context(t).Deadline()
+		}
+		if _, err := testnatsstream.Provision([]string{d.natsURL}, settings); err != nil {
 			t.Fatalf("provision scratch Dispatch's bus: %v", err)
 		}
 		readRateLaneAt(t, cmp.Or(options.natsSetupURL, d.natsURL))

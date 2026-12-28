@@ -52,7 +52,7 @@ var serverViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?
 
 func TestHostPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener")
+	listener := buildTestListener(t)
 	t.Run("the listener reaches healthy and every session registration is refused by name", func(t *testing.T) {
 		t.Parallel()
 		seed, server, uri := startHostGrantServer(t, listener, core.HostPermissions(liveMachineID))
@@ -117,7 +117,7 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 
 func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener", "-ldflags", "-X main.relayPauseFirstBuild=250ms -X main.relayReceiptWaitBuild=500ms")
+	listener := buildTestListener(t, "-X main.relayPauseFirstBuild=250ms", "-X main.relayReceiptWaitBuild=500ms")
 	seed, server, uri := startSplitServer(t)
 	process, port := startListener(t, listener, uri, seed)
 	t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
@@ -219,7 +219,7 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 
 func TestListenerHostPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener")
+	listener := buildTestListener(t)
 	seed, server, uri := startSplitGrantServer(t, core.ListenerHostPermissions(liveMachineID))
 	held := cmdtest.HoldPort(t)
 	port := held.Port
@@ -342,6 +342,12 @@ func buildEnvoyCommand(t *testing.T, name string, flags ...string) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name), Flags: flags})
 }
 
+func buildTestListener(t *testing.T, flags ...string) string {
+	t.Helper()
+	flags = append([]string{"-X main.storeRequestWaitBuild=2h0m0s"}, flags...)
+	return buildEnvoyCommand(t, "listener", "-ldflags", strings.Join(flags, " "))
+}
+
 func startGrantServer(t *testing.T, grant core.Permissions, extra ...core.User) (string, *releaseServer, string) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -384,16 +390,7 @@ func liveOperator(t *testing.T) (string, core.User) {
 
 func provisionAsOperator(t *testing.T, uri, seed string) {
 	t.Helper()
-	conn, err := testnats.ConnectSeed(t, uri, seed)
-	require.NoError(t, err)
-	defer conn.Close()
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	testwait.Until(t, fmt.Sprintf("JetStream to answer the operator on %s", uri), func() (error, bool) {
-		_, err := js.AccountInfo()
-		return err, err == nil
-	})
-	require.NoError(t, bustest.Provision(conn, 1), "provision %s with the buckets a listener copies", uri)
+	bustest.ProvisionURL(t, uri, 1, bus.WithEnvironment(testnats.SeedOnly(seed)))
 }
 
 func startListener(t *testing.T, binary, uri, seed string) (*cmdtest.Process, int) {
