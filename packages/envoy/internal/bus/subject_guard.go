@@ -2,10 +2,8 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/nats-io/nats.go"
@@ -140,63 +138,21 @@ func readSubjectOnce(ctx context.Context, api JetStreamAPI, stream, subject stri
 }
 
 func subjectListed(ctx context.Context, api JetStreamAPI, stream, subject string) (bool, error) {
-	request, err := json.Marshal(struct {
+	info, err := leaderInfo(ctx, api, stream, struct {
 		SubjectsFilter string `json:"subjects_filter"`
 	}{subject})
 	if err != nil {
 		return false, err
 	}
-	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.INFO", stream), request)
-	if err != nil {
-		return false, err
-	}
-	page, err := decodeSubjectsPage(answer.Data)
-	if err != nil {
-		return false, err
-	}
-	cluster := page.Cluster
-	if cluster == nil || cluster.Leader == "" || slices.ContainsFunc(cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
-		return peer != nil && peer.Name == cluster.Leader
-	}) {
-		return false, errors.New("the copy of the stream that answered is not its leader")
-	}
-	return page.State.Subjects[subject] > 0, nil
+	return info.State.Subjects[subject] > 0, nil
 }
 
 func lastOnSubject(ctx context.Context, api JetStreamAPI, stream, subject string) (SubjectRead, error) {
-	request, err := json.Marshal(lastStoredMessageRequest{LastFor: subject})
+	stored, err := storedValue(ctx, api, stream, lastStoredMessageRequest{LastFor: subject})
 	if err != nil {
 		return SubjectRead{}, err
 	}
-	answer, err := api.Requests.RequestWithContext(ctx, api.subject("STREAM.MSG.GET", stream), request)
-	if err != nil {
-		return SubjectRead{}, err
-	}
-	var got struct {
-		Error   *jetstream.APIError `json:"error,omitempty"`
-		Message *struct {
-			Sequence uint64 `json:"seq"`
-			Header   []byte `json:"hdrs,omitempty"`
-		} `json:"message,omitempty"`
-	}
-	if err := json.Unmarshal(answer.Data, &got); err != nil {
-		return SubjectRead{}, fmt.Errorf("decode the stream's answer: %w", err)
-	}
-	if got.Error != nil {
-		return SubjectRead{}, got.Error
-	}
-	if got.Message == nil {
-		return SubjectRead{}, errors.New("the stream's answer holds no message")
-	}
-	read := SubjectRead{Listed: true, Seq: got.Message.Sequence}
-	if len(got.Message.Header) > 0 {
-		header, err := nats.DecodeHeadersMsg(got.Message.Header)
-		if err != nil {
-			return SubjectRead{}, fmt.Errorf("decode the headers of message %d: %w", got.Message.Sequence, err)
-		}
-		read.Marker = kvOperation(header) != nats.KeyValuePut
-	}
-	return read, nil
+	return SubjectRead{Listed: true, Seq: stored.Seq, Marker: stored.Marker}, nil
 }
 
 func CreateIfAbsent[A any](ctx context.Context, api JetStreamAPI, stream, subject, writer string, write func(ctx context.Context, expectedLastSubjectSeq uint64) (A, error)) (A, error) {
