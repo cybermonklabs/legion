@@ -3,6 +3,7 @@ package ompsessions
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -70,7 +71,15 @@ func TestEveryTransactionPinsBeforeItsWork(t *testing.T) {
 	dsn := testdb.PlainDatabase(t, "legion_ompsessions_order")
 	traced := &tracer{}
 	sessions := tracedConn(t, dsn, traced)
-	content := []byte("{\"n\":1}\n")
+	admin := connectFor(t, dsn)
+	for _, statement := range slices.Concat(idTable, refTables) {
+		if _, err := admin.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	first, second := blobHash("first"), blobHash("second")
+	putBlobs(t, admin, first, second)
+	content := []byte(podSession + imageLine(first))
 	for _, call := range []struct {
 		name string
 		run  func() error
@@ -85,19 +94,32 @@ func TestEveryTransactionPinsBeforeItsWork(t *testing.T) {
 			return err
 		}},
 		{"FindByID", func() error {
-			_, _, err := FindByID(ctx, sessions, podSessionID)
+			_, _, _, err := FindByID(ctx, sessions, podSessionID)
+			return err
+		}},
+		{"FindByID of a session the id table does not lead to", func() error {
+			_, _, _, err := FindByID(ctx, sessions, "no-such-session")
+			return err
+		}},
+		{"List", func() error {
+			_, err := List(ctx, sessions)
+			return err
+		}},
+		{"DescribeHead", func() error {
+			_, _, err := DescribeHead(ctx, sessions, podSessionFile)
 			return err
 		}},
 		{"Read", func() error {
 			_, _, err := Read(ctx, sessions, podSessionFile)
 			return err
 		}},
-		{"Titles", func() error {
-			_, err := Titles(ctx, sessions)
-			return err
-		}},
 		{"Replace", func() error { return Replace(ctx, sessions, claudeTranscript, Absent, content, time.Now()) }},
-		{"Append", func() error { return Append(ctx, sessions, claudeTranscript, int64(len(content)), content, time.Now()) }},
+		{"Append", func() error {
+			return Append(ctx, sessions, claudeTranscript, int64(len(content)), []byte(imageLine(second)), time.Now())
+		}},
+		{"Replace of a session with references", func() error {
+			return Replace(ctx, sessions, claudeTranscript, int64(len(content)+len(imageLine(second))), []byte("{\"n\":1}\n"), time.Now())
+		}},
 	} {
 		t.Run(call.name, func(t *testing.T) {
 			traced.take()
