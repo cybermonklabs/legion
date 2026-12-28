@@ -77,9 +77,11 @@ function bulletColour(row: Row): { fill: string; ring: string } {
   }
 }
 
-const MARGIN_COLOUR: Partial<Record<RowKind, string>> = {
+const MARGIN_COLOUR: Record<RowKind, string> = {
+  answer: "text-page-quiet",
   check: "text-page-check",
   constraint: "text-page-step",
+  post: "text-page-quiet",
   question: "text-page-question",
   requirement: "text-page-statement",
 };
@@ -104,13 +106,15 @@ function Field({
   return (
     <div className="contents" data-tree-field={name}>
       <span
-        className={`flex items-center gap-2 whitespace-nowrap text-xs text-page-quiet ${status ? "h-9 md:h-7 @max-[340px]/fields:hidden" : "py-1"}`}
+        className={`gap-2 text-xs text-page-quiet @min-[400px]/fields:whitespace-nowrap ${status ? "hidden h-9 items-center md:h-7 @min-[400px]/fields:flex" : "flex items-start py-1"}`}
       >
-        <span aria-hidden className="size-1 shrink-0 bg-page-bullet" />
+        <span aria-hidden className="flex h-4 shrink-0 items-center">
+          <span className="size-1 bg-page-bullet" />
+        </span>
         {name}
       </span>
       <span
-        className={`min-w-0 text-xs text-page-muted ${status ? "@max-[340px]/fields:col-span-2" : "py-1"}`}
+        className={`min-w-0 text-xs text-page-muted ${status ? "@container/status col-span-full @min-[400px]/fields:col-span-1" : "py-1"}`}
       >
         {children}
       </span>
@@ -159,10 +163,10 @@ function StatusLine({
       <span className="flex h-9 min-w-0 flex-nowrap items-center gap-2 whitespace-nowrap md:h-7">
         {waits ? (
           <span
-            className="shrink-0 rounded-md bg-page-waiting-tint px-2 text-xs font-semibold text-page-waiting-text @max-[460px]/fields:size-2 @max-[460px]/fields:rounded-full @max-[460px]/fields:bg-page-waiting @max-[460px]/fields:p-0"
+            className="shrink-0 rounded-md bg-page-waiting-tint px-2 text-xs font-semibold text-page-waiting-text @max-[359px]/status:size-2 @max-[359px]/status:rounded-full @max-[359px]/status:bg-page-waiting @max-[359px]/status:p-0"
             data-tree-state="proposed"
           >
-            <span className="@max-[460px]/fields:sr-only">{TREE_WORDS.waits}</span>
+            <span className="@max-[359px]/status:sr-only">{TREE_WORDS.waits}</span>
           </span>
         ) : (
           <span
@@ -268,12 +272,13 @@ function Editor({
     // biome-ignore lint/plugin/native-control: the design Textarea always draws a border and a visible label; editing in place needs the words' own place, with only a caret
     <textarea
       aria-label={TREE_WORDS.editLabel}
-      className="block w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-sm leading-prose text-page-ink outline-none"
+      className="block w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-page-ink outline-none forced-colors:outline-1 forced-colors:outline-solid"
       data-tree-editor={id}
       onBlur={() => hands.leave(id)}
       onChange={(event) => hands.draft(id, event.target.value)}
       ref={box}
       rows={1}
+      style={{ fontSize: "inherit", lineHeight: "inherit", minHeight: 0 }}
       value={draft}
     />
   );
@@ -300,7 +305,7 @@ function Words({
       ? undefined
       : textSourceOf(textSourceKind(row.node.kind), row.node.id, issueKey, null);
   return (
-    <div className={`min-w-0 text-sm leading-prose [overflow-wrap:anywhere] ${tone}`}>
+    <div className={`min-w-0 [overflow-wrap:anywhere] ${tone}`}>
       {near ? (
         <MarkdownBody
           markdown={row.text}
@@ -338,7 +343,6 @@ function TreeRowView({
   const colour = bulletColour(row);
   const hollow = isProposalKind(row.kind) && row.state === "proposed";
   const personLine = (row.kind === "answer" || row.kind === "post") && row.person;
-  const margin = MARGIN_COLOUR[row.kind];
   return (
     <div
       aria-expanded={hasChildren ? !folded : undefined}
@@ -346,7 +350,7 @@ function TreeRowView({
       aria-posinset={position}
       aria-selected={selected}
       aria-setsize={siblings}
-      className={`relative grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none [contain-intrinsic-size:auto_64px] [content-visibility:auto] ${rowTint(row, selected)}`}
+      className={`grid grid-cols-[20px_minmax(0,1fr)] gap-x-1 rounded-md py-2 pr-2 outline-none [contain-intrinsic-size:auto_64px] [content-visibility:auto] @min-[600px]/tree:grid-cols-[20px_minmax(0,1fr)_auto] ${rowTint(row, selected)} ${selected ? "forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-solid" : ""}`}
       data-tree-kind={row.kind}
       data-tree-state={row.state}
       id={rowDomId(row.id)}
@@ -357,15 +361,15 @@ function TreeRowView({
             ? undefined
             : "repeating-linear-gradient(to right, transparent 0 calc(var(--tree-step) / 2 - 1px), var(--color-page-guide) calc(var(--tree-step) / 2 - 1px) calc(var(--tree-step) / 2), transparent calc(var(--tree-step) / 2) var(--tree-step))",
         backgroundRepeat: "no-repeat",
-        backgroundSize: `calc(var(--tree-step) * ${row.depth}) 100%`,
-        paddingLeft: `calc(var(--tree-step) * ${row.depth} + 4px)`,
+        backgroundSize: `calc(var(--tree-step) * min(${row.depth}, var(--tree-cap))) 100%`,
+        paddingLeft: `calc(var(--tree-step) * min(${row.depth}, var(--tree-cap)) + 4px)`,
       }}
       tabIndex={tabStop ? 0 : -1}
       {...{ [ROW_ATTRIBUTE]: row.id }}
     >
       <span
         aria-hidden
-        className={`col-start-1 grid h-[22px] w-5 place-items-center ${hasChildren ? "cursor-pointer" : ""}`}
+        className={`col-start-1 row-start-1 grid h-[22px] w-5 place-items-center max-md:h-6 ${hasChildren ? "cursor-pointer" : ""}`}
         data-fold-mark={hasChildren ? row.id : undefined}
       >
         <span
@@ -376,53 +380,53 @@ function TreeRowView({
           />
         </span>
       </span>
-      <div className="col-start-2 min-w-0">
-        <div className={personLine ? "border-l-2 border-page-person pl-3" : ""}>
-          {row.kind === "answer" && row.chosen.length > 0 ? (
-            <div className="text-sm leading-prose font-semibold text-page-decision">
-              {row.chosen.join(", ")}
-            </div>
-          ) : null}
-          {editing ? (
-            <Editor draft={draft} hands={hands} id={row.id} />
+      <div
+        // biome-ignore lint/plugin/literal-style: an iPhone zooms the page when a field under 16 px takes the focus, so below 768 px a row's words and its edit field are both 16 px
+        className={`col-start-2 row-start-1 min-w-0 text-sm leading-prose max-md:text-base max-md:leading-6 max-md:[&_.prose-sm]:text-base max-md:[&_.prose-sm]:leading-6 ${personLine ? "border-l-2 border-page-person pl-3" : ""}`}
+      >
+        {row.kind === "answer" && row.chosen.length > 0 ? (
+          <div className="font-semibold text-page-decision">{row.chosen.join(", ")}</div>
+        ) : null}
+        {editing ? (
+          <Editor draft={draft} hands={hands} id={row.id} />
+        ) : (
+          <Words issueKey={issueKey} near={isNear} row={row} />
+        )}
+      </div>
+      <span
+        aria-hidden
+        className={`col-start-3 row-start-1 hidden pl-3 whitespace-nowrap text-xs leading-prose font-semibold @min-[600px]/tree:block ${row.state === "gone" ? "text-page-quiet" : MARGIN_COLOUR[row.kind]}`}
+        data-tree-margin=""
+      >
+        {TREE_WORDS.kinds[row.kind]}
+      </span>
+      <div
+        className={`@container/fields col-start-1 -col-end-1 row-start-2 mt-1 min-w-0 @min-[300px]/tab:col-start-2 ${personLine ? "pl-3" : ""}`}
+      >
+        <div className="grid grid-cols-[6rem_minmax(0,1fr)] items-start gap-x-3 @min-[400px]/fields:grid-cols-[8rem_minmax(0,1fr)]">
+          {isProposalKind(row.kind) ? (
+            <StatusLine
+              hands={hands}
+              maySettle={maySettle}
+              mayWrite={mayWrite}
+              pending={pending}
+              row={row}
+            />
           ) : (
-            <Words issueKey={issueKey} near={isNear} row={row} />
+            <ByLine row={row} />
+          )}
+          {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
+          {note === undefined ? null : (
+            <div
+              className="col-span-full py-1 text-xs text-page-failed"
+              data-tree-note={row.id}
+              role="status"
+            >
+              {note}
+            </div>
           )}
         </div>
-        <div className={`@container/fields mt-1 ${personLine ? "pl-3" : ""}`}>
-          <div className="grid grid-cols-[max-content_minmax(0,1fr)] items-start gap-x-3">
-            {isProposalKind(row.kind) ? (
-              <StatusLine
-                hands={hands}
-                maySettle={maySettle}
-                mayWrite={mayWrite}
-                pending={pending}
-                row={row}
-              />
-            ) : (
-              <ByLine row={row} />
-            )}
-            {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
-            {note === undefined ? null : (
-              <div
-                className="col-span-2 py-1 text-xs text-page-failed"
-                data-tree-note={row.id}
-                role="status"
-              >
-                {note}
-              </div>
-            )}
-          </div>
-        </div>
       </div>
-      {margin === undefined ? null : (
-        <span
-          aria-hidden
-          className={`absolute top-2 left-[calc(100%+12px)] hidden whitespace-nowrap text-xs leading-prose font-semibold @min-[980px]/tree:block ${row.state === "gone" ? "text-page-quiet" : margin}`}
-        >
-          {TREE_WORDS.kinds[row.kind]}
-        </span>
-      )}
     </div>
   );
 }

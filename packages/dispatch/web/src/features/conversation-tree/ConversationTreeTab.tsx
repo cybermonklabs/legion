@@ -278,15 +278,17 @@ export default function ConversationTreeTab({
   const map = <TreeMap current={current} entries={entries} onPick={pick} />;
   return (
     <div className="@container/tab" data-testid="tree-tab">
-      <div className="flex items-start [--tree-step:14px] @min-[600px]/tab:[--tree-step:22px]">
+      <div className="flex items-stretch [--tree-cap:3] [--tree-step:8px] @min-[400px]/tab:[--tree-cap:64] @min-[400px]/tab:[--tree-step:14px] @min-[600px]/tab:[--tree-step:22px]">
         {shown.length === 0 ? null : (
-          <aside className="sticky top-0 hidden max-h-dvh w-[220px] shrink-0 self-start overflow-y-auto border-r border-page-line bg-page-pane px-3 py-3 @min-[600px]/tab:block @min-[1000px]/tab:w-[280px]">
-            <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">{TREE_WORDS.map}</h2>
-            {map}
+          <aside className="hidden w-[220px] shrink-0 border-r border-page-line bg-page-pane @min-[600px]/tab:block @min-[1000px]/tab:w-[280px]">
+            <div className="sticky top-0 max-h-dvh overflow-y-auto px-3 py-3" data-tree-map-pane="">
+              <h2 className="mb-2 px-2 text-xs font-semibold text-page-quiet">{TREE_WORDS.map}</h2>
+              {map}
+            </div>
           </aside>
         )}
         <div className="@container/tree min-w-0 flex-1">
-          <div className="mx-auto max-w-[880px] px-2 py-3 @min-[600px]/tab:px-4">
+          <div className="mx-auto max-w-[880px] py-3 @min-[300px]/tab:px-2 @min-[600px]/tab:px-4">
             {shown.length === 0 ? (
               <EmptyState label={TREE_WORDS.emptyLabel} message={TREE_WORDS.empty} />
             ) : (

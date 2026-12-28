@@ -203,7 +203,7 @@ export function useNodeActs({
       }
       const code = refusalCode(error);
       if (code === NODE_CHANGED) {
-        const current = error instanceof ApiError ? error.body["current_revision"] : undefined;
+        const current = error instanceof ApiError ? error.body.current_revision : undefined;
         if (press.session !== undefined) {
           press.session.revision = typeof current === "string" ? current : undefined;
           press.session.refused = press.ops.find((op) => op.op === "text")?.text;

@@ -376,10 +376,9 @@ export function buildProjectPath(route: ProjectRoute): string {
 
 export function routeHasMargin(pathname: string, search = ""): boolean {
   if (unknownToShell(pathname)) return false;
-  return (
-    parseIssuePath(pathname, search) !== undefined ||
-    parseProjectPath(pathname, search)?.kind === "document"
-  );
+  const issue = parseIssuePath(pathname, search);
+  if (issue !== undefined) return issue.kind !== "tree";
+  return parseProjectPath(pathname, search)?.kind === "document";
 }
 
 export function routeIsInbox(pathname: string): boolean {
