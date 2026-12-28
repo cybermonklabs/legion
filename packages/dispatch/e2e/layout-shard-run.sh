@@ -14,6 +14,7 @@ scratch=${TMPDIR:?the Bun runner did not supply a short private temporary direct
 trap 'rm -f -- "$scratch" || :; rm -rf -- "${real_scratch:?}"' EXIT
 ln -s -- "$real_scratch" "$scratch"
 export TMPDIR=$scratch
+export NODE_COMPILE_CACHE="$real_scratch/node-compile-cache"
 export DISPATCH_E2E_LEG_NAME=$leg
 export DISPATCH_E2E_LAYOUT_SHARD=1
 export DISPATCH_E2E_PG_TEMPLATE="${TEST_SRCDIR:?}/${BUN_RUNNER_RUNFILE_ONLY_PG_TEMPLATE:?}"

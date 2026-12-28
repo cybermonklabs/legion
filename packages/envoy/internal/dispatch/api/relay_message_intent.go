@@ -25,7 +25,6 @@ type messageRelay struct {
 	actor   model.Actor
 	title   string
 	pending pendingMessageDelivery
-	claimed relayAttemptState
 }
 
 func (m *messageRelay) load(ctx context.Context) (bool, error) {
@@ -104,7 +103,6 @@ func (m *messageRelay) inspectAndClaim(ctx context.Context) (relayAttemptState, 
 	if deleted {
 		state.refuseReason = deletedPostDeliveryError
 	}
-	m.claimed = state
 	return state, nil
 }
 
@@ -116,32 +114,32 @@ func (m *messageRelay) resolve(ctx context.Context) ResolvedMention {
 	return m.s.resolveMentionTarget(ctx, route, m.read.Delivery)
 }
 
-func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolvedDelivery, *relaySettle, error) {
+func (m *messageRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *relaySettle, error) {
 	resolved := m.resolve(ctx)
 	stands, err := m.s.newerMessageAttemptInAnotherModeStands(ctx, m.intent, m.read.Delivery)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
 	if stands {
-		failure := supersededByModeChangeText
+		failure := replacedInAnotherModeText(state.firstTry(m.intent) == nil)
 		return resolvedDelivery{}, &relaySettle{
-			claim: claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
+			claim: state.claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
 			failure: &failure, updateAttempt: true,
 		}, nil
 	}
 	m.title = resolved.title
-	pending, held, err := m.s.prepareMessageIntentSend(ctx, m.intent, m.message, resolved, claim, m.urgency)
+	pending, held, err := m.s.prepareMessageIntentSend(ctx, m.intent, m.message, resolved, state.claim, m.urgency)
 	if err != nil {
 		return resolvedDelivery{}, nil, err
 	}
 	if !held {
 		return resolvedDelivery{}, &relaySettle{
-			claim: claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
+			claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed, updateAttempt: true,
 		}, nil
 	}
 	m.message, m.pending = pending.message, pending
 	var directSend *listenerwire.DirectSend
-	if !m.claimed.connectedOnly && m.message.IssueKey == nil && m.message.BroadcastID == nil &&
+	if !state.connectedOnly && m.message.IssueKey == nil && m.message.BroadcastID == nil &&
 		m.message.Author.Kind == "user" && m.message.Author.Act == nil &&
 		strings.HasPrefix(messageTarget(m.message.Target), "session:") &&
 		(pending.resolved.Delivery == "steer" || pending.resolved.Delivery == "aside") {
@@ -151,7 +149,7 @@ func (m *messageRelay) prepare(ctx context.Context, claim attemptClaim) (resolve
 		target: pending.resolved, route: messageTarget(m.message.Target),
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.message.ID},
 		body: m.message.Body, idempotencyKey: m.intent.DedupeID, urgency: pending.urgency,
-		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: m.claimed.connectedOnly,
+		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
 		directSend: directSend,
 	}, nil, nil
 }
@@ -162,7 +160,7 @@ func (m *messageRelay) undoStopped(ctx context.Context) error {
 
 func (m *messageRelay) createdAt() time.Time { return m.read.CreatedAt }
 
-func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAnswer, error) {
+func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome, state relayAttemptState) (relayAnswer, error) {
 	if refused := outcome.refused; refused != nil {
 		m.pending.resolved.attemptSessionID, m.pending.resolved.title = refused.attemptSessionID, refused.title
 	}
@@ -171,7 +169,7 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 	}
 	m.title = m.pending.resolved.title
 	answer := relayAnswer{handOn: true}
-	if m.s.mayQueueForUnknownSession(m.message, m.pending, m.claimed.connectedOnly, outcome.failure) {
+	if m.s.mayQueueForUnknownSession(m.message, m.pending, state.connectedOnly, outcome.failure) {
 		renewed, held, err := m.s.renewMessageIntentClaim(ctx, m.message, m.pending, m.intent.ID)
 		if err != nil {
 			return relayAnswer{}, err
@@ -182,7 +180,7 @@ func (m *messageRelay) answer(ctx context.Context, outcome sendOutcome) (relayAn
 			if err != nil {
 				return relayAnswer{}, err
 			}
-			if now.Before(m.claimed.deadline(m.intent, m.createdAt(), now)) {
+			if now.Before(state.deadline(m.intent, m.createdAt(), now)) {
 				outcome, answer.cutoff = m.s.queueForUnknownSession(
 					ctx, m.message, m.pending, m.intent.DedupeID, contracts.ExpectsReplyOptional, outcome.failure)
 			}
