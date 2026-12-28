@@ -139,7 +139,7 @@ func parseMixChange(text string) (mixChange, error) {
 		if c.MaxBytes == 0 && c.MaxIssues == 0 {
 			return fail("a redraw needs max-bytes=<n> or max-issues=<n>")
 		}
-		if !strings.Contains(mixReadQueries[c.method+" "+c.route].Query, string(drawProject)) {
+		if !slices.Contains(projectListRoutes(), c.method+" "+c.route) {
 			return fail(fmt.Sprintf("the query the replay sends to %s %s draws no %s", c.method, c.route, drawProject))
 		}
 	}

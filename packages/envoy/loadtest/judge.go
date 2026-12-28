@@ -825,7 +825,23 @@ func renderReportMarkdown(r report) string {
 		if r.Run.CreateProject != "" {
 			fmt.Fprintf(&b, ", create project `%s`", r.Run.CreateProject)
 		}
-		fmt.Fprintln(&b, ".")
+		fmt.Fprint(&b, ".")
+		if d := r.Run.ListDraws; d != nil && len(d.Routes) > 0 {
+			routes := make([]string, len(d.Routes))
+			for i, route := range d.Routes {
+				routes[i] = "`" + route + "`"
+			}
+			fmt.Fprintf(&b, " Lists of %s draw each project by its issue count at the copy, as production's access lines record no query", andList(routes))
+			if len(d.Largest) > 0 {
+				shares := make([]string, len(d.Largest))
+				for i, p := range d.Largest {
+					shares[i] = fmt.Sprintf("`%s` %.1f%%", p.Project, 100*p.Share)
+				}
+				fmt.Fprintf(&b, "; the largest take %s of their draws", andList(shares))
+			}
+			fmt.Fprint(&b, ".")
+		}
+		fmt.Fprintln(&b)
 		for _, project := range sortedKeys(r.Run.CreatesByProject) {
 			fmt.Fprintf(&b, "\nCreates sent to `%s`: %d.\n", project, r.Run.CreatesByProject[project])
 		}
@@ -870,6 +886,13 @@ func renderReportMarkdown(r report) string {
 	renderDisturbedPodsMarkdown(&b, r.DisturbedPods)
 	renderSizingMarkdown(&b, r.Sizing)
 	return b.String()
+}
+
+func andList(items []string) string {
+	if len(items) < 2 {
+		return strings.Join(items, "")
+	}
+	return strings.Join(items[:len(items)-1], ", ") + " and " + items[len(items)-1]
 }
 
 const judgeInputFile = "judge-input.json"

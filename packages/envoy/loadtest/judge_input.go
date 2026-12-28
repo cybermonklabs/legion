@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -208,7 +209,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 
 	unsent := outboxOldestUnsentOf(procs, ws, we)
 	j := judgeInputJSON{
-		Run:                   runIdentity(step, meta, sum, ws, we),
+		Run:                   runIdentity(step, meta, sum, copyFacts, ws, we),
 		Window:                window,
 		Families:              families,
 		RouteDaily:            routeDaily,
@@ -509,7 +510,7 @@ func readStepCopyFacts(step string) (*copyFacts, error) {
 	if err != nil || !found {
 		return nil, err
 	}
-	facts := &copyFacts{Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule, ReadyAt: rec.ReadyAt, OneSourceSeed: rec.OneSourceSeed}
+	facts := &copyFacts{Multiple: rec.Multiple, MultipleRule: rec.MultipleRule.Rule, ReadyAt: rec.ReadyAt, OneSourceSeed: rec.OneSourceSeed, projectSpans: rec.ProjectSpans}
 	if types := rec.Census.EventTypes; types.Clone.ByType != nil && types.Copy.ByType != nil {
 		facts.EventTypes = &types
 	}
@@ -684,7 +685,7 @@ func replayEntries(sum summary) []replayEntryCounts {
 	return out
 }
 
-func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) reportRun {
+func runIdentity(step string, meta metaFile, sum summary, facts *copyFacts, ws, we time.Time) reportRun {
 	run := reportRun{
 		RunID:           meta.Step,
 		HarnessCommit:   meta.HarnessCommit,
@@ -711,6 +712,28 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 		for _, c := range sum.Mix.Changes {
 			run.MixChanges = append(run.MixChanges, c.reportText())
 		}
+		if facts != nil {
+			run.ListDraws = listDrawsOf(facts.projectSpans)
+		}
 	}
 	return run
+}
+
+func listDrawsOf(spans []copyProjectSpan) *reportListDraws {
+	d := &reportListDraws{Routes: projectListRoutes()}
+	var drawn []copyProjectSpan
+	total := 0
+	for _, s := range spans {
+		if s.Issues > 0 {
+			drawn = append(drawn, s)
+			total += s.Issues
+		}
+	}
+	slices.SortFunc(drawn, func(a, b copyProjectSpan) int {
+		return cmp.Or(cmp.Compare(b.Issues, a.Issues), cmp.Compare(a.Project, b.Project))
+	})
+	for _, s := range drawn[:min(3, len(drawn))] {
+		d.Largest = append(d.Largest, reportProjectShare{Project: s.Project, Issues: s.Issues, Share: float64(s.Issues) / float64(total)})
+	}
+	return d
 }

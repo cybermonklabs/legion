@@ -447,6 +447,16 @@ var mixReadQueries = map[string]mixReadQuery{
 	"GET /api/v2/workflow-changes":                                       {Subject: []string{"day"}},
 }
 
+func projectListRoutes() []string {
+	var out []string
+	for _, mount := range sortedKeys(mixReadQueries) {
+		if strings.Contains(mixReadQueries[mount].Query, string(drawProject)) {
+			out = append(out, mount)
+		}
+	}
+	return out
+}
+
 var mixBrowserTrees = map[string]string{
 	"GET /api/v1/agents":                                  "capture",
 	"GET /api/v1/agents/known":                            "client.ts getKnownSessions",

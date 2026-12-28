@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -397,5 +398,53 @@ func TestTheReportSharesTheWindowsDatabaseTimeOfTheIssueList(t *testing.T) {
 	logs["final-metrics-b.log"] += line(in, "/api/v1/priorities", -1)
 	if m := measureByID(t, judged(), id); m.Gated || m.State != measureUnmeasured || m.Value != nil {
 		t.Errorf("with a request line in the window that gives no db_ms %s is %+v, want reported and unmeasured", id, m)
+	}
+}
+
+// TestTheReportSaysHowListProjectsAreDrawn: a mix run's REPORT.md mix line names the routes whose
+// query the replay fills with a project, and gives the three largest projects' shares of their
+// draws, each project's issues at the copy over all of them (copy.json's spans of at least one
+// issue); report.json's run holds the same.
+func TestTheReportSaysHowListProjectsAreDrawn(t *testing.T) {
+	t.Parallel()
+	dir := judgeInputFixture(t)
+	b, err := os.ReadFile(filepath.Join(dir, summaryFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sum summary
+	if err := json.Unmarshal(b, &sum); err != nil {
+		t.Fatal(err)
+	}
+	sum.Mix.MixMode = mixModeOriginal
+	writeJudgeStepJSON(t, dir, summaryFileName, sum)
+	writeJudgeStepJSON(t, dir, copyRecordFile, copyRecord{Schema: copySchema, Multiple: 10, ProjectSpans: []copyProjectSpan{
+		{Project: "OPS", Issues: 120}, {Project: "INFRA", Issues: 337}, {Project: "EMPTY", Issues: 0}, {Project: "LINUX", Issues: 139},
+		{Project: "DOCS", Issues: 100}, {Project: "VLX", Issues: 224}, {Project: "MISC", Issues: 80},
+	}})
+	readAssembledInput(t, dir)
+	rep, md, _ := judgeStep(t, dir)
+	routes := []string{"GET /api/v1/asks/open", "GET /api/v1/issues", "GET /api/v1/near-copy-checks", "GET /api/v2/issues"}
+	largest := []reportProjectShare{{Project: "INFRA", Issues: 337, Share: 0.337}, {Project: "VLX", Issues: 224, Share: 0.224}, {Project: "LINUX", Issues: 139, Share: 0.139}}
+	if d := rep.Run.ListDraws; d == nil || !slices.Equal(d.Routes, routes) || !slices.Equal(d.Largest, largest) {
+		t.Errorf("report.json's run gives the list draws %+v, want the routes %q and the largest %+v", d, routes, largest)
+	}
+	var line string
+	for l := range strings.SplitSeq(md, "\n") {
+		if strings.HasPrefix(l, "Mix mode ") {
+			line = l
+		}
+	}
+	var named []string
+	for _, m := range regexp.MustCompile("`(GET [^`]+)`").FindAllStringSubmatch(line, -1) {
+		named = append(named, m[1])
+	}
+	if !slices.Equal(named, routes) {
+		t.Errorf("REPORT.md's mix line names the routes %q, want %q: %s", named, routes, line)
+	}
+	for _, share := range []string{"`INFRA` 33.7%", "`VLX` 22.4%", "`LINUX` 13.9%"} {
+		if !strings.Contains(line, share) {
+			t.Errorf("REPORT.md's mix line does not give %s: %s", share, line)
+		}
 	}
 }

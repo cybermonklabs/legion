@@ -71,6 +71,7 @@ type reportRun struct {
 	CreateProject      string                     `json:"create_project"`
 	CreatesByProject   map[string]int64           `json:"creates_by_project"`
 	MixChanges         []string                   `json:"mix_changes"`
+	ListDraws          *reportListDraws           `json:"list_draws,omitempty"`
 	CopyRecordSHA256   string                     `json:"copy_record_sha256"`
 	Multiples          reportMultiples            `json:"multiples"`
 	FamiliesVersion    int                        `json:"families_version"`
@@ -84,6 +85,17 @@ type reportMultiples struct {
 	Corpus  int     `json:"corpus"`
 	Rate    float64 `json:"rate"`
 	Session float64 `json:"session"`
+}
+
+type reportListDraws struct {
+	Routes  []string             `json:"routes"`
+	Largest []reportProjectShare `json:"largest"`
+}
+
+type reportProjectShare struct {
+	Project string  `json:"project"`
+	Issues  int     `json:"issues"`
+	Share   float64 `json:"share"`
 }
 
 type reportWindow struct {
