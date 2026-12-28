@@ -2053,6 +2053,17 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   When no start or end arrives, the next sweep asks the agent.
   **`supervise: the agent is in no prompt; the turn it reported is over`** ends the turn.
   **`supervise: the agent did not say whether the turn it reported is over; the claim stays working and the next sweep asks again`** keeps it open.
+  Oh My Pi releases differ when the prompt meets a run the agent started itself, such as one that a
+  background job's result or an Envoy message starts. Some refuse the prompt with this busy answer.
+  Others answer nothing and hold the prompt until that run ends, and then run it. There the send's
+  wait ends with **`supervise: the prompt was lost to the transport; the delivery waits`**, nothing
+  is charged, and a send made meanwhile carries the same delivery ID, so the worker shim passes no
+  second prompt on.
+- **`supervise: an abort dropped the prompt before Oh My Pi started it; the task goes back unread
+  and is sent again`** at Info, with the `delivery`, is a person stopping a run the agent started
+  itself while Oh My Pi held the task's prompt behind it. Nothing is charged. The task is sent again
+  at the next turn end, sweep or hello. An abort of the task's own turn ends the task instead, as
+  the end of any turn of it does. Nothing to do.
 - **`supervise: the agent is in no prompt; a turn that held an unread phase task is over`** at Info,
   with the `delivery` and `phase`, means the sweep found the worker idle without reading the end of
   its turn. The daemon ends the turn so the phase task can be sent under the same delivery ID.
