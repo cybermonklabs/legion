@@ -242,7 +242,7 @@ it fails with messages missing on v2.10.29.
   A term that only waited for an old build's binding does not acquire subscription evidence from losing its connection.
   The successor settles, but receives beside a binding only when the record carries `stale_binding`.
   The receive loop ends the term as it ends any lost lease - it drops the subscription and leaves what it queued to come back at its ack wait - since nothing can be NAKed over a connection that is down.
-  Where the bucket takes the release and a standby's own receive connection is up, the take-over delays a message that the stream stores as the connection is cut by about 14.5 s at worst:
+  Where the bucket answers the lease's calls at once and takes the release, and a standby's own receive connection is up, the take-over delays a message that the stream stores as the connection is cut by about 14.5 s at worst:
   up to 3 s before nats.go declares the connection stale (`bus.WithSilentCutDetection`), up to the holder's 1 s renewal round before the lease reads the signal down (`leaseRenewEvery`), the 3 s bound, the standby's 0.5 s poll (`leaseStandbyPoll`) and its 7 s settle hold (`consumerAckWait` and `settleMargin`), plus the standby's subscribe and the delivery itself, inside the 15 s a hard take-over is bounded at.
   The settle hold is the durable's: a session's own messages ride its consumer, which the cut pod's relay still pulls until the term ends, so what waits is a message published between that end and the successor's first pull (the standby's poll and its start).
   A message that also waits for something else, such as the retry of a failed delivery, can take longer.
