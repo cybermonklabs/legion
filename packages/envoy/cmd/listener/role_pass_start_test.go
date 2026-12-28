@@ -278,35 +278,98 @@ func TestTheAuthServicesGrantDecidesWhichListenerTakesHandOvers(t *testing.T) {
 	}
 }
 
-func TestASubscriptionThatNATSConfirmsLateIsShownOnceItIs(t *testing.T) {
-	t.Parallel()
-	hub := startPassHub(t, passListener, passRoleService)
-	relay := testnats.StartStallRelay(t, hub.URL())
-	environment, logs, met, clk := hub.environment(t, passListener), &logtest.Buffer{}, metrics.New(), clocktest.New(time.Now())
-	client, err := bus.Connect([]string{relay.URL()}, bustest.Answered(t, bus.WithEnvironment(environment))...)
+type silentHub struct {
+	*passHub
+	relay *testnats.StallRelay
+	clk   *clocktest.Fake
+	met   *metrics.Registry
+	logs  *logtest.Buffer
+	conn  *natsgo.Conn
+	pass  *rolePass
+}
+
+func startPassOnASilentHub(t *testing.T) *silentHub {
+	t.Helper()
+	h := &silentHub{passHub: startPassHub(t, passListener, passRoleService), clk: clocktest.New(time.Now()), met: metrics.New(), logs: &logtest.Buffer{}}
+	h.relay = testnats.StartStallRelay(t, h.URL())
+	environment := h.environment(t, passListener)
+	client, err := bus.Connect([]string{h.relay.URL()}, bustest.Answered(t, bus.WithEnvironment(environment))...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	relay.Freeze()
-	passed, cancel := context.WithTimeout(testwait.Context(t), time.Second)
-	defer cancel()
-	_ = client.Connection().FlushWithContext(passed)
-	relay.AwaitParked(t)
-
-	started := make(chan struct{})
+	h.conn = client.Connection()
+	h.goesSilent(t)
+	started := make(chan *rolePass, 1)
 	go func() {
-		defer close(started)
-		startRolePass(&listenerDeps{client: client, delivery: &listenerDeliveryHandlerConfig{}, clock: clk}, environment,
-			newRolePassGauge(met), newListenerRequests(met), logging.NewWithWriter("test-machine", logs))
+		started <- startRolePass(&listenerDeps{client: client, delivery: &listenerDeliveryHandlerConfig{}, clock: h.clk}, environment,
+			newRolePassGauge(h.met), newListenerRequests(h.met), logging.NewWithWriter("test-machine", h.logs))
 	}()
-	for range 2 {
-		clk.AwaitArmedAt(t, "the listener's question to NATS", clk.Now().Add(bus.RequestTimeout))
-		clk.Advance(bus.RequestTimeout)
-		clk.AwaitArmedAt(t, "the pause before the next question", clk.Now().Add(rolePassConfirmPause))
-		clk.Advance(rolePassConfirmPause)
+	h.leavesAQuestionUnanswered(t)
+	h.pass = testwait.Receive(t, "the listener's start, which waits for one question alone", started)
+	t.Cleanup(h.pass.drain)
+	return h
+}
+
+func (h *silentHub) goesSilent(t *testing.T) {
+	t.Helper()
+	h.relay.Freeze()
+	ctx := testwait.Context(t)
+	go func() { _ = h.conn.FlushWithContext(ctx) }()
+	h.relay.AwaitParked(t)
+}
+
+func (h *silentHub) leavesAQuestionUnanswered(t *testing.T) {
+	t.Helper()
+	h.clk.AwaitArmedAt(t, "the listener's question to NATS", h.clk.Now().Add(bus.RequestTimeout))
+	h.clk.Advance(bus.RequestTimeout)
+	h.clk.AwaitArmedAt(t, "the pause before the next question", h.clk.Now().Add(rolePassConfirmPause))
+}
+
+func TestOneQuestionAtATimeAsksNATSForTheSubscriptionUntilTheListenerStops(t *testing.T) {
+	t.Parallel()
+	hub := startPassOnASilentHub(t)
+	reconnected := func() { hub.pass.settle(func() error { return hub.pass.confirm(hub.conn) }) }
+
+	hub.relay.Move()
+	reconnected()
+	if gauge := subscribedGauge(hub.met); gauge != passSubscribed {
+		t.Fatalf("a listener that NATS answered after a reconnect shows %q, want %q", gauge, passSubscribed)
 	}
-	testwait.Receive(t, "the listener's start, which waits for one question alone", started)
+	hub.goesSilent(t)
+	asked := make(chan struct{})
+	go func() {
+		defer close(asked)
+		reconnected()
+	}()
+	hub.clk.AwaitArmedAt(t, "the question after the second reconnect", hub.clk.Now().Add(bus.RequestTimeout))
+	hub.clk.Advance(bus.RequestTimeout)
+	testwait.Receive(t, "the second reconnect's question to end", asked)
+	hub.pass.running.mu.Lock()
+	loops := hub.pass.running.n
+	hub.pass.running.mu.Unlock()
+	if loops != 1 {
+		t.Fatalf("%d loops ask NATS for the subscription, want one", loops)
+	}
+	hub.leavesAQuestionUnanswered(t)
+
+	hub.pass.drain()
+	hub.relay.Move()
+	if !hub.pass.await(testwait.Context(t)) {
+		t.Fatal("the loop goes on after the listener's stop")
+	}
+	if lines := logLines(hub.logs.String(), "role pass"); len(lines) != 3 {
+		t.Fatalf("the listener logged %q, want one line for each time that NATS stopped or began to answer, and none for the stop", lines)
+	}
+}
+
+func TestASubscriptionThatNATSConfirmsLateIsShownOnceItIs(t *testing.T) {
+	t.Parallel()
+	hub := startPassOnASilentHub(t)
+	relay, met, logs := hub.relay, hub.met, hub.logs
+	hub.clk.Advance(rolePassConfirmPause)
+	hub.leavesAQuestionUnanswered(t)
+	hub.clk.Advance(rolePassConfirmPause)
 	lines := logLines(logs.String(), "role pass")
 	if gauge := subscribedGauge(met); gauge != passNotSubscribed || len(lines) != 1 || !strings.Contains(lines[0], `"msg":"role pass not confirmed`) {
 		t.Fatalf("a listener that NATS has not answered shows %q and logged %q, want %q and one line that says so", gauge, lines, passNotSubscribed)

@@ -46,8 +46,11 @@ type rolePass struct {
 	closed   chan struct{}
 	stands   *atomic.Bool
 
-	settling            sync.Mutex
-	settled, unanswered bool
+	stopping context.Context
+	stop     context.CancelFunc
+
+	settling                    sync.Mutex
+	settled, unanswered, asking bool
 }
 
 func newRolePassGauge(met *metrics.Registry) *atomic.Bool {
@@ -64,7 +67,9 @@ func newRolePassGauge(met *metrics.Registry) *atomic.Bool {
 }
 
 func newRolePass(deps *listenerDeps, stands *atomic.Bool, requests *metrics.Counter, logger *logging.Logger) *rolePass {
-	return &rolePass{deps: deps, stands: stands, requests: requests, logger: logger, slots: make(chan struct{}, rolePassMaxInFlight), closed: make(chan struct{})}
+	stopping, stop := context.WithCancel(context.Background())
+	return &rolePass{deps: deps, stands: stands, requests: requests, logger: logger, slots: make(chan struct{}, rolePassMaxInFlight), closed: make(chan struct{}),
+		stopping: stopping, stop: stop}
 }
 
 func startRolePass(deps *listenerDeps, environment func(string) (string, bool), stands *atomic.Bool, requests *metrics.Counter, logger *logging.Logger) *rolePass {
@@ -81,28 +86,44 @@ func startRolePass(deps *listenerDeps, environment func(string) (string, bool), 
 	return pass
 }
 
-func (p *rolePass) settle(ask func() error) (answered bool) {
+func (p *rolePass) settle(ask func() error) {
 	p.settling.Lock()
 	defer p.settling.Unlock()
+	p.settleLocked(ask)
+}
+
+func (p *rolePass) settleLocked(ask func() error) {
 	err := ask()
+	if p.stopping.Err() != nil {
+		return
+	}
 	first := !p.unanswered
 	if p.unanswered = errors.Is(err, errRolePassUnanswered); p.unanswered {
 		if first {
 			p.logger.Warn("role pass not confirmed: NATS did not say whether this listener has its subscription for the role service's sends; the listener asks again until it does",
 				slog.String("subject", native.RolePassSubject), slog.String("queue", native.RolePassQueue), slog.Duration("pause", rolePassConfirmPause), slog.String("error", err.Error()))
-			go p.askUntilAnswered()
 		}
-		return false
+		if !p.asking {
+			p.asking = p.running.TryGo(p.askUntilAnswered)
+		}
+		return
 	}
 	p.note(err)
-	return true
 }
 
 func (p *rolePass) askUntilAnswered() {
-	for answered := false; !answered; {
-		_ = p.deps.clk().Sleep(context.Background(), rolePassConfirmPause)
-		answered = p.settle(func() error { return p.confirm(p.deps.client.Connection()) })
+	for p.deps.clk().Sleep(p.stopping, rolePassConfirmPause) == nil && p.askAgain() {
 	}
+}
+
+func (p *rolePass) askAgain() (unanswered bool) {
+	p.settling.Lock()
+	defer p.settling.Unlock()
+	if p.unanswered {
+		p.settleLocked(func() error { return p.confirm(p.deps.client.Connection()) })
+	}
+	p.asking = p.unanswered
+	return p.asking
 }
 
 func (p *rolePass) note(err error) {
@@ -148,7 +169,7 @@ func (p *rolePass) subscribe() error {
 }
 
 func (p *rolePass) confirm(conn *nats.Conn) error {
-	ctx, cancel := clock.WithShownTimeout(p.deps.clk(), context.Background(), bus.RequestTimeout)
+	ctx, cancel := clock.WithShownTimeout(p.deps.clk(), p.stopping, bus.RequestTimeout)
 	defer cancel()
 	if err := conn.FlushWithContext(ctx); err != nil {
 		return fmt.Errorf("%w: %w", errRolePassUnanswered, err)
@@ -163,7 +184,11 @@ func (p *rolePass) confirm(conn *nats.Conn) error {
 }
 
 func (p *rolePass) drain() {
-	if p == nil || p.sub == nil {
+	if p == nil {
+		return
+	}
+	p.stop()
+	if p.sub == nil {
 		return
 	}
 	if !p.sub.IsValid() || p.sub.Drain() != nil {

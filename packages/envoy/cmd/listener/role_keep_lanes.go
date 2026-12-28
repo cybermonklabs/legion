@@ -221,7 +221,6 @@ type keptLaneHandover struct {
 	err, readErr   error
 	unconfirmed    bool
 	read           string
-	claim          uint64
 	idle           int
 	backoff, pause time.Duration
 	outcome        keptRoleHandover
@@ -411,11 +410,7 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		return false
 	case roleKeepLaneBusy:
 		s.waitOut()
-		if s.claim != head.cursorSeq {
-			s.claim, s.idle = head.cursorSeq, 0
-			return false
-		}
-		if s.pause < roleKeepDrainRetryCap {
+		if head.cursor.ClaimOutstanding(head.written, s.now) {
 			return false
 		}
 	case roleKeepWorkLeft, roleKeepHolderMoved:

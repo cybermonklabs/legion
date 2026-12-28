@@ -73,14 +73,8 @@ func TestAMessageWithItsOwnKeepTimeThatNATSCannotReadHoldsUpNoEvent(t *testing.T
 
 func TestAKeptEventThatMayBeStoredAlreadyIsAnsweredMaybeStoredWhereNATSCannotReadIt(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name   string
-		damage func(rig *passRig, reads *bustest.UnreadableReads)
-	}{
-		{"the forward that NATS names as stored cannot be read", func(_ *passRig, reads *bustest.UnreadableReads) {
-			reads.Fail(bustest.NextRead, contracts.LegacyAgentSubject(passHolder), -1)
-		}},
-		{"the forward's answer is lost, and then the lane cannot be read", func(rig *passRig, reads *bustest.UnreadableReads) {
+	losesTheForwardAndThen := func(unreadable string) func(*passRig, *bustest.UnreadableReads) {
+		return func(rig *passRig, reads *bustest.UnreadableReads) {
 			var lost atomic.Bool
 			delivery := *rig.deps.delivery
 			forward := delivery.forwardRole
@@ -93,12 +87,22 @@ func TestAKeptEventThatMayBeStoredAlreadyIsAnsweredMaybeStoredWhereNATSCannotRea
 					if _, err := wait(); err != nil {
 						return bus.StoredAck{}, err
 					}
-					reads.Fail(bustest.LastRead, bus.KeptRoleSubject(passRole), -1)
+					reads.Fail(bustest.LastRead, unreadable, -1)
 					return bus.StoredAck{}, errPassAckLost
 				}, nil
 			}
 			rig.deps.delivery = &delivery
+		}
+	}
+	for _, row := range []struct {
+		name   string
+		damage func(rig *passRig, reads *bustest.UnreadableReads)
+	}{
+		{"the forward that NATS names as stored cannot be read", func(_ *passRig, reads *bustest.UnreadableReads) {
+			reads.Fail(bustest.NextRead, contracts.LegacyAgentSubject(passHolder), -1)
 		}},
+		{"the forward's answer is lost, and then the lane cannot be read", losesTheForwardAndThen(bus.KeptRoleSubject(passRole))},
+		{"the forward's answer is lost, and then the lane's cursor cannot be read", losesTheForwardAndThen(bus.KeptRoleCursorSubject(passRole))},
 		{"another hand-over forwarded it with no answer, and the lane cannot be read", func(rig *passRig, reads *bustest.UnreadableReads) {
 			delivery := *rig.deps.delivery
 			keepCopy := delivery.keepPublish
@@ -129,7 +133,7 @@ func TestAKeptEventThatMayBeStoredAlreadyIsAnsweredMaybeStoredWhereNATSCannotRea
 			rig.forgetsItsForwards(t)
 			readable := rig.deps.delivery
 			row.damage(rig, reads)
-			claim := rig.claimedBeforeTheKeep(t)
+			claim := rig.claimedBeforeTheKeep(t, func() { awaitKeptHandoversIdle(t, rig.deps.delivery, passRole) })
 			answered := rig.start(t, passOf(t, passDispatch(), item))
 			claim()
 			if answer := receivePassed(t, "the event again", answered).require(t, "the event again", http.StatusServiceUnavailable); answer.refusal.Code != listenerwire.CodeMaybeStored {

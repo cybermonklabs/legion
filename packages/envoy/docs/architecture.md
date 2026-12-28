@@ -1665,16 +1665,17 @@ session that claims the role is handed the role's kept copies off its own claim 
 claim is answered before they are forwarded. One walk of a role's lane is bounded - twenty
 forwards, two hundred copies read, sixty seconds - and the handover around it walks the lane again,
 for the role's holder as it resolves it each time, until the lane is empty, a walk with no live
-holder stops at a copy inside its hour, or three walks running make no progress at all; a walk
-that failed is waited out on a widening cadence while the holder is live. A lane that NATS lists and
+holder stops at a copy inside its hour, or three walks running make no progress at all. A look at
+another walk's standing claim is not one of the three: it, and a walk that failed while the holder is
+live, is waited out on a widening cadence. A lane that NATS lists and
 cannot read (`bus.ErrUnreadableSubject`) ends its walk instead, so the role's lock and its other
 lanes do not wait for it: one retry for each role waits outside the lock and walks the lanes again on
 the same cadence, for the handover's ten minutes (`retryUnreadLanes`). A copy that the publish route
-or a hand-over keeps is marked with `Envoy-Keep-Keyed` (`bus.Keep.Keyed`), and a walk forwards it
-under the id that the route forwards its sender's key under, so a repeat under that key is the same
-stored message. Where the holder's subject has another message under that id, with another sender,
-topic or text, or where the copy is past the server's max payload under it, the walk forwards the
-copy under its own event id. A copy the role lane keeps has no
+or a hand-over keeps is marked with `Envoy-Keep-Keyed` (`bus.Keep.Keyed`), and a walk forwards one
+from a sender other than Dispatch under the id that the route forwards its sender's key under, so a
+repeat under that key is the same stored message. Where the holder's subject has another message
+under that id, with another sender, topic or text, or where the copy is past the server's max payload
+under it, the walk forwards the copy under its own event id. A copy the role lane keeps has no
 mark and goes out under its event id, as the lane's own forwards do, since two messages published
 straight onto NATS can share a key. A copy that only the mark takes past the server's max payload is
 kept without it, before it would lose its origin (`fitHeader`). The role's cursor,

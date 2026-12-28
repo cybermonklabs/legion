@@ -267,6 +267,7 @@ func handOverKeptCopy(cfg listenerDeliveryHandlerConfig, lane keptLane, seq uint
 		unread, others := unreadLanes(err)
 		ended <- others == nil && ctx.Err() == nil &&
 			!slices.ContainsFunc(lanes, func(lane keptLaneOutcome) bool { return lane.handover.unsettled }) &&
+			!slices.ContainsFunc(unread, func(lane keptLaneFailure) bool { return lane.unconfirmed }) &&
 			(len(unread) == 0 || !mayHaveForwarded(ctx, cfg, lane, seq))
 	}) {
 		return false

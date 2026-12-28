@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -299,7 +300,9 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 			}
 			const calibration = 300
 			first := carries("the first message", sizedPayload(calibration), true)
-			most := sizedCap - storedBytes(first.Header, nil) - (len(first.Data) - calibration)
+			header := maps.Clone(first.Header)
+			header.Del(bus.KeptKeyedHeader)
+			most := sizedCap - storedBytes(header, nil) - (len(first.Data) - calibration)
 			carries("the message just inside the limit", sizedPayload(most-sizedMargin), true)
 			carries("the message that only its header takes past the limit", sizedPayload(most+sizedMargin), false)
 			carries("the message behind it", sizedPayload(calibration), true)

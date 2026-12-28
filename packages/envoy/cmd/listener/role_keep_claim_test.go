@@ -157,12 +157,14 @@ func TestADrainThatEndedBetweenItsForwardAndItsConfirmLeavesTheHolderOneStoredCo
 
 func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) {
 	t.Parallel()
-	for name, last := range map[string]time.Duration{
-		"one claim": 0,
-		"another claim before the first one's window has passed": 45 * time.Second,
+	for name, row := range map[string]struct{ last, behind time.Duration }{
+		"one claim": {},
+		"another claim before the first one's window has passed": {last: 45 * time.Second},
+		"a claim that a clock ahead of the listener's wrote":     {behind: 2 * bus.KeptRoleClaimWindow},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			last := row.last
 			harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
 			const (
 				role   = "kept-claim-abandoned"
@@ -192,7 +194,7 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 			sleeps := clocktest.New(time.Now())
 			met := sleeps.Now()
 			var claimedLater atomic.Int64
-			sinceClaim := func() time.Time { return sleeps.Now().Add(-time.Duration(claimedLater.Load())) }
+			sinceClaim := func() time.Time { return sleeps.Now().Add(-row.behind - time.Duration(claimedLater.Load())) }
 
 			claimRoleWith(t, harness, holder, role, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true})
 			handed := make(chan string, 1)
@@ -204,7 +206,8 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 			})
 			ended := startDrain(ctx, cfg, role, sinceClaim)
 			var first time.Duration
-			for stands := last + bus.KeptRoleClaimWindow; sleeps.Now().Sub(met) < stands; {
+			stands := last + row.behind + bus.KeptRoleClaimWindow
+			for sleeps.Now().Sub(met) < stands {
 				wakes, end := endedOrAsleep(t, sleeps, ended)
 				passed := sleeps.Now().Sub(met)
 				if !end.paused {
@@ -227,7 +230,7 @@ func TestAClaimNoDrainReleasedHoldsTheLaneUntilItsWindowHasPassed(t *testing.T) 
 			if err := testwait.Receive(t, "the drain that took the abandoned claim over to end", ended); err != nil {
 				t.Fatalf("the drain that took the abandoned claim over: %v", err)
 			}
-			if passed, bound := sleeps.Now().Sub(met), last+bus.KeptRoleClaimWindow+roleKeepDrainRetryCap; passed > bound {
+			if passed, bound := sleeps.Now().Sub(met), stands+roleKeepDrainRetryCap; passed > bound {
 				t.Fatalf("the drain took the claim over after %s, want it within %s", passed, bound)
 			}
 			if got := testwait.Receive(t, "the copy that the killed drain claimed and never forwarded", handed); got != key {
