@@ -23,15 +23,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(cmdtest.Run(func() int {
-		return storetest.RunEager(func() int { return testnats.Main(m) })
-	}))
+	os.Exit(cmdtest.Run(func() int { return storetest.MainEager(m) }))
 }
 
 type fakeDaemon struct {
