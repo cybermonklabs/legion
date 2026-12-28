@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"log"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -48,15 +47,15 @@ func runSeedAsks(args []string) error {
 	dir := filepath.Dir(*seedPath)
 	idsPath := filepath.Join(dir, routeSeedIDsFile)
 	ctx := context.Background()
-	openAPI := func() (*api, endpoints, error) {
+	openAPI := func() (*api, error) {
 		ep, err := ef.resolve()
 		if err != nil {
-			return nil, endpoints{}, err
+			return nil, err
 		}
 		if err := checkStack(ctx, ep); err != nil {
-			return nil, endpoints{}, err
+			return nil, err
 		}
-		return refsAPI(ep), ep, nil
+		return refsAPI(ep), nil
 	}
 	if *verify {
 		ids, err := readRouteSeedIDs(idsPath)
@@ -66,7 +65,7 @@ func runSeedAsks(args []string) error {
 		if len(ids.Checks) == 0 {
 			return fmt.Errorf("%s: no seed-asks verification expectations", idsPath)
 		}
-		a, _, err := openAPI()
+		a, err := openAPI()
 		if err != nil {
 			return err
 		}
@@ -106,7 +105,7 @@ func runSeedAsks(args []string) error {
 	if overCap > 0 {
 		return fmt.Errorf("the plan holds %d questions over the create's cap of %d UTF-16 units, which seed-asks cannot store; nothing was written", overCap, askQuestionUnits)
 	}
-	a, _, err := openAPI()
+	a, err := openAPI()
 	if err != nil {
 		return err
 	}
