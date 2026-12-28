@@ -20,12 +20,19 @@ export interface DoneRows {
   readonly rows: readonly InboxListRow[];
 }
 
-export function newestAnswer(entries: readonly MyAnswerRow[]): MyAnswerRow | undefined {
+export type DoneAnswer = Extract<MyAnswerRow, { kind: "answer" }>;
+
+export function newestAnswer(entries: readonly MyAnswerRow[]): DoneAnswer | undefined {
   return entries.find((entry) => entry.kind === "answer");
 }
 
+export function personalAgreement(entry: MyAnswerRow) {
+  if (entry.kind !== "answer") return null;
+  return entry.agreement?.through_token === null ? entry.agreement : null;
+}
+
 export function answeredThroughApproveToken(entry: MyAnswerRow | undefined): boolean {
-  return entry?.through_token?.scopes?.includes(APPROVE_SCOPE) === true;
+  return entry?.kind === "answer" && entry.through_token?.scopes?.includes(APPROVE_SCOPE) === true;
 }
 
 export function answeredBy(answered: AnsweredAsk): InboxAnsweredBy | undefined {

@@ -43,7 +43,11 @@ function dismissedComment(id: string, at: string): MyReplyRow {
   return replyRow(id, { dismissed_at: at });
 }
 
-function answerAt(askId: string, at: string, overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
+function answerAt(
+  askId: string,
+  at: string,
+  overrides: Parameters<typeof answerEntry>[0] = {}
+): MyAnswerRow {
   return answerEntry({ ask_id: askId, at, ref: `/issues/CORE-1/asks/${askId}`, ...overrides });
 }
 

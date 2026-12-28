@@ -21,7 +21,19 @@ const synthetic = `{
           "default": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
         }
       }
-    }
+    },
+    "/api/v2/me/answers": {"get": {"responses": {"200": {"content": {"application/json": {"schema": {
+      "type": "object", "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/AnswerRow"}}}
+    }}}}}}},
+    "/api/v2/me/quotes": {"get": {"responses": {"200": {"content": {"application/json": {"schema": {
+      "type": "object", "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/QuoteRow"}}}
+    }}}}}}},
+    "/api/v2/me/marks": {"get": {"responses": {"200": {"content": {"application/json": {"schema": {
+      "type": "object", "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/MarkRow"}}}
+    }}}}}}},
+    "/api/v2/me/approvals": {"get": {"responses": {"200": {"content": {"application/json": {"schema": {
+      "type": "object", "properties": {"items": {"type": "array", "items": {"$ref": "#/components/schemas/ApprovalRow"}}}
+    }}}}}}}
   },
   "components": {
     "schemas": {
@@ -88,6 +100,65 @@ const synthetic = `{
           "text_tree": {"$ref": "#/components/schemas/Tree"},
           "trees": {"type": "object", "additionalProperties": {}}
         }
+      },
+      "AnswerRow": {
+        "type": "object",
+        "properties": {"kind": {"type": "string", "enum": ["answer", "reply"]}},
+        "required": ["kind"],
+        "oneOf": [
+          {"allOf": [{"$ref": "#/components/schemas/AnswerRowAnswer"}, {"type": "object", "properties": {"kind": {"enum": ["answer"]}}}]},
+          {"allOf": [{"$ref": "#/components/schemas/AnswerRowReply"}, {"type": "object", "properties": {"kind": {"enum": ["reply"]}}}]}
+        ]
+      },
+      "AnswerRowAnswer": {
+        "type": "object",
+        "properties": {
+          "kind": {"type": "string"},
+          "question_tree": {"$ref": "#/components/schemas/Tree"},
+          "question_document": {"type": ["string", "null"]},
+          "answer": {"$ref": "#/components/schemas/AskAnswer"}
+        }
+      },
+      "AnswerRowReply": {
+        "type": "object",
+        "properties": {
+          "kind": {"type": "string"},
+          "body_tree": {"$ref": "#/components/schemas/Tree"},
+          "question_document": {"type": ["string", "null"]},
+          "answer": {"$ref": "#/components/schemas/AskAnswer"}
+        }
+      },
+      "AskAnswer": {"type": "object", "properties": {"text_tree": {"$ref": "#/components/schemas/Tree"}}},
+      "QuoteRow": {
+        "type": "object",
+        "properties": {"kind": {"type": "string", "enum": ["answer", "quote"]}},
+        "oneOf": [{"$ref": "#/components/schemas/AnswerRowAnswer"}, {"$ref": "#/components/schemas/QuoteRowQuote"}]
+      },
+      "QuoteRowQuote": {
+        "type": "object",
+        "properties": {"kind": {"type": "string"}, "answer": {"$ref": "#/components/schemas/AskAnswer"}}
+      },
+      "MarkRow": {
+        "type": "object",
+        "properties": {"kind": {"type": "string", "enum": ["ask", "reply"]}, "question_document": {"type": ["string", "null"]}},
+        "oneOf": [{"$ref": "#/components/schemas/MarkRowAsk"}, {"$ref": "#/components/schemas/MarkRowReply"}]
+      },
+      "MarkRowAsk": {
+        "type": "object",
+        "properties": {"kind": {"type": "string"}, "question_tree": {"$ref": "#/components/schemas/Tree"}}
+      },
+      "MarkRowReply": {
+        "type": "object",
+        "properties": {"kind": {"type": "string"}, "body_tree": {"$ref": "#/components/schemas/Tree"}}
+      },
+      "ApprovalRow": {
+        "type": "object",
+        "properties": {
+          "question_tree": {"$ref": "#/components/schemas/Tree"},
+          "body_tree": {"$ref": "#/components/schemas/Tree"},
+          "question_document": {"type": ["string", "null"]}
+        },
+        "anyOf": [{"required": ["question_tree"]}, {"required": ["body_tree"]}]
       }
     }
   }
@@ -111,15 +182,31 @@ func readSynthetic(t *testing.T) []Object {
 
 func syntheticAnswers(t *testing.T) map[string][]Object {
 	t.Helper()
-	answers, err := syntheticDocument(t).Answers("GET", "/api/v1/threads/{id}")
+	return syntheticAnswersOf(t, "/api/v1/threads/{id}")
+}
+
+func syntheticAnswersOf(t *testing.T, path string) map[string][]Object {
+	t.Helper()
+	answers, err := syntheticDocument(t).Answers("GET", path)
 	if err != nil {
 		t.Fatalf("Answers: %v", err)
 	}
 	named := map[string][]Object{}
 	for status, objects := range answers {
-		named[syntheticRoute+" "+status] = objects
+		named["GET "+path+" "+status] = objects
 	}
 	return named
+}
+
+func syntheticItems(t *testing.T, path string) []Object {
+	t.Helper()
+	var items []Object
+	for _, object := range syntheticAnswersOf(t, path)["GET "+path+" 200"] {
+		if object.Path == "items[]" {
+			items = append(items, object)
+		}
+	}
+	return items
 }
 
 // The walk finds each object that holds a display tree where the answer holds it, in the
@@ -203,6 +290,33 @@ func TestAnswersWalksEachDeclaredAnswerThatHasABody(t *testing.T) {
 		if _, err := document.Answers(read[0], read[1]); err == nil {
 			t.Errorf("Answers(%s %s) found answers", read[0], read[1])
 		}
+	}
+}
+
+// The walk records each arm of a union whose top level declares members, as one keyed by kind
+// does, at the union's path under the arm's schema name, with the union's members beside the
+// arm's own: here the union names the document and its arms hold the trees. The top level is no
+// object of its own.
+func TestAnswersMergeAUnionsMembersIntoEachArm(t *testing.T) {
+	t.Parallel()
+	want := []Object{
+		{Path: "items[]", Schema: "MarkRowAsk", Trees: []string{"question_tree"}, QuestionDocument: true},
+		{Path: "items[]", Schema: "MarkRowReply", Trees: []string{"body_tree"}, QuestionDocument: true},
+	}
+	if got := syntheticItems(t, "/api/v2/me/marks"); !reflect.DeepEqual(got, want) {
+		t.Errorf("the walk found at items[]\n%+v\nwant\n%+v", got, want)
+	}
+}
+
+// An arm that only constrains the union's members, as a list of the members it requires does, has
+// no schema of its own, so its object is recorded under the union's name.
+func TestAnswersNameAnArmThatOnlyConstrainsTheUnionByTheUnion(t *testing.T) {
+	t.Parallel()
+	want := []Object{
+		{Path: "items[]", Schema: "ApprovalRow", Trees: []string{"body_tree", "question_tree"}, QuestionDocument: true},
+	}
+	if got := syntheticItems(t, "/api/v2/me/approvals"); !reflect.DeepEqual(got, want) {
+		t.Errorf("the walk found at items[]\n%+v\nwant\n%+v", got, want)
 	}
 }
 
@@ -343,5 +457,38 @@ func TestCheckFindsEachObjectOutsideTheClassesAndEachStaleEntry(t *testing.T) {
 				t.Errorf("Check found %v, want the problems %v alone", findings, row.want)
 			}
 		})
+	}
+}
+
+func unionClasses(answer string) Classes {
+	return Classes{
+		Cases: map[Case]bool{{Answer: answer, Path: "items[]", Member: QuestionDocument}: true},
+		Parts: []Part{{Answer: answer, Schema: "AskAnswer", Path: "items[].answer", Holders: []string{"items[]"}}},
+	}
+}
+
+// A part whose holder is a union keyed by kind, as an item of GET /api/v2/me/answers is, is held to
+// the union's arms, each of which names the document. The union's top level, which holds only the
+// key, is no holder of its own, so Check finds nothing.
+func TestCheckHoldsAPartToEachArmOfTheUnionThatHoldsIt(t *testing.T) {
+	t.Parallel()
+	const path = "/api/v2/me/answers"
+	if findings := unionClasses("GET " + path + " 200").Check(syntheticAnswersOf(t, path)); len(findings) != 0 {
+		t.Errorf("Check found %v, want nothing", findings)
+	}
+}
+
+// An arm of a holder's union that names no document, in its own members or in the union's, is
+// found, though another arm of the union names it.
+func TestCheckFindsAUnionArmThatHoldsAPartAndNamesNoDocument(t *testing.T) {
+	t.Parallel()
+	const path = "/api/v2/me/quotes"
+	findings := unionClasses("GET " + path + " 200").Check(syntheticAnswersOf(t, path))
+	var problems []Problem
+	for _, finding := range findings {
+		problems = append(problems, finding.Problem)
+	}
+	if !slices.Equal(problems, []Problem{HolderNamesNoDocument}) {
+		t.Errorf("Check found %v, want HolderNamesNoDocument alone", findings)
 	}
 }

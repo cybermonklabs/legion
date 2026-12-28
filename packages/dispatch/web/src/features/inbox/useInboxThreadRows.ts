@@ -4,7 +4,6 @@ import {
   type QueryClient,
   type QueryState,
   useInfiniteQuery,
-  useQueries,
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
@@ -20,11 +19,10 @@ import {
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
-  myAgreementsQuery,
   myAnswersQuery,
   whoAmIQuery,
 } from "../../api/queries";
-import type { MyAgreementRow, MyReplyRow } from "../../api/types";
+import type { MyReplyRow } from "../../api/types";
 import { isHuman } from "../../hooks/useIsHuman";
 import type { InboxShow } from "../refs/routes";
 import { doneRows } from "./done";
@@ -33,37 +31,6 @@ import { useMotionHold } from "./motion-hold";
 
 const NO_THREADS: readonly MyReplyRow[] = [];
 const NO_ROWS: readonly InboxListRow[] = [];
-
-export interface DoneMarks {
-  readonly byEvent: ReadonlyMap<number, MyAgreementRow>;
-  readonly error: Error | undefined;
-  readonly known: boolean;
-}
-
-const NO_MARKS: DoneMarks = { byEvent: new Map(), error: undefined, known: true };
-
-function marksByAnswer(
-  results: readonly {
-    readonly data?: { readonly rows?: readonly MyAgreementRow[] | null };
-    readonly error: Error | null;
-    readonly fetchStatus: string;
-  }[]
-): DoneMarks {
-  if (results.length === 0) return NO_MARKS;
-  const byEvent = new Map<number, MyAgreementRow>();
-  let error: Error | undefined;
-  let known = true;
-  for (const result of results) {
-    for (const mark of result.data?.rows ?? []) {
-      if (mark.through_token === undefined) byEvent.set(mark.answer_event_id, mark);
-    }
-    if (result.error !== null) error ??= result.error;
-    if (result.data === undefined && (result.error !== null || result.fetchStatus !== "idle")) {
-      known = false;
-    }
-  }
-  return { byEvent, error, known };
-}
 
 export interface InboxThreadRows {
   readonly adopting: boolean;
@@ -77,7 +44,6 @@ export interface InboxThreadRows {
   readonly showingMore: boolean;
   readonly answersError: Error | undefined;
   readonly dismissedError: Error | undefined;
-  readonly marks: DoneMarks;
 }
 
 interface ThreadOutcome {
@@ -175,15 +141,8 @@ export function useInboxThreadRows({
   const answers = useInfiniteQuery({ ...myAnswersQuery(), enabled: human && !asksOnly && done });
   const pages = dismissed.data?.pages;
   const answerPages = answers.data?.pages;
-  const marks = useQueries({
-    combine: marksByAnswer,
-    queries: (done ? (answerPages ?? []) : []).map((page) => {
-      const askIds = [...new Set((page.rows ?? []).map((row) => row.ask_id))].sort();
-      return { ...myAgreementsQuery(askIds), enabled: human && askIds.length > 0 };
-    }),
-  });
   const paged = useMemo(() => pages?.flatMap((page) => page.rows ?? []), [pages]);
-  const answered = useMemo(() => answerPages?.flatMap((page) => page.rows ?? []), [answerPages]);
+  const answered = useMemo(() => answerPages?.flatMap((page) => page.items ?? []), [answerPages]);
   const doneRead = useMemo(() => {
     if (!done) return undefined;
     if (paged === undefined && !dismissed.isError) return undefined;
@@ -245,7 +204,6 @@ export function useInboxThreadRows({
     answersError: done && answers.isError ? answers.error : undefined,
     dismissedError: done && dismissed.isError ? dismissed.error : undefined,
     asOf: done ? pages?.[0]?.as_of : threads.data?.as_of,
-    marks,
     ready: !reads || shownOutcome?.ready === true,
     refused: reads && shownOutcome?.refused === true,
     rows: listed,

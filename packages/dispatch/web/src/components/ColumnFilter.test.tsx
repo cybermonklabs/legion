@@ -12,7 +12,7 @@ import { type ReactNode, useState } from "react";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
 import { optionNames } from "../__tests__/list-picks";
 import { ColumnFilter, type ColumnFilterProps } from "./ColumnFilter";
-import { useDataTable } from "./DataTable";
+import { useTableView } from "./DataTable";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
 
 interface Deploy {
@@ -61,7 +61,7 @@ function Funnels({
   const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 25 });
   const layout = useTableLayout("funnels", LAYOUT_COLUMNS);
   const state = { columnFilters, globalFilter, grouping, pagination, sorting };
-  const { table } = useDataTable<Deploy>({
+  const { table } = useTableView<Deploy>({
     columns: COLUMNS,
     getRowId: (row) => row.id,
     layout,

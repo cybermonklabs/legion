@@ -4,7 +4,7 @@ import {
   DataTable,
   type DataTableNames,
   type RowNoun,
-  useDataTable,
+  useTableView,
 } from "../../components/DataTable";
 import { ListGroupRow } from "../../components/list/ListFrame";
 import type { PagerOptions } from "../../components/Pager";
@@ -104,7 +104,7 @@ export function PrioritiesTable({
       setOpenId((was) => (was === item.priority.id ? undefined : item.priority.id)),
     []
   );
-  const model = useDataTable<PriorityItem>({
+  const model = useTableView<PriorityItem>({
     rows: items,
     columns: PRIORITY_COLUMN_DEFS,
     getRowId: (item) => item.priority.id,

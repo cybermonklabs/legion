@@ -688,7 +688,6 @@ function doneThreads() {
     ]),
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "listMyAnswers").mockResolvedValue(answersPage([])),
-    spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 }),
   ];
   return {
     back: async (client: QueryClient) => {

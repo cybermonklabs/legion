@@ -1,0 +1,5 @@
+kind: Changed
+body: Done loads your Agree marks with each page of answers, without another request for the marks.
+time: 2026-12-27T08:40:06Z
+custom:
+  Issue: INFRA-9398

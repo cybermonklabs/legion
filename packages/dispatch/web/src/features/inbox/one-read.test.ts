@@ -88,6 +88,26 @@ test("one response of the one read fills the asks and the threads, and the count
   });
 });
 
+test("the one read preserves each issue's live priority on both halves and drops a retired rank", async () => {
+  const answer = answerOf([issueAsk({ id: "ask-1" })], [replyRow("thread-1")]);
+  const priority = { id: "first", name: "Restore service", rank: "a" };
+  const items = answer.items?.map((item) => ({ ...item, priority_rank: priority })) ?? [];
+  const get = spyOn(api, "getMyInbox")
+    .mockResolvedValueOnce({ answer: { ...answer, items }, asOf: "2026-10-20T00:00:00Z" })
+    .mockResolvedValueOnce({ answer, asOf: "2026-10-21T00:00:00Z" });
+  restores.push(get);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const batch = () =>
+    Promise.all([client.fetchQuery(inboxQuery()), client.fetchQuery(inboxThreadsQuery())]);
+  const [asks, threads] = await batch();
+  expect(asks[0]).toMatchObject({ id: "ask-1", priority_rank: priority });
+  expect(threads.rows?.[0]).toMatchObject({ thread_id: "thread-1", priority_rank: priority });
+  const [fresh, replies] = await batch();
+  expect(fresh[0]).not.toHaveProperty("priority_rank");
+  expect(replies.rows?.[0]).not.toHaveProperty("priority_rank");
+  expect(get).toHaveBeenCalledTimes(2);
+});
+
 test("an Assignee choice reads its own waiting_on, and the threads join that one request", async () => {
   const getMyInbox = spyOn(api, "getMyInbox").mockResolvedValue({
     answer: answerOf([issueAsk({ id: "ask-bob" })], [replyRow("thread-1")]),

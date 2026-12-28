@@ -40,7 +40,8 @@ function answeredSearchHaystack(answered: AnsweredAsk): string {
   if (newest.owner.issue === undefined) parts.push(newest.owner.document?.name);
   parts.push(newest.question);
   for (const entry of answered.entries) {
-    parts.push(...(entry.answer?.selected ?? []), entry.answer?.text, entry.reply?.body);
+    if (entry.kind === "reply") parts.push(entry.reply.body);
+    else parts.push(...(entry.answer.selected ?? []), entry.answer.text);
   }
   return parts.filter(Boolean).join(" ").toLowerCase();
 }

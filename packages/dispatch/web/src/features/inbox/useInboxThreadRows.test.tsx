@@ -35,7 +35,7 @@ function dismissedPage(rows: readonly MyReplyRow[]): MyRepliesResponse {
   return { as_of: AS_OF, limit: 0, offset: 0, rows: [...rows], total: rows.length };
 }
 
-const NO_ANSWERS: MyAnswersResponse = { limit: 50, offset: 0, rows: [], total: 0 };
+const NO_ANSWERS: MyAnswersResponse = { items: [], limit: 50, offset: 0, total: 0 };
 
 const NO_KEPT: ReadonlyMap<string, string> = new Map();
 

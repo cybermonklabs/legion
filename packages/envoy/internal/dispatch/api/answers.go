@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -56,21 +57,33 @@ func (s *server) listMyAnswers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyAnswers(r, caller, limit, offset, filters)
+	credential, err := s.requestCredentialArgument(r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	response, err := readMyAnswers(r.Context(), s.deps.Store.Pool, caller, credential, limit, offset, filters, reader)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, response)
 }
 
 var myAnswerScopeColumns = askReaderScopeColumn(4) + `,
 		       case when m.reply_id is not null then ` + refs.ScopeColumn("comment", "m.reply_id", "$4") + ` end`
 
-func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offset int, filters historyFilters) (displaymodel.MyAnswersResponse, error) {
-	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller)}
+var (
+	myAnswersVisibility = `ask_visibility as materialized (select ` + access.ResolveArgumentSQL("$5") + ` as arg)`
+	myAnswersAskVisible = access.ItemOwnerClause("a.issue_key", "a.artifact_id", inboxViewer)
+)
+
+func readMyAnswers(ctx context.Context, q queryer, caller model.Actor, credential []byte, limit, offset int, filters historyFilters, reader *displayTreeReader) (displaymodel.MyAnswersResponse, error) {
+	args := []any{model.CanonicalLogin(caller.ID), limit, offset, refs.VisibilityArg(caller), credential}
 	where := filters.where(&args, "coalesce(i.project_key, ar.project_key)", "coalesce(a.issue_key, ar.issue_key)", "m.act", "m.at")
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	rows, err := q.Query(ctx, `
 		with answered as (
 		`+answerEventsQuery(`e.created_at as at, 'answer' as kind, e.payload->>'id' as ask_id,
 		       e.payload->'answer' as answer, null::uuid as reply_id, null::text as body, e.id as event_id,
@@ -83,7 +96,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			select c.created_at, 'reply', c.ask_id::text, null, c.id, c.body, null, c.edited_at, c.deleted_at, c.deleted_by, c.author->'act'
 			from comments c
 			where c.ask_id is not null and c.author->>'kind' = 'user' and user_threads_login(c.author->>'id') = $1
-		)
+		), `+myAnswersVisibility+`
 		select m.at, m.kind, m.ask_id, m.answer, m.reply_id, m.body, m.event_id, m.reply_edited_at, m.deleted_at, m.deleted_by, m.act,
 		       `+inboxsql.AskItemRefExpression+` as ref,
 		       a.question, a.kind, a.state, a.answer, `+asks.NodeAnswerColumn("a")+`, a.edited_at,
@@ -92,7 +105,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 		       `+myAnswerScopeColumns+`
 		from mine m
 		join asks a on a.id = m.ask_id::uuid`+inboxsql.AskedOfPersonJoins+`
-		where true `+where+`
+		where `+myAnswersAskVisible+` `+where+`
 		order by m.at desc, m.event_id desc nulls last, m.reply_id desc nulls last
 		limit $2 offset $3
 	`, args...)
@@ -101,7 +114,6 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	}
 	defer rows.Close()
 
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	response := displaymodel.MyAnswersResponse{Rows: []displaymodel.MyAnswerRow{}, Limit: limit, Offset: offset}
 	unscoped := map[int]string{}
 	for rows.Next() {
@@ -202,7 +214,7 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 	if err := rows.Err(); err != nil {
 		return displaymodel.MyAnswersResponse{}, fmt.Errorf("list my answers: %w", err)
 	}
-	if err := s.myAnswerTokens(r.Context(), response.Rows, unscoped); err != nil {
+	if err := myAnswerTokens(ctx, q, response.Rows, unscoped); err != nil {
 		return displaymodel.MyAnswersResponse{}, err
 	}
 	for index := range response.Rows {
@@ -216,7 +228,6 @@ func (s *server) readMyAnswers(r *http.Request, caller model.Actor, limit, offse
 			reader.body(&row.Reply.BodyTree, row.Reply.Body)
 		}
 	}
-	reader.resolve()
 	return response, nil
 }
 
@@ -246,7 +257,7 @@ func answerToken(act []byte) (recordedToken, error) {
 	}, nil
 }
 
-func (s *server) myAnswerTokens(ctx context.Context, rows []displaymodel.MyAnswerRow, unscoped map[int]string) error {
+func myAnswerTokens(ctx context.Context, q queryer, rows []displaymodel.MyAnswerRow, unscoped map[int]string) error {
 	if len(unscoped) == 0 {
 		return nil
 	}
@@ -258,7 +269,7 @@ func (s *server) myAnswerTokens(ctx context.Context, rows []displaymodel.MyAnswe
 	}
 	held := map[string][]string{}
 	if len(ids) > 0 {
-		tokens, err := s.deps.Store.Pool.Query(ctx, `select id::text, scopes from agent_tokens where id = any($1::uuid[])`, ids)
+		tokens, err := q.Query(ctx, `select id::text, scopes from agent_tokens where id = any($1::uuid[])`, ids)
 		if err != nil {
 			return fmt.Errorf("read the scopes of the tokens my answers were made through: %w", err)
 		}

@@ -577,6 +577,7 @@ function feedsInboxCount(url: string): boolean {
   return (
     pathname === "/api/v1/credential-requests" ||
     pathname === "/api/v2/me/inbox" ||
+    pathname === "/api/v2/me/answers" ||
     pathname === "/auth/whoami" ||
     pathname.startsWith("/api/v1/me/")
   );

@@ -36,7 +36,7 @@ import {
   TokenAgent,
   throughTokenWords,
 } from "./DoneControls";
-import { answeredThroughApproveToken, REQUEST_CHANGES } from "./done";
+import { answeredThroughApproveToken, type DoneAnswer, personalAgreement, REQUEST_CHANGES } from "./done";
 import { DONE_WORDS } from "./done-words";
 import { type AnsweredAsk, answeredReferenceRoute } from "./list-row";
 import { PaneFrame } from "./PaneDocument";
@@ -134,9 +134,9 @@ function answerState(entry: MyAnswerRow, replaced: boolean): string | undefined 
   return undefined;
 }
 
-function AnswerBy({ entry }: { entry: MyAnswerRow }): ReactNode {
+function AnswerBy({ entry }: { entry: DoneAnswer }): ReactNode {
   const token = entry.through_token;
-  if (token !== undefined && answeredThroughApproveToken(entry)) {
+  if (token != null && answeredThroughApproveToken(entry)) {
     return (
       <>
         <TokenAgent token={token} /> {throughTokenWords(entry)}
@@ -148,10 +148,9 @@ function AnswerBy({ entry }: { entry: MyAnswerRow }): ReactNode {
 }
 
 function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolean }): ReactNode {
-  const view = useContext(DoneViewContext);
   const source = textSourceOf("ask", entry.ask_id, entry.owner.issue?.key, entry.question_document);
   const meta = `flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${textMutedOnCanvas}`;
-  if (entry.kind === "reply" && entry.reply !== undefined) {
+  if (entry.kind === "reply") {
     const reply = entry.reply;
     const deleted = postDeletion(reply);
     return (
@@ -187,7 +186,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
   }
   const answer = entry.answer;
   const state = answerState(entry, replaced);
-  const agreed = entry.event_id !== undefined && view?.marks.byEvent.has(entry.event_id) === true;
+  const agreed = personalAgreement(entry) !== null;
   return (
     <li
       className={`border-t py-2 ${borderDefault}`}
@@ -263,8 +262,8 @@ function DoneRecord({ answered }: { answered: AnsweredAsk }): ReactNode {
             entry={entry}
             key={
               entry.kind === "reply"
-                ? `reply:${entry.reply?.id}`
-                : `answer:${entry.event_id ?? entry.at}`
+                ? `reply:${entry.reply.id}`
+                : `answer:${entry.event_id}`
             }
             replaced={answered.entries.slice(0, index).some((later) => later.kind === "answer")}
           />

@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -244,7 +245,12 @@ func (s *server) listMyAgreements(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	response, err := s.readMyAgreements(r.Context(), model.CanonicalLogin(caller.ID), askIDs, limit, offset)
+	credential, err := s.requestCredentialArgument(r)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	response, err := s.readMyAgreements(r.Context(), model.CanonicalLogin(caller.ID), credential, askIDs, limit, offset)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -252,14 +258,44 @@ func (s *server) listMyAgreements(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, response)
 }
 
-func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []string, limit, offset int) (model.MyAgreementsResponse, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		with page as (
+var myAgreementsAskVisible = access.ItemOwnerClause("agreed_ask.issue_key", "agreed_ask.artifact_id", inboxViewer)
+
+func (s *server) readMyAgreements(ctx context.Context, login string, credential []byte, askIDs []string, limit, offset int) (model.MyAgreementsResponse, error) {
+	rows, total, err := queryAgreements(ctx, s.deps.Store.Pool, `
+			with `+myAnswersVisibility+`
 			select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, count(*) over () as total
 			from answer_agreements g
-			where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))
+			join asks agreed_ask on agreed_ask.id = g.ask_id
+			where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[])) and `+myAgreementsAskVisible+`
 			order by g.agreed_at desc, g.answer_event_id desc
-			limit $3 offset $4
+			limit $3 offset $4`, login, askIDs, limit, offset, credential)
+	if err != nil {
+		return model.MyAgreementsResponse{}, fmt.Errorf("list my agreements: %w", err)
+	}
+	return model.MyAgreementsResponse{Rows: rows, Total: total, Limit: limit, Offset: offset}, nil
+}
+
+func readAgreementsOn(ctx context.Context, q queryer, login string, answerEvents []int64) (map[int64]*myAgreementV2, error) {
+	marks := make(map[int64]*myAgreementV2, len(answerEvents))
+	if len(answerEvents) == 0 {
+		return marks, nil
+	}
+	rows, _, err := queryAgreements(ctx, q, `
+			select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, 0::bigint as total
+			from answer_agreements g
+			where g.login = $1 and g.answer_event_id = any($2::bigint[])`, login, answerEvents)
+	if err != nil {
+		return nil, fmt.Errorf("read the agree marks on a page of answers: %w", err)
+	}
+	for _, row := range rows {
+		marks[row.AnswerEventID] = &myAgreementV2{AgreedAt: row.AgreedAt, Change: row.Change, ThroughToken: row.ThroughToken}
+	}
+	return marks, nil
+}
+
+func queryAgreements(ctx context.Context, q queryer, page string, args ...any) ([]model.MyAgreementRow, int, error) {
+	rows, err := q.Query(ctx, `
+		with page as (`+page+`
 		)
 		select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',
 		       a.state, a.answer, `+asks.NodeAnswerColumn("a")+`,
@@ -279,12 +315,13 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 			limit 1
 		) change on true
 		order by g.agreed_at desc, g.answer_event_id desc
-	`, login, askIDs, limit, offset)
+	`, args...)
 	if err != nil {
-		return model.MyAgreementsResponse{}, fmt.Errorf("list my agreements: %w", err)
+		return nil, 0, err
 	}
 	defer rows.Close()
-	response := model.MyAgreementsResponse{Rows: []model.MyAgreementRow{}, Limit: limit, Offset: offset}
+	marks := []model.MyAgreementRow{}
+	total := 0
 	for rows.Next() {
 		var row model.MyAgreementRow
 		var markedAnswer, askAnswer, nodeAnswer, changedBy []byte
@@ -292,37 +329,37 @@ func (s *server) readMyAgreements(ctx context.Context, login string, askIDs []st
 		var changeID *int64
 		var changeAt *time.Time
 		var tokenID, session, tokenName *string
-		var total int64
+		var pageTotal int64
 		if err := rows.Scan(&row.AskID, &row.AnswerEventID, &row.AnswerAt, &row.AgreedAt, &markedAnswer,
-			&askState, &askAnswer, &nodeAnswer, &changeID, &changeAt, &changedBy, &tokenID, &session, &tokenName, &total); err != nil {
-			return model.MyAgreementsResponse{}, fmt.Errorf("scan my agreement: %w", err)
+			&askState, &askAnswer, &nodeAnswer, &changeID, &changeAt, &changedBy, &tokenID, &session, &tokenName, &pageTotal); err != nil {
+			return nil, 0, fmt.Errorf("scan my agreement: %w", err)
 		}
 		row.ThroughToken = agreementToken(tokenID, session, tokenName)
 		markedAt := row.AnswerAt
 		if markedAnswer != nil {
 			var marked model.AskAnswer
 			if err := json.Unmarshal(markedAnswer, &marked); err != nil {
-				return model.MyAgreementsResponse{}, fmt.Errorf("decode the answer event %d records: %w", row.AnswerEventID, err)
+				return nil, 0, fmt.Errorf("decode the answer event %d records: %w", row.AnswerEventID, err)
 			}
 			markedAt = marked.At
 		}
 		ask, err := asks.ReadAnswer(row.AskID, askState, askAnswer, nodeAnswer)
 		if err != nil {
-			return model.MyAgreementsResponse{}, err
+			return nil, 0, err
 		}
 		row.Current = answerIsCurrent(markedAt, ask)
 		if changeID != nil {
 			change := &model.MyAgreementChange{AnswerEventID: *changeID, At: *changeAt}
 			if err := json.Unmarshal(changedBy, &change.By); err != nil {
-				return model.MyAgreementsResponse{}, fmt.Errorf("decode the actor of answer event %d: %w", *changeID, err)
+				return nil, 0, fmt.Errorf("decode the actor of answer event %d: %w", *changeID, err)
 			}
 			row.Change = change
 		}
-		response.Total = int(total)
-		response.Rows = append(response.Rows, row)
+		total = int(pageTotal)
+		marks = append(marks, row)
 	}
 	if err := rows.Err(); err != nil {
-		return model.MyAgreementsResponse{}, fmt.Errorf("list my agreements: %w", err)
+		return nil, 0, err
 	}
-	return response, nil
+	return marks, total, nil
 }

@@ -202,27 +202,123 @@ type myAnswersV2Query struct {
 	pageQuery
 }
 
+var myAnswerArms = map[string]any{"answer": myAnswerV2{}, "reply": myReplyV2{}}
+
+type myAnswerItemV2 struct {
+	Kind string `json:"kind"`
+	arm  any
+}
+
+func (item myAnswerItemV2) MarshalJSON() ([]byte, error) {
+	return json.Marshal(item.arm)
+}
+
+type myAnswerV2 struct {
+	displaymodel.MyAnswerAsk
+	Answer  displaymodel.AskAnswerWithTree `json:"answer"`
+	Current bool                           `json:"current"`
+	model.NamedDocument
+	EventID         int64                `json:"event_id"`
+	ThroughToken    *model.MyAnswerToken `json:"through_token"`
+	Agreement       *myAgreementV2       `json:"agreement"`
+	WaitingOnPerson *string              `json:"waiting_on_person"`
+}
+
+type myReplyV2 struct {
+	displaymodel.MyAnswerAsk
+	Current bool                       `json:"current"`
+	Reply   displaymodel.MyAnswerReply `json:"reply"`
+	model.NamedDocument
+	WaitingOnPerson *string `json:"waiting_on_person"`
+}
+
+func waitingOnPerson(person string) *string {
+	if person == "" {
+		return nil
+	}
+	return &person
+}
+
+type myAgreementV2 struct {
+	AgreedAt     time.Time                `json:"agreed_at"`
+	Change       *model.MyAgreementChange `json:"change"`
+	ThroughToken *model.MyAgreementToken  `json:"through_token"`
+}
+
 func (s *server) listMyAnswersV2(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.actingPerson(w, r)
 	if !ok {
 		return
 	}
 	query := v2Query[myAnswersV2Query](r).pageQuery
-	answers, err := s.readMyAnswers(r, caller, query.Limit, query.Offset, historyFilters{})
-	if err == nil && len(answers.Rows) == 0 && query.Offset > 0 {
-		var first displaymodel.MyAnswersResponse
-		first, err = s.readMyAnswers(r, caller, 1, 0, historyFilters{})
-		answers.Total = first.Total
-	}
+	items, total, err := s.readMyAnswersV2(r, caller, query)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	items := make([]displaymodel.MyAnswerItem, len(answers.Rows))
-	for index := range answers.Rows {
-		items[index] = answers.Rows[index].MyAnswerItem
+	WriteJSON(w, http.StatusOK, newPage(items, total, query))
+}
+
+func (s *server) beginMyAnswersRead(ctx context.Context) (pgx.Tx, error) {
+	return s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+}
+
+func (s *server) readMyAnswersV2(r *http.Request, caller model.Actor, query pageQuery) ([]myAnswerItemV2, int, error) {
+	ctx := r.Context()
+	credential, err := s.requestCredentialArgument(r)
+	if err != nil {
+		return nil, 0, err
 	}
-	WriteJSON(w, http.StatusOK, newPage(items, answers.Total, query))
+	tx, err := s.beginMyAnswersRead(ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read my answers: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
+	answers, err := readMyAnswers(ctx, tx, caller, credential, query.Limit, query.Offset, historyFilters{}, reader)
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(answers.Rows) == 0 && query.Offset > 0 {
+		first, err := readMyAnswers(ctx, tx, caller, credential, 1, 0, historyFilters{}, nil)
+		if err != nil {
+			return nil, 0, err
+		}
+		answers.Total = first.Total
+	}
+	var events []int64
+	for _, row := range answers.Rows {
+		if row.EventID != nil {
+			events = append(events, *row.EventID)
+		}
+	}
+	marks, err := readAgreementsOn(ctx, tx, model.CanonicalLogin(caller.ID), events)
+	if err != nil {
+		return nil, 0, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, 0, fmt.Errorf("read my answers: %w", err)
+	}
+	reader.resolve()
+	items := make([]myAnswerItemV2, len(answers.Rows))
+	for index, row := range answers.Rows {
+		switch myAnswerArms[row.Kind].(type) {
+		case myAnswerV2:
+			items[index].arm = myAnswerV2{
+				MyAnswerAsk: row.MyAnswerAsk, Answer: *row.Answer, Current: row.Current, NamedDocument: row.NamedDocument,
+				EventID: *row.EventID, ThroughToken: row.ThroughToken, Agreement: marks[*row.EventID],
+				WaitingOnPerson: waitingOnPerson(row.WaitingOnPerson),
+			}
+		case myReplyV2:
+			items[index].arm = myReplyV2{
+				MyAnswerAsk: row.MyAnswerAsk, Current: row.Current, Reply: *row.Reply, NamedDocument: row.NamedDocument,
+				WaitingOnPerson: waitingOnPerson(row.WaitingOnPerson),
+			}
+		default:
+			return nil, 0, fmt.Errorf("the answers read gave a row of kind %q, which names no arm of myAnswerArms", row.Kind)
+		}
+	}
+	return items, answers.Total, nil
 }
 
 type markV2 struct {

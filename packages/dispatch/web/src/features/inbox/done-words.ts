@@ -4,7 +4,6 @@ export const DONE_WORDS = {
   emptyLoaded: "Nothing matches in what is loaded",
   answersFailed: "Could not load your answers:",
   dismissedFailed: "Could not load your dismissed threads:",
-  marksFailed: "Could not load your Agree marks:",
   left: "This item left Done.",
   handled: {
     answered: "Answered",

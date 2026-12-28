@@ -63,10 +63,10 @@ export type PagedReferenceRoute = Exclude<DispatchReferenceRoute, { kind: "perso
 export const INBOX_DIMENSIONS = ["priority", "urgency", "type", "project", "assignee"] as const;
 export type InboxDimension = (typeof INBOX_DIMENSIONS)[number];
 
-export const INBOX_SORTS = ["newest", ...INBOX_DIMENSIONS] as const;
+export const INBOX_SORTS = ["newest", ...INBOX_DIMENSIONS, "priority-rank"] as const;
 export type InboxSort = (typeof INBOX_SORTS)[number];
 
-export const INBOX_GROUP_BYS = [...INBOX_DIMENSIONS, "waiting-on", "none"] as const;
+export const INBOX_GROUP_BYS = [...INBOX_DIMENSIONS, "priority-rank", "waiting-on", "none"] as const;
 export type InboxGroupBy = (typeof INBOX_GROUP_BYS)[number];
 
 export const INBOX_SHOWS = ["inbox", "done"] as const;

@@ -138,7 +138,7 @@ var storedTextRegistry = []storedTextField{
 	{model.AskEditPrevious{}, "Question", treeSibling, nil, "an ask's recorded rewordings", nil},
 	{rewriteWordingRead{}, "Body", treeSibling, nil, "an ask rewrite's original question", nil},
 	{openAsk{}, "Question", treeSibling, nil, "GET /api/v1/asks/open", nil},
-	{displaymodel.MyAnswerItem{}, "Question", treeSibling, nil, "the caller's answer history, the row of /api/v2 and the item /api/v1's row embeds", nil},
+	{displaymodel.MyAnswerAsk{}, "Question", treeSibling, nil, "the caller's answer history, the row of /api/v1 and each item of /api/v2, answer or reply", nil},
 	{displaymodel.SessionAnswerWithTrees{}, "Text", treeSibling, kindMode, "the session answers reads", nil},
 	{displaymodel.SessionAnswerWithTrees{}, "Selected", treeSiblingList, nil, "the session answers reads", nil},
 	{model.SessionAnswerAsk{}, "Question", treeSibling, nil, "the session answers reads", nil},
@@ -277,6 +277,9 @@ func walkStoredTexts(row reflect.Type, steps []string, index map[reflect.Type]ma
 			continue
 		}
 		walkStoredTexts(field.Type, at, index, walking, found)
+	}
+	for _, arm := range itemUnions[row].Arms {
+		walkStoredTexts(reflect.TypeOf(arm), steps, index, walking, found)
 	}
 }
 
@@ -510,10 +513,11 @@ func withQuery(target, query string) string {
 
 // TestEveryRouteThatAnswersStoredTextAnswersItsTreeOnlyUnderTheHeader walks every GET route of the
 // table under /api/v1 and /api/v2, and the two reads served over POST, for the paths at which a
-// stored text of the registry stands in the Go type the route answers. For each such path, on each
-// variant of the read: the emitted document of that version declares the tree beside it, a request
-// carrying `Dispatch-Trees: 1` is answered the tree pmdoc.DisplayJSON makes of exactly the text
-// beside it, and a request without the header is answered no tree at all.
+// stored text of the registry stands in the Go type the route answers, each arm of an item union
+// (itemUnions) among it. For each such path, on each variant of the read: the emitted document of
+// that version declares the tree beside it, a request carrying `Dispatch-Trees: 1` is answered the
+// tree pmdoc.DisplayJSON makes of exactly the text beside it, and a request without the header is
+// answered no tree at all.
 //
 // It fails naming a route and a path that no variant's answer holds as a non-empty text, so a seed
 // that misses a record cannot hide a route.

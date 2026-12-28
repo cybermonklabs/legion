@@ -225,7 +225,6 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "machine-logins": "the reader's machine logins",
   me: "the signed-in person's identity, member kind and scopes",
   members: "the administrator's list of people and their member kinds",
-  "me agreements": "the reader's Agree marks: ask ids, answer event ids and times",
   "me asks":
     "the reader's counts of asks: numbers, session ids and issue keys, no ask row and no text",
   "project-access": "a project's owner, visibility and access list",
@@ -736,13 +735,14 @@ function markedAnswerPage(
   page: MyAnswersResponse,
   post: CorrectedPost
 ): MyAnswersResponse | undefined {
-  const rows = markEach(page.rows, (row) => markedAnswerRow(row, post));
-  return rows === undefined ? undefined : { ...page, rows };
+  const items = markEach(page.items, (row) => markedAnswerRow(row, post));
+  return items === undefined ? undefined : { ...page, items };
 }
 
 function markedAnswerRow(row: MyAnswerRow, post: CorrectedPost): MyAnswerRow | undefined {
+  if (row.kind !== "reply") return undefined;
   const { reply } = row;
-  if (reply === undefined || reply.id !== post.id) {
+  if (reply.id !== post.id) {
     return undefined;
   }
   if (post.mark.kind === "edited") {

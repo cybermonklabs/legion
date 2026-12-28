@@ -7,6 +7,7 @@ import type {
 } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { replyRow } from "../threads/replies-fixture";
+import type { DoneAnswer } from "./done";
 import type { AnsweredAsk } from "./list-row";
 
 export const SHIP_ANSWER: AskAnswer = {
@@ -16,8 +17,9 @@ export const SHIP_ANSWER: AskAnswer = {
   user: "alice",
 };
 
-export function answerEntry(overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
+export function answerEntry(overrides: Partial<DoneAnswer> = {}): DoneAnswer {
   return {
+    agreement: null,
     answer: SHIP_ANSWER,
     ask_id: "ask-1",
     ask_kind: "question",
@@ -30,11 +32,15 @@ export function answerEntry(overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
     owner: { issue: { key: "CORE-1", title: "Release train" } },
     question: "Which release path?",
     ref: "/issues/CORE-1/asks/ask-1",
+    through_token: null,
+    waiting_on_person: null,
     ...overrides,
   };
 }
 
-export function replyEntry(overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
+type DoneReply = Extract<MyAnswerRow, { kind: "reply" }>;
+
+export function replyEntry(overrides: Partial<DoneReply> = {}): DoneReply {
   return {
     ask_id: "ask-1",
     ask_kind: "question",
@@ -47,6 +53,7 @@ export function replyEntry(overrides: Partial<MyAnswerRow> = {}): MyAnswerRow {
     question: "Which release path?",
     ref: "/issues/CORE-1/asks/ask-1",
     reply: { body: "Is Hold safer?", id: "comment-9" },
+    waiting_on_person: null,
     ...overrides,
   };
 }
@@ -91,5 +98,5 @@ export function answersPage(
   total = rows.length,
   offset = 0
 ): MyAnswersResponse {
-  return { limit: 50, offset, rows: [...rows], total };
+  return { items: [...rows], limit: 50, offset, total };
 }

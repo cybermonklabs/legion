@@ -1,16 +1,17 @@
 import { expect, test } from "bun:test";
+import { renderHook } from "@testing-library/react";
 
 import type { InboxRow, MyReplyThreadRow } from "../../api/types";
+import type { InboxGroupBy, InboxSort } from "../refs/routes";
 import { agentRow, replyRow } from "../threads/replies-fixture";
 import {
   dimensionValue,
   dimensionValueLabel,
   filterCounts,
-  group,
   inFieldFilter,
-  sortRows,
 } from "./grouping";
 import { issueAsk } from "./inbox-fixture";
+import { useInboxTable } from "./inbox-table";
 import type { InboxListRow } from "./list-row";
 
 const viewer = "alice";
@@ -29,8 +30,15 @@ function agentListRow(threadId: string): InboxListRow {
   return { kind: "thread", thread: agentRow(threadId) };
 }
 
-const keysOf = (rows: readonly InboxListRow[], by: Parameters<typeof group>[1]) =>
-  group(rows, by, { now, titles, viewer }).map(({ key }) => key);
+function tableRows(rows: InboxListRow[], by: InboxGroupBy, sort: InboxSort = "newest") {
+  const hook = renderHook(() => useInboxTable(rows, sort, by, { now, titles, viewer }, false));
+  const result = hook.result.current;
+  hook.unmount();
+  return result;
+}
+
+const keysOf = (rows: InboxListRow[], by: InboxGroupBy) =>
+  tableRows(rows, by).bands.map(({ key }) => key);
 
 test("every dimension reads the same word off an ask and off a thread", () => {
   const p1 = ask({ id: "a", issue_key: "CORE-1", priority: 1, urgency: "high" });
@@ -55,13 +63,13 @@ test("a sort puts its field first, none last, and orders a tie newest first", ()
   const p2new = ask({ created_at: "2026-10-03T00:00:00Z", id: "p2-new", priority: 2 });
   const none = ask({ created_at: "2026-10-09T00:00:00Z", id: "none", priority: null });
 
-  expect(sortRows([none, p2old, p0, p2new], "priority", viewer).map((row) => rowKey(row))).toEqual([
+  expect(tableRows([none, p2old, p0, p2new], "none", "priority").shown.map(rowKey)).toEqual([
     "p0",
     "p2-new",
     "p2-old",
     "none",
   ]);
-  expect(sortRows([p0, p2old, none, p2new], "newest", viewer).map((row) => rowKey(row))).toEqual([
+  expect(tableRows([p0, p2old, none, p2new], "none").shown.map(rowKey)).toEqual([
     "none",
     "p2-new",
     "p2-old",
@@ -73,6 +81,29 @@ function rowKey(row: InboxListRow): string {
   if (row.kind === "ask") return row.ask.id;
   return row.kind === "answered" ? row.answered.id : row.thread.thread_id;
 }
+
+test("rank keeps triage first and groups by live identity rather than label or P-level", () => {
+  const older = { id: "old", name: "Same title", rank: "a" };
+  const urgent = { id: "later", name: "Same title", rank: "Z" };
+  const rows: InboxListRow[] = [
+    { kind: "ask", ask: { ...issueAsk({ id: "old", priority: 0 }), priority_rank: older } },
+    { kind: "thread", thread: { ...replyRow("reply"), priority_rank: urgent } },
+    agentListRow("triage"),
+    { kind: "ask", ask: { ...issueAsk({ id: "other", priority: 3 }), priority_rank: urgent } },
+  ];
+  const { shown } = tableRows(rows, "none", "priority-rank");
+  expect(shown.map(rowKey)).toEqual(["triage", "reply", "other", "old"]);
+  const { bands } = tableRows(
+    [...rows, ask({ id: "deferred", snoozed_until: "2026-10-13T00:00:00Z" })],
+    "priority-rank"
+  );
+  expect(bands.map((band) => [band.label, band.rows.map(rowKey)])).toEqual([
+    ["No priority", ["triage"]],
+    ["Same title", ["reply", "other"]],
+    ["Same title", ["old"]],
+    ["Snoozed", ["deferred"]],
+  ]);
+});
 
 test("grouping bands by the chosen field, each field in its own order", () => {
   const rows = [
@@ -92,12 +123,12 @@ test("grouping bands by the chosen field, each field in its own order", () => {
     thread({ thread_id: "decision-thread", kind: "ask", ask_type: "decision" }),
     thread({ thread_id: "question-thread", kind: "ask", ask_type: "question" }),
   ];
-  const bands = group(typed, "type", { now, titles, viewer });
+  const { bands } = tableRows(typed, "type");
   expect(bands.map(({ key, label, rows }) => [key, label, rows.map(rowKey)])).toEqual([
-    ["question", "Questions", ["question", "question-thread"]],
+    ["question", "Questions", ["question-thread", "question"]],
     ["decision", "Decisions", ["decision-thread"]],
     ["approval", "Approvals", ["approval-thread", "approval"]],
-    ["reply", "Threads", ["agent", "message", "comment"]],
+    ["reply", "Threads", ["agent", "comment", "message"]],
   ]);
   expect(
     ["question", "decision", "approval", "reply"].map((type) => dimensionValueLabel("type", type))
@@ -129,12 +160,12 @@ test.each(["ask", "reply"] as const)(
             thread_id: "inherited",
             issue: { key: "ACME-2", title: "Child" },
           });
-    const p0 = group([control, row], "priority", { now, titles, viewer }).find(
+    const p0 = tableRows([control, row], "priority").bands.find(
       ({ key }) => key === "P0"
     );
     expect(p0?.rows.map(rowKey), `Inbox P0 band including its inherited ${kind}`).toEqual([
-      "own-p0",
       "inherited",
+      "own-p0",
     ]);
   }
 );
@@ -145,7 +176,7 @@ test("Waiting on bands by whose turn it is, and a thread waits on the reader", (
     thread({ thread_id: "t1" }),
     ask({ id: "human", waiting_on: "human" }),
   ];
-  const bands = group(rows, "waiting-on", { now, titles, viewer });
+  const { bands } = tableRows(rows, "waiting-on");
   expect(bands.map(({ key, label }) => [key, label])).toEqual([
     ["human", "Waiting on you"],
     ["agent", "Waiting on agents"],
@@ -160,21 +191,19 @@ test("None is one unheaded band, and a snoozed ask folds into Snoozed under ever
     thread({ thread_id: "t1" }),
   ];
   for (const by of ["none", "priority", "waiting-on", "type"] as const) {
-    const bands = group(rows, by, { now, titles, viewer });
+    const { bands } = tableRows(rows, by);
     const later = bands.at(-1);
     expect(later?.key).toBe("later");
     expect(later?.label).toBe("Snoozed");
     expect(later?.rows.map(rowKey)).toEqual(["deferred"]);
   }
-  const ungrouped = group(rows, "none", { now, titles, viewer });
+  const ungrouped = tableRows(rows, "none").bands;
   expect(ungrouped[0]?.key).toBe("all");
   expect(ungrouped[0]?.label).toBeUndefined();
-  expect(ungrouped[0]?.rows.map(rowKey)).toEqual(["open", "t1"]);
-  const returned = group([ask({ id: "back", snoozed_until: "2026-10-11T00:00:00Z" })], "none", {
-    now,
-    titles,
-    viewer,
-  });
+  expect(ungrouped[0]?.rows.map(rowKey)).toEqual(["t1", "open"]);
+  const returned = tableRows([
+    ask({ id: "back", snoozed_until: "2026-10-11T00:00:00Z" }),
+  ], "none").bands;
   expect(returned.map(({ key }) => key)).toEqual(["all"]);
 });
 

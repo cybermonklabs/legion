@@ -1393,8 +1393,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     }
     if (done) {
       return (
-        sent.pathname === `${api}/me/answers` ||
-        sent.pathname === `${api}/me/agreements` ||
+        sent.pathname === "/api/v2/me/answers" ||
         askReads.has(path) ||
         citedByPersonAnswer(sent, path)
       );

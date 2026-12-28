@@ -16,7 +16,7 @@ import {
   DataTable,
   type DataTableNames,
   type RowNoun,
-  useDataTable,
+  useTableView as useDataTableView,
 } from "../../components/DataTable";
 import type { FilterChip } from "../../components/filter-chips";
 import {
@@ -387,7 +387,7 @@ export function IssuesTable({
     { priorityTitles, wrapTitles: ownLayout?.wrapTitles }
   );
 
-  const model = useDataTable<Item>({
+  const model = useDataTableView<Item>({
     rows: waitingForRows ? NO_ITEMS : items,
     columns,
     getRowId: (item) => item.issue.key,

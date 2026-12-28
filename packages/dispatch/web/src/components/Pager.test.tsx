@@ -12,7 +12,7 @@ import { type ReactNode, useState } from "react";
 
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
 import { openList, pickNamed, rows } from "../__tests__/list-picks";
-import { useDataTable } from "./DataTable";
+import { useTableView } from "./DataTable";
 import { Pager } from "./Pager";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
 
@@ -46,7 +46,7 @@ function PagedDeploys(): ReactNode {
   const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 5 });
   const layout = useTableLayout("paged-deploys", LAYOUT_COLUMNS);
   const state = { columnFilters, globalFilter, grouping, pagination, sorting };
-  const model = useDataTable<Deploy>({
+  const model = useTableView<Deploy>({
     columns: COLUMNS,
     getRowId: (row) => row.id,
     layout,

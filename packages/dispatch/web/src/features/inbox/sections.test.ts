@@ -9,7 +9,7 @@ import { inAssigneeFilter, isMine, sectionOf, UNASSIGNED_FILTER_VALUE } from "./
 
 const VIEWER = "alice";
 
-function answeredWaitingOn(id: string, person: string | undefined): InboxListRow {
+function answeredWaitingOn(id: string, person: string | null): InboxListRow {
   return {
     answered: answeredAsk([answerEntry({ ask_id: id, waiting_on_person: person })]),
     kind: "answered",
@@ -17,7 +17,7 @@ function answeredWaitingOn(id: string, person: string | undefined): InboxListRow
 }
 
 const onBob = answeredWaitingOn("ask-bob", "bob");
-const onNobody = answeredWaitingOn("ask-nobody", undefined);
+const onNobody = answeredWaitingOn("ask-nobody", null);
 const thread: InboxListRow = { kind: "thread", thread: replyRow("c1") };
 const openOnBob: InboxListRow = { ask: issueAsk({ asked_of: "bob", id: "ask-open" }), kind: "ask" };
 

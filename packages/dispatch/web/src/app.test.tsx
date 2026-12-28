@@ -741,7 +741,7 @@ test("the credentials alias renders and times the Inbox, but not machine login",
   const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue({
     limit: 50,
     offset: 0,
-    rows: [],
+    items: [],
     total: 0,
   });
   const capabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
@@ -1376,7 +1376,7 @@ test("a direct identity change drops the last reader’s Inbox, Done pages and b
     await screen.findByText(wholeText("Signed in as bob"));
     for (const query of owned) expect(cache.get(query.queryHash)).not.toBe(query);
     const readBob = spyOn(api, "listMyAnswers").mockResolvedValue({
-      rows: [], offset: 0, limit: 50, total: 0,
+      items: [], offset: 0, limit: 50, total: 0,
     });
     try {
       await act(async () => {

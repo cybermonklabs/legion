@@ -42,8 +42,7 @@ import type {
   InboxRow,
   IssueDetails,
   LegionIssueResponse,
-  MyAgreementRow,
-  MyAgreementsResponse,
+  MyAnswersResponse,
   MyRepliesResponse,
   ReferenceTarget,
 } from "./types";
@@ -671,32 +670,13 @@ export const nextOffsetPage = (last: {
 const MY_ANSWERS_PAGE = 50;
 export const myAnswersQuery = () =>
   infiniteQueryOptions({
-    getNextPageParam: nextOffsetPage,
+    getNextPageParam: (page: MyAnswersResponse) =>
+      page.items?.length
+        ? nextOffsetPage({ offset: page.offset, rows: page.items, total: page.total })
+        : undefined,
     initialPageParam: 0,
     queryFn: ({ pageParam }) => api.listMyAnswers({ limit: MY_ANSWERS_PAGE, offset: pageParam }),
     queryKey: ["me", "answers"],
-  });
-
-export const myAgreementsKey = ["me", "agreements"] as const;
-
-export const MY_AGREEMENTS_PAGE = 200;
-export const myAgreementsQuery = (askIds: readonly string[]) =>
-  queryOptions({
-    queryKey: [...myAgreementsKey, askIds],
-    queryFn: async (): Promise<MyAgreementsResponse> => {
-      const ask = askIds.join(",");
-      const rows: MyAgreementRow[] = [];
-      let page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: 0 });
-      for (;;) {
-        const pageRows = page.rows ?? [];
-        rows.push(...pageRows);
-        const next = nextOffsetPage(page);
-        if (next === undefined || pageRows.length === 0) {
-          return { limit: MY_AGREEMENTS_PAGE, offset: 0, rows, total: rows.length };
-        }
-        page = await api.listMyAgreements({ ask, limit: MY_AGREEMENTS_PAGE, offset: next });
-      }
-    },
   });
 
 export async function listAllProjectDocuments(

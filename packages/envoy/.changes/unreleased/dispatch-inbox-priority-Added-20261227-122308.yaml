@@ -1,0 +1,5 @@
+kind: Added
+body: Sort the Inbox by Priority rank or group it by Priority. Items without a live priority come first. Other items follow the highest priority their issue advances, including priorities inherited from a parent issue.
+time: 2026-12-27T12:23:08Z
+custom:
+  Issue: INFRA-1152

@@ -237,12 +237,7 @@ export type {
   MessageEventPayload,
   MessageRead,
   MessageWithTrees,
-  MyAgreementChange,
-  MyAgreementRow,
   MyAgreementsResponse,
-  MyAnswerRow,
-  MyAnswersResponse,
-  MyAnswerToken,
   MyRepliesResponse,
   MyReplyAgentRow,
   MyReplyRow,
@@ -313,7 +308,14 @@ export type {
   WriteSuggestion,
   WriteValue,
 } from "@legion/contracts";
-export type { ArtifactV2, Member, ProjectAccess } from "@legion/contracts/dispatch-api-v2";
+export type {
+  ArtifactV2,
+  Member,
+  MyAnswerRow,
+  MyAnswerToken,
+  PageOfMyAnswerRow as MyAnswersResponse,
+  ProjectAccess,
+} from "@legion/contracts/dispatch-api-v2";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";
 

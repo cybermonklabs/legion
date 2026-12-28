@@ -108,86 +108,73 @@ function compareValues(dimension: InboxDimension, left: string, right: string): 
   return left === right ? 0 : left.localeCompare(right);
 }
 
-export function sortRows(
-  rows: readonly InboxListRow[],
-  sort: InboxSort,
-  viewer: string
-): InboxListRow[] {
-  return [...rows].sort((left, right) => {
-    if (sort !== "newest") {
-      const byField = compareValues(
-        sort,
-        dimensionValue(left, sort, viewer),
-        dimensionValue(right, sort, viewer)
-      );
-      if (byField !== 0) return byField;
-    }
-    const byTime = compareTimestamps(rowLastActivityAt(right), rowLastActivityAt(left));
-    return byTime !== 0 ? byTime : rowId(left).localeCompare(rowId(right));
-  });
+function priorityOf(row: InboxListRow) {
+  if (row.kind === "ask") return row.ask.priority_rank;
+  if (row.kind === "thread") return row.thread.priority_rank;
+  return undefined;
 }
 
-function deferred(row: InboxListRow, now: number): boolean {
-  return row.kind === "ask" && isSnoozed(row.ask, now);
+function comparePriority(left: InboxListRow, right: InboxListRow): number {
+  const a = priorityOf(left);
+  const b = priorityOf(right);
+  if (!a || !b) return Number(Boolean(a)) - Number(Boolean(b));
+  if (a.rank !== b.rank) return a.rank < b.rank ? -1 : 1;
+  return a.id === b.id ? 0 : a.id < b.id ? -1 : 1;
 }
 
-function bandLabel(
+export function compareRows(left: InboxListRow, right: InboxListRow, sort: InboxSort, viewer: string) {
+  if (sort !== "newest") {
+    const byField = sort === "priority-rank"
+      ? comparePriority(left, right)
+      : compareValues(sort, dimensionValue(left, sort, viewer), dimensionValue(right, sort, viewer));
+    if (byField !== 0) return byField;
+  }
+  const byTime = compareTimestamps(rowLastActivityAt(right), rowLastActivityAt(left));
+  return byTime !== 0 ? byTime : rowId(left).localeCompare(rowId(right));
+}
+
+export function bandKey(row: InboxListRow, by: InboxGroupBy, { now, viewer }: GroupingContext) {
+  if (row.kind === "ask" && isSnoozed(row.ask, now)) return LATER_GROUP_KEY;
+  if (by === "none") return ALL_GROUP_KEY;
+  if (by === "waiting-on") return sectionOf(row, now) ?? NO_FILTER_VALUE;
+  if (by === "priority-rank") {
+    const priority = priorityOf(row);
+    return priority ? `priority:${priority.id}` : NO_FILTER_VALUE;
+  }
+  return dimensionValue(row, by, viewer);
+}
+
+export function compareBands(
+  left: InboxListRow,
+  right: InboxListRow,
+  by: InboxGroupBy,
+  context: GroupingContext
+) {
+  const a = bandKey(left, by, context);
+  const b = bandKey(right, by, context);
+  if (a === b) return 0;
+  if (a === LATER_GROUP_KEY) return 1;
+  if (b === LATER_GROUP_KEY) return -1;
+  if (by === "priority-rank") return comparePriority(left, right);
+  if (by === "waiting-on") {
+    const order: readonly string[] = INBOX_SECTIONS;
+    return order.indexOf(a) - order.indexOf(b);
+  }
+  return by === "none" ? 0 : compareValues(by, a, b);
+}
+
+export function bandLabel(
   by: InboxGroupBy,
   key: string,
+  row: InboxListRow,
   titles: Record<InboxSection, string>
 ): string | undefined {
+  if (key === LATER_GROUP_KEY) return titles.later;
   if (by === "none") return undefined;
+  if (by === "priority-rank") return priorityOf(row)?.name ?? "No priority";
   if (by === "waiting-on") return titles[key as InboxSection] ?? key;
   if (by === "type" && key !== "reply") return `${dimensionValueLabel(by, key)}s`;
   return dimensionValueLabel(by, key);
-}
-
-export function group(
-  rows: readonly InboxListRow[],
-  by: InboxGroupBy,
-  { now, titles, viewer }: GroupingContext
-): InboxGroup[] {
-  const later: InboxListRow[] = [];
-  const bands = new Map<string, InboxListRow[]>();
-  const band = (key: string): InboxListRow[] => {
-    const existing = bands.get(key);
-    if (existing !== undefined) return existing;
-    const made: InboxListRow[] = [];
-    bands.set(key, made);
-    return made;
-  };
-  for (const row of rows) {
-    if (deferred(row, now)) {
-      later.push(row);
-      continue;
-    }
-    if (by === "none") {
-      band(ALL_GROUP_KEY).push(row);
-    } else if (by === "waiting-on") {
-      band(sectionOf(row, now) ?? NO_FILTER_VALUE).push(row);
-    } else {
-      band(dimensionValue(row, by, viewer)).push(row);
-    }
-  }
-  const keys = [...bands.keys()];
-  if (by === "waiting-on") {
-    keys.sort(
-      (left, right) =>
-        (INBOX_SECTIONS as readonly string[]).indexOf(left) -
-        (INBOX_SECTIONS as readonly string[]).indexOf(right)
-    );
-  } else if (by !== "none") {
-    keys.sort((left, right) => compareValues(by, left, right));
-  }
-  const groups: InboxGroup[] = keys.map((key) => ({
-    key,
-    label: bandLabel(by, key, titles),
-    rows: bands.get(key) ?? [],
-  }));
-  if (later.length > 0) {
-    groups.push({ key: LATER_GROUP_KEY, label: titles.later, rows: later });
-  }
-  return groups;
 }
 
 export function filterCounts(

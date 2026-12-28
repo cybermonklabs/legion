@@ -270,8 +270,20 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
   const name = (id: string) => seed.names.get(id) ?? "a filler thread";
   const { context, page } = await aliceAt(browser, size);
   try {
+    const reads: string[] = [];
+    page.on("request", (request) => {
+      const url = new URL(request.url());
+      if (request.method() === "GET" && /\/me\/(answers|agreements)$/.test(url.pathname)) {
+        reads.push(`${url.pathname}${url.search}`);
+      }
+    });
     await page.goto("/");
     await pressDone(page, at, "done");
+    await showDoneRow(page, seed.browser);
+    await expect(agreeOf(row(page, seed.browser))).toBeEnabled();
+    expect(reads, `${at}: the first page includes agreements`).toEqual([
+      "/api/v2/me/answers?limit=50&offset=0",
+    ]);
 
     await pressDone(page, at, "inbox");
     const openQuestion = row(page, seed.reopened);
@@ -582,13 +594,13 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
     ).toHaveCount(0);
 
     await page.route(
-      (url) => url.pathname === "/api/v1/me/agreements",
+      (url) => url.pathname === "/api/v2/me/answers",
       (route) => route.fulfill({ body: "{}", contentType: "application/json", status: 500 })
     );
     await page.reload();
     await expect(
-      page.locator("[data-done-marks-failed]"),
-      `${at}: a failed read of the Agree marks says so`
+      page.locator("[data-done-answers-failed]"),
+      `${at}: a failed read of answers and their Agree marks says so`
     ).toBeVisible();
   } finally {
     await context.close();
@@ -634,7 +646,7 @@ async function changeAndKeepPlace(
   const marksRead = page.waitForResponse(
     (response) =>
       response.request().method() === "GET" &&
-      new URL(response.url()).pathname === "/api/v1/me/agreements"
+      new URL(response.url()).pathname === "/api/v2/me/answers"
   );
   await page.reload();
   await showDoneRow(page, askId);
@@ -797,7 +809,7 @@ test("Done's Show more reaches the next answers and dismissed threads, even afte
       const read = page.waitForRequest((request) => {
         const url = new URL(request.url());
         return next === "answers"
-          ? url.pathname === "/api/v1/me/answers" && url.searchParams.get("offset") === "50"
+          ? url.pathname === "/api/v2/me/answers" && url.searchParams.get("offset") === "50"
           : url.pathname === "/api/v1/me/replies" &&
               url.searchParams.get("state") === "dismissed" &&
               url.searchParams.has("cursor");

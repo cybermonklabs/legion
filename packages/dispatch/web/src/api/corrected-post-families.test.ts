@@ -478,12 +478,11 @@ const ROWS: readonly WriteRow[] = [
         {
           limit: 20,
           offset: 0,
-          rows: [
+          items: [
             {
               ask_id: "ask-1",
               kind: "reply",
-              project: "CORE",
-              root: "CORE-1",
+              owner: { issue: { key: "CORE-1", title: "Release train" } },
               reply: { body: OLD_WORDS, body_tree: WORDS_TREE, id: POST },
             },
           ],
@@ -491,7 +490,7 @@ const ROWS: readonly WriteRow[] = [
         },
       ],
     },
-    copies: (answer) => [marksAt(answer, "pages", 0, "rows", 0, "reply")],
+    copies: (answer) => [marksAt(answer, "pages", 0, "items", 0, "reply")],
     family: "me answers",
     key: ["me", "answers"],
     kind: "comment",
@@ -673,8 +672,7 @@ for (const row of ROWS) {
     expect(marked.map((copy) => copy.deleted_at)).toEqual(marked.map(() => DELETION.deleted_at));
     expect(JSON.stringify(answer)).not.toContain(OLD_WORDS);
     if (row.family === "me answers") {
-      expect(at(answer, "pages", 0, "rows", 0, "project")).toBe("CORE");
-      expect(at(answer, "pages", 0, "rows", 0, "root")).toBe("CORE-1");
+      expect(at(answer, "pages", 0, "items", 0, "owner", "issue", "key")).toBe("CORE-1");
     }
   });
 
@@ -688,8 +686,7 @@ for (const row of ROWS) {
     );
     expect(JSON.stringify(answer)).toContain(OLD_WORDS);
     if (row.family === "me answers") {
-      expect(at(answer, "pages", 0, "rows", 0, "project")).toBe("CORE");
-      expect(at(answer, "pages", 0, "rows", 0, "root")).toBe("CORE-1");
+      expect(at(answer, "pages", 0, "items", 0, "owner", "issue", "key")).toBe("CORE-1");
     }
   });
 }

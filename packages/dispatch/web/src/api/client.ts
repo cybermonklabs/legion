@@ -1768,12 +1768,8 @@ export class DispatchApiClient {
     return this.#inboxRead(DISPATCH_TIMING_GET_ROUTES.ask, { id }, undefined, press);
   }
 
-  listMyAnswers(page: Query<"/api/v1/me/answers", "get">) {
-    return this.read("/api/v1/me/answers", {}, page);
-  }
-
-  listMyAgreements(query: Query<"/api/v1/me/agreements", "get">) {
-    return this.read("/api/v1/me/agreements", {}, query);
+  listMyAnswers(page: Query<"/api/v2/me/answers", "get">) {
+    return this.read("/api/v2/me/answers", {}, page);
   }
 
   listPersonNodes(login: string, page: Query<"/api/v1/people/{login}/nodes", "get">) {

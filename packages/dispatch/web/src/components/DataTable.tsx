@@ -129,51 +129,58 @@ function sortedByGroup<Row>({ compare, heading }: GroupOrder<Row>) {
   };
 }
 
+type TableRows<Row> = Pick<DataTableOptions<Row>, "columns" | "getRowId" | "rows"> &
+  Partial<Omit<DataTableOptions<Row>, "columns" | "getRowId" | "rows" | "state" | "names" | "viewKey" | "rowHeight">> & {
+    readonly state: Pick<DataTableState, "sorting" | "grouping"> & Partial<DataTableState>;
+    readonly groupExpanded?: (key: string) => boolean;
+  };
+
 export function useDataTable<Row>({
   columns,
   getRowId,
   groupOrder,
   layout,
-  names,
+  groupExpanded,
   onColumnFiltersChange,
   onGlobalFilterChange,
   onGroupingChange,
   onPaginationChange,
   onSortingChange,
-  rowHeight = 64,
   rows,
   search,
   selection,
   state,
-  viewKey,
-}: DataTableOptions<Row>): DataTableModel<Row> {
+}: TableRows<Row>): Table<Row> {
   const [expanded, setExpanded] = useState<ExpandedState>(true);
   const [sortedRowModel] = useState(() =>
     groupOrder === undefined ? getSortedRowModel<Row>() : sortedByGroup(groupOrder)
   );
-  const table = useReactTable({
+  return useReactTable({
     data: rows,
     columns,
     state: {
       ...state,
-      columnVisibility: layout.visibility,
+      ...(layout && {
+        columnVisibility: layout.visibility,
+        columnSizing: layout.responsive.sizing,
+        columnOrder: layout.order,
+        columnPinning: { left: layout.responsive.pinned },
+      }),
       expanded,
       rowSelection: selection?.state ?? NO_SELECTION,
-      columnSizing: layout.responsive.sizing,
-      columnOrder: layout.order,
-      columnPinning: { left: layout.responsive.pinned },
     },
     getRowId,
-    onColumnSizingChange: layout.setSizing,
-    onColumnOrderChange: layout.setOrder,
+    onColumnSizingChange: layout?.setSizing,
+    onColumnOrderChange: layout?.setOrder,
     columnResizeMode: "onChange",
     onSortingChange,
     onGroupingChange,
     onColumnFiltersChange,
-    onColumnVisibilityChange: layout.setVisibility,
+    onColumnVisibilityChange: layout?.setVisibility,
     onPaginationChange,
     onGlobalFilterChange: (updater) =>
-      onGlobalFilterChange(functionalUpdate<string>(updater, state.globalFilter)),
+      onGlobalFilterChange?.(functionalUpdate<string>(updater, state.globalFilter ?? "")),
+    getIsRowExpanded: groupExpanded && ((row) => groupExpanded(String(row.groupingValue))),
     onExpandedChange: setExpanded,
     onRowSelectionChange: selection?.onChange,
     globalFilterFn: search?.filterFn,
@@ -188,8 +195,13 @@ export function useDataTable<Row>({
     getSortedRowModel: sortedRowModel,
     getGroupedRowModel: getGroupedRowModel(),
     getExpandedRowModel: getExpandedRowModel(),
-    getPaginationRowModel: getPaginationRowModel(),
+    getPaginationRowModel: state.pagination && getPaginationRowModel(),
   });
+}
+
+export function useTableView<Row>(options: DataTableOptions<Row>): DataTableModel<Row> {
+  const { layout, names, rowHeight = 64, selection, viewKey } = options;
+  const table = useDataTable(options);
 
   const pageRows = table.getRowModel().rows;
   const continued =

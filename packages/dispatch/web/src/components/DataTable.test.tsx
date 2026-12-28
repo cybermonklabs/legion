@@ -25,7 +25,7 @@ import {
   type DataTableNames,
   type DataTableProps,
   type RowNoun,
-  useDataTable,
+  useTableView,
 } from "./DataTable";
 import { HAND_OFF_CONTAINER_ATTRIBUTE, ListGroupRow } from "./list/ListFrame";
 import type { PagerOptions } from "./Pager";
@@ -162,7 +162,7 @@ function Deploys({
   const [rolledBack, setRolledBack] = useState<ReadonlySet<string>>(new Set());
   const layout = useTableLayout(layoutKey, layoutColumns);
   const state = { columnFilters, globalFilter, grouping, pagination, sorting };
-  const model = useDataTable<Deploy>({
+  const model = useTableView<Deploy>({
     columns,
     getRowId: (row) => row.id,
     ...(groupOrder === undefined
@@ -813,7 +813,7 @@ function Priorities({ layoutKey = "priorities" }: { layoutKey?: string }): React
   const [pagination, setPagination] = useState<PaginationState>({ pageIndex: 0, pageSize: 25 });
   const layout = useTableLayout(layoutKey, PRIORITY_LAYOUT);
   const state = { columnFilters, globalFilter, grouping, pagination, sorting };
-  const model = useDataTable<Priority>({
+  const model = useTableView<Priority>({
     columns: PRIORITY_COLUMNS,
     getRowId: (row) => row.id,
     layout,

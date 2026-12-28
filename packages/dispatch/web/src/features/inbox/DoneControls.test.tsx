@@ -1,5 +1,5 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { QueryClientProvider, useInfiniteQuery } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -7,9 +7,8 @@ import type { ReactNode } from "react";
 import { seedChunk } from "../../__tests__/registry-states";
 import { answerAgreements } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
-import { myAgreementsQuery, whoAmIQuery } from "../../api/queries";
+import { myAnswersQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { MyAgreementRow, MyAnswerRow } from "../../api/types";
 import { namesValues } from "../refs/agent-registry";
 import {
   DoneActLine,
@@ -19,10 +18,9 @@ import {
   DoneViewContext,
   useDoneView,
 } from "./DoneControls";
-import { REQUEST_CHANGES } from "./done";
-import { answerEntry, answeredAsk, replyEntry, throughToken } from "./done-fixture";
+import { type DoneAnswer, REQUEST_CHANGES } from "./done";
+import { answerEntry, answeredAsk, answersPage, replyEntry, throughToken } from "./done-fixture";
 import type { AnsweredAsk } from "./list-row";
-import type { DoneMarks } from "./useInboxThreadRows";
 
 const restores: { mockRestore: () => void }[] = [];
 
@@ -49,12 +47,8 @@ function handledParts(): string[] {
   return [...handled.children].map((part) => part.textContent ?? "");
 }
 
-function view(
-  byEvent: ReadonlyMap<number, MyAgreementRow> = new Map(),
-  { error, known = true }: { error?: Error; known?: boolean } = {}
-) {
+function view() {
   const changed: AnsweredAsk[] = [];
-  const marks: DoneMarks = { byEvent, error, known };
   const done: DoneView = {
     changeAnswer: (answered) => changed.push(answered),
     changeEnded: () => undefined,
@@ -62,7 +56,6 @@ function view(
     changeOwed: () => false,
     changing: undefined,
     keepPlace: () => undefined,
-    marks,
   };
   return { changed, done };
 }
@@ -78,11 +71,13 @@ function renderLine(answered: AnsweredAsk, done: DoneView = view().done) {
   );
 }
 
-function MarkedLine({ answered }: { answered: AnsweredAsk }): ReactNode {
-  const marks = useQuery(myAgreementsQuery([answered.id]));
-  const byEvent = new Map((marks.data?.rows ?? []).map((mark) => [mark.answer_event_id, mark]));
+function MarkedLine(): ReactNode {
+  const answers = useInfiniteQuery(myAnswersQuery());
+  const answer = answers.data?.pages[0]?.items?.[0];
+  if (answer === undefined) return null;
+  const answered = answeredAsk([answer]);
   return (
-    <DoneViewContext value={view(byEvent, { known: marks.data !== undefined }).done}>
+    <DoneViewContext value={view().done}>
       <DoneActLine answered={answered} />
     </DoneViewContext>
   );
@@ -103,27 +98,16 @@ test("Done is a toggle, pressed while Done shows, and one press asks for the oth
 
 test("Agree marks the current answer by its event id, reads the mark back, and a second press takes it off", async () => {
   const user = userEvent.setup();
-  const answered = answeredAsk([answerEntry({ event_id: 101 })]);
-  let stored: MyAgreementRow[] = [];
-  const reads = spyOn(api, "listMyAgreements").mockImplementation(async () => ({
-    limit: 200,
-    offset: 0,
-    rows: stored,
-    total: stored.length,
-  }));
+  let stored = answerEntry({ event_id: 101 });
+  const reads = spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage([stored]));
   restores.push(reads);
   const agreements = answerAgreements().mockImplementation(async (id, body) => {
-    stored = body.agreed
-      ? [
-          {
-            agreed_at: "2026-10-08T07:00:00Z",
-            answer_at: answered.entries[0].at,
-            answer_event_id: body.answer_event_id ?? 0,
-            ask_id: id,
-            current: true,
-          },
-        ]
-      : [];
+    stored = {
+      ...stored,
+      agreement: body.agreed
+        ? { agreed_at: "2026-10-08T07:00:00Z", change: null, through_token: null }
+        : null,
+    };
     return {
       agreed: body.agreed === true,
       agreed_at: body.agreed ? "2026-10-08T07:00:00Z" : null,
@@ -133,10 +117,10 @@ test("Agree marks the current answer by its event id, reads the mark back, and a
   });
   render(
     <QueryClientProvider client={client()}>
-      <MarkedLine answered={answered} />
+      <MarkedLine />
     </QueryClientProvider>
   );
-  await waitFor(() => expect(reads).toHaveBeenCalledWith({ ask: "ask-1", limit: 200, offset: 0 }));
+  await screen.findByRole("button", { name: "Agree" });
   const agree = () => document.querySelector<HTMLElement>('[data-done-agree="101"]') as HTMLElement;
   expect(agree()).toHaveAttribute("aria-pressed", "false");
   expect(agree().textContent).toBe("Agree");
@@ -162,13 +146,12 @@ test("Agree marks the current answer by its event id, reads the mark back, and a
   expect(agree().textContent).toBe("Agree");
 });
 
-test("Agree holds its press while the reads of the marks have not answered", async () => {
+test("Agree holds its press on an answer missing the agreement field", async () => {
   const user = userEvent.setup();
   const agreements = answerAgreements();
-  renderLine(
-    answeredAsk([answerEntry({ event_id: 101 })]),
-    view(new Map(), { error: new Error("Dispatch is down"), known: false }).done
-  );
+  const oldAnswer = answerEntry();
+  Reflect.deleteProperty(oldAnswer, "agreement");
+  renderLine(answeredAsk([oldAnswer]));
   const agree = document.querySelector<HTMLElement>('[data-done-agree="101"]') as HTMLElement;
   expect(agree).toHaveAttribute("aria-disabled", "true");
   await user.click(agree);
@@ -176,39 +159,33 @@ test("Agree holds its press while the reads of the marks have not answered", asy
 });
 
 test("a mark on a replaced answer draws no mark on the answer that replaced it", () => {
-  const replaced: MyAgreementRow = {
+  const replaced: DoneAnswer["agreement"] = {
     agreed_at: "2026-10-08T04:00:00Z",
-    answer_at: "2026-10-08T03:00:00Z",
-    answer_event_id: 101,
-    ask_id: "ask-1",
     change: {
       answer_event_id: 102,
       at: "2026-10-08T05:00:00Z",
       by: { id: "alice", kind: "user" },
     },
-    current: false,
+    through_token: null,
   };
   const answered = answeredAsk([
     answerEntry({ at: "2026-10-08T05:00:00Z", event_id: 102 }),
-    answerEntry({ current: false, event_id: 101 }),
+    answerEntry({ agreement: replaced, current: false, event_id: 101 }),
   ]);
-  renderLine(answered, view(new Map([[101, replaced]])).done);
+  renderLine(answered);
   const agree = document.querySelector('[data-done-agree="102"]');
   expect(agree).toHaveAttribute("aria-pressed", "false");
   expect(agree?.textContent).toBe("Agree");
   expect(document.querySelector('[data-done-agree="101"]')).toBeNull();
 });
 
-test.each<[string, Partial<MyAnswerRow>]>([
-  ["is replaced since", { current: false }],
-  ["names no event", { event_id: undefined }],
-])("Agree is not offered where the newest answer %s", (_case, overrides) => {
-  renderLine(answeredAsk([answerEntry(overrides)]));
+test("Agree is not offered on a replaced answer", () => {
+  renderLine(answeredAsk([answerEntry({ current: false })]));
   expect(document.querySelector("[data-done-agree]")).toBeNull();
   expect(screen.queryByRole("button", { name: "Agree" })).toBeNull();
 });
 
-test.each<[string, Partial<MyAnswerRow>, string | undefined, boolean]>([
+test.each<[string, Partial<DoneAnswer>, string | undefined, boolean]>([
   ["a current answer to an answered question", {}, undefined, true],
   ["an approval", { ask_kind: "approval" }, "An approval can't be changed", true],
   ["a closed question", { ask_state: "resolved" }, "Closed, so it can't be changed", true],
@@ -245,7 +222,7 @@ test("an ask the reader only replied on draws no act line, and reads Replied", (
   expect(document.querySelector("[data-done-handled]")?.textContent).toBe("Replied");
 });
 
-test.each<[string, Partial<MyAnswerRow>, string]>([
+test.each<[string, Partial<DoneAnswer>, string]>([
   ["an answer", {}, "answered through your token"],
   ["an approval", { ask_kind: "approval" }, "approved through your token"],
   [
@@ -292,12 +269,10 @@ test("an answer through a token without approve reads Answered and names no agen
 });
 
 test("Done's view keeps one value while its state holds, and its presses call the newest render's", () => {
-  const marks: DoneMarks = { byEvent: new Map(), error: undefined, known: true };
   const state = {
     changeEnded: () => undefined,
     changeOpened: () => undefined,
     changeOwed: () => false,
-    marks,
   };
   const calls: string[] = [];
   const presses = (render: string) => ({

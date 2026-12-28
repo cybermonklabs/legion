@@ -16,7 +16,7 @@ import {
   DataTableCells,
   type DataTableNames,
   type RowNoun,
-  useDataTable,
+  useTableView,
 } from "./DataTable";
 import type { PagerOptions } from "./Pager";
 import { type LayoutColumns, useTableLayout } from "./table-layout";
@@ -140,7 +140,7 @@ function PrefixedTable({
     useTableAddress(grammar);
   const layout = useTableLayout(layoutKey, layoutColumns);
   const [openFilter, setOpenFilter] = useState<string>();
-  const model = useDataTable<Line>({
+  const model = useTableView<Line>({
     columns,
     getRowId: (row) => row.id,
     layout,

@@ -59,6 +59,7 @@ import {
   loadWholePage,
   useAddressNavigate,
   useNavigationState,
+  usePageAddress,
 } from "../../lib/page-address";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -174,20 +175,19 @@ import {
 } from "./dismissed-window";
 import { answeredBy as answeredByOf, inAnsweredByFilter } from "./done";
 import { DONE_WORDS } from "./done-words";
-import { inboxEntryState } from "./entry-state";
+import { changedInboxViewFields, inboxEntryState, inboxSignInAddress } from "./entry-state";
 import {
   ALL_GROUP_KEY,
   DIMENSION_LABELS,
   dimensionValue,
   dimensionValueLabel,
   filterCounts,
-  group,
   type InboxFilters,
   type InboxGroup,
   inFieldFilter,
   LATER_GROUP_KEY,
-  sortRows,
 } from "./grouping";
+import { useInboxTable } from "./inbox-table";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
 import {
   InboxFieldControl,
@@ -196,7 +196,7 @@ import {
   renderInboxView,
 } from "./InboxPanelTriggers";
 import { useInboxOpenTiming } from "./inbox-open-timing";
-import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
+import { buildInboxPath, type InboxRoute, parseInboxSearch, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import { changeEndAfterKeep } from "./keep-start";
@@ -236,6 +236,11 @@ import { type PhoneMore, PhoneReadingView } from "./PhoneReadingView";
 import { usePaneSelection } from "./pane-selection";
 import { PhoneBackButton, PhoneShape, phoneControl } from "./phone-controls";
 import { useFoldedGroups } from "./preferences";
+import {
+  type InboxNarrowing,
+  useRememberedView,
+  withRemembered,
+} from "./remembered-view";
 import { ReadingPane } from "./ReadingPane";
 import { type HeadReviews, HeadReviewsContext } from "./ReadingPaneHead";
 import {
@@ -359,11 +364,17 @@ function assigneeTriggerText(selected: readonly string[], viewer: string): strin
 }
 
 /** How the list may be ordered, as the display menu names each choice. */
-const SORT_LABELS: Record<InboxSort, string> = { ...DIMENSION_LABELS, newest: "Newest first" };
+const SORT_LABELS: Record<InboxSort, string> = {
+  ...DIMENSION_LABELS,
+  newest: "Newest first",
+  "priority-rank": "Priority rank",
+};
 
 /** How the list may be banded, as the display menu names each choice. */
 const GROUP_LABELS: Record<InboxGroupBy, string> = {
   ...DIMENSION_LABELS,
+  priority: "Priority level",
+  "priority-rank": "Priority",
   none: "None",
   "waiting-on": "Waiting on",
 };
@@ -1289,12 +1300,47 @@ function InboxBody({
   readonly onCompose: (opener?: HTMLElement) => void;
 }): ReactNode {
   const [addressRoute, goToRoute] = useInboxRoute();
+  const { pathname, search } = usePageAddress();
   const entryState = useNavigationState();
   const navigate = useAddressNavigate();
   const queryClient = useQueryClient();
-  const filter = filterOverride ?? addressRoute;
   const { columns, listWidth, phonePage, setListWidth, tightHead } = useInboxLayout(pane);
   const handset = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const whoAmI = useQuery(whoAmIQuery());
+  const viewer = whoAmI.data?.login;
+  const [rememberedView, rememberView] = useRememberedView();
+  const savedEntry = inboxEntryState(entryState);
+  const savedBy = savedEntry.inboxRememberedFor;
+  const oldView =
+    pathname === "/" &&
+    viewer !== undefined &&
+    ((savedBy !== undefined && savedBy !== viewer) ||
+      (savedEntry.inboxDefaultPickFor !== undefined && savedEntry.inboxDefaultPickFor !== viewer));
+  const explicitSearch = oldView ? inboxSignInAddress(pathname, search, entryState).slice(1) : search;
+  const route = oldView ? parseInboxSearch(explicitSearch) : addressRoute;
+  const addressWithView =
+    pathname === "/" ? withRemembered(route, rememberedView, explicitSearch) : route;
+  const filter = filterOverride ?? addressWithView;
+  const restoredPath =
+    filterOverride === undefined && (oldView || addressWithView !== route)
+      ? buildInboxPath(addressWithView)
+      : undefined;
+  const restoredFor = addressWithView !== route ? viewer : undefined;
+  useEffect(() => {
+    if (restoredPath === undefined) return;
+    const state = inboxEntryState(entryState);
+    delete state.inboxRememberedFor;
+    delete state.inboxRememberedFields;
+    if (oldView) {
+      delete state.inboxDefaultPick;
+      delete state.inboxDefaultPickFor;
+    }
+    if (restoredFor !== undefined) {
+      state.inboxRememberedFor = restoredFor;
+      state.inboxRememberedFields = changedInboxViewFields(explicitSearch, restoredPath.slice(1));
+    }
+    navigate(restoredPath, { state });
+  }, [entryState, explicitSearch, navigate, oldView, restoredFor, restoredPath]);
   const [phoneItemControlsHost, setPhoneItemControlsHost] = useState<HTMLSpanElement | null>(null);
   const phoneOverflow = useRef<SelectionOverflow | null>(null);
   /** The control of the phone's bars that holds the focus, noted by the document's `focusin`
@@ -1330,7 +1376,6 @@ function InboxBody({
   const phoneMore = useRef<PhoneMore | null>(null);
   // The Inbox's asks for the Assignee choice, with what Blocked on you counts beside them
   // (`useInboxAsks`).
-  const whoAmI = useQuery(whoAmIQuery());
   const { askCounts, inbox, ownAsks, waitingOn } = useInboxAsks(
     filter.assignees,
     whoAmI.data?.login
@@ -1391,10 +1436,7 @@ function InboxBody({
   // The credential requests the Inbox lists above its asks: the section, the Blocked on you
   // control and the empty state all read this one answer.
   const credentials = useCredentialRequests();
-  const viewer = whoAmI.data?.login;
-  // Who the list is for: what `?assignee=` carries, and the reader alone when it carries
-  // nothing. The address is the whole memory - a filter the reader can link, and nothing kept
-  // behind their back.
+  // The person reading is the default when neither the address nor saved view names an assignee.
   const selection = filter.assignees ?? (viewer === undefined ? [] : [viewer]);
   const sort = filter.sort ?? "newest";
   const groupBy = filter.group ?? "priority";
@@ -1419,7 +1461,7 @@ function InboxBody({
   // its first open and kept from then on: a reader who never filters costs no `/api/v1/users`.
   const [peopleWanted, setPeopleWanted] = useState(false);
   const people = useQuery({ ...usersQuery(), enabled: peopleWanted });
-  const changeFilter = (next: InboxRoute) => {
+  const changeFilter = (next: InboxRoute, remembered = false) => {
     if (onFilterChange) {
       onFilterChange(next);
     } else {
@@ -1428,8 +1470,26 @@ function InboxBody({
       // rule every address-backed filter here holds to (`lib/page-address.ts`). A rewrite that
       // keeps the row the address names keeps what its history entry says of it too: who picked
       // the row, and whether opening it pushed over the list (`pane-selection.ts`).
-      goToRoute(next, next.item === filter.item ? entryState : undefined);
+      const current = next.item === filter.item ? entryState : undefined;
+      const owner = remembered ? viewer : savedBy;
+      const fields = owner === savedBy ? (savedEntry.inboxRememberedFields ?? []) : [];
+      const changed = remembered
+        ? changedInboxViewFields(buildInboxPath(filter).slice(1), buildInboxPath(next).slice(1))
+        : [];
+      const state =
+        owner === undefined
+          ? current
+          : {
+              ...inboxEntryState(current),
+              inboxRememberedFor: owner,
+              inboxRememberedFields: [...new Set([...fields, ...changed])],
+            };
+      goToRoute(next, state);
     }
+  };
+  const changeView = (next: InboxRoute, saved: InboxNarrowing) => {
+    rememberView(saved);
+    changeFilter(next, true);
   };
   /** The Done control's press: into Done, or back to the Inbox from it. The row the address
    *  names is the other view's, so it goes, and so does a section switch Done draws none of,
@@ -1792,15 +1852,22 @@ function InboxBody({
   const narrowed = candidates.filter(
     (row) =>
       inAssigneeFilter(row, selection, viewer ?? "") &&
-      matchesInboxSearch(row, words) &&
       INBOX_FILTER_FIELDS.every((field) =>
         inFieldFilter(row, field, filters[field], viewer ?? "")
       ) &&
       inAnsweredByFilter(row, answeredByChosen)
   );
-  // Done keeps its own order, newest handled first (`doneRows`), and bands nothing: it is one
-  // list of what the reader has already dealt with.
-  const shown = done ? narrowed : sortRows(narrowed, sort, viewer ?? "");
+  const place = viewer === undefined ? undefined : Date.now();
+  const titles = sectionTitles(selection, viewer ?? "");
+  const { shown, bands, expanded } = useInboxTable(
+    narrowed,
+    sort,
+    groupBy,
+    place === undefined ? undefined : { now: place, titles, viewer: viewer ?? "" },
+    done,
+    words,
+    folded
+  );
   const byId = new Map(shown.map((row) => [rowId(row), row]));
   // What a press that names the list's own narrowing rather than ids carries: the read mark of
   // the list read the reader is looking at, and undefined where no such press may be made at
@@ -1822,18 +1889,6 @@ function InboxBody({
     filters,
     rows: shown,
   });
-  // Where each row sits, judged against the clock at render: a snoozed row rejoins its band on
-  // the first render after its moment passes. Computed here, with the selection, rather than
-  // after the early returns, because the bar's count and the bindings both read it.
-  const place = viewer === undefined ? undefined : Date.now();
-  // The bands as this list heads them: another person's question is not "Waiting on you".
-  const titles = sectionTitles(selection, viewer ?? "");
-  const bands =
-    place === undefined
-      ? []
-      : done
-        ? [{ key: ALL_GROUP_KEY, label: undefined, rows: shown }]
-        : group(shown, groupBy, { now: place, titles, viewer: viewer ?? "" });
   // A row in a band the reader has not opened is not on the page: the band renders its heading
   // and count and none of its rows, so there is no checkbox to untick, and the reader may well
   // have set that row's own moment since marking it - a pick that wrote it would overwrite what
@@ -1842,7 +1897,7 @@ function InboxBody({
   const drawnIn = (bandKey: string, rows: readonly InboxListRow[]): readonly InboxListRow[] => {
     // Selection includes every loaded Done row, even those outside the drawn window.
     if (done) return rows;
-    if (folded.has(bandKey)) {
+    if (!expanded(bandKey)) {
       return rows.filter((row) => row.kind === "ask" && snoozing.has(row.ask.id));
     }
     return rows.slice(0, (pages.get(bandKey) ?? 1) * GROUP_PAGE);
@@ -2088,9 +2143,10 @@ function InboxBody({
           (row.kind === "thread"
             ? threadReplyWritten(queryClient, row.thread)
             : askReplyWritten(row.answered.id)))),
-    rowsReady: !threadRowsPending,
+    rowsReady: restoredPath === undefined && !threadRowsPending,
     snoozeRefused,
     snoozing,
+    viewer,
   });
   const ownSend = useInboxOwnSend({
     inInbox,
@@ -2208,7 +2264,7 @@ function InboxBody({
   /** What Done hands the answered asks it draws (`DoneViewContext`); nothing outside Done. */
   const doneView = useDoneView(
     done,
-    { changeEnded, changeOpened, changeOwed, changing, marks: threads.marks },
+    { changeEnded, changeOpened, changeOwed, changing },
     { changeAnswer, keepPlace }
   );
   /** The Done control `selector` names on the row the keys act on: the row the column or the
@@ -3975,22 +4031,30 @@ function InboxBody({
     else {
       navigate(buildInboxPath(next), {
         replace: false,
-        state:
-          inboxEntryState(entryState).inboxDefaultPick === true
-            ? { inboxDefaultPick: true }
-            : undefined,
+        state: {
+          inboxDefaultPick: savedEntry.inboxDefaultPick,
+          inboxDefaultPickFor: savedEntry.inboxDefaultPickFor,
+          inboxRememberedFor: next.assignees === undefined ? undefined : savedBy,
+          inboxRememberedFields: savedEntry.inboxRememberedFields,
+        },
       });
     }
   };
 
   const chooseField = (field: InboxFilterField, chosen: readonly string[]) => {
-    const next: InboxFilters = { ...filters };
-    if (chosen.length === 0) delete next[field];
-    else next[field] = chosen;
-    changeFilter({ ...filter, filters: Object.keys(next).length === 0 ? undefined : next });
+    const filtersFor = (source: InboxFilters | undefined): InboxFilters | undefined => {
+      const next = { ...source };
+      if (chosen.length === 0) delete next[field];
+      else next[field] = chosen;
+      return Object.keys(next).length === 0 ? undefined : next;
+    };
+    changeView(
+      { ...filter, filters: filtersFor(filters) },
+      { filters: filtersFor(rememberedView.filters) }
+    );
   };
-  const chooseAssignees = (next: readonly string[] | undefined) =>
-    changeFilter({ ...filter, assignees: next });
+  const chooseAssignees = (assignees: readonly string[] | undefined) =>
+    changeView({ ...filter, assignees }, { assignees });
   /** Done's **Answered by**, in the vocabulary's own order, and absent once nothing is chosen. */
   const chooseAnsweredBy = (next: readonly string[]) => {
     const chosen = INBOX_ANSWERED_BY.filter((word) => next.includes(word));
@@ -4162,13 +4226,18 @@ function InboxBody({
     filterCount === 0
       ? undefined
       : () =>
-          changeFilter({
-            ...filter,
-            agent: undefined,
-            answeredBy: undefined,
-            assignees: undefined,
-            filters: undefined,
-          });
+          changeView(
+            {
+              ...filter,
+              agent: undefined,
+              answeredBy: undefined,
+              assignees: undefined,
+              filters: undefined,
+              group: filter.group ?? (rememberedView.group === undefined ? undefined : groupBy),
+              sort: filter.sort ?? (rememberedView.sort === undefined ? undefined : sort),
+            },
+            { assignees: undefined, filters: undefined }
+          );
 
   // The switch's Blocked on you: the asks waiting on the reader plus the credential requests they
   // may decide, with the oldest one's age in its accessible name and its tooltip. Choosing it
@@ -4207,7 +4276,15 @@ function InboxBody({
                     q: undefined,
                     section: "needs-you",
                   }
-                : { ...filter, section: undefined }
+                : {
+                    ...filter,
+                    assignees: filter.assignees ?? rememberedView.assignees,
+                    filters: filter.filters ?? rememberedView.filters,
+                    section: undefined,
+                  },
+              !chosen &&
+                ((filter.assignees === undefined && rememberedView.assignees !== undefined) ||
+                  (filter.filters === undefined && rememberedView.filters !== undefined))
             );
           },
           parts: [
@@ -4258,7 +4335,13 @@ function InboxBody({
         label: "Sort by",
         onChange: (next) => {
           const picked = pick(INBOX_SORTS, next);
-          if (picked !== undefined) changeFilter({ ...filter, sort: picked });
+          if (picked !== undefined) {
+            const ungroup = picked === "priority-rank" && groupBy === "priority";
+            changeView(
+              { ...filter, sort: picked === "newest" ? undefined : picked, group: ungroup ? "none" : filter.group },
+              ungroup ? { sort: picked, group: "none" } : { sort: picked }
+            );
+          }
         },
         options: menuOptions(INBOX_SORTS, SORT_LABELS),
         value: sort,
@@ -4268,7 +4351,12 @@ function InboxBody({
         label: "Group by",
         onChange: (next) => {
           const picked = pick(INBOX_GROUP_BYS, next);
-          if (picked !== undefined) changeFilter({ ...filter, group: picked });
+          if (picked !== undefined) {
+            changeView(
+              { ...filter, group: picked === "priority" && sort !== "priority-rank" ? undefined : picked },
+              { group: picked }
+            );
+          }
         },
         options: menuOptions(INBOX_GROUP_BYS, GROUP_LABELS),
         value: groupBy,
@@ -4569,13 +4657,6 @@ function InboxBody({
       {threads.dismissedError === undefined ? null : (
         <p className={`text-sm ${dangerText}`} data-done-dismissed-failed="" role="alert">
           {DONE_WORDS.dismissedFailed} {threads.dismissedError.message}
-        </p>
-      )}
-      {/* A refused read of the Agree marks holds every Agree it leaves unknown
-          (`DoneMarks.known`), and this line says why. */}
-      {threads.marks.error === undefined ? null : (
-        <p className={`text-sm ${dangerText}`} data-done-marks-failed="" role="alert">
-          {DONE_WORDS.marksFailed} {threads.marks.error.message}
         </p>
       )}
       {dismissWrite.kept === undefined ? null : (
@@ -5062,15 +5143,15 @@ function InboxBody({
           <ul className={mode === "cards" ? "space-y-3" : undefined}>
             {drawn.flatMap(({ band, rows: visible }, index) =>
               groupItems({
-                folded: folded.has(band.key),
+                folded: !expanded(band.key),
                 group:
-                  phonePage && handset && index === 0 && !folded.has(band.key)
+                  phonePage && handset && index === 0 && expanded(band.key)
                     ? { ...band, label: undefined }
                     : band,
-                held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
+                held: expanded(band.key) ? band.rows.length - visible.length : 0,
                 onShowMore: showMore,
                 onToggleFold: (key) => {
-                  if (folded.has(key)) {
+                  if (!expanded(key)) {
                     const drawnNow = new Set(visible.map((row) => rowId(row)));
                     unfolding.current = new Set(
                       band.rows.map((row) => rowId(row)).filter((id) => !drawnNow.has(id))

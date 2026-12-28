@@ -22,7 +22,6 @@ import type {
   AskRead,
   Comment,
   DisplayTree,
-  MyAgreementsResponse,
   MyAnswerRow,
   MyAnswersResponse,
   MyRepliesResponse,
@@ -83,24 +82,15 @@ function dismissedPage(rows: readonly MyReplyRow[]): MyRepliesResponse {
   };
 }
 
-const NO_MARKS: MyAgreementsResponse = { limit: 200, offset: 0, rows: [], total: 0 };
-
 function doneReads({
   answers,
   dismissed = [],
-  marks = NO_MARKS,
 }: {
   answers: () => Promise<MyAnswersResponse> | MyAnswersResponse;
   dismissed?: readonly MyReplyRow[];
-  marks?: MyAgreementsResponse | Error;
 }) {
   restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage(dismissed)));
-  restores.push(
-    marks instanceof Error
-      ? spyOn(api, "listMyAgreements").mockRejectedValue(marks)
-      : spyOn(api, "listMyAgreements").mockResolvedValue(marks)
-  );
   restores.push(mockIssueReads());
   const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => answers());
   restores.push(listMyAnswers);
@@ -277,7 +267,7 @@ test("Answered by keeps the answers an agent made through the reader's approve t
     ] as const) {
       const { unmount } = renderInbox(`/?show=done&answered_by=${answerer}`);
       try {
-        await waitFor(() => expect(rowIds()).toEqual(ids));
+        await waitFor(() => expect(rowIds()).toEqual([...ids]));
         await expectAnsweredBy(choice);
       } finally {
         unmount();
@@ -709,6 +699,8 @@ test("the record draws each answer's chosen options from their trees, its text, 
     answers: () =>
       answersPage([
         answerEntry({
+          agreement: { agreed_at: "2026-10-08T04:00:00Z", change: null, through_token: null },
+          through_token: throughToken(["approve"]),
           answer: {
             ...SHIP_ANSWER,
             selected: ["**Ship** it", "*hold* it"],
@@ -721,20 +713,6 @@ test("the record draws each answer's chosen options from their trees, its text, 
           event_id: 101,
         }),
       ]),
-    marks: {
-      limit: 200,
-      offset: 0,
-      rows: [
-        {
-          agreed_at: "2026-10-08T04:00:00Z",
-          answer_at: SHIP_ANSWER.at,
-          answer_event_id: 101,
-          ask_id: "ask-1",
-          current: true,
-        },
-      ],
-      total: 1,
-    },
   });
   restores.push(
     spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
@@ -791,36 +769,26 @@ test("a mark made through a personal token draws no Agreed and leaves Agree unpr
   doneReads({
     answers: () =>
       answersPage([
-        answerEntry({ event_id: 101 }),
         answerEntry({
+          event_id: 101,
+          agreement: {
+            agreed_at: "2026-10-08T04:00:00Z",
+            change: null,
+            through_token: { session: "session-agent", token_name: "ship-bot" },
+          },
+        }),
+        answerEntry({
+          agreement: {
+            agreed_at: "2026-10-08T02:30:00Z",
+            change: { answer_event_id: 101, at: SHIP_ANSWER.at, by: { kind: "user", id: "alice" } },
+            through_token: null,
+          },
           answer: { ...SHIP_ANSWER, at: earlier, selected: ["Hold"] },
           at: earlier,
           current: false,
           event_id: 100,
         }),
       ]),
-    marks: {
-      limit: 200,
-      offset: 0,
-      rows: [
-        {
-          agreed_at: "2026-10-08T04:00:00Z",
-          answer_at: SHIP_ANSWER.at,
-          answer_event_id: 101,
-          ask_id: "ask-1",
-          current: true,
-          through_token: { session: "session-agent", token_name: "ship-bot" },
-        },
-        {
-          agreed_at: "2026-10-08T02:30:00Z",
-          answer_at: earlier,
-          answer_event_id: 100,
-          ask_id: "ask-1",
-          current: false,
-        },
-      ],
-      total: 2,
-    },
   });
   restores.push(
     spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(SHIP_ANSWER), [SHIP_ANSWER]))
@@ -848,7 +816,9 @@ test("a mark made through a personal token draws no Agreed and leaves Agree unpr
   }
 });
 
-test.each<[string, Partial<NonNullable<MyAnswerRow["reply"]>>, (text: string) => void]>([
+type ReplyBody = Omit<Extract<MyAnswerRow, { kind: "reply" }>["reply"], "id">;
+
+test.each<[string, ReplyBody, (text: string) => void]>([
   [
     "a link in a reply is a link the reader can follow",
     { body: "See [the palette](https://example.com/palette)." },
@@ -890,7 +860,7 @@ test.each<[string, Partial<NonNullable<MyAnswerRow["reply"]>>, (text: string) =>
           owner: { document: { name: "Design notes", project: "CORE", slug: "design-notes" } },
           question: "Which colour?",
           ref: "/projects/CORE/documents/design-notes?ask=ask-2",
-          reply: { id: "comment-1", ...reply } as NonNullable<MyAnswerRow["reply"]>,
+          reply: { id: "comment-1", ...reply },
         }),
       ]),
   });
@@ -953,7 +923,14 @@ test("Show more reads the next page of answers and draws it", async () => {
     offset === 0
       ? answersPage(firstPage, 51, 0)
       : answersPage(
-          [answerEntry({ ask_id: "ask-last", at: "2026-10-07T00:00:00Z", event_id: 2000 })],
+          [
+            answerEntry({
+              agreement: { agreed_at: "2026-10-07T01:00:00Z", change: null, through_token: null },
+              ask_id: "ask-last",
+              at: "2026-10-07T00:00:00Z",
+              event_id: 2000,
+            }),
+          ],
           51,
           50
         )
@@ -978,6 +955,10 @@ test("Show more reads the next page of answers and draws it", async () => {
     await waitFor(() => expect(rowIds()).toContain("ask-last"));
     expect(listMyAnswers).toHaveBeenLastCalledWith({ limit: 50, offset: 50 });
     expect(shortRow("ask-last")).toHaveAttribute("aria-setsize", "51");
+    expect(shortRow("ask-last").querySelector("[data-done-agree]")).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
     expect(rowIds().length).toBeLessThan(51);
     expect(document.querySelector('[data-inbox-show-more="done"]')).toBeNull();
   } finally {
@@ -1000,27 +981,20 @@ test("Done with nothing in it says what comes here", async () => {
   }
 });
 
-test("a refused read of the Agree marks holds each Agree and says the read failed", async () => {
-  const user = userEvent.setup();
+test("a refused answers read reports the failure and leaves dismissed threads available", async () => {
   doneReads({
-    answers: () => answersPage([answerEntry({ event_id: 101 })]),
-    marks: new Error("Dispatch is down"),
+    answers: async () => {
+      throw new Error("Dispatch is down");
+    },
+    dismissed: [replyRow("c1", { dismissed_at: "2026-10-08T03:00:00Z" })],
   });
-  const agreements = answerAgreements();
   const { unmount } = renderInbox("/?show=done");
   try {
-    await waitFor(() => expect(rowIds()).toEqual(["ask-1"]));
-    const failed = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>("[data-done-marks-failed]");
-      if (found === null) throw new Error("no line for the refused marks read");
-      return found;
-    });
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c1"]));
+    const failed = document.querySelector("[data-done-answers-failed]");
     expect(failed).toHaveAttribute("role", "alert");
-    expect(failed.textContent).toBe("Could not load your Agree marks: Dispatch is down");
-    const agree = within(row("ask-1")).getByRole("button", { name: "Agree" });
-    expect(agree).toHaveAttribute("aria-disabled", "true");
-    await user.click(agree);
-    expect(agreements).not.toHaveBeenCalled();
+    expect(failed?.textContent).toContain("Dispatch is down");
+    expect(document.querySelector("[data-done-agree]")).toBeNull();
   } finally {
     unmount();
   }
@@ -1374,7 +1348,6 @@ function answeredWithDismissedThread({ around = false }: { around?: boolean } = 
       dismissedPage(asked.state === "dismissed" ? dismissed : [])
     )
   );
-  restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
   restores.push(mockIssueReads());
   restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(answersPage(answers)));
   restores.push(
@@ -1844,7 +1817,6 @@ function disappearingAnsweredRow(withThread = false) {
   restores.push(
     spyOn(api, "listMyReplies").mockImplementation(async () => dismissedPage(dismissed))
   );
-  restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
   restores.push(mockIssueReads());
   restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
   restores.push(
@@ -1968,7 +1940,6 @@ test.each([
         dismissedPage(asked.state === "dismissed" ? dismissed : [])
       )
     );
-    restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
     restores.push(mockIssueReads());
     restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
     restores.push(
@@ -2066,7 +2037,6 @@ test.each([
     let answers = [answerEntry()];
     restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
     restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage([])));
-    restores.push(spyOn(api, "listMyAgreements").mockResolvedValue(NO_MARKS));
     restores.push(mockIssueReads());
     restores.push(spyOn(api, "listMyAnswers").mockImplementation(async () => answersPage(answers)));
     restores.push(

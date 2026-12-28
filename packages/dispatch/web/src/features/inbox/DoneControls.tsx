@@ -3,8 +3,8 @@ import { createContext, type ReactNode, useContext, useLayoutEffect, useMemo, us
 
 import { agreementRequest } from "../../api/client";
 import type { Result } from "../../api/paths";
-import { myAgreementsKey } from "../../api/queries";
-import type { MyAnswerRow, MyAnswerToken } from "../../api/types";
+import { myAnswersQuery } from "../../api/queries";
+import type { MyAnswerToken } from "../../api/types";
 import { controlPadding } from "../../components/control-names";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -21,14 +21,15 @@ import { AgentName } from "../refs/AgentName";
 import { refusedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   answeredThroughApproveToken,
+  type DoneAnswer,
   handledWord,
   newestAnswer,
+  personalAgreement,
   REQUEST_CHANGES,
   unchangeableReason,
 } from "./done";
 import { DONE_WORDS } from "./done-words";
 import type { AnsweredAsk } from "./list-row";
-import type { DoneMarks } from "./useInboxThreadRows";
 
 const ACT_CONTROL = `shrink-0 rounded-lg border text-sm font-medium ${controlPadding.compact} ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
 
@@ -37,7 +38,6 @@ const DONE_CARD_SELECTOR = "[data-done-card]";
 export const DONE_CHANGE_SELECTOR = `[data-done-change], ${DONE_CARD_SELECTOR} ${ASK_CHANGE_ANSWER_SELECTOR}`;
 
 export interface DoneView {
-  readonly marks: DoneMarks;
   readonly changeAnswer: (answered: AnsweredAsk, pressed: HTMLElement) => void;
   readonly changing:
     | {
@@ -57,14 +57,14 @@ export const DoneViewContext = createContext<DoneView | undefined>(undefined);
 
 export function useDoneView(
   done: boolean,
-  state: Pick<DoneView, "changeEnded" | "changeOpened" | "changeOwed" | "changing" | "marks">,
+  state: Pick<DoneView, "changeEnded" | "changeOpened" | "changeOwed" | "changing">,
   presses: Pick<DoneView, "changeAnswer" | "keepPlace">
 ): DoneView | undefined {
   const latest = useRef(presses);
   useLayoutEffect(() => {
     latest.current = presses;
   });
-  const { changeEnded, changeOpened, changeOwed, changing, marks } = state;
+  const { changeEnded, changeOpened, changeOwed, changing } = state;
   return useMemo<DoneView | undefined>(
     () =>
       done
@@ -75,10 +75,9 @@ export function useDoneView(
             changeOwed,
             changing,
             keepPlace: (answered) => latest.current.keepPlace(answered),
-            marks,
           }
         : undefined,
-    [changeEnded, changeOpened, changeOwed, changing, done, marks]
+    [changeEnded, changeOpened, changeOwed, changing, done]
   );
 }
 
@@ -103,20 +102,19 @@ interface AgreePress {
   readonly eventId: number;
 }
 
-function AgreeControl({ answer }: { answer: MyAnswerRow & { event_id: number } }): ReactNode {
-  const view = useContext(DoneViewContext);
+function AgreeControl({ answer }: { answer: DoneAnswer }): ReactNode {
   const queryClient = useQueryClient();
   const write = useKeyedWrite<Result<"/api/v1/asks/{id}/agreement", "put">, AgreePress>({
     inline: true,
     label: (press) => (press.agreed ? "Answer agreed" : "Agree taken off"),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: myAgreementsKey }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: myAnswersQuery().queryKey }),
     request: (press) =>
       agreementRequest(press.askId, { agreed: press.agreed, answer_event_id: press.eventId }),
     target: (press) => `agreement:${press.askId}`,
   });
-  const stood = view?.marks.byEvent.get(answer.event_id)?.current === true;
+  const stood = personalAgreement(answer) !== null;
   const agreed = write.isPending && write.variables !== undefined ? write.variables.agreed : stood;
-  const press = heldPress(write.isPending || view?.marks.known === false, () =>
+  const press = heldPress(write.isPending || answer.agreement === undefined, () =>
     write.mutate({ agreed: !agreed, askId: answer.ask_id, eventId: answer.event_id })
   );
   return (
@@ -181,14 +179,14 @@ export function DoneActLine({
   return (
     <div className={`flex flex-wrap items-center gap-2 ${className}`} data-done-act-line="">
       {answer.current && eventId !== undefined ? (
-        <AgreeControl answer={{ ...answer, event_id: eventId }} />
+        <AgreeControl answer={answer} />
       ) : null}
       {changeSlot}
     </div>
   );
 }
 
-export function throughTokenWords(answer: MyAnswerRow): string {
+export function throughTokenWords(answer: DoneAnswer): string {
   if (answer.ask_kind !== "approval") return DONE_WORDS.forYou.answered;
   return (answer.answer?.selected ?? []).includes(REQUEST_CHANGES)
     ? DONE_WORDS.forYou.changes
@@ -207,7 +205,7 @@ export function TokenAgent({ token }: { token: MyAnswerToken }): ReactNode {
 export function DoneActWords({ answered }: { answered: AnsweredAsk }): ReactNode {
   const answer = newestAnswer(answered.entries);
   const token = answer?.through_token;
-  if (answer === undefined || token === undefined || !answeredThroughApproveToken(answer)) {
+  if (answer === undefined || token == null || !answeredThroughApproveToken(answer)) {
     return (
       <span className={`shrink-0 text-sm ${textSecondaryOnCanvas}`} data-done-handled="">
         {handledWord(answered)}

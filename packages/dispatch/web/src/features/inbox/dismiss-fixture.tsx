@@ -40,9 +40,6 @@ export function seedInbox(
   restores.push(spyOn(api, "getCredentialPending").mockResolvedValue({ pending: [] }));
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(threadsRead(rows)));
   restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(answers));
-  restores.push(
-    spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 })
-  );
   restores.push(spyOn(api, "getMyAgentState").mockResolvedValue({}));
   restores.push(
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails)

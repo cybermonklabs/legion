@@ -1,4 +1,4 @@
-import type { MeInbox, MeInboxCounts } from "@legion/contracts/dispatch-api-v2";
+import type { MeInbox, MeInboxCounts, MeInboxPriorityRank } from "@legion/contracts/dispatch-api-v2";
 
 import type { MyInboxRead } from "../../api/client";
 import type { InboxRow, MyRepliesResponse, MyReplyRow } from "../../api/types";
@@ -8,10 +8,16 @@ export const INBOX_WAITING_ON_ME = "me";
 
 export const INBOX_WAITING_ON_ANYONE = "anyone";
 
+function withRank<T>(row: T, priority_rank: MeInboxPriorityRank | null | undefined) {
+  return priority_rank ? { ...row, priority_rank } : row;
+}
+
 export function inboxAsksOf(answer: MeInbox): InboxRow[] {
   const asks: InboxRow[] = [];
   for (const entry of answer.items ?? []) {
-    if (entry.kind === "ask" && entry.ask != null) asks.push(entry.ask as unknown as InboxRow);
+    if (entry.kind !== "ask" || entry.ask == null) continue;
+    const ask = entry.ask as unknown as InboxRow;
+    asks.push(withRank(ask, entry.priority_rank));
   }
   return asks;
 }
@@ -25,7 +31,8 @@ export function inboxThreadsOf({ answer, asOf }: MyInboxRead): MyRepliesResponse
   const rows: MyReplyRow[] = [];
   for (const entry of answer.items ?? []) {
     if (entry.kind === "thread" && entry.thread != null) {
-      rows.push(entry.thread as unknown as MyReplyRow);
+      const thread = entry.thread as unknown as MyReplyRow;
+      rows.push(withRank(thread, entry.priority_rank));
     }
   }
   return {

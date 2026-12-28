@@ -1,5 +1,6 @@
 import type { InboxThreadKind } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import type { MeInboxPriorityRank } from "@legion/contracts/dispatch-api-v2";
 
 import type {
   ApprovalGateLine,
@@ -26,10 +27,12 @@ export interface AnsweredAsk {
   readonly thread: MyReplyRow | undefined;
 }
 
+type Ranked = { readonly priority_rank?: MeInboxPriorityRank };
+
 export type InboxListRow =
   | { kind: "answered"; answered: AnsweredAsk }
-  | { kind: "ask"; ask: InboxRow }
-  | { kind: "thread"; thread: MyReplyRow };
+  | { kind: "ask"; ask: InboxRow & Ranked }
+  | { kind: "thread"; thread: MyReplyRow & Ranked };
 
 function threadRowId(thread: MyReplyRow): string {
   return `${threadKind(thread)}:${thread.thread_id}`;
@@ -111,7 +114,7 @@ export function rowAssignee(row: InboxListRow, viewer: string): string | null {
 
 export function answeredWaitingOn(answered: AnsweredAsk): string | null {
   const person = answered.entries[0].waiting_on_person;
-  return person === undefined || person === "" ? null : person;
+  return person === "" ? null : person;
 }
 
 export function rowType(row: InboxListRow): InboxThreadType {
