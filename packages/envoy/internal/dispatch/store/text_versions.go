@@ -12,108 +12,30 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// textVersionsTimeLayout is how a time is written into the relation's SQL and into
-// TextVersionsNotReachedError: in UTC, to the microsecond Postgres stores a timestamptz at.
 const textVersionsTimeLayout = "2006-01-02T15:04:05.000000Z"
 
 func textVersionsTime(t time.Time) string {
 	return t.UTC().Truncate(time.Microsecond).Format(textVersionsTimeLayout)
 }
 
-// TextVersions is the keyword table at one time: each item's version of its searchable text that
-// held at Cut (migration 20261120021308, search_text_versions). TextVersionsAt hands it out only
-// for a cut the keyword table's fill has reached, so every version that held then is a row.
 type TextVersions struct {
 	Cut time.Time
 }
 
-// TextVersionsRules is the version of the fill's event rules that the relation needs
-// (textversions' RulesVersion): version 2 reads the edit of an issue message and the delete of a
-// comment or a message, which version 1 passed. A cursor row that an earlier version wrote lacks
-// the rows of those events below its cursor until the fill reads them again, and only that read
-// raises the row's rules, so no time is reached while the cursor row records an earlier version.
 const TextVersionsRules = 2
 
-// TextVersionParts is the formula of the whole vector of an issue version that
-// search_text_versions_spec marks 'version' (migration 20261202072449), as SQL in two parts that
-// Whole joins: Head, the key and the title at weight A with their positions, ts_filter of the
-// vector the row stores, which a narrowed row keeps too; and Spec, the spec version's
-// artifact_versions.search at weight C. The relation answers Whole as such a version's search
-// (TextVersions.SQL); textversions' pass narrows a row only where the vector it stores equals
-// Whole byte for byte, and its restore writes Whole back. All three are made from this one text,
-// so the restore writes back exactly the vector the relation answers and the pass proved equal to
-// the one it replaced.
 type TextVersionParts struct {
 	Head, Spec string
 }
 
-// TextVersionPartsOf is the parts of the whole vector of an issue version whose row's stored
-// vector is the SQL expression stored and whose spec version's artifact_versions.search is the
-// expression spec.
 func TextVersionPartsOf(stored, spec string) TextVersionParts {
 	return TextVersionParts{Head: "ts_filter(" + stored + ", '{a}')", Spec: "setweight(" + spec + ", 'C')"}
 }
 
-// Whole is the whole vector the parts make, Head || Spec: the spec's positions follow the head's.
 func (p TextVersionParts) Whole() string {
 	return p.Head + " || " + p.Spec
 }
 
-// SQL is the relation as one parenthesised select, for a statement to join as `from <SQL> v`
-// and match, filter, rank, page and cut snippets in itself, as the present search's arms do over
-// the items' own tables. Its columns, in this order, are a contract its readers build on
-// (TestTheKeywordRelationAnswersTheContractColumns): kind text, id text, issue_key text,
-// project_key text, event_id bigint, event_seq integer, started_at timestamptz, body text,
-// spec_artifact_id uuid, spec_version integer, search tsvector, deleted_at timestamptz and
-// match_search tsvector.
-//
-// search is the version's whole vector, which a reader ranks and rechecks a match on, and
-// match_search the vector the row stores, which the table's GIN index holds, so a reader that
-// matches through the index names match_search (migration 20261202072449). They differ only for
-// an issue version that search_text_versions_spec marks 'version': the keyword fill writes every
-// issue version whole and marks none, and its background pass narrows an issue version that a
-// later version of the same issue has replaced, storing ts_filter(whole, '{a}') ||
-// strip(av.search), where av is the spec version's row of artifact_versions the version names
-// by spec_artifact_id and spec_version, and marking it 'version' where the whole vector
-// recomposes from that. For such a row search is ts_filter(search, '{a}') || setweight(av.search,
-// 'C') (TextVersionParts), which the pass proved equal to the whole vector it replaced, and the
-// stored vector where no av.search is found; for every other row it is the stored vector. The
-// stored vector holds the same lexemes as the whole one, so it answers a query's words alone, the
-// query's querytree with each phrase operator made & (lexemes, & and |), as the whole one does: a
-// search at a past time matches match_search by the words alone through the index
-// (api.searchAsOfQueryWords) and keeps and ranks the rows whose search matches the query, unless
-// its querytree is T, which it tests on search with no index read. The mark and av.search are
-// each read by a unique key in the select list, as deleted_at is, so a statement that never reads
-// search reads neither, and one that reads it for only some rows (those the index matched, say)
-// reads them for those rows alone. The mark, its row and the vector it names are read in one
-// statement's snapshot, and the pass writes a narrowed row and its mark in one statement, so a
-// read sees a row whole and unmarked or narrowed and marked.
-//
-// A mark counts only while its fill_token is the token of the fill's cursor row
-// (search_text_versions_fill.token), which the statement reads once, an uncorrelated scalar
-// subquery inside the mark's read. Each new cursor row takes a new token from its column's
-// default, the one a reset of the log writes again included, and the pass writes the token of the
-// cursor row it locked into each mark. A fill of a build before migration 20261202072449 knows no
-// mark: where it finds the log reset it empties the keyword table and writes the cursor row again,
-// and leaves the marks, each keyed by a row of the table it emptied; the table it fills again may
-// hold a whole row under such a key that does not recompose from its spec version. Such a mark
-// carries the old token, so the relation reads its row as an unmarked one, its stored vector as
-// search.
-//
-// deleted_at is the post's own delete mark as it stands now (comments.deleted_at for a comment,
-// messages.deleted_at for a message), on every version of a deleted post whatever the cut, and
-// null on every version of a post that stands and of an issue or an ask: no read gives a deleted
-// post's words (R3 of dispatch://INFRA-1523), the words it held before its delete included, so a
-// reader leaves out or marks each version that carries it, as the present search stamps a
-// deleted post's hit. It is read by the post's primary key, only for a row the reader takes, and
-// an id that is no uuid, which names no post, answers null rather than failing the cast.
-//
-// A version holds at the cut when it started at or before the cut and no later version of the
-// same item, in its owner's seq order, started at or before the cut; so an item has at most one
-// version at any time, and none before its first version started. The cut is written into the
-// text as a literal, cut to the microsecond in UTC, from the time value alone and never from text
-// a request carried. Its tables are named with their schema, so a common table expression of the
-// statement that joins it cannot stand in for them.
 func (v TextVersions) SQL() string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
 	whole := TextVersionPartsOf("v.search", `(select `+versions.SearchOf("a")+` from public.artifact_versions a
@@ -164,21 +86,6 @@ func scanTextVersionsCursor(row pgx.Row) (cursor int64, reach *time.Time, found 
 	return cursor, reach, true, nil
 }
 
-// TextVersionsAt answers the keyword table at cut, or *TextVersionsNotReachedError when the fill
-// has not reached cut, so a search at a past time never reads a table that lacks a version that
-// held then. The cut is judged as SQL writes it, cut to the microsecond.
-//
-// With no cursor row the fill has reached no time, and the error says so (Reached false); so too
-// while the row records rules earlier than TextVersionsRules, until the fill has read again the
-// events those rules passed. A cut at or before the stored reach is answered from that row alone.
-// A cut past it has the reach computed again (TextVersionsReach), so a database whose fill is
-// caught up and quiet is not refused a cut it has reached merely because no batch has stored a
-// later reach since; the cut is answered when it is at or before the greater of the two, and
-// refused naming that reach otherwise.
-//
-// Its statements decide whether a cut can be answered, so they read the present tables and never
-// the database as it stood at a past time: the fill's row, public.events, pg_stat_activity and
-// pg_locks, each table of Dispatch's named with its schema.
 func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time) (TextVersions, error) {
 	at := cut.Truncate(time.Microsecond)
 	_, stored, found, err := scanTextVersionsCursor(s.Pool.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules))
@@ -201,15 +108,6 @@ func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time) (TextVersions
 	return TextVersions{}, &TextVersionsNotReachedError{Cut: cut, Reach: reach, Reached: reached}
 }
 
-// TextVersionsReach answers how far the keyword table's fill has reached: the latest time at or
-// before which every event, one a transaction still open will commit included, has its rows.
-// reached is false while the fill has written no cursor row, while that row records rules earlier
-// than TextVersionsRules, and while it has stored no reach and none can be computed now.
-//
-// It reads the cursor row and computes the reach again (ComputeTextVersionsReach), with the
-// store's TextVersionsReachMargin, in one read-only READ COMMITTED transaction, and answers the
-// greater of the stored reach and the computed one, so the reach it answers is never earlier than
-// the one the fill stored.
 func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached bool, err error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -239,24 +137,6 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 
 const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)`
 
-// textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
-// event, the oldest start of a transaction whose start it can read, and whether one is in a
-// transaction whose start it cannot read.
-//
-// A backend can write an event when its login is a superuser, or is a member of a role with
-// INSERT on public.events (its login included: SET ROLE works for a member whatever INHERIT
-// says, which has_table_privilege on the login alone misses for a NOINHERIT member), or when its
-// usesysid names a role this query cannot resolve. Only client backends are read: those
-// Postgres shows as such, and, to a role without pg_read_all_stats, another role's backend, which
-// Postgres shows with backend_type, state and xact_start null and usesysid shown. A row with
-// usesysid null too is no client (only client backends, WAL senders and background workers record
-// a user, and a client of another role shows its role), so it counts in neither answer.
-//
-// The second answer reads a hidden transaction start: a backend in a
-// transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
-// and is not idle is in a transaction whose start this role cannot read; an idle one that holds it
-// began its transaction after pg_stat_activity was read, which is later than the T0 read before.
-// state is compared with `is distinct from`, since a hidden row's state is null.
 const textVersionsOpenWritersQuery = `
 with inserters as materialized (
        select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', 'INSERT')),
@@ -274,19 +154,12 @@ select min(a.xact_start) filter (where a.backend_type = 'client backend'),
             else exists (select from inserters r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))
        end`
 
-// textVersionsFillWindow bounds the number of unwritten events above the cursor for which the
-// reach is computed. A larger backlog keeps the stored reach until the fill catches up.
 const textVersionsFillWindow = 5000
 
 const textVersionsStartQuery = `select clock_timestamp(), current_setting('transaction_isolation'),
        coalesce((select max(id) from public.events), 0) >= $1
        and not exists (select 1 from public.events where id > $1 order by id offset $2 limit 1)`
 
-// textVersionsUnwrittenQuery answers whether at most textVersionsFillWindow rows stand above
-// the cursor, with the cursor at or below the newest id, and their oldest created_at.
-// The ordered limit bounds the primary-key read to the window plus one row even when ids jump,
-// and fences the aggregate from a min(created_at) plan over events_created_at.
-// TestTextVersionsUnwrittenQueryReadsEventsThroughItsPrimaryKey holds both custom and generic plans.
 const textVersionsUnwrittenQuery = `
 select n.near, case when n.near then n.oldest end
   from (select coalesce((select max(id) from public.events), 0) >= $1
@@ -294,9 +167,6 @@ select n.near, case when n.near then n.oldest end
           from (select e.created_at from public.events e
                  where e.id > $1 order by e.id limit $2 + 1) w) n`
 
-// textVersionsReachMargin is the margin the keyword table's reach stays before T0
-// (ComputeTextVersionsReach): 1 s, which covers the moment between a transaction's start and its
-// report of xact_start. A margin of zero, which every serving process passes, is this one.
 const textVersionsReachMargin = time.Second
 
 // ComputeTextVersionsReach computes the keyword table's reach for a fill whose cursor is cursor,
@@ -338,8 +208,6 @@ func ComputeTextVersionsReach(ctx context.Context, tx pgx.Tx, cursor int64, marg
 	if err := tx.QueryRow(ctx, textVersionsStartQuery, cursor, textVersionsFillWindow).Scan(&t0, &isolation, &near); err != nil {
 		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: read the time and the newest event: %w", err)
 	}
-	// Under a snapshot taken once per transaction, step 3 would read the events as they stood
-	// before step 2, and miss one committed between the two.
 	if isolation != "read committed" {
 		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: the transaction's isolation is %s, not read committed", isolation)
 	}
