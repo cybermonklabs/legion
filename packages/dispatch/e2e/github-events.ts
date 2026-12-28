@@ -8,6 +8,7 @@ import { webhookSecretVariable } from "./harness-github-events";
 import { harnessPorts, stackValue } from "./harness-ports";
 import { processLogLines } from "./process-control";
 import { sql } from "./psql";
+import { subjectMatches } from "./subject-matches";
 import { expect } from "./test";
 
 export function listenerOrigin(): string {
@@ -411,19 +412,8 @@ export async function deliveryEnvelopes(
   return found;
 }
 
-function subjectMatches(filter: string, subject: string): boolean {
-  const filterTokens = filter.split(".");
-  const tokens = subject.split(".");
-  for (let index = 0; index < filterTokens.length; index++) {
-    const token = filterTokens[index];
-    if (token === ">") return tokens.length > index;
-    if (index >= tokens.length) return false;
-    if (token !== "*" && token !== tokens[index]) return false;
-  }
-  return filterTokens.length === tokens.length;
-}
-
-const consumerBound = /msg="dispatch delivery: NATS consumer bound" name=(\S+) subject=(\S+)/u;
+const consumerBound =
+  /dispatch delivery: NATS consumer bound"\W+name\W+([\w-]+)\W+subject"?[=:]"?([^\s"]+)/u;
 
 function durableDispatchBound(subject: string): string {
   const durables = new Set<string>();
