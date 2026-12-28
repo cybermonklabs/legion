@@ -12,14 +12,6 @@ import (
 
 const coreRunnerVersion = 20261217084903
 
-// cancelledCloseSeqWayBackKeeps is what the way back of cancelledCloseSeqVersion keeps on purpose:
-// dispatch_issues.cancelled_close_seq and its not-null constraint, beside the release before, for
-// the next upgrade to keep and refill (TestTheCancelledCloseSeqWayBackKeepsTheColumnAndItsUpgradeRefills).
-func cancelledCloseSeqWayBackKeeps(line string) bool {
-	return line == "column dispatch_issues.cancelled_close_seq bigint NO 0" ||
-		line == "constraint dispatch_issues.dispatch_issues_cancelled_close_seq_not_null NOT NULL cancelled_close_seq"
-}
-
 func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
