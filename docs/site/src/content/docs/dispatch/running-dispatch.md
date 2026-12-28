@@ -892,7 +892,7 @@ its first reading, and after GitHub no longer has the repository it read before.
   `ci_reconcile` and `ci_verify` (the legacy polling loops), `ci_results_repair` (the delivery reconcile's CI-results repair),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
   runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
-  fork's parent, with the fork's token), `merge_window` (the
+  fork's parent, with the parent's token where the App is installed there, and else the fork's), `merge_window` (the
   merge window's reconcile and its evaluator, including the reads that confirm the conflict
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's reads, and in the metrics its writes too), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery

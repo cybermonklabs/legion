@@ -1,0 +1,28 @@
+kind: Fixed
+body: |-
+  A pull request of a fork's parent is now one row under the parent, whether or not the App is
+  installed there, and `pull_request_heads` stores its head's repository and GitHub's id of it
+  (`head_repo`, `head_repo_id`). Its credit is held to the head's repository, known by that id, by
+  every writer: an installed parent's own events now credit the fork's issue by its branch and by
+  the commits Dispatch holds, never by the parent's title or body, and the reconcile reads the
+  commits of a fork's head an event could not decide; a renamed fork keeps its issue where the id
+  matches; and a fork no issue can resolve to costs no commit read. The results route, the check
+  states settler and the merge gate name such a head by its commit's repository, the fork, as
+  before, and match a `ci_repo` and a branch rule qualified with the head's repository against
+  either repository of the pull request. Where Dispatch serves its own CI record, a check with no
+  `ci_repo` reads the parent's record where Dispatch holds any fact of the head there, else the
+  fork's, never both; where one commit heads several pull requests, the results route and the
+  settler read for the current one before a former one, then the lowest number, and the merge
+  gate reads its own pull request's record. A whole read at a fork's head in an installed parent
+  lists the fork's check runs, never the parent's. A parent's row at a fork's commit holds the
+  read of the fork's own pull requests off only where it is the result's basis. A manual fallback
+  backed by verified CI absence at an installed parent's head is accepted again: its absence and
+  supersession are checked in the CI record the check reads, and one stored under the parent
+  before this release keeps its standing there. The attribution
+  rule is 19: a row whose stored inputs settle it is stamped with no GitHub call, and each other
+  open or merged row is read once more, within 60 GitHub requests a reconcile pass, and stores its
+  head repository and id. The listener's `pull_request` envelope carries `head_repo_id`; Dispatch
+  works before the listener ships it.
+time: 2026-12-28T21:43:54Z
+custom:
+  Issue: INFRA-3663
