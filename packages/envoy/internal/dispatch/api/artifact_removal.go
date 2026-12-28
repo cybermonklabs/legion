@@ -28,11 +28,14 @@ func (s *server) restoreArtifact(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	s.writeHandlerError(w, r, restoreRefusal(artifact))
+}
+
+func restoreRefusal(artifact model.Artifact) error {
 	if refusal := deletedNotDocumentRefusal(artifact); refusal != nil {
-		s.writeHandlerError(w, r, refusal)
-		return
+		return refusal
 	}
-	s.writeHandlerError(w, r, restoreNotAvailable(artifact))
+	return restoreNotAvailable(artifact)
 }
 
 func (s *server) beginRemovalWrite(w http.ResponseWriter, r *http.Request) (pgx.Tx, model.Artifact, bool, bool) {
