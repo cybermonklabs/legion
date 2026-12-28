@@ -230,6 +230,9 @@ func (g speedPriorityGrowth) perRelation(summary bool) float64 {
 func growSpeedPriorities(t *testing.T, corpus speedCorpusShape) speedPriorityGrowth {
 	t.Helper()
 	ctx := asRequest(corpus.server)
+	if _, err := corpus.server.requestViewer(ctx); err != nil {
+		t.Fatalf("read the request's reader: %v", err)
+	}
 	faults := func() string {
 		body, _, err := corpus.server.readPriorities(ctx, []string{}, false)
 		if err != nil {

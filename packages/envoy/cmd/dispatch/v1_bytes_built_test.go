@@ -30,6 +30,10 @@ import (
 // judge. issuelistseed.Tenth restricts nothing and stands as a release leaves it (storetest.AsReleased), so
 // its requests work as the role that no policy judges, and its second project takes the private one's place.
 //
+// The base shows the outsider rows of the private project in the references to an issue there, the event log, and the
+// counts of a public issue with children there. Those reads of his are not compared: the head's answers name no issue of
+// the project, where the owner's do.
+//
 // The reads: both waiting counts, the second project's among them, which the sight gate
 // answers AccessTree's outsider as a project that does not exist (sightPath), though an ask handed to him
 // waits on him there; the references read, with since= and without; the event log, at the present
@@ -45,9 +49,9 @@ import (
 //
 // It skips, naming the build of the base, where DISPATCH_BASE_SERVER is unset, as CI leaves it.
 //
-// Base verdict: with the base build as both servers, every read is identical. A head whose /api/v1
-// project count answers the outsider's read of the private project otherwise than the base's 404
-// fails it, naming that read.
+// Base verdict: with the base build as both servers, every compared read is identical, and the outsider finds issues of
+// the private project. A head whose /api/v1 project count answers the outsider's read of the private project otherwise
+// than the base's 404 fails it, naming that read.
 func TestTheSharedV1ReadsAnswerTheBaseBytes(t *testing.T) {
 	t.Parallel()
 	baseServer := os.Getenv(v1CompareBaseServerEnv)
@@ -178,7 +182,19 @@ func compareSharedV1Reads(t *testing.T, baseServer, name string, profile issueli
 			"the notes that go out with it once the train has left the station?", index))
 	}
 	handedOn := ask(secondOpen, "Which of the second project's keys rotates first, and is the vault's audit due before it?")
+	show := func(visibility string) {
+		t.Helper()
+		if !world.hides {
+			return
+		}
+		if _, err := database.Pool.Exec(ctx, `update projects set visibility = $2 where key = $1`, world.second, visibility); err != nil {
+			t.Fatalf("make %s %s: %v", world.second, visibility, err)
+		}
+	}
+	// Nobody may hand an ask to a person who cannot read it, so he gets it while the project is public.
+	show("public")
 	handed := pair.head.send(t, http.MethodPut, "/api/v1/asks/"+handedOn+"/asked-of", `{"asked_of":"`+world.outsider+`"}`, asUser(world.owner))
+	show("private")
 	var handedTo struct {
 		WaitingOnPerson string `json:"waiting_on_person"`
 	}
@@ -212,16 +228,18 @@ func compareSharedV1Reads(t *testing.T, baseServer, name string, profile issueli
 		{name: "the public project's waiting count", path: "/api/v1/projects/" + world.public + "/asks/waiting-count"},
 		secondCount,
 		{name: "a missing project's waiting count", path: "/api/v1/projects/NOPE/asks/waiting-count"},
-		{name: "the references to an issue of the second project", path: "/api/v1/references?to=" + url.QueryEscape("dispatch://"+secondOpen)},
 		{name: "the references from an issue inside the tree", path: "/api/v1/references?from=" + url.QueryEscape("dispatch://"+world.inside)},
 		{name: "the mentions of the tree's root since 0", path: "/api/v1/references?since=0&to=" + url.QueryEscape("dispatch://"+world.root)},
-		{name: "the event log's first page", path: "/api/v1/events/log?after=0&limit=100"},
-		{name: "the event log after the seed", path: "/api/v1/events/log?after=" + strconv.FormatInt(seededThrough, 10)},
-		{name: "the event log after the seed at the cut", path: "/api/v1/events/log?after=" + strconv.FormatInt(seededThrough, 10) + "&" + atCut},
 		{name: "the inbox", path: "/api/v1/inbox"},
 		{name: "the inbox in gzip", path: "/api/v1/inbox", gzip: true},
 		{name: "the inbox at the cut", path: "/api/v1/inbox?" + atCut},
 		{name: "the inbox at the cut in gzip", path: "/api/v1/inbox?" + atCut, gzip: true},
+	}
+	ofBoth := []v1CompareRead{
+		{name: "the references to an issue of the second project", path: "/api/v1/references?to=" + url.QueryEscape("dispatch://"+secondOpen)},
+		{name: "the event log's first page", path: "/api/v1/events/log?after=0&limit=100"},
+		{name: "the event log after the seed", path: "/api/v1/events/log?after=" + strconv.FormatInt(seededThrough, 10)},
+		{name: "the event log after the seed at the cut", path: "/api/v1/events/log?after=" + strconv.FormatInt(seededThrough, 10) + "&" + atCut},
 	}
 	for _, issue := range []struct{ what, key string }{
 		{"a public issue with explicit components", explicit},
@@ -229,12 +247,16 @@ func compareSharedV1Reads(t *testing.T, baseServer, name string, profile issueli
 		{"a public issue with a row of mode none and no event of it", none},
 		{"an issue of the second project", second},
 	} {
+		into := &ofBoth
+		if issue.key == second {
+			into = &reads
+		}
 		for _, trees := range []bool{false, true} {
 			what := issue.what
 			if trees {
 				what += " with Dispatch-Trees: 1"
 			}
-			reads = append(reads,
+			*into = append(*into,
 				v1CompareRead{name: what, path: "/api/v1/issues/" + issue.key, trees: trees},
 				v1CompareRead{name: what + " at the cut", path: "/api/v1/issues/" + issue.key + "?" + atCut, trees: trees},
 				v1CompareRead{name: what + " at the seed's cut", path: "/api/v1/issues/" + issue.key + "?" + atHistoric, trees: trees},
@@ -255,6 +277,9 @@ func compareSharedV1Reads(t *testing.T, baseServer, name string, profile issueli
 		}
 		tagged := v1CompareRead{name: "the inbox with the tag the head answered", path: "/api/v1/inbox", ifNoneMatch: tag}
 		asLogin := append(slices.Clone(reads), tagged)
+		if !world.hides || login == world.owner {
+			asLogin = append(asLogin, ofBoth...)
+		}
 		tally.expected += len(asLogin)
 		for _, read := range asLogin {
 			read.name += " as " + login
@@ -264,6 +289,19 @@ func compareSharedV1Reads(t *testing.T, baseServer, name string, profile issueli
 			if read.ifNoneMatch != "" && c.head.status != http.StatusNotModified {
 				t.Errorf("UNKNOWN: the head answered %s %d, want 304: the read compares no conditional answer", read.name, c.head.status)
 			}
+		}
+		if !world.hides {
+			continue
+		}
+		var naming []string
+		for _, read := range ofBoth {
+			read.login = login
+			if answer := pair.reader.read(t, pair.head, read); answer.status == http.StatusOK && bytes.Contains(answer.body, []byte(world.second+"-")) {
+				naming = append(naming, read.name)
+			}
+		}
+		if sees := login == world.owner; sees != (len(naming) > 0) {
+			t.Errorf("%s finds issues of the private project %s in %q, want some: %t", login, world.second, naming, sees)
 		}
 	}
 	if tally.gzippedHead == 0 || tally.gzippedBase == 0 {

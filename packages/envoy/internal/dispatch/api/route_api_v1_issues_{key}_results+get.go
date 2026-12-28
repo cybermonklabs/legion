@@ -16,7 +16,7 @@ const resultsCurrencyClientVersion = "17.1.0"
 var ciObservedOutputRunesText = routeDescriptionNumbers.Sprintf("%d", ciObservedOutputRunes)
 
 var _ = declareRoute(routeDecl{
-	OwnerRules: []store.OwnerRule{store.OwnerStoresPullRequestHeads},
+	OwnerRules: []store.OwnerRule{store.OwnerJudgesChecks, store.OwnerStoresPullRequestHeads},
 	Method:     http.MethodGet,
 	Pattern:    "/api/v1/issues/{key}/results",
 	Caller:     callerRule{Kind: callerSignedIn},
@@ -25,7 +25,7 @@ var _ = declareRoute(routeDecl{
 		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +
 		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +
 		"Each serves reference appears as the block writes it, in the block's order. The field is absent where the block names none. " +
-		"The check carries the version its words last changed in, their digest, and every result recorded against it from any issue. " +
+		"The check carries the version its words last changed in, their digest, and every result recorded against it from any issue the caller may see. pass_stands also counts the results recorded from issues the caller may not see, and it names none of those. " +
 		"Each check carries repo, the repository of its own issue as the read resolves it (the issue's own repository, the nearest one above it, or its project's default), which a basis of that repository does not name, so a client reads it here in place of a read of the issue. " +
 		"A result that another issue records against the check does not change it. repo is absent where the issue resolves to no repository, where that resolve did not answer, and at a cut. " +
 		"results=standing keeps each check's newest result and the evidence its state uses, with result_count for its complete history. " +

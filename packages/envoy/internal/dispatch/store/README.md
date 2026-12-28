@@ -506,6 +506,7 @@ A reader names every item of its page or batch in one call, and reads `events` b
 A function reads `public.events`, which `asof.Bind` puts no shadow before, so a read at a cut still tests the time outside the call.
 A change of such an index's predicate changes its function too.
 `RowSecurityKeyLookupSQL` does the same for the expression indexes of other tables that a request searches, such as `dispatch_embedding_window_keys` (migration `20261227140000_content_key_lookups`).
+That one keeps a single plan (`plan_cache_mode = force_generic_plan`), because a search by meaning calls it once for each item it shows, and PostgreSQL 18 would plan it at each call.
 
 **Copied approvals retain the review's carried version.**
 Migration `20261210180602_asks_fill_approved_carries_version` fills a missing `approval.approved.carries_version` from the one matching approved review.
@@ -513,11 +514,15 @@ It backfills existing requests and fills older builds' later writes, without ove
 [The migration's header](migrations/20261210180602_asks_fill_approved_carries_version.up.sql) describes the match, refusals, locks and rollback.
 
 **A migration that drops a table or column the session rule functions read, or retypes such a column, changes them around it.**
-`session_clause_visible` and `session_content_visible` have SQL-standard bodies (`begin atomic … end`), which PostgreSQL stores parsed, binding each name once when a migration creates them (`20261212064519_rule_functions_standard_bodies`).
+`dispatch_session_visible` and `dispatch_session_content_visible` have SQL-standard bodies (`begin atomic … end`), which PostgreSQL stores parsed, binding each name once when a migration creates them (`20261227030013_content_session_access`).
+`session_clause_visible` and `session_content_visible`, which only servers of earlier builds ask, have them too (`20261212064519_rule_functions_standard_bodies`).
 So PostgreSQL records their dependence on each table and column they read, and refuses to drop such a table or column, or to retype such a column, while they depend on it; a body that still reads it records the dependence again.
 A `DROP … CASCADE` of such a table or column drops each function that reads it.
 A migration that drops such a table or column first replaces the functions with bodies that do not read it.
 One that retypes such a column drops the functions, or replaces them with bodies that do not read it, before the type change, and creates them again after it, in the same migration.
+The two of earlier builds are no such case while a server of those builds can still run: no migration gives them another body.
+They read `session_projects`, `session_reached_projects`, `route_roster_session_projects` and `session_projects_filled`, where such a server records what a session worked in, and `agent_sessions` names no project for a session that it recorded.
+The release that drops those tables drops both functions first.
 
 **`issue_last_event` holds the id of each issue's newest event.**
 Migration `20261203094524_issue_last_event` creates the table: one row for each issue that has an event, and no row for an issue with none.
@@ -852,6 +857,7 @@ A claim keeps every other batch off the row for a minute, with `for update skip 
 Migration `20261221015400_backlink_counts` creates `backlink_counts`, `backlink_marks`, `backlink_pending` and `backlink_count_epochs`, and `20261221015401` to `20261221015412` put four marking triggers on each of the twelve tables the count reads, one migration per table; its header gives the design.
 A write marks, in its own transaction, each ask whose links its rows name (`backlink_marks`), and leaves a pending row for a change found only through other rows (`backlink_pending`), which the worker turns into marks after the commit.
 Each process whose roles include `worker` runs the worker (`refs.KeptCounts`, the job `kept backlink counts`), which counts each marked ask again under REPEATABLE READ and stores its parts, and the read of an ask (`refs.QueueAskBacklinkCounts`) answers them only where its own snapshot holds no mark of the ask and no pending row that reaches it, which the read expands itself as the worker will, under this build's definition and the storage identity it reads (`store.StorageIdentity`); otherwise it counts live, as before.
+A kept count holds the references of every project, so only the server's own work and a reader who sees every project are answered it; another reader's is counted live, under row security.
 Every transaction of the worker, each unit and its read of the asks left to fill, begins in one message whose statements after BEGIN set, without taking a snapshot, a 4.5 s `transaction_timeout`, set to 0 first, and a 3.5 s `statement_timeout` (`refs.keptCountBegin`), so no unit holds a migration's concurrent index build, which waits for every older snapshot up to its 5-minute `lock_timeout`, for long.
 A unit those bounds end rolls back and is logged at WARN as a failed unit, and the worker rests 5 s (`refs.keptCountRetry`), or as long as the unit took where that is longer; the pending rows and marks it read stay for a later unit, a batch of asks to fill, taken off the list before its unit began, waits for the next read of that list, and a read of that list that they end is read again only after `refs.keptCountRoll`, 10 minutes.
 From the first unit those bounds end, the worker counts one ask per unit, and a recount that cannot count its one ask within the bounds leaves it marked and goes on with the marked asks after it, so an ask that cannot be counted within the bounds holds back no other ask; it is tried again once per sweep of the marked asks, and its reads count live.
@@ -1154,13 +1160,17 @@ Nothing is hidden from anybody before the switch is on: `access.SetVisibility` r
 They also refuse while a transaction is open that began before the switch was seen to be on, since that one can still read without the policies.
 A write by plain SQL gets past this refusal. The next transaction then runs under the policies, because something is hidden, but one that is open already does not.
 
+After a rollback to the release before this one, while something is private, the lists of agents (`GET /api/v1/agents`, `/api/v2/agents`, `/api/v2/agents/pods` and `/api/v2/agents/states`) answer 500: that build reads `session_projects` itself, and `dispatch_app` may not.
+Taking a person off a project (`DELETE /api/v2/projects/{key}/access/persons/{email}`) and changing its owner (`PUT /api/v2/projects/{key}/access`) answer 500 for the same reason, and change nothing.
+
 Run each command where the server's `DATABASE_URL` is set, with the release that serves:
 
 1. Read how it stands with `envoy-dispatch row-security status`.
    It says since when row security is on, or that it is off, names each point in the way of the first private project that Dispatch can find by itself, and lists the rest for a person to check.
 
 2. Turn it on with `envoy-dispatch row-security on`.
-   It refuses, changes nothing and exits 1 while a [key fill](#key-fill) has not ended or is paused, or while the checks of the stored keys are not validated, and names each.
+   It refuses, changes nothing and exits 1 while a [key fill](#key-fill) has not ended or is paused, while a partition lacks the policies of its table, or while the checks of the stored keys are not validated, and names each.
+   A server of a release before row security makes such a partition, also after `migrate`; a server of this release closes it in its next [pass over the partitions](#meaning-vectors).
    A release that has no such checks yet refuses always.
    If the command ends before it says since when row security is on, run it again: it finishes what the first run left.
 
@@ -1171,8 +1181,9 @@ Run each command where the server's `DATABASE_URL` is set, with the release that
 4. To turn it off, run `envoy-dispatch row-security off`.
    It refuses, changes nothing and exits 1 while a project is private or is being made private, or a person is limited, and names each.
 
-Turning it on or off and a write that hides something wait for each other (`store.LockRestriction`), so none of them passes another that has not committed.
-That lock is the first one of its transaction, before the lock of any project.
+Turning it on or off and a write that hides something wait for each other at the switch's row, so none of them passes another that has not committed.
+The write shares the row until it commits (`store.RequireRowSecurity`), and turning it on or off changes the row before it asks whether it may; where it may not, it rolls that back.
+Before the row, such a write takes `store.LockRestriction`, the first lock of its transaction, before the lock of any project; turning it on or off does not take that one.
 
 ## Meaning vectors
 
@@ -1180,6 +1191,8 @@ That lock is the first one of its transaction, before the lock of any project.
 Each row carries its project, owner, author kind, model, a `halfvec(1536)` vector, and `embedding_prefix`, a stored generated column with the vector's first 1,024 dimensions, which the graph indexes.
 The table is list-partitioned by project.
 A background pass creates missing project partitions and moves their rows from the default partition before attaching them; project creation does not run partition DDL.
+The pass then gives each partition, of `text_trees` too, the policies of its table where they differ (`protectPartitions`).
+It runs again a minute after the index builds that follow it have ended, and leaves a partition that it cannot lock within 500 ms, as while its index is built, for the next pass.
 `dispatch-seed` runs this pass after creating its projects and before writing vectors, so the seeded rows need no attach-time repairs.
 On an older schema without `meaning_vectors`, it skips the pass.
 A project move leaves its vectors in the previous partition until repair, so the new project misses them in the meantime.
