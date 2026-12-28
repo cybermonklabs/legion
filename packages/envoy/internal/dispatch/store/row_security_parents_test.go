@@ -51,3 +51,18 @@ func TestTheRegistryRefusesATableWithoutAStatedSource(t *testing.T) {
 		}
 	}
 }
+
+func TestTheRegistryNamesEachFaultOfATable(t *testing.T) {
+	t.Parallel()
+	err := RowSecurityList{
+		"issues":   {Class: RowSecurityProject, Placed: "itself"},
+		"messages": {Class: RowSecurityLink, Owner: deploymentOwned, Targets: secondProjectsOf(from{rowOf("messages", "p.id = t.in_reply_to")}), EachTarget: true},
+		"copy": {Class: RowSecurityLink, Owner: deploymentOwned, Parents: from{rowOf("issues", "p.key = t.issue_key")},
+			Targets: from{rowOf("messages", "p.id = t.message_id"), rowOf("messages", "p.id = t.reply_id")}, EachTarget: true},
+	}.refuseUnstatedSource("copy")
+	for _, fault := range []string{"falls to its owner", "takes only its home project where p.id = t.message_id", "takes only its home project where p.id = t.reply_id"} {
+		if err == nil || !strings.Contains(err.Error(), fault) {
+			t.Errorf("the registry answers %v, want also %q", err, fault)
+		}
+	}
+}

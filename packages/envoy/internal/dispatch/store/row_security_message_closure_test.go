@@ -88,7 +88,8 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		"ask_block_refs", "block_refs", "broadcasts", "comment_block_refs", "delivery_intents", "embedding_window_states", "embeddings",
 		"events", "going_events", "going_request_posts", "going_request_sources", "graph_nodes", "graph_tuples", "item_person_mentions",
 		"kept_delivery_expiries", "message_block_refs", "message_block_state", "message_blocks", "message_deliveries", "message_send_request_keys",
-		"messages", "post_body_history", "refs", "request_keys", "search_items", "user_agent_thread_dismissed", "user_threads", "workflow_tuples", "write_suggestions",
+		"messages", "post_body_history", "refs", "request_keys", "search_items", "search_text_versions", "user_agent_thread_dismissed", "user_threads",
+		"workflow_tuples", "write_suggestions",
 	}
 	var canonical []string
 	for name, table := range RowSecurityClasses {
@@ -114,10 +115,10 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		values ('attribute', 'message-closure', 'attribute', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`)
 
 	const (
-		alpha       = `{"project_key":"ALPHA","target_project_keys":["ALPHA"]}`
-		widened     = `{"project_key":"ALPHA","target_project_keys":["ALPHA","BETA"]}`
-		alphaScalar = `{"project_key":"ALPHA","target_project_key":"ALPHA"}`
-		targetAlpha = `{"target_project_keys":["ALPHA"]}`
+		alpha         = `{"project_key":"ALPHA","target_project_keys":["ALPHA"]}`
+		widened       = `{"project_key":"ALPHA","target_project_keys":["ALPHA","BETA"]}`
+		targetAlpha   = `{"target_project_keys":["ALPHA"]}`
+		targetWidened = `{"target_project_keys":["ALPHA","BETA"]}`
 	)
 	type child struct {
 		table, label, insert, query, before, after string
@@ -143,11 +144,14 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		{"search_items", "current search", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
 			values ('message', $1, now(), 'message', $1, 'filled summary', ''::tsvector)`,
 			`where kind = 'message' and id = '` + closureMessage + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{closureMessage}},
+		{"search_text_versions", "text version", `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
+			values ('message', $1, 'ALPHA', 1, 1, now(), 'filled summary', 'row', ''::tsvector)`,
+			`where kind = 'message' and id = '` + closureMessage + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{closureMessage}},
 		{"user_agent_thread_dismissed", "dismissal", `insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ('erin', $1::uuid, now())`,
 			`where message_id = '` + closureMessage + `' and login = 'erin'`, alpha, widened, []any{closureMessage}},
 		{"user_threads", "thread", `insert into user_threads (login, thread_id, kind, project_key, read_through)
 			values ('erin', $1::uuid, 'message', 'ALPHA', now()) on conflict (login, thread_id) do update set read_through = excluded.read_through`,
-			`where thread_id = '` + closureMessage + `' and login = 'erin'`, `{"subject_project":"ALPHA"}`, `{"subject_project":"ALPHA"}`, []any{closureMessage}},
+			`where thread_id = '` + closureMessage + `' and login = 'erin'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{closureMessage}},
 		{"message_deliveries", "captured delivery", `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1::uuid, 1, 'btw', 'recipient', 'sent')`,
 			`where message_id = '` + closureMessage + `' and attempt = 1`, alpha, alpha, []any{closureMessage}},
 		{"delivery_intents", "captured intent", `insert into delivery_intents (post_kind, post_id, target, attempt, addressee, dedupe_id, reason, delivery)
@@ -179,18 +183,18 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 				values ($1, $2, $1, 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`,
 				`where kind = '` + kind + `' and id = '` + id + `'`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA"]}`, `{"subject_project":"ALPHA","target_project_keys":["ALPHA","BETA"]}`, []any{kind, id}},
 			child{"refs", kind + " source reference", `insert into refs (from_kind, from_id, to_kind, to_id) values ($1, $2, 'issue', 'ALPHA-2')`,
-				`where from_kind = '` + kind + `' and from_id = '` + id + `'`, alpha, alpha, []any{kind, id}},
+				`where from_kind = '` + kind + `' and from_id = '` + id + `'`, alpha, widened, []any{kind, id}},
 			child{"refs", kind + " target reference", `insert into refs (from_kind, from_id, to_kind, to_id) values ('issue', 'ALPHA-2', $1, $2)`,
-				`where from_kind = 'issue' and to_kind = '` + kind + `' and to_id = '` + id + `'`, alpha, alpha, []any{kind, id}},
+				`where from_kind = 'issue' and to_kind = '` + kind + `' and to_id = '` + id + `'`, alpha, widened, []any{kind, id}},
 			child{"graph_tuples", kind + " target tuple", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 				values ('attribute', 'message-closure', 'mentions', $1, $2, now(), '{"kind":"user","id":"carol"}', 0)`,
-				`where from_kind = 'attribute' and from_id = 'message-closure' and to_kind = '` + kind + `' and to_id = '` + id + `'`, targetAlpha, targetAlpha, []any{kind, id}},
+				`where from_kind = 'attribute' and from_id = 'message-closure' and to_kind = '` + kind + `' and to_id = '` + id + `'`, targetAlpha, targetWidened, []any{kind, id}},
 			child{"workflow_tuples", kind + " workflow target", `insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 				values ('task', 'message-closure', 'mentions', $1, $2, now(), '{"kind":"user","id":"carol"}', 0)`,
-				`where from_id = 'message-closure' and to_kind = '` + kind + `' and to_id = '` + id + `'`, targetAlpha, targetAlpha, []any{kind, id}},
+				`where from_id = 'message-closure' and to_kind = '` + kind + `' and to_id = '` + id + `'`, targetAlpha, targetWidened, []any{kind, id}},
 			child{"write_suggestions", kind + " suggestion", `insert into write_suggestions (source_kind, source_issue_key, actor_kind, actor_id, role, rank, suggested_kind, suggested_id)
 				values ('issue', 'ALPHA-2', 'user', 'carol', 'related', $1, $2, $3)`,
-				`where suggested_kind = '` + kind + `' and suggested_id = '` + id + `'`, alpha, alpha, []any{index + 1, kind, id}},
+				`where suggested_kind = '` + kind + `' and suggested_id = '` + id + `'`, alpha, widened, []any{index + 1, kind, id}},
 		)
 		for _, ref := range []struct{ table, column, owner string }{
 			{"ask_block_refs", "ask_id", racedAsk}, {"block_refs", "artifact_id", racedFile},
@@ -202,13 +206,13 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 			}
 			children = append(children, child{ref.table, kind + " block reference",
 				"insert into " + ref.table + " (" + ref.column + ", block_id, from_node, to_kind, to_id" + columns + ") values ($1::uuid, $2, 'message-closure/' || $2, $2, $3" + values + ")",
-				`where to_kind = '` + kind + `' and to_id = '` + id + `'`, alphaScalar, alphaScalar, []any{ref.owner, kind, id}})
+				`where to_kind = '` + kind + `' and to_id = '` + id + `'`, alpha, widened, []any{ref.owner, kind, id}})
 		}
 	}
 	children = append(children,
 		child{"graph_tuples", "live source tuple", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			values ('message', $1, 'mentions', 'issue', 'ALPHA-2', now(), '{"kind":"user","id":"carol"}', 0)`,
-			`where from_kind = 'message' and from_id = '` + closureMessage + `' and to_kind = 'issue'`, alpha, alpha, []any{closureMessage}},
+			`where from_kind = 'message' and from_id = '` + closureMessage + `' and to_kind = 'issue'`, alpha, widened, []any{closureMessage}},
 		child{"graph_tuples", "captured value tuple", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			values ('message', $1, 'state', 'value', 'live', now(), '{"kind":"user","id":"carol"}', 0)`,
 			`where from_kind = 'message' and from_id = '` + closureMessage + `' and to_kind = 'value'`, alpha, alpha, []any{closureMessage}},
@@ -266,7 +270,7 @@ func TestAFilledMessagePassesLateCopiedProtectionThroughItsCanonicalEdges(t *tes
 		t.Fatal(err)
 	}
 	wantUpdated := slices.DeleteFunc(append(slices.Clone(names), "going_requests"), func(name string) bool {
-		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys", "user_threads"}, name)
+		return slices.Contains([]string{"delivery_intents", "events", "message_deliveries", "post_body_history", "request_keys"}, name)
 	})
 	slices.Sort(wantUpdated)
 	slices.Sort(updated)
