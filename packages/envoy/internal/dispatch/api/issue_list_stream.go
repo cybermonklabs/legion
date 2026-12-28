@@ -123,9 +123,6 @@ func (stream *issueStream) run(ctx context.Context, bound time.Duration) (string
 		if err := ctx.Err(); err != nil {
 			return accesslog.StreamEndTimeout, err
 		}
-		if last {
-			release()
-		}
 		if err := stream.write(ctx, issues, last); err != nil {
 			return accesslog.StreamEndWrite, err
 		}
