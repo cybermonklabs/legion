@@ -368,6 +368,7 @@ bun_build(
 
 _BROKER_PROOFS = {
     "daemon": "TestTheDaemonWritesAsItselfOnlyInItsProject",
+    "role": "TestARoleWritesEveryKindWithItsOwnToken",
     "controller": "TestBrokerDaemonPublishesProjectController",
     "tmux_pane": "TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession",
 }
