@@ -1387,7 +1387,7 @@ func (d *daemon) stop() {
 	}
 }
 
-const replySpare = 15 * time.Second
+func replySpare() time.Duration { return testwait.Margin() / 2 }
 
 func replyContext(t *testing.T, spans ...testwait.Span) (context.Context, context.CancelFunc) {
 	span := testwait.DefaultSpan
@@ -1399,9 +1399,10 @@ func replyContext(t *testing.T, spans ...testwait.Span) (context.Context, contex
 	case len(spans) == 1:
 		span = time.Duration(spans[0])
 	}
-	end := time.Now().Add(span + replySpare)
-	if deadline, bounded := t.Deadline(); bounded && deadline.Add(-replySpare).Before(end) {
-		end = deadline.Add(-replySpare)
+	spare := replySpare()
+	end := time.Now().Add(span + spare)
+	if deadline, bounded := t.Deadline(); bounded && deadline.Add(-spare).Before(end) {
+		end = deadline.Add(-spare)
 	}
 	return context.WithDeadline(context.Background(), end)
 }
