@@ -4,13 +4,19 @@
 # must fail: TestTheIntakeReceiverCrossesExactlyItsCalls
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -95,7 +95,8 @@
- 	bucket(topology.FanoutLivenessBucket, StoreAccount, false)
- 	bucket(native.PositionsBucket, StoreAccount, false)
- 	bucket(native.ContextRecordsBucket, StoreAccount, false)
--	rows = append(rows, store{deliveries, StoreAccount, false}, store{bodies, StoreAccount, false})
-+	rows = append(rows, store{bodies, StoreAccount, false})
-+	_ = deliveries
+@@ -84,13 +84,13 @@
+ 	bucket(native.PositionsBucket, StoreAccount, flowReplies)
+ 	bucket(native.ContextRecordsBucket, StoreAccount, noCalls)
+ 	deliveries, bodies, _ := intakeStores()
+-	rows = append(rows, store{deliveries, StoreAccount, noCalls}, store{bodies, StoreAccount, noCalls})
++	rows = append(rows, store{bodies, StoreAccount, noCalls})
  	for _, stream := range catchupStores() {
- 		rows = append(rows, store{stream, StoreAccount, false})
+ 		rows = append(rows, store{stream, StoreAccount, noCalls})
+ 	}
+ 	for _, declared := range topology.Declared() {
+ 		name := declared.Name()
+-		if !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
++		if name != deliveries && !slices.ContainsFunc(rows, func(st store) bool { return st.stream == name }) {
+ 			rows = append(rows, store{name, StoreAccount, todaysCalls})
+ 		}
  	}
