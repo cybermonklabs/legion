@@ -298,9 +298,12 @@ func TestALoggedRefusalIsWrittenAsTheObserverWritesIt(t *testing.T) {
 // naming its kind, its status, the credential and its App, the resource, GitHub's request id and
 // the moment its headers arrived, so a census of GitHub's refusals by credential shows it. It
 // writes no github_quota_refusal and no gap line, and the observer counts no rate refusal for it,
-// so no count of rate refusals counts it. A 403 whose body names a rate limit beside a non-rate
-// message and a 403 whose body was cut off stay rate refusals; a 404 and a 200 write nothing. The
-// named revert: githubrate-non-rate-refusal-writes-nothing.
+// so no count of rate refusals counts it. A 403 whose top-level message is a non-rate one writes
+// that line of that message's kind whatever limit its errors array names, and no
+// github_quota_refusal (the named revert: githubrate-rule-limit-words-before-non-rate); a 403 whose
+// top-level message names a limit beside an error of a non-rate message, and a 403 whose body was
+// cut off, stay rate refusals; a 404 and a 200 write nothing. The named revert:
+// githubrate-non-rate-refusal-writes-nothing.
 func TestANonRateRefusalWritesARecordOfItsKind(t *testing.T) {
 	t.Parallel()
 	const nonRate = "github_quota_non_rate_refusal"
@@ -340,8 +343,12 @@ func TestANonRateRefusalWritesARecordOfItsKind(t *testing.T) {
 			false, "ip_allow_list", []string{nonRate}},
 		{"a 401 of bad credentials", http.StatusUnauthorized, answered(), `{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest"}`, false, "unauthorized", []string{nonRate}},
 		{"a 401 whose body was cut off", http.StatusUnauthorized, answered(), `{"message":"Bad cre`, true, "unauthorized", []string{nonRate}},
-		{"a 403 naming a rate limit beside a permission's message", http.StatusForbidden, answered(),
-			`{"message":"Resource not accessible by integration","errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7."}]}`, false, "", []string{QuotaRefusalMsg}},
+		{"a permission's 403 whose errors name the installation's limit", http.StatusForbidden, answered(),
+			`{"message":"Resource not accessible by integration","errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded for installation ID 7."}]}`, false, "permission", []string{nonRate}},
+		{"a permission's 403 whose errors name the secondary limit", http.StatusForbidden, answered(),
+			`{"message":"Resource not accessible by integration","errors":[{"message":"You have exceeded a secondary rate limit"}]}`, false, "permission", []string{nonRate}},
+		{"a 403 naming the secondary limit beside an error of a permission's message", http.StatusForbidden, answered(),
+			`{"message":"You have exceeded a secondary rate limit","errors":[{"message":"Resource not accessible by integration"}]}`, false, "", []string{QuotaRefusalMsg}},
 		{"a permission's 403 whose body was cut off", http.StatusForbidden, answered(), permission[:20], true, "", []string{QuotaRefusalMsg, QuotaInspectionGapMsg}},
 		{"a 404", http.StatusNotFound, answered(), `{"message":"Not Found"}`, false, "", nil},
 		{"a 200", http.StatusOK, answered(), `[]`, false, "", nil},
