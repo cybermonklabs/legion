@@ -81,6 +81,8 @@ if [[ -z $stack_bin ]]; then
     cat "$scratch/stack-build.log" >&2
     die 'the build of the Envoy and Dispatch stacks failed'
   fi
+else
+  echo "check-codex-shared.sh: using the stacks in LEGION_ENVOY_STACK_BIN=$stack_bin and building none" >&2
 fi
 
 plugin_dir=$scratch/plugin
