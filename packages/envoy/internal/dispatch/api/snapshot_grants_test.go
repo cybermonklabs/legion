@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const snapshotReader = "bob@example.com"
@@ -142,25 +143,19 @@ func takeProjectFromTheReader(t *testing.T, database *store.Store, broker *event
 func makeProjectPrivateTo(t *testing.T, database *store.Store, broker *events.Broker, project, owner string) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the visibility write: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: owner}
-	if _, _, err := access.SetOwner(ctx, tx, broker, project, owner, by); err != nil {
-		t.Fatalf("give %s to %s: %v", project, owner, err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", project, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the visibility write: %v", err)
-	}
+	accessWrite(t, database, "make "+project+" private to "+owner, func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, broker, project, owner, by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, broker, project, model.ProjectPrivate, by)
+		return err
+	})
 }
 
 func seedSnapshotReader(t *testing.T, database *store.Store) {
 	t.Helper()
+	storetest.TurnRowSecurityOn(t, database)
 	seedExec(t, database, "the snapshot reader, a full member", `
 		insert into people (email, member_kind) values ($1, 'full')
 		on conflict (email) do update set member_kind = excluded.member_kind

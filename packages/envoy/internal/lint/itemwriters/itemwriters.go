@@ -69,6 +69,10 @@ var ItemRowWriters = map[string]map[string]string{
 		"PutRecord":    holdTableException,
 		"Restore":      holdTableException,
 	},
+	"internal/dispatch/api/artifact_removal.go": {
+		"removeArtifact": "the document's owner lock (openArtifactWrite); its tables are the document's " +
+			"owed compaction and owed search terms, no item row",
+	},
 	"internal/dispatch/api/ask_asked_of.go": {
 		"handAskOn": "the ask's owner lock, taken with the read of the owner it guards " +
 			"(requireOpenOwner, store.LockOwnerAndRead)",
@@ -210,6 +214,9 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
+	},
+	"internal/dispatch/store/storetest/release_states.go": {
+		"TakeKeysAway": "none, and none to take: storetest puts a test's own database back as the release before left it, never a serving database",
 	},
 	"internal/dispatch/store/storetest/request_rows.go": {
 		"seedRows": "none, and none to take: storetest seeds synthetic rows inside a rolled-back test transaction of its own to judge request plans, never in a serving database",

@@ -1411,10 +1411,11 @@ files and configuration that its servers will use:
    exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
    to change it). It does not wait for server registration.
 
-The server runs the SQL of each request as the database role `dispatch_app`, which owns no table.
-A migration creates that role and the role `dispatch_row_limited`, so the login that `DATABASE_URL` names needs `CREATEROLE`.
-It needs no such right where both roles exist and the login is a member of `dispatch_app` with the `SET` option.
-Without either, `migrate` fails with `permission denied to create role`.
+The server runs the SQL of each request as the database role `dispatch_app` or `dispatch_open`, which own no table.
+`dispatch_open` has the rights of `dispatch_app`, and a request works as it only while nothing in the database is hidden from anybody.
+A migration creates these two roles and the role `dispatch_row_limited`, so the login that `DATABASE_URL` names needs `CREATEROLE`.
+It needs no such right where the three roles exist, `dispatch_open` inherits `dispatch_app`, and the login is a member of both with the `SET` option.
+Without either, `migrate` fails with `permission denied to create role`, or with a sentence that gives an administrator the statements for `dispatch_open`.
 
 On a database that already holds rows, the [key fill](/legion/dispatch/server/backfills/#filling-the-keys-of-stored-rows) that follows these migrations starts paused, and an operator starts it.
 

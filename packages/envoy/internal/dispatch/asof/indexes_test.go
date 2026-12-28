@@ -797,6 +797,11 @@ func planWithoutSequentialScans(t *testing.T, w world, statement string, argumen
 
 func planAsRequest(t *testing.T, w world, statement string, arguments ...any) json.RawMessage {
 	t.Helper()
+	return explainAsRequest(t, w, "format json", statement, arguments...)
+}
+
+func explainAsRequest(t *testing.T, w world, options, statement string, arguments ...any) json.RawMessage {
+	t.Helper()
 	ctx := context.Background()
 	tx, err := w.database.Pool.Begin(ctx)
 	if err != nil {
@@ -812,7 +817,7 @@ func planAsRequest(t *testing.T, w world, statement string, arguments ...any) js
 		}
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain ("+options+") "+statement, arguments...).Scan(&raw); err != nil {
 		t.Fatalf("explain %q as a request: %v", statement, err)
 	}
 	return explaintest.OnePlan(t, raw)

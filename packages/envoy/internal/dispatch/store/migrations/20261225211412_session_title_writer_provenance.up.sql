@@ -1,6 +1,7 @@
 -- A title belongs to the credential recorded on the event that stamped it, which a session's later owner does not change.
 -- The release before this one writes a title without its actor, so the exact event supplies it before the key stamp runs.
 -- Stored titles are repaired in committed key-fill batches; this migration reads no row.
+set local lock_timeout = '3s';
 create function public.session_titles_writer_source() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin

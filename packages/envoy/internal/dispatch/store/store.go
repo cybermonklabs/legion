@@ -148,6 +148,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
 	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -793,12 +794,18 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "issues", attempt)
 		return ran, err
 	}
-	if table, isolated := contentRowSecurityLockTable(migration.Name); isolated {
-		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, table, attempt)
-		return ran, err
-	}
 	err := locking.RetryLockTimeouts(ctx, migration.Name, attempt)
 	return ran, err
+}
+
+func lockBeforeMigration(name string) string {
+	switch name {
+	case documentBlockPositionMigration:
+		return "lock table document_blocks in access exclusive mode nowait"
+	case issueRowSecurityMigration:
+		return "lock table public.issues in access exclusive mode nowait"
+	}
+	return ""
 }
 
 func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (bool, error) {
@@ -833,18 +840,11 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
 		}
-		if migration.Name == documentBlockPositionMigration {
-			if _, err := tx.Exec(ctx, `lock table document_blocks in access exclusive mode nowait`); err != nil {
+		if lock := lockBeforeMigration(migration.Name); lock != "" {
+			if err := locking.FirstLock(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 				return executeError{err}
 			}
-		}
-		if migration.Name == issueRowSecurityMigration {
-			if _, err := tx.Exec(ctx, `lock table public.issues in access exclusive mode nowait`); err != nil {
-				return executeError{err}
-			}
-		}
-		if table, isolated := contentRowSecurityLockTable(migration.Name); isolated {
-			if _, err := tx.Exec(ctx, "lock table only "+pgx.Identifier{"public", table}.Sanitize()+" in access exclusive mode nowait"); err != nil {
+			if _, err := tx.Exec(ctx, lock); err != nil {
 				return executeError{err}
 			}
 		}

@@ -32,7 +32,6 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 		contentCopiedSourceKeyCase(),
 		contentSearchRecordKeyCase(),
 		contentIndexedVersionKeyCase(),
-		contentSearchQueueKeyCase(),
 		contentNearCopyCheckKeyCase(),
 		relatedChecks,
 		contentSessionOwnersKeyCase(),
@@ -45,7 +44,7 @@ func contentRowSecurityKeyCases(t *testing.T, database *Store) []rowSecurityKeyC
 		contentIssueTargetsKeyCase(),
 	}
 	for _, family := range []contentCatalogFamily{
-		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_observations", "legion_reads", "legion_settings", "meaning_vectors", "meaning_vectors_default", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks", "projects", "question_project_revisions", "search_term_stats", "search_term_totals", "search_text_versions", "spec_check_results", "spec_check_run_reads", "spec_sources"}, contentSeedOverrides, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
+		{"self-stated-projects", []string{"architecture_snapshots", "architecture_sources", "component_depends", "component_facts", "components", "core_outage_effects", "core_outage_items", "legion_current", "legion_event_cursors", "legion_event_parts", "legion_observations", "legion_reads", "legion_settings", "project_access", "project_controllers", "project_privacy_acks", "project_privacy_preparations", "project_rank_orders", "project_role_holder_marks", "projects", "question_project_revisions", "search_text_versions", "spec_check_results", "spec_check_run_reads", "spec_sources"}, contentSeedOverrides, nil, "These rows state the project in their original project identity column; no parent or writing credential can move that identity.", ""},
 		{"fixed-issue-message-and-project-document-parents", []string{"artifact_reviews", "artifact_version_forms", "check_result_retractions", "check_results", "check_state_serials", "check_state_sets", "check_states", "decision_keeps", "design_gate_changes", "design_gate_publications", "design_gates", "embedding_issue_sources", "embeddings", "event_write_ids", "handoffs", "issue_component_members", "issue_components", "issue_sessions", "message_block_state", "message_blocks", "message_send_request_keys", "question_owner_revisions", "search_coverage_issues", "user_agent_thread_dismissed", "user_document_reads", "user_issue_state", "user_threads"}, contentSeedOverrides, nil, "No request changes the project of an issue, of a message or of a project's document, so a row below one keeps the project it was written with.", ""},
 		{"live-conversation-document-parents", []string{"artifact_deletions", "artifact_retirements", "artifact_version_counts", "doc_ask_block_authors", "doc_closed_edit_sources", "doc_conditional_edit_queue", "doc_guarded_ranges", "doc_pending_authors", "doc_refused_clients", "doc_retired_clients", "document_block_versions", "document_edit_notices", "embedding_window_states", "file_text", "question_document_revisions", "question_version_revisions", "reference_excerpt_freshness", "reference_excerpt_owed"}, conversationSeedOverrides, moveContentConversationDocument, "", ""},
 		{"fixed-post-parents", []string{"answer_agreements", "ask_block_state", "ask_block_texts", "ask_blocks", "ask_followers", "ask_rewrites", "asks", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_list_marks", "comment_mentions", "comment_thread_follows", "comment_watermarks", "definitions", "item_person_mentions", "kept_delivery_expiries", "user_ask_snooze", "word_questions", "write_suggestions"}, contentSeedOverrides, nil, "No request gives a comment, an ask or a message another issue or document, so what is made from one keeps its project.", ""},
@@ -247,7 +246,6 @@ var contentOldAssignments = map[string]string{
 	"legion_observations":          "value = value || '{\"writer_update\":true}'::jsonb",
 	"legion_reads":                 "bytes = bytes + 1",
 	"legion_settings":              "state_url = state_url || '/updated'",
-	"meaning_vectors":              "model = model || '-updated'",
 	"message_block_state":          "body_sha256 = 'writer update'",
 	"message_blocks":               "excerpt = excerpt || ' writer update'",
 	"message_send_request_keys":    "send_request_key = send_request_key || '-updated'",
@@ -269,8 +267,6 @@ var contentOldAssignments = map[string]string{
 	"reference_excerpt_owed":       "version = version + 1",
 	"route_roster":                 "reason = reason || ' writer update'",
 	"search_coverage_issues":       "inputs = inputs || ' writer update'",
-	"search_term_stats":            "ndoc = ndoc + 1",
-	"search_term_totals":           "items = items + 1",
 	"search_text_versions":         "body = body || ' writer update'",
 	"search_text_versions_spec":    "spec_vector_bytes = coalesce(spec_vector_bytes, 0) + 1",
 	"spec_check_results":           "attestation = attestation || '{\"writer_update\":true}'::jsonb",
@@ -382,31 +378,6 @@ func contentIndexedVersionKeyCase() rowSecurityKeyCase {
 			contentWant(t, database, `select project_key from document_indexed_versions where artifact_id = '20000000-0000-4000-8000-000000000001' and version = 1`, "ALPHA")
 			contentWant(t, database, `select project_key from document_indexed_versions where artifact_id = '20000000-0000-4000-8000-000000000001' and version = 2`, "BETA")
 			contentWant(t, database, `select count(*)::text from document_indexed_versions where artifact_id = '20000000-0000-4000-8000-000000000001'`, "2")
-		},
-	}
-}
-
-func contentSearchQueueKeyCase() rowSecurityKeyCase {
-	var captured string
-	return rowSecurityKeyCase{
-		Name:                  "queued-old-search-words",
-		Tables:                []string{"search_term_queue"},
-		MoveNotApplicable:     "A queued row retains the protection of its item when the words were queued, and no request moves an issue, a post or a project's document.",
-		WriteOldNotApplicable: "The search_term_queue triggers of issues, comments, asks, messages and document_search only insert; api.searchTermStatsStep, searchTermStatsRebuild and sweepSearchTermQueue only delete.",
-		Seed: func(t *testing.T, database *Store) {
-			seedContentProjects(t, database)
-			contentExec(t, database, `insert into comments (issue_key, author, body) values ('KEYCASE-1', '{"kind":"user","id":"carol"}', 'queued comment words')`)
-			contentExec(t, database, `delete from search_term_queue`)
-			contentExec(t, database, `update comments set body = 'edited comment words'`)
-			contentExec(t, database, `insert into messages (target, author, body) values ('person:dave', '{"kind":"user","id":"carol"}', 'direct words')`)
-			captured = rowSecurityContentRows(t, database, []string{"search_term_queue"})["search_term_queue"]
-		},
-		Verify: func(t *testing.T, database *Store, phase string) {
-			contentWant(t, database, `select string_agg(kind || ' ' || coalesce(project_key, owner || ' ' || parties::text), ', ' order by kind) from search_term_queue`,
-				"comment SEEDA, message person:carol {person:carol,person:dave}")
-			if got := rowSecurityContentRows(t, database, []string{"search_term_queue"})["search_term_queue"]; got != captured {
-				t.Errorf("queued identities and data changed in phase %s\ncaptured: %s\nheld: %s", phase, captured, got)
-			}
 		},
 	}
 }
@@ -861,8 +832,6 @@ func contentSeedOverrides(table string) map[string]string {
 		"ask_followers":               {"node_kind": "null", "node_address": "null"},
 		"embedding_window_states":     {"kind": "'document_block'", "owner_key": artifact + "::text"},
 		"embeddings":                  {"kind": "'issue'", "id": issue, "embedding": "null", "project_key": "'SEEDA'"},
-		"meaning_vectors":             {"project_key": "'SEEDA'", "kind": "'issue'", "id": issue},
-		"meaning_vectors_default":     {"project_key": "'SEEDA'", "kind": "'issue'", "id": issue},
 		"search_items":                {"kind": "'issue'", "id": issue},
 		"search_text_versions":        {"kind": "'issue'", "id": issue, "event_seq": "1"},
 		"search_text_versions_spec":   {"id": issue, "event_seq": "1"},

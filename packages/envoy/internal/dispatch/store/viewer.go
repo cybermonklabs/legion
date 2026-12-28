@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -13,6 +14,16 @@ import (
 
 // RequestRole owns no relation and cannot bypass row security.
 const RequestRole = "dispatch_app"
+
+// OpenRole has the rights of RequestRole, and no policy hides a row from it. A request works as it only while the database
+// holds nothing that a reader may not see (public.dispatch_role_for_build).
+const OpenRole = "dispatch_open"
+
+var requestRoles = []string{RequestRole, OpenRole}
+
+// IsRequestRole reports whether role, the current_user of a statement, is one that a request works as, and so neither the
+// tables' owner nor another login.
+func IsRequestRole(role string) bool { return slices.Contains(requestRoles, role) }
 
 // LimitedReaderRole identifies the read login without granting it additional privileges.
 const LimitedReaderRole = "dispatch_row_limited"
@@ -175,7 +186,16 @@ const viewerSettingsSQL = `set_config('dispatch.viewer_sees', $1, true), set_con
 
 const buildStep = "2"
 
-const requestRoleSQL = `set_config('role', coalesce(public.dispatch_role_for_build(` + buildStep + `), '` + RequestRole + `'), true)`
+// requestRoleSQL asks the database which role this transaction gets, and keeps the answer in the transaction. It stands
+// after the viewer's settings, since the answer depends on them.
+const requestRoleSQL = `set_config('role', set_config('dispatch.request_role', ` +
+	`coalesce(public.dispatch_role_for_build(` + buildStep + `), '` + RequestRole + `'), true), true)`
+
+// keptRoleSQL takes the role that the transaction got. It does not ask again: a second answer could differ from the first,
+// and each question costs a read of the stored switch. A later release's function answers none, the
+// tables' owner, for this build's step while that release rolls out. Whatever else stands there gives the role that hides.
+const keptRoleSQL = `set_config('role', case current_setting('dispatch.request_role', true) ` +
+	`when '` + OpenRole + `' then '` + OpenRole + `' when 'none' then 'none' else '` + RequestRole + `' end, true)`
 
 type settingsForm int
 

@@ -439,6 +439,10 @@ func ownerCalls(statements ...string) []OwnerFunctionCall {
 }
 
 var ownerFunctionProofs = map[string]OwnerFunctionProof{
+	"dispatch_agent_standings": {
+		Rows:  []string{catalogueProject, catalogueSession},
+		Calls: ownerCalls(`select * from public.dispatch_agent_standings(array['cat-session', 'no-session'], array['a', null])`),
+	},
 	"dispatch_approval_document_event_keys": {
 		Rows:  []string{catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_approval_document_event_keys(array['` + catalogueArtifactID + `'])`),
@@ -523,9 +527,6 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Rows:  []string{catalogueProject, catalogueDocumentSearch},
 		Calls: ownerCalls(`select * from public.dispatch_document_search_keys('catalogueword'::tsquery, null, 10)`),
 	},
-	"dispatch_embedding_project_keys_filled": {
-		Calls: ownerCalls(`select public.dispatch_embedding_project_keys_filled()`),
-	},
 	"dispatch_embedding_window_keys": {
 		Rows:  []string{catalogueEmbedding},
 		Calls: ownerCalls(`select * from public.dispatch_embedding_window_keys('document_block', array['cat-window'])`),
@@ -582,6 +583,12 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			{Setup: []string{cataloguePublicProjects}, SQL: `select public.dispatch_privacy_active()`},
 		},
 	},
+	"dispatch_hidden_projects": {
+		Rows: []string{catalogueProject},
+		Calls: []OwnerFunctionCall{
+			{Setup: []string{catalogueLimitedViewer, catalogueUnseenProject}, SQL: `select * from public.dispatch_hidden_projects(array['CAT', 'NONE'])`},
+		},
+	},
 	"dispatch_project_hidden_private": {
 		Rows:  []string{catalogueProject, cataloguePrivateProject},
 		Calls: ownerCalls(`select public.dispatch_project_hidden_private('CAT', '{}')`),
@@ -606,6 +613,13 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_search_coverage": {
 		Rows:  []string{catalogueProject, catalogueEmbedding, catalogueCoverageIssue, cataloguePublicProjects, catalogueNothingPrepared},
 		Calls: ownerCalls(`select * from public.dispatch_search_coverage('cat-model')`),
+	},
+	"dispatch_role_for_build": {
+		Rows: []string{catalogueProject},
+		Calls: []OwnerFunctionCall{
+			{SQL: `select public.dispatch_role_for_build(2)`},
+			{Setup: []string{cataloguePublicProjects}, SQL: `select public.dispatch_role_for_build(2)`},
+		},
 	},
 	"dispatch_search_coverage_facts": {
 		Rows:  []string{catalogueProject, cataloguePrivateProject, catalogueSession, catalogueRoster},

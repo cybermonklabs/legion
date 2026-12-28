@@ -350,8 +350,10 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 
 	t.Run("migrate and start without role creation privileges", func(t *testing.T) {
 		require.Equal(t, "dispatch_app|f|f|f|f|f", r.sql(t, "postgres", `SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = 'dispatch_app'`))
+		require.Equal(t, "dispatch_open|f|f|f|f|f", r.sql(t, "postgres", `SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = 'dispatch_open'`))
 		require.Equal(t, "dispatch_row_limited|f|f|f|f|f", r.sql(t, "postgres", `SELECT rolname, rolcanlogin, rolsuper, rolcreaterole, rolreplication, rolbypassrls FROM pg_roles WHERE rolname = 'dispatch_row_limited'`))
 		require.Equal(t, "t|f|f", r.sql(t, "postgres", `SELECT pg_has_role('`+login.username+`', 'dispatch_app', 'SET'), pg_has_role('`+login.username+`', 'dispatch_app', 'USAGE'), rolcreaterole FROM pg_roles WHERE rolname = '`+login.username+`'`))
+		require.Equal(t, "t|f|t|f", r.sql(t, "postgres", `SELECT pg_has_role('`+login.username+`', 'dispatch_open', 'SET'), pg_has_role('`+login.username+`', 'dispatch_open', 'USAGE'), pg_has_role('dispatch_open', 'dispatch_app', 'USAGE'), pg_has_role('dispatch_open', 'dispatch_app', 'SET')`))
 		code, out := r.run(t, []string{"psql", login.url, "-v", "ON_ERROR_STOP=1", "-c", "CREATE ROLE service_must_not_create_roles"}, nil)
 		require.NotZero(t, code)
 		require.Contains(t, out, "permission denied to create role")
@@ -362,9 +364,9 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 			create table public.project_privacy_preparations (project_key text not null, revision bigint not null, state text not null);
 			create table public.issues (key text not null, project_key text not null); insert into public.issues values ('PUB-1', 'PUB'), ('PRIV-1', 'PRIV')`)
 		require.NoError(t, err)
-		applied, err := system.MigrateVersions(t.Context(), nil, []int{20261225163000, 20261225163001, 20261225194950})
+		applied, err := system.MigrateVersions(t.Context(), nil, []int{20261225163000, 20261225163001, 20261225163006, 20261225194950})
 		require.NoError(t, err)
-		require.Equal(t, []int{20261225163000, 20261225163001, 20261225194950}, applied)
+		require.Equal(t, []int{20261225163000, 20261225163001, 20261225163006, 20261225194950}, applied)
 		request, err := store.OpenRequestPool(t.Context(), system.Pool)
 		require.NoError(t, err)
 		var keys []string
@@ -375,7 +377,7 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		_, err = request.Exec(store.WithViewer(t.Context(), store.Viewer{Sees: []string{"PUB"}}), `insert into public.issues values ('PRIV-2', 'PRIV')`)
 		require.True(t, store.ReadSQLState(err).Is("42501"), "%v", err)
 		require.ErrorIs(t, request.QueryRow(t.Context(), `select 1`).Scan(new(int)), store.ErrNoViewer)
-		_, err = system.MigrateVersions(t.Context(), nil, []int{20261225163000, 20261225163001, 20261225194950})
+		_, err = system.MigrateVersions(t.Context(), nil, []int{20261225163000, 20261225163001, 20261225163006, 20261225194950})
 		require.NoError(t, err)
 	})
 
@@ -386,6 +388,15 @@ func TestTheDatabaseBootstrapAsRendered(t *testing.T) {
 		require.NotZero(t, code)
 		require.Contains(t, out, "The role dispatch_app holds SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS")
 		require.Equal(t, "t", r.sql(t, "postgres", `SELECT rolcreaterole FROM pg_roles WHERE rolname = 'dispatch_app'`))
+		require.Equal(t, "0", r.sql(t, "postgres", `SELECT count(*) FROM pg_roles WHERE rolname = 'unsafe_service'`))
+	})
+
+	t.Run("an unsafe existing open role", func(t *testing.T) {
+		r.sql(t, "postgres", `ALTER ROLE dispatch_open BYPASSRLS`)
+		defer r.sql(t, "postgres", `ALTER ROLE dispatch_open NOBYPASSRLS`)
+		code, out := r.script(t, bootstrap, bootstrapEnv(login, "unsafe_db", "unsafe_service"))
+		require.NotZero(t, code)
+		require.Contains(t, out, "The role dispatch_open holds SUPERUSER, CREATEROLE, REPLICATION or BYPASSRLS")
 		require.Equal(t, "0", r.sql(t, "postgres", `SELECT count(*) FROM pg_roles WHERE rolname = 'unsafe_service'`))
 	})
 
