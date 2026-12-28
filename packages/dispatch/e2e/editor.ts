@@ -499,6 +499,7 @@ export interface DocumentTransport {
   release(): Promise<number>;
   releaseServerFrames(): Promise<void>;
   sever(): Promise<void>;
+  connectedSockets(): readonly { readonly id: number; readonly url: string }[];
   closes(): readonly DocumentSocketClose[];
   clientFrames(): readonly DocumentFrame[];
   serverFrames(): readonly DocumentFrame[];
@@ -653,6 +654,7 @@ export async function documentTransport(
     else connects.push(connect);
   });
   return {
+    connectedSockets: () => live.map(({ id, route }) => ({ id, url: route.url() })),
     clientFrames: () => clientFrames,
     serverFrames: () => serverFrames,
     closes: () => closes,

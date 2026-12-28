@@ -617,6 +617,10 @@ dispatch_build_pins = use_repo_rule("//bazel:dispatch_pins.bzl", "dispatch_build
 
 dispatch_build_pins(name = "dispatch_build_pins")
 
+dispatch_rollback_delta = use_repo_rule("//bazel:dispatch_rollback_delta.bzl", "dispatch_rollback_delta")
+
+dispatch_rollback_delta(name = "dispatch_rollback_delta")
+
 dispatch_release_sources = use_extension("//bazel:dispatch_release_sources.bzl", "dispatch_release_sources")
 dispatch_release_sources.release(
     name = "dispatch_base_release_source",

@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 import {
   DISPATCH_WEB_CAPABILITIES_HEADER,
+  DOCUMENT_DELETED_CLOSE_CODE,
   NO_ROUTE_RETRY_DELAYS_MS,
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
@@ -65,6 +66,7 @@ import {
   type DispatchProcess,
   dispatchProcesses,
   entryChunkOf,
+  harnessProcessCount,
   pagePinCookie,
   pinnedTo,
   processPinCookie,
@@ -162,8 +164,8 @@ import {
 import { type Dist, pairVerdict, readDist } from "./two-builds-pair";
 import { signIn } from "./users";
 import {
-  authenticatedWritable,
   type AuthenticationOutcome,
+  authenticatedWritable,
   authenticationOutcome,
   decodeFrame,
   frameBytes,
@@ -200,8 +202,9 @@ const schemaBuilds = {
 };
 
 async function readProcessCommit(target: DispatchProcess): Promise<string> {
-  const { dispatchA, dispatchB } = harnessPorts();
-  const { port, variable } = target === "a" ? dispatchA : dispatchB;
+  const { dispatch, dispatchA, dispatchB } = harnessPorts();
+  const { port, variable } =
+    target === "b" ? dispatchB : harnessProcessCount === 1 ? dispatch : dispatchA;
   const source = `Dispatch ${target.toUpperCase()}'s /healthz`;
   if (port === 0) throw new Error(`${variable} is unset, so ${source} cannot be read`);
   const response = await fetch(`http://127.0.0.1:${port}/healthz`, {
@@ -2289,13 +2292,21 @@ async function predictDocumentScope(
   pageBuild: DispatchProcess,
   server: DispatchProcess,
   document: SavedEditDocument,
-  liveBuilds: readonly DispatchProcess[] = ["a", "b"]
-): Promise<{ scope: PageScope; inputs: string }> {
+  liveBuilds: readonly DispatchProcess[] = harnessProcessCount === 1 ? ["a"] : ["a", "b"]
+) {
+  if (!liveBuilds.includes(server)) unknown(`Dispatch ${server} is outside the serving fleet`);
+  const processEnvTagCommit = process.env.RELEASE_SMOKE_TAG_COMMIT;
+  const shippedManifest = (process: DispatchProcess): BlockSchema => {
+    if (process !== "a" || processEnvTagCommit === undefined) return manifestOf(process);
+    const path = schemaBuilds.tagManifestPath;
+    if (path === undefined) unknown("the smoke tag's block schema manifest is missing");
+    return JSON.parse(readFileSync(path, "utf8")) as BlockSchema;
+  };
   const numbers = (manifest: BlockSchema) => ({
     version: manifest.version,
     creatable: schemaCreatable(manifest),
   });
-  const page = numbers(manifestOf(pageBuild));
+  const page = numbers(shippedManifest(pageBuild));
   const [fleet, ...installed] = await Promise.all([
     readLiveFleet(sql),
     ...liveBuilds.map(async (process) => ({
@@ -2313,14 +2324,14 @@ async function predictDocumentScope(
       .sort()
   );
   for (const { process, commit, pair } of installed) {
-    const shipped = numbers(manifestOf(process));
+    const shipped = numbers(shippedManifest(process));
     if (shipped.version !== pair.version || shipped.creatable !== pair.creatable) {
       unknown(
         `Dispatch ${process.toUpperCase()} (${commit}) ships schema ${shipped.version}/${shipped.creatable} and serves ${pair.version}/${pair.creatable}`
       );
     }
   }
-  const manifest = manifestOf(server);
+  const manifest = shippedManifest(server);
   const nodes = new Map(manifest.nodes?.map(({ name, since = 1 }) => [name, since]));
   const marks = new Map(manifest.marks?.map(({ name, since = 1 }) => [name, since]));
   function sinceOf(node: DocumentJSON): number {
@@ -2348,21 +2359,41 @@ async function predictDocumentScope(
     page.creatable <= maxCreatable &&
     page.version >= maxCreatable &&
     page.version >= documentSince;
-  const scope = writable ? "read-write" : "readonly";
-  const inputs = JSON.stringify({ pageBuild, server, page, installed, fleet, documentSince });
+  const scope: PageScope = writable ? "read-write" : "readonly";
+  const servingCommit = installed.find(({ process }) => process === server)?.commit;
+  const servingRows = fleet.filter(({ commit }) => commit === servingCommit);
+  const servingInstance = servingRows.length === 1 ? servingRows[0]?.instance : undefined;
+  const reading = {
+    pageBuild,
+    server,
+    servingCommit,
+    servingInstance,
+    page,
+    installed,
+    live: fleet,
+    documentSince,
+  };
+  const inputs = JSON.stringify(reading);
   note("schema admission prediction", `${scope} for ${inputs}`);
-  return { scope, inputs };
+  return { scope, inputs, reading };
 }
 
 async function expectDocumentScope(
   page: Page,
   observe: () => AuthenticationOutcome | undefined,
-  prediction: { scope: PageScope; inputs: string }
+  prediction: { scope: PageScope; inputs: string },
+  receipt?: { phase: string; document: string } & Awaited<
+    ReturnType<typeof predictDocumentScope>
+  >["reading"],
+  scopeAssertion = "socket authentication"
 ): Promise<PageScope> {
   const { scope, inputs } = prediction;
   const admission = await pollReading(observe, expectTimeout);
   note("observed socket authentication", JSON.stringify(admission ?? null));
-  expect(admission, `socket authentication for ${inputs}`).toEqual({
+  if (receipt !== undefined) {
+    note("socket-schema", JSON.stringify({ ...receipt, expected: scope, observed: admission }));
+  }
+  expect(admission, `${scopeAssertion} for ${inputs}`).toEqual({
     kind: "authenticated",
     scope,
   });
@@ -2379,7 +2410,9 @@ async function openCurrentPage(
   page: Page,
   document: SavedEditDocument,
   liveBuilds?: readonly DispatchProcess[],
-  transport?: DocumentTransport
+  transport?: DocumentTransport,
+  phase?: string,
+  scopeAssertion?: string
 ): Promise<{ scope: PageScope; inputs: string }> {
   const prediction = await predictDocumentScope("a", "a", document, liveBuilds);
   const sockets = transport === undefined ? watchDocumentSockets(page, document.id) : [];
@@ -2393,7 +2426,13 @@ async function openCurrentPage(
   await page.goto(document.path);
   await expect(documentEditor(page)).toContainText(document.shows);
   await expect(connectedDot(page)).toHaveText("connected");
-  await expectDocumentScope(page, observe, prediction);
+  await expectDocumentScope(
+    page,
+    observe,
+    prediction,
+    phase === undefined ? undefined : { phase, document: document.id, ...prediction.reading },
+    scopeAssertion
+  );
   return prediction;
 }
 
@@ -2696,6 +2735,60 @@ async function openWritable(context: BrowserContext, document: SavedEditDocument
   await expect(connectedDot(page)).toHaveText("connected");
   await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
   return page;
+}
+
+async function expectDocumentSocket(
+  document: SavedEditDocument,
+  sockets: readonly PageDocumentSocket[],
+  page: DispatchProcess,
+  server: DispatchProcess,
+  phase: string,
+  open: () => Promise<unknown>,
+  serving: readonly DispatchProcess[] = harnessProcessCount === 1 ? ["a"] : ["a", "b"]
+): Promise<boolean> {
+  const { reading, scope: expected } = await predictDocumentScope(
+    page,
+    server,
+    document,
+    serving
+  ).catch((error: unknown) => {
+    note("socket-schema-unknown", String(error));
+    throw error;
+  });
+  const start = sockets.length;
+  await open();
+  const observed = await pollReading(
+    () => authenticationOutcome(sockets[start], document.id),
+    expectTimeout
+  );
+  note(
+    "socket-schema",
+    JSON.stringify({
+      phase,
+      document: document.id,
+      ...reading,
+      expected,
+      observed,
+    })
+  );
+  expect(observed, `${phase}: document socket scope computed from the live registry`).toEqual({
+    kind: "authenticated",
+    scope: expected,
+  });
+  return expected === "read-write";
+}
+
+async function expectTypingRefused(page: Page, document: SavedEditDocument, text: string) {
+  const before = await checkedStoredText(document, "before the read-only input");
+  const rows = await storedRows(page, document.id);
+  const editor = documentEditor(page);
+  await expect(editor).toHaveAttribute("contenteditable", "false");
+  await expect(page.getByText("Reload to edit.", { exact: true })).toBeVisible();
+  await editor.click();
+  await page.keyboard.insertText(text);
+  await expect(editor).not.toContainText(text);
+  expect(await checkedStoredText(document, "after the read-only input")).toBe(before);
+  expect(await storedRows(page, document.id)).toEqual(rows);
 }
 
 async function setHandshake(mode: "eager" | "passthrough"): Promise<void> {
@@ -3981,8 +4074,8 @@ async function expectPreviousRelease(): Promise<void> {
   const matched =
     binaryB !== undefined && /^[0-9a-f]{40}$/u.test(expected ?? "") && actual === expected;
   if (!matched) {
-    unknown(
-      `Dispatch B's /healthz commit read ${JSON.stringify(actual)}; ` +
+    throw new Error(
+      `UNKNOWN: Dispatch B's /healthz commit read ${JSON.stringify(actual)}; ` +
         `DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE=${expected ?? "(unset)"}, ` +
         `DISPATCH_E2E_BINARY_B=${binaryB ?? "(unset)"}`
     );
@@ -4003,7 +4096,7 @@ async function documentRead(
 }
 
 async function expectDeletedRead(response: Response): Promise<void> {
-  expect(response.status, "the deleted document's text read").toBe(410);
+  expect(response.status, "a deleted document reads 410").toBe(410);
   expect(await response.json()).toMatchObject({ code: "ARTIFACT_DELETED" });
 }
 
@@ -4021,11 +4114,65 @@ function runVersions(binary: string) {
   return { output, status: result.status };
 }
 
+function rollbackMigrationDelta(servedHead: string) {
+  const previous = process.env.DISPATCH_E2E_EXPECTED_PREVIOUS_RELEASE;
+  if (previous === undefined || !/^[0-9a-f]{40}$/u.test(previous)) {
+    throw new Error("UNKNOWN: the rollback migration comparison needs the full S1 release commit");
+  }
+  const input = process.env.DISPATCH_E2E_ROLLBACK_MIGRATION_DELTA;
+  let paths: string;
+  if (input === undefined) {
+    const diff = spawnSync(
+      "git",
+      [
+        "diff",
+        "--diff-filter=A",
+        "--name-only",
+        previous,
+        "HEAD",
+        "--",
+        "packages/envoy/internal/dispatch/store/migrations/*.up.sql",
+      ],
+      { cwd: join(envoyDir, "../.."), encoding: "utf8", timeout: 10_000 }
+    );
+    if (diff.status !== 0) {
+      throw new Error(
+        `UNKNOWN: cannot read the rollback migration delta: ${diff.error ?? diff.stderr}`
+      );
+    }
+    paths = diff.stdout;
+  } else {
+    const [s1, s2, ...files] = readFileSync(input, "utf8").split("\n");
+    expect(s1, "the delta uses the release served by Dispatch B").toBe(`S1 ${previous}`);
+    expect(s2, "the delta names a full S2 commit").toMatch(/^S2 [0-9a-f]{40}$/u);
+    if (servedHead !== "") {
+      expect(s2, "the delta uses the commit served by Dispatch A").toBe(`S2 ${servedHead}`);
+    }
+    note("rollback migration commits", `${s1}; ${s2}`);
+    paths = files.join("\n");
+  }
+  const migrations = paths
+    .trimEnd()
+    .split("\n")
+    .filter(Boolean)
+    .map((path) => {
+      const version =
+        /^packages\/envoy\/internal\/dispatch\/store\/migrations\/(\d+)_[^/]+\.up\.sql$/u.exec(
+          path
+        )?.[1];
+      if (version === undefined) throw new Error(`UNKNOWN: invalid migration path ${path}`);
+      return { path, version };
+    });
+  note("rollback migrations", JSON.stringify(migrations));
+  return migrations;
+}
+
 // SLOW(>=2s): both Dispatch processes stop before the previous release checks the migrated database and starts again.
 test("safe delete: rollback", async ({ browser }) => {
   test.setTimeout(40_000);
   await expectPreviousRelease();
   if (binaryB === undefined) throw new Error("Dispatch B has no versions executable");
+  const servedHead = await readProcessCommit("a");
   await setDocumentDeleteFlag("a", "on");
   try {
     const [deleted, restored] = await savedEditDocuments("Rollback to the previous release", [
@@ -4041,19 +4188,28 @@ test("safe delete: rollback", async ({ browser }) => {
 
     await stopProcess("a");
     await stopProcess("b");
+    const migrations = rollbackMigrationDelta(servedHead);
+    const { status: versionsStatus, output: versionsOutput } = runVersions(binaryB);
+    expect(versionsOutput, "versions prints no REFUSED line").not.toMatch(/^versions: REFUSED/mu);
     expect(
-      runVersions(binaryB).status,
-      "the previous release's versions command accepts the migrated database"
-    ).toBe(0);
-    const control = process.env.DISPATCH_E2E_VERSIONS_BINARY;
-    if (control !== undefined) {
-      const { output, status } = runVersions(control);
-      expect(status, "the merge commit's versions command refuses the same database").toBe(1);
-      expect(output).toMatch(/^versions: NO FILE version \d+/mu);
-      expect(output).not.toMatch(/^versions: REFUSED/mu);
+      Array.from(
+        versionsOutput.matchAll(/^versions: NO FILE version (\d+):/gmu),
+        ([, version]) => version
+      ).sort(),
+      "the NO FILE version numbers equal the delta"
+    ).toEqual(migrations.map(({ version }) => version).sort());
+    if (migrations.length === 0) {
+      expect(versionsStatus, "versions exits 0 when the migration delta is empty").toBe(0);
+    } else {
+      expect(versionsStatus, "versions exits 1").toBe(1);
     }
     await startProcess("b");
-    await expectDeletedRead(await documentRead(deleted.id, "b"));
+    const gone = await documentRead(deleted.id, "b");
+    note(
+      "rollback S1 deleted read",
+      `GET ${new URL(gone.url).pathname} ${gone.status} ${await gone.clone().text()}`
+    );
+    await expectDeletedRead(gone);
     const live = await documentRead(restored.id, "b");
     expect(live.status, "the restored document reads as live").toBe(200);
     expect((await live.json()).markdown).toContain(restored.shows);
@@ -4125,14 +4281,120 @@ async function expectRestoreEventOfPreviousPage(
   }
 }
 
+async function expectPageReconnect(
+  document: SavedEditDocument,
+  transport: DocumentTransport,
+  page: DispatchProcess,
+  server: DispatchProcess,
+  online: () => Promise<void>,
+  {
+    serving,
+    phase = `${builds[page]} reconnects to ${builds[server]}`,
+  }: {
+    serving?: readonly DispatchProcess[];
+    phase?: string;
+  } = {}
+): Promise<boolean> {
+  const { reading, scope: expected } = await predictDocumentScope(page, server, document, serving);
+  const sockets = () =>
+    transport
+      .connectedSockets()
+      .filter(({ url }) => new URL(url).pathname === `/ws/doc/${document.id}`);
+  const start = sockets().length;
+  const prior = new Set((await documentSockets(baseUrl, document.id)).map(({ id }) => id));
+  const inputs = { phase, document: document.id, ...reading };
+  note("socket-schema-prediction", JSON.stringify({ ...inputs, expected }));
+  await online();
+
+  const first = await waitForReading(
+    () => sockets()[start],
+    `${phase}: no socket opened`,
+    expectTimeout
+  );
+  const countOf = ({ url }: { url: string }) => new URL(url).searchParams.get("delete_count");
+  const authenticated = (id: number) =>
+    transport
+      .serverFrames()
+      .find(
+        (frame) => frame.socket === id && frame.document === document.id && frame.auth?.kind === 2
+      );
+  let current = first;
+  const firstCount = countOf(first);
+  if (firstCount === "0" || firstCount === null) {
+    const close = await waitForReading(
+      () => transport.closes().find(({ socket }) => socket === first.id),
+      `${phase}: the count-0 socket did not close`,
+      expectTimeout
+    );
+    const auth = authenticated(first.id);
+    note(
+      "socket-schema",
+      JSON.stringify({
+        ...inputs,
+        socket: first.id,
+        count: firstCount,
+        expected: null,
+        observed: {
+          kind: "closed-before-authentication",
+          code: close.code,
+          authenticated: auth !== undefined,
+        },
+      })
+    );
+    expect(
+      close,
+      `${phase}: the stale socket closes with 4410 before authentication`
+    ).toMatchObject({
+      by: "server",
+      code: DOCUMENT_DELETED_CLOSE_CODE,
+    });
+    expect(auth, `${phase}: the stale socket receives no Authenticated frame`).toBeUndefined();
+    current = await waitForReading(
+      () => sockets()[start + 1],
+      `${phase}: no fresh socket followed the stale close`,
+      expectTimeout
+    );
+  }
+  expect(countOf(current), `${phase}: the fresh socket names count 1`).toBe("1");
+  const fresh = await waitForReading(
+    () => authenticated(current.id),
+    `${phase}: the fresh socket did not authenticate`,
+    expectTimeout
+  );
+  const upstream = (await documentSockets(baseUrl, document.id)).filter(({ id }) => !prior.has(id));
+  for (const attempt of first === current ? [current] : [first, current]) {
+    const url = new URL(attempt.url);
+    const matching = upstream.filter(({ path }) => path === `${url.pathname}${url.search}`);
+    expect(matching, `${phase}: socket ${attempt.id} has one proxy record`).toHaveLength(1);
+    const record = matching[0];
+    expect(record?.upstream, `${phase}: socket ${attempt.id} went to Dispatch ${server}`).toBe(
+      server
+    );
+    if (attempt !== current) {
+      expect(
+        record?.closed?.code,
+        `${phase}: Dispatch ${server} closed the stale socket with 4410`
+      ).toBe(DOCUMENT_DELETED_CLOSE_CODE);
+    }
+  }
+  const observed = { kind: "authenticated", scope: fresh.auth?.scope };
+  note(
+    "socket-schema",
+    JSON.stringify({ ...inputs, socket: current.id, count: 1, expected, observed })
+  );
+  expect(observed.scope, `${phase}: the page gets its expected scope`).toBe(expected);
+  return expected === "read-write";
+}
+
 // SLOW(>=2s): both directions open writable editors, then resume the offline pages after a delete and restore.
 test("safe delete: pages", async ({ browser }) => {
   test.setTimeout(40_000);
+  const commit = await readProcessCommit("a");
+  const fleet = await readLiveFleet(sql);
+  note("initial live registry", JSON.stringify({ dispatchA: commit, fleet }));
   await expectPreviousRelease();
-  await setDocumentDeleteFlag("a", "on");
   const contexts: BrowserContext[] = [];
   try {
-    if (generationControl) await setSafeDeleteSwitches("a", { generation_check_off: true });
     const { issue, document, name } = await releaseSmokeDocument("Pages across releases");
     const originalText = `${name}\n${document.shows}`;
     const editsPath = `/api/v1/artifacts/${document.id}/edits`;
@@ -4142,33 +4404,55 @@ test("safe delete: pages", async ({ browser }) => {
     ).toBe(204);
     let previous: { page: Page; key: string; release: () => void } | undefined;
     const offline = [];
-    for (const target of ["a", "b"] as const) {
+    await stopProcess("a");
+    for (const target of ["b", "a"] as const) {
       const api = target === "a" ? "b" : "a";
-      const context = await splitContext(browser, target, api);
+      if (target === "a") {
+        await stopProcess("b");
+        await startProcess("a");
+        await setDocumentDeleteFlag("a", "on");
+        if (generationControl) await setSafeDeleteSwitches("a", { generation_check_off: true });
+      }
+      const context = await splitContext(browser, target, target);
       contexts.push(context);
       const page = await context.newPage();
+      const sockets = watchDocumentSockets(page, document.id);
       if (target === "b") {
         const held = await outage(page, `**${editsPath}`, "POST");
         const key = await seedQueuedWrite(page, editsPath, editBatch(queued, 0));
         previous = { page, key, release: held.end };
       }
       const transport = await documentTransport(page);
-      const capability = page.waitForRequest((request) => {
-        const advertised = request.headers()[DISPATCH_WEB_CAPABILITIES_HEADER.toLowerCase()];
-        return (
-          new URL(request.url()).pathname === `/api/v1/artifacts/${document.id}/text` &&
-          advertised
-            ?.split(",")
-            .some((token) => token.trim() === WEB_CAPABILITY_DOCUMENT_DELETE) === true
-        );
-      });
-      await page.goto(document.path);
+      const capability = page
+        .waitForRequest((request) => {
+          const advertised = request.headers()[DISPATCH_WEB_CAPABILITIES_HEADER.toLowerCase()];
+          return (
+            new URL(request.url()).pathname === `/api/v1/artifacts/${document.id}/text` &&
+            advertised
+              ?.split(",")
+              .some((token) => token.trim() === WEB_CAPABILITY_DOCUMENT_DELETE) === true
+          );
+        })
+        .catch(() => undefined);
+      const writable = await expectDocumentSocket(
+        document,
+        sockets,
+        target,
+        target,
+        `${builds[target]} serving alone`,
+        () => page.goto(document.path),
+        [target]
+      );
+      expect(writable, `${builds[target]}'s count-0 page serving alone can stage edits`).toBe(true);
       const entry = entryChunkOf(webDistOf(target));
       await expect(page.locator('head > script[type="module"][src^="/assets/"]')).toHaveAttribute(
         "src",
         entry
       );
-      await capability;
+      expect(
+        await capability,
+        `${builds[target]}'s page sent the document-delete capability`
+      ).toBeDefined();
       await expect(documentEditor(page)).toContainText(document.shows);
       await expect(connectedDot(page)).toHaveText("connected");
       await expect(documentEditor(page)).toHaveAttribute("contenteditable", "true");
@@ -4181,7 +4465,7 @@ test("safe delete: pages", async ({ browser }) => {
         await checkedStoredText(document, "before the restore"),
         `Dispatch had not stored ${target}'s offline typing`
       ).not.toContain(typed);
-      offline.push({ api, context, page, rows, transport, typed } as const);
+      offline.push({ api, context, page, rows, sockets, target, transport, typed } as const);
     }
     expect(
       await readCapturedEdits(editsPath),
@@ -4189,6 +4473,7 @@ test("safe delete: pages", async ({ browser }) => {
     ).toEqual({ answers: [], waiting: [] });
     await deleteWrittenDocument(onA, document.id);
     await restoreWrittenDocument(onA, document.id);
+    await startProcess("b");
     await expectRestoreEventOfPreviousPage(browser, issue, name);
 
     const attempts = async (target: DispatchProcess) =>
@@ -4213,9 +4498,15 @@ test("safe delete: pages", async ({ browser }) => {
       )
       .catch(() => undefined);
     previous.release();
-    for (const { context, transport } of offline) {
-      await context.setOffline(false);
-      await transport.release();
+    const reconnected = [];
+    for (const tab of offline) {
+      const { api, context, target, transport } = tab;
+      await pinContext(context, target, api);
+      const writable = await expectPageReconnect(document, transport, target, api, async () => {
+        await context.setOffline(false);
+        await transport.release();
+      });
+      reconnected.push({ ...tab, writable });
     }
     const answer = await reply;
     if (answer === undefined) unknown("the previous page's queued count-0 batch did not answer");
@@ -4237,7 +4528,7 @@ test("safe delete: pages", async ({ browser }) => {
       status: 409,
       text: expect.stringContaining("DOCUMENT_DELETED_SINCE_READ"),
     });
-    for (const { api, page, rows, typed } of offline) {
+    for (const { api, page, rows, typed, writable } of reconnected) {
       await expect
         .poll(() => attempts(api), {
           message: `${typed}'s page attempted to reconnect to Dispatch ${api.toUpperCase()}`,
@@ -4245,6 +4536,16 @@ test("safe delete: pages", async ({ browser }) => {
         .toBeGreaterThan(before[api]);
       await expect(connectedDot(page)).toHaveText("connected");
       const present = await storedRows(page, document.id);
+      if (!writable) {
+        expect(present, "the read-only page keeps the original saved row keys and bytes").toEqual(
+          expect.arrayContaining(
+            rows.map(({ artifactId, clientId, seq, update }) =>
+              expect.objectContaining({ artifactId, clientId, seq, update })
+            )
+          )
+        );
+        await expectTypingRefused(page, document, `Read-only reconnect from ${api.toUpperCase()}`);
+      }
       await checkedStoredDocument(document, "after the page reconnected", (doc, text) => {
         expect(text, "doc_updates holds no stale write").toBe(originalText);
         const inPostgres = updateMembership(doc);
@@ -4260,6 +4561,7 @@ test("safe delete: pages", async ({ browser }) => {
     }
   } finally {
     for (const context of contexts) await context.close();
+    await restoreProcesses();
     await fetch(new URL("/_proxy/answers/stop", baseUrl), { method: "POST" });
     if (generationControl) await setSafeDeleteSwitches("a", {});
     await setDocumentDeleteFlag("a", "off");
