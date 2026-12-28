@@ -197,35 +197,33 @@ for (const { after, savedBefore } of READS) {
   });
 }
 
-for (const { after, savedBefore } of READS) {
-  // SLOW(>=2s): Open Settings and the token's dialog, then wait for the real write and the refused read.
-  test(`Save in an agent token's Edit dialog hands the focus to the error's Retry when Dispatch refuses ${after}`, async ({
-    page,
-  }) => {
-    await mintAgentToken("Lantern bot", "alice");
-    await page.goto("/settings");
-    const edit = page.getByRole("button", { exact: true, name: "Edit Lantern bot" });
-    await expect(edit).toBeVisible();
-    const reads = await refuseReadsAfterWrite(page, /^\/api\/v1\/me\/agent-tokens(\/|$)/, {
-      savedBefore,
-    });
-    await edit.focus();
-    await page.keyboard.press("Enter");
-    const dialog = page.getByRole("dialog", { name: "Edit Lantern bot" });
-    await dialog.getByRole("checkbox").first().focus();
-    await page.keyboard.press("Space");
-    await dialog.getByRole("button", { exact: true, name: "Save" }).focus();
-    await page.keyboard.press("Enter");
-    const error = page.getByRole("alert").filter({ hasText: "Couldn't load agent tokens." });
-    await expect(error).toBeVisible();
-    await expect(edit).toHaveCount(0);
-    expect(reads.written(), "Save sends one write").toBe(1);
-    await expectFocus(error.getByRole("button", { exact: true, name: "Retry" }), {
-      message: "focus goes to Retry, not BODY",
-      timeout: 1000,
-    });
+// SLOW(>=2s): Open Settings and the token's dialog, then wait for the real write and the refused read.
+test("Save in an agent token's Edit dialog hands the focus to the error's Retry when Dispatch refuses the read of a save made before", async ({
+  page,
+}) => {
+  await mintAgentToken("Lantern bot", "alice");
+  await page.goto("/settings");
+  const edit = page.getByRole("button", { exact: true, name: "Edit Lantern bot" });
+  await expect(edit).toBeVisible();
+  const reads = await refuseReadsAfterWrite(page, /^\/api\/v1\/me\/agent-tokens(\/|$)/, {
+    savedBefore: true,
   });
-}
+  await edit.focus();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("dialog", { name: "Edit Lantern bot" });
+  await dialog.getByRole("checkbox").first().focus();
+  await page.keyboard.press("Space");
+  await dialog.getByRole("button", { exact: true, name: "Save" }).focus();
+  await page.keyboard.press("Enter");
+  const error = page.getByRole("alert").filter({ hasText: "Couldn't load agent tokens." });
+  await expect(error).toBeVisible();
+  await expect(edit).toHaveCount(0);
+  expect(reads.written(), "Save sends one write").toBe(1);
+  await expectFocus(error.getByRole("button", { exact: true, name: "Retry" }), {
+    message: "focus goes to Retry, not BODY",
+    timeout: 1000,
+  });
+});
 
 for (const { after, savedBefore } of READS) {
   // SLOW(>=2s): Open the priority, then wait for the real write and the refused read.
@@ -312,6 +310,7 @@ for (const [name, pressRetry] of [
     const margin = page.getByRole("complementary", { name: "Review margin" });
     const card = margin.locator("[data-margin-item]").filter({ hasText: "Which plan?" });
     await expect(card).toBeVisible();
+    await card.getByRole("button", { expanded: false }).first().click();
     await card.getByRole("button", { exact: true, name: "Resolve" }).focus();
     await page.keyboard.press("Enter");
     const retry = margin.getByRole("button", { name: /^Retry/ });

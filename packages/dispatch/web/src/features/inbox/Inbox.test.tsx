@@ -8124,7 +8124,7 @@ test.each([
       for (const _ of [0, 1]) await afterFrameAndTasks();
       expect(screen.getByTestId("inbox-pane-scroller")).toHaveFocus();
 
-      served = [rows[2] as MyReplyRow];
+      served = rows.slice(2);
       const event = {
         actor: { id: "alice", kind: "user" },
         created_at: "2026-10-12T02:01:00Z",

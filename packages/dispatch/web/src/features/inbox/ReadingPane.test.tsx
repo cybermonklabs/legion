@@ -1269,7 +1269,7 @@ test("an approval whose compared older version Dispatch then refuses draws the t
       const destroy = handle.destroy.bind(handle);
       handle.destroy = () => {
         root.querySelector(`.${CHANGED_BLOCK_CLASS}`)?.remove();
-        destroy();
+        return destroy();
       };
       return handle;
     },
