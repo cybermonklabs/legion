@@ -1608,7 +1608,11 @@ func TestASessionsKeepAliveAndTopicChangeNeverOverlap(t *testing.T) {
 					t.Errorf("a registration does not read: %v", err)
 					return
 				}
-				arrived <- body.Topics
+				// The test reads the first three, and the keep-alives of 1 ns bring any number more.
+				select {
+				case arrived <- body.Topics:
+				default:
+				}
 				if calls.Add(1) == 2 {
 					select {
 					case <-release:
