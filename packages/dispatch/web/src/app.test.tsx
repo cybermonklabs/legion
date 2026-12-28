@@ -71,6 +71,32 @@ test.each([200, 401])(
   }
 );
 
+test("Retry on the page that could not reach Dispatch asks once more who the person is", async () => {
+  const user = userEvent.setup();
+  const whoami = spyOn(api, "whoAmI")
+    .mockRejectedValueOnce(new ApiError(503, { code: "EVENT_HEAD_READ_FAILED", error: "down" }))
+    .mockRejectedValue(new ApiError(401, { error: "unauthorized" }));
+  const queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queries}>
+        <AuthGate />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    const alert = await screen.findByRole("alert");
+    expect(screen.getByRole("heading", { name: "Couldn't reach Dispatch." })).toBeVisible();
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("link", { name: "Sign in with Google" })).toBeVisible();
+    expect(whoami).toHaveBeenCalledTimes(2);
+  } finally {
+    view.unmount();
+    queries.clear();
+    whoami.mockRestore();
+  }
+});
+
 test("signing out shows the sign-in page without a reload and ends the event feed's socket", async () => {
   const user = userEvent.setup();
   const originalMatchMedia = window.matchMedia;
