@@ -627,15 +627,8 @@ func versionsOf6ca8f1c4Read(t *testing.T) []int64 {
 }
 
 func namedWithAction(text, named string, action RollbackAction) bool {
-	at := regexp.MustCompile(`(^|[^0-9A-Za-z_-])` + regexp.QuoteMeta(named) + `($|[^0-9A-Za-z_-])`).FindStringIndex(text)
-	if at == nil {
-		return false
-	}
-	entry := text[at[1]:]
-	if next := fourteenDigits.FindStringIndex(entry); next != nil {
-		entry = entry[:next[0]]
-	}
-	return namesToken(entry, string(action))
+	return regexp.MustCompile(`(^|[^0-9A-Za-z_-])` + regexp.QuoteMeta(named) + ` ` + regexp.QuoteMeta(string(action)) +
+		`($|[ ,;])`).MatchString(text)
 }
 
 func stepName(step RollbackStep) string {
