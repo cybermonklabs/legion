@@ -51,8 +51,8 @@ func TestCampaignStopsStoredRunsAfterTheSameHeldRecallEndOnTwoDumps(t *testing.T
 }
 
 // A check that had no proof and that its architect decides a miss is a miss: its record says so with
-// the decision's reference, the copy's runs are void and the dump ends as on a missed check, and the
-// dump counts toward the two-dumps stop, so a miss on the next dump stops the campaign on the
+// the decision's reference, the copy's runs are void, the campaign stops as on a missed check, and
+// the dump counts toward the two-dumps stop, so a miss on the next dump stops the campaign on the
 // prepared copy.
 func TestCampaignCountsANoProofCheckDecidedAMissAsAMiss(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-no_proof", "recall-miss"}})
@@ -63,12 +63,11 @@ func TestCampaignCountsANoProofCheckDecidedAMissAsAMiss(t *testing.T) {
 	st := tc.stateNow()
 	rc := copyOfState(st, 1, tableCopyPrepared).Recall
 	rec := testRecallRecord(t, rc.File)
-	var exit exitStatusError
 	switch {
 	case rc.Passed == nil || *rc.Passed || rc.Held != "" || string(rec["outcome"]) != `"miss"` || string(rec["decided_by"]) != `"`+ref+`"`:
 		t.Fatalf("after the miss decision the check is %+v with outcome %s decided by %s, want a miss recorded with the decision's reference", rc, rec["outcome"], rec["decided_by"])
-	case !errors.As(err, &exit) || exit.status != campaignExitNextDump || !st.Dumps[0].RecallMissed:
-		t.Fatalf("the campaign after the miss decision ended with %v (dump 1 missed %t), want the dump ended on a missed check; it printed:\n%s", err, st.Dumps[0].RecallMissed, &tc.out)
+	case !testStoppedOnAMiss(err, st) || !strings.Contains(st.Outcome.Stopped, ref):
+		t.Fatalf("the campaign after the miss decision ended with %v and the outcome %+v, want it stopped on the miss decided; it printed:\n%s", err, st.Outcome, &tc.out)
 	}
 	if last := tc.tools.reports[len(tc.tools.reports)-1]; !slices.Contains(last, cp.Instance+"="+rc.File) {
 		t.Errorf("the last shapes-report took %v, want the decided record %s as the copy's -recall", last, rc.File)
@@ -102,7 +101,7 @@ func TestCampaignNamesAShapeProvisionallyOnACheckStoppedAtItsLimit(t *testing.T)
 	st := tc.stateNow()
 	cp := copyOfState(st, 1, tableCopyPrepared)
 	rc := cp.Recall
-	if err != nil || len(st.Dumps) != 1 || st.Dumps[0].RecallMissed || st.Outcome == nil || st.Outcome.Named != "prod-32" {
+	if err != nil || len(st.Dumps) != 1 || st.Outcome == nil || st.Outcome.Named != "prod-32" {
 		t.Fatalf("the campaign whose prepared copy's check stopped at its limit ended with %v, %d dumps and the outcome %+v, want prod-32 named on its one dump; it printed:\n%s", err, len(st.Dumps), st.Outcome, &tc.out)
 	}
 	if len(rc.Attempts) != 1 || rc.Passed != nil || rc.Held != "" || rc.HostLost != "" || string(testRecallRecord(t, rc.File)["outcome"]) != `"incomplete_at_limit"` {
@@ -138,6 +137,81 @@ func TestCampaignNamesAShapeProvisionallyOnACheckStoppedAtItsLimit(t *testing.T)
 	}
 }
 
+func TestCampaignNamesNoShapeWhereOneCopysCheckMissesAndAnothersPasses(t *testing.T) {
+	t.Parallel()
+	for _, outcome := range []string{"recall-miss", "recall-limit-below"} {
+		t.Run(outcome, func(t *testing.T) {
+			tc := newTestCampaign(t, map[string][]string{"recall/" + tableCopyAPrime: {outcome}})
+			err := tc.run(tc.start...)
+			st := tc.stateNow()
+			if !testStoppedOnAMiss(err, st) || len(st.Dumps) != 1 || st.Config.ServerCommit != testFullServerCommit {
+				t.Fatalf("the campaign ended with %v, the outcome %+v and %d dumps at %s, want it stopped on the A' copy's miss; it printed:\n%s", err, st.Outcome, len(st.Dumps), st.Config.ServerCommit, &tc.out)
+			}
+			passed, missed := copyOfState(st, 1, tableCopyPrepared), copyOfState(st, 1, tableCopyAPrime)
+			keyOf := func(cp *campaignCopy) string { return cp.Instance + "@" + stampUTC(testCampaignSnapshot) }
+			for _, part := range []string{keyOf(passed), keyOf(missed), "by hand", "-recall-decision " + keyOf(missed) + "=pass:REFERENCE"} {
+				if !strings.Contains(st.Outcome.Stopped, part) {
+					t.Errorf("the campaign stopped with %q, which does not say %q", st.Outcome.Stopped, part)
+				}
+			}
+			if strings.Contains(st.Outcome.Stopped, "-server-commit") {
+				t.Errorf("the campaign asks for a new server commit by itself: %q", st.Outcome.Stopped)
+			}
+			if first := testResultLines(t, tc, campaignResultFile)[2]; !strings.Contains(first, "No shape is named") || !strings.Contains(first, keyOf(missed)) {
+				t.Errorf("%s's first line is %q, want it to name no shape for the miss", campaignResultFile, first)
+			}
+			counts := func(cp *campaignCopy, want bool) {
+				t.Helper()
+				st := tc.stateNow()
+				runs := 0
+				for _, s := range readShapesSummary(t, st.Reports[len(st.Reports)-1]).Shapes {
+					for _, r := range s.Runs {
+						if r.Record.Copy != cp.Instance {
+							continue
+						}
+						if runs++; r.Counted != want || r.Void == want {
+							t.Errorf("%s's run %s on the copy %s is counted %t, void %t (%q), want it counted %t", s.Name, r.Dir, cp.Key, r.Counted, r.Void, r.VoidReasons, want)
+						}
+					}
+				}
+				if runs == 0 {
+					t.Errorf("the last report holds no run of the copy %s", cp.Key)
+				}
+			}
+			counts(passed, true)
+			counts(missed, false)
+			if sum := readShapesSummary(t, st.Reports[len(st.Reports)-1]); sum.Named != nil {
+				t.Errorf("shapes-report names %s beside the miss, want none", *sum.Named)
+			}
+
+			const stands, overruled = "dispatch://example/comment/the-miss-stands", "dispatch://example/comment/the-pass-stands"
+			decide := func(cp *campaignCopy, ruling string) error {
+				return tc.run("-state", tc.state, "-resume", "-recall-decision", keyOf(cp)+"="+ruling)
+			}
+			var exit exitStatusError
+			if err := decide(passed, "miss:"+stands); err == nil || errors.As(err, &exit) {
+				t.Errorf("a decision on the check that passed ended with %v, want it refused: only a check with no proof or a standing miss is decided", err)
+			}
+			made := len(tc.cluster.creates)
+			err = decide(missed, "miss:"+stands)
+			if st := tc.stateNow(); !testStoppedOnAMiss(err, st) || !strings.Contains(st.Outcome.Stopped, stands) || strings.Contains(st.Outcome.Stopped, "by hand") || len(tc.cluster.creates) != made {
+				t.Fatalf("after the decision that the miss stands the campaign ended with %v, the outcome %+v and %d Jobs made, want it stopped on that decision and none made", err, st.Outcome, len(tc.cluster.creates)-made)
+			}
+			err = decide(missed, "pass:"+overruled)
+			st = tc.stateNow()
+			if err != nil || st.Outcome == nil || st.Outcome.Named != "prod-32" || len(st.Dumps) != 1 {
+				t.Fatalf("after the decision that the pass stands the campaign ended with %v, the outcome %+v and %d dumps, want prod-32 named on the same dump; it printed:\n%s", err, st.Outcome, len(st.Dumps), &tc.out)
+			}
+			counts(passed, true)
+			counts(missed, true)
+			rc := copyOfState(st, 1, tableCopyAPrime).Recall
+			if rec := testRecallRecord(t, rc.File); len(rc.Attempts) != 1 || string(rec["outcome"]) != `"pass"` || string(rec["decided_by"]) != `"`+overruled+`"` {
+				t.Errorf("the overruled check is %+v with outcome %s decided by %s, want one attempt, a pass by the decision", rc, rec["outcome"], rec["decided_by"])
+			}
+		})
+	}
+}
+
 func TestCampaignVoidsTheRunsOfACheckStoppedAtItsLimitOnAMissAtItsServerCommit(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -152,9 +226,8 @@ func TestCampaignVoidsTheRunsOfACheckStoppedAtItsLimitOnAMissAtItsServerCommit(t
 			tc := newTestCampaign(t, c.outcomes)
 			err := tc.run(tc.start...)
 			st := tc.stateNow()
-			var exit exitStatusError
-			if !errors.As(err, &exit) || exit.status != campaignExitNextDump || !st.Dumps[0].RecallMissed || st.Outcome != nil {
-				t.Fatalf("the campaign ended with %v (dump 1 missed %t) and the outcome %+v, want the dump ended on a missed check; it printed:\n%s", err, st.Dumps[0].RecallMissed, st.Outcome, &tc.out)
+			if !testStoppedOnAMiss(err, st) {
+				t.Fatalf("the campaign ended with %v and the outcome %+v, want it stopped on the miss; it printed:\n%s", err, st.Outcome, &tc.out)
 			}
 			prepared := copyOfState(st, 1, tableCopyPrepared)
 			if rc := prepared.Recall; len(rc.Attempts) != 1 || (rc.Passed != nil) != c.own || (rc.Passed != nil && *rc.Passed) {
@@ -207,7 +280,7 @@ func TestCampaignRunsChecksOnTheControlHostOfADumpWithOnlySecondRuns(t *testing.
 			}
 			if outcome == "recall-unknown-verdict" {
 				if err != nil || len(rc.Attempts) != 2 || rc.Attempts[0].Failure == "" || rc.Attempts[1].Host != host.Name ||
-					rc.Passed == nil || !*rc.Passed || rc.Held != "" || st.Dumps[1].RecallMissed || st.Outcome == nil || st.Outcome.Named == "" {
+					rc.Passed == nil || !*rc.Passed || rc.Held != "" || st.Outcome == nil || st.Outcome.Named == "" {
 					t.Errorf("the second-only dump's unknown verdict ended with %v and check %+v, want one rerun on the head delay control and a named shape; it printed:\n%s", err, rc, &tc.out)
 				}
 				return
@@ -396,8 +469,8 @@ func TestCampaignRunsALateFixOnTheNextRunOfItsCopyToEndItsStepTwo(t *testing.T) 
 func TestCampaignStopsACopyWhoseRecallPartDryRunFailedOnTheSecondDumpInARow(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-miss", "recall-invalid"}})
 	var exit exitStatusError
-	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitNextDump {
-		t.Fatalf("the campaign ended with %v, want the next dump to owe the rest; it printed:\n%s", err, &tc.out)
+	if err := tc.run(tc.start...); !testStoppedOnAMiss(err, tc.stateNow()) {
+		t.Fatalf("the campaign ended with %v, want it stopped on dump 1's miss; it printed:\n%s", err, &tc.out)
 	}
 	const head = "fedcba9876543210fedcba9876543210fedcba98"
 	tc.tools.depths[head] = 4000

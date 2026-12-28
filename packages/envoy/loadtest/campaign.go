@@ -726,7 +726,6 @@ type campaignDump struct {
 	Bounds       []string         `json:"bounds,omitempty"`
 	BoundsRecord json.RawMessage  `json:"bounds_record,omitempty"`
 	Depths       map[string]int64 `json:"depths,omitempty"`
-	RecallMissed bool             `json:"recall_missed,omitempty"`
 }
 
 type campaignCopy struct {
@@ -862,6 +861,7 @@ type campaignCopyRecall struct {
 	Attempts     []*campaignRecallAttempt `json:"attempts,omitempty"`
 	File         string                   `json:"file,omitempty"`
 	Passed       *bool                    `json:"passed,omitempty"`
+	DecidedBy    string                   `json:"decided_by,omitempty"`
 	AtLimit      bool                     `json:"at_limit,omitempty"`
 	Held         string                   `json:"held,omitempty"`
 	NotRun       string                   `json:"not_run,omitempty"`
@@ -1193,9 +1193,18 @@ func (c *campaign) run(ctx context.Context) error {
 	}
 	for c.st.Outcome == nil {
 		d := c.st.Dumps[len(c.st.Dumps)-1]
+		if c.standingMiss() != "" {
+			if err := c.stopOnMiss(ctx, d); err != nil {
+				return err
+			}
+			continue
+		}
 		if d.Done != "" {
 			if err := c.finishJobs(ctx); err != nil {
 				return err
+			}
+			if c.standingMiss() != "" {
+				continue
 			}
 			if err := c.postStores(ctx); err != nil {
 				return err
@@ -3538,7 +3547,7 @@ func (c *campaign) recallEnded(ctx context.Context, j *campaignJob) (*campaignJo
 		return nil, c.save()
 	case held:
 		rc.File, rc.Passed, rc.Held = record, nil, outcome
-		c.say("dump %d: the copy %s's recall check on %s ended %s, which holds the copy's runs for the architect, with no rerun and no raise until -resume brings the decision, -recall-decision %s@%s=pass:REFERENCE or miss:REFERENCE, or a fix, -recall-fix",
+		c.say("dump %d: the copy %s's recall check on %s ended %s, which holds the copy's runs for the architect, with no rerun until -resume brings the decision, -recall-decision %s@%s=pass:REFERENCE or miss:REFERENCE, or a fix, -recall-fix",
 			j.Dump, cp.Key, a.Instance, outcome, cp.Instance, stampUTC(d.Snapshot))
 		return nil, c.save()
 	}
@@ -4045,8 +4054,8 @@ func (c *campaign) decideRecall(d *campaignDump, cp *campaignCopy, decision stri
 	switch {
 	case !ok || (outcome != shapeRecallPass && outcome != shapeRecallMiss) || strings.TrimSpace(ref) == "":
 		return fmt.Errorf("the decision %q on the copy %s is not pass:REFERENCE or miss:REFERENCE", decision, cp.Instance)
-	case rc.Held != shapeRecallControlNeverFalls:
-		return fmt.Errorf("the copy %s's check on dump %d holds no no_proof to decide", cp.Instance, d.Index)
+	case rc.Held != shapeRecallControlNeverFalls && !c.missStands(cp):
+		return fmt.Errorf("the copy %s's check on dump %d neither had no proof nor missed on the campaign's server commit, so it leaves nothing to decide", cp.Instance, d.Index)
 	}
 	rec, _, err := readStepFile[map[string]json.RawMessage](rc.File, "recall check", "a recall record", false)
 	if err != nil {
@@ -4062,9 +4071,13 @@ func (c *campaign) decideRecall(d *campaignDump, cp *campaignCopy, decision stri
 		return err
 	}
 	passed := outcome == shapeRecallPass
-	rc.File, rc.Passed, rc.Held = out, &passed, ""
+	was := "had no proof"
+	if rc.Held == "" {
+		was = "missed"
+	}
+	rc.File, rc.Passed, rc.Held, rc.DecidedBy = out, &passed, "", ref
 	c.redecide(d, cp)
-	c.say("dump %d: the copy %s's check that had no proof is decided %s by %s", d.Index, cp.Key, outcome, ref)
+	c.say("dump %d: the copy %s's check, which %s, is decided %s by %s", d.Index, cp.Key, was, outcome, ref)
 	return nil
 }
 
@@ -4261,14 +4274,39 @@ func (c *campaign) waitsForHost(d *campaignDump, cp *campaignCopy) bool {
 		(rc.FixWaits != "" && (rc.Attempts[last].Failure != "" || c.job(rc.Attempts[last].Job).Fetched)))
 }
 
-func (c *campaign) recallMisses(d *campaignDump) []string {
-	var missed []string
-	for _, cp := range d.Copies {
-		if rc := cp.Recall; rc != nil && rc.Passed != nil && !*rc.Passed {
-			missed = append(missed, "copy "+cp.Key)
+func (c *campaign) missStands(cp *campaignCopy) bool {
+	rc := cp.Recall
+	return !c.st.Config.DryRun && rc != nil && rc.Passed != nil && !*rc.Passed && rc.ServerCommit == c.st.Config.ServerCommit
+}
+
+func (c *campaign) standingMiss() string {
+	var missed, passed, open []string
+	for _, d := range c.st.Dumps {
+		for _, cp := range d.Copies {
+			rc := cp.Recall
+			if rc == nil || rc.Passed == nil || rc.ServerCommit != c.st.Config.ServerCommit {
+				continue
+			}
+			key := cp.Instance + "@" + stampUTC(d.Snapshot)
+			name := fmt.Sprintf("the copy %s (%s%s)", cp.Key, key, ruledBy(*rc.Passed, rc.DecidedBy))
+			if !c.missStands(cp) {
+				passed = append(passed, name)
+				continue
+			}
+			missed = append(missed, name)
+			if rc.DecidedBy == "" {
+				open = append(open, "-recall-decision "+key+"=pass:REFERENCE")
+			}
 		}
 	}
-	return missed
+	why := missWhy(c.st.Config.ServerCommit, missed, passed, len(open) > 0)
+	switch {
+	case why == "":
+		return ""
+	case len(open) == 0:
+		return why + "; the campaign goes on only on the next dump, at the server commit that the architect and the check's owner give with that dump's flags (-server-commit, -base-commit and -dispatch-image)"
+	}
+	return fmt.Sprintf("%s: on -resume, %s takes the missed check as a pass and the campaign goes on, and miss:REFERENCE in its place records that the miss stands", why, strings.Join(open, " and "))
 }
 
 func (c *campaign) followName(host, suffix string) string {
@@ -4360,6 +4398,36 @@ func (c *campaign) advance(ctx context.Context, d *campaignDump) error {
 		}
 		return fmt.Errorf("%w: %s", errCampaignWaits, strings.Join(waits, "; "))
 	}
+	if err := c.settle(ctx); err != nil || c.standingMiss() != "" {
+		return err
+	}
+	return c.nextWave(ctx, d)
+}
+
+func (c *campaign) stopOnMiss(ctx context.Context, d *campaignDump) error {
+	if err := c.finishJobs(ctx); err != nil {
+		return err
+	}
+	if err := c.settle(ctx); err != nil {
+		return err
+	}
+	rep, err := c.latestReport()
+	if err != nil {
+		return err
+	}
+	outcome := campaignOutcome{Stopped: c.standingMiss()}
+	if rep != nil && rep.CampaignStopped != nil {
+		outcome.Stopped += "; and " + *rep.CampaignStopped
+	}
+	decision := campaignDecision{At: c.now(), Dump: d.Index, Ends: &outcome}
+	if len(c.st.Reports) > 0 {
+		decision.Report = c.st.Reports[len(c.st.Reports)-1]
+	}
+	c.st.Decisions = append(c.st.Decisions, decision)
+	return c.end(outcome)
+}
+
+func (c *campaign) settle(ctx context.Context) error {
 	settled := false
 	for _, j := range c.st.Jobs {
 		if !c.settles(j) {
@@ -4384,22 +4452,20 @@ func (c *campaign) advance(ctx context.Context, d *campaignDump) error {
 			return err
 		}
 	}
-	if settled {
-		out, err := c.report(ctx)
-		if err != nil {
-			return err
-		}
-		if out != "" {
-			c.st.Reports = append(c.st.Reports, out)
-		}
-		if err := c.writeResults(); err != nil {
-			return err
-		}
-		if err := c.save(); err != nil {
-			return err
-		}
+	if !settled {
+		return nil
 	}
-	return c.nextWave(ctx, d)
+	out, err := c.report(ctx)
+	if err != nil {
+		return err
+	}
+	if out != "" {
+		c.st.Reports = append(c.st.Reports, out)
+	}
+	if err := c.writeResults(); err != nil {
+		return err
+	}
+	return c.save()
 }
 
 const (
@@ -5324,11 +5390,6 @@ func (c *campaign) nextWave(ctx context.Context, d *campaignDump) error {
 	}
 	dumpStart := c.dumpStart(d)
 	runs, outcome, done := c.decide(rep, d, dumpStart)
-	if missed := c.recallMisses(d); !c.st.Config.DryRun && outcome == nil && len(missed) > 0 {
-		runs, done = nil, fmt.Sprintf("the recall check missed on server commit %s (%s): the next dump runs every run again at a new server commit whose depths are higher; take it up with -resume, its dump's flags, -server-commit, -base-commit and -dispatch-image",
-			d.ServerCommit, strings.Join(missed, ", "))
-		d.RecallMissed = true
-	}
 	if runs == nil && outcome == nil && done == "" {
 		if !slices.ContainsFunc(c.st.Jobs, func(j *campaignJob) bool { return !j.Fetched && j.State != jobLate }) {
 			return fmt.Errorf("%w: %s", errCampaignWaits, c.waitsFor(d))
@@ -6979,10 +7040,16 @@ carry. In order:
      came to nothing, a Job that failed before its measured step among them, stops. A held shape the
      database owner sends to the window's ruling (-held-ruling SHAPE=window:REFERENCE) is posted
      for that ruling with the same basis, and runs on no dump until -window-ruling SHAPE=first or
-     stop brings it. A recall check that missed, at its limit too, ends
-     the dump: the next dump runs at a new head, which -resume takes with that dump's flags as
-     -server-commit, -base-commit and -dispatch-image, refused unless each -depth-constant there is
-     at least the missed commit's and one is higher, with the check version its commit carries. Its
+     stop brings it. While a copy's recall check that missed stands on the campaign's server commit,
+     read at its limit or not, no shape is named, whatever the other copies' checks: the miss voids
+     the runs of its copy and of that copy's clones, those of a copy whose own check passed count,
+     the runs under way end and are judged, no queued run starts, and the campaign stops, naming
+     the copies that missed, those that passed and the commit. The architect and the check's owner
+     decide by hand which of the two stands: -recall-decision COPY@SNAPSHOT=pass:REFERENCE takes the
+     campaign up again on the same dump, =miss:REFERENCE records that the miss stands. The campaign
+     asks for no new server commit: -resume takes one where they give it with the next dump's flags,
+     as -server-commit, -base-commit and -dispatch-image, with the check version its commit carries,
+     and the runs of the commit before it count no more. The report's
      output makes the runs owed now (rerun, second_runs, second_run_asked, each case's ladder_name,
      the table's shapes with no run yet, and a failed control again; none of a shape and kind under
      way, and none of a shape a copy served
@@ -7033,8 +7100,8 @@ version's -recall-version-command, -recall-version-input, -recall-version-commit
 -recall-version-time, -recall-version-takes, -recall-value and -recall-version-dry-run,
 -recall-version-dry-run alone, -recall-decision, a corrected -depth-constant or -dry-run-stand-in,
 -poll, -campaign-storage-cap with -campaign-storage-cap-source (0 drops the cap), and
--server-commit, -base-commit and -dispatch-image after a missed recall check or beside a
-server-code fix, with the version flags of the check their commit carries.`)
+-server-commit, -base-commit and -dispatch-image with the next dump's flags after a missed recall
+check, or beside a server-code fix, with the version flags of the check their commit carries.`)
 	stateDir := fs.String("state", "", "the campaign's state directory, which holds state.json, its inputs, its runs and its result (required)")
 	campaignID := fs.String("campaign", "", "with -resume and an empty or absent -state, the ID of the campaign whose records are restored into it from the claim <id>-records of -namespace")
 	resume := fs.Bool("resume", false, "take the campaign in -state up again: follow its Jobs, make those recorded but not made, read the files of those that ended")
@@ -7115,7 +7182,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 	degradedEvidence := fs.String("degraded-mark-evidence", "", "request lines of the head's build, a log of a run of it while a meaning graph was cold, of which a search answer must carry search_degraded= (required)")
 	rulesSeed := fs.String("rules-seed-dsn-file", "", "a file holding the DSN of a seed the run's build migrated, on which each dump's check for tables with no copy rule runs (required)")
 	namedChanges := fs.String("named-changes", "", "judge -named-changes's file of the named changes the head's build carries, given to the judge of every run but the base's control (required)")
-	serverCommit := fs.String("server-commit", "", "the commit of the head's Dispatch build, at which meaning-bounds reads each kind's exact-read bound and the depth constants (required; with -resume, after a recall check missed, the next dump's new head, whose depths must be higher)")
+	serverCommit := fs.String("server-commit", "", "the commit of the head's Dispatch build, at which meaning-bounds reads each kind's exact-read bound and the depth constants (required; with -resume, the next dump's server commit where the architect and the check's owner gave one after a recall check missed, whatever its depths, or a server-code fix's)")
 	repo := fs.String("repo", "", "the git repository holding -server-commit, which meaning-bounds reads (required)")
 	floors := fs.String("floors", floorsTenfold, "judge -floors: tenfold at ten times, or none on a dry run's copy")
 	recallCommand := fs.String("recall-command", "", "the recall check's unchanged four-file launcher, meaning-recall-check.sh, run on each copy's host run's instance through the prepared writer with CB_RECALL_* env; requires -recall-launcher (default: none, so the check does not run and every run of the head's build waits on it)")
@@ -7151,7 +7218,7 @@ server-code fix, with the version flags of the check their commit carries.`)
 	var swapAgain repeatedValues
 	fs.Var(&swapAgain, "swap-again", "with -resume, INFRA-7302's architect's request on the issue for one more index swap under load, as the REFERENCE where it was posted: the next first or second run of n4-48-inrow at the head's build whose instance's life holds the servers' start's own bound and the swap's 2 hours runs it (repeated, one more swap each)")
 	var recallDecisions repeatedValues
-	fs.Var(&recallDecisions, "recall-decision", "with -resume, the check owner's architect's decision on a check that had no proof, as COPY@SNAPSHOT=pass:REFERENCE or COPY@SNAPSHOT=miss:REFERENCE: the copy's check on that dump, recorded with decided_by REFERENCE (repeated)")
+	fs.Var(&recallDecisions, "recall-decision", "with -resume, the decision by hand on a check that had no proof, or on one that missed on the campaign's server commit, as COPY@SNAPSHOT=pass:REFERENCE or COPY@SNAPSHOT=miss:REFERENCE: the copy's check on that dump, recorded with decided_by REFERENCE; a pass takes up a campaign that a miss stopped, a miss records that the miss stands (repeated)")
 	var copyRulings repeatedValues
 	fs.Var(&copyRulings, "copy-ruling", "with -resume, the architect's ruling on a copy the sweeper deleted on two dumps in a row (before it was ready, or before a run of it could clone it), as KEY@SNAPSHOT=REFERENCE, the copy's key (prepared, aprime, derive-N or restore-DISK) and the second dump's snapshot: the next dump waits for it (repeated)")
 	var searchIndexFixes repeatedValues
@@ -7310,15 +7377,16 @@ server-code fix, with the version flags of the check their commit carries.`)
 		}
 		serverFix := newHead && len(recallFixes) > 0
 		versionGiven := slices.ContainsFunc(campaignVersionFlagNames, func(name string) bool { return given[name] && name != "recall-version-dry-run" })
+		missed := c.standingMiss()
 		switch {
 		case newHead && !(given["server-commit"] && given["base-commit"] && given["dispatch-image"]):
 			return errors.New("-resume takes a new head as -server-commit, -base-commit and -dispatch-image together")
 		case serverFix && len(recallFixes) > 1:
 			return errors.New("a server-code fix is one -recall-fix beside the -server-commit, -base-commit and -dispatch-image it brings")
-		case newHead && !serverFix && !(newDump && last.RecallMissed):
-			return fmt.Errorf("-server-commit changes only on the next dump after a recall check missed, or beside the -recall-fix that is a server-code fix, since the decision counts runs on one server commit: dump %d's check did not miss, or no next dump is given", last.Index)
-		case newDump && last.RecallMissed && !newHead:
-			return fmt.Errorf("dump %d's recall check missed on server commit %s: the next dump runs at a new -server-commit, with its -base-commit and -dispatch-image, whose depths are higher", last.Index, last.ServerCommit)
+		case newHead && !serverFix && !(newDump && missed != ""):
+			return fmt.Errorf("-server-commit changes only on the next dump after a recall check missed, or beside the -recall-fix that is a server-code fix, since the decision counts runs on one server commit: no check missed on the campaign's server commit %s, or no next dump is given", st.Config.ServerCommit)
+		case newDump && missed != "" && !newHead:
+			return fmt.Errorf("a next dump at the same server commit is refused: %s", missed)
 		case versionGiven && len(recallFixes) != 1 && !newHead:
 			return errors.New("a check version comes beside the one -recall-fix it is, or a new head's -server-commit: -recall-version-command, -recall-version-input, -recall-version-commit, -recall-version-time, -recall-version-takes and -recall-value give it")
 		}
@@ -7351,6 +7419,10 @@ server-code fix, with the version flags of the check their commit carries.`)
 			c.say("INFRA-7302's fix of dump %d's copy %s's search index build (%s): its derives and its queued runs clone it from now on", d.Index, cp.Key, ref)
 		}
 		if newDump {
+			if newHead && !serverFix && st.Outcome != nil {
+				last.Done = cmp.Or(last.Done, "the campaign stopped: "+st.Outcome.Stopped)
+				st.Outcome, st.InstancesAfter = nil, ""
+			}
 			switch {
 			case last.Done == "":
 				return fmt.Errorf("dump %d (snapshot %s) still runs, so a next dump is refused: resume without the dump's flags", last.Index, stampUTC(last.Snapshot))
@@ -8736,24 +8808,14 @@ func (c *campaign) newHead(ctx context.Context, from *campaignDump, server, base
 	if err != nil {
 		return err
 	}
-	if fix == "" {
-		higher := false
-		for _, name := range slices.Sorted(maps.Keys(c.st.Config.DepthConstants)) {
-			if slices.Contains(campaignCheckInputs, name) {
-				continue
-			}
-			was, now := from.Depths[name], depths[name]
-			if now < was {
-				return fmt.Errorf("-server-commit %s lowers the depth %s (%s) from %d at the missed commit %s to %d", server, name, c.st.Config.DepthConstants[name], was, from.ServerCommit, now)
-			}
-			higher = higher || now > was
-		}
-		if !higher {
-			return fmt.Errorf("-server-commit %s raises no depth over the missed commit %s's (%v there, %v here), so its recall check would miss again", server, from.ServerCommit, from.Depths, depths)
-		}
-	}
 	c.st.Config.ServerCommit, c.st.Config.BaseCommit, c.st.Config.DispatchImage = server, base, image
 	c.st.Checks = nil
+	for _, j := range c.st.Jobs {
+		if j.Role == campaignRoleShape && j.State == jobQueued {
+			j.State, j.Late = jobLate, "the campaign took the server commit "+server+" before it started, at which every run goes again"
+			c.say("%s's %s run, queued on dump %d, is not made: %s", j.Shape, j.Kind, j.Dump, j.Late)
+		}
+	}
 	c.say("the next dump runs at server commit %s, depths %v (dump %d's commit %s's were %v)%s", server, depths, from.Index, from.ServerCommit, from.Depths,
 		map[bool]string{true: "", false: ", the server-code fix " + fix}[fix == ""])
 	return nil

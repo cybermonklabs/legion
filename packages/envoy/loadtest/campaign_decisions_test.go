@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -287,9 +286,8 @@ func TestCampaignGivesShapesReportTheCasesTheOwnersSpecNamesNone(t *testing.T) {
 	if err := tc.run(append(slices.Clone(tc.start), "-case-none", "alone=dispatch://example/1")...); err == nil || !strings.Contains(err.Error(), "-case-none comes with -resume") {
 		t.Errorf("-case-none on a new campaign's start ended with %v, want its refusal", err)
 	}
-	var exit exitStatusError
-	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitNextDump {
-		t.Fatalf("the campaign ended with %v, want the next dump to owe the rest; it printed:\n%s", err, &tc.out)
+	if err := tc.run(tc.start...); !testStoppedOnAMiss(err, tc.stateNow()) {
+		t.Fatalf("the campaign ended with %v, want it stopped on dump 1's miss; it printed:\n%s", err, &tc.out)
 	}
 	snapshot := tc.clock.now().Truncate(time.Second)
 	const head = "fedcba9876543210fedcba9876543210fedcba98"

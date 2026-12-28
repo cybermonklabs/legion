@@ -12,56 +12,63 @@ import (
 	"time"
 )
 
-// A missed recall check ends its dump; the next dump runs only at a new head, and only at one whose
-// depth is higher than the missed commit's.
-func TestCampaignEndsTheDumpOnAMissedRecallCheckAndTakesUpOnlyAHigherHead(t *testing.T) {
+// A missed recall check stops the campaign with its dump open; the next dump runs only at a server
+// commit given with it, whatever its depths, since who gives it decides them.
+func TestCampaignStopsOnAMissedRecallCheckAndTakesUpTheServerCommitGiven(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-miss"}})
-	var exit exitStatusError
-	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitNextDump {
-		t.Fatalf("the campaign ended with %v, want the next dump to owe the rest; it printed:\n%s", err, &tc.out)
-	}
+	storage, used := tc.cluster.storage, tc.cluster.otherUsed
+	testTightRoom(tc)
+	err := tc.run(tc.start...)
 	st := tc.stateNow()
-	d := st.Dumps[0]
-	if !d.RecallMissed || !strings.Contains(d.Done, "recall check missed on server commit "+testFullServerCommit+" (copy prepared)") || st.Outcome != nil {
-		t.Fatalf("dump 1 ended %q (recall missed %t), outcome %+v, want it ended by the prepared copy's missed check", d.Done, d.RecallMissed, st.Outcome)
+	if !testStoppedOnAMiss(err, st) {
+		t.Fatalf("the campaign ended with %v, dump 1 %q and the outcome %+v, want it stopped on the prepared copy's miss; it printed:\n%s", err, st.Dumps[0].Done, st.Outcome, &tc.out)
 	}
-	snapshot := tc.clock.now().Truncate(time.Second)
-	next := []string{"-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/" + snapshot.Format(time.RFC3339) + "/",
-		"-dump-snapshot", snapshot.Format(time.RFC3339)}
 	const head = "fedcba9876543210fedcba9876543210fedcba98"
-	newHead := append(slices.Clone(next), "-server-commit", head, "-base-commit", testBaseCommit, "-dispatch-image", "example.invalid/envoy-next"+testDigest)
+	tc.tools.depths[head] = 2000
+	newHead := testNextDump(tc, head)
 	for _, refused := range []struct {
 		name  string
-		depth int64
 		args  []string
 		names string
 	}{
-		{"the next dump at the missed head", 0, next, "-server-commit"},
-		{"a new head at the missed depth", 3000, newHead, "raises no depth"},
-		{"a new head at a lower depth", 2000, newHead, "lowers the depth ask_d (api.ask_d)"},
-		{"a new head on the dump that missed", 4000, append(slices.Clone(newHead[:3]), newHead[9:]...), "only on the next dump"},
+		{"the next dump at the missed commit", testNextDump(tc, ""), "-recall-decision"},
+		{"a new head on the dump that missed", append(slices.Clone(newHead[:3]), newHead[9:]...), "only on the next dump"},
 	} {
-		tc.tools.depths[head] = refused.depth
 		if err := tc.run(refused.args...); err == nil || !strings.Contains(err.Error(), refused.names) {
 			t.Errorf("%s: -resume ended with %v, want a refusal naming %s", refused.name, err, refused.names)
 		}
-		if after := tc.stateNow(); len(after.Dumps) != 1 || after.Config.ServerCommit != testFullServerCommit {
-			t.Errorf("%s: the refused -resume left %d dumps at server commit %s", refused.name, len(after.Dumps), after.Config.ServerCommit)
+		if after := tc.stateNow(); len(after.Dumps) != 1 || after.Config.ServerCommit != testFullServerCommit || after.Outcome == nil {
+			t.Errorf("%s: the refused -resume left %d dumps at server commit %s and the outcome %+v", refused.name, len(after.Dumps), after.Config.ServerCommit, after.Outcome)
 		}
 	}
-	tc.tools.depths[head] = 4000
-	err := tc.run(newHead...)
+	tc.cluster.storage, tc.cluster.otherUsed = storage, used
+	err = tc.run(newHead...)
+	queued := slices.DeleteFunc(slices.Clone(st.Jobs), func(j *campaignJob) bool { return j.State != jobQueued })
+	if len(queued) == 0 {
+		t.Fatal("the campaign stopped with no run of dump 1 queued, so none could start at the later commit")
+	}
+	for _, j := range queued {
+		if tc.cluster.jobs[j.Name] != nil {
+			t.Errorf("dump 1's %s run of %s, queued when the campaign stopped, was made at the later commit, on a copy checked at the commit before it", j.Kind, j.Shape)
+		}
+	}
 	st = tc.stateNow()
 	if len(st.Dumps) != 2 || st.Dumps[1].ServerCommit != head || st.Config.DispatchImage != "example.invalid/envoy-next"+testDigest {
-		t.Fatalf("-resume at a higher head ended with %v and the dumps %+v, config %+v; it printed:\n%s", err, st.Dumps, st.Config, &tc.out)
+		t.Fatalf("-resume at the server commit given ended with %v and the dumps %+v, config %+v; it printed:\n%s", err, st.Dumps, st.Config, &tc.out)
 	}
 	for _, cp := range st.Dumps[1].Copies {
-		if rc := cp.Recall; rc == nil || rc.Passed == nil || !*rc.Passed || rc.ServerCommit != head || rc.Depths["issue_l"] != 4000 {
-			t.Errorf("dump 2's copy %s's recall check is %+v, want one that passed on %s at depth 4000", cp.Key, cp.Recall, head)
+		if rc := cp.Recall; rc == nil || rc.Passed == nil || !*rc.Passed || rc.ServerCommit != head || rc.Depths["issue_l"] != 2000 {
+			t.Errorf("dump 2's copy %s's recall check is %+v, want one that passed on %s at its depth 2000", cp.Key, cp.Recall, head)
 		}
 	}
 	if err != nil || st.Outcome == nil || st.Outcome.Named != "prod-32" {
-		t.Errorf("the campaign at the new head ended with %v and the outcome %+v, want prod-32 named; it printed:\n%s", err, st.Outcome, &tc.out)
+		t.Errorf("the campaign at the server commit given ended with %v and the outcome %+v, want prod-32 named; it printed:\n%s", err, st.Outcome, &tc.out)
+	}
+	sum := readShapesSummary(t, st.Reports[len(st.Reports)-1])
+	for _, r := range shapeNamed(t, sum, "prod-32").Runs {
+		if at := r.Record.ServerCommit == head; r.Counted != at {
+			t.Errorf("prod-32's run %s at server commit %s is counted %t, want only the later commit's runs counted", r.Dir, r.Record.ServerCommit, r.Counted)
+		}
 	}
 }
 
@@ -443,17 +450,17 @@ func TestCampaignRunsAFixedCheckOnItsHostsKeptInstanceAfterItsLastStep(t *testin
 	}
 }
 
-// A check that had no proof holds the copy, its host's instance kept for the decision, with no rerun
-// and no raise; the decision, a pass, is recorded with its reference as the copy's check there.
+// A check that had no proof holds the copy, its host's instance kept for the decision, with no
+// rerun; the decision, a pass, is recorded with its reference as the copy's check there.
 func TestCampaignAppliesTheDecisionOnACheckThatHadNoProof(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-no_proof"}})
-	_ = tc.run(tc.start...)
+	err := tc.run(tc.start...)
 	st := tc.stateNow()
 	cp := st.Dumps[0].Copies[slices.IndexFunc(st.Dumps[0].Copies, func(cp *campaignCopy) bool { return cp.Key == tableCopyPrepared })]
 	host := cp.Recall.Attempts[0].Host
 	switch {
-	case len(cp.Recall.Attempts) != 1 || cp.Recall.Held != shapeRecallControlNeverFalls || st.Dumps[0].RecallMissed:
-		t.Fatalf("the check that had no proof is %+v (dump missed %t), want it held once, with no rerun and no raise", cp.Recall, st.Dumps[0].RecallMissed)
+	case len(cp.Recall.Attempts) != 1 || cp.Recall.Held != shapeRecallControlNeverFalls || cp.Recall.Passed != nil || testStoppedOnAMiss(err, st):
+		t.Fatalf("the check that had no proof is %+v (passed %v) and the outcome %+v, want it held once, with no rerun, and taken as no miss", cp.Recall, cp.Recall.Passed, st.Outcome)
 	case slices.ContainsFunc(st.Jobs, func(j *campaignJob) bool { return j.Role == campaignRoleDelete && j.Host == host }):
 		t.Errorf("the host %s's instance was deleted while its check waited for the decision", host)
 	}
@@ -524,9 +531,9 @@ func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
 	if !routed {
 		t.Errorf("the recall-only refusal of document_cap was not emitted for the architect; it printed:\n%s", &tc.out)
 	}
-	if st.Outcome != nil || len(st.Stops) != 0 || len(st.FailureStops) != 0 || st.Dumps[0].RecallMissed {
-		t.Errorf("the recall-only input refusal left outcome %+v, stops %+v, failure stops %v and a recall miss %t, want no stop counted",
-			st.Outcome, st.Stops, st.FailureStops, st.Dumps[0].RecallMissed)
+	if st.Outcome != nil || len(st.Stops) != 0 || len(st.FailureStops) != 0 {
+		t.Errorf("the recall-only input refusal left outcome %+v, stops %+v and failure stops %v, want no stop counted",
+			st.Outcome, st.Stops, st.FailureStops)
 	}
 	tc, err = recallOnly(map[string][]string{"recall/prepared": {"recall-setup-stop"}})
 	proof, perr = readRecallOnlyProof(filepath.Join(tc.state, campaignDryRunCheckFile))
@@ -535,15 +542,14 @@ func TestCampaignDryRunsTheRecallPartAlone(t *testing.T) {
 	}
 }
 
-// A raise whose check version takes an input no dry run passed waits for that version's dry run, as
-// a named fix with a new input does: no check runs, with no fall back to the version before it, and
-// the first run of each copy to end its step 2 goes on and keeps its instance for the check. Once
-// the recall part's dry run passed, the check runs there, given the new input.
-func TestCampaignHoldsARaisesHostsWhileItsNewInputWaitsForItsDryRun(t *testing.T) {
+// A new server commit whose check version takes an input no dry run passed waits for that version's
+// dry run, as a named fix with a new input does: no check runs, with no fall back to the version
+// before it, and the first run of each copy to end its step 2 goes on and keeps its instance for the
+// check. Once the recall part's dry run passed, the check runs there, given the new input.
+func TestCampaignHoldsANewServerCommitsHostsWhileItsNewInputWaitsForItsDryRun(t *testing.T) {
 	tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-miss"}})
-	var exit exitStatusError
-	if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitNextDump {
-		t.Fatalf("the campaign ended with %v, want the next dump to owe the rest; it printed:\n%s", err, &tc.out)
+	if err := tc.run(tc.start...); !testStoppedOnAMiss(err, tc.stateNow()) {
+		t.Fatalf("the campaign ended with %v, want it stopped on dump 1's miss; it printed:\n%s", err, &tc.out)
 	}
 	const head = "fedcba9876543210fedcba9876543210fedcba98"
 	tc.tools.depths[head] = 4000
@@ -553,8 +559,9 @@ func TestCampaignHoldsARaisesHostsWhileItsNewInputWaitsForItsDryRun(t *testing.T
 		"-recall-value", "window_rows=500")
 	st := tc.stateNow()
 	v := st.RecallVersions[len(st.RecallVersions)-1]
+	var exit exitStatusError
 	if !errors.As(err, &exit) || exit.status != campaignExitWaits || len(st.Dumps) != 2 || !slices.Equal(v.Unproven, []string{"window_rows"}) {
-		t.Fatalf("the raise with a new input ended with %v, dumps %d and the version %+v, want it waiting for the version's dry run; it printed:\n%s", err, len(st.Dumps), v, &tc.out)
+		t.Fatalf("the new server commit with a new input ended with %v, dumps %d and the version %+v, want it waiting for the version's dry run; it printed:\n%s", err, len(st.Dumps), v, &tc.out)
 	}
 	hosts := map[string]string{}
 	for _, cp := range st.Dumps[1].Copies {

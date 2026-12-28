@@ -15,10 +15,10 @@ func TestCampaignStopsOnAPreparedCopyWithNoPassOnTwoDumps(t *testing.T) {
 	for _, second := range []string{"recall-miss", "recall-invalid"} {
 		t.Run(second, func(t *testing.T) {
 			tc := newTestCampaign(t, map[string][]string{"recall/prepared": {"recall-miss", second}})
-			var exit exitStatusError
-			if err := tc.run(tc.start...); !errors.As(err, &exit) || exit.status != campaignExitNextDump {
-				t.Fatalf("the campaign ended with %v, want the next dump to owe the rest; it printed:\n%s", err, &tc.out)
+			if err := tc.run(tc.start...); !testStoppedOnAMiss(err, tc.stateNow()) {
+				t.Fatalf("the campaign ended with %v, want it stopped on dump 1's miss; it printed:\n%s", err, &tc.out)
 			}
+			var exit exitStatusError
 			snapshot := tc.clock.now().Truncate(time.Second)
 			const head = "fedcba9876543210fedcba9876543210fedcba98"
 			tc.tools.depths[head] = 4000

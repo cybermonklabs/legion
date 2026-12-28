@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -720,11 +721,74 @@ func TestShapesReportHoldsACopyOnACampaignInputFaultAndCountsANoProofRuledAPass(
 		t.Fatalf("copies_held_check %+v, copies_stopped %+v, a's dump-1 run pending %q, counted passes %d, want the ruled no_proof a pass posted with its ruling, holding nothing and stopping nothing",
 			sum.CopiesHeldCheck, sum.CopiesStopped, a.Runs[0].Pending, a.CountedPasses)
 	}
-	root = t.TempDir()
-	unruled := write(root, "unruled.json", `"instance": "scratch-a-0", "ended_at": "2026-12-01T20:30:00Z", "exit_status": 0, "outcome": "pass", "verdict": "no_proof"`)
-	args := append([]string{"-out", filepath.Join(root, "out"), "-recall", "copy-aprime=" + unruled}, runArgs(t, root, runs[:1])...)
-	if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), "decided_by") {
-		t.Fatalf("err = %v, want a no_proof pass with no ruling refused, naming decided_by", err)
+	for name, end := range map[string]string{"no_proof": `"verdict": "no_proof"`, "a miss": `"verdict": "miss"`, "a form below its floor at the limit": `"limit": {"seconds": 7200}`} {
+		root = t.TempDir()
+		unruled := write(root, "unruled.json", `"instance": "scratch-a-0", "ended_at": "2026-12-01T20:30:00Z", "exit_status": 0, "outcome": "pass", `+end)
+		args := append([]string{"-out", filepath.Join(root, "out"), "-recall", "copy-aprime=" + unruled}, runArgs(t, root, runs[:1])...)
+		if err := runShapesReport(args); err == nil || !strings.Contains(err.Error(), "decided_by") {
+			t.Errorf("err = %v, want a pass over %s with no ruling refused, naming decided_by", err, name)
+		}
+	}
+}
+
+func TestShapesReportNamesNoShapeWhileAMissStandsAtTheCampaignsServerCommit(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		record map[string]any
+		flags  []string
+		named  bool
+		row    string
+	}{
+		{name: "a miss", record: map[string]any{"outcome": "miss", "verdict": "miss"}, row: "miss"},
+		{name: "a miss read at the limit", record: map[string]any{"outcome": "miss", "limit": map[string]any{"seconds": 7200}, "reason": "the check reached its limit of 7200 s"}, row: "limit of 7200 s"},
+		{name: "a miss ruled to stand", record: map[string]any{"outcome": "miss", "verdict": "miss", "decided_by": "ruling-b"}, row: "ruled a miss by ruling-b"},
+		{name: "a miss at another server commit", record: map[string]any{"outcome": "miss", "verdict": "miss", "server_commit": "0ddba11"}, named: true, row: "miss"},
+		{name: "a miss ruled a pass", record: map[string]any{"outcome": "pass", "verdict": "miss", "decided_by": "ruling-b"}, named: true, row: "ruled a pass by ruling-b"},
+		{name: "no check gating", record: map[string]any{"outcome": "miss", "verdict": "miss"}, flags: []string{"-recall-not-gating"}, named: true, row: "miss"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			record := map[string]any{"instance": "scratch-b-0", "server_commit": testCommit, "ended_at": "2026-12-01T20:30:00Z", "exit_status": 0}
+			maps.Copy(record, tc.record)
+			missed := filepath.Join(root, "b.json")
+			if err := writeIndentedJSON(missed, record); err != nil {
+				t.Fatal(err)
+			}
+			b := withRecall(on(shared("b", 3500, passingLines()), testDump1, "copy-b", "first", 1), recallNone)
+			b.serverCommit = record["server_commit"].(string)
+			sum, err := runShapesReportIn(t, root, append([]string{"-recall", "copy-b=" + missed}, tc.flags...), b,
+				on(shared("a", 3000, passingLines()), testDump1, "copy-a", "first", 1), on(shared("a", 3000, passingLines()), testDump1, "copy-a", "second", 2))
+			if a := shapeNamed(t, sum, "a"); a.CountedPasses != 2 {
+				t.Errorf("a, whose own copy's check passed, counts %d passes, want both its runs", a.CountedPasses)
+			}
+			md, readErr := os.ReadFile(filepath.Join(root, "out", shapesReportMarkdownFile))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			lines := strings.Split(string(md), "\n")
+			decision := lines[slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "**Decision: ") })]
+			if row := lines[slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "| copy-b | "+testDump1+" |") })]; !strings.Contains(row, tc.row) {
+				t.Errorf("the missed check's row is %q, want it to say %q", row, tc.row)
+			}
+			if tc.named {
+				if err != nil || sum.Named == nil || *sum.Named != "a" || sum.RecallMissed != nil {
+					t.Errorf("named %v, recall_missed %v, err %v, want a named: no miss stands at the campaign's server commit", sum.Named, sum.RecallMissed, err)
+				}
+				return
+			}
+			if err == nil || sum.Named != nil || caseOf(t, sum, shapeShared).Named != nil || sum.RecallMissed == nil {
+				t.Fatalf("named %v, cases %+v, recall_missed %v, err %v, want nothing named while the miss stands", sum.Named, sum.Cases, sum.RecallMissed, err)
+			}
+			for _, part := range []string{"copy-b", "copy-a", testCommit} {
+				if !strings.Contains(*sum.RecallMissed, part) || !strings.Contains(decision, part) {
+					t.Errorf("recall_missed %q and the decision %q, want both to name %s", *sum.RecallMissed, decision, part)
+				}
+			}
+			if ruled := record["decided_by"] != nil; strings.Contains(*sum.RecallMissed, "by hand") == ruled || strings.Contains(*sum.RecallMissed, "ruling-b") != ruled {
+				t.Errorf("recall_missed %q, want it to ask for the decision by hand unless ruled (%t), and to name the ruling", *sum.RecallMissed, ruled)
+			}
+		})
 	}
 }
 

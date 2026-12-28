@@ -1862,6 +1862,13 @@ func testShapeStoppedLate(t *testing.T, j *campaignJob) bool {
 	return err == nil && strings.Contains(string(b), `"own_steps"`)
 }
 
+func testStoppedOnAMiss(err error, st *campaignState) bool {
+	var exit exitStatusError
+	last := st.Dumps[len(st.Dumps)-1]
+	return errors.As(err, &exit) && exit.status == campaignExitStopped && st.Outcome != nil && st.Outcome.Named == "" && last.Done == "" &&
+		strings.Contains(st.Outcome.Stopped, "missed its floor on server commit "+last.ServerCommit)
+}
+
 func testNextDump(tc *testCampaign, head string) []string {
 	snapshot := tc.clock.now().Truncate(time.Second)
 	args := []string{"-state", tc.state, "-resume", "-dump-bucket", "example-dumps", "-dump-prefix", "dumps/" + stampUTC(snapshot) + "/", "-dump-snapshot", stampUTC(snapshot)}
