@@ -33,8 +33,9 @@ import (
 type Store struct {
 	Pool *Pool
 	storeSettings
-	ranking atomic.Pointer[SearchRanking]
-	owable  struct {
+	ranking              atomic.Pointer[SearchRanking]
+	searchItemsQueueRows atomic.Int64
+	owable               struct {
 		once    sync.Once
 		indexes []OwableIndex
 		err     error
@@ -551,7 +552,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
-	return applied, nil
+	return applied, s.grantVersionTable(ctx, run)
 }
 
 func (s *Store) executeBaselineWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, baseline pgmigrate.Migration) (rewritten []pgx.Identifier, recorded []int, err error) {
@@ -663,11 +664,13 @@ const migrationKeyName = "the migration key"
 const deferredIndexKey int64 = 0x494e424f58494458
 
 const (
-	keyPollFirstPause = 50 * time.Millisecond
-	keyPollMaxPause   = time.Second
+	KeyPollFirstPause = 50 * time.Millisecond
+	KeyPollMaxPause   = time.Second
 )
 
-var migrationLockBackoff = retry.Backoff{Base: keyPollFirstPause, Cap: keyPollMaxPause}
+var migrationLockBackoff = retry.Backoff{Base: KeyPollFirstPause, Cap: KeyPollMaxPause}
+
+func NextKeyPollPause(pause time.Duration) time.Duration { return migrationLockBackoff.Next(pause) }
 
 func (s *Store) lockMigrations(ctx context.Context, conn *pgx.Conn) error {
 	return s.pollSessionKey(ctx, conn, migrationLockKey, migrationLockName)
