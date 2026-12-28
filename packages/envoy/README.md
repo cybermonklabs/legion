@@ -110,6 +110,9 @@ Run the module's tests with `-tags testhooks`:
 a run without the tag leaves out the tests in files constrained by `testhooks`, and still prints `ok`.
 The untagged `go vet ./...` checks the build that production runs.
 
+A test split out of `<name>_test.go` because it uses a hook goes in `<name>_hooks_test.go`, under `//go:build testhooks` or the origin file's constraint `&& testhooks`.
+A file that uses a hook in most of its lines keeps its name under the tag instead, so that a change of it on `main` merges, and what the untagged build needs of it goes in a file named for what that holds.
+
 Bazel runs `go vet`'s passes beside each compile of a package in this module (`//bazel/go:nogo`).
 The package's result includes its declared files even if the build leaves them out.
 `//packages/envoy:go_vet_linux` fails on findings with no build tag and under the Linux tag sets, and `//packages/envoy:go_vet_linux_tag_sets` checks those sets against the source build constraints.
