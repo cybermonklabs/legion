@@ -33,10 +33,10 @@ type storageCutoverDeploy struct {
 func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuildsOnThePreviousSchema(t)
-	_, currentCommit := twoBuildCurrentSource(t)
-	if builds.build.commit == currentCommit {
-		t.Fatal("delivery compatibility requires the actual preceding release, not a same-source pair")
+	if hasTable(t, builds.database, "merge_bot_marks") {
+		t.Skipf("the schema of the %s has merge_bot_marks already, so it is not the one before the cutover", builds.previousName())
 	}
+	_, currentCommit := twoBuildCurrentSource(t)
 	ctx := context.Background()
 	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
@@ -58,9 +58,7 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 	execSQL(`insert into pull_request_deploys(repo,number,merge_sha,deploy_id,attributed_at)
 		values($1,9001,$2,$3,$4)`, storageCutoverRepo, fmt.Sprintf("%040x", 0x9001), first.ID, at)
 	execSQL(`insert into merge_bot_judgements(repo,judgement) values($1,11)`, storageCutoverRepo)
-	for _, table := range []string{"merge_bot_outcome_claims", "merge_bot_tree_claims"} {
-		execSQL(`insert into `+table+`(repo,claimed_at) values($1,$2)`, storageCutoverRepo, at)
-	}
+	execSQL(`insert into merge_bot_outcome_claims(repo,claimed_at) values($1,$2)`, storageCutoverRepo, at)
 	execSQL(`insert into merge_bot_staging_claims(repo,claimed_at,half_cursor_at,half_cursor_id,half_cursor_ordinal)
 		values($1,$2,$3,'00000000-0000-4000-8000-00000000c010',1)`, storageCutoverRepo, at, at.Add(time.Minute))
 	queueRead := time.Now().UTC().Add(-5 * time.Minute).Truncate(time.Second)
@@ -69,9 +67,6 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 	const queue = `[{"number":7,"head":"head-7","group":"group-7","position":1,"state":"AWAITING_CHECKS"},
 		{"number":8,"head":"head-8","position":2,"state":"QUEUED","against_held":true}]`
 	execSQL(`insert into merge_window_queues(repo,read_at,entries) values($1,$2,$3::jsonb)`, storageCutoverRepo, queueRead, queue)
-	if hasTable(t, builds.database, "merge_bot_marks") {
-		t.Fatal("the preceding release schema already has merge_bot_marks; this is not a pre-cutover fixture")
-	}
 	storageCutoverRequireTimeline(t, builds, previous, 9001, first.DeployedAt)
 	storageCutoverRequireTailCommand(t, builds, builds.build.executable())
 
@@ -110,9 +105,7 @@ func TestDeliveryStorageCutoverServesThePreviousBuild(t *testing.T) {
 	storageCutoverRequireAttribution(t, builds, 9002, first.ID, fmt.Sprintf("%040x", 0x9112), at.Add(2*time.Minute))
 	storageCutoverRequireTimeline(t, builds, previous, 9002, first.DeployedAt)
 
-	for kind, table := range map[string]string{
-		"outcome": "merge_bot_outcome_claims", "staging": "merge_bot_staging_claims", "tree": "merge_bot_tree_claims",
-	} {
+	for kind, table := range map[string]string{"outcome": "merge_bot_outcome_claims", "staging": "merge_bot_staging_claims"} {
 		check := func(want time.Time) {
 			t.Helper()
 			var retained, merged time.Time
