@@ -11,7 +11,9 @@ import (
 	"context"
 	"embed"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -40,6 +42,14 @@ type Database struct {
 	Schema string
 
 	store *store.Store
+
+	mu    sync.Mutex
+	pools []preparedPool
+}
+
+type preparedPool struct {
+	*pgxpool.Pool
+	prepare func(context.Context, *pgx.Conn) error
 }
 
 // In is the login's tables in schema of st, a database that is open already. Whoever opened st closes it.
@@ -63,8 +73,8 @@ func (d *Database) MigrationDue(ctx context.Context) (bool, error) {
 }
 
 // Migrate makes the login's tables, and takes the ones that are there as they are. A Migrate that ctx
-// ends leaves none of its changes, and the next one makes them all. That one can wait 15 seconds for
-// the lock of the migrations, since pgx closes a connection that gives no answer only then.
+// ends leaves none of its changes, and the next one makes them all. That one waits for the lock of the
+// migrations until the server has ended the first one's connection.
 func (d *Database) Migrate(ctx context.Context) error {
 	if err := d.store.MigrateSet(ctx, Migrations()); err != nil {
 		return fmt.Errorf("migrate the tables of the NATS login: %w", err)
@@ -98,8 +108,8 @@ const readyingLimit = 5 * time.Second
 // server, and leaves only one that has ended.
 //
 // The pool calls ready on each new connection, for the statements that a login makes on it. One that the
-// database refuses something there stays in the pool, since the tables may be missing still. One that
-// gives no answer leaves it.
+// database refuses something there stays in the pool, since the tables may be missing still, and
+// PreparePools calls ready on it again. One that gives no answer leaves the pool.
 func (d *Database) OpenPool(use string, size int, ready func(context.Context, *pgx.Conn) error) (*pgxpool.Pool, error) {
 	config := d.Pool.Config()
 	config.MaxConns, config.MinConns, config.MinIdleConns = int32(size), int32(size), 0
@@ -107,6 +117,7 @@ func (d *Database) OpenPool(use string, size int, ready func(context.Context, *p
 	config.ShouldPing = func(_ context.Context, params pgxpool.ShouldPingParams) bool {
 		return params.IdleDuration > time.Second && params.Conn.PgConn().CheckConn() != nil
 	}
+	config.BeforeClose = closeUnanswered
 	config.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
 		readying, cancel := context.WithTimeout(ctx, readyingLimit)
 		defer cancel()
@@ -115,11 +126,56 @@ func (d *Database) OpenPool(use string, size int, ready func(context.Context, *p
 		}
 		return nil
 	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
 		return nil, fmt.Errorf("open the connection pool of %s: %w", use, err)
 	}
+	d.pools = append(d.pools, preparedPool{Pool: pool, prepare: config.AfterConnect})
 	return pool, nil
+}
+
+// PreparePools prepares the statements of a login on every connection of the pools of OpenPool, since the
+// database refused them on each that opened before the tables were made. Call it once the tables are made
+// and before the first login: it holds all connections of a pool at once, so that it also waits for one
+// that is just opening.
+func (d *Database) PreparePools(ctx context.Context) {
+	d.mu.Lock()
+	pools := slices.Clone(d.pools)
+	d.mu.Unlock()
+	var preparing sync.WaitGroup
+	for _, pool := range pools {
+		taken := make([]*pgxpool.Conn, pool.Config().MaxConns)
+		for i := range taken {
+			preparing.Go(func() {
+				conn, err := pool.Acquire(ctx)
+				if err != nil {
+					return
+				}
+				_ = pool.prepare(ctx, conn.Conn())
+				taken[i] = conn
+			})
+		}
+		defer func() {
+			for _, conn := range taken {
+				if conn != nil {
+					conn.Release()
+				}
+			}
+		}()
+	}
+	preparing.Wait()
+}
+
+// closeUnanswered closes the socket of a connection that pgx has given up, after a read without an
+// answer. Without it pgx waits 15 seconds for the server's end of that connection, and the pool opens no
+// other in its place until then. pgx still asks the server to cancel the statement, on a connection of
+// its own, and the pool waits for that. The cost: a server that was only slow logs a reset connection.
+func closeUnanswered(conn *pgx.Conn) {
+	if conn.IsClosed() {
+		_ = conn.PgConn().Conn().Close()
+	}
 }
 
 // Close closes the database that Open answered.
@@ -138,6 +194,7 @@ func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, 
 		if pool.ConnConfig.ConnectTimeout <= 0 {
 			pool.ConnConfig.ConnectTimeout = dial
 		}
+		pool.BeforeClose = closeUnanswered
 		schema, fault = pinSchema(setting, pool.ConnConfig.RuntimeParams)
 	})...)
 	if err != nil {
@@ -151,14 +208,18 @@ func Open(ctx context.Context, setting, databaseURL string, dial time.Duration, 
 }
 
 func pinSchema(setting string, params map[string]string) (string, error) {
-	schema := defaultSchema
+	schema, named := defaultSchema, 0
 	for name, value := range params {
 		if strings.EqualFold(name, "search_path") {
 			schema = value
+			named++
 		}
 	}
-	if schema == "" || schema != strings.ToLower(schema) || strings.ContainsAny(schema, `", $`) {
-		return "", fmt.Errorf("%s: its search_path is not the name of one schema in small letters and without quotes, in which the tables of the NATS login stand", setting)
+	if named > 1 {
+		return "", fmt.Errorf("%s: it names search_path more than once, in small letters and in capitals", setting)
+	}
+	if schema == "" || strings.Trim(schema, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
+		return "", fmt.Errorf("%s: its search_path is not the name of one schema, in which the tables of the NATS login stand, of the letters a to z, digits and _ alone", setting)
 	}
 	pgdsn.SetRuntimeParam(params, "search_path", schema)
 	return schema, nil

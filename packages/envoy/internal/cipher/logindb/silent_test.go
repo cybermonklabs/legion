@@ -3,11 +3,14 @@ package logindb_test
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net"
+	"net/http/httptest"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -21,6 +24,23 @@ import (
 
 func relayed(t *testing.T, databaseURL string, connected func() (passes func(sent []byte) bool), answered func()) (throughARelay string, endRelay func()) {
 	t.Helper()
+	return relayedBy(t, databaseURL, "disable", func(_ context.Context, client, server net.Conn) {
+		var answers sync.WaitGroup
+		answers.Go(func() {
+			defer client.Close()
+			copyThrough(client, server, func([]byte) bool {
+				answered()
+				return true
+			})
+		})
+		copyThrough(server, client, connected())
+		_ = server.Close()
+		answers.Wait()
+	})
+}
+
+func relayedBy(t *testing.T, databaseURL, sslMode string, relay func(ctx context.Context, client, server net.Conn)) (throughARelay string, endRelay func()) {
+	t.Helper()
 	address, err := url.Parse(databaseURL)
 	require.NoError(t, err)
 	database := address.Host
@@ -28,7 +48,7 @@ func relayed(t *testing.T, databaseURL string, connected func() (passes func(sen
 	require.NoError(t, err)
 	address.Host = listener.Addr().String()
 	query := address.Query()
-	query.Set("sslmode", "disable")
+	query.Set("sslmode", sslMode)
 	address.RawQuery = query.Encode()
 
 	ctx, end := context.WithCancel(context.Background())
@@ -44,14 +64,7 @@ func relayed(t *testing.T, databaseURL string, connected func() (passes func(sen
 			_ = client.Close()
 			_ = server.Close()
 		})()
-		passing.Go(func() {
-			defer client.Close()
-			copyThrough(client, server, func([]byte) bool {
-				answered()
-				return true
-			})
-		})
-		copyThrough(server, client, connected())
+		relay(ctx, client, server)
 	}
 	passing.Go(func() {
 		for {
@@ -85,6 +98,45 @@ func copyThrough(to io.Writer, from io.Reader, passes func([]byte) bool) {
 			return
 		}
 	}
+}
+
+// lostAnswers is the address of a relay to databaseURL that a program reaches over TLS. Once a connection
+// has sent statement, the relay passes on nothing more of it in either direction, and no end of it.
+func lostAnswers(t *testing.T, databaseURL, statement string) string {
+	t.Helper()
+	certified := httptest.NewTLSServer(nil)
+	t.Cleanup(certified.Close)
+	address, _ := relayedBy(t, databaseURL, "require", func(ctx context.Context, plain, server net.Conn) {
+		const sslRequest = 8
+		if _, err := io.CopyN(io.Discard, plain, sslRequest); err != nil {
+			return
+		}
+		if _, err := plain.Write([]byte("S")); err != nil {
+			return
+		}
+		client := tls.Server(plain, &tls.Config{Certificates: certified.TLS.Certificates})
+		var lost atomic.Bool
+		var answers sync.WaitGroup
+		answers.Go(func() {
+			copyThrough(client, server, func([]byte) bool { return !lost.Load() })
+			if !lost.Load() {
+				_ = client.Close()
+			}
+		})
+		copyThrough(server, client, func(sent []byte) bool {
+			if lost.Load() {
+				return false
+			}
+			lost.Store(bytes.Contains(sent, []byte(statement)))
+			return true
+		})
+		if lost.Load() {
+			<-ctx.Done()
+		}
+		_ = server.Close()
+		answers.Wait()
+	})
+	return address
 }
 
 func silentFrom(t *testing.T, databaseURL, statement string) (throughARelay string, silent <-chan struct{}, endRelay func()) {

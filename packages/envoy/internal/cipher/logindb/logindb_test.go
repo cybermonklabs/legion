@@ -67,10 +67,12 @@ func TestTheTablesStandInTheOneSchemaOfTheAddress(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, key, 32)
 	}
-	for _, searchPath := range []string{"one,two", `"$user", public`, "Login", `"Login"`} {
+	for _, searchPath := range []string{"one,two", `"$user", public`, "Login", `"Login"`, "\tlogin", "login\n"} {
 		_, err := logindb.Open(t.Context(), setting, at(searchPath), time.Minute)
 		require.ErrorContains(t, err, setting, "the search_path %q", searchPath)
 	}
+	_, err = logindb.Open(t.Context(), setting, at("example_login")+"&SEARCH_PATH=example_login", time.Minute)
+	require.ErrorContains(t, err, "more than once")
 }
 
 func TestOpenAsksNothingOfTheDatabase(t *testing.T) {

@@ -7,8 +7,8 @@
  	unread := err
  	if elsewhere != nil {
  		elsewhere.log(1)
--		if elsewhere.malformed != "" {
-+		if false && elsewhere.malformed != "" {
- 			unread = fmt.Errorf("%w: %s", ErrStoredClaimMalformed, elsewhere.malformed)
+-		if elsewhere.unread {
++		if false && elsewhere.unread {
+ 			unread = ErrStoredClaimMalformed
  		}
  	}

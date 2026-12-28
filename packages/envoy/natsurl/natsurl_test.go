@@ -93,3 +93,14 @@ func TestNamedGivesEachServerTheSchemeThatTheListGivesIt(t *testing.T) {
 		}
 	}
 }
+
+func TestAsksForTLSReadsTheSchemeAsTheClientDoes(t *testing.T) {
+	for server, want := range map[string]bool{
+		"tls://host:4222": true, "TLS://host:4222": true, "wss://host": true, "tls:x://host": true,
+		"nats://host:4222": false, "ws://host": false, "host:4222": false, "tls:4222": false,
+	} {
+		if asks := AsksForTLS(server); asks != want {
+			t.Errorf("AsksForTLS(%q) = %t, want %t", server, asks, want)
+		}
+	}
+}

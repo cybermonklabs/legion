@@ -97,8 +97,8 @@ func Named(dialled []string) []string {
 // AsksForTLS reports whether server is written with the scheme that makes nats.go ask every server of
 // its list for TLS.
 func AsksForTLS(server string) bool {
-	scheme, _, named := strings.Cut(server, "://")
-	return named && (strings.EqualFold(scheme, "tls") || strings.EqualFold(scheme, "wss"))
+	parsed, err := url.Parse(server)
+	return err == nil && strings.Contains(server, "://") && (parsed.Scheme == "tls" || parsed.Scheme == "wss")
 }
 
 func UserinfoPastHost(parsed *url.URL) bool {

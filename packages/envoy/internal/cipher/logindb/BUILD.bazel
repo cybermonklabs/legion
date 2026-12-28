@@ -28,6 +28,7 @@ go_test(
         ":logindb",
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/sessionpath",
+        "//packages/envoy/internal/cipher/store",
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/testwait",
