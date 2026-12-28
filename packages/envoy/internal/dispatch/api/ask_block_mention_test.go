@@ -71,15 +71,6 @@ func awaitAskQuestion(t *testing.T, handler http.Handler, askID, question string
 	})
 }
 
-// drainBlockIndexes runs the block-index reconciliation until it owes nothing: no `scope` row of
-// the whole grammar's queue, which owes a re-index of the sources around a document and owes the
-// document its own index where its text writes a `#id` (docs' reindexScope), and no document and
-// no item owed a block index. That is the pass the server runs on its own tick: a test that marked
-// them owed (refs.RebuildAll), or whose settlement opened an ask block, waits for that drain
-// rather than for a clock. The drain runs the woken loop
-// (docs.Service.RunBlockIndexReconciliationOnWake), which reads and records no period, and wakes
-// it at each poll that finds something owed, so no pass waits out
-// docs.BlockIndexReconcileInterval behind a period an earlier pass served.
 func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Service) {
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)

@@ -97,18 +97,6 @@ type destination struct {
 
 const ownerTopicKey = "owner"
 
-// destinationKey names the family a subject belongs to (planChains). The outbox keeps an owner's
-// events in order within each family. Each notifications.agent.<session> subject is one family,
-// whichever route reaches it: the issue's session route, an author or follower route, a previous
-// claimant's notice. Dispatch's form of a session's copy (dispatchFormSession) is that session's
-// family too, read before the owner's topic family though it is under notifications.dispatch., so
-// it joins its session's chain and holds back no owner's chain. Every other subject under
-// notifications.dispatch. belongs to that owner's topic family, including both forms of an
-// issue's subject and every event type. A role route's key is its holder's (destination.key). The
-// topic family is the one key that reaches sessions the outbox does not name, every session that
-// follows the owner, so a send to it that has not gone holds back the owner's later events on
-// every key, where a send to any other key holds back that key alone (planChains,
-// chainSend.after).
 func destinationKey(subject string) string {
 	if key, ok := dispatchFormKey(subject); ok {
 		return key
@@ -140,29 +128,7 @@ func (d destination) key() string {
 
 type batchEvent struct {
 	pendingEvent
-	item contracts.Envelope
-	// delivered is the set of the event's published_destinations and of its refused_destinations
-	// (recordedSet): every subject the event sends nothing to again.
-	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
-	// when it does, and resolveLost that the error is the batch's context ending (a
-	// recipient read the process's stop cancelled), which releases the event rather than backing
-	// it off; mentionPending is a copy of the event a mention still being sent holds back, which
-	// blocks the event (eventDestinations, settleEvent): a mentioned session's own copy, left out
-	// of the list by the mention rule (destinations.leftTo), or a copy that stays in the list
-	// marked waiting - a role route's (destination.waiting, resolveRoleHolders), and the copy of
-	// a session the owner's own work names while an attempt that names no session yet may yet be
-	// pinned to it (destinations.addWorkingSession).
-	//
-	// The two differ because what else delivers the comment differs. A mentioned session's copy
-	// is left out and holds none of the owner's later events back: the mention is on its way to
-	// that very session - its own attempt names it, or an unpinned attempt this read resolved to
-	// it does - so the session has the comment before the owner's later events reach it,
-	// whichever way the send ends. A role copy is nobody else's to deliver - a keep waits up to
-	// its hour for the role's next live holder, and a forward is the holder's one copy - and a
-	// copy waiting on an attempt whose holder could not be named is nobody else's either, that
-	// mention being as likely to be pinned elsewhere, so leaving either out would let the
-	// owner's next event overtake it at that session, and it stays in the list holding its key
-	// instead (planChains).
+	item           contracts.Envelope
 	delivered      recordedSet
 	destinationsOf []destination
 	resolveErr     error

@@ -923,9 +923,6 @@ func seededDrives(database *store.Store) []StoreDrive {
 			{graphstore.KindPage, graphstore.TuplePartOf}:         {graphstore.KindSession},
 		},
 	}, {
-		// The outbox's fallback pass: the copies it publishes to ses_copy's own topic and on
-		// Dispatch's form to ses_copy_form, and each session's node, which the copy's row is the
-		// first to name.
 		Name: fallbackDrive, Sites: []string{"outbox/mentions.go#recordFallbackCopies"},
 		Database: database, Drive: func(t *testing.T) { publishAFallbackCopy(t, database) },
 		Counts: map[StoredKind][]string{
@@ -1098,11 +1095,6 @@ func appendTheMentionReceipt(t *testing.T, database *store.Store) {
 	}
 }
 
-// publishAFallbackCopy holds the comment's copy for the session ses_copy as a fallback row, as a
-// batch holds one back for a mention it waits on no longer (outbox's holdFallbackCopy), and one for
-// ses_copy_form recorded on Dispatch's form (native.DispatchAgentSubject), and runs the outbox
-// until its fallback pass has published both. No attempt of the comment names either session,
-// which the pass reads as a mention that delivered nothing, so each copy goes.
 func publishAFallbackCopy(t *testing.T, database *store.Store) {
 	t.Helper()
 	form, err := native.DispatchAgentSubject(contracts.NoProject, "ses_copy_form")
@@ -1205,8 +1197,6 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 	want := map[string]sizedTerm{
 		"comment": {tuples: 3, writes: 1}, "authored_by": {tuples: 1, writes: 1}, "anchored_to": {tuples: 1, writes: 1},
 		"owned_by": {tuples: 1, writes: 1}, "author_alias": {tuples: 1, writes: 1},
-		// The mention's attempt to ses_sized, the comment.created the bus delivered to the role
-		// sizer, and the copies the fallback pass published to ses_copy and ses_copy_form.
 		"delivery": {tuples: 1, writes: 1}, "bus_delivery": {tuples: 1, writes: 1}, "fallback_delivery": {tuples: 1, writes: 2},
 		// Five blocks are new at version 1 and one at version 2; version 2 drops one and rewrites
 		// the callout, and version 3 brings the dropped one back, so eight rows of the window hold
@@ -1216,9 +1206,6 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		// version 2 moved one paragraph out of the callout, and version 3 moved none.
 		movedParents: {tuples: 2, writes: 1, read: 3},
 		"block_ref":  {tuples: 2, writes: 1}, "block_text": {tuples: 2, writes: 8},
-		// The comment is alice's first, the delivery records ses_sized and the published copies
-		// ses_copy and ses_copy_form, and the message.created event is the first to address the
-		// role sizer, which takes a page with it.
 		"person": {tuples: 2, writes: 1}, "session": {tuples: 5, writes: 3}, "role": {tuples: 2, writes: 1},
 		"page": {tuples: 3, writes: 1},
 		// The comment and the message each move alice's read_through on their thread (migrations

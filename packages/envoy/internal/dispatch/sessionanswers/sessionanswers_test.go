@@ -78,7 +78,6 @@ func TestSessionAnswersAtCutUseProjectOfOwnerMissingFromShadow(t *testing.T) {
 			at := f.now.Add(-time.Hour)
 			f.issue("AN-1", 1, "An issue from a seed", nil, nil)
 			issue := f.ask(issueOwner("AN-1"), alice, "What did the issue import find?", at)
-			// The import keeps older post history; the document row itself has the import time.
 			document := f.document(nil, "imported", "Imported notes", answersReader)
 			doc := f.ask(document.owner(), alice, "What did the document import find?", at)
 			const fileID = "48e00fd9-1ee1-489a-b4e8-8bebf3827e63"

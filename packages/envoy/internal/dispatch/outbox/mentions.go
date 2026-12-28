@@ -140,11 +140,7 @@ type mentionDeliveries struct {
 	// lowest session, should its attempts name several), which a fallback copy keyed by that
 	// target carries (publishFallbackCopies).
 	targetFallbackKeys map[string]string
-	// held holds each destination of the comment a fallback row owns (comment_fallback_copies), so
-	// a row on either form of a session's subject owns that session's copy (recordedSet): the
-	// fallback pass publishes or settles it, and the event's own publish skips it
-	// (destinations.addDestination).
-	held recordedSet
+	held               recordedSet
 	// unpinned is what the attempts of the comment that name no session yet and whose send is
 	// still coming decide (unpinnedRoleMentions): the roles they target and the state each of
 	// those attempts is in, read here, and the holders those roles resolve to, which the batch
@@ -1157,14 +1153,6 @@ type fallbackCopy struct {
 	claim       time.Time
 }
 
-// ofASessionsOwnTopic reports whether the row's destination is the own topic of the session its
-// key names, recorded on that session's agent subject or on Dispatch's form of its copy
-// (recordedKey), which every copy the batch held back for a session is: its route's, its
-// claimant's, a thread author's, a follower's (destinations.leftTo, destinations.addSession). A
-// row keyed by a session whose destination is a role topic is not one of them - that is a role
-// route a mention of the session the route resolved to suppressed, or a forward held past the
-// bound it waited an unnamed mention out for, and what either waits for is asked of the holder it
-// reaches (suppressesCurrentRoute, holdsTheForwardAsARow, roleCopyWaitsForAMention).
 func (c fallbackCopy) ofASessionsOwnTopic() bool {
 	return c.kind == sessionMentions && recordedKey(c.destination) == contracts.LegacyAgentSubject(c.key)
 }

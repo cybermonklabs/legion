@@ -195,7 +195,6 @@ export function subjectProject(subject: string): SubjectProject {
   return { project: NO_PROJECT, repo: "", ok: true };
 }
 
-/** The four forms that carry a copy for one session. */
 export type PerSessionFormKind = "dispatch" | "merge_state" | "broker_wake" | "notice";
 
 function projectSession(subject: string, prefix: string): string | undefined {
@@ -232,10 +231,6 @@ const PER_SESSION_FORMS: readonly {
   },
 ];
 
-/**
- * Which of the four per-session forms `subject` is and the session it names; undefined for every
- * other subject, including one under a form's prefix that is not well formed.
- */
 export function perSessionForm(
   subject: string
 ): { kind: PerSessionFormKind; session: string } | undefined {
@@ -247,7 +242,6 @@ export function perSessionForm(
     : undefined;
 }
 
-/** Well formed or not: a subject that `perSessionForm` answers nothing for is no session's. */
 export function underPerSessionFormPrefix(subject: string): boolean {
   return PER_SESSION_FORMS.some((form) => subject.startsWith(form.prefix));
 }

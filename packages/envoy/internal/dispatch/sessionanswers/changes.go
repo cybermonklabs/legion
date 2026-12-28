@@ -246,19 +246,6 @@ var touchedQuery = `
 var formsTouchedQuery = formsDestination(`distinct case when f.type in ('ask.answered', 'ask.resolved') then 'ask'
 		            when f.type = 'comment.created' then 'comment' else 'message' end, f.id`, "$2", "$1", ` and f.id is not null and f.event <= $3`)
 
-// touchedEvents reads the events that name the items an after read touched, by those ids alone:
-// $4 the touched asks, $5 the touched comments, $6 the touched messages, each kind through the
-// index of its events' payload ids, by the types of that index's predicate: events_ask_payload_id
-// (migration 0030), events_comment_created_id, events_message_state. reached says whether the
-// event is one of query's S1 for the session (destinationTest, with the window's start $2 and the
-// session's topic $3), or one of the same events whose published_destinations hold one of
-// Dispatch's forms of its copy $10 (dispatchForms). The test sits in the select list, and
-// touchedSources materializes these rows before it reads it, so none of it reaches the scan,
-// whose where clause then implies the predicate of no other partial index of events that it could
-// AND in and read whole: a where clause that held the person's actor implies those of
-// events_person_words_destinations and events_person_words_with_declines, which hold the
-// session's whole window, and one that held the asks' types to ask.answered and ask.resolved
-// implies that of events_issue_ask_turns, which holds every ask turn of every issue.
 var touchedEvents = touchedEventsOf(`('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')`, "$4") + `
 		union all` + touchedEventsOf(`('comment.created')`, "$5") + `
 		union all` + touchedEventsOf(`('message.created', 'message.answered', 'message.edited', 'message.deleted')`, "$6")
@@ -283,10 +270,6 @@ var touchedFilter = sourceFilter{
 	failedReceipts: ` and e.payload->>'message_id' = any($6::text[])`,
 }
 
-// touchedSources is the sources of query held to the touched items: $1 the session, $2 the
-// window's start, $3 the session's topic, $4 to $8 the touched items (touchedEvents,
-// touchedFilter) and $10 Dispatch's forms of its copy. Its destination arm is the touched events
-// that reached the session.
 func touchedSources(commandOutcomes bool) string {
 	return `
 	with touched_events as materialized (
@@ -433,10 +416,6 @@ func (t touchedItems) empty() bool {
 	return len(t.asks) == 0 && len(t.comments) == 0 && len(t.messages) == 0
 }
 
-// readTouched lists the items touchedQuery names after after, up to upTo, and the late
-// publications on Dispatch's forms of the session's copy, forms, that formsTouchedQuery names. It
-// re-reads late publications from after's Unsettled, but from no earlier than since or than
-// Window before after's event.
 func readTouched(ctx context.Context, tx pgx.Tx, session string, forms []string, after Position, upTo int64, since time.Time) (touchedItems, error) {
 	var unsettled *time.Time
 	if !after.Unsettled.IsZero() {

@@ -122,8 +122,6 @@ func underFamily(subject, family string) bool {
 	return len(subject) > len(prefix) && strings.HasPrefix(subject, prefix)
 }
 
-// subjectsSent records the subject of each request and stored publish made through it, and answers
-// each with an error, so a caller that goes on only after an acknowledgement goes no further.
 type subjectsSent struct {
 	bus.Sender
 	subjects []string
@@ -139,9 +137,6 @@ func (s *subjectsSent) PublishStoredAsync(subject string, _ contracts.Envelope, 
 	return answered(errors.New("recorded, not sent"))
 }
 
-// publishedRoleTopic is the topic Dispatch's client names in its publish for role through the
-// listener's publish route (dispatchenvoy.Client.PublishToRole), as a stand-in listener that keeps
-// the publish reads it.
 func publishedRoleTopic(t *testing.T, role string) string {
 	t.Helper()
 	topics := make(chan string, 1)

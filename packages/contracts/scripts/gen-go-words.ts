@@ -43,7 +43,6 @@ export function goRegexp(pattern: RegExp): string {
   return `regexp.MustCompile(${goRawString(flaglessSource(pattern))})`;
 }
 
-/** The Go string of a pattern anchored at both ends, with its two anchors removed. */
 export function goRegexpShape(pattern: RegExp): string {
   const source = flaglessSource(pattern);
   if (!source.startsWith("^") || !source.endsWith("$") || source.endsWith("\\$")) {
