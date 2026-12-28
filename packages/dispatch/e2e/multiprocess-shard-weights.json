@@ -43,7 +43,7 @@
         "an already-loaded page of this tree's build (Dispatch A) lazy-loads from this tree's build (Dispatch B)": 1.16,
         "an already-loaded page of this tree's build (Dispatch B) lazy-loads from this tree's build (Dispatch A)": 0.91,
         "residual R-1: a page of this tree's build (Dispatch B) admitted read-only by the server of this tree's build (Dispatch A) prunes the rows of its own key that change nothing": 0.05,
-        "residual R-2: a page of this tree's build (Dispatch B) admitted writable by the server of this tree's build (Dispatch A) drops the rows of its own key whose text the document already holds": 0.05,
+        "residual R-2: a page of this tree's build (Dispatch B) admitted writable by the server of this tree's build (Dispatch B) serving alone in a rollback drops the rows of its own key whose text the document already holds": 0.05,
         "safe delete: earlier page keeps its rows: a page of this tree's build (Dispatch B) typing through a delete and a restore gets no 4409 or 4410, keeps each character its document took in a saved row or doc_updates, and doc_updates holds nothing it typed after the delete": 0.05,
         "safe delete: flag and capability: count 0: what a page of this tree's build (Dispatch B) types into a document never deleted is stored": 0.05,
         "safe delete: flag and capability: deleted on return: a page of this tree's build (Dispatch B) that comes back to a deleted document reads 410 ARTIFACT_DELETED, is refused its queued edit and keeps its saved rows": 0.04,

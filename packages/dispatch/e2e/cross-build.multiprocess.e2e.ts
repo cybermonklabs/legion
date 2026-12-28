@@ -2544,7 +2544,7 @@ async function expectSavedBytes(
 
 // SLOW(>=2s): a document typed into offline, restored and sent, and a page of B admitted
 // If this test fails because it is brittle, delete it.
-test(`residual R-2: a page of ${builds.b} admitted writable by the server of ${builds.a} drops the rows of its own key whose text the document already holds`, async ({
+test(`residual R-2: a page of ${builds.b} admitted writable by the server of ${builds.b} serving alone in a rollback drops the rows of its own key whose text the document already holds`, async ({
   browser,
 }) => {
   requireReleasePrecondition(noOlderSavedEdits);
