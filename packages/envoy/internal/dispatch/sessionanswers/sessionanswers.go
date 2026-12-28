@@ -292,18 +292,11 @@ var cutSources = sourceFilter{
 	deliveriesOf: attemptsOnItsPosts("message_deliveries", "message_id") + ` md`,
 }
 
-// attemptsOnItsPosts is the from item of a delivery arm at a cut, but for its alias: every attempt
-// in the table deliveries on each post that has one to the session. It looks the attempts of a post
-// up by its id, the first column of the table's primary key, in a subquery that offset 0 keeps the
-// planner from joining to the posts as a whole: such a join reads every session's attempts.
 func attemptsOnItsPosts(deliveries, post string) string {
 	return `(` + asof.PostsAttemptedTo(deliveries, post, "$1", deliveredSince) + `) picked
 		cross join lateral (select one.* from ` + deliveries + ` one where one.` + post + ` = picked.` + post + ` offset 0)`
 }
 
-// deliveredSince is the time from which a delivery arm reads the session's attempts, an hour before
-// the window (query says why). The posts that a read at a cut picks are read from it too: from a
-// later time, the pick would miss a post that the arm lists.
 const deliveredSince = `$2 - interval '1 hour'`
 
 // presentAnswerEvents is the from item and the where clause of answer_events at the present: the
