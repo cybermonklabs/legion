@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
+	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/holdrecord"
 	"github.com/sjawhar/envoy/internal/holdrecord/holdrecordtest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -201,7 +202,7 @@ func TestHoldOnlyTheOperatorMovesTheHold(t *testing.T) {
 	mux := http.NewServeMux()
 	api.Register(mux, api.Deps{
 		AccountLimit: &ratelimit.Limit{Every: time.Microsecond, Burst: 1 << 20},
-		NATSHold: api.NATSHold{Pool: b.Pool, Schema: schema, Keys: []ed25519.PublicKey{b.VerifyKey},
+		NATSHold: api.NATSHold{Store: natshold.Store{Pool: b.Pool, Schema: schema}, Keys: []ed25519.PublicKey{b.VerifyKey},
 			OperatorToken: tokens.Verify, OperatorAccount: operatorEntry.Account},
 	})
 	server := httptest.NewServer(mux)

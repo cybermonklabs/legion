@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/sjawhar/envoy/infra/barrierread"
+	"github.com/sjawhar/envoy/infra/census"
 	"github.com/sjawhar/envoy/infra/fanoutcmd"
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/roles"
@@ -24,6 +25,9 @@ var version = "0.0.0-dev"
 var stores = seed.Stores{seed.AWSSecretsManager: seed.AWS, seed.GCPSecretManager: seed.GCP}
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "census" {
+		signal.Ignore(syscall.SIGPIPE)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, stores, routes.OpenKubectl, barrierread.Open)
 	stop()
@@ -31,6 +35,9 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener, openStack barrierread.Opener) int {
+	if len(args) > 0 && args[0] == "census" {
+		return census.Command(ctx, args[1:], stdout, stderr)
+	}
 	deps := writerhold.RealDeps()
 	if len(args) > 0 && args[0] == "seed" {
 		return seed.Command(ctx, args[1:], stdout, stderr, stores)
@@ -67,7 +74,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, roles, streams, hold, fanout, barrier-read or step-read, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, routes, topology, roles, streams, hold, census, fanout, barrier-read or step-read, or --version alone\n")
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
@@ -78,6 +85,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	heldcmd.Run(ctx, "streams", []string{"--help"}, stdout, stderr, deps)
 	topology.Command(ctx, []string{"--help"}, stdout, stderr)
 	roles.Command(ctx, []string{"--help"}, stdout, stderr)
+	census.Usage(stderr)
 	fanoutcmd.Command(ctx, []string{"--help"}, stdout, stderr)
 	barrierread.Command(ctx, "barrier-read", []string{"--help"}, stdout, stderr, openStack)
 	if help {
