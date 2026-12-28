@@ -206,6 +206,7 @@ function renderAgents({
   initialEntry = "/agents",
   listedAgents = agents,
   issues = [],
+  login = "alice",
   messages = [],
   pods = [],
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
@@ -215,6 +216,7 @@ function renderAgents({
   initialEntry?: string;
   listedAgents?: Agent[];
   issues?: IssueSummary[];
+  login?: string;
   messages?: AgentConversationRead[];
   pods?: AgentPodRow[];
   queryClient?: QueryClient;
@@ -222,7 +224,7 @@ function renderAgents({
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
     kind: "user",
-    login: "alice",
+    login,
   });
   const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockReturnValue(
     Array.isArray(sessions) ? Promise.resolve({ sessions }) : sessions
@@ -368,7 +370,6 @@ function renderAgents({
       whoAmI.mockRestore();
     },
     view,
-    whoAmI,
   };
 }
 
@@ -5489,17 +5490,11 @@ test("a send alice left behind is not resumed for bob, and is dropped", async ()
   }
 
   reloadTab(alice);
-  const bob = renderAgents();
-  bob.whoAmI.mockResolvedValue({ event_head: "0", kind: "user", login: "bob" });
-  act(() => {
-    bob.queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "bob" });
-  });
+  const bob = renderAgents({ login: "bob" });
   try {
-    await waitFor(() => {
-      const check = bob.queryClient.getQueryState<{ login: string }>(["whoami"]);
-      expect(check?.fetchStatus).toBe("idle");
-      expect(check?.data?.login).toBe("bob");
-    });
+    await waitFor(() =>
+      expect(bob.queryClient.getQueryData<{ login: string }>(["whoami"])?.login).toBe("bob")
+    );
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     await expand(user, planner, "Planner");

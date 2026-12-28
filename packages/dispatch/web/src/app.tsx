@@ -29,6 +29,7 @@ import { ApiError, api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
+import { readFailed } from "./api/page-error";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
@@ -36,11 +37,14 @@ import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import {
   armHandOff,
   endPressOnLeaving,
+  firstFocusableIn,
   takeFocusOfReplaced,
   useFocusPlace,
 } from "./components/focus-place";
 import { heldPress } from "./components/held-press";
 import { armBarFor } from "./components/narrow-bar";
+import { RETRYING } from "./components/QueryError";
+import { type ButtonRead, useReadButton } from "./components/read-button";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -109,7 +113,12 @@ import {
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
-import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
+import {
+  reloadAfterSave,
+  SAVE_BOUND_MS,
+  UNSAVED_HOLD_WORDS,
+  usePersonReload,
+} from "./features/shell/save-before-reload";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
   SIGN_OUT_SETTLE_MS,
@@ -124,6 +133,7 @@ import {
   useDialog,
   useMediaQuery,
 } from "./features/shell/useDialog";
+import { useDocumentTitle } from "./features/shell/useDocumentTitle";
 import { useKeyboardFit } from "./features/shell/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import { Sidebar } from "./features/sidebar/Sidebar";
@@ -356,21 +366,30 @@ function SignInPage(): ReactNode {
 
 function ConnectionErrorPage({
   onRetry,
-  retrying,
+  read,
 }: {
   onRetry: () => void;
-  retrying: boolean;
+  read: ButtonRead;
 }): ReactNode {
+  const retry = useReadButton({
+    landing: () => {
+      const page = document.querySelector("main");
+      return page === null ? undefined : firstFocusableIn(page, () => true);
+    },
+    reads: [read],
+    start: onRetry,
+    words: { busy: RETRYING, idle: "Retry" },
+  });
   return (
     <ShellMessagePage title="Couldn't reach Dispatch.">
       <div className="mt-4" role="alert">
         {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
         <button
           className={`text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          {...heldPress(retrying, onRetry)}
+          {...retry.props}
           type="button"
         >
-          {retrying ? "Retrying…" : "Retry"}
+          {retry.label}
         </button>
       </div>
     </ShellMessagePage>
@@ -1280,6 +1299,30 @@ function forgetReads(queryClient: QueryClient): void {
   queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
 }
 
+function ReloadForAnotherPerson(): ReactNode {
+  useDocumentTitle("Dispatch");
+  const [stillHere, setStillHere] = useState(false);
+  useEffect(() => {
+    const bound = window.setTimeout(() => setStillHere(true), SAVE_BOUND_MS);
+    return () => window.clearTimeout(bound);
+  }, []);
+  if (!stillHere) return <ShellSkeleton />;
+  return (
+    <ShellMessagePage title="Another person signed in.">
+      <div className="mt-4" role="alert">
+        {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
+        <button
+          className={`text-sm font-medium underline ${linkText} ${linkHoverText}`}
+          onClick={() => void reloadAfterSave()}
+          type="button"
+        >
+          Reload
+        </button>
+      </div>
+    </ShellMessagePage>
+  );
+}
+
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
@@ -1303,21 +1346,31 @@ export function AuthGate(): ReactNode {
   useLayoutEffect(() => {
     if (known) identifyBrowserUser(login);
   }, [known, login]);
-  const [retried, setRetried] = useState(false);
-  if (retried && !whoAmI.isPending) setRetried(false);
+  const [lastFailure, setLastFailure] = useState<unknown>(null);
+  if (whoAmI.isError && whoAmI.error !== lastFailure) setLastFailure(whoAmI.error);
+  const unreachable = readFailed(whoAmI) && !isUnauthorized(whoAmI.error ?? lastFailure);
   const [shellFor, setShellFor] = useState<string>();
   if (shellFor !== undefined && login !== shellFor) setShellFor(undefined);
-  const readBy = useRef<string>(undefined);
+  const lastPerson = useRef<string>(undefined);
+  const [reloading, setReloading] = useState(false);
   useEffect(() => {
-    if (!known) return;
-    if (readBy.current !== undefined && readBy.current !== login) forgetReads(queryClient);
-    readBy.current = login;
+    if (!known || reloading) return;
+    const before = lastPerson.current;
+    if (login !== undefined) lastPerson.current = login;
+    // A composer keeps its words as it unmounts, for whoever the draft stores belong to then, so they
+    // change hands only here, once the shell has gone. What the browser could not keep asks before the
+    // page is left, so the writes and the drafts are dropped before the reload.
     writesOf(queryClient).signedIn(login);
     liveViewsSignedIn(queryClient, login);
     draftStoresSignedIn(queryClient, login);
+    if (login !== undefined && before !== undefined && login !== before) {
+      setReloading(true);
+      void reloadAfterSave();
+      return;
+    }
     signIns.signedIn(login ?? null);
     if (login !== undefined) setShellFor(login);
-  }, [known, login, queryClient]);
+  }, [known, login, queryClient, reloading]);
   useEffect(() => {
     const writes = writesOf(queryClient);
     return signIns.listen({
@@ -1333,7 +1386,8 @@ export function AuthGate(): ReactNode {
     });
   }, [queryClient]);
 
-  if (whoAmI.isPending && !retried) {
+  if (reloading) return <ReloadForAnotherPerson />;
+  if (whoAmI.isPending && !unreachable) {
     return <ShellSkeleton />;
   }
   const identity = signedOut && whoAmI.error instanceof ApiError ? whoAmI.error.body : whoAmI.data;
@@ -1365,15 +1419,7 @@ export function AuthGate(): ReactNode {
       <ShellSkeleton />
     );
   }
-  return (
-    <ConnectionErrorPage
-      onRetry={() => {
-        setRetried(true);
-        void whoAmI.refetch();
-      }}
-      retrying={retried}
-    />
-  );
+  return <ConnectionErrorPage onRetry={() => void whoAmI.refetch()} read={whoAmI} />;
 }
 
 export function App(): ReactNode {
