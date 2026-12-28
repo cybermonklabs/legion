@@ -303,7 +303,7 @@ func (m GitHubApp) giveBackUnusable(ctx context.Context, mint *mintRetry, appID 
 		m.logger().Warn(unrevokableMessage, "app", appID, "installation", installationID, "error", why)
 		return
 	}
-	if revokeErr := m.revokeInstallationToken(ctx, mint, token); revokeErr != nil {
+	if revokeErr := m.revokeInstallationToken(withMintCallLine(ctx, m.logger(), appID, installationID), mint, token); revokeErr != nil {
 		m.logger().Warn(revokedUnusableMessage, "app", appID, "installation", installationID, "error", revokeErr)
 	}
 }
@@ -314,7 +314,7 @@ func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted
 		if installation.Token == "" {
 			continue
 		}
-		if err := m.revokeInstallationToken(ctx, mint, installation.Token); err != nil {
+		if err := m.revokeInstallationToken(withMintCallLine(ctx, m.logger(), "", installation.InstallationID), mint, installation.Token); err != nil {
 			m.logger().Warn(revokedUnreleasedMessage, slices.Concat(named, []any{"installation", installation.InstallationID, "expires_at", installation.ExpiresAt, "error", err})...)
 		}
 	}
@@ -405,6 +405,7 @@ func (m GitHubApp) kmsAppOf(req MintRequest) (*GitHubScope, GitHubAppKMSValue, e
 	return scope, secret, nil
 }
 func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint *mintRetry, appID string, jwt *appJWT) (_ Minted, err error) {
+	ctx = withMintCallLine(ctx, m.logger(), appID, 0)
 	scope := req.GitHub
 	installations, listed := req.Listed.of(appID)
 	if !listed {
@@ -682,11 +683,12 @@ func (m GitHubApp) installationMetadata(ctx context.Context, scope *GitHubScope,
 		if err != nil {
 			return Metadata{}, err
 		}
-		installations, err = m.installations(ctx, mint, jwt.token)
+		listing := withMintCallLine(ctx, m.logger(), appID, 0)
+		installations, err = m.installations(listing, mint, jwt.token)
 		if again, renewErr := jwt.renewed(ctx, err); renewErr != nil {
 			return Metadata{}, renewErr
 		} else if again {
-			installations, err = m.installations(ctx, mint, jwt.token)
+			installations, err = m.installations(listing, mint, jwt.token)
 		}
 		if err != nil {
 			return Metadata{}, err
@@ -774,7 +776,7 @@ func (m GitHubApp) installations(ctx context.Context, mint *mintRetry, jwt strin
 
 func (m GitHubApp) installationToken(ctx context.Context, mint *mintRetry, jwt, appID string, installationID int64, body []byte, check bool) (githubInstallationToken, error) {
 	const what = "mint GitHub App installation token"
-	request, err := githubRequest(ctx, http.MethodPost, m.base()+"/app/installations/"+strconv.FormatInt(installationID, 10)+"/access_tokens", jwt, body)
+	request, err := githubRequest(withMintCallLine(ctx, m.logger(), appID, installationID), http.MethodPost, m.base()+"/app/installations/"+strconv.FormatInt(installationID, 10)+"/access_tokens", jwt, body)
 	if err != nil {
 		return githubInstallationToken{}, fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 	}

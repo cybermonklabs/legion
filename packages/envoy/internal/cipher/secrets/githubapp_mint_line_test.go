@@ -33,6 +33,9 @@ func (l *lockedLog) mintCallLines(t *testing.T) []map[string]any {
 	defer l.mu.Unlock()
 	var lines []map[string]any
 	for _, raw := range bytes.Split(bytes.TrimSpace(l.buf.Bytes()), []byte("\n")) {
+		if len(raw) == 0 {
+			continue
+		}
 		var line map[string]any
 		if err := json.Unmarshal(raw, &line); err != nil {
 			t.Fatalf("log line %q: %v", raw, err)
