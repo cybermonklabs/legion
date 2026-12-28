@@ -3,7 +3,7 @@ package stream
 import (
 	"net/http"
 
-	"github.com/sjawhar/legion/daemon/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
 )
 

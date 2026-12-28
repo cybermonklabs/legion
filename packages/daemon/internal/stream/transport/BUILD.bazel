@@ -6,7 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/stream/transport",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/clock",
+        "//packages/envoy/clock",
         "@com_github_gorilla_websocket//:websocket",
     ],
 )
@@ -17,7 +17,7 @@ go_test(
     srcs = ["wss_test.go"],
     embed = [":transport"],
     deps = [
-        "//packages/daemon/internal/clock",
-        "//packages/daemon/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
     ],
 )
