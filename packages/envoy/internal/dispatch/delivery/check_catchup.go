@@ -172,7 +172,7 @@ type DeliveryCheckCatchup struct {
 	ListingSince *time.Time `json:"listing_since"`
 	ListingUntil *time.Time `json:"listing_until"`
 	EnumeratedAt *time.Time `json:"enumerated_at"`
-	StopReason   *string    `json:"stop_reason"`
+	StopReason   *string    `json:"stop"`
 	Gaps         *int       `json:"gaps"`
 	Open         *int       `json:"open"`
 	InProgress   *int       `json:"in_progress"`
@@ -617,11 +617,7 @@ func (r *Reconcile) enumerateCheckGaps(ctx context.Context, owner, repo string, 
 				where earlier.repo = $1 and earlier.requested_at < $2 and c.workflow_path = $4
 				order by earlier.run_id, earlier.requested_at desc
 			) as owed
-			where (owed.outcome is null or owed.outcome = 'unavailable')
-				and not exists (
-					select from delivery_runs r
-					where r.repo = $5 and r.run_id = owed.run_id and r.workflow_path is not null
-						and not `+workflowPathIsSQL("r.workflow_path", "$4")+`)
+			where (owed.outcome is null or owed.outcome = 'unavailable') and $5::text <> ''
 			on conflict (repo, requested_at, run_id) do update set attempt = greatest(g.attempt, excluded.attempt)`,
 			request.repo, request.RequestedAt, now, workflowPath, repoFull); err != nil {
 			return fmt.Errorf("carry the gaps earlier requests still owe: %w", err)
@@ -776,7 +772,7 @@ func (r *Reconcile) listCheckRuns(ctx context.Context, owner, repo string, setti
 	if request.listedThrough != nil {
 		start = *request.listedThrough
 	}
-	if pending := request.pendingUntil; pending != nil && pending.After(start) && pending.Before(until) {
+	if pending := request.pendingUntil; pending != nil && pending.Before(start) && pending.Before(until) {
 		if err := listing.walk(ctx, start, *pending); err != nil {
 			return err
 		}
@@ -821,7 +817,7 @@ func (l *checkListing) walk(ctx context.Context, since, until time.Time) error {
 				for _, item := range pageRuns {
 					runs = append(runs, fetchedRunFromItem(item))
 				}
-				return 0, 0, fmt.Errorf("%d runs in [%s, %s] at %d a page: %w", count, formatWindowBound(since), formatWindowBound(until), perPage, errCheckWindowHalve)
+				return 0, 0, fmt.Errorf("%d runs in [%s, %s] at %d a page: %w", count, formatWindowBound(since), formatWindowBound(until), perPage, errCheckWindowOverPassBudget)
 			case overBudget:
 				return 0, 0, fmt.Errorf("%d runs in [%s, %s] at %d a page: %w", count, formatWindowBound(since), formatWindowBound(until), perPage, errCheckWindowOverPassBudget)
 			}

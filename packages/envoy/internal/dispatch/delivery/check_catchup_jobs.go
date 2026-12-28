@@ -36,7 +36,7 @@ func (r *Reconcile) checkJobsListingOf(ctx context.Context, request *DeliveryChe
 	case listedAttempt == nil || *listedAttempt != attempt:
 		return checkJobsListing{attempt: attempt, nextPage: 1}, nil
 	case nextPage == nil || *nextPage < 1:
-		return checkJobsListing{attempt: attempt, nextPage: 1, restarted: restarted != nil && *restarted}, nil
+		return checkJobsListing{attempt: attempt, nextPage: 1}, nil
 	}
 	listing := checkJobsListing{attempt: attempt, nextPage: *nextPage, total: total, restarted: restarted != nil && *restarted}
 	if len(listed) > 0 {
@@ -107,7 +107,7 @@ func (r *Reconcile) readCheckGapJobs(ctx context.Context, owner, repo string, re
 			return nil, fmt.Errorf("decode the jobs of run %d attempt %d (page %d): %w", runID, attempt, number, err)
 		}
 		var changed string
-		if _, _, err := decodeJobsPage(page.Body, runID, attempt); errors.Is(err, errJobOfOtherAttempt) {
+		if _, _, err := decodeJobsPage(page.Body, runID, attempt); errors.Is(err, errJobOfOtherAttempt) && number < 0 {
 			changed = fmt.Sprintf("page %d: %s", number, err)
 		} else if err != nil {
 			return nil, fmt.Errorf("decode the jobs of run %d attempt %d (page %d): %w", runID, attempt, number, err)
@@ -119,7 +119,7 @@ func (r *Reconcile) readCheckGapJobs(ctx context.Context, owner, repo string, re
 		switch {
 		case changed != "":
 		case number == 1 && len(listed) == 0:
-			if total != nil && *total == 0 && named && !page.Linked {
+			if total != nil && *total == 0 && !page.Linked {
 				return []FetchedJob{}, r.clearCheckJobsListing(ctx, request, runID)
 			}
 			return nil, errors.Join(fmt.Errorf("run %d attempt %d: %w", runID, attempt, errAttemptJobsEmptyUnproved), r.clearCheckJobsListing(ctx, request, runID))
