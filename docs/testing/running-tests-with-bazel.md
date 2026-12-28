@@ -142,6 +142,8 @@ A parent outside `slotwait.ForSlot` counts as waiting only after a parallel subt
 The check can still charge some queue time when Go's reported duration does not show which part was process waiting and which part was work.
 Work the test starts in other goroutines or processes can continue during either kind of wait without being counted.
 The clock can overcount overlapping work in nested tests when it cannot determine when cleanup ran.
+An ordinary Go test writes `casecap/go-cases.jsonl` under its own undeclared outputs.
+Runs through the native Go adapter write `casecap/go-<pid>.jsonl` so several runs can report into one output directory without overwriting each other.
 A Bun identity is `["path/to/example.test.ts","describe title","row name"]`; each registered table row gets its own limit.
 The whole-target limit still bounds `TestMain`, independent suite hooks and service startup.
 Shell and Python cases, benchmarks, fuzz campaigns and native developer commands run outside this check.

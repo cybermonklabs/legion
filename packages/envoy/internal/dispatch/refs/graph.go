@@ -1393,6 +1393,37 @@ func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byR
 	return nodes, nil
 }
 
+const (
+	listedTexts = `(select $1::text[])::text[]`
+	listedUUIDs = `(select $1::uuid[])::uuid[]`
+)
+
+func withQueries(queries ...string) string {
+	queries = slices.DeleteFunc(queries, func(query string) bool { return query == "" })
+	if len(queries) == 0 {
+		return ""
+	}
+	return `with ` + strings.Join(queries, `,
+		`) + `
+		`
+}
+
+func itemIDs(ids []string) []string {
+	for at, id := range ids {
+		if spelled, ok := canonicalUUID(id); ok && spelled == id {
+			continue
+		}
+		canonical := append(make([]string, 0, len(ids)-1), ids[:at]...)
+		for _, rest := range ids[at+1:] {
+			if spelled, ok := canonicalUUID(rest); ok && spelled == rest {
+				canonical = append(canonical, rest)
+			}
+		}
+		return canonical
+	}
+	return ids
+}
+
 var _ = declareNodeKind(graphstore.KindPerson, resolvedKind(loadStoreNodes).withAccess(personSourceReadable))
 var _ = declareNodeKind(graphstore.KindSession, resolvedKind(loadStoreNodes).withAccess(sessionSourceReadable))
 var _ = declareNodeKind(graphstore.KindRole, resolvedKind(loadStoreNodes).withAccess(roleSourceReadable))
@@ -1441,7 +1472,7 @@ var _ = declareNodeKind("issue", resolvedKind(loadIssueNodes).withAccess(issueSo
 // deploy notice or a comment is no change of it), by that event's actor. It belongs to its parent
 // issue, which has no versions. Its status is read in the same statement, for TargetNames.
 func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, _ nodeScopes, keys []string, nodes map[[2]string]resolvedNode) error {
-	storedJoin, storedColumns := storedNode("issue", "i.key")
+	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("issue", "i.key", "$1::text[]", "$2")
 	args := []any{keys, VisibilityArg(who)}
 	viewer, err := readerArgument(binder(&args), who)
 	if err != nil {
@@ -1451,7 +1482,7 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 	if viewer != nil {
 		parentReadable = ` and ` + access.ProjectClause("p.project_key", viewer())
 	}
-	rows, err := q.Query(ctx, `
+	rows, err := q.Query(ctx, withQueries(storedWith)+`
 		select i.key, i.project_key, i.title, i.status, i.created_by, i.created_at,
 		       (select p.key from issues p where p.key = i.parent_key`+parentReadable+`), change.actor, change.created_at,
 		       `+storedColumns+`
@@ -1462,7 +1493,7 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 			order by e.seq desc limit 1
 		) change on true
 		`+storedJoin+`
-		where i.key = any($1) and `+VisibleKind("issue", "i.key", "$2")+readable, args...)
+		where i.key = any(`+listedTexts+`) and `+seen+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load issue nodes: %w", err)
 	}
@@ -1519,25 +1550,25 @@ var _ = declareNodeKind("artifact", resolvedKind(loadArtifactNodes).withAccess(a
 // execution: 0.5 to 1.0 ms of planning against 0.2 ms to run, over the read-cost corpus (check
 // c-read-cost).
 func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, byRefKey bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-	var predicate string
-	var addressed any = ids
+	predicate, listed, addressed := `a.ref_key = any(`+listedTexts+`)`, `$1::text[]`, any(ids)
 	switch {
 	case len(ids) == 1 && byRefKey:
-		predicate, addressed = `a.ref_key = $1`, ids[0]
+		predicate, listed, addressed = `a.ref_key = $1`, `array[$1::text]`, ids[0]
 	case len(ids) == 1:
 		predicate, addressed = `a.id = `+store.CanonicalUUID(`$1::text`), ids[0]
-	case byRefKey:
-		predicate = `a.ref_key = any($1)`
-	default:
+	case !byRefKey:
 		predicate = `a.id = any(` + canonicalUUIDArray(`$1`) + `)`
 	}
-	storedJoin, storedColumns := storedNode("artifact", "a.ref_key")
+	if !byRefKey {
+		listed = `array(select a.ref_key from artifacts a where ` + predicate + `)`
+	}
+	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("artifact", "a.ref_key", listed, "$2")
 	args := []any{addressed, VisibilityArg(who)}
 	readable, err := heldAccess(&args, who, "artifact", "a.ref_key", true)
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(ctx, `
+	rows, err := q.Query(ctx, withQueries(storedWith)+`
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
 		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null
 		from artifacts a
@@ -1552,7 +1583,7 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 			select d.deleted_at, d.deleted_by from artifact_deletions d where d.artifact_id = a.id limit 1
 		) deletion on true
 		`+storedJoin+`
-		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2")+readable, args...)
+		where `+predicate+` and `+seen+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load artifact nodes: %w", err)
 	}
@@ -1837,13 +1868,13 @@ var _ = declareNodeKind("ask", resolvedKind(loadAskNodes).withAccess(itemSourceR
 // Its joins to issues and artifacts are lateral probes by key (nodeLoader).
 func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
 	anchorArtifact := store.CastableUUID(`k.anchor->>'artifact_id'`)
-	storedJoin, storedColumns := storedNode("ask", "k.id::text")
-	args := []any{ids, VisibilityArg(who)}
+	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("ask", "k.id::text", "$1::uuid[]::text[]", "$2")
+	args := []any{itemIDs(ids), VisibilityArg(who)}
 	readable, err := heldAccess(&args, who, "ask", "k.id::text", false)
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(ctx, `
+	rows, err := q.Query(ctx, withQueries(storedWith)+`
 		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
 		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
 		       case
@@ -1877,8 +1908,8 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 		) edit on true
 		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
 		`+storedJoin+`
-		where k.id = any(`+canonicalUUIDArray("$1")+`) and (k.issue_key is null or i.project_key is not null)
-		  and `+VisibleKind("ask", "k.id::text", "$2")+readable, args...)
+		where k.id = any(`+listedUUIDs+`) and (k.issue_key is null or i.project_key is not null)
+		  and `+seen+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load ask nodes: %w", err)
 	}
@@ -1911,20 +1942,49 @@ func loadAskNodes(ctx context.Context, q store.Queryer, who model.Actor, _ strin
 	return rows.Err()
 }
 
+func listedCommentScopes(scopes nodeScopes) (with, node, parent string) {
+	if scopes == noScopes {
+		return "", `null::text`, `null::text`
+	}
+	const columns = `c.id, c.issue_key, c.artifact_id, c.anchor, c.ask_id, c.reply_to, c.replies_to_block`
+	with = `scope_sources as materialized (
+			with listed as materialized (select ` + columns + ` from comments c where c.id = any(` + listedUUIDs + `))
+			select * from listed
+			union all
+			select ` + columns + ` from comments c where c.id = any(array(
+				select l.reply_to from listed l
+				where l.reply_to is not null and l.replies_to_block is null
+				  and not exists (select 1 from listed held where held.id = l.reply_to)))
+		),
+		comment_scopes as materialized (
+			select jsonb_object_agg(s.id, jsonb_build_array(s.body_scope, s.block_scope)) as rows
+			from ` + CommentScopesForRows(`select * from scope_sources`, `array(select r.ask_id from scope_sources r where r.ask_id is not null)`, "$2") + ` s
+		)`
+	scopesOf := func(id string) string {
+		return `((select comment_scopes.rows from comment_scopes) -> ` + id + `::text)`
+	}
+	return with, scopesOf(`c.id`) + ` ->> 0`, `case
+		         when c.replies_to_block is not null then ` + scopesOf(`c.id`) + ` ->> 1
+		         when c.reply_to is not null then ` + scopesOf(`c.reply_to`) + ` ->> 0
+		         when c.ask_id is not null then ` + ScopeColumn("ask", "c.ask_id", "$2") + `
+		       end`
+}
+
 var _ = declareNodeKind("comment", resolvedKind(loadCommentNodes).withAccess(itemSourceReadable(ItemComment)))
 
 func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-	storedJoin, storedColumns := storedNode("comment", "c.id::text")
-	args := []any{ids, VisibilityArg(who)}
+	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("comment", "c.id::text", "$1::uuid[]::text[]", "$2")
+	scopesWith, nodeScope, parentScope := listedCommentScopes(scopes)
+	args := []any{itemIDs(ids), VisibilityArg(who)}
 	readable, err := heldAccess(&args, who, "comment", "c.id::text", false)
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(ctx, `
+	rows, err := q.Query(ctx, withQueries(storedWith, scopesWith)+`
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
 		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
-		       `+scopes.column(commentNodeScope)+`, `+scopes.column(commentParentScope)+`,
+		       `+nodeScope+`, `+parentScope+`,
 		       `+storedColumns+`
 		from comments c
 		left join lateral (select i.project_key from issues i where i.key = c.issue_key limit 1) i on true
@@ -1935,15 +1995,15 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 			join artifacts doc on doc.id = doc_key.id limit 1
 		) doc on true
 		`+storedJoin+`
-		where c.id = any(`+canonicalUUIDArray("$1")+`) and (c.issue_key is null or i.project_key is not null)
-		  and `+VisibleKind("comment", "c.id::text", "$2")+readable, args...)
+		where c.id = any(`+listedUUIDs+`) and (c.issue_key is null or i.project_key is not null)
+		  and `+seen+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load comment nodes: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id, project, slug, name, body string
-		var issueKey, replyTo, replyBlock, askID, scope, parentScope *string
+		var issueKey, replyTo, replyBlock, askID, scope, scopeOfParent *string
 		var author, deletedBy []byte
 		var createdAt time.Time
 		var editedAt, deletedAt *time.Time
@@ -1951,7 +2011,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 		var version *int
 		var stored StoredNode
 		targets := append([]any{&id, &issueKey, &project, &slug, &name, &body, &author, &createdAt, &editedAt, &deletedAt, &deletedBy, &replyTo, &replyBlock, &askID}, document.targets()...)
-		if err := rows.Scan(append(targets, &version, &scope, &parentScope, &stored.State, &stored.Visibility)...); err != nil {
+		if err := rows.Scan(append(targets, &version, &scope, &scopeOfParent, &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan comment node: %w", err)
 		}
 		node := model.GraphNode{Kind: "comment", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("comment", issueKey, project, slug, id), EditedAt: editedAt}
@@ -1963,7 +2023,7 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 			return fmt.Errorf("comment node %s: %w", id, err)
 		}
 		node.NamedDocument = scopes.named(scope)
-		parentNamed := scopes.named(parentScope)
+		parentNamed := scopes.named(scopeOfParent)
 		switch parent := document.parent(); {
 		case replyBlock != nil:
 			node.Parent = itemBlockParent(issueKey, project, slug, *replyBlock, parentNamed)
@@ -1984,21 +2044,21 @@ func loadCommentNodes(ctx context.Context, q store.Queryer, who model.Actor, _ s
 var _ = declareNodeKind("message", resolvedKind(loadMessageNodes).withAccess(itemSourceReadable(ItemMessage)))
 
 func loadMessageNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, scopes nodeScopes, ids []string, nodes map[[2]string]resolvedNode) error {
-	storedJoin, storedColumns := storedNode("message", "m.id::text")
-	args := []any{ids, VisibilityArg(who)}
+	storedWith, storedJoin, storedColumns, seen := visibleStoredRows("message", "m.id::text", "$1::uuid[]::text[]", "$2")
+	args := []any{itemIDs(ids), VisibilityArg(who)}
 	readable, err := heldAccess(&args, who, "message", "m.id::text", false)
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(ctx, `
+	rows, err := q.Query(ctx, withQueries(storedWith)+`
 		select m.id::text, m.issue_key, coalesce(i.project_key, ''), m.body, m.author, m.created_at, m.edited_at,
 		       m.deleted_at, m.deleted_by, (select p.id::text from messages p where p.id = m.in_reply_to), m.replies_to_block,
 		       `+scopes.column(messageNodeScope)+`, `+scopes.column(messageParentScope)+`, `+storedColumns+`
 		from messages m
 		left join lateral (select i.project_key from issues i where i.key = m.issue_key limit 1) i on true
 		`+storedJoin+`
-		where m.id = any(`+canonicalUUIDArray("$1")+`) and (m.issue_key is null or i.project_key is not null)
-		  and `+VisibleKind("message", "m.id::text", "$2")+readable, args...)
+		where m.id = any(`+listedUUIDs+`) and (m.issue_key is null or i.project_key is not null)
+		  and `+seen+readable, args...)
 	if err != nil {
 		return fmt.Errorf("load message nodes: %w", err)
 	}
@@ -2104,14 +2164,6 @@ func itemParentNamed(kind string, issueKey *string, project, slug, id string, na
 
 var (
 	askNodeScope       = sync.OnceValue(func() string { return ScopeColumn("ask", "k.id", "$2") })
-	commentNodeScope   = sync.OnceValue(func() string { return ScopeColumn("comment", "c.id", "$2") })
-	commentParentScope = sync.OnceValue(func() string {
-		return `case
-		         when c.replies_to_block is not null then ` + ReplyBlockScopeColumn("c.replies_to_block", "$2") + `
-		         when c.reply_to is not null then ` + ScopeColumn("comment", "c.reply_to", "$2") + `
-		         when c.ask_id is not null then ` + ScopeColumn("ask", "c.ask_id", "$2") + `
-		       end`
-	})
 	messageNodeScope   = sync.OnceValue(func() string { return ScopeColumn("message", "m.id", "$2") })
 	messageParentScope = sync.OnceValue(func() string {
 		return `case when m.in_reply_to is not null then ` + ScopeColumn("message", "m.in_reply_to", "$2") + ` end`

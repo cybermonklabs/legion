@@ -119,6 +119,46 @@ func TestEveryViewReadsAsItsCaller(t *testing.T) {
 	}
 }
 
+func TestTheReadRoleReadsEveryIssueAndEveryViewBesideThePolicy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	system := openTestStore(t)
+	seedIssuePolicy(t, system)
+	tx := readerTx(t, system)
+	role := readerProbeRole(t, tx)
+	rows, err := tx.Query(ctx, `
+		select c.relname::text, string_agg(quote_ident(a.attname), ', ' order by a.attnum) filter (where has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT'))
+		from pg_class c join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped
+		where c.relnamespace = 'public'::regnamespace and c.relkind = 'v'
+		  and not exists (select from pg_depend d where d.classid = 'pg_class'::regclass and d.objid = c.oid and d.deptype = 'e')
+		group by c.relname order by c.relname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type view struct {
+		Name    string
+		Columns *string
+	}
+	views, err := pgx.CollectRows(rows, pgx.RowToStructByPos[view])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(views) == 0 {
+		t.Fatal("no view was read")
+	}
+	for _, read := range views {
+		if read.Columns == nil {
+			t.Errorf("the read role reads no column of the view %s", read.Name)
+			continue
+		}
+		if err := readAs(t, tx, role, "select "+*read.Columns+" from public."+pgx.Identifier{read.Name}.Sanitize()); err != nil {
+			t.Errorf("read the view %s as a member of the read role: %v", read.Name, err)
+		}
+	}
+	readerSQL(t, tx, "set local role "+role)
+	policyIssueKeys(t, ctx, tx, []string{"PRIV-1", "PUB-1"})
+}
+
 func TestTheRolesHoldWhatTheMigrationGives(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

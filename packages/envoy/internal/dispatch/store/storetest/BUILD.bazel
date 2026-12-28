@@ -93,6 +93,7 @@ go_test(
         "owner_function_indexes_test.go",
         "parallel_functions_test.go",
         "pool_hold_test.go",
+        "read_role_histories_test.go",
         "release_states_test.go",
         "request_evidence_test.go",
         "request_indexes_test.go",

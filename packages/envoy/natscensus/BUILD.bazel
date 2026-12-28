@@ -16,6 +16,7 @@ go_test(
     name = "natscensus_test",
     size = "small",
     srcs = [
+        "census_answers_test.go",
         "census_live_test.go",
         "census_test.go",
         "export_test.go",
