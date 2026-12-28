@@ -691,7 +691,8 @@ func TestARollbackSendsNoRetryOfReleaseOneAgain(t *testing.T) {
 // the listener turned its send away, when release 1 stops. Alice's Retry in the same mode on the
 // base is that attempt again: both sides hold it once, under its number, and it goes on waiting,
 // also once the base's claim on it lapsed. Release 1, serving again, sends it once and leaves no
-// intent of it pending, though each build committed one.
+// intent of it pending, though each build committed one. Her Retry in another mode on the base goes
+// out: it fails the attempt that waits, as one another mode overtook, and the base sends attempt 3.
 //
 // Production changes that fail it: a bridge that carries no attempt to the message side, and the
 // base opens a second attempt 2 and sends it; one that carries no claim, and the attempt release 1
@@ -708,19 +709,22 @@ func TestABaseRetryTakesAWaitingRetryOfReleaseOneOver(t *testing.T) {
 	s := releaseOneSessionID()
 	target := "session:" + s
 	post := releaseOneStoredMessage(t, roll.database, "", s, "Look at the third log.")
+	other := releaseOneStoredMessage(t, roll.database, "", s, "Look at the fourth log.")
 
 	resume := roll.listener.failSends(func(sender, _ string) bool { return sender == releaseOneHeadSender })
-	if number := releaseOneRetry(t, head, post, target, "aside"); number != 2 {
-		t.Errorf("release 1 numbered its Retry of %s %d, want 2", post, number)
+	for _, retried := range []string{post, other} {
+		if number := releaseOneRetry(t, head, retried, target, "aside"); number != 2 {
+			t.Errorf("release 1 numbered its Retry of %s %d, want 2", retried, number)
+		}
 	}
-	testwait.Until(t, "release 1 to try its Retry", func() (int, bool) {
+	testwait.Until(t, "release 1 to try its Retries", func() (int, bool) {
 		tried := releaseOneCount(t, roll.database, "count the tried intents", `
-			select count(*) from delivery_intents where post_id = $1::uuid and state = 'pending' and attempt_count > 0`, post)
-		return tried, tried == 1
+			select count(*) from delivery_intents where post_id = any($1::uuid[]) and state = 'pending' and attempt_count > 0`, []string{post, other})
+		return tried, tried == 2
 	})
 	stop(t, head)
 	resume()
-	roll.markPhase(t, "release 1's Retry")
+	roll.markPhase(t, "release 1's Retries")
 
 	requireWaiting := func(when string) {
 		t.Helper()
@@ -742,6 +746,7 @@ func TestABaseRetryTakesAWaitingRetryOfReleaseOneOver(t *testing.T) {
 		t.Errorf("the base numbered its Retry of the attempt that waits %d, want 2", number)
 	}
 	requireWaiting("after the base's Retry")
+	requireReleaseOneOtherModeGoesOut(t, roll, base, other, s, "of an attempt release 1 tried")
 	ageReleaseOneAttempts(t, roll.database, post)
 	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps over the attempt it took over")
 	requireWaiting("after the base's sweeps")
@@ -761,6 +766,124 @@ func TestABaseRetryTakesAWaitingRetryOfReleaseOneOver(t *testing.T) {
 		t.Errorf("the attempt that waited was sent as %+v, want one send by release 1", sends)
 	}
 	requireReleaseOneNumbers(t, roll.database, post, "after release 1's send", "1 steer", "2 aside")
+	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
+}
+
+// requireReleaseOneOtherModeGoesOut has alice retry post in btw on base while release 1's Retry in
+// aside, attempt 2, waits with its claim lapsed, and requires the base to fail attempt 2 on both sides
+// and to send attempt 3 to session once.
+func requireReleaseOneOtherModeGoesOut(t *testing.T, roll *releaseOneRoll, base *dispatchProcess, post, session, what string) {
+	t.Helper()
+	ageReleaseOneAttempts(t, roll.database, post)
+	if number := releaseOneRetry(t, base, post, "", "btw"); number != 3 {
+		t.Errorf("the base numbered its Retry in another mode %s %d, want 3", what, number)
+	}
+	requireReleaseOneDeliveredOnce(t, roll, post, session, releaseOneOnTime, "the base's Retry in another mode "+what)
+	if sends := roll.listener.sendsOf(post, ""); len(sends) != 1 || sends[0].sender != releaseOneBaseSender {
+		t.Errorf("the Retry in another mode %s was sent as %+v, want one send by the base", what, sends)
+	}
+	requireReleaseOneNumbers(t, roll.database, post, "after the Retry in another mode "+what, "1 steer", "2 aside", "3 btw")
+	if overtaken := releaseOneStrings(t, roll.database, "read the attempt another mode overtook", `
+		select 'comment ' || state from comment_deliveries where comment_id = $1::uuid and attempt = 2
+		union all select 'message ' || state from message_deliveries where message_id = $1::uuid and attempt = 2
+		order by 1`, post); !slices.Equal(overtaken, []string{"comment failed", "message failed"}) {
+		t.Errorf("after the Retry in another mode %s attempt 2 reads %q, want it failed on both sides", what, overtaken)
+	}
+}
+
+// TestABaseRetryOfARetryReleaseOneNeverTried: alice retries old messages on release 1 while the base
+// holds the publisher, so nobody tries those attempts, since the base leaves them to release 1. Her
+// Retry in another mode on the base, a minute later, goes out at once as attempt 3, with release 1
+// serving beside it and stopped. Her Retry in the same mode is the attempt that waits: it opens none,
+// sends nothing and names no session on the comment, so release 1, serving again, finds the target as
+// it is then. The listener takes the one to a session that is gone and hands it to the agent's daemon;
+// the one to a role reaches the session that holds the role by then, and not the holder before it.
+//
+// Production changes that fail it: a bridge that gives an untried attempt on a session no session on
+// the message side, and the base takes it over in the new mode and waits; a copy back that names a
+// session on an attempt that waits.
+//
+// If this test fails because it is brittle, delete it.
+func TestABaseRetryOfARetryReleaseOneNeverTried(t *testing.T) {
+	t.Parallel()
+	roll := newReleaseOneRoll(t, true)
+	defer roll.logActions(t)
+	dispatchSlots.reserve(t, 2)
+	base := roll.startBase(t)
+	awaitReleaseOnePublisher(t, base, "the base")
+	head := roll.startHead(t)
+
+	s, before, after := releaseOneSessionID(), releaseOneSessionID(), releaseOneSessionID()
+	role := "r-rnt-" + strings.ToLower(uniqueProjectKey(t, "R"))
+	roll.listener.setRole(role, before)
+	beside := releaseOneStoredMessage(t, roll.database, "", s, "Look at the fifth log.")
+	stopped := releaseOneStoredMessage(t, roll.database, "", s, "Look at the sixth log.")
+	toSession := releaseOneStoredMessage(t, roll.database, "", s, "Look at the seventh log.")
+	var toRole string
+	releaseOneScan(t, roll.database, "write a stored message to the role", `
+		insert into messages (author, body, target)
+		values ('{"kind":"user","id":"alice","proven":true}', 'Look at the eighth log.', 'role:' || $1) returning id::text`, []any{role}, &toRole)
+	releaseOneExec(t, roll.database, "write the stored role message's attempt", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+		values ($1::uuid, 1, 'steer', $2, 'sent', '{"kind":"user","id":"alice","proven":true}')`, toRole, before)
+	posts := []string{beside, stopped, toSession, toRole}
+	for _, post := range posts {
+		target := "session:" + s
+		if post == toRole {
+			target = "role:" + role
+		}
+		if number := releaseOneRetry(t, head, post, target, "aside"); number != 2 {
+			t.Errorf("release 1 numbered its Retry of %s %d, want 2", post, number)
+		}
+	}
+	roll.markPhase(t, "release 1's Retries")
+
+	requireReleaseOneOtherModeGoesOut(t, roll, base, beside, s, "with release 1 beside the base")
+	stop(t, head)
+	requireReleaseOneOtherModeGoesOut(t, roll, base, stopped, s, "with release 1 stopped")
+
+	waiting := []string{toSession, toRole}
+	ageReleaseOneAttempts(t, roll.database, waiting...)
+	for _, post := range waiting {
+		if number := releaseOneRetry(t, base, post, "", "aside"); number != 2 {
+			t.Errorf("the base numbered its Retry of the attempt of %s that waits %d, want 2", post, number)
+		}
+	}
+	ageReleaseOneAttempts(t, roll.database, waiting...)
+	releaseOneAwaitPasses(t, roll.database, releaseOneMaintenanceLease, 3, "the base's sweeps over the attempts that wait")
+	for _, post := range waiting {
+		requireReleaseOneNumbers(t, roll.database, post, "after the base's Retry in the same mode", "1 steer", "2 aside")
+		if sends := roll.listener.sendsOf(post, ""); len(sends) > 0 {
+			t.Errorf("the attempt of %s that waits was sent: %+v", post, sends)
+		}
+		if sides := releaseOneStrings(t, roll.database, "read the attempt that waits", `
+			select state || ' on ' || coalesce(session_id, 'no session') from comment_deliveries where comment_id = $1::uuid and attempt = 2`,
+			post); !slices.Equal(sides, []string{"pending on no session"}) {
+			t.Errorf("the comment %s reads the attempt that waits as %q, want it pending on no session", post, sides)
+		}
+	}
+	roll.listener.setHandedOff(s)
+	roll.listener.setRole(role, after)
+	stop(t, base)
+	roll.markPhase(t, "the base's Retries")
+
+	for _, post := range waiting {
+		releaseOneEndBackOff(t, roll.database, post)
+	}
+	head = roll.startHead(t)
+	awaitReleaseOnePublisher(t, head, "release 1 again")
+	requireReleaseOneDeliveredOnce(t, roll, toSession, s, releaseOneRelayWait, "the Retry on a session that was replaced")
+	requireReleaseOneDeliveredOnce(t, roll, toRole, after, releaseOneRelayWait, "the Retry on a role whose holder was replaced")
+	for _, post := range waiting {
+		settled := awaitReleaseOneAttempt(t, roll.database, post, 2, "release 1 to settle the Retry",
+			func(a releaseOneAttempt) bool { return a.State != model.DeliveryStatePending })
+		if settled.State != model.DeliveryStateSent {
+			t.Errorf("release 1 settled the Retry of %s %+v, want sent", post, settled)
+		}
+		if sends := roll.listener.sendsOf(post, ""); len(sends) != 1 || sends[0].sender != releaseOneHeadSender {
+			t.Errorf("the Retry of %s that waited was sent as %+v, want one send by release 1", post, sends)
+		}
+	}
 	requireNoOwnerlessCommentNamesAnOwnedItem(t, roll.database)
 }
 

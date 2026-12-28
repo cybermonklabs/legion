@@ -1372,6 +1372,7 @@ RELEASE_ONE_TWOBUILD = [
     "TestEachWayTheBaseOpensAnAttemptWorksAfterARollback",
     "TestARollbackSendsNoRetryOfReleaseOneAgain",
     "TestABaseRetryTakesAWaitingRetryOfReleaseOneOver",
+    "TestABaseRetryOfARetryReleaseOneNeverTried",
     "TestAFailedMentionOfReleaseOneLeavesTheSessionItsCopy",
 ]
 

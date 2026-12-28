@@ -155,12 +155,13 @@ type releaseOneListener struct {
 	core   *natsgo.Conn
 	fronts map[string]string
 
-	mu       sync.Mutex
-	gone     map[string]bool
-	roles    map[string]string
-	answered []releaseOneSend
-	holds    []*releaseOneHold
-	failing  []*releaseOneHold
+	mu        sync.Mutex
+	gone      map[string]bool
+	handedOff map[string]bool
+	roles     map[string]string
+	answered  []releaseOneSend
+	holds     []*releaseOneHold
+	failing   []*releaseOneHold
 	// arrivals is every send that reached the stand-in, in order, and arrival is closed and
 	// replaced at each one, so a wait for one send never takes another off the record.
 	arrivals []releaseOneArrival
@@ -181,7 +182,7 @@ func startReleaseOneListener(t *testing.T, conn *natsgo.Conn, senders ...string)
 	t.Helper()
 	l := &releaseOneListener{
 		core: conn, fronts: map[string]string{}, arrival: make(chan struct{}),
-		gone: map[string]bool{}, roles: map[string]string{},
+		gone: map[string]bool{}, handedOff: map[string]bool{}, roles: map[string]string{},
 	}
 	if conn != nil {
 		js, err := conn.JetStream()
@@ -226,6 +227,14 @@ func (l *releaseOneListener) setGone(session string, gone bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.gone[session] = gone
+}
+
+// setHandedOff has the stand-in answer from now on that session is gone and that a send to it goes to
+// its agent's daemon (listenerwire.NoLiveSessionRefusal.Handoff); it takes such a send.
+func (l *releaseOneListener) setHandedOff(session string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.handedOff[session] = true
 }
 
 // failSends has every send matches takes answered 503 "service starting" from now on, as a
@@ -340,6 +349,11 @@ func (l *releaseOneListener) serve(sender string, w http.ResponseWriter, r *http
 	switch {
 	case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
 		session := strings.TrimPrefix(r.URL.Path, "/v1/registry/")
+		if l.handsOff(session) {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(listenerwire.NoLiveSessionRefusal{Error: contracts.NoLiveSession + " " + session, State: "gone", Handoff: true})
+			return
+		}
 		if l.isGone(session) {
 			l.noLiveSession(w, session)
 			return
@@ -435,6 +449,12 @@ func (l *releaseOneListener) isGone(session string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.gone[session]
+}
+
+func (l *releaseOneListener) handsOff(session string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.handedOff[session]
 }
 
 // isFailing reports whether a failSends that still stands takes sender's send under key.
