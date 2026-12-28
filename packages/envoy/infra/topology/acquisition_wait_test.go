@@ -95,15 +95,12 @@ func startAcquisitionApply(t *testing.T, args []string, fake *admissionClock) <-
 	return returned
 }
 
+const halfTheNativeTimeout = 5 * time.Second
+
 func acquisitionStops(t *testing.T, what string, stopped <-chan struct{}) {
 	t.Helper()
-	timer := time.NewTimer(time.Second)
-	defer timer.Stop()
-	select {
-	case <-stopped:
-	case <-timer.C:
-		t.Errorf("%s remained in flight after the command clock reached the shared acquisition bound", what)
-	}
+	meter := testwait.StartStallMeter(t)
+	testwait.EndsByItsDeadline(t, meter, what+" after the shared acquisition bound", testwait.Now(), halfTheNativeTimeout, stopped)
 }
 
 func checkAcquisitionResult(t *testing.T, result acquisitionCommandResult) {

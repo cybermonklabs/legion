@@ -90,21 +90,9 @@ func TestTopologyRetryAcquisitionStopsWaitingForBlockedOpen(t *testing.T) {
 	require.Equal(t, 2, int(reads.Load()))
 	require.Equal(t, start.Add(10*time.Second), clk.Now())
 	clk.Advance(time.Second)
-	timer := time.NewTimer(time.Second)
-	defer timer.Stop()
-	var answer result
-	gotAnswer := false
-	select {
-	case answer = <-returned:
-		gotAnswer = true
-	case <-timer.C:
-		t.Error("retry acquisition kept the command waiting after the shared bound while FIFO open was blocked")
-	}
+	answer := testwait.Receive(t, "the retry acquisition to end at the shared bound while its FIFO open is blocked", returned)
 	require.NoError(t, os.WriteFile(pipe, []byte(credential), 0o600))
 	testwait.Receive(t, "the fixture to release and join the kernel-blocked open", readEnded)
-	if !gotAnswer {
-		answer = testwait.Receive(t, "the released acquisition to return its terminal error", returned)
-	}
 	if answer.conn != nil {
 		t.Cleanup(answer.conn.Close)
 	}

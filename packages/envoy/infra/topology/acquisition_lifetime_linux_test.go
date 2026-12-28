@@ -241,24 +241,7 @@ func TestTopologyPollableNonFIFOReaderEndsOnCancel(t *testing.T) {
 		return acquisitionReaderCount() == 1 && len(acquisitionDescriptors(t, path)) == 1
 	})
 	state.dispose()
-	timer := time.NewTimer(time.Second)
-	defer timer.Stop()
-	select {
-	case err = <-returned:
-		assert.ErrorIs(t, err, context.Canceled)
-		assert.Empty(t, acquisitionDescriptors(t, path), "the owned PTY descriptor must close before fixture release")
-		assert.Zero(t, acquisitionReaderCount(), "the supported reader must end in-process before fixture release")
-	case <-timer.C:
-		t.Error("the pollable non-FIFO reader survived resource cancellation until the fixture supplied EOF")
-		_, err = controller.WriteString("\x04")
-		require.NoError(t, err)
-		released := time.NewTimer(time.Second)
-		defer released.Stop()
-		select {
-		case err = <-returned:
-			assert.ErrorIs(t, err, context.Canceled)
-		case <-released.C:
-			t.Fatal("the PTY fixture's canonical EOF did not release its reader")
-		}
-	}
+	assert.ErrorIs(t, testwait.Receive(t, "the pollable non-FIFO read to end on its cancellation, with no EOF", returned), context.Canceled)
+	assert.Empty(t, acquisitionDescriptors(t, path), "the owned PTY descriptor must close")
+	assert.Zero(t, acquisitionReaderCount(), "the supported reader must end in-process")
 }

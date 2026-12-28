@@ -77,16 +77,7 @@ func TestTopologyCanceledReadsKeepOneNativeRequestDuringReconnect(t *testing.T) 
 			return native, i == 0 && native == 1 || i > 0 && (native > 1 || slotWaiters > 0)
 		})
 		cancel()
-		timer := time.NewTimer(time.Second)
-		select {
-		case err := <-returned:
-			assert.ErrorIs(t, err, context.Canceled)
-		case <-timer.C:
-			t.Error("a canceled read waited for reconnect or the unfinished native request")
-			second.Release()
-			testwait.Receive(t, "the released canceled read to return", returned)
-		}
-		timer.Stop()
+		assert.ErrorIs(t, testwait.Receive(t, "the canceled read to return while the reconnect is held", returned), context.Canceled)
 		native, _, _ := topologyRequestStacks()
 		assert.Equal(t, 1, native, "request %d accumulated native work behind reconnect", i+1)
 	}
@@ -101,6 +92,20 @@ func TestTopologyCanceledReadsKeepOneNativeRequestDuringReconnect(t *testing.T) 
 	require.NoError(t, err)
 }
 
+type canceledOnceReserved struct {
+	context.Context
+	cancel    context.CancelFunc
+	doneReads int
+}
+
+func (c *canceledOnceReserved) Done() <-chan struct{} {
+	c.doneReads++
+	if c.doneReads == 2 {
+		c.cancel()
+	}
+	return c.Context.Done()
+}
+
 func TestTopologyImmediateRequestCancellationLeavesSlotReusable(t *testing.T) {
 	_, server := testnats.Start(t)
 	held, err := admitted(testwait.Context(t), clocktest.New(time.Unix(0, 0).UTC()), server, "",
@@ -111,20 +116,11 @@ func TestTopologyImmediateRequestCancellationLeavesSlotReusable(t *testing.T) {
 	cancel()
 	_, err = held.RequestWithContext(canceled, "$JS.API.STREAM.INFO.slot-proof", nil)
 	require.ErrorIs(t, err, context.Canceled)
-	for range 32 {
-		ctx, cancel := context.WithCancel(held.work)
-		returned := make(chan error, 1)
-		go func() {
-			_, err := held.RequestWithContext(ctx, "$JS.API.STREAM.INFO.slot-proof", nil)
-			returned <- err
-		}()
-		cancel()
-		if err := testwait.Receive(t, "the immediately canceled request to return", returned); err != nil {
-			require.ErrorIs(t, err, context.Canceled)
-		}
-	}
-	ctx, cancel := context.WithTimeout(held.work, time.Second)
-	defer cancel()
-	_, err = held.RequestWithContext(ctx, "$JS.API.STREAM.INFO.slot-proof", nil)
+	reserved := &canceledOnceReserved{}
+	reserved.Context, reserved.cancel = context.WithCancel(held.work)
+	_, err = held.RequestWithContext(reserved, "$JS.API.STREAM.INFO.slot-proof", nil)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Empty(t, held.requestSlot, "the request canceled between its reservation and its launch must give the slot back")
+	_, err = held.RequestWithContext(held.work, "$JS.API.STREAM.INFO.slot-proof", nil)
 	require.NoError(t, err, "a canceled request must not retain an unlaunched slot reservation")
 }

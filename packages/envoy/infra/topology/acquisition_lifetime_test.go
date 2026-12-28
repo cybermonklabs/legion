@@ -95,8 +95,9 @@ no_auth_user: "admin"
 			close(stderr.resume)
 		}
 	}()
-	wait := &grantWait{held: &attempt{conn: conn, owner: acquired.owner, work: work, cancel: cancel}, clock: clk, stderr: stderr}
-	defer wait.close()
+	held := &attempt{conn: conn, owner: acquired.owner, work: work, cancel: cancel}
+	defer held.close()
+	wait := &grantWait{held: held, clock: clk, stderr: stderr}
 	type result struct {
 		changes []reconcile.Change
 		err     error
@@ -113,16 +114,8 @@ no_auth_user: "admin"
 	second.AwaitAttempt(t, conn, 0)
 	close(resume)
 	testwait.Receive(t, "the refusal callback to cancel the native request", work.Done())
-	timer := time.NewTimer(time.Second)
-	defer timer.Stop()
-	select {
-	case <-stderr.ready:
-		testnats.RequireLockHeld(t, conn)
-	case <-timer.C:
-		t.Error("the refused topology request waited for native response cleanup under the alternate-server reconnect lock")
-		second.Release()
-		testwait.Receive(t, "the released native request to reach terminal refusal handling", stderr.ready)
-	}
+	testwait.Receive(t, "the refused topology request to return while the alternate-server reconnect holds the lock", stderr.ready)
+	testnats.RequireLockHeld(t, conn)
 	close(stderr.resume)
 	answer := testwait.Receive(t, "the refused topology apply to retain its completed changes", returned)
 	assert.ErrorIs(t, answer.err, nats.ErrPermissionViolation)
