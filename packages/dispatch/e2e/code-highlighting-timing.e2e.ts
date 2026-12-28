@@ -97,6 +97,13 @@ test("the first draw of 20 highlighted code blocks of 40 lines waits for no time
   });
   const cdp = await context.newCDPSession(page);
   await cdp.send("Performance.enable", { timeDomain: "threadTicks" });
+  let late = 0;
+  await page.route("**/assets/IssuePage-*.js", async (route) => {
+    late += 1;
+    console.log(`LATE ${late}`);
+    await new Promise((done) => setTimeout(done, 150));
+    await route.fallback();
+  });
   const draws: Record<"highlighted" | "plain", number[]> = { highlighted: [], plain: [] };
   for (let load = 0; load < 7; load += 1) {
     await firstDraw(
