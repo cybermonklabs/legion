@@ -489,8 +489,9 @@ func TestTheHoldCensusUserIsAdmittedOnlyWhileHeldInSYS(t *testing.T) {
 			again.Close()
 		}
 		require.ErrorIs(t, err, nats.ErrAuthorization, "the census user was admitted while the row reads released")
-		testwait.Eventually(t, "the census user's refusal counted "+labelOperatorNotHeld, func() bool {
-			return refusedFor(t, registry, labelOperatorNotHeld) == 1
+		testwait.Until(t, "the census user's refusal counted "+labelOperatorNotHeld, func() (int, bool) {
+			refused := refusedFor(t, registry, labelOperatorNotHeld)
+			return refused, refused == 1
 		})
 	})
 }

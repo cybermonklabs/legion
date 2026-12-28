@@ -74,8 +74,9 @@ func (h jsreadHub) refusesUnlisted(t *testing.T, account, inbox string) {
 		nc.Close()
 	}
 	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted %s with no entry of its kind listed", account)
-	testwait.Eventually(t, account+"'s refusal counted "+labelServiceNotListed, func() bool {
-		return refusedFor(t, h.registry, labelServiceNotListed) == 1
+	testwait.Until(t, account+"'s refusal counted "+labelServiceNotListed, func() (int, bool) {
+		refused := refusedFor(t, h.registry, labelServiceNotListed)
+		return refused, refused == 1
 	})
 }
 
@@ -164,16 +165,14 @@ func TestAJSReadServiceReadsStreamStateThroughTheHub(t *testing.T) {
 		t.Run("refused: a stream update", func(t *testing.T) {
 			update := `{"name":"` + bus.Stream + `","subjects":["notifications.>","example.>"]}`
 			require.NoError(t, reader.Publish("$JS.API.STREAM.UPDATE."+bus.Stream, []byte(update)))
-			require.NoError(t, reader.Flush())
-			want := `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.` + bus.Stream + `"`
-			testwait.Eventually(t, want, func() bool { return reader.errs.seen(want) })
+			require.NoError(t, reader.FlushWithContext(testnats.Context(t)))
+			reader.errs.await(t, `Permissions Violation for Publish to "$JS.API.STREAM.UPDATE.`+bus.Stream+`"`)
 		})
 		t.Run("refused: a subscribe to notifications.>", func(t *testing.T) {
 			_, err := reader.SubscribeSync("notifications.>")
 			require.NoError(t, err)
-			require.NoError(t, reader.Flush())
-			want := `Permissions Violation for Subscription to "notifications.>"`
-			testwait.Eventually(t, want, func() bool { return reader.errs.seen(want) })
+			require.NoError(t, reader.FlushWithContext(testnats.Context(t)))
+			reader.errs.await(t, `Permissions Violation for Subscription to "notifications.>"`)
 		})
 
 		t.Run("without its inbox prefix, the stream names get no answer", func(t *testing.T) {

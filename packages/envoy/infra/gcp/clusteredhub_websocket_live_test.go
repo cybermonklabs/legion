@@ -448,6 +448,17 @@ func TestClusteredNatsHubWebsocketTLSAndCallout(t *testing.T) {
 	requireAuthFailure(t, noFallback, "anonymous-no-fallback-probe", "websocket", err, "anonymous WSS without a top-level fallback")
 }
 
+type giveUpDialer struct{ ctx context.Context }
+
+func (d giveUpDialer) Dial(network, address string) (net.Conn, error) {
+	conn, err := (&net.Dialer{}).DialContext(d.ctx, network, address)
+	if err != nil {
+		return nil, err
+	}
+	context.AfterFunc(d.ctx, func() { _ = conn.Close() })
+	return conn, nil
+}
+
 type fixedNameDialer struct {
 	ctx        context.Context
 	address    string
@@ -459,12 +470,7 @@ func (d fixedNameDialer) Dial(network, address string) (net.Conn, error) {
 		d.otherNames.Add(1)
 		return nil, fmt.Errorf("unexpected WSS dial destination %q", address)
 	}
-	conn, err := (&net.Dialer{}).DialContext(d.ctx, network, d.address)
-	if err != nil {
-		return nil, err
-	}
-	context.AfterFunc(d.ctx, func() { _ = conn.Close() })
-	return conn, nil
+	return giveUpDialer{d.ctx}.Dial(network, d.address)
 }
 
 func websocketTCPRoute(t *testing.T, initial string) (string, *atomic.Value) {
@@ -584,7 +590,7 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 		natsgo.UserJWT(func() (string, error) { return "-", nil }, func(nonce []byte) ([]byte, error) {
 			p, err := cipherclient.ConnectionProof(key, token, string(nonce))
 			return []byte(p), err
-		}), natsgo.Token(token), natsgo.ReconnectWait(50*time.Millisecond), natsgo.MaxReconnects(100), natsgo.IgnoreAuthErrorAbort(),
+		}), natsgo.Token(token), natsgo.ReconnectWait(50*time.Millisecond), natsgo.MaxReconnects(-1), natsgo.IgnoreAuthErrorAbort(),
 		natsgo.ReconnectHandler(func(*natsgo.Conn) { reconnected <- struct{}{} }))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
@@ -595,5 +601,5 @@ func TestClusteredNatsHubWebsocketReconnectViaConfiguredName(t *testing.T) {
 	testwait.Receive(t, "the WSS client to reconnect after the first backend stopped", reconnected)
 	require.Equal(t, second.ID(), conn.ConnectedServerId())
 	require.Zero(t, otherNames.Load(), "the client dialed another name than the one it was given")
-	require.NoError(t, conn.FlushTimeout(testwait.UntilGiveUp(t)))
+	require.NoError(t, conn.FlushTimeout(testwait.UntilGiveUp(t)), "the flush through the second backend")
 }

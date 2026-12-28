@@ -37,7 +37,7 @@ func TestTheHubHoldsTheAdmittedUsersCappedExpiry(t *testing.T) {
 	user := wire.admitted(t, nc)
 	require.Equal(t, anchor.Add(900*time.Second).Unix(), user.Expires, "the hub accepted a user that expires %s after its decision began, not 900 s",
 		time.Unix(user.Expires, 0).Sub(anchor))
-	require.NoError(t, nc.FlushTimeout(5*time.Second), "the hub did not keep the accepted connection open")
+	require.NoError(t, nc.FlushWithContext(testnats.Context(t)), "the hub did not keep the accepted connection open")
 }
 
 func startHubImage(t *testing.T, config string) string {

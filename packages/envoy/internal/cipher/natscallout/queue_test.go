@@ -63,7 +63,7 @@ func sessionsNamed(t *testing.T, prefix string, n int) []*session {
 func TestTheBudgetCountsTheTimeARequestWaitsForASlot(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	_, url := startPatientDebugCalloutServer(t, keys)
 	sessions := sessionsNamed(t, "ses_queued", 3)
 	start := time.Now()
 	fake := clocktest.New(start)
@@ -407,9 +407,8 @@ func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T)
 func connectSessionInBackground(t *testing.T, url string, s *session) <-chan error {
 	t.Helper()
 	result := make(chan error, 1)
-	giveUp := testwait.UntilGiveUp(t)
 	go func() {
-		nc, err := connectSessionWithin(t, url, s, nil, giveUp)
+		nc, err := connectSession(t, url, s, nil)
 		if err == nil {
 			nc.Close()
 		}
@@ -456,17 +455,15 @@ func restartPatientCalloutServer(t *testing.T, server *testnats.Server, keys tes
 	require.Equal(t, timeout.Seconds(), hubAuthTimeout(t, server), "the patient hub's /varz auth_timeout")
 }
 
+const hubOutlastsItsClients = 2 * time.Second
+
 func patientTimeout(t *testing.T) time.Duration {
 	t.Helper()
-	deadline, ok := t.Deadline()
-	if !ok {
-		return 24 * time.Hour
+	giveUp := testwait.UntilGiveUp(t).Truncate(time.Second)
+	if deployed := testnats.CalloutAuthTimeout * time.Second; giveUp <= deployed {
+		t.Fatalf("the test's give-up in %s leaves a patient hub no longer than the deployed %s", giveUp, deployed)
 	}
-	timeout := (time.Until(deadline) - 15*time.Second).Truncate(time.Second)
-	if deployed := testnats.CalloutAuthTimeout * time.Second; timeout <= deployed {
-		t.Fatalf("the test binary's deadline %s leaves a patient hub %s, not above the deployed %s", deadline.Format(time.RFC3339Nano), timeout, deployed)
-	}
-	return timeout
+	return giveUp + hubOutlastsItsClients
 }
 
 func armedAt(fake *clocktest.Fake, at time.Time) int {
@@ -515,9 +512,9 @@ func TestAClosingReplicaAnswersTheRequestsItHolds(t *testing.T) {
 	t.Parallel()
 	hold := newDeliveryHold()
 	keys := testnats.NewCalloutKeys(t)
-	url := testnats.StartWithCallout(t, keys)
+	_, url := startPatientDebugCalloutServer(t, keys)
 	sessions := sessionsNamed(t, "ses_held", 3)
-	service := startTuned(t, url, keys, Deps{Introspect: introspector(sessions...)}, Decide, replicaHoldDelivery(hold))
+	service := startTuned(t, url, keys, Deps{Clock: clocktest.New(time.Now()), Introspect: introspector(sessions...)}, Decide, replicaHoldDelivery(hold))
 	t.Cleanup(hold.release)
 	hold.arm()
 
