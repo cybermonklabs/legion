@@ -31,6 +31,8 @@ for side in candidate base; do
   (cd "${!side}" && timeout 600 /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts) >"$evidence/bun-$side.log" 2>&1 || echo "FACT bun install failed at $side"
 done
 phase build 3600 candidate build "${flags[@]}" --config=test-env --config=ci-test-env --target_pattern_file="$labels" || tail -40 "$evidence/build.log"
+archive=$work/candidate/execroot/_main/$(cd "$candidate" && "$tool" --output_base="$work/candidate" cquery "${flags[@]}" --config=test-env --config=ci-test-env --output=files //bazel/postgres:dispatch_snapshot 2>/dev/null || true)
+echo "FACT archive $(sha256sum <"$archive" | cut -d' ' -f1) cpu=$(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | head -1) boot=$(cut -c1-8 /proc/sys/kernel/random/boot_id)"
 phase test 3600 candidate test "${flags[@]}" --build_event_json_file="$evidence/bep.json" --target_pattern_file="$labels" || true
 summary "$evidence/test.log" | sed 's/^/RESULT /'
 { grep -E '^Executed|^ERROR' "$evidence/test.log" || true; } | head -20 | sed 's/^/FACT /'
