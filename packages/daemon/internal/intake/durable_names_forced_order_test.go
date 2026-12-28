@@ -229,7 +229,7 @@ func collide(t *testing.T, where topology, order collisionOrder, specFor func(je
 	}
 	selected := current(pool)
 	restart()
-	restarted := inProcessJetStream(t, url)
+	restarted := restartedJetStream(t, url)
 	var after jetstream.Stream
 	testwait.Eventually(t, notificationStream+" answering after the restart", func() bool {
 		read, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -529,4 +529,21 @@ func TestForcedOrderACreateNobodyAnsweredIsRetiredAndNeverSelected(t *testing.T)
 	if _, err := stream.Consumer(context.Background(), candidate); !errors.Is(err, jetstream.ErrConsumerNotFound) {
 		t.Fatalf("%s after cleanup: %v, want it gone", candidate, err)
 	}
+}
+
+// restartedJetStream makes the handle that collide reads with after the restart. It keeps the
+// client's default request timeout of 5 s, so a request there that no server answers fails or is
+// tried again instead of waiting out the test's time.
+func restartedJetStream(t *testing.T, url string) jetstream.JetStream {
+	t.Helper()
+	conn, err := nats.Connect(url, nats.Name(t.Name()), nats.MaxReconnects(-1), nats.ReconnectWait(50*time.Millisecond))
+	if err != nil {
+		t.Fatalf("connect to the in-process server: %v", err)
+	}
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("JetStream on the in-process server: %v", err)
+	}
+	return js
 }
