@@ -20,37 +20,47 @@ func (p *forkHistoryStore) Load(context.Context, string) (persistence.LoadResult
 	return persistence.LoadResult{Update: p.update, Version: 1}, nil
 }
 
+type forkHistoryEditStore struct {
+	forkHistoryStore
+}
+
+func (p *forkHistoryEditStore) loadForEdit(ctx context.Context, _ string, client crdt.ClientID) (LoadedDocument, error) {
+	doc, err := editDocument(memoryUpdates(ctx, [][]byte{p.update}), client, maxUpdateItems)
+	return LoadedDocument{Doc: doc, Stamp: DocumentStamp{Version: 1}}, err
+}
+
 func TestAFirstForkTracksTheClientIDItsHistoryLeavesIt(t *testing.T) {
 	t.Parallel()
-	for _, cold := range []bool{false, true} {
-		name := "warm"
-		if cold {
-			name = "cold"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, fork := range []string{"warm", "cold", "cold one decode"} {
+		t.Run(fork, func(t *testing.T) {
 			room := newDocumentCopy(crdt.WithClientID(7))
 			room.Transact(typeParagraph(room, "old"))
 			service := &Service{srv: newRoomServer(websocket.NewServer())}
 			write := &liveWrite{artifactID: "r", clientID: 7, state: newRoomState()}
-			var fork *crdt.Doc
+			history := forkHistoryStore{update: crdt.EncodeStateAsUpdateV1(room, nil)}
+			var forked *crdt.Doc
 			var err error
-			if cold {
-				service.persistence = &forkHistoryStore{update: crdt.EncodeStateAsUpdateV1(room, nil)}
-				fork, err = service.coldFork(context.Background(), write, 1, 0)
-			} else {
-				fork, err = service.warmFork(write, room)
+			switch fork {
+			case "warm":
+				forked, err = service.warmFork(write, room)
+			case "cold":
+				service.persistence = &history
+				forked, err = service.coldFork(context.Background(), write, 1, 0)
+			default:
+				service.persistence = &forkHistoryEditStore{forkHistoryStore: history}
+				forked, err = service.coldFork(context.Background(), write, 1, 0)
 			}
 			if err != nil {
 				t.Fatal(err)
 			}
-			if fork.ClientID() == 7 {
+			if forked.ClientID() == 7 {
 				t.Fatal("the fixture did not rotate the colliding client ID")
 			}
-			if write.clientID != fork.ClientID() {
-				t.Fatalf("write client ID = %d, fork client ID = %d", write.clientID, fork.ClientID())
+			if write.clientID != forked.ClientID() {
+				t.Fatalf("write client ID = %d, fork client ID = %d", write.clientID, forked.ClientID())
 			}
-			fork.Transact(typeParagraph(fork, "new"))
-			tracked, err := pmdoc.AuthoredTextRuns(fork.GetXmlFragment(fragmentName), write.clientID, 0, nil)
+			forked.Transact(typeParagraph(forked, "new"))
+			tracked, err := pmdoc.AuthoredTextRuns(forked.GetXmlFragment(fragmentName), write.clientID, 0, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

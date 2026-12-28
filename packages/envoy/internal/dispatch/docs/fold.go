@@ -306,3 +306,41 @@ func (p *PgVersioned) LoadDocument(ctx context.Context, room string) (LoadedDocu
 	}
 	return LoadedDocument{Doc: doc, Stamp: stamp}, nil
 }
+
+type editLoader interface {
+	loadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error)
+}
+
+func (p *PgVersioned) loadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	var doc *crdt.Doc
+	stamp, err := p.loadStored(ctx, room, func(_ persistence.Version, updates updateSource, cuts *guardedCuts) (err error) {
+		if cuts != nil {
+			return nil
+		}
+		doc, err = editDocument(updates, client, min(p.maxPendingItems, maxUpdateItems))
+		return err
+	})
+	if err != nil {
+		return LoadedDocument{}, err
+	}
+	return LoadedDocument{Doc: doc, Stamp: stamp}, nil
+}
+
+func editDocument(updates updateSource, client crdt.ClientID, maxItems int) (*crdt.Doc, error) {
+	doc := crdt.New(forkOptions(client)...)
+	undecodable := false
+	err := updates(func(update []byte) error {
+		err := decodeStoredState(doc, update)
+		undecodable = err != nil
+		return err
+	})
+	switch {
+	case undecodable:
+		return nil, nil
+	case err != nil:
+		return nil, err
+	case parks(doc) || doc.StructCount() > maxItems:
+		return nil, nil
+	}
+	return doc, nil
+}

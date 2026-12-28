@@ -294,6 +294,10 @@ func (s *loadCountingStore) LoadDocument(ctx context.Context, room string) (Load
 	return s.VersionedStore.LoadDocument(ctx, room)
 }
 
+func (s *loadCountingStore) loadForEdit(ctx context.Context, room string, client crdt.ClientID) (LoadedDocument, error) {
+	return s.VersionedStore.(editLoader).loadForEdit(ctx, room, client)
+}
+
 type gatedLoadStore struct {
 	VersionedStore
 	entered  chan struct{}

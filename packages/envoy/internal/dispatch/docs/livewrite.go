@@ -283,16 +283,22 @@ func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) 
 }
 
 func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes int64) (*crdt.Doc, error) {
+	if loader, ok := s.persistence.(editLoader); ok {
+		loaded, err := loader.loadForEdit(ctx, write.artifactID, write.clientID)
+		if err != nil {
+			return nil, s.coldLoadFailed(write.artifactID, err)
+		}
+		if loaded.Doc != nil {
+			if live := s.roomToForkFrom(ctx, write, head, deletes); live != nil {
+				return s.warmFork(write, live)
+			}
+			write.takeCold(loaded.Doc, loaded.Stamp.Version)
+			return loaded.Doc, nil
+		}
+	}
 	loaded, err := s.persistence.Load(ctx, write.artifactID)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
-		}
-		s.failRoom(write.artifactID, err)
-		if errors.Is(err, ErrDocumentUnloadable) {
-			return nil, err
-		}
-		return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+		return nil, s.coldLoadFailed(write.artifactID, err)
 	}
 	if live := s.roomToForkFrom(ctx, write, head, deletes); live != nil {
 		loaded.Update = nil
@@ -304,11 +310,26 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head, deletes 
 		s.failRoom(write.artifactID, fmt.Errorf("decode live document: %w", err))
 		return nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
-	write.clientID = fork.ClientID()
-	write.fork, write.point, write.forkSeq, write.cold = fork, roomPoint{}, 0, true
-	write.forkRead, write.forkMarkdown = forkReadMark{}, nil
-	write.forkHold = &roomHold{loaded: int64(loaded.Version)}
+	write.takeCold(fork, int64(loaded.Version))
 	return fork, nil
+}
+
+func (s *Service) coldLoadFailed(room string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	s.failRoom(room, err)
+	if errors.Is(err, ErrDocumentUnloadable) {
+		return err
+	}
+	return fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
+}
+
+func (w *liveWrite) takeCold(fork *crdt.Doc, loaded int64) {
+	w.clientID = fork.ClientID()
+	w.fork, w.point, w.forkSeq, w.cold = fork, roomPoint{}, 0, true
+	w.forkRead, w.forkMarkdown = forkReadMark{}, nil
+	w.forkHold = &roomHold{loaded: loaded}
 }
 
 func (w *liveWrite) reseatRebuilt(seed []byte) (*crdt.Doc, error) {
