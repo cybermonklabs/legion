@@ -29,6 +29,7 @@ import {
   finishHistoryProbe,
   type HistoryPageRead,
   type HistoryPress,
+  historyReadOut,
   historyTopControl,
   type PageableGap,
   pageNeedsReplay,
@@ -58,6 +59,7 @@ export type EarlierTurns =
       kind: "page";
       disabled: boolean;
       error: boolean;
+      loading: boolean;
       load: (beforePrepend: () => void) => Promise<void>;
     };
 
@@ -68,6 +70,7 @@ export type GapControl =
       readonly beforeMessageId: string;
       disabled: boolean;
       error: boolean;
+      loading: boolean;
       load: () => Promise<void>;
     };
 
@@ -495,12 +498,13 @@ export function useAgentStream(sessionID: string): AgentStreamState {
               disabled,
               error: gap.error,
               kind: "gap",
+              loading: historyReadOut(history, { cursor: gap, kind: "gap" }),
               load: () => loadGap(gap, "line"),
             }
       );
     }
     return controls;
-  }, [disabled, history.gaps, loadGap]);
+  }, [disabled, history, loadGap]);
   const target = historyTopControl(history, heard.conversation.messages.length > 0);
   const control: AgentHistoryView["control"] =
     target?.kind === "page"
@@ -508,6 +512,7 @@ export function useAgentStream(sessionID: string): AgentStreamState {
           disabled,
           error: target.error,
           kind: "page",
+          loading: due !== undefined || historyReadOut(history, target.read),
           load: (beforePrepend) => {
             pressPrepend.current = beforePrepend;
             return readPage(target.read, beforePrepend, "top");

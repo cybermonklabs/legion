@@ -2,7 +2,10 @@ import { useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { api } from "../../api/client";
+import { useReadState } from "../../api/page-error";
 import type { Version } from "../../api/types";
+import { pressOfWrite, pressWriteOut } from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 
 export function useVersionPages(
   artifactId: string,
@@ -11,9 +14,10 @@ export function useVersionPages(
   open: boolean
 ) {
   const paged = count !== undefined && count > seed.length;
+  const queryKey = ["artifact", artifactId, "versions"];
   const query = useInfiniteQuery({
     enabled: open && paged,
-    queryKey: ["artifact", artifactId, "versions"],
+    queryKey,
     queryFn: ({ pageParam }) => api.listArtifactVersions(artifactId, pageParam),
     initialPageParam: 0,
     getNextPageParam: ({ items, offset, total }) => {
@@ -30,23 +34,33 @@ export function useVersionPages(
     }
     return [...byNumber.values()].sort((left, right) => right.number - left.number);
   }, [pages, seed]);
-  const more = () => {
-    if (query.isFetching) return;
-    if (query.hasNextPage) void query.fetchNextPage();
-    else if (query.isError && pages === undefined) void query.refetch();
-  };
-  const afterOptions = !paged ? null : query.isFetching ? (
+  const read = useReadState(queryKey);
+  const failed = read.error !== undefined;
+  const out = query.fetchStatus !== "idle";
+  const more = () => (query.hasNextPage ? query.fetchNextPage() : query.refetch());
+  const afterOptions = !paged ? null : read.kind === "loading" ? (
     <p className="px-3 py-2 text-sm" role="status">
       Loading versions…
     </p>
-  ) : query.isError || query.hasNextPage ? (
-    <button className="min-h-11 w-full px-3 py-2 text-left text-sm" onClick={more} type="button">
-      {query.isError ? "Retry loading versions" : "Load older versions"}
+  ) : failed || query.hasNextPage ? (
+    <button
+      className="min-h-11 w-full px-3 py-2 text-left text-sm refused:cursor-not-allowed refused:opacity-50"
+      {...heldPress(out, () => {
+        void more().finally(pressWriteOut(pressOfWrite()));
+      })}
+      type="button"
+    >
+      {out ? "Loading versions…" : failed ? "Retry loading versions" : "Load older versions"}
     </button>
   ) : null;
   return {
     afterOptions,
-    onScrollEnd: paged && !query.isError && query.hasNextPage ? more : undefined,
+    onScrollEnd:
+      paged && !failed && query.hasNextPage
+        ? () => {
+            if (!out) void more();
+          }
+        : undefined,
     versions,
   };
 }

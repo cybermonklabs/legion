@@ -39,7 +39,7 @@ import {
 import { AnchoredPanel, type PanelDismissal, scrollToShow, shownSpan } from "./AnchoredPanel";
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
-import { armPickFrom, focusLost } from "./focus-place";
+import { armPickFrom, focusLost, focusNoScroll, useFocusLossOwner } from "./focus-place";
 import { heldPress } from "./held-press";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
@@ -195,6 +195,11 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const opensWith = useRef("");
   const opening = useRef<Opening | null>(null);
   const awaiting = useRef<Awaiting | null>(null);
+  const afterOptionsRef = useRef<HTMLDivElement>(null);
+  useFocusLossOwner(
+    afterOptionsRef,
+    () => inputRef.current !== null && focusNoScroll(inputRef.current)
+  );
 
   const searchText = query.trim();
   const needle = fold(searchText);
@@ -646,7 +651,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
               </button>
             )}
           </div>
-          {props.afterOptions}
+          {props.afterOptions === undefined ? null : (
+            <div ref={afterOptionsRef}>{props.afterOptions}</div>
+          )}
           {error === null ? null : (
             <p
               className={`border-t px-3 py-2 text-sm ${tooltips ? `${borderDefault} ${dangerText}` : ON_PAGE.failure}`}

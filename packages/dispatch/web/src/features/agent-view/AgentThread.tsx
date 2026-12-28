@@ -25,6 +25,7 @@ import {
   type CompositionEvent,
   createContext,
   type ReactNode,
+  type Ref,
   type RefObject,
   startTransition,
   useCallback,
@@ -37,10 +38,18 @@ import {
   useSyncExternalStore,
 } from "react";
 import { ChevronIcon, DisclosureToggle } from "../../components/DisclosureToggle";
+import {
+  causedByReader,
+  ownStopOf,
+  pressOfWrite,
+  pressWriteOut,
+} from "../../components/focus-place";
+import { heldPress } from "../../components/held-press";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ROW_MARKER } from "../../components/row-marker";
 import { ScrollingText } from "../../components/ScrollingText";
 import { TruncatedText } from "../../components/TruncatedText";
+import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFootInset } from "../../hooks/useFootInset";
 import { FIRST_CARDS, useNearCards } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
@@ -728,30 +737,41 @@ function SlashCommands({
 }
 
 function HistoryPageButton({
+  busyLabel,
   disabled,
   label,
   load,
+  loading,
+  ref,
 }: {
+  busyLabel: string;
   disabled: boolean;
   label: string;
   load?: (() => Promise<void>) | undefined;
+  loading: boolean;
+  ref: Ref<HTMLButtonElement>;
 }): ReactNode {
   return (
     <button
-      className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50`}
-      disabled={disabled}
-      onClick={load === undefined ? undefined : () => void load()}
+      className={`mt-1 min-h-11 rounded-md border px-3 text-sm ${secondaryButtonBorder} ${secondaryButtonHoverBorder} ${secondaryButtonText} disabled:opacity-50 refused:cursor-not-allowed refused:opacity-50`}
+      disabled={disabled && !loading}
+      {...heldPress(loading, () => {
+        void load?.().finally(pressWriteOut(pressOfWrite()));
+      })}
+      ref={ref}
       type="button"
     >
-      {label}
+      {loading ? busyLabel : label}
     </button>
   );
 }
 
 function EarlierTurnsControl({
+  buttonRef,
   control,
   keepPlace,
 }: {
+  buttonRef: Ref<HTMLButtonElement>;
   control: Extract<EarlierTurns, { kind: "page" | "waiting" }>;
   keepPlace: () => void;
 }): ReactNode {
@@ -763,9 +783,12 @@ function EarlierTurnsControl({
           : "Earlier turns are available."}
       </p>
       <HistoryPageButton
+        busyLabel="Loading earlier turns…"
         disabled={control.disabled}
         label="Load earlier turns"
         load={control.kind === "page" ? () => control.load(keepPlace) : undefined}
+        loading={control.kind === "page" && control.loading}
+        ref={buttonRef}
       />
       {control.kind === "page" && control.error ? (
         <p className={`mt-1 text-sm ${dangerText}`} role="status">
@@ -776,7 +799,13 @@ function EarlierTurnsControl({
   );
 }
 
-function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
+function MissingTurnsControl({
+  buttonRef,
+  control,
+}: {
+  buttonRef: Ref<HTMLButtonElement>;
+  control: GapControl;
+}): ReactNode {
   const error = control.kind === "gap" && control.error;
   return (
     <div className="pb-2" data-testid="agent-history-gap">
@@ -786,9 +815,12 @@ function MissingTurnsControl({ control }: { control: GapControl }): ReactNode {
       </div>
       {control.kind !== "unavailable" ? (
         <HistoryPageButton
+          busyLabel="Loading missing turns…"
           disabled={control.kind !== "gap" || control.disabled}
           label={error ? "Retry missing turns" : "Load missing turns"}
           load={control.kind === "gap" ? control.load : undefined}
+          loading={control.kind === "gap" && control.loading}
+          ref={buttonRef}
         />
       ) : null}
     </div>
@@ -963,6 +995,9 @@ export function AgentThread({
     () => ({ holdLine: follow.holdLine, turns: nearTurns, width: columnWidth }),
     [columnWidth, follow.holdLine, nearTurns]
   );
+  const historyButtonLeft = useFocusHandOff((left) =>
+    viewport !== null && causedByReader(left) ? ownStopOf(viewport) : null
+  );
   const renderMessage = useCallback(
     ({ message }: { message: MessageState }) => {
       if (message.role !== "user" && message.role !== "assistant") return null;
@@ -970,12 +1005,14 @@ export function AgentThread({
       const Turn = message.role === "user" ? UserMessage : AssistantMessage;
       return (
         <>
-          {gap === undefined ? null : <MissingTurnsControl control={gap} />}
+          {gap === undefined ? null : (
+            <MissingTurnsControl buttonRef={historyButtonLeft} control={gap} />
+          )}
           <Turn />
         </>
       );
     },
-    [gapControls]
+    [gapControls, historyButtonLeft]
   );
   const threadEmpty = useAuiState((state) => state.thread.isEmpty);
   const boxEmpty = useAuiState((state) => state.composer.isEmpty);
@@ -1044,6 +1081,7 @@ export function AgentThread({
             <div className="flow-root" ref={setTurnList}>
               {earlierTurns?.kind === "page" || earlierTurns?.kind === "waiting" ? (
                 <EarlierTurnsControl
+                  buttonRef={historyButtonLeft}
                   control={earlierTurns}
                   keepPlace={follow.keepPlaceForPrepend}
                 />
