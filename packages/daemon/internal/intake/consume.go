@@ -303,7 +303,6 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 		}
 	}
 	stream, err := readNotificationStream(ctx, js)
-	eventline.APIError("openConsumerNaming", "STREAM.INFO", err)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open %s: %w", notificationStream, err)
 	}
@@ -326,7 +325,9 @@ func openConsumerNaming(ctx context.Context, js jetstream.JetStream, pool store.
 }
 
 func readNotificationStream(ctx context.Context, js jetstream.JetStream) (jetstream.Stream, error) {
-	return js.Stream(ctx, notificationStream)
+	stream, err := js.Stream(ctx, notificationStream)
+	eventline.APIError("readNotificationStream", "STREAM.INFO", err)
+	return stream, err
 }
 
 func holdsNone(ctx context.Context, stream jetstream.Stream, filter string) error {
@@ -492,7 +493,6 @@ func recoverExistingGitHubGap(ctx context.Context, js jetstream.JetStream, pool 
 		return err
 	}
 	fresh, err := readNotificationStream(ctx, js)
-	eventline.APIError("recoverExistingGitHubGap", "STREAM.INFO", err)
 	if err != nil {
 		return fmt.Errorf("read %s retention before opening %s: %w", notificationStream, durable, err)
 	}
@@ -536,7 +536,6 @@ func createConsumer(ctx context.Context, js jetstream.JetStream, stream jetstrea
 		return nil, err
 	}
 	fresh, err := readNotificationStream(ctx, js)
-	eventline.APIError("createConsumer", "STREAM.INFO", err)
 	if err != nil {
 		return nil, fmt.Errorf("read %s info: %w", notificationStream, err)
 	}
@@ -636,7 +635,6 @@ func (c *Consumers) sharedDispatchTarget(ctx context.Context) (int64, error) {
 	c.spec.Logger.Warn("intake: the last stored message for the Dispatch consumer could not be read, so a reconcile waits for the stream's last message, which can hold the roots longer"+detail,
 		"consumer", name, "error", err)
 	stream, err := readNotificationStream(ctx, c.js)
-	eventline.APIError("Consumers.sharedDispatchTarget", "STREAM.INFO", err)
 	if err != nil {
 		return 0, fmt.Errorf("read notification stream info: %w", err)
 	}
