@@ -19,7 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/me/inbox/dismissed", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
 		Sight: sightUntilPrivate,
-		Read:  declaredRead("GET /api/v1/me/replies"),
+		Read:  s.declaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's dismissed Reply and Agent threads in Done (the person scope), newest dismissal first. " +
 			"kind accepts reply (the default), agent, or reply,agent. issue or artifact narrows to one owner. " +
 			"The page contains up to 200 rows. Pass the answer's next_cursor as cursor to read the next page. " +
