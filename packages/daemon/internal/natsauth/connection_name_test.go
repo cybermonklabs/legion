@@ -10,7 +10,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/legion/daemon/internal/natsauth"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/natsauth"
 )
 
 func connectName(t *testing.T) (url string, name <-chan string) {

@@ -5,13 +5,13 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/inbox"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 type askMentionResponse struct {

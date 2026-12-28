@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/session"
 )
 
 func Duration(logger *slog.Logger, environment func(string) (string, bool), name string, fallback time.Duration) time.Duration {

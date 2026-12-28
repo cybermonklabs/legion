@@ -13,7 +13,7 @@ go_library(
         "translate.go",
         "undo.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/goingplan",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/goingplan",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/going/agentwire",

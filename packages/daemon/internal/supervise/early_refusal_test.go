@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
 )
 
 func holdSendOutcome(t *testing.T, h *harness) (waitAsked, release func()) {

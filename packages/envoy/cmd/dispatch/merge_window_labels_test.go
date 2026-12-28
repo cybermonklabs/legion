@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
-	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/githubrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/brokertokens"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapp"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 type labelStand struct {

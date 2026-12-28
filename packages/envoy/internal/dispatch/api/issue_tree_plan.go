@@ -7,9 +7,9 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/displaymodel"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/issuetree"
 )
 
 func (s *server) writeIssuePlan(w http.ResponseWriter, r *http.Request, key string, source *issuetree.StoreSource, query treeQuery) {

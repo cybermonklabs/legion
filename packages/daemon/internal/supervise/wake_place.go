@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/wakepace"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/wakepace"
 )
 
 func NewPacer(limiter *wakepace.Limiter, clock Clock) *wakepace.Pacer {

@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergebot"
 )
 
 func sha(prefix string) string { return strings.Repeat(prefix, 10) }

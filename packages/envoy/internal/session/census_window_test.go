@@ -3,9 +3,9 @@ package session
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
-	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/bus"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
 )
 
 // The window of TestAKnownSessionAnotherListenerStoredAsTheReadStartsIsHeldWholeOnceTheReadCompletes

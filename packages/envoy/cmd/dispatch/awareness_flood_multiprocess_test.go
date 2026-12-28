@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs/docstest"
 )
 
 func TestAReaderSurvivesAnAwarenessFlood(t *testing.T) {

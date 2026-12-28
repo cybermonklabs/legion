@@ -10,7 +10,7 @@ go_library(
         "inprocess.go",
         "memory.go",
     ],
-    importpath = "github.com/sjawhar/envoy/testnatsinprocess",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/testnatsinprocess",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/internal/testnats"],
 )

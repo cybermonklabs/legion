@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry/telemetrytest"
 )
 
 const windowViewsWindow = "issues = 'SW-%', since = '2026-12-10 00:00:00', until = '2026-12-17 00:00:00'"

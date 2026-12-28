@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/testport"
-	"github.com/sjawhar/envoy/tlsalert/tlsalerttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testport"
+	"github.com/cybermonklabs/legion/packages/envoy/tlsalert/tlsalerttest"
 )
 
 func TestATLSAlertIsTheTLSClass(t *testing.T) {

@@ -7,10 +7,10 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/sjawhar/envoy/agentloop"
-	"github.com/sjawhar/envoy/going"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/cybermonklabs/legion/packages/envoy/agentloop"
+	"github.com/cybermonklabs/legion/packages/envoy/going"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/redact"
 )
 
 type decisionConfig struct {

@@ -4,10 +4,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	coreworkflow "github.com/cybermonklabs/legion/packages/daemon/internal/core/workflow"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 func TestALateReportOfAFailureOfMergedWorkIsTaken(t *testing.T) {

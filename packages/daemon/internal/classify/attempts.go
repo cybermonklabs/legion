@@ -3,7 +3,7 @@ package classify
 import (
 	"sort"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/record"
 )
 
 type AttemptSetOrder string

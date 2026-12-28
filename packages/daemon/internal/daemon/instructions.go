@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"sync"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
 )
 
 type instructionsCopies struct {

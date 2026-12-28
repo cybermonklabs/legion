@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/pmezard/go-difflib/difflib"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
 )
 
 // dumpRestrictKey is the key every schema dump here is taken with. PostgreSQL 18's pg_dump opens a

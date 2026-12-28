@@ -1,7 +1,7 @@
 // Package api holds seven of the nine reads, with the shared rule declared in inboxsql.
 package api
 
-import "github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/inbox/inboxsql"
 
 func readInboxAsks(query func(string, ...any)) {
 	query("select a.id from asks a" + inboxsql.AskedOfPersonJoins + " where " + inboxsql.AskedOfPersonExpression + " = $1")

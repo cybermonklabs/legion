@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
-	"github.com/sjawhar/envoy/mergegroupcancel"
-	"github.com/sjawhar/envoy/mergegroupcancel/mergegroupcanceltest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/cybermonklabs/legion/packages/envoy/mergegroupcancel"
+	"github.com/cybermonklabs/legion/packages/envoy/mergegroupcancel/mergegroupcanceltest"
 )
 
 type traceCase struct {

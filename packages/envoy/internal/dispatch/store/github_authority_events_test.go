@@ -3,7 +3,7 @@ package store
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubauthority"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubauthority"
 )
 
 func endAuthorityForTest(t *testing.T, database *Store, change GitHubAuthorityChange) GitHubAuthorityEnded {

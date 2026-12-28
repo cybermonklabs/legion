@@ -1,8 +1,8 @@
 package main
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
-	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pglisten"
 )
 
 // startStoreLoops runs the server's one installer, in a file other than main.go.

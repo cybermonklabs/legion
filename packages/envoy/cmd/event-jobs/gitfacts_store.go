@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/telemetry"
 )
 
 type clickhouseGitStore struct {

@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/onepassword"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/onepassword"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
 var ErrAnswerLost = errors.New("the connection to 1Password closed before its answer came")

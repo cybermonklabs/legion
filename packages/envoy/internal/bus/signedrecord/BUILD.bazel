@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "signedrecord",
     srcs = ["signedrecord.go"],
-    importpath = "github.com/sjawhar/envoy/internal/bus/signedrecord",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/bus/signedrecord",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

@@ -5,8 +5,8 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/copylockorder"
-	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/copylockorder"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/internal/linttest"
 )
 
 // If this test fails because it is brittle, delete it.

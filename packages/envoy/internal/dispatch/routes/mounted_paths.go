@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/githubapi"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/platform/routing"
 )
 
 var authStartPath = routing.Mount(routing.RouterMux, http.MethodGet, "/auth/start", "Starts browser sign-in with the configured issuer.")

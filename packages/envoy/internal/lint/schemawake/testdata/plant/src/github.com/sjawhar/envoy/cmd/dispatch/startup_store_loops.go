@@ -1,6 +1,6 @@
 package main
 
-import "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+import "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/schemanodes"
 
 func refreshRegistrySchema() {}
 

@@ -3,9 +3,9 @@ package daemon
 import (
 	"context"
 
-	"github.com/sjawhar/legion/daemon/internal/cipher"
-	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/cipher"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/config"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 func newRegistrar(a config.AgentSecretsConfig, client *cipher.Client) supervise.Registrar {

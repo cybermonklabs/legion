@@ -16,9 +16,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/procgroup"
 	"github.com/cybermonklabs/legion/packages/daemon/stockgit"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
-	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
 type OriginTips func(ctx context.Context, repository ghrepo.Repository) (map[string]bool, error)

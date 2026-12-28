@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	dispatchtext "github.com/sjawhar/envoy/internal/dispatch/text"
+	dispatchtext "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
 )
 
 func (r *answerRun) check(value json.RawMessage) error {

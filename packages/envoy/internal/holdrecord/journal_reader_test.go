@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/holdrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/holdrecord"
 )
 
 func TestHoldJournalRecordReader(t *testing.T) {

@@ -8,7 +8,7 @@ import (
 	"github.com/pulumi/pulumi-go-provider/infer"
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 
-	"github.com/sjawhar/envoy/infra/census"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/census"
 )
 
 type CensusLive struct {

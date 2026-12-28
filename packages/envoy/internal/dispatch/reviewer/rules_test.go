@@ -6,7 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modeltest"
 )
 
 // sentSystemPrompt is the system prompt of a request the stand-in model got on the Anthropic

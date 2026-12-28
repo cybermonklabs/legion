@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg/testdb"
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 func TestSessionEvidenceKeepsTheAppendedPromptAndWholeAgentEnd(t *testing.T) {

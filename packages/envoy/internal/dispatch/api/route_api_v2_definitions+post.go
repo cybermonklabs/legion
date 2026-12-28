@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api/apicode"
+	dispatchenvoy "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
 )
 
 var _ = declareRow(func(s *server) routeRow {

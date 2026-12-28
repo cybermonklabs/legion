@@ -8,10 +8,10 @@ import (
 	"sync"
 	"time"
 
-	clocks "github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/admit"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/intake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/platform/pg"
+	clocks "github.com/cybermonklabs/legion/packages/envoy/clock"
 )
 
 const owedPassRest = 2 * time.Second

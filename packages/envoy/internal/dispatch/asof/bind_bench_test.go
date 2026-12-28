@@ -3,7 +3,7 @@ package asof_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/asof"
 )
 
 var benchmarkStatements = []string{

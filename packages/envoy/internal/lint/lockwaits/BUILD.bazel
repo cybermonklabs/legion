@@ -7,7 +7,7 @@ go_library(
         "sql.go",
         "statements.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/lint/lockwaits",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lint/lockwaits",
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/envoy:__subpackages__",

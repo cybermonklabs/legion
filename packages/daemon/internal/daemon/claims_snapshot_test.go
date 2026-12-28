@@ -3,9 +3,9 @@ package daemon
 import (
 	"context"
 
-	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/store"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/testpg"
 )
 
 func (s *supervisor) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error) {

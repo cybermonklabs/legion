@@ -5,8 +5,8 @@ package main // want `^projectionwrites: projectionwrites\.RuntimeTableSites nam
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/api"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/graphstore"
 )
 
 func main() {

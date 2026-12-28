@@ -3,8 +3,8 @@ package kvwatch_test
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/kvwatch"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/kvwatch"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // The scan's idle wait, whose callback had started before the wait was stopped, signals the same

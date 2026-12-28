@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
-	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest/listseed"
+	"github.com/cybermonklabs/legion/packages/envoy/listenerwire"
 )
 
 // TestTheRosterFrontPadsTheListenersAnswerAndPassesTheRest stands the front before a listener

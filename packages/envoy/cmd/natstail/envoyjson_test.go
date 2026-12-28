@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/envoyjsontest"
+	"github.com/cybermonklabs/legion/packages/envoy/envoyjsontest"
 )
 
 func environment(values map[string]string) func(string) (string, bool) {

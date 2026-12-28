@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
 go_library(
     name = "flusherror",
     srcs = ["flusherror.go"],
-    importpath = "github.com/sjawhar/envoy/internal/lint/flusherror",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/lint/flusherror",
     visibility = [
         "//bazel/go:__pkg__",
         "//packages/envoy:__subpackages__",

@@ -6,7 +6,7 @@ go_library(
         "leancodec.go",
         "roundtrip.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/core/agentsession/leancopy/leancodec",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/core/agentsession/leancopy/leancodec",
     visibility = ["//packages/daemon/internal/core/agentsession/leancopy:__pkg__"],
     deps = ["//packages/daemon/internal/core/agentsession/leancopy/leanlink"],
 )

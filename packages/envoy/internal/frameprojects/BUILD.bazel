@@ -6,7 +6,7 @@ go_library(
         "cut.go",
         "text.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/frameprojects",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/frameprojects",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts",

@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/modeltest"
 )
 
 // clock drives a pacer on a time of its own: the test sets it, and Sleep moves it on by the wait

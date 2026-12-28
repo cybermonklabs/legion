@@ -118,7 +118,7 @@ go_library(
         "source.go",
         "ttl.go",
     ],
-    importpath = "github.com/sjawhar/envoy/cmd/cipher",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/cmd/cipher",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/cipheraddr",
@@ -286,7 +286,7 @@ go_binary(
 go_binary(
     name = "cipher_test_stamped",
     embed = [":cipher_lib"],
-    x_defs = {"github.com/sjawhar/envoy/internal/buildversion.tag": _STAMPED_TAG},
+    x_defs = {"github.com/cybermonklabs/legion/packages/envoy/internal/buildversion.tag": _STAMPED_TAG},
 )
 
 # keep
@@ -312,7 +312,7 @@ _CIPHER_BINARIES = [
     {
         "flags": [
             "-ldflags",
-            "-X github.com/sjawhar/envoy/internal/buildversion.tag=" + _STAMPED_TAG,
+            "-X github.com/cybermonklabs/legion/packages/envoy/internal/buildversion.tag=" + _STAMPED_TAG,
         ],
         "path": "$(rlocationpath :cipher_test_stamped)",
     },

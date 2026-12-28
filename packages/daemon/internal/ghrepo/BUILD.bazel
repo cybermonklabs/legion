@@ -6,7 +6,7 @@ go_library(
         "ghrepo.go",
         "renames.go",
     ],
-    importpath = "github.com/sjawhar/legion/daemon/internal/ghrepo",
+    importpath = "github.com/cybermonklabs/legion/packages/daemon/internal/ghrepo",
     visibility = ["//packages/daemon:__subpackages__"],
 )
 

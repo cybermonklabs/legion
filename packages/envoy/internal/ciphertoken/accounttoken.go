@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/fileerr"
+	"github.com/cybermonklabs/legion/packages/envoy/fileerr"
 )
 
 const AccountTokenCacheTTL = 30 * time.Second

@@ -3,7 +3,7 @@ package api
 import (
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/specsource"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/specsource"
 )
 
 var _ = declareRoute(routeDecl{

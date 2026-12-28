@@ -5,7 +5,7 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
-	"github.com/sjawhar/envoy/internal/lint/revisionfence"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/lint/revisionfence"
 )
 
 const refsPackage = "github.com/sjawhar/envoy/internal/dispatch/refs"

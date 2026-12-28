@@ -21,7 +21,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/githubname"
 )
 
 // GitHubOptions describes the App and installations the stand-in serves.

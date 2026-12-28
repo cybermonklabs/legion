@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "responsessdk",
     srcs = ["responsessdk.go"],
-    importpath = "github.com/sjawhar/envoy/agentloop/responsessdk",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/agentloop/responsessdk",
     visibility = ["//visibility:public"],
     deps = [
         "@com_github_grafana_ai_sdk//provider",

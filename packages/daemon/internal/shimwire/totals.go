@@ -3,7 +3,7 @@ package shimwire
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/steprecord"
+	"github.com/cybermonklabs/legion/packages/envoy/steprecord"
 )
 
 const (

@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/tools/quality/internal/process"
-	"github.com/sjawhar/legion/tools/quality/internal/processtest"
-	"github.com/sjawhar/legion/tools/quality/internal/testgit"
+	"github.com/cybermonklabs/legion/tools/quality/internal/process"
+	"github.com/cybermonklabs/legion/tools/quality/internal/processtest"
+	"github.com/cybermonklabs/legion/tools/quality/internal/testgit"
 )
 
 func TestRunSessionHelper(t *testing.T) {

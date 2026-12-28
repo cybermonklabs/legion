@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/store"
 )
 
 // An entry is JSON in the session bucket, so its told resume point (SessionEntry.ToldResumeGap)

@@ -2,8 +2,8 @@
 package main // want `^schemawake: cmd/dispatch builds no schemanodes\.Installer, so nothing reinstalls the block schema or closes the document sockets when it moves$`
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
-	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pglisten"
 )
 
 func main() {

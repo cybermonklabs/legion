@@ -4,7 +4,7 @@ package api
 import (
 	"regexp"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/docs"
 )
 
 // loadReviews is the plant: the order 0120 replaced, written for docs.ReviewOrder.

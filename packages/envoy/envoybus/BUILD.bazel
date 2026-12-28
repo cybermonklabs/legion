@@ -7,7 +7,7 @@ go_library(
         "private_projects.go",
         "rooms.go",
     ],
-    importpath = "github.com/sjawhar/envoy/envoybus",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/envoybus",
     visibility = ["//visibility:public"],
     deps = ["//packages/envoy/internal/bus"],
 )

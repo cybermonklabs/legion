@@ -11,8 +11,8 @@ import (
 	"github.com/google/shlex"
 	"gopkg.in/yaml.v3"
 
-	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/ghroute"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghconfig"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/ghroute"
 )
 
 var ghAliasPlaceholder = regexp.MustCompile(`\$\d`)

@@ -1,6 +1,6 @@
 package supervise
 
-import "github.com/sjawhar/legion/daemon/internal/phase"
+import "github.com/cybermonklabs/legion/packages/daemon/internal/phase"
 
 const workerTaskGuidance = "\n\n**Task decisions.** Before acting, read your plan task thread and each issue comment addressed to your role. Use `skill://using-dispatch` for Dispatch procedures. " +
 	"Follow the latest recorded architect decision for your task. On a wake or relaunch, refresh the issue with `read_record`.\n\n" +

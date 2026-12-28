@@ -3,7 +3,7 @@ package embedqueue
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store/storetest"
 )
 
 // A fold or a recount waits for the coverage counts' lock past the role's default

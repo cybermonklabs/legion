@@ -12,9 +12,9 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/cybermonklabs/legion/packages/envoy/cipherclient"
 
-	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/dispatch/dispatchtest"
 )
 
 func requireOneLogRead(t *testing.T, feed *feedServer, id int64) {

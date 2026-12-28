@@ -5,7 +5,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/sjawhar/legion/daemon/internal/treelock"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/treelock"
 )
 
 const SharedFacts = 8
