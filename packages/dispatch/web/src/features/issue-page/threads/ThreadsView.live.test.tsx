@@ -830,13 +830,15 @@ describe("live updates (R14)", () => {
       await waitFor(() => expect(rows()).toHaveLength(20));
       const next = showNext();
       const before = rows().length;
-      let cursorReads = 0;
+      const cursors: string[] = [];
+      let retryPressed = false;
 
       answerRequests(
         http.get("/api/v1/issues/:key/comments", async ({ request }) => {
-          if (!new URL(request.url).searchParams.has("before")) return undefined;
-          cursorReads += 1;
-          if (cursorReads === 1) {
+          const cursor = new URL(request.url).searchParams.get("before");
+          if (cursor === null) return undefined;
+          cursors.push(cursor);
+          if (!retryPressed) {
             await first.promise;
             return Response.json({ error: "Comments unavailable" }, { status: 503 });
           }
@@ -851,11 +853,15 @@ describe("live updates (R14)", () => {
       expect(next).toHaveAttribute("aria-disabled", "true");
       expect(next).toHaveFocus();
       await act(async () => first.resolve());
-      const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry, exact: true });
+      const retry = await screen.findByRole("button", { name: CONTROL_LABELS.retry });
       expect(next).toHaveAccessibleName(new RegExp(`^${DASHBOARD_WORDS.next_twenty} ·`));
       expect(next).toHaveAttribute("aria-disabled", "true");
       expect(next).toHaveFocus();
       expect(rows()).toHaveLength(before);
+      const failedReads = cursors.length;
+      expect(failedReads).toBeGreaterThan(0);
+      expect(new Set(cursors).size).toBe(1);
+      retryPressed = true;
       act(() => retry.focus());
       await user.keyboard("{Enter}");
       await waitFor(() => expect(retry).toHaveAccessibleName("Retrying…"));
@@ -863,7 +869,7 @@ describe("live updates (R14)", () => {
       expect(retry).toHaveAttribute("aria-disabled", "true");
       await act(async () => recovered.resolve());
       await waitFor(() => expect(rows().length).toBeGreaterThan(before));
-      expect(cursorReads).toBe(2);
+      expect(cursors.slice(failedReads)).toEqual([cursors[0]]);
       expect(screen.queryByText(ANSWER_LINES.threads_unreadable)).toBeNull();
     } finally {
       first.resolve();
