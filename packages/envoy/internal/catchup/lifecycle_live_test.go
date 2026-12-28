@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -125,6 +126,34 @@ func TestHeartbeatsThatComeTogetherAreWrittenTogether(t *testing.T) {
 	}
 	for _, write := range writes {
 		confirm(t, write)
+	}
+	requireAllStand(t, answers)
+}
+
+//nolint:paralleltest // it reads every goroutine of the process (inWave), and a heartbeat of another test would count as one of its own.
+func TestAWaveTakesTheHeartbeatsOfFiftyMilliseconds(t *testing.T) {
+	s := startHeldStore(t)
+	r := startAttending(t, s.url)
+	session := signIn(t, s.url, sessionA)
+	r.waits.timed.Store(true)
+	const heartbeats, apart = 10, 1150 * time.Microsecond
+	ends := r.clock.Now().Add(50 * time.Millisecond)
+	var answers []<-chan asked
+	for i := range heartbeats {
+		if i > 0 {
+			r.clock.Advance(apart)
+		}
+		answers = append(answers, session.begin(t, fmt.Sprintf("a%d", i)))
+		testwait.Until(t, "each heartbeat to wait for its wave or to be at the store", func() (int, bool) {
+			here := inWave() + len(s.writes)
+			return here, here == len(answers)
+		})
+		require.Empty(t, s.writes, "a write left %s after the first heartbeat", time.Duration(i)*apart)
+	}
+	require.True(t, slices.ContainsFunc(r.clock.Armed(), ends.Equal), "the wave does not end at %s: %s", ends, r.clock.Armed())
+	r.clock.Set(ends)
+	for range heartbeats {
+		confirm(t, testwait.Receive(t, "a write of the wave", s.writes))
 	}
 	requireAllStand(t, answers)
 }

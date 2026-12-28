@@ -162,7 +162,7 @@ func (s *Service) dial(user string, credentialOf func(natscred.TokenReader) (nat
 	var err error
 	l.Conn, err = bus.Dial("envoy-"+user, s.settings.NATSURLs, noEnvironment, append(options,
 		bus.WithCredential(credential, nil), bus.WithRemoteNATSAuthorization(true), bus.WithLogger(s.logger),
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithSilentCutPingInterval(pingEvery), bus.WithPromptReconnect(),
+		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithSilentCutPingInterval(s.pings), bus.WithPromptReconnect(),
 		bus.WithWriteDeadline(writeLimit))...)
 	if err != nil {
 		return nil, fmt.Errorf("sign %s in to NATS: %w", user, err)
