@@ -102,10 +102,10 @@ func (e *MemberOwns) Message(sees func(project string) bool) string {
 // are, and nothing is written.
 //
 // A change to restricted is refused with store.ErrRowSecurityNotReady while a request can still run
-// without the row policies, and takes store.LockRestriction first. Then it takes, in the lock order every
+// without the row policies. It takes store.LockRestriction first. Then it takes, in the lock order every
 // access write takes (the comment above LockGroupName), the person's machine-login approval lock, then the
-// owner lock of each project they see as a full member (lockProjectsSeenAsFull), then their people row. It
-// is refused with a
+// owner lock of each project they see as a full member (lockProjectsSeenAsFull), then the row of the row
+// security switch, then their people row. It is refused with a
 // *MemberOwns, writing nothing, while they own a project or a group, read after the row's lock so a
 // transfer to them that committed meanwhile is read (OwnerAllowed holds that row for share). Where
 // they lose a project, the revocation of their machine
@@ -123,13 +123,17 @@ func SetMemberKind(ctx context.Context, tx pgx.Tx, email string, kind model.Memb
 	}
 	var seen []string
 	if kind == model.MemberRestricted {
-		if err := store.RequireRowSecurity(ctx, tx); err != nil {
+		if err := store.LockRestriction(ctx, tx); err != nil {
 			return model.Member{}, err
 		}
 		if err := store.LockMachineLoginApprovals(ctx, tx, login); err != nil {
 			return model.Member{}, err
 		}
 		if seen, err = lockProjectsSeenAsFull(ctx, tx, login); err != nil {
+			return model.Member{}, err
+		}
+		// The switch's row lock gives tx a transaction id, so it comes after the waits for the projects (SetVisibility).
+		if err := store.RequireRowSecurity(ctx, tx); err != nil {
 			return model.Member{}, err
 		}
 	}
