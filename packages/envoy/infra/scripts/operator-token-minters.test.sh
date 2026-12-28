@@ -10,9 +10,6 @@ readonly check="${OPERATOR_MINTERS_SCRIPT:-$script_dir/operator-token-minters.sh
 readonly row_files=(run-1 run-2 code rbac-1 rbac-2 rbac-3 rbac-4 rbac-5 iam-1 iam-2 iam-3 iam-4 iam-5
   iam-6 iam-7 pool-1 pool-2 pool-3 admission-1 admission-2 admission-3 admission-4 admission-5 become
   fence-1 fence-2 fence-3 fence-4)
-# The parts of the row files: NAME:N is the Nth share of test-rows-NAME.sh. harness.sh gives the part at
-# place i to shard i modulo the 28 shards, so a part of the second group shares a shard with the part at
-# its place in the first. The first group starts with its shortest parts and the second with its longest.
 readonly parts=(
   iam-6:1 iam-5:2 fence-4:1 iam-4:2 fence-3:1 fence-3:2 iam-7:3 rbac-3:1 rbac-1:1 iam-2:1 code:1 pool-2:2
   become:1 pool-1:2 run-1:2 rbac-2:1 fence-2:1 fence-2:2 admission-5:2 pool-3:1 fence-1:2 iam-4:1 iam-7:1
@@ -204,8 +201,6 @@ grade_member() {
   mkdir -p "$world/numbers"
   echo 222222222222 >"$world/numbers/example-grade"
 }
-# need_cluster adds one of the clusters above for the first item of a shared run that needs it. A member
-# that is no GKE cluster prints a line of its own, which is the cluster's and no item's.
 edge_unread="UNKNOWN live: Workload Identity on fleet member edge: it is no GKE cluster, so its own cloud's authorizers and token issuer may grant beside the RBAC read here; --rbac-only-member edge says it has none"
 need_cluster() {
   local item="$1"
@@ -246,7 +241,6 @@ hook_config() {
          else {} end)
       + (if $rules != null then {rules: $rules} else {} end)]}]'
 }
-# item_hook adds an item's own webhook configuration to CLUSTER, with hook_config's arguments.
 item_hook() {
   local file="$world/clusters/$1/webhooks.json" config
   config="$(hook_config "${@:2}")"
@@ -400,7 +394,6 @@ become_shared() {
       "deploy/bot-$i with ${way#*=} in ci"
   done
 }
-# pod_change gives legion/WHO a VERB of RIGHT in dispatch, which the fence never credits.
 pod_change() {
   local verb="$1" who="$2" sub="${3:-}" right
   right="pods${sub:+/$sub}"
@@ -836,19 +829,10 @@ planted_problems() {
       if ((who "\t" right) in want) { seen[who "\t" right] = 1; next }
       if (who in planted) {
         split(right, w, " ")
-        if (mode != "lines" && (right in owned || !((who "\t" w[1] " " w[2]) in stem))) print "misread: " $0
+        if (right in owned || !((who "\t" w[1] " " w[2]) in stem)) print "misread: " $0
       } else if (mode == "only") print "unplanted: " $0
     }
     END { for (k in want) if (!(k in seen)) { sub(/\t/, ": ", k); print "missing: FINDING " k } }' "$planted" - <<<"$output"
-}
-want_own_principals() {
-  local entry principal
-  local -A seen=()
-  for entry in "${OWN_FINDINGS[@]}"; do
-    principal="${entry%%$'\t'*}"
-    [ -z "${seen["p$principal"]:-}" ] || fail "$1: two entries of OWN_FINDINGS share the principal $principal"
-    seen["p$principal"]=1
-  done
 }
 want_planted() {
   local problems last first moved
@@ -856,7 +840,7 @@ want_planted() {
   [ -z "$problems" ] || fail "$1: ${problems//$'\n'/; }"
   want_status 1 "$1"
   first="${OWN_FINDINGS[0]%%$'\t'*}" last="${OWN_FINDINGS[-1]}"
-  if [ "$2" != lines ] && [ "$first" != "${last%%$'\t'*}" ]; then
+  if [ "$first" != "${last%%$'\t'*}" ]; then
     moved="${output/$'\n'"FINDING ${last/$'\t'/: }"$'\n'/$'\n'"FINDING $first: ${last#*$'\t'}"$'\n'}"
     [ "$moved" != "$output" ] || fail "$1: the control could not move the line 'FINDING ${last/$'\t'/: }'"
     problems="$(output="$moved" planted_problems "$2")"
@@ -864,13 +848,6 @@ want_planted() {
       fail "$1: the control, the finding of ${last%%$'\t'*} moved onto $first, read as: ${problems:-nothing}"
   fi
   OWN_FINDINGS=()
-}
-new_container_rows() {
-  base_world
-  plant_permissions "$project_res" "serviceAccount:$worker_gsa" "$@"
-  run
-  want_planted "$* held by $worker_gsa, each through a role of its own" lines
-  [ "$(count_prefix 'UNKNOWN ')" -eq 0 ] || fail "$* held by $worker_gsa: an UNKNOWN beside the findings"
 }
 recorded_differ() {
   local last="${output##*$'\n'}" findings unknowns printed_findings printed_unknowns
@@ -898,24 +875,20 @@ want_recorded() {
   differ="$(recorded_differ)"
   [ -z "$differ" ] || fail "$1: $differ"
 }
-# shared audits one world that holds the facts of several items, each on an account, a cluster or a list
-# of its own. PLANT ITEM puts an item's facts in the world and names what the audit prints for them:
-# wants a whole line, wants_start the start of a line, wants_with its start and its end, wants_unread the
-# start of a STEP's UNKNOWN with no PASS of that step, owns the start of further lines, and prints_nothing
-# that the item has no line. An item that names none of them fails. Every FINDING and UNKNOWN line has to
-# be exactly one item's, so no item passes on another's. A check that judges a cluster by another's answer
-# prints the wanted lines where both hold the same fact. So two clusters of one world hold the same fact
-# only where its line prints a value that one of them alone has, or where a third cluster without the fact
-# has to pass in the same audit.
-# shared_args are further flags for the next shared run; fence_shared is shared in the fence's world.
 claims=()
-shared_args=()
 wants() { claims+=("$item"$'\t'line$'\t'"$1"); }
 wants_start() { claims+=("$item"$'\t'start$'\t'"$1"); }
 wants_unread() { claims+=("$item"$'\t'unread$'\t'"UNKNOWN live: $1: $2"); }
 wants_with() { claims+=("$item"$'\t'with$'\t'"$1"$'\x1f'"$2"); }
 owns() { claims+=("$item"$'\t'owns$'\t'"$1"); }
 prints_nothing() { claims+=("$item"$'\t'nothing$'\t'); }
+names_a_line() {
+  local claim
+  for claim in "${claims[@]}"; do
+    [[ "$claim" != "$1"$'\t'* || "$claim" == "$1"$'\t'owns$'\t'* ]] || return 0
+  done
+  return 1
+}
 shared() {
   local want="$1" what="$2" plant="$3" item
   shift 3
@@ -923,10 +896,9 @@ shared() {
   "${shared_world:-base_world}"
   for item in "$@"; do
     "$plant" "$item"
-    [[ $'\n'"$(printf '%s\n' "${claims[@]}")" == *$'\n'"$item"$'\t'* ]] || fail "$what: the item $item names no line, and does not say that it prints none"
+    names_a_line "$item" || fail "$what: the item $item names no line, and does not say that it prints none"
   done
-  "${shared_run:-run}" "${shared_args[@]}"
-  shared_args=()
+  "${shared_run:-run}"
   want_status "$want" "$what ($*)"
   want_recorded "$what ($*)"
   want_claims "$what"
@@ -935,8 +907,6 @@ fence_shared() {
   shared_world=fence_world shared_run=fence_run shared "$@"
   want_fence_credits "$2"
 }
-# holds gives an item's rights, each as in plant_rights, to its own ServiceAccount NAMESPACE/ITEM on
-# CLUSTER; finds then wants that account's finding for each line.
 holds() {
   local cluster="$1" ns="$2" right verb group resource sub gns name
   shift 2
@@ -953,8 +923,6 @@ finds() {
   local line
   for line in "$@"; do wants "FINDING $holder: $line$holder_at"; done
 }
-# item_gsa names an item's own Google service account ITEM@, of PROJECT where one is given, as finds'
-# holder; alone gives that account each PERMISSION on RESOURCE through a role that grants it alone.
 item_gsa() { holder="serviceAccount:$item@${1:-$project}.iam.gserviceaccount.com" holder_at=""; }
 alone() {
   local entry
@@ -1006,14 +974,11 @@ asked() {
   done
   return 1
 }
-# in_slice deals the rows, and the items of each matrix, to the parts of their file in turn.
 in_slice() {
   dealt=$((dealt + 1))
   [ "$slice" = all ] || (((dealt - 1) % ${slice_counts[$part]} == slice - 1))
 }
-# row is one row, or the rows that share a run.
 row() { matrix_row="" && asked "$@" && in_slice; }
-# matrix is row for a row whose items are each judged alone, so another part can run some of them.
 matrix() { matrix_row="$1" && asked "$1"; }
 each() {
   local fn="$1" i=0 each_slots=$((slots < 8 ? slots : 8)) item finished rc failure

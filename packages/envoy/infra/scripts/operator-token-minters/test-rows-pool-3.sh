@@ -70,18 +70,18 @@ fleet_facts() {
       ;;
   esac
 }
-if row bm by bp bz; then
-  shared 2 "a scope, a cluster or a setting that the audit cannot judge" fleet_facts scope second-page not-gke operator-abac operator-standard other-identity
+if row bm by bp; then
+  shared 2 "a scope, a cluster or a setting that the audit cannot judge" fleet_facts scope second-page not-gke operator-abac other-identity
   passed "(bm) a fleet scope, on the listing's first page or its second, reads UNKNOWN"
   passed "(by) a fleet member that is no GKE cluster reads UNKNOWN unless --rbac-only-member names it"
   passed "(bp) legacy ABAC on the operator's cluster, or the identity service on another of the project, reads UNKNOWN"
-  passed "(bz) the operator's cluster on GKE Standard reads UNKNOWN naming the node escape"
 fi
 
-if row bm bp; then
-  shared 2 "a refused scope listing, or a setting of a fleet member" fleet_facts refused-scopes member-abac
+if row bm bp bz; then
+  shared 2 "a refused scope listing, a setting of a fleet member, or the operator's cluster on GKE Standard" fleet_facts refused-scopes operator-standard member-abac
   passed "(bm) a refused scope listing reads UNKNOWN"
   passed "(bp) legacy ABAC on a GKE fleet member reads UNKNOWN"
+  passed "(bz) the operator's cluster on GKE Standard reads UNKNOWN naming the node escape"
 
   base_world
   run

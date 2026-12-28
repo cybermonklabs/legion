@@ -98,62 +98,54 @@ unread_facts() {
   : >"$dir/$shape-$marker"
   wants_unread "$step" "$want"
 }
+unread_row() {
+  shared 2 "an answer that is not the list or object asked for" unread_facts "$@"
+  passed "(cu) an answer read with kubectl -o json that is an error page (garbage), an empty body (empty), {} (object), a List with no item (emptylist) or a List with one of its two kinds alone (halflist) reads UNKNOWN naming it, and its step does not pass: $*"
+}
 if row cu; then
-  shared 2 "an answer that is not the list or object asked for" unread_facts webhooks-garbage crds-garbage policies-garbage roles-garbage
-  passed "(cu) an answer read with kubectl -o json that is an error page reads UNKNOWN naming it, and its step does not pass (webhooks-garbage, crds-garbage, policies-garbage, roles-garbage)"
+  unread_row webhooks-garbage crds-empty roles-object
 fi
 
 if row cu; then
-  shared 2 "an answer that is not the list or object asked for" unread_facts webhooks-empty crds-empty policies-empty roles-empty
-  passed "(cu) an answer read with kubectl -o json that is an empty body reads UNKNOWN naming it, and its step does not pass (webhooks-empty, crds-empty, policies-empty, roles-empty)"
+  unread_row webhooks-empty crds-object roles-garbage
 fi
 
 if row cu; then
-  shared 2 "an answer that is not the list or object asked for" unread_facts webhooks-object crds-object policies-object roles-object
-  passed "(cu) an answer read with kubectl -o json that is {} reads UNKNOWN naming it, and its step does not pass (webhooks-object, crds-object, policies-object, roles-object)"
+  unread_row webhooks-object crds-garbage roles-empty
 fi
 
 if row cu; then
-  shared 2 "an answer that is not the list or object asked for" unread_facts service-garbage allowlists-garbage bindings-garbage reviews-garbage
-  passed "(cu) an answer read with kubectl -o json that is an error page reads UNKNOWN naming it, and its step does not pass (service-garbage, allowlists-garbage, bindings-garbage, reviews-garbage)"
+  unread_row service-garbage allowlists-empty policies-object bindings-garbage reviews-garbage
 fi
 
 if row cu; then
-  shared 2 "an answer that is not the list or object asked for" unread_facts service-empty allowlists-empty bindings-empty serviceaccounts-other-empty
-  passed "(cu) an answer read with kubectl -o json that is an empty body reads UNKNOWN naming it, and its step does not pass (service-empty, allowlists-empty, bindings-empty, serviceaccounts-other-empty)"
+  unread_row service-empty allowlists-object policies-garbage bindings-empty serviceaccounts-other-empty
 fi
 
 if row cu; then
-  shared 2 "an answer that is not the list or object asked for" unread_facts allowlists-object bindings-object reviews-object
-  passed "(cu) an answer read with kubectl -o json that is {} reads UNKNOWN naming it, and its step does not pass (allowlists-object, bindings-object, reviews-object)"
+  unread_row allowlists-garbage policies-empty bindings-object reviews-object
 fi
 
 if row cu; then
-  shared 2 "an answer that is not the list or object asked for" unread_facts roles-emptylist
-  passed "(cu) an answer read with kubectl -o json that is a List with no item reads UNKNOWN naming it, and its step does not pass (roles-emptylist)"
+  unread_row roles-emptylist
 fi
 
 if row cu; then
-  shared 2 "an answer that is not the list or object asked for" unread_facts bindings-halflist roles-halflist
-  passed "(cu) an answer read with kubectl -o json that is a List with one of its two kinds alone reads UNKNOWN naming it, and its step does not pass (bindings-halflist, roles-halflist)"
+  unread_row bindings-halflist roles-halflist
 fi
 
 if row cu; then
-  shared 2 "an answer that is not the list or object asked for" unread_facts serviceaccounts-garbage
-  passed "(cu) an answer read with kubectl -o json that is an error page reads UNKNOWN naming it, and its step does not pass (serviceaccounts-garbage)"
+  unread_row serviceaccounts-garbage
 fi
 
 if row cu; then
-  shared 2 "an answer that is not the list or object asked for" unread_facts serviceaccounts-empty reviews-other-empty
-  passed "(cu) an answer read with kubectl -o json that is an empty body reads UNKNOWN naming it, and its step does not pass (serviceaccounts-empty, reviews-other-empty)"
+  unread_row serviceaccounts-empty reviews-other-empty
 fi
 
 if row cu; then
-  shared 2 "an answer that is not the list or object asked for" unread_facts serviceaccounts-object reviews-other-object
-  passed "(cu) an answer read with kubectl -o json that is {} reads UNKNOWN naming it, and its step does not pass (serviceaccounts-object, reviews-other-object)"
+  unread_row serviceaccounts-object reviews-other-object
 fi
 
 if row cu; then
-  shared 2 "an answer that is not the list or object asked for" unread_facts reviews-empty
-  passed "(cu) an answer read with kubectl -o json that is an empty body reads UNKNOWN naming it, and its step does not pass (reviews-empty)"
+  unread_row reviews-empty
 fi

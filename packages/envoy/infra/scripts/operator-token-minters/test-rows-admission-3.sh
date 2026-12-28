@@ -8,7 +8,6 @@ add_crd() {
   edit "$file" '. + [{spec: {group: $group, scope: $scope, names: {plural: $plural, kind: $kind}}}]' \
     --arg group "$2" --arg scope "$3" --arg plural "$4" --arg kind "$5"
 }
-# add_param_policy adds the item's own admission policy, whose binding names its parameter by PARAM_REF.
 add_param_policy() {
   local dir="$world/clusters/operator-cluster"
   printf '%s.admissionregistration.k8s.io\n' mutatingadmissionpolicies mutatingadmissionpolicybindings mutatingwebhookconfigurations \

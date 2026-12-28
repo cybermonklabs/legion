@@ -2,16 +2,15 @@
 # shellcheck disable=SC2016,SC2154 # the world, its names and its helpers are the test's; each single-quoted $name is a jq variable, not the shell's
 # If this test fails because it is brittle, delete it.
 
-# declares gives the item's own ServiceAccount legion/ITEM, by a binding of its own in NAMESPACE, or
-# cluster-wide where it is empty, a role of RULES in the render, and nothing on the cluster.
 declares() {
-  local kind=ClusterRoleBinding at=""
-  [ -z "$1" ] || kind=RoleBinding at="$1/"
-  edit "$world/render.json" '.items += [
-    {apiVersion: "rbac.authorization.k8s.io/v1", kind: "ClusterRole", metadata: {name: "\($item)-role"}, rules: $rules},
-    {apiVersion: "rbac.authorization.k8s.io/v1", kind: $kind, metadata: ({name: $item} + (if $ns == "" then {} else {namespace: $ns} end)),
-     roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: "ClusterRole", name: "\($item)-role"},
-     subjects: [{kind: "ServiceAccount", name: $item, namespace: "legion"}]}]' --arg item "$item" --arg kind "$kind" --arg ns "$1" --argjson rules "$2"
+  local role_kind="$1" ns="$2" kind=ClusterRoleBinding at=""
+  [ -z "$ns" ] || kind=RoleBinding at="$ns/"
+  edit "$world/render.json" '(if $ns == "" then {} else {namespace: $ns} end) as $in | .items += [
+    {apiVersion: "rbac.authorization.k8s.io/v1", kind: $role_kind, metadata: ({name: "\($item)-role"} + (if $role_kind == "Role" then $in else {} end)), rules: $rules},
+    {apiVersion: "rbac.authorization.k8s.io/v1", kind: $kind, metadata: ({name: $item} + $in),
+     roleRef: {apiGroup: "rbac.authorization.k8s.io", kind: $role_kind, name: "\($item)-role"},
+     subjects: [{kind: "ServiceAccount", name: $item, namespace: "legion"}]}]' \
+    --arg item "$item" --arg role_kind "$role_kind" --arg kind "$kind" --arg ns "$ns" --argjson rules "$3"
   holder="system:serviceaccount:legion:$item" holder_at=", declared by $kind $at$item"
 }
 code_facts() {
@@ -22,7 +21,7 @@ code_facts() {
       owns "UNKNOWN live: "
       ;;
     pod-runner)
-      declares envoy-operator '[{"apiGroups": ["", "apps"], "resources": ["pods", "deployments"], "verbs": ["create"]}]'
+      declares ClusterRole envoy-operator '[{"apiGroups": ["", "apps"], "resources": ["pods", "deployments"], "verbs": ["create"]}]'
       finds "create pods in envoy-operator" "create deployments.apps in envoy-operator"
       ;;
     preview-binding)
@@ -33,35 +32,35 @@ code_facts() {
       wants "FINDING serviceAccount:$ci_gsa: container.secrets.get $from"
       ;;
     names-limited)
-      declares "" '[{"apiGroups": [""], "resources": ["groups"], "verbs": ["impersonate"], "resourceNames": ["system:masters"]},
+      declares ClusterRole "" '[{"apiGroups": [""], "resources": ["groups"], "verbs": ["impersonate"], "resourceNames": ["system:masters"]},
         {"apiGroups": ["rbac.authorization.k8s.io"], "resources": ["clusterroles"], "verbs": ["escalate"], "resourceNames": ["view"]}]'
       finds "impersonate groups system:masters cluster-wide" "escalate clusterroles.rbac.authorization.k8s.io view cluster-wide"
       ;;
     binding-writer)
-      declares envoy-operator '[{"apiGroups": ["rbac.authorization.k8s.io"], "resources": ["clusterroles"], "verbs": ["bind"], "resourceNames": ["cluster-admin"]},
+      declares ClusterRole envoy-operator '[{"apiGroups": ["rbac.authorization.k8s.io"], "resources": ["clusterroles"], "verbs": ["bind"], "resourceNames": ["cluster-admin"]},
         {"apiGroups": ["rbac.authorization.k8s.io"], "resources": ["rolebindings"], "verbs": ["update", "patch"], "resourceNames": ["envoy-operator-runtime"]}]'
       finds "bind clusterroles.rbac.authorization.k8s.io cluster-admin in envoy-operator" \
         "update rolebindings.rbac.authorization.k8s.io envoy-operator-runtime in envoy-operator" \
         "patch rolebindings.rbac.authorization.k8s.io envoy-operator-runtime in envoy-operator"
       ;;
     db-binder)
-      declares example-db '[{"apiGroups": ["rbac.authorization.k8s.io"], "resources": ["clusterroles"], "verbs": ["bind"]}]'
+      declares ClusterRole example-db '[{"apiGroups": ["rbac.authorization.k8s.io"], "resources": ["clusterroles"], "verbs": ["bind"]}]'
       finds "bind clusterroles.rbac.authorization.k8s.io in example-db"
       ;;
     db-binder-named)
-      declares example-db '[{"apiGroups": ["rbac.authorization.k8s.io"], "resources": ["clusterroles"], "verbs": ["bind"], "resourceNames": ["secret-reader"]}]'
+      declares ClusterRole example-db '[{"apiGroups": ["rbac.authorization.k8s.io"], "resources": ["clusterroles"], "verbs": ["bind"], "resourceNames": ["secret-reader"]}]'
       finds "bind clusterroles.rbac.authorization.k8s.io secret-reader in example-db"
       ;;
     webhook-updater)
-      declares "" '[{"apiGroups": ["admissionregistration.k8s.io"], "resources": ["mutatingwebhookconfigurations"], "verbs": ["update"], "resourceNames": ["existing-webhook"]}]'
+      declares ClusterRole "" '[{"apiGroups": ["admissionregistration.k8s.io"], "resources": ["mutatingwebhookconfigurations"], "verbs": ["update"], "resourceNames": ["existing-webhook"]}]'
       finds "update mutatingwebhookconfigurations.admissionregistration.k8s.io existing-webhook cluster-wide"
       ;;
     broker-patcher)
-      declares secrets-broker '[{"apiGroups": ["apps"], "resources": ["deployments"], "verbs": ["patch"], "resourceNames": ["secrets-broker"]}]'
+      declares Role secrets-broker '[{"apiGroups": ["apps"], "resources": ["deployments"], "verbs": ["patch"], "resourceNames": ["secrets-broker"]}]'
       finds "patch deployments.apps secrets-broker in secrets-broker"
       ;;
     wide-writer)
-      declares "" '[{"apiGroups": [""], "resources": ["namespaces"], "verbs": ["create"]},
+      declares ClusterRole "" '[{"apiGroups": [""], "resources": ["namespaces"], "verbs": ["create"]},
         {"apiGroups": ["admissionregistration.k8s.io"], "resources": ["mutatingwebhookconfigurations"], "verbs": ["create"]},
         {"apiGroups": ["certificates.k8s.io"], "resources": ["certificatesigningrequests"], "verbs": ["create"]},
         {"apiGroups": ["certificates.k8s.io"], "resources": ["certificatesigningrequests/approval"], "verbs": ["patch"]},
@@ -97,7 +96,7 @@ if row p ap be bw ca; then
   passed "(ap) a render's rule limited by resourceNames on impersonate or escalate is a finding naming the names"
   passed "(be) a render's rule limited by resourceNames on bind, or on update or patch of a binding, is a finding naming the names"
   passed "(be) a render's bind of clusterroles in a namespace outside the guarded ones, outright or by name, is a finding naming that namespace"
-  passed "(bw) a render's rule limited by resourceNames on any asked right, a webhook configuration's update and a Deployment's patch included, is a finding naming the names"
+  passed "(bw) a render's rule limited by resourceNames on any asked right, a webhook configuration's update in a ClusterRole and a Deployment's patch in a Role included, is a finding naming the names"
   passed "(ca) a render's guard right, admission right and certificate chain are each a finding, the chain as one"
 fi
 

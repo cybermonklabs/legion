@@ -47,8 +47,13 @@ webhook_facts() {
       holds operator-cluster apps "patch|apps|deployments||$1|"
       if [[ $1 == *namespaced* ]]; then prints_nothing; else finds "patch deployments.apps in $1, $backs $1/pods.example.com"; fi
       ;;
-    url)
-      item_hook operator-cluster "" '{"url": "https://hooks.example.com/mutate"}'
+    url | url-other)
+      local cluster=operator-cluster
+      if [ "$1" = url-other ]; then
+        need_cluster other-cluster
+        cluster=other-cluster step="UNKNOWN live: Workload Identity on $project/us-east1/other-cluster:"
+      fi
+      item_hook "$cluster" "" '{"url": "https://hooks.example.com/mutate"}'
       wants "$step $hook can match a guarded namespace or a cluster-scoped object and calls https://hooks.example.com/mutate, outside the cluster, whose holders this check cannot read"
       ;;
     external-name | no-selector | unreadable)
@@ -96,6 +101,6 @@ if row ce; then
 fi
 
 if row ce; then
-  shared 2 "webhook configurations that cannot be read" webhook_facts refused refused-discovery
-  passed "(ce) a refused list of webhook configurations and a cluster-scoped discovery that cannot be read whole read UNKNOWN"
+  shared 2 "webhook configurations that cannot be read, or name a URL alone" webhook_facts refused refused-discovery url-other
+  passed "(ce) a refused list of webhook configurations and a cluster-scoped discovery that cannot be read whole read UNKNOWN, and so does a URL webhook on another cluster, where no webhook calls a Service"
 fi

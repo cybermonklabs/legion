@@ -5,11 +5,11 @@
 member_facts() {
   local pair right on=" on cluster example-grade/us-east1/grade-cluster"
   case "$1" in
-    cluster-admin)
+    cluster-admin | cluster-admin-of-pairs)
       need_cluster grade-cluster
       cluster_admin grade-cluster "$(user_subject "$grade_ci")"
       wants "FINDING serviceAccount:$grade_ci: create namespaces cluster-wide$on"
-      if [ "${#shared_args[@]}" -gt 0 ]; then
+      if [ "$1" = cluster-admin-of-pairs ]; then
         for pair in envoy-operator/envoy-operator "$route_pair"; do
           for right in "create serviceaccounts" "create pods"; do
             wants "FINDING serviceAccount:$grade_ci: $right in ${pair%%/*}, guarding $pair$on"
@@ -44,9 +44,9 @@ if row s x; then
   passed "(x) a ServiceAccount that may create pods, and nothing else, in the operator's namespace on a fleet member exits 1 naming the pair"
 fi
 
+route_pair_run() { run --guarded "$route_pair"; }
 if row w y; then
-  shared_args=(--guarded "$route_pair")
-  shared 1 "a holder on a fleet member, two guarded pairs" member_facts cluster-admin route-pods
+  shared_run=route_pair_run shared 1 "a holder on a fleet member, two guarded pairs" member_facts cluster-admin-of-pairs route-pods
   passed "(w) grade-ci bound to cluster-admin on a fleet member is reported for both guarded pairs"
   passed "(y) a ServiceAccount that may create pods, and nothing else, in the route password reader's namespace on a fleet member exits 1 naming that pair"
 fi

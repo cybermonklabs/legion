@@ -5,6 +5,7 @@
 right_facts() {
   local controller="system:serviceaccount:kube-system:generic-garbage-collector" planted
   local via="so it can become $controller, which can create serviceaccounts/token envoy-operator in envoy-operator"
+  local other_via="so it can become system:serviceaccount:kube-system:namespace-controller, which can create namespaces cluster-wide"
   local discovered="$world/clusters/operator-cluster/api-resources"
   local -A seed=([pods]="create||pods||kube-system|=create pods" [deployment]="patch|apps|deployments||kube-system|gc-controller=patch deployments.apps gc-controller"
     [exec]="create||pods|exec|kube-system|gc-controller-0=create pods/exec gc-controller-0"
@@ -40,27 +41,31 @@ right_facts() {
       holds operator-cluster legion "get||configmaps||legion|" "escalate|rbac.authorization.k8s.io|clusterroles|||$planted"
       finds "escalate clusterroles.rbac.authorization.k8s.io $planted cluster-wide"
       ;;
-    pods | deployment | exec | ephemeral)
+    pods | exec | ephemeral)
       grep -q generic-garbage-collector "$world/clusters/operator-cluster/grants.json" ||
         subject_grant operator-cluster "$(sa_subject kube-system generic-garbage-collector)" create "" serviceaccounts token envoy-operator envoy-operator
       holds operator-cluster legion "${seed[$1]%%=*}"
       finds "${seed[$1]#*=} in kube-system, $via"
       ;;
     other-pods)
-      holds other-cluster ci "create||pods||kube-system|"
-      finds "create pods in kube-system, so it can become system:serviceaccount:kube-system:namespace-controller, which can create namespaces cluster-wide"
+      holds grade-cluster ci "${seed[pods]%%=*}"
+      finds "${seed[pods]#*=} in kube-system, $other_via"
+      ;;
+    deployment)
+      holds edge-cluster apps "${seed[$1]%%=*}"
+      finds "${seed[$1]#*=} in kube-system, $other_via"
       ;;
   esac
 }
 if row aj ak ao ar; then
-  shared 1 "a right of its holder's own" right_facts role anonymous sandbox-create sandbox-update workload-create group user pods deployment exec ephemeral other-pods
+  shared 1 "a right of its holder's own" right_facts role anonymous sandbox-create sandbox-update workload-create group user pods exec ephemeral other-pods deployment
   passed "(aj) the Group system:unauthenticated bound to create namespaces on another cluster is a finding"
   passed "(ak) create on a custom resource in a guarded namespace is a finding"
   passed "(ak) update on a custom resource, and create on one whose group ends in k8s.io but is not Kubernetes' own, are findings (P3-6)"
   passed "(ao) a ServiceAccount that may impersonate the group system:masters, impersonate a named user bound to cluster-admin, or escalate a named clusterrole bound to it, each by name, exits 1 naming the name"
   passed "(ar) a kube-system ServiceAccount that may mint the operator's token is no finding, but who may create pods in kube-system is one, naming the chain (rv6)"
-  passed "(ar) on another cluster, who may create pods in kube-system becomes its namespace controller and is a finding"
-  passed "(ar) a right limited by name in the seed's namespace (patch of one Deployment, exec or an ephemeral container of one pod) is a finding naming the chain (N3)"
+  passed "(ar) on a fleet member where nothing else is found, who may create pods in kube-system becomes its namespace controller and is a finding"
+  passed "(ar) a right limited by name in the seed's namespace (exec or an ephemeral container of one pod, and patch of one Deployment on a fleet member where nothing else is found) is a finding naming the chain (N3)"
 fi
 
 if row ak; then

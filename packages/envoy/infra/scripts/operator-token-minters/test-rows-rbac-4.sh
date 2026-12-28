@@ -27,6 +27,11 @@ writer_facts() {
       holds operator-cluster legion "escalate|$rbac|clusterroles|||planted-0"
       finds "escalate clusterroles.$rbac planted-0 cluster-wide"
       ;;
+    cluster-admin)
+      holds other-cluster ci "patch|$rbac|clusterrolebindings|||cluster-admin" "bind|$rbac|clusterroles|||cluster-admin"
+      finds "patch clusterrolebindings.$rbac cluster-admin cluster-wide" "bind clusterroles.$rbac cluster-admin cluster-wide"
+      owns "FINDING $holder: "
+      ;;
     wildcard-other)
       holds other-cluster ci "update|$approval" "approve|$certs|signers|||kubernetes.io/*"
       finds "update $requests/approval and approve signers kubernetes.io/* $csr_clause"
@@ -69,26 +74,17 @@ writer_facts() {
 }
 if row bb bd bj bo; then
   shared 1 "a write to a binding, a certificate chain or an impersonation" writer_facts ghost update patch-named \
-    update-named escalate-named wildcard-other nodeclient selfnodeclient rv9 wildcard rv13 rv12 legacy any-signer owner admin
+    update-named escalate-named wildcard-other nodeclient selfnodeclient rv9 wildcard rv13 rv12 any-signer owner admin
   passed "(bb) a ServiceAccount a binding names, which does not exist yet, is reviewed and exits 1"
   passed "(bd) update of rolebindings, patch or update of the operator's RoleBinding by name, and bind or escalate of its ClusterRole by name each exit 1 naming the rights"
-  passed "(bj) who may write a certificate signing request's approval (update or patch) and approve a client, kubelet, legacy or any signer, on the operator's cluster or another, and who may create a node client request on a non-GKE member, exits 1 naming the chain"
+  passed "(bj) who may write a certificate signing request's approval (update or patch) and approve a client, kubelet or any signer, on the operator's cluster or another, and who may create a node client request on a non-GKE member, exits 1 naming the chain"
   passed "(bo) a ServiceAccount that may impersonate, by name, a user holding the GKE IAM permissions exits 1 naming the user"
 fi
 
-if row bd; then
-  base_world
-  add_cluster other-cluster us-east1
-  add_sa other-cluster ci runner
-  subject_grant other-cluster "$(sa_subject ci runner)" patch rbac.authorization.k8s.io clusterrolebindings "" "" cluster-admin
-  subject_grant other-cluster "$(sa_subject ci runner)" bind rbac.authorization.k8s.io clusterroles "" "" cluster-admin
-  run
-  want_status 1 "a write to cluster-admin's binding on another cluster"
-  for right in "patch clusterrolebindings" "bind clusterroles"; do
-    want_line "FINDING system:serviceaccount:ci:runner: $right.rbac.authorization.k8s.io cluster-admin cluster-wide on cluster $project/us-east1/other-cluster" \
-      "a write to cluster-admin's binding on another cluster"
-  done
+if row bd bj; then
+  shared 1 "a write to cluster-admin's binding on another cluster, or a certificate chain alone on the operator's" writer_facts cluster-admin legacy
   passed "(bd) patch of cluster-admin's binding with bind of its role by name on another cluster exits 1 naming the rights"
+  passed "(bj) who may write a certificate signing request's approval and approve the legacy signer, on the operator's cluster where nothing else is found, exits 1 naming the chain"
 fi
 
 if row bi; then

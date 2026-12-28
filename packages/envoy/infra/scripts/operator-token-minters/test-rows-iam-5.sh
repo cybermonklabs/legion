@@ -5,13 +5,6 @@
 uid_lines_with() {
   awk -v m="$1" -v t="${2:-}" '/^(FINDING|UNKNOWN|ALLOWANCE) / && index($0, m) > 0 && (t == "" || index($0, t) > 0)' <<<"$output"
 }
-uid_naming() {
-  local what="$1" member="$2" got
-  shift 2
-  got="$(grep -F -- "$member" <<<"$output" || true)"
-  [ "$(LC_ALL=C sort <<<"$got")" = "$(printf '%s\n' "$@" | LC_ALL=C sort)" ] ||
-    fail "$what: the lines naming $member are not the ones wanted, but: ${got//$'\n'/ | }"
-}
 uid_parity() {
   local what="$1" kind="$2" a="$3" b="$4" text="${5:-}" line n=0
   while IFS= read -r line; do
@@ -104,7 +97,7 @@ uid_pool_world() {
   owns "UNKNOWN live: Workload Identity: the fleet of project example-pool: "
   uid_workload "$uid_np"
 }
-uid_pool_run() { run --pool-project example-pool "$@"; }
+uid_pool_run() { run --pool-project example-pool; }
 uid_pool_facts() {
   local member runner uid line
   case "$1" in
