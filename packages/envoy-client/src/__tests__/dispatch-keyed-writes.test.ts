@@ -204,16 +204,21 @@ afterEach(() => {
 describe("DispatchClient's unkeyed read-only POST", () => {
   const input = { returned: ["DSP-1"], starting: [] };
 
-  async function rankFailure(answer: Answer, signal?: AbortSignal): Promise<Error> {
-    const { fetchImpl, sent } = scripted([answer]);
+  async function rankFailure(
+    answer: Answer,
+    signal?: AbortSignal,
+    ...repeated: Answer[]
+  ): Promise<Error> {
+    const answers = [answer, ...repeated];
+    const { fetchImpl, sent } = scripted(answers);
     const { retry, pauses } = pacing();
     const error = await failure(client(fetchImpl, retry, signal).deliveryRank("DSP", input));
 
-    expect(sent.map((request) => `${request.method} ${request.url}`)).toEqual([
-      "POST http://dispatch.test/api/v1/projects/DSP/delivery-rank",
-    ]);
-    expect(sent.map((request) => request.body)).toEqual([JSON.stringify(input)]);
-    expect(sent[0]?.headers).not.toHaveProperty("Idempotency-Key");
+    expect(sent.map((request) => `${request.method} ${request.url}`)).toEqual(
+      answers.map(() => "POST http://dispatch.test/api/v1/projects/DSP/delivery-rank")
+    );
+    expect(sent.map((request) => request.body)).toEqual(answers.map(() => JSON.stringify(input)));
+    for (const request of sent) expect(request.headers).not.toHaveProperty("Idempotency-Key");
     expect(pauses).toEqual([]);
     expect(error).not.toBeInstanceOf(DispatchWriteUnsettledError);
     expect(error.message).not.toMatch(/write|committed|check whether|taken effect/i);
@@ -239,8 +244,8 @@ describe("DispatchClient's unkeyed read-only POST", () => {
     });
   });
 
-  test("a transport reset stays the read's unreachable error", async () => {
-    const error = await rankFailure(reset());
+  test("a transport reset of both requests stays the read's unreachable error", async () => {
+    const error = await rankFailure(reset(), undefined, reset());
     expect(error).toBeInstanceOf(DispatchUnreachableError);
   });
 
@@ -277,19 +282,21 @@ describe("DispatchClient's unkeyed read-only POST", () => {
     expect(error).toBe(reason);
   });
 
-  test.each([200, 408, 503])("an interrupted %d body stays a read failure", async (status) => {
+  test.each([200, 408, 503])("two interrupted %d bodies stay a read failure", async (status) => {
+    const interrupted = (reason: Error) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(stream) {
+            stream.enqueue(new TextEncoder().encode('{"project":"DSP",'));
+          },
+          pull(stream) {
+            stream.error(reason);
+          },
+        }),
+        { status, headers: { "Content-Type": "application/json" } }
+      );
     const reason = reset();
-    const body = new ReadableStream<Uint8Array>({
-      start(stream) {
-        stream.enqueue(new TextEncoder().encode('{"project":"DSP",'));
-      },
-      pull(stream) {
-        stream.error(reason);
-      },
-    });
-    const error = await rankFailure(
-      new Response(body, { status, headers: { "Content-Type": "application/json" } })
-    );
+    const error = await rankFailure(interrupted(reset()), undefined, interrupted(reason));
     expect(error).toBe(reason);
   });
 
@@ -1274,9 +1281,8 @@ describe("DispatchClient's writes", () => {
     ]);
     expect((await follow(cancelled.fetchImpl, controller.signal)).name).toBe("AbortError");
 
-    const read = await failure(
-      client(scripted([new TypeError("fetch failed")]).fetchImpl, pacing().retry).getAsk("ask-1")
-    );
+    const unread = scripted([new TypeError("fetch failed"), new TypeError("fetch failed")]);
+    const read = await failure(client(unread.fetchImpl, pacing().retry).getAsk("ask-1"));
     expect(read).toBeInstanceOf(DispatchUnreachableError);
   });
 
