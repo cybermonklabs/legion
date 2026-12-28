@@ -172,6 +172,8 @@ func sessionConsumersOn(client *Client, inactiveThreshold time.Duration, logger 
 
 func (s *SessionConsumers) Close() { s.client.Close() }
 
+func (s *SessionConsumers) Connected() bool { return s.client.Connected() }
+
 func (s *SessionConsumers) SetCreateFault(fault func(consumer string) error) {
 	s.pendingMu.Lock()
 	defer s.pendingMu.Unlock()
