@@ -1,3 +1,0 @@
-package graphstore
-
-func Write() {}

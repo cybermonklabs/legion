@@ -76,6 +76,52 @@ func TestSearchRecordPredicateUsesTheSuppliedViewer(t *testing.T) {
 	}
 }
 
+// TestAListCoversTheProjectsOnlyIfItHoldsEachOfThem holds the answer that shows a full member the rows marked for every
+// project.
+func TestAListCoversTheProjectsOnlyIfItHoldsEachOfThem(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	lists := []struct {
+		name string
+		list any
+		want bool
+	}{
+		{"a null list", nil, false},
+		{"an empty list", "{}", false},
+		{"a null alone", "{NULL}", false},
+		{"an unknown key alone", "{GONE}", false},
+		{"one project missing", "{ALPHA}", false},
+		{"one project missing beside a null", "{ALPHA,NULL}", false},
+		{"one project missing beside an unknown key", "{ALPHA,GONE}", false},
+		{"one project missing and the other twice", "{ALPHA,ALPHA}", false},
+		{"every project", "{ALPHA,BETA}", true},
+		{"every project beside a null", "{ALPHA,NULL,BETA}", true},
+		{"every project beside an unknown key", "{BETA,GONE,ALPHA}", true},
+		{"every project twice", "{ALPHA,BETA,BETA,ALPHA}", true},
+	}
+	covers := func(list any) bool {
+		t.Helper()
+		var all bool
+		if err := database.Pool.QueryRow(t.Context(), `select public.dispatch_projects_cover_all($1::text::text[])`, list).Scan(&all); err != nil {
+			t.Fatal(err)
+		}
+		return all
+	}
+	for _, row := range lists {
+		if !covers(row.list) {
+			t.Errorf("with no project at all, %s does not cover every project", row.name)
+		}
+	}
+	for _, project := range []string{"ALPHA", "BETA"} {
+		plant(t, database, "projects", map[string]any{"key": project})
+	}
+	for _, row := range lists {
+		if got := covers(row.list); got != row.want {
+			t.Errorf("%s covers every project: %t, want %t", row.name, got, row.want)
+		}
+	}
+}
+
 func TestAnonymousSearchPredicatesNeedNoOwnerFunctionPrivileges(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -285,6 +331,10 @@ func TestSearchRequestFunctionsKeepTheirAuditedParallelProperties(t *testing.T) 
 		{"public.dispatch_title_writer_keys(jsonb,text,text,boolean,text,text,text)", "s"},
 		{"public.dispatch_session_reader_person(text,timestamptz,boolean)", "s"},
 		{"public.user_threads_login(text)", "u"},
+		{"public.dispatch_session_visible(text,jsonb)", "u"},
+		{"public.dispatch_session_content_visible(text,jsonb)", "u"},
+		{"public.session_clause_visible(text,jsonb,boolean)", "u"},
+		{"public.session_content_visible(text,jsonb)", "u"},
 		{"public.dispatch_search_coverage_facts()", "u"},
 		{"public.dispatch_search_items(text,text,tsquery,text[],text[],text,text,timestamptz,timestamptz,text,integer,tid[],text[],jsonb)", "u"},
 		{"public.dispatch_search_items_terms(tid[],text,jsonb)", "s"},

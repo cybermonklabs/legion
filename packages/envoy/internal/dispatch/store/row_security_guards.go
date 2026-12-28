@@ -190,7 +190,6 @@ $$;
 revoke all on function public.comments_watermark() from public;
 `, l.semanticChange("comments"))
 		for _, signature := range []string{
-			"comment_list_mark_scope(uuid[])",
 			"comment_list_mark_below(uuid[])",
 			"comment_list_mark_document(uuid,text)",
 			"comments_scope_marks()",

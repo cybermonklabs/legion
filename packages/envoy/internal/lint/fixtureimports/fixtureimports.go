@@ -2,12 +2,10 @@ package fixtureimports
 
 import (
 	"go/token"
-	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/fixtureimports/fixtures"
 	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
@@ -18,21 +16,19 @@ var Analyzer = newAnalyzer(issuecolumns.Writers)
 const serverPackage = report.ModulePath + "/cmd/dispatch"
 
 // Fixtures is how many writers of issuecolumns.Writers the rule holds to the exemption: the
-// delivery history fixture, the command bar evaluation seed, the two corpus fixtures and the rows
-// of the owner function proofs.
-const Fixtures = 5
+// delivery history fixture, the command bar evaluation seed and the two corpus fixtures.
+const Fixtures = 4
 
 func newAnalyzer(writers []issuecolumns.Writer) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name:     "fixtureimports",
-		Doc:      "reports ordinary-source imports of registered shared test fixtures, and, in the pass of cmd/dispatch, imports of writers that issuecolumns.Writers exempts as imported by no package of the server",
+		Doc:      "reports, in the pass of cmd/dispatch, each import by a non-test file of the server program of the package of a writer that issuecolumns.Writers exempts as imported by no package of the server",
 		Requires: []*analysis.Analyzer{program.Analyzer},
 		Run:      func(pass *analysis.Pass) (any, error) { return nil, run(pass, writers) },
 	}
 }
 
 func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
-	judgeSharedImports(pass)
 	result := pass.ResultOf[program.Analyzer].(*program.Result)
 	if !result.Root || pass.Pkg.Path() != serverPackage {
 		return nil
@@ -80,21 +76,4 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 		}
 	}
 	return nil
-}
-
-func judgeSharedImports(pass *analysis.Pass) {
-	for _, file := range pass.Files {
-		if strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
-			continue
-		}
-		if _, ok := report.SiteOf(pass, file.Package); !ok {
-			continue
-		}
-		for _, imported := range file.Imports {
-			path, err := strconv.Unquote(imported.Path.Value)
-			if err == nil && fixtures.TestOnly(path) {
-				report.Reportf(pass, imported.Pos(), "a non-test file imports the shared test fixture %s: only _test.go files may import a package exempt from production writer rules", path)
-			}
-		}
-	}
 }

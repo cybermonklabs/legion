@@ -91,14 +91,13 @@ go test -timeout 20m ./...
 go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
-go run ./cmd/dispatch-modules lint
+bazel test //packages/envoy/checks/subject-order:subject_order_test
 bash scripts/code-rules-vet.sh
 ```
 
 Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
-`go run ./cmd/dispatch-modules lint` checks the separate module-order rules.
-It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release.
-Pass `--exact` after changing inputs that can affect the output of `write`.
+`checks/subject-order/depguard.yml` holds the order of Dispatch's subjects, the wire families' imports, lib's, and the independent evaluation's, which golangci-lint's depguard checks over every tree of Dispatch's code, generated files included.
+CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
@@ -557,6 +556,9 @@ A public project, a role or a topic of no project, a GitHub topic and the token'
 The shared bearer, an identity token and open loopback present no broker token, are service credentials, and are not held.
 
 The topology provisioner creates `envoy_private_projects` (`bus.PrivateProjectsBucket`), and Dispatch keeps one key per private project in it beside the completion marker `synced` (`bus.PrivateProjectsSyncedKey`), which it writes after its other writes land.
+The marker's value is the time of that write, and the word `restricted` after it while Dispatch may hide anything from anybody: a private project, or a limited person with every project public.
+Dispatch writes the marker again when that changes, within the same 5 seconds as a project's key.
+The listener asks the marker about two events only, a `check.state_changed` without `result_sources` and a `role.undelivered` without `event_projects`: it passes them whole while no project is private and the marker has no such word.
 The listener reads the bucket once before `/v1` serves and then every 2 seconds, and lists its keys again only when the stream moved.
 Before its first synced listing, a listener treats a missing or unsynced bucket as absent: it reads no project as private, reports `envoy_private_projects_absent 1` and logs `listener finds no synced list of private projects` at WARN once on each change into that state.
 Before Dispatch writes a complete list there is no list to enforce, so exposure equals what the listener allowed before.

@@ -638,7 +638,7 @@ func TestASettleOfAHolderThatLostItsLeaseStoresNothing(t *testing.T) {
 			wantK1("after B's settle", row.endState, row.endReason)
 
 			after := lastEventID(t, rig.database)
-			serial, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue)
+			serial, _, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -649,7 +649,7 @@ func TestASettleOfAHolderThatLostItsLeaseStoresNothing(t *testing.T) {
 			if events := checkStateEventsAfter(t, rig.database, after); len(events) != 0 {
 				t.Fatalf("A's refused settle published %v, want nothing", eventLines(events))
 			}
-			if now, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || now != serial {
+			if now, _, err := checkStatesSerial(ctx, rig.database.Pool, rig.issue); err != nil || now != serial {
 				t.Fatalf("A's refused settle left the serial at %d (%v), want %d", now, err, serial)
 			}
 			wantK1("at the end", row.endState, row.endReason)

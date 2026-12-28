@@ -165,7 +165,11 @@ func postRecipientTable(post listenerwire.DispatchPost) (string, error) {
 }
 
 func (s *server) postRecipientAccess(ctx context.Context, post listenerwire.DispatchPost, sessionID string) (bool, error) {
-	q := s.deps.System.Pool
+	system := s.deps.System
+	if system == nil || system.Pool == nil {
+		return false, errors.New("recipient authorization requires a system store")
+	}
+	q := system.Pool
 	required, err := access.RecipientAccessRequired(ctx, q)
 	if err != nil || !required {
 		return !required && err == nil, err

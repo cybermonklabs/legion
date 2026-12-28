@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -17,6 +19,7 @@ const (
 	roleHiddenProject = "HIDDEN"
 	roleHiddenWord    = "undercroft"
 	roleReader        = "reader@example.com"
+	roleHiddenSession = roleHiddenWord + "-session"
 )
 
 type roleStates struct {
@@ -36,6 +39,9 @@ func newRoleStates(t *testing.T, builds *twoBuilds) *roleStates {
 	fill := func(project, name string) *rolloutSide {
 		side := &rolloutSide{builds: builds, process: previous, ids: map[string]string{}, named: map[string]string{}}
 		for _, request := range writesOfEachKind(t, name) {
+			if request.path == "/api/v1/priorities" {
+				continue // A priority belongs to no project, so everybody reads its name.
+			}
 			request.path = strings.ReplaceAll(request.path, "/"+rolloutProject+"/", "/"+project+"/")
 			request.body = strings.ReplaceAll(request.body, `"`+rolloutProject+`"`, `"`+project+`"`)
 			side.send(t, request)
@@ -43,6 +49,13 @@ func newRoleStates(t *testing.T, builds *twoBuilds) *roleStates {
 		return side
 	}
 	states.shown, states.hidden = fill(rolloutProject, "shown"), fill(roleHiddenProject, roleHiddenWord)
+	states.hidden.send(t, rolloutRequest{method: http.MethodPost, path: "/api/v1/issues/{issue}/comments", asSession: true, status: http.StatusCreated,
+		body: `{"body":"Written by a session.","actor":{"kind":"session","id":"` + roleHiddenSession + `"}}`})
+	// The build stores such a record for a search under a session's own credential, which this test can't issue.
+	migrateSQL(t, builds.database, `insert into search_records (id, searched_at, source, caller_kind, caller_id, client, words, words_cut, filters, keywords_only,
+			page_limit, page_offset, total, broadened, shape, result_kinds, result_ids, steps, total_us, status, http_status, pipeline_version)
+		values (gen_random_uuid(), now(), '/api/v2/search-results', 'session', '`+roleHiddenSession+`', 'a session', 'lighthouse', false, '{}', true,
+			20, 0, 0, false, '', '{}', '{}', '[]', 1, 'ok', 200, '')`)
 	if signedIn := previous.send(t, http.MethodGet, "/api/v1/projects", "", asUser(roleReader)); signedIn.status != http.StatusOK {
 		t.Fatalf("sign %s in: %s", roleReader, signedIn)
 	}
@@ -55,6 +68,7 @@ func newRoleStates(t *testing.T, builds *twoBuilds) *roleStates {
 		"/api/v1/artifacts/{document}/text", "/api/v1/projects/" + roleHiddenProject + "/artifacts", "/api/v1/events/log",
 		"/api/v1/search?" + url.Values{"q": {"lighthouse"}}.Encode(),
 		"/api/v1/references?" + url.Values{"to": {"dispatch://" + states.hidden.ids["child"]}}.Encode(),
+		"/api/v2/search-records?" + url.Values{"from": {time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)}, "to": {time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}}.Encode(),
 	} {
 		states.reads = append(states.reads, states.hidden.fill(path))
 	}
@@ -88,13 +102,20 @@ func (s *roleStates) comments(t *testing.T, p *dispatchProcess) func() {
 	}
 }
 
-// showsHidden answers each read that shows login a text of the hidden project. A word that the request sent does not count.
+var roleEventType = regexp.MustCompile(`"type":"[a-z_]+\.[a-z_]+"`)
+
+// showsHidden answers each read that shows login a text of the hidden project, with that text and, for an event, its type.
 func (s *roleStates) showsHidden(t *testing.T, login string) []string {
 	t.Helper()
 	var shows []string
 	for _, path := range s.reads {
-		if answer := s.builds.previous().send(t, http.MethodGet, path, "", asUser(login)); strings.Contains(string(answer.body), roleHiddenWord) {
-			shows = append(shows, path)
+		body := string(s.builds.previous().send(t, http.MethodGet, path, "", asUser(login)).body)
+		if at := strings.Index(body, roleHiddenWord); at >= 0 {
+			from := max(0, at-300)
+			if types := roleEventType.FindAllStringIndex(body[:at], -1); len(types) > 0 {
+				from = min(from, types[len(types)-1][0])
+			}
+			shows = append(shows, fmt.Sprintf("%s: …%s…", path, body[from:min(len(body), at+100)]))
 		}
 	}
 	return shows
@@ -186,8 +207,8 @@ func TestTheEarlierBuildShowsNothingHiddenOnThisReleasesSchema(t *testing.T) {
 			"(build_step = 1 or (select count(*) = 1 and bool_and(turned_on_at is null) from public.row_security_switch))",
 			"while the policies are switched on, the " + builds.previousName() + " writes as"},
 		{"a step that the function does not know gets the owner's role", "when build_step = 1 then 'none'", "when build_step <> 2 then 'none'", "while nothing is hidden, a call with step 3 answers none"},
-		{"only private projects count", "and not exists (select from public.people where member_kind = 'restricted')", "", "while a person is limited, the " + builds.previousName() + " writes as"},
-		{"private projects do not count", "and not exists (select from public.projects where visibility = 'private')", "", "while a project is private, the " + builds.previousName() + " shows a hidden row"},
+		{"only private projects count", "and not exists (select from public.people where member_kind is distinct from 'full')", "", "while a person is limited, the " + builds.previousName() + " writes as"},
+		{"private projects do not count", "and not exists (select from public.projects where visibility is distinct from 'public')", "", "while a project is private, the " + builds.previousName() + " shows a hidden row"},
 	} {
 		t.Run("control: "+control.name, func(t *testing.T) {
 			states.nameRole(t, changedRoleFunction(t, control.from, control.to))
@@ -198,6 +219,17 @@ func TestTheEarlierBuildShowsNothingHiddenOnThisReleasesSchema(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("control: the function that the earlier build asks for a session answers by this build's rule", func(t *testing.T) {
+		states.nameRole(t, roleFunction(t))
+		migrateSQL(t, builds.database, `create or replace function public.session_clause_visible(session_id text, viewer jsonb, filled boolean) returns boolean
+			language sql stable security definer set search_path = pg_catalog, public, pg_temp as 'select public.dispatch_session_visible($1, $2)'`)
+		private := slices.DeleteFunc(hidingStates(), func(state hidingState) bool { return state.what != "a project is private" })
+		want := "while a project is private, the " + builds.previousName() + " shows a hidden row at GET /api/v2/search-records"
+		if faults := states.faults(t, private...); len(faults) != 1 || !strings.HasPrefix(faults[0], want) {
+			t.Errorf("the states answer %q, want one line that begins with %q", faults, want)
+		}
+	})
 
 	states.nameRole(t, `create or replace function public.dispatch_role_for_build(build_step integer) returns text
 		language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$ select null::text $$`)

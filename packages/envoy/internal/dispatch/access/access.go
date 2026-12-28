@@ -305,7 +305,7 @@ func PersonClause(loginExpr, viewerParam string) string {
 // protect transcripts, not identity.
 func SessionClause(sessionExpr, viewerParam string) string {
 	return clause("SessionClause", fmt.Sprintf(`(%[3]s or (%[4]s and not %[5]s)
-		or public.session_clause_visible((%[1]s), %[2]s::jsonb, true))`,
+		or public.dispatch_session_visible((%[1]s), %[2]s::jsonb))`,
 		sessionExpr, viewerParam, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"),
 		ViewerFlag(viewerParam, "private")))
 }
@@ -318,7 +318,7 @@ const RosterSessionsSQL = Marker + "SessionClause */ " + `
 	where coalesce(($2::jsonb->>'all')::boolean, false)
 		or (coalesce(($2::jsonb->>'open')::boolean, false)
 			and not coalesce(($2::jsonb->>'private')::boolean, false))
-		or public.session_clause_visible(listed.id, $2::jsonb, true)`
+		or public.dispatch_session_visible(listed.id, $2::jsonb)`
 
 func sessionClauseFunctionBody() string {
 	return `select coalesce((
@@ -330,20 +330,20 @@ func sessionClauseFunctionBody() string {
 	), coalesce(($2->>'open')::boolean, false))`
 }
 
-// SessionContentClause passes a complete transcript only when the viewer covers every project
-// any credential used with it could read. A name that no project has counts from the moment on
+// SessionContentClause passes a complete transcript only when the viewer covers each project that
+// a credential used with it was held to. A name that no project has counts from the moment on
 // which a project takes it. A limited viewer must also be the person that the
 // session's complete history names as its only one. Proof of the session itself opens no content,
 // because another person can have used it. The function that decides runs as the tables' owner: to
 // the caller, a hidden project would look like a name that no project has.
 func SessionContentClause(sessionExpr, viewerParam string) string {
 	return clause("SessionContentClause", fmt.Sprintf(`(%[3]s or (%[4]s and not %[5]s)
-		or public.session_content_visible((%[1]s), %[2]s::jsonb))`,
+		or public.dispatch_session_content_visible((%[1]s), %[2]s::jsonb))`,
 		sessionExpr, viewerParam, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"),
 		ViewerFlag(viewerParam, "private")))
 }
 
-// sessionContentFunctionBody is the body of session_content_visible(session_id text, viewer
+// sessionContentFunctionBody is the body of dispatch_session_content_visible(session_id text, viewer
 // jsonb), the migration's function: SessionContentClause's decision for the session $1 and the
 // visibility argument $2 for every viewer the clause's own SQL does not answer first, the rule
 // SessionContentClause's comment states. It is written here, beside the clause whose rule it is,
@@ -377,19 +377,17 @@ func roleProjectSQL(roleExpr string) string {
 // for (contracts.RoleProject; roleProjectSQL reads it off a role's name) - unless it is a private
 // project the viewer does not see (ProjectClause). A null key, a key no project holds and a public
 // project's key pass, and a deployment that holds no private project reads no project: the
-// viewer's "private" flag is false there, so the clause is true before it reads a row (R9).
+// viewer's "private" flag is false there, so the clause is true before it reads a row (R9). The
+// project is looked up as the tables' owner: to a request, a hidden project looks like a key that
+// no project holds.
 //
 // It is the one spelling of the half of a role's rule that reads the role's name. RoleClause
 // splices it beside the role's held_by holders; the api's reads splice it where a role's holder
 // comes from the Envoy listener's answer instead of a tuple (a route's reach, a delivery's
 // resolve), each keeping its own holder lookup.
 func RoleProjectClause(keyExpr, viewerParam string) string {
-	return clause("RoleProjectClause", fmt.Sprintf(`(not (%[2]s and exists (
-		select 1 from projects hidden
-		where hidden.key = (%[1]s) and hidden.visibility is distinct from 'public'
-			and not %[3]s
-		offset 0)))`,
-		keyExpr, ViewerFlag(viewerParam, "private"), ProjectClause("hidden.key", viewerParam)))
+	return clause("RoleProjectClause",
+		`(not (`+ViewerFlag(viewerParam, "private")+` and `+HiddenPrivateProjectClause(keyExpr, viewerParam)+`))`)
 }
 
 // RoleClause passes a role, by name, to no viewer but the server's when it works for a private
@@ -401,28 +399,27 @@ func RoleProjectClause(keyExpr, viewerParam string) string {
 // viewer that may not read one of them, and a role one of whose holders the viewer may read reaches
 // it, the hidden holder staying hidden wherever holders are listed. A deployment that holds no
 // private project skips the read of the role's project and the open viewer's read of the holders:
-// SessionClause then passes every session to it (R9).
+// SessionClause then passes every session to it (R9). Whether every holder is hidden is asked of the
+// tables' owner (dispatch_role_held_hidden): to a request, a role that only hidden sessions hold
+// looks like one that nobody holds.
 func RoleClause(roleExpr, viewerParam string) string {
-	session := SessionClause("holder.to_id", viewerParam)
-	holder := func(condition string) string {
-		return fmt.Sprintf(`exists (
-			select 1 from graph_tuples holder
-			where holder.from_kind = 'role' and holder.from_id = (%[1]s) and holder.kind = 'held_by'
-				and holder.to_kind = 'session' and holder.asserted
-				and not exists (
-					select 1 from graph_tuples later
-					where later.from_kind = holder.from_kind and later.from_id = holder.from_id
-						and later.kind = holder.kind and later.to_kind = holder.to_kind
-						and later.to_id = holder.to_id and later.seq > holder.seq
-					offset 0)
-				and %[2]s
-			offset 0)`, roleExpr, condition)
-	}
 	return clause("RoleClause", fmt.Sprintf(`(%[1]s
-		or (%[6]s
-			and ((%[2]s and (not %[3]s or not %[4]s)) or %[5]s)))`,
-		ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"), ViewerFlag(viewerParam, "private"),
-		holder("not "+session), holder(session), RoleProjectClause(roleProjectSQL(roleExpr), viewerParam)))
+		or (%[2]s
+			and ((%[3]s and not (%[4]s and public.dispatch_role_held_hidden((%[5]s), %[6]s::jsonb))) or exists (
+				select 1 from graph_tuples holder
+				where holder.from_kind = 'role' and holder.from_id = (%[5]s) and holder.kind = 'held_by'
+					and holder.to_kind = 'session' and holder.asserted
+					and not exists (
+						select 1 from graph_tuples later
+						where later.from_kind = holder.from_kind and later.from_id = holder.from_id
+							and later.kind = holder.kind and later.to_kind = holder.to_kind
+							and later.to_id = holder.to_id and later.seq > holder.seq
+						offset 0)
+					and %[7]s
+				offset 0))))`,
+		ViewerFlag(viewerParam, "all"), RoleProjectClause(roleProjectSQL(roleExpr), viewerParam),
+		ViewerFlag(viewerParam, "open"), ViewerFlag(viewerParam, "private"), roleExpr, viewerParam,
+		SessionClause("holder.to_id", viewerParam)))
 }
 
 // PartyClause passes an owner-held row to full members or a person explicitly stored as a party.

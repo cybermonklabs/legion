@@ -11,7 +11,6 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
-	"github.com/sjawhar/envoy/internal/lint/fixtureimports/fixtures"
 	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
@@ -84,9 +83,6 @@ var (
 var askCalls = []string{"Answered", "Restored", "Recorded", "Resolved", "Reopened", "AnswerFacts"}
 
 func run(pass *analysis.Pass, sites []string) error {
-	if fixtures.TestOnly(pass.Pkg.Path()) {
-		return nil
-	}
 	first := map[string]token.Pos{}
 	files := map[string]*ast.File{}
 	directory := ""

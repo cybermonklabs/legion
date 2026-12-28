@@ -700,8 +700,8 @@
 // read whose answer its caller reads, and a lock inside a larger statement, such as a with … for no
 // key update ahead of the update or the delete it guards. A try (pg_try_advisory_lock, for update
 // skip locked) waits for nothing. The shutdown settlement's room lock keeps its own 100 ms
-// lock_timeout, the meaning vectors partition attach its own 500 ms lock_timeout
-// (attachMeaningVectorPartitionInTx), the text trees' partition key its own 500 ms lock_timeout
+// lock_timeout, the attach of a meaning vectors partition and the protection of a partition their own
+// 500 ms lock_timeout (holdMeaningVectorPartitions), the text trees' partition key its own 500 ms lock_timeout
 // (withTextTreePartitionKey), their guarded drop its own 1 s lock_timeout
 // (guardedDropTextTreePartition) and the write counts' triggers install its own 500 ms
 // lock_timeout (store.InstallEmbeddingsWriteCountsTriggers), and a migration's lock waits run under
@@ -711,7 +711,7 @@
 // Generated source-lock functions return void and take only fixed typed endpoint data.
 // Their bodies reuse RowSecurityLockBodySQL's canonical source populations and ordering.
 // Requests call them through lock-wait helpers without changing the role or viewer of later content
-// statements; lockwaits.LockFunctions names each installed wrapper.
+// statements.
 //
 // Go writes the text of some triggers and functions for a migration to install
 // (internal/dispatch/store, row_security_*.go) and never sends it, so the analyzer lockwaits (below)
@@ -769,11 +769,8 @@
 //   - A plpgsql or sql lock-only body with anything beside begin, end, table locks, and bare select
 //     or perform calls of waiting advisory locks or known lock functions (such as a declare
 //     section, a trailing return;, control flow, a row lock, or an advisory lock with a from
-//     clause): the body check cannot prove that any other statement does no work. A function that
-//     returns void may also hold the forms that RowSecurityLockBodySQL writes: a perform of 1 that
-//     takes the rows of one alias for key share, and the loop that locks the sessions of a list,
-//     with its one declared text variable, each alone or inside an if exists. What they read may
-//     call only lockwaits' readFunctions.
+//     clause): the body check admits only those statements and cannot prove that a declare or
+//     other statement does no work.
 //   - A lock-only function whose name a later migration defines again with different argument
 //     types (such as lock-only f(int) followed by non-lock-only f(text)): the scan keys functions
 //     by name alone and deletes the name on the later definition.

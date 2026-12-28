@@ -24,7 +24,6 @@ const (
 var writtenAgain = map[string]string{
 	"function dispatch_privacy_active":                      "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
 	"function dispatch_role_for_build":                      "the release that made it answers its own servers by the first form",
-	"function session_content_visible":                      "servers of the release before read a transcript by the first form until the tables behind the last one stand",
 	"function agent_sessions_row_security_propagate":        passesKeysFurther,
 	"function artifact_versions_row_security_propagate":     keptFile + "in this form one version at a time passes its keys on below a file of a conversation",
 	"function artifacts_row_security_propagate":             passesKeysFurther,

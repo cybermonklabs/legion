@@ -1,0 +1,7 @@
+component: Dispatch
+kind: Fixed
+body: >-
+  The event `role.undelivered` says that another event of its issue reached no session, with that event's number and type. A reader who may not see that other event, such as one that tells of a child in a private project, no longer gets the notice of it: not in an issue's events, on the live feed or its replay, and not over Envoy. While a project is private or a person is limited, the copy on the message stream has a new optional field, `event_projects`, which the listener reads. While neither is so, the event is unchanged, on the stream and for every reader. Otherwise a session whose token names projects gets the notice over Envoy only if that field names no other project than the notice's own and those of the token.
+time: 2026-12-28T09:00:00.000000Z
+custom:
+  Issue: INFRA-10019

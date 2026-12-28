@@ -244,7 +244,7 @@ func standingRetraction(ctx context.Context, q queryer, id string) (model.CheckR
 }
 
 func loadCheckResultRetractions(
-	ctx context.Context, q queryer, artifactID string,
+	ctx context.Context, q store.Queryer, artifactID string,
 ) (map[string]model.CheckResultRetracted, error) {
 	rows, err := q.Query(ctx, `
 		select retraction.result_id, retraction.reason, retraction.actor, retraction.created_at

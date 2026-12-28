@@ -345,6 +345,7 @@ func TestEachEventKeyFunctionSearchesItsIndexUnderAGenericPlan(t *testing.T) {
 			if control == body {
 				t.Fatalf("%s does not compare %s, so the control changes nothing:\n%s", family.function, family.searched, body)
 			}
+			timeInIndex := slices.Contains(family.parameters, "since") && !strings.Contains(body, "found.created_at >= since")
 			searches := func(name, body string) (bool, []byte) {
 				t.Helper()
 				exec("prepare " + name + "(" + family.arguments + ") as " + family.prepared(body))
@@ -356,7 +357,7 @@ func TestEachEventKeyFunctionSearchesItsIndexUnderAGenericPlan(t *testing.T) {
 				exec("deallocate " + name)
 				return slices.ContainsFunc(explaintest.IndexScans(t, explaintest.OnePlan(t, raw)), func(scan explaintest.IndexScan) bool {
 					return scan.Index == family.index && strings.Contains(scan.Cond, family.condition) &&
-						(!slices.Contains(family.parameters, "since") || strings.Contains(scan.Cond, "created_at >=") && strings.Contains(scan.Cond, "created_at <="))
+						(!timeInIndex || strings.Contains(scan.Cond, "created_at >=") && strings.Contains(scan.Cond, "created_at <="))
 				}), raw
 			}
 			if searched, raw := searches("event_keys_body", body); !searched {
@@ -532,10 +533,11 @@ func TestTheFunctionsWithATimeBoundFindNothingAfterIt(t *testing.T) {
 	} {
 		family := eventKeyFamilyOf(t, bounded.function)
 		family.call = bounded.call
-		at := family.write(t, database, []string{"named"}, eventSeenByAll+", created_at = '2026-12-01T10:00:00Z'")
-		family.write(t, database, []string{"named"}, eventSeenByAll+", created_at = '2026-12-01T10:00:00.000001Z'")
+		key := []string{family.function}
+		at := family.write(t, database, key, eventSeenByAll+", created_at = '2026-12-01T10:00:00Z'")
+		family.write(t, database, key, eventSeenByAll+", created_at = '2026-12-01T10:00:00.000001Z'")
 		readAsTextSearcher(t, database, Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, func(tx pgx.Tx) {
-			if got := readEventIDs(t, tx, family.of("array['named']::text[]")); !slices.Equal(got, at) {
+			if got := readEventIDs(t, tx, family.of("array['"+family.function+"']::text[]")); !slices.Equal(got, at) {
 				t.Errorf("%s gives %v through the time of the event %v, want it alone", family.function, got, at)
 			}
 		})

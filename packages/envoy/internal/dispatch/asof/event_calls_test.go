@@ -7,6 +7,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -134,18 +136,59 @@ func TestAReadThatListsItsItemsFindsTheirStatesInOneCall(t *testing.T) {
 		if calls := callsAt(t, w, cut, read.function, all); calls != 1 {
 			t.Errorf("%s with its items listed calls %s %d times, want once", read.statement, read.function, calls)
 		}
-		bound, err := asof.Bind(all, cut)
-		if err != nil {
-			t.Fatalf("Bind(%q): %v", all, err)
-		}
-		for _, node := range explaintest.Nodes(t, planAsRequest(t, w, bound)) {
-			if node.Relation == "events" && node.Type == "Seq Scan" {
-				t.Errorf("%s with its items listed searches no index of events under the policies: %s", read.statement, node)
-			}
-		}
 		if calls := callsAt(t, w, cut, read.function, read.statement); calls < read.perItem {
 			t.Errorf("control: %s without a list calls %s %d times, want at least the %d of its items", read.statement, read.function, calls, read.perItem)
 		}
+	}
+}
+
+var listedReads = []string{
+	`select to_jsonb(a)::text from asks a` + asof.ListAsks(`array(select k.id::text from public.asks k)`),
+	`select to_jsonb(c)::text from comments c` + asof.ListComments(`array(select k.id::text from public.comments k)`),
+}
+
+// Holds from PostgreSQL 18.7 on. An older server also searches an index past a policy with a value that a leaky
+// function takes from an outer row, so there this test passes whatever form the shadows have.
+func TestAReadThatListsItsItemsReadsTheirEventsByID(t *testing.T) {
+	t.Parallel()
+	w := openIndexedReads(t)
+	cut := mustCut(t, "2026-11-10T00:00:00Z")
+	for _, statement := range listedReads {
+		bound, err := asof.Bind(statement, cut)
+		if err != nil {
+			t.Fatalf("Bind(%q): %v", statement, err)
+		}
+		requireEventsReadByID(t, planAsRequest(t, w, bound), statement)
+	}
+}
+
+// Holds from PostgreSQL 18.7 on, as the test above. What an owner function reads cannot be told from the counters here,
+// since the statement reads events too: storetest's catalogue of owner functions proves that by calls of their own.
+func TestAReadThatListsItsItemsLosesNoIndexSearchAsARequest(t *testing.T) {
+	t.Parallel()
+	w := openIndexedReads(t)
+	request := storetest.Request(t, w.database)
+	const at = "2026-11-10T00:00:00Z"
+	ctx, sent := storetest.WithOwnRequestStatements(store.WithViewer(atCut(t, at),
+		store.Viewer{Sees: []string{"IDX"}, Person: "alice", Open: true}))
+	const asked = `array(select k.id from public.asks k)`
+	for _, statement := range append(slices.Clone(listedReads),
+		`select f.session_id from (`+asof.AskFollowersAt(asked, mustCut(t, at).Literal())+`) f`,
+		`select f.session_id from ask_followers f where f.ask_id = any(`+asked+`)`,
+	) {
+		rows, err := request.Pool.Query(ctx, statement)
+		if err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+		if lines, err := pgx.CollectRows(rows, pgx.RowTo[string]); err != nil || len(lines) == 0 {
+			t.Fatalf("%s answers %d rows (%v), want some", statement, len(lines), err)
+		}
+	}
+	for _, fault := range sent.LostIndexes(t) {
+		if fault.Function != "" && fault.Refused != nil {
+			continue
+		}
+		t.Errorf("a request loses an index search: %v", fault)
 	}
 }
 

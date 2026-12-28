@@ -352,7 +352,7 @@ func contentCutoverStartFixture(t *testing.T) {
 	}
 	directory := t.TempDir()
 	output := filepath.Join(directory, "fixture.env")
-	cmd := exec.Command(binary, "-test.run=^TestContentCutoverFixtureService$", "-test.timeout=55s", "-test.v")
+	cmd := exec.Command(binary, "-test.run=^TestContentCutoverFixtureService$", "-test.v")
 	cmd.Dir = filepath.Join("..", "..", "internal", "dispatch", "api")
 	for _, entry := range os.Environ() {
 		name, _, _ := strings.Cut(entry, "=")

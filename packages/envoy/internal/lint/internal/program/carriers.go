@@ -45,9 +45,6 @@ func (b *builder) interfaceStatement(n *node, c *ast.CallExpr) (InterfaceStateme
 		Receiver: -1,
 		SQL:      *b.sql(n, c.Args[1]),
 	}
-	if index, ok := b.parameter(n, c.Args[1]); ok && !n.assigned[index] {
-		statement.SQL = SQL{Param: index}
-	}
 	if index, ok := b.parameter(n, selector.X); ok && !n.assigned[index] {
 		statement.Receiver = index
 	}
@@ -85,49 +82,24 @@ func (b *builder) staticType(expression ast.Expr) types.Type {
 	return nil
 }
 
-func (b *builder) parameters(n *node) *types.Tuple {
-	if n.object != nil {
-		return n.object.Signature().Params()
-	}
-	if n.literal != nil {
-		if signature, ok := b.pass.TypesInfo.TypeOf(n.literal).(*types.Signature); ok {
-			return signature.Params()
-		}
-	}
-	return types.NewTuple()
-}
-
 func (b *builder) parameter(n *node, expression ast.Expr) (int, bool) {
 	ident, ok := ast.Unparen(expression).(*ast.Ident)
-	if !ok {
+	if !ok || n.object == nil {
 		return 0, false
 	}
-	parameters := b.parameters(n)
+	parameters := n.object.Signature().Params()
 	for index := range parameters.Len() {
 		if b.pass.TypesInfo.Uses[ident] == parameters.At(index) {
 			return index, true
-		}
-	}
-	if n.inline && n.declaring != nil {
-		outer := b.parameters(n.declaring)
-		for index := range outer.Len() {
-			if b.pass.TypesInfo.Uses[ident] != outer.At(index) || n.declaring.assigned[index] {
-				continue
-			}
-			for _, capture := range n.captures {
-				if capture.Source == index {
-					return capture.Param, true
-				}
-			}
-			captured := parameters.Len() + len(n.captures)
-			n.captures = append(n.captures, Capture{Param: captured, Source: index})
-			return captured, true
 		}
 	}
 	return 0, false
 }
 
 func (b *builder) assignedParameters(n *node) map[int]bool {
+	if n.object == nil {
+		return nil
+	}
 	assigned := map[int]bool{}
 	mark := func(expression ast.Expr) {
 		if index, ok := b.parameter(n, expression); ok {
@@ -203,6 +175,9 @@ func (b *builder) parameterUses(n *node) []parameterUse {
 
 func (b *builder) markCarriers() {
 	for _, n := range b.nodes {
+		if n.object == nil {
+			continue
+		}
 		n.carries = map[int]bool{}
 		for _, pool := range n.function.Pools {
 			if pool.SQL != nil && pool.SQL.Param >= 0 {
@@ -218,6 +193,9 @@ func (b *builder) markCarriers() {
 	for changed := true; changed; {
 		changed = false
 		for _, n := range b.nodes {
+			if n.object == nil {
+				continue
+			}
 			for _, c := range n.calls {
 				for at, argument := range c.expr.Args {
 					index, ok := b.parameter(n, argument)
@@ -225,11 +203,6 @@ func (b *builder) markCarriers() {
 						continue
 					}
 					n.carries[index], changed = true, true
-				}
-			}
-			for _, capture := range n.captures {
-				if n.carries[capture.Param] && !n.declaring.carries[capture.Source] {
-					n.declaring.carries[capture.Source], changed = true, true
 				}
 			}
 		}
@@ -248,9 +221,7 @@ func (b *builder) carried(t target) []int {
 	case t.node != nil:
 		var carried []int
 		for index := range t.node.carries {
-			if t.node.object != nil || index < b.parameters(t.node).Len() {
-				carried = append(carried, index)
-			}
+			carried = append(carried, index)
 		}
 		return carried
 	case t.fn != nil && t.fn.Pkg() != nil:
