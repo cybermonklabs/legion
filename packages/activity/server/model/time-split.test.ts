@@ -4,6 +4,7 @@ import {
   errorKind,
   type Member,
   partsOf,
+  partsUnknownOf,
   type SessionInput,
   type SessionMessage,
   type SetFact,
@@ -2290,6 +2291,41 @@ test("decision 3: an unmatched fact over tool work with a call open makes tool_w
   expect(split.values.model_work).toBe(1_000);
   expectIdentities(split);
   expectApiSums(split, intervals);
+});
+
+// Reviewer round 3, finding 1: `stalled` and `residual_gap` name both an R6 group and an activity,
+// and the API gives one part for each. When the module calls the activity unknown, that part is
+// null with the fact's reason, as every other part is, never the group's seconds with no reason.
+test("decision 3: a fact that takes stalled or residual-gap seconds makes that API part null, with the fact's reason", () => {
+  const cases = [
+    // A failed request on a stalled interval, not on a model interval: it breaks the contract.
+    [
+      "stalled",
+      [iv("model", at(0), at(10)), iv("stalled", at(10), at(20))],
+      fact("model_request_failed", "connection", at(10), at(20)),
+    ],
+    // A fact in the residual gap between two intervals, which no whole interval has.
+    [
+      "residual_gap",
+      [iv("model", at(0), at(10)), iv("model", at(20), at(30))],
+      fact("after_failed_request", "connection", at(12), at(18), false),
+    ],
+  ] as const;
+  for (const [part, intervals, orphan] of cases) {
+    // The control: without the fact, the part holds its 10 seconds.
+    const clean = splitSession(input([...intervals], { classifier: nextTag, facts: [] }), window);
+    expect([part, partsOf(clean)[part]]).toEqual([part, 10_000]);
+    const split = splitSession(
+      input([...intervals], { classifier: nextTag, facts: [orphan] }),
+      window
+    );
+    expect([part, split.values[part]]).toEqual([part, null]);
+    expect([part, partsOf(split)[part]]).toEqual([part, null]);
+    const reason = partsUnknownOf(split).find((u) => u.part === part)?.reason;
+    expect([part, reason]).toEqual([part, expect.stringContaining(orphan.kind)]);
+    expectIdentities(split);
+    expectApiSums(split, intervals);
+  }
 });
 
 test("B6(a): model work and the failed time inside model are unknown together when the error rows are not read", () => {

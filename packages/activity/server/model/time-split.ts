@@ -1314,7 +1314,11 @@ export const apiParts = [
 ] as const;
 export type ApiPart = (typeof apiParts)[number];
 
-/** The parts and the reason of each null part, from one place so the two never disagree. */
+/**
+ * The parts and the reason of each null part, from one place so the two never disagree. `stalled`
+ * and `residual_gap` name both a group and an activity: their one part is null, with the reason,
+ * when the module calls the activity unknown (reviewer round 3, finding 1).
+ */
 function apiAnswer(split: TimeSplit) {
   const failedInModel = split.slices
     .filter((s) => s.group === "work" && s.member === "failed_model_request")
@@ -1328,7 +1332,7 @@ function apiAnswer(split: TimeSplit) {
   };
   for (const part of apiParts)
     if ((levelOneGroups as readonly string[]).includes(part))
-      put(part, split.groups[part as Group], split.groupsUnknown);
+      put(part, split.groups[part as Group], split.groupsUnknown ?? reasons.get(part as Member));
     else if (part === "failed_request_in_model")
       put(part, failedInModel, reasons.get("failed_model_request"));
     else put(part, split.sums[part as Member], reasons.get(part as Member));
