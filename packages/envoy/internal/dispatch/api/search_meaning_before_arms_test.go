@@ -104,7 +104,7 @@ func (r beforeArmsRows) write(t *testing.T, database *store.Store) {
 	const word = `case when n % 10 = 0 then 'Meridian' else 'Harbour' end`
 	seedExec(t, database, r.project+"'s issues", `
 		insert into issues (key, project_key, number, title, status, created_by, rank, last_seq, created_at, updated_at)
-		select $1 || '-' || n, $1, n, `+word+` || ' ledger ' || n, 'todo', `+author+`, lpad(n::text, 20, '0'), 1, `+at+`, `+at+`
+		select $1 || '-' || n, $1, n, `+word+` || ' ledger ' || n, 'todo', `+author+`, lpad(n::text, 20, '0'), 4, `+at+`, `+at+`
 		  from generate_series($2::int, $3::int) n`, r.project, r.first, r.last, beforeArmsBase)
 	seedExec(t, database, r.project+"'s questions", `
 		insert into asks (issue_key, author, question, created_at)
@@ -162,9 +162,6 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 			})
 			setEmbeddingsTriggers(t, ctx, database, "enable", "meaning_vectors_insert", "meaning_vectors_update")
 			seedExec(t, database, "each question answered", `update asks set kind = 'question', state = 'answered', answer = '{"text":"Settled."}'`)
-			seedExec(t, database, "each question's event", `
-				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-				select issue_key, 1, 'ask.opened', author, to_jsonb(asks), false, created_at from asks`)
 			seedExec(t, database, "a few comments", `insert into comments (issue_key, author, body)
 				select key, '{"kind":"user","id":"alice"}', 'Meridian remark on ' || key from issues where number <= 5`)
 			seedExec(t, database, "a few documents", `insert into artifacts (project_key, issue_key, slug, name, kind, created_by)
@@ -177,14 +174,14 @@ func beforeArmsFilled(t *testing.T) storetest.Filled {
 				  from (select o.*, row_number() over (order by o.id) as n from (
 				          select 'comment_block' as kind, 'comment/' || id || '#b1' as id from comments
 				          union all select 'document_block', id::text || '#b1' from artifacts where slug like 'chart-%') o) w`, walkTwinEmbedder{}.Identity())
-			seedExec(t, database, "the texts at a past time", `
-				insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
-				select p.kind, p.id, i.key, i.project_key, 1, 1, p.created_at, p.body, 'event', to_tsvector('english', p.body)
-				  from (select 'issue' as kind, key as id, key as issue_key, created_at, title as body from issues
-				        union all select 'ask', id::text, issue_key, created_at, question || ' ' || ask_search_suffix(options, answer) from asks
-				        union all select 'message', id::text, issue_key, created_at, body from messages
-				        union all select 'comment', id::text, issue_key, created_at, body from comments) p
-				  join issues i on i.key = p.issue_key`)
+			seedExec(t, database, "each item's event, from which the fill makes its text at a past time", `
+				insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+				select p.issue_key, p.seq, p.type, p.author, p.payload - 'search', false, p.created_at
+				  from (select key as issue_key, 1 as seq, 'issue.created' as type, created_by as author, to_jsonb(issues) as payload, created_at from issues
+				        union all select issue_key, 2, 'ask.opened', author, to_jsonb(asks), created_at from asks
+				        union all select issue_key, 3, 'message.created', author, to_jsonb(messages), created_at from messages
+				        union all select issue_key, 4, 'comment.created', author, to_jsonb(comments), created_at from comments) p
+				 order by p.seq, p.issue_key`)
 			makeProjectPrivate(t, database, deps, beforeArmsHidden)
 			seedMember(t, database, deps, walkTwinReader, "full", "")
 			seedMember(t, database, deps, beforeArmsSmallAlone, "restricted", beforeArmsSmall)
