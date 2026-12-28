@@ -873,47 +873,34 @@ func MarkedClosedByClient(ctx context.Context) bool {
 
 // ClientEnded reports whether ctx has itself ended canceled, carries a request's line, and that
 // request's own context has ended canceled: its client ended it while its handler ran
-// (MarkClosedByClient), or net/http did once the handler returned. For a context that Detached
-// masks, the context that Detached was given has to have ended canceled in place of the request's:
-// a websocket's checks run on a context that its handler's return ends, and net/http ends the
-// request's own only after that. A context no request made, and a context.WithoutCancel of the
-// request's context, masked or not, which never ends, answer false, so a statement that goes on
-// after its request runs as any other.
+// (MarkClosedByClient), or net/http did once the handler returned. A context no request made, one
+// Detached masks, and a context.WithoutCancel of the request's context, which carries its line
+// but never ends, answer false, so a statement detached from an ended request runs as any other.
 func ClientEnded(ctx context.Context) bool {
 	if ctx.Err() != context.Canceled {
 		return false
 	}
-	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
-		return errors.Is(rec.request.Err(), context.Canceled)
-	}
-	masked, _ := ctx.Value(maskedKey{}).(context.Context)
-	return masked != nil && errors.Is(masked.Err(), context.Canceled)
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	return rec != nil && errors.Is(rec.request.Err(), context.Canceled)
 }
 
 // MarkClientEnded marks the line of ctx's request closed by its client when ClientEnded(ctx): the
 // client ended the request while a statement ran on ctx, so the line says StatusClientClosed
 // whatever that statement then answers, a result included, and whatever the handler then writes.
 // store's request-abort handler calls it, on pgx's context-watcher goroutine, when it takes over
-// such a statement; the mark is an atomic, so the line reads it from the handler's goroutine. A
-// context that Detached masks marks no line.
+// such a statement; the mark is an atomic, so the line reads it from the handler's goroutine.
 func MarkClientEnded(ctx context.Context) {
-	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil && ClientEnded(ctx) {
-		rec.closedByClient.Store(true)
+	if ClientEnded(ctx) {
+		ctx.Value(callerKey{}).(*recorder).closedByClient.Store(true)
 	}
 }
-
-type maskedKey struct{}
 
 // Detached returns ctx with its request's recorder masked, so a caller resolved on it names no
 // one on the line. A connection that resolves its caller again on its credential check
 // (api.whileCallerResolves: the document socket and the live socket, every api.Deps.CredentialCheck)
 // does so on it: the line names the caller the request was admitted as, and a check that resolves
-// only the bearer's credential would otherwise replace the session the request named. A statement
-// that runs when ctx ends still reads as its request's (ClientEnded), so it keeps its connection.
+// only the bearer's credential would otherwise replace the session the request named.
 func Detached(ctx context.Context) context.Context {
-	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
-		ctx = context.WithValue(ctx, maskedKey{}, ctx)
-	}
 	return context.WithValue(ctx, callerKey{}, (*recorder)(nil))
 }
 
