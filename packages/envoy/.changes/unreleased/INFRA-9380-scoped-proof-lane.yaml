@@ -1,0 +1,5 @@
+kind: Fixed
+body: '`scripts/scoped-daemon-proof.py` can pass a release: it proves the consumer `legion-go-<KEY>-private-wake`, which a daemon with `scoped_nats_intake` opens. It waited for `legion-go-<KEY>-wake-project`, which no release opens. The options `--private` and `--peer-private` are gone.'
+time: 2026-12-28T19:10:00Z
+custom:
+  Issue: INFRA-9380

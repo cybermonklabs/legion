@@ -49,9 +49,8 @@ def inbox(account):
     return '_INBOX.' + ''.join(chr(b) if b in allowed else f'_{b:02x}' for b in account.encode())
 
 
-def wake(project, private):
-    subject = f'notifications.legion.{project.lower()}.wake'
-    return f'private.{project}.{subject}' if private else subject
+def wake(project):
+    return f'private.{project}.notifications.legion.wake'
 
 
 def member(name, stem):
@@ -167,15 +166,15 @@ def prove(args):
         raise Unreadable('the scratch service token file is empty')
     daemon_env = {**env, 'NATS_USER': 'service', 'NATS_PASSWORD': token}
     own_inbox = ['--inbox-prefix', prefix]
-    own = wake(args.project, args.private)
-    peer = wake(args.peer, args.peer_private)
+    own = wake(args.project)
+    peer = wake(args.peer)
     info = request(args, env, admin, API + 'STREAM.INFO.' + STREAM)
     if info.get('state', {}).get('messages') != 0:
         raise CheckFailed('use a new scratch notification stream, with no messages from another run')
     consumer = API + 'CONSUMER.INFO.' + STREAM + '.' + args.consumer
     config = request(args, env, admin, consumer).get('config', {})
     if config.get('filter_subject') != own or config.get('ack_policy') != 'explicit':
-        raise CheckFailed('the project wake consumer needs its own filter and explicit acknowledgements')
+        raise CheckFailed('the private wake consumer needs its own filter and explicit acknowledgements')
     ack = f'$JS.ACK.{STREAM}.{args.consumer}.1.1.1.0.0'
     refused(args, env, admin, ack, 'Publish', ['request', '--raw', ack, '+ACK'])
     event = 'scoped-proof-' + uuid.uuid4().hex
@@ -192,7 +191,7 @@ def prove(args):
     unrestricted_get = API + 'STREAM.MSG.GET.' + STREAM
     refused(args, daemon_env, own_inbox, unrestricted_get, 'Publish',
             ['request', '--raw', unrestricted_get, json.dumps({'seq': peer_seq})])
-    peer_name = f'legion-go-{args.peer}-wake-project'
+    peer_name = f'legion-go-{args.peer}-private-wake'
     peer_create = API + f'CONSUMER.CREATE.{STREAM}.{peer_name}.{peer}'
     peer_config = json.dumps({'stream_name': STREAM, 'config': {
         'durable_name': peer_name, 'filter_subject': peer, 'ack_policy': 'explicit'}})
@@ -212,7 +211,7 @@ def prove(args):
             break
         time.sleep(0.1)
     if floor != seq:
-        raise CheckFailed('the broker did not acknowledge the proof wake on the project consumer')
+        raise CheckFailed('the broker did not acknowledge the proof wake on the private wake consumer')
     if not recorded:
         raise CheckFailed('the candidate scratch database did not record the proof wake applied by the release')
     print(json.dumps({'verdict': 'pass', 'project': args.project, 'revision': args.revision,
@@ -224,7 +223,7 @@ def prove(args):
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog='Use a Legion release with the per-project wake consumer from #12670 enabled. '
+        epilog='Turn on scoped_nats_intake in the candidate daemon. '
                'The scratch NATS admin may publish fixtures, but may not publish $JS.ACK.>. '
                'Give only the candidate daemon write access to a disposable PostgreSQL database '
                'named after --scratch-name with underscores in place of hyphens. '
@@ -238,14 +237,12 @@ def main():
     parser.add_argument('--scratch-db-port', required=True, type=int, help='PostgreSQL port on 127.0.0.1')
     parser.add_argument('--scratch-db-user', required=True, help='read-only PostgreSQL role in the candidate database')
     parser.add_argument('--scratch-db-passfile', type=Path, help='private PostgreSQL password file, if needed')
-    parser.add_argument('--private', action='store_true')
-    parser.add_argument('--peer-private', action='store_true')
     args = parser.parse_args()
     if (not args.nats_account or not re.fullmatch(r'[0-9a-f]{40}', args.revision)
             or any(not re.fullmatch(r'[A-Z][A-Z0-9]{1,9}', key) for key in (args.project, args.peer))
-            or args.project == args.peer or not member(args.consumer, f'legion-go-{args.project}-wake-project')
+            or args.project == args.peer or not member(args.consumer, f'legion-go-{args.project}-private-wake')
             or not re.fullmatch(r'system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+', args.account)):
-        parser.error('invalid full revision, project pair, daemon ServiceAccount, NATS account, or project consumer name')
+        parser.error('invalid full revision, project pair, daemon ServiceAccount, NATS account, or private wake consumer name')
     if not re.fullmatch(r'legion-scoped-proof-[a-z0-9-]{1,43}', args.scratch_name):
         parser.error('invalid scratch hub name; use legion-scoped-proof-<id> (at most 63 characters)')
     if not 0 < args.scratch_db_port <= 65535 or not re.fullmatch(r'[a-z_][a-z0-9_]{0,62}', args.scratch_db_user):
