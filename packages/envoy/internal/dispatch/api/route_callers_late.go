@@ -143,6 +143,37 @@ func (s *server) gateProjectController(route apiRoute, next http.HandlerFunc) ht
 	}
 }
 
+// gateIssueCloser admits to the verified close a person, or the proven Legion daemon of the
+// project the issue's key names. closeIssue checks the same of the project the issue is stored in,
+// and judges a person's request itself, so a person passes here before the request's actor is read.
+func (s *server) gateIssueCloser(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
+	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, _, ok := s.admittedCaller(w, r)
+		if !ok {
+			return
+		}
+		if caller.Credential.IsPerson() {
+			next(w, r)
+			return
+		}
+		if !credentialProvesSession(caller) {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		writer, err := s.requestWriter(r, nil)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		if !writer.provesProjectDaemon(legionProjectOf(r.PathValue(keyPath))) {
+			s.refuseCaller(w, r, rule)
+			return
+		}
+		next(w, r)
+	}
+}
+
 func (s *server) gateProjectDaemon(route apiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, route.Caller.Kind.facts().path
 	return func(w http.ResponseWriter, r *http.Request) {

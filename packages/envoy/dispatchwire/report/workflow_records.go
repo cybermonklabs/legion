@@ -20,6 +20,7 @@ type PlanTask struct {
 	Merges      *bool           `json:"merges,omitempty"`
 	Repository  string          `json:"repository,omitempty"`
 	PullRequest int             `json:"pull_request,omitempty"`
+	FixesDefect string          `json:"fixes_defect,omitempty" format:"uuid"`
 }
 
 // AttemptPlanTask is the definition saved with an attempt. Unlike a selected
@@ -39,6 +40,7 @@ type AttemptPlanTask struct {
 	Merges      *bool           `json:"merges,omitempty"`
 	Repository  string          `json:"repository,omitempty"`
 	PullRequest int             `json:"pull_request,omitempty"`
+	FixesDefect string          `json:"fixes_defect,omitempty"`
 }
 
 // PlanAttester identifies a positional attesting step, counted from one.
