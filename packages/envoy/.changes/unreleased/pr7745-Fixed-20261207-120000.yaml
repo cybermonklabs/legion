@@ -1,7 +1,7 @@
 kind: Fixed
 body: |-
   A route that names a block of a document whose block index is owed no longer answers
-  `404 NOT_FOUND` for a block the newest version holds. A write of more than 2,000 blocks leaves
+  `404 NOT_FOUND` for a block the newest version holds. A write of more than 1,600 blocks leaves
   the block index to the block-index reconciliation, and until the index records the document's
   newest version `document_blocks` holds an earlier version's rows, or none. A decision or a
   reading now resolves through its node, which that write states for each decision and reading its

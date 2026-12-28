@@ -1421,7 +1421,7 @@ func SetDefaultParallel() {
 var defaultDecorators []store.Decorator
 
 // SetDefaultDecorators gives the stores this package opens, those reopened from them (Reopened,
-// Traced, Planned) and a Filled's the decorators the package's code is served through in
+// Traced, Planned), a restore of one (Restore) and a Filled's the decorators the package's code is served through in
 // production: a package whose tests read at a cut gives asof.Decorate. TestMain calls it before Main,
 // Run or an eager variant, so no store is open before it.
 func SetDefaultDecorators(decorators ...store.Decorator) { defaultDecorators = decorators }

@@ -229,12 +229,12 @@ var fallbackMarkedVersionsSQL = `
 	from marked
 	left join artifact_versions historical_version
 		on historical_version.artifact_id = marked.artifact and historical_version.number = marked.check_version
-	left join document_block_texts historical_text
+	left join document_block_history historical_text
 		on historical_version.id is not null and historical_text.artifact_id = marked.artifact
 			and historical_text.block_id = marked.block and historical_text.version = marked.check_version
 	left join artifact_versions current_version
 		on current_version.artifact_id = marked.artifact and current_version.number = marked.version
-	left join document_block_texts current_text
+	left join document_block_history current_text
 		on current_version.id is not null and current_text.artifact_id = marked.artifact
 			and current_text.block_id = marked.block and current_text.version = marked.version`
 

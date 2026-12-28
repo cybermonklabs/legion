@@ -79,7 +79,7 @@ func extendTaskRunsFromBlockIndex(ctx context.Context, q store.Queryer, artifact
 		opener = max(opener, taskOpenerFence+len(openers[id])+1)
 	}
 	rows, err := q.Query(ctx, `
-		select block_id, version, left(text, $4) from document_block_texts
+		select block_id, version, left(text, $4) from document_block_history
 		where artifact_id = $1 and block_id = any($2) and version <= $3
 		order by block_id, version
 	`, artifactID, ids, selected, opener)

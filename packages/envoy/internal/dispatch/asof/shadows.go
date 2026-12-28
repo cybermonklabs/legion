@@ -441,6 +441,8 @@ var CutReadTables = map[string]string{
 		"the transaction that stores a direct Send writes its key, and no write changes or deletes it after it.",
 	"document_blocks": "Only the nodes of a document whose newest version at the cut is its present newest version: " +
 		"a search at a cut leaves out the href of an ask hit whose typed block is in a document that changed after the cut.",
+	"document_block_spans": "Only what document_block_history reads of it: the newest text of each block at or before " +
+		"the document's version at the cut, where document_indexed_versions holds that version.",
 	"document_block_texts": "Only the newest text of each block at or before the document's version at the cut, " +
 		"where document_indexed_versions holds that version.",
 	"document_indexed_versions": "Only whether the document's version at the cut is indexed.",

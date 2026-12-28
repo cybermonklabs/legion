@@ -23,6 +23,7 @@ go_library(
         "migration_deadline.go",
         "plans.go",
         "question_map_revisions.go",
+        "restore.go",
         "rollback.go",
         "runs.go",
         "second.go",
@@ -31,6 +32,7 @@ go_library(
         "server_template.go",
         "statement_timeout.go",
         "storetest.go",
+        "table_items.go",
         "template_clock.go",
         "text_tree_partitions.go",
         "traced.go",
@@ -68,9 +70,11 @@ go_test(
         "fixture_timeout_test.go",
         "jit_test.go",
         "pool_hold_test.go",
+        "restore_test.go",
         "sent_test.go",
         "sent_wire_test.go",
         "storetest_test.go",
+        "table_items_test.go",
         "template_clock_test.go",
         "template_lock_timeout_test.go",
         "template_restore_test.go",
@@ -81,6 +85,7 @@ go_test(
     embed = [":storetest"],
     race = "on",  # keep
     services = ["postgres"],
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/pmdoc",

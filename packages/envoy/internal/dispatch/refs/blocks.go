@@ -117,7 +117,7 @@ type indexedLink struct {
 // a plan can tell a link whose attribute now names other types, and the version its blocks stand
 // at, all in the read phase of the write that plans the indexing (PlanBlocks).
 func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (BlockIndex, error) {
-	blocks, respellable, err := storedBlocks(ctx, q, artifactID)
+	blocks, respellable, newestText, err := storedBlocks(ctx, q, artifactID)
 	if err != nil {
 		return BlockIndex{}, err
 	}
@@ -152,6 +152,7 @@ func ReadBlockIndex(ctx context.Context, q store.Queryer, artifactID string) (Bl
 	if err != nil {
 		return BlockIndex{}, err
 	}
+	stand.newestText = newestText
 	return BlockIndex{blocks: blocks, respellable: respellable, links: links, stand: stand}, nil
 }
 
@@ -318,12 +319,12 @@ type VersionBlocks struct {
 	PublicationSeq *int64
 }
 
-// BlockIndexing is one version's block index, planned against what the index holds
-// (PlanBlocks), so the targets it moves and the facts it states in the node and tuple store are
-// known before anything is written, and written by Queue, which puts its statements on a write
-// phase's batch and does nothing else. An indexing that lost the revision fence (Won) writes
-// nothing at all - no projection row and no tuple - since what it would state is what the winning
-// version already stated.
+// BlockIndexing is one version's block index, planned against what the index holds (PlanBlocks),
+// so the targets it moves and the facts it states in the node and tuple store are known before
+// anything is written, and written by Queue, which plans how the block texts it records are stored
+// (planSpans) and puts its statements on a write phase's batch, reading nothing. An indexing that
+// lost the revision fence (Won) writes nothing at all - no projection row and no tuple - since
+// what it would state is what the winning version already stated.
 type BlockIndexing struct {
 	artifactID     string
 	refKey         string
@@ -356,6 +357,8 @@ type BlockIndexing struct {
 	texts                                        []*string
 	since, textVersions                          []int32
 	sinceAt                                      []time.Time
+	versionRows                                  map[int32][]versionRow
+	asMain                                       bool
 	// candidates are the blocks among ids whose changed version another renderer version stored
 	// or none stamped and that aloneCandidates keeps, which KeepRespelled reads and decides;
 	// respelledIDs, respelledSums and respelledExcerpts are those it keeps the changed version of,
@@ -525,6 +528,17 @@ type BlockIndexing struct {
 // version is such a pass, and it moves store_version to its own version, after which no tick
 // marks the document (docs' markVersionedDocuments) and no drain reaches the row. A pass over a
 // document only this release indexed reads none of it.
+//
+// Each text the pass records is stored twice, in the same transaction: whole in
+// document_block_texts, through write_legacy_block_texts, as every earlier build stored it, and
+// in document_block_spans as the stored form of the version it is recorded at gives it
+// (HoldTexts, planSpans). A pass that covers versions no pass indexed can record texts at several
+// versions (textSince), and each version it records texts at has a stored form of its own, taken
+// over every row of that version with a text. So the pass first reads the rows the store holds of
+// each such version (readStoredTexts), once for each version. That is each version up to the last
+// indexed one or the newest a block of the document changed at, whichever is later, since
+// PlanQuestionCitations records texts at a version it leaves unindexed. A pass on the request
+// path, all of whose texts are recorded at its own version, a new one, reads none.
 //
 // version.Beside is what the caller states under the same event and has the pass write with its
 // own (the person who removed an answered ask, and the removal's facts): a write planned with
@@ -719,7 +733,7 @@ func (b *BlockIndexing) planTextSince(ctx context.Context, q store.Queryer, inde
 		b.textVersions[position] = int32(b.version)
 	}
 	if len(b.ids) == 0 {
-		return nil
+		return b.readStoredTexts(ctx, q, index)
 	}
 	before, err := indexedBefore(ctx, q, b.artifactID, b.version, index.stand)
 	if err != nil {
@@ -729,7 +743,7 @@ func (b *BlockIndexing) planTextSince(ctx context.Context, q store.Queryer, inde
 		return err
 	}
 	copy(b.textVersions, b.since)
-	return nil
+	return b.readStoredTexts(ctx, q, index)
 }
 
 // blockTexts is what planBlockTexts finds of the version's blocks against the rows the index
@@ -889,19 +903,25 @@ func (b BlockIndexing) Held() BlockIndex {
 
 // Queue queues the indexing's writes on a write phase's batch, which its caller runs in the
 // transaction holding the document's owner lock: the revision fence first (queueStand), then the
-// nodes of the blocks it states (graphstore.QueueNodes), then the blocks KeepRespelled kept,
-// which take this text's sha256 and excerpt and keep their changed version and time, then the
-// blocks the version deleted, which document_blocks loses, and the blocks it changed, with their
-// excerpts, parents, positions and node columns; the text each of those blocks has at this
-// version, a deleted block's as no text, after which the edges at it stop resolving until a
-// version holds its id again; placements on rows not written above; the links its blocks hold;
-// and the version recorded as indexed (document_indexed_versions). It
-// queues no window of its own. A pass that lost the fence queues nothing of its own: only the node
-// write of what the caller had it state beside it (VersionBlocks.Beside), where there is any. One
-// whose row the fence's statement refuses fails the batch there (queueStand). Whether the stand
-// clears the document's mark is the stand's own statement's to decide, and none of the statements
-// after it reads the mark, so a pass whose stand leaves a mark of a higher rule writes what it
-// writes otherwise and no statement of it assumes the mark gone.
+// nodes of the blocks it states (graphstore.QueueNodes), then the blocks KeepRespelled kept, which
+// take this text's sha256 and excerpt and keep their changed version and time, then the blocks the
+// version deleted, which document_blocks loses, and the blocks it changed, with their excerpts,
+// parents, positions and node columns; the text each of those blocks has, a deleted block's as no
+// text, after which the edges at it stop resolving until a version holds its id again, at the
+// version it is recorded at (textVersions: a changed block's text at the version it stands since,
+// a deleted block's at this version): first into document_block_spans as the stored form of that
+// version stores it (planSpans, over the rows planTextSince read of it), the holders it is held in
+// and the other rows of that version whose storage the form changes included, and then whole into
+// document_block_texts through write_legacy_block_texts, called once for each version in ascending
+// order in one statement, each call also raising the document's owed generation for the copy of
+// the old rows; placements on rows not written above; the links its blocks hold; and the version
+// recorded as indexed (document_indexed_versions). It queues no window of its own. A pass that
+// lost the fence queues nothing of its own: only the node write of what the caller had it state
+// beside it (VersionBlocks.Beside), where there is any. One whose row the fence's statement
+// refuses fails the batch there (queueStand). Whether the stand clears the document's mark is the
+// stand's own statement's to decide, and none of the statements after it reads the mark, so a pass
+// whose stand leaves a mark of a higher rule writes what it writes otherwise and no statement of
+// it assumes the mark gone.
 //
 // A pair (block, target) that survives keeps its created version, time and source event. A new
 // pair takes this version and the date and position its plan gives it (planBlockRefs): versionAt
@@ -955,11 +975,31 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 				position = coalesce(excluded.position, document_blocks.position)
 		`, artifactID, b.ids, b.types, b.sums, b.excerpts, b.since, b.sinceAt, BlockNodeKind, MaxBlockNodeBytes, parents, positions, b.refKey)
 	}
-	if len(b.textIDs) > 0 {
-		batch.Queue(fmt.Sprintf("record the block texts of version %d of %s", version, artifactID), `
+	if len(b.textIDs) > 0 && b.asMain {
+		batch.Queue(fmt.Sprintf("record the block texts of version %d of %s as main's build does", version, artifactID), `
 			insert into document_block_texts (artifact_id, block_id, version, text)
 			select $1::uuid, t.id, t.version, t.text from unnest($2::text[], $3::text[], $4::int[]) as t (id, text, version)
 			on conflict (artifact_id, block_id, version) do update set text = excluded.text
+		`, artifactID, b.textIDs, b.texts, b.textVersions)
+	} else if len(b.textIDs) > 0 {
+		spans := b.planSpans()
+		batch.Queue(fmt.Sprintf("store the block texts of version %d of %s in their spans", version, artifactID), `
+			insert into document_block_spans (artifact_id, block_id, version, text, held_in, start, length)
+			select $1::uuid, r.id, r.version, r.text, nullif(r.held_in, ''),
+			       case when r.held_in <> '' then r.start end, case when r.held_in <> '' then r.length end
+			from unnest($2::text[], $3::integer[], $4::text[], $5::text[], $6::integer[], $7::integer[])
+			     as r (id, version, text, held_in, start, length)
+			on conflict (artifact_id, block_id, version) do update set
+				text = excluded.text, held_in = excluded.held_in, start = excluded.start, length = excluded.length
+		`, artifactID, spans.ids, spans.versions, spans.texts, spans.heldIn, spans.starts, spans.lengths)
+		batch.Queue(fmt.Sprintf("record the block texts of version %d of %s", version, artifactID), `
+			select write_legacy_block_texts($1::uuid, g.version, g.ids, g.texts)
+			from (
+				select t.version, array_agg(t.id order by t.ord) as ids, array_agg(t.text order by t.ord) as texts
+				from unnest($2::text[], $3::text[], $4::integer[]) with ordinality as t (id, text, version, ord)
+				group by t.version
+			) g
+			order by g.version
 		`, artifactID, b.textIDs, b.texts, b.textVersions)
 	}
 	b.queueBlockParents(batch)
@@ -1660,13 +1700,14 @@ func heldSupertags(ctx context.Context, q store.Queryer, refKey string, ids []st
 
 // storedBlocks is each block the document's index holds, by id, and, by id, the version its text
 // last changed in for each block whose changed version another renderer version stored or none
-// stamped (pmdoc.OtherRenderer), which a version the document no longer has counts as.
+// stamped (pmdoc.OtherRenderer), which a version the document no longer has counts as; and the
+// newest version any block's text last changed in.
 //
 // It reads the node columns, the row's created_at and the renderer stamp of its changed version
 // beside the digest, in the one read of the document's rows the plan takes, because the pass
 // writes a node and a membership for every row that names none (PlanBlocks) and a second read of
 // the same rows would cost a scan of the document for every version.
-func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (map[string]storedBlock, map[string]int, error) {
+func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (stored map[string]storedBlock, respellable map[string]int, newestText int, err error) {
 	rows, err := q.Query(ctx, `
 		select b.block_id, b.text_sha256, b.created_at,
 		       case when b.node_kind is not null then coalesce(b.node_address, '') else '' end,
@@ -1676,20 +1717,20 @@ func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (map[
 		where b.artifact_id = $1
 	`, artifactID)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the blocks of %s: %w", artifactID, err)
+		return nil, nil, 0, fmt.Errorf("read the blocks of %s: %w", artifactID, err)
 	}
 	defer rows.Close()
-	stored := make(map[string]storedBlock)
-	var respellable map[string]int
+	stored = make(map[string]storedBlock)
 	for rows.Next() {
 		var id string
 		var held storedBlock
 		var changedVersion int
 		var stamp *int
 		if err := rows.Scan(&id, &held.sum, &held.joined, &held.node, &changedVersion, &stamp); err != nil {
-			return nil, nil, fmt.Errorf("scan a block of %s: %w", artifactID, err)
+			return nil, nil, 0, fmt.Errorf("scan a block of %s: %w", artifactID, err)
 		}
 		stored[id] = held
+		newestText = max(newestText, changedVersion)
 		if pmdoc.OtherRenderer(stamp) {
 			if respellable == nil {
 				respellable = make(map[string]int)
@@ -1697,7 +1738,7 @@ func storedBlocks(ctx context.Context, q store.Queryer, artifactID string) (map[
 			respellable[id] = changedVersion
 		}
 	}
-	return stored, respellable, rows.Err()
+	return stored, respellable, newestText, rows.Err()
 }
 
 // blockPair is one link a block holds: the block's id, the edge's kind and its target, and the
@@ -2094,7 +2135,7 @@ func BlockTargets(
 
 // blockFirstVersion is a left join lateral, aliased alias, over the first version that held block
 // block of document artifact (SQL expressions of the outer row): F, the lowest version
-// document_block_texts records a text of the block in, as alias.version, and F's authors and
+// document_block_history records a text of the block in, as alias.version, and F's authors and
 // time as alias.authors and alias.created_at. alias.known is whether Dispatch knows the block was
 // made in F (madeThereSQL). A block first seen when its document was first indexed, or after a
 // version no block-aware build indexed, may be older than F. A block with no recorded text leaves
@@ -2103,9 +2144,9 @@ func blockFirstVersion(alias, artifact, block string) string {
 	return `left join lateral (
 		select t.version, ` + madeThereSQL("t.artifact_id", "t.version") + ` as known,
 		       v.authors, v.created_at
-		from document_block_texts t
+		from document_block_history t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.text is not null
+		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.present
 		order by t.version limit 1
 	) ` + alias + ` on true`
 }
@@ -2355,7 +2396,7 @@ func owedVersionJoin(alias, document string) string {
 // block index as owed, which OwedBlockNode and OwedDocuments both read: the predicate that the
 // document of the artifacts row document owes its block index at version, the SQL of its newest
 // document version (owedVersionJoin). No document_block_versions row of it holds a
-// version, as a write of more than 2,000 blocks leaves the index (docs' deferBlockIndexBlocks) to
+// version, as a write of more than 1,600 blocks leaves the index (docs' deferBlockIndexBlocks) to
 // the block-index reconciliation, and the index holds no record of that version
 // (document_indexed_versions). A document whose newest version the index recorded owes nothing
 // here although its row holds no version, as rebuild-refs leaves every document (RebuildAll) and
@@ -2371,7 +2412,7 @@ func blockIndexOwedSQL(document, version string) string {
 // writeStatedBlock is the rule of which block of a document whose block index is owed resolves
 // while the index is owed, over the graph_nodes row alias names: a block whose node the store holds
 // under a decision's or a reading's supertag and not gone, whichever write stated it. A write of
-// more than 2,000 blocks runs the typed-node pass on its own (docs' indexDeferredVersion,
+// more than 1,600 blocks runs the typed-node pass on its own (docs' indexDeferredVersion,
 // PlanDecisionNodes), which states the node of each decision and each reading its version holds
 // and takes gone the node of each one that version no longer holds, so after such a write the rule
 // admits exactly the owed version's decisions and readings. A write that owes the index with no

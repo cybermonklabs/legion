@@ -26,7 +26,7 @@ const blockIndexAtTheCutStatement = `
 			where v.artifact_id = $1 and ($2 = 0 or v.number = $2)) n
 		cross join lateral (
 			select distinct on (b.block_id) b.block_id, b.text
-			from document_block_texts b
+			from document_block_history b
 			where b.artifact_id = $1 and b.version <= n.number
 			order by b.block_id, b.version desc
 		) t

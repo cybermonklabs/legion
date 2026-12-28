@@ -1164,7 +1164,7 @@ func TestAReadErrorAfterCIDiscoveryKeepsTheRefresh(t *testing.T) {
 			standIn.fake.answers(openPullAt(91, issue))
 			forgetCommitPullReads(t, served)
 			checks.set(headCommit, completedRun(91, ciCheckRun, "success"))
-			fault := &failingStatement{marker: "select text from document_block_texts where artifact_id = $1 and block_id = $2 and version = $3"}
+			fault := &failingStatement{marker: "select text from document_block_history where artifact_id = $1 and block_id = $2 and version = $3"}
 			served.deps.Store = storetest.TracedStore(t, database, fault)
 			ctx := t.Context()
 			switch route {

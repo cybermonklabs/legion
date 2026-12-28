@@ -456,11 +456,21 @@ func TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling(t *testing.T
 	`, artifact).Scan(&textsAtTwo); err != nil {
 		t.Fatalf("read the block texts of version 2: %v", err)
 	}
+	var spansAtTwo []string
+	if err := tx.QueryRow(ctx, `
+		select coalesce(array_agg(block_id), '{}') from document_block_spans where artifact_id = $1 and version = 2
+	`, artifact).Scan(&spansAtTwo); err != nil {
+		t.Fatalf("read the block spans of version 2: %v", err)
+	}
 	slices.Sort(textsAtTwo)
+	slices.Sort(spansAtTwo)
 	want := []string{quotedList, closing}
 	slices.Sort(want)
 	if !slices.Equal(textsAtTwo, want) {
 		t.Errorf("version 2 records the texts of blocks %v, want those of the list inside the quote and the reworded paragraph alone (%v)", textsAtTwo, want)
+	}
+	if !slices.Equal(spansAtTwo, want) {
+		t.Errorf("version 2 records the spans of blocks %v, want those of the same two blocks (%v)", spansAtTwo, want)
 	}
 	if slices.Contains(moved, Target{Kind: "block", ID: refKey + "#" + list}) {
 		t.Errorf("version 2 counts the cited top-level list as moved (%v); its text holds the tree it held", moved)

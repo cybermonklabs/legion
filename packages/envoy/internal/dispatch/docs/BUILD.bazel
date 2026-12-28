@@ -33,6 +33,7 @@ go_library(
         "awareness_relay.go",
         "block_index.go",
         "block_index_roll.go",
+        "block_spans_copy.go",
         "caller_content.go",
         "check_branches.go",
         "ci_check.go",
@@ -183,6 +184,33 @@ go_library(
 _SETTLEMENT_STRESS = ["TestASettlementStampsMoreBlocksThanYgosDefaultQueue"]
 
 # keep
+_BLOCK_INDEX_BUDGETS = [
+    "TestTheInRequestBlockIndexOfANewVersionThatChangesOneItemKeepsItsBudget",
+    "TestTheInRequestBlockIndexOfANewVersionThatRewritesEveryItemKeepsItsBudget",
+    "TestTheInRequestBlockIndexOfASameVersionReindexKeepsItsBudget",
+]
+
+# keep
+_LARGE_HOLDER_COPIES = [
+    "TestAnOversizedTextIsCopiedInATransactionOfItsOwnForARepairedHolderWithinTheCapWhoseDependentsOldTextIsOverIt",
+    "TestAnOversizedTextIsCopiedInATransactionOfItsOwnForAShortChildNearTheEndOfALargeHolder",
+    "TestOneComparisonAtTheByteCapFitsTheLockedDeadline",
+]
+
+# keep
+_HISTORY_COPIES = [
+    "TestAKeyTheSpansLackFailsThePreDropCheck",
+    "TestARestoreFromBeforeTheCopyEndsKeepsEveryText",
+    "TestTheCopyCopiesAgainWhatAnEarlierBuildWrote",
+]
+
+# keep
+_TABLE_SIZES = [
+    "TestTheBlockTextRuleHoldsTheStatedBytesPerItem",
+    "TestTheDocUpdatesFixtureIsShapedLikeProductions",
+]
+
+# keep
 _DECODE_CAP_REBUILDS = [
     "TestAnUploadPastTheDecodeCapRebuildsTheDocument",
     "TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap",
@@ -260,8 +288,10 @@ go_test(
         "backfill_order_test.go",
         "block_anchor_test.go",
         "block_attribute_forms_test.go",
+        "block_history_plans_test.go",
         "block_id_bound_test.go",
         "block_index_backlog_test.go",
+        "block_index_cost_test.go",
         "block_index_event_log_reset_test.go",
         "block_index_fence_test.go",
         "block_index_older_read_test.go",
@@ -270,6 +300,7 @@ go_test(
         "block_index_writers_test.go",
         "block_path_visits_test.go",
         "block_pointer_links_test.go",
+        "block_spans_copy_test.go",
         "caller_content_test.go",
         "check_branches_test.go",
         "ci_check_test.go",
@@ -316,6 +347,7 @@ go_test(
         "deleted_socket_test.go",
         "delivery_record_test.go",
         "disconnect_settlement_test.go",
+        "doc_updates_rule_test.go",
         "document_copy_plain_test.go",
         "document_copy_test.go",
         "dropped_refusal_test.go",
@@ -555,7 +587,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
+        anchored(_SETTLEMENT_STRESS + _BLOCK_INDEX_BUDGETS + _LARGE_HOLDER_COPIES + _HISTORY_COPIES + _TABLE_SIZES + _DECODE_CAP_REBUILDS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _EDIT_REBUILD + _EDIT_REBUILD_REFUSALS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = [
@@ -581,6 +613,7 @@ go_test(
     tags = [
         "resources:memory:3900",
     ],  # keep
+    tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
@@ -605,6 +638,7 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/blocktexttest",
         "//packages/envoy/internal/dispatch/refs/refstest",
         "//packages/envoy/internal/dispatch/safedeletehooks",
         "//packages/envoy/internal/dispatch/startup",
@@ -664,6 +698,98 @@ go_test_part(
         "cpu:4",
         "resources:memory:2500",
     ],
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_block_index_budget_one_item_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored([_BLOCK_INDEX_BUDGETS[0]]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_block_index_budget_rewrite_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored([_BLOCK_INDEX_BUDGETS[1]]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_block_index_budget_reindex_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored([_BLOCK_INDEX_BUDGETS[2]]),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_large_holder_copy_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_LARGE_HOLDER_COPIES),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_history_copy_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_HISTORY_COPIES),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["postgresql"],
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_table_sizes_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_TABLE_SIZES),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+    tools = ["postgresql"],
 )
 
 # keep

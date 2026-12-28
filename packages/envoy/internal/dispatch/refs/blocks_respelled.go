@@ -33,6 +33,37 @@ func aloneCandidates(blocks []model.ArtifactBlock, candidates []respellCandidate
 	return kept
 }
 
+type recordedBlock struct {
+	ID      string
+	Version int
+}
+
+func recordedBlockTexts(ctx context.Context, q store.Queryer, artifactID string, ids []string, recordedAt []int) (map[recordedBlock]string, error) {
+	rows, err := q.Query(ctx, `
+		select t.block_id, t.version, t.text
+		from unnest($2::text[], $3::integer[]) as c (id, version)
+		join document_block_history t on t.artifact_id = $1 and t.block_id = c.id and t.version = c.version
+		where t.present
+	`, artifactID, ids, recordedAt)
+	if err != nil {
+		return nil, fmt.Errorf("read the recorded texts of the blocks of %s: %w", artifactID, err)
+	}
+	defer rows.Close()
+	recorded := make(map[recordedBlock]string, len(ids))
+	for rows.Next() {
+		var block recordedBlock
+		var body string
+		if err := rows.Scan(&block.ID, &block.Version, &body); err != nil {
+			return nil, fmt.Errorf("scan a recorded block text of %s: %w", artifactID, err)
+		}
+		recorded[block] = body
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the recorded texts of the blocks of %s: %w", artifactID, err)
+	}
+	return recorded, nil
+}
+
 func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, artifactID string, candidates []respellCandidate) ([]respellCandidate, error) {
 	if len(candidates) == 0 {
 		return nil, nil
@@ -42,33 +73,15 @@ func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, a
 	for index, candidate := range candidates {
 		ids[index], recordedAt[index] = candidate.block.ID, candidate.storedAt
 	}
-	rows, err := q.Query(ctx, `
-		select t.block_id, t.text
-		from unnest($2::text[], $3::integer[]) as c (id, version)
-		join document_block_texts t on t.artifact_id = $1 and t.block_id = c.id and t.version = c.version
-		where t.text is not null
-	`, artifactID, ids, recordedAt)
+	recorded, err := recordedBlockTexts(ctx, q, artifactID, ids, recordedAt)
 	if err != nil {
-		return nil, fmt.Errorf("read the recorded texts of the blocks of %s: %w", artifactID, err)
+		return nil, err
 	}
-	defer rows.Close()
-	recorded := make(map[string]string, len(ids))
-	for rows.Next() {
-		var id, body string
-		if err := rows.Scan(&id, &body); err != nil {
-			return nil, fmt.Errorf("scan a recorded block text of %s: %w", artifactID, err)
-		}
-		recorded[id] = body
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the recorded texts of the blocks of %s: %w", artifactID, err)
-	}
-	rows.Close()
 	readsAlone := candidates[:0]
 	var numbers []int
 	markdowns := make(map[int]string)
 	for _, candidate := range candidates {
-		if body, held := recorded[candidate.block.ID]; held && pmdoc.FragmentReadsAs(body, candidate.body) {
+		if body, held := recorded[recordedBlock{ID: candidate.block.ID, Version: candidate.storedAt}]; held && pmdoc.FragmentReadsAs(body, candidate.body) {
 			readsAlone = append(readsAlone, candidate)
 			if _, named := markdowns[candidate.storedAt]; !named {
 				markdowns[candidate.storedAt] = ""
@@ -88,7 +101,7 @@ func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, a
 	}
 	kept := readsAlone[:0]
 	for _, candidate := range readsAlone {
-		if startsLinesOnly(markdowns[candidate.storedAt], recorded[candidate.block.ID]) {
+		if startsLinesOnly(markdowns[candidate.storedAt], recorded[recordedBlock{ID: candidate.block.ID, Version: candidate.storedAt}]) {
 			kept = append(kept, candidate)
 		}
 	}

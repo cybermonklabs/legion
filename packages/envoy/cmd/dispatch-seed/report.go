@@ -35,7 +35,7 @@ var reportTables = []string{
 	"projects", "issues", "issue_links", "issue_components",
 	"issue_component_members", "priority_nodes", "priority_tuples",
 	"architecture_snapshots", "components", "component_depends",
-	"artifacts", "artifact_versions", "document_blocks", "document_block_texts",
+	"artifacts", "artifact_versions", "document_blocks", "document_block_history",
 	"document_block_versions", "document_indexed_versions", "asks", "ask_followers", "ask_blocks",
 	"ask_block_texts", "ask_block_state", "ask_block_refs", "comments",
 	"comment_blocks", "comment_block_texts", "comment_block_state", "messages", "message_blocks",
@@ -148,7 +148,7 @@ func (r *seedRun) reportExpertPressCounts(counts map[string]int) error {
 		{"document_blocks", expertPressBlocksCensus},
 		{"graph_nodes", 5_850_000},
 		{"graph_tuples", 28_400_000},
-		{"document_block_texts", 9_980_000},
+		{"document_block_history", 9_980_000},
 		{"artifact_versions", expertPressVersionsCensus},
 	} {
 		actual, estimate := counts[item.table], scaled(item.census, s.Scale)

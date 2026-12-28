@@ -2,12 +2,14 @@ package graphcensus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -280,8 +282,9 @@ func (r *StoreReport) Refused() bool {
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
 // transaction is read only, and every statement it runs is a select, but for the `set local jit =
-// off` and `set local statement_timeout = 0` it opens with and the savepoint the growth pass reads
-// the store's type nodes in (installStoreBlockSchema).
+// off` and `set local statement_timeout = 0` it opens with, the lock of the block history that
+// follows them with the sizing (openCensusSnapshot) and the savepoint the growth pass reads the
+// store's type nodes in (installStoreBlockSchema).
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -304,33 +307,31 @@ func (r *StoreReport) Refused() bool {
 // dangling-citation counter reads its returning set through: nil where the caller has none, and
 // then a census whose restore owes a return of the main shape ends in ErrNoReturnDeclined.
 func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined) (*StoreReport, error) {
-	return storeCensus(ctx, databaseURL, sizing, declined, nil)
+	return storeCensus(ctx, databaseURL, sizing, declined, censusHooks{})
 }
 
-// storeCensus is StoreCensus with afterKind, which runs once each kind has been read and before
-// anything after it is, on the census's own context, and whose error ends the census. Only a
-// test passes one: it is how a test commits a write between two of the census's reads and asks
-// whether the reads after it still answer the snapshot the first one took. Nil runs nothing.
-func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, afterKind func(ctx context.Context, kind string) error) (*StoreReport, error) {
+// censusHooks are what a test runs between two reads of a census, on the census's own context; an
+// error of one ends the census. afterKind runs once each kind has been read and before anything
+// after it is: it is how a test commits a write between two reads and asks whether the reads after
+// it still answer the snapshot the first one took. lockOff leaves out the lock of the block history.
+type censusHooks struct {
+	afterHistoryLookup  func(ctx context.Context) error
+	afterCensusSnapshot func(ctx context.Context) error
+	afterKind           func(ctx context.Context, kind string) error
+	lockOff             bool
+}
+
+func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, hooks censusHooks) (*StoreReport, error) {
 	conn, err := store.Connect(ctx, databaseURL, applicationName)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close(ctx)
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, history, err := openCensusSnapshot(ctx, conn, sizing, hooks)
 	if err != nil {
-		return nil, fmt.Errorf("open the census snapshot: %w", err)
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	// No statement of the census is JIT-compiled: each kind is one statement of a few dozen
-	// subplans that runs once, and a Postgres built with JIT spends seconds compiling it as soon
-	// as a table's statistics count its rows.
-	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
-		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
-	}
-	if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
-		return nil, fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
-	}
 	report := &StoreReport{}
 	// The store is looked up before any kind is read, so a database this build's migrations have
 	// not reached answers that rather than failing at the first statement that names a table or a
@@ -339,6 +340,11 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		return nil, err
 	}
 	report.Absent = report.AbsentBecause != ""
+	if hooks.afterCensusSnapshot != nil {
+		if err := hooks.afterCensusSnapshot(ctx); err != nil {
+			return nil, err
+		}
+	}
 	if !report.Absent {
 		// The highest seq is one probe of graph_tuples' primary key from its end, and reading it
 		// in this transaction is what makes it the sequence of the snapshot the kinds are read in
@@ -346,7 +352,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&report.ReadSeq); err != nil {
 			return nil, fmt.Errorf("read the census's read sequence: %w", err)
 		}
-		if report.Kinds, err = censusOfKinds(ctx, tx, afterKind); err != nil {
+		if report.Kinds, err = censusOfKinds(ctx, tx, hooks.afterKind); err != nil {
 			return nil, err
 		}
 		if report.StoreOnly, err = readStoreOnly(ctx, tx); err != nil {
@@ -371,13 +377,88 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		}
 	}
 	if sizing {
-		sized, err := readSizing(ctx, tx)
+		sized, err := readSizing(ctx, tx, blockHistoryRows(history))
 		if err != nil {
 			return nil, err
 		}
 		report.Sizing = sized
 	}
 	return report, nil
+}
+
+const (
+	blockHistoryView = "document_block_history"
+	blockTextsTable  = "document_block_texts"
+)
+
+func lookUpBlockHistory(ctx context.Context, conn *pgx.Conn) (relation string, held bool, err error) {
+	var view, table bool
+	if err := conn.QueryRow(ctx, `
+		select to_regclass('public.document_block_history') is not null,
+		       to_regclass('public.document_block_texts') is not null
+	`).Scan(&view, &table); err != nil {
+		return "", false, fmt.Errorf("look up the block history: %w", err)
+	}
+	if view {
+		return blockHistoryView, true, nil
+	}
+	return blockTextsTable, table, nil
+}
+
+func blockHistoryRows(relation string) string {
+	if relation == blockHistoryView {
+		return blockHistoryView
+	}
+	return `(select artifact_id, block_id, version, text is not null as present, text from ` + blockTextsTable + `)`
+}
+
+func openCensusSnapshot(ctx context.Context, conn *pgx.Conn, sizing bool, hooks censusHooks) (pgx.Tx, string, error) {
+	for attempt := 0; ; attempt++ {
+		var history string
+		var held bool
+		if sizing {
+			var err error
+			if history, held, err = lookUpBlockHistory(ctx, conn); err != nil {
+				return nil, "", err
+			}
+			if hooks.afterHistoryLookup != nil {
+				if err := hooks.afterHistoryLookup(ctx); err != nil {
+					return nil, "", err
+				}
+			}
+		}
+		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, "", fmt.Errorf("open the census snapshot: %w", err)
+		}
+		// No statement of the census is JIT-compiled: each kind is one statement of a few dozen
+		// subplans that runs once, and a Postgres built with JIT spends seconds compiling it as soon
+		// as a table's statistics count its rows.
+		if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, "", fmt.Errorf("turn JIT off for the census snapshot: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `set local statement_timeout = 0`); err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, "", fmt.Errorf("turn statement_timeout off for the census snapshot: %w", err)
+		}
+		if !held || hooks.lockOff {
+			return tx, history, nil
+		}
+		if _, err := tx.Exec(ctx, `set local lock_timeout = '30s'`); err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, "", fmt.Errorf("bound the census snapshot's lock wait to 30 s: %w", err)
+		}
+		_, err = tx.Exec(ctx, `lock table `+history+` in access share mode`)
+		if err == nil {
+			return tx, history, nil
+		}
+		_ = tx.Rollback(ctx)
+		var refused *pgconn.PgError
+		if attempt > 0 || !errors.As(err, &refused) || refused.Code != "42P01" {
+			return nil, "", fmt.Errorf("lock %s for the census snapshot: %w", history, err)
+		}
+	}
 }
 
 // storeAbsence says why the database tx reads is no store this build can census, "" where it is

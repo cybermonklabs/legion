@@ -286,7 +286,7 @@ var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
 	left join artifacts a on k.kind='artifact' and a.ref_key=k.id
 	left join document_blocks d on k.kind='block' and d.node_id=k.id
 	left join artifacts da on da.id=d.artifact_id
-	left join lateral (select t.text from document_block_texts t where t.artifact_id=d.artifact_id and t.block_id=d.block_id order by t.version desc limit 1) bt on true
+	left join lateral (select t.text from document_block_history t where t.artifact_id=d.artifact_id and t.block_id=d.block_id order by t.version desc limit 1) bt on true
 	order by p.position,k.order_key collate "C"`
 
 func (s *StoreSource) arguments(positions []Position) []any {

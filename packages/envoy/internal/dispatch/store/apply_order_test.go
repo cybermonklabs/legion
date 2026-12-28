@@ -788,6 +788,16 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"deploys.program":      {meets: "deploys_program_check", literal: "'dispatch'"},
 	"deploys.source":       {meets: "deploys_source_check", literal: "'route'"},
 	"design_gates.step":    {meets: "design_gates_step_check", literal: "'spec'"},
+	"document_block_spans": {
+		meets: "document_block_spans_artifact_id_held_in_version_fkey, the table's key to itself, whose NOT NULL column " +
+			"version the seed takes from no parent, by rows at version 1 held in no other block, so the key reads no row " +
+			"(a null held_in, start and length, as document_block_spans_check1 ties the three); " +
+			"document_block_spans_check, a present block's text and a removed block's null text",
+		rows: []map[string]string{
+			{"version": "1", "held_in": "null", "start": "null", "length": "null"},
+			{"version": "1", "held_in": "null", "start": "null", "length": "null", "text": "null"},
+		},
+	},
 	"events": {
 		meets: "events_one_owner, an issue's event and an event of no owner",
 		rows:  []map[string]string{{"artifact_id": "null", "project_key": "null"}, {}},

@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-const deferBlockIndexBlocks = 2000
+const deferBlockIndexBlocks = 1600
 
 func (s *Service) IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error) {
 	tx, joined := txFromContext(ctx)
