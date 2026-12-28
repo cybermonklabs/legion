@@ -1,0 +1,222 @@
+package markcheck
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"iter"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/consumernames"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/marks"
+	"github.com/sjawhar/envoy/marks/markstore"
+)
+
+type crowd struct {
+	w        *world
+	side     *markstore.Owner
+	sessions []string
+	woken    chan string
+
+	mu       sync.Mutex
+	sleeping int
+	wakes    map[string]wake
+}
+
+type wake struct {
+	at   time.Time
+	text []byte
+}
+
+func (w *world) startCrowd(n int) *crowd {
+	w.t.Helper()
+	c := &crowd{w: w, woken: make(chan string, n), wakes: map[string]wake{}}
+	for i := range n {
+		c.sessions = append(c.sessions, fmt.Sprintf("%c%05d", "ab"[i%2], i))
+	}
+	w.putsAll(c.stored())
+	var err error
+	c.side, err = markstore.NewOwner(w.connect(ownerA), ownerA)
+	require.NoError(w.t, err)
+	w.start(0, c.hears)
+	for range 8 {
+		w.start(0, c.startsNext)
+	}
+	return c
+}
+
+func (c *crowd) stored() iter.Seq2[*nats.Msg, error] {
+	return func(yield func(*nats.Msg, error) bool) {
+		ctx, cancel := c.w.context()
+		defer cancel()
+		stores, err := present(ctx, c.w.api)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		info, err := c.w.js.Stream(ctx, marksStore)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		puts := func(subject string, data []byte, err error) bool {
+			message := nats.NewMsg(subject)
+			message.Data = data
+			return yield(message, err)
+		}
+		for _, session := range c.sessions {
+			list, err := json.Marshal(listEntry{ListID: newID(), Owner: ownerA, Projects: []string{"ALPHA"}, StatedLogID: stores.Log})
+			if !puts(listPrefix+session, list, err) {
+				return
+			}
+			kept, err := json.Marshal(record{Owner: ownerA, Mailbox: stores.Mailbox, StatedRecordsID: stores.Records, Written: time.Now()})
+			if !puts(recordKey(session).subject(), kept, err) {
+				return
+			}
+			mark, err := native.EncodeMark(native.Mark{State: native.MarkStateStands, ID: newID(), At: time.Now(), Host: "host", Title: session})
+			if !puts(markKey(ownerA, session).subject(), mark, err) {
+				return
+			}
+		}
+		complete, err := native.EncodeComplete(native.Complete{Store: info.CachedInfo().Config.Metadata[consumernames.StreamIdentityMetadataKey]})
+		puts(key{marksStore, native.MarkKindComplete + "." + ownerA}.subject(), complete, err)
+	}
+}
+
+func (w *world) putsAll(messages iter.Seq2[*nats.Msg, error]) {
+	w.t.Helper()
+	var refused atomic.Int64
+	js, err := jetstream.New(w.connect(adminName), jetstream.WithPublishAsyncMaxPending(512),
+		jetstream.WithPublishAsyncErrHandler(func(jetstream.JetStream, *nats.Msg, error) { refused.Add(1) }))
+	require.NoError(w.t, err)
+	for message, err := range messages {
+		require.NoError(w.t, err)
+		_, err = js.PublishMsgAsync(message)
+		require.NoError(w.t, err)
+	}
+	<-js.PublishAsyncComplete()
+	require.Zero(w.t, refused.Load(), "the servers refuse no message")
+}
+
+func (c *crowd) hears(ctx context.Context) error {
+	looks, err := c.side.Changes(ctx, native.MarkKindMail, time.Second)
+	now := time.Now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, look := range looks {
+		answer, err := native.DecodeAnswer(look.Data)
+		switch _, isKnown := c.wakes[look.Key.Session]; {
+		case err != nil || isKnown:
+		case answer.State == native.AnswerStateNone:
+			c.sleeping++
+		case answer.State == native.AnswerStateWaits:
+			c.wakes[look.Key.Session] = wake{now, look.Data}
+			c.woken <- look.Key.Session
+		}
+	}
+	return err
+}
+
+func (c *crowd) startsNext(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return nil
+	case session := <-c.woken:
+		var last newestCopy
+		_, err := read(ctx, c.w.api, key{fanoutStore, "newest." + session}, &last)
+		if err == nil {
+			err = c.handles(ctx, session, last.Number)
+		}
+		if err == nil {
+			err = c.endsMark(ctx, session)
+		}
+		if err != nil && ctx.Err() == nil {
+			c.woken <- session
+		}
+		return err
+	}
+}
+
+func (c *crowd) handles(ctx context.Context, session string, number uint64) error {
+	stored, revision, err := readRecord(ctx, c.w.api, session)
+	if err == nil {
+		stored.Place = number
+		_, err = write(ctx, c.w.admin, recordKey(session), stored, revision)
+	}
+	return err
+}
+
+func (c *crowd) endsMark(ctx context.Context, session string) error {
+	look, err := c.side.Look(ctx, native.MarkKindMark, session)
+	if err != nil {
+		return err
+	}
+	if _, err = c.side.End(ctx, look, native.MarkEndResumed, time.Now()); errors.Is(err, markstore.ErrNoMark) {
+		return nil
+	}
+	return err
+}
+
+func (c *crowd) asleep() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sleeping
+}
+
+func (c *crowd) heard(sessions []string) []wake {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var all []wake
+	for _, session := range sessions {
+		one, isWoken := c.wakes[session]
+		if !isWoken {
+			return nil
+		}
+		all = append(all, one)
+	}
+	return all
+}
+
+func (c *crowd) stillMarked(sessions []string) (standing int) {
+	for _, session := range sessions {
+		if is, _ := c.w.standing(ownerA, session); is == marks.Stands {
+			standing++
+		}
+	}
+	return standing
+}
+
+type load struct {
+	*process
+	began         time.Time
+	sent, refused atomic.Int64
+}
+
+func (w *world) startLoad(perSecond, size int) *load {
+	w.t.Helper()
+	l := &load{began: time.Now()}
+	js, err := jetstream.New(w.connect(adminName), jetstream.WithPublishAsyncMaxPending(64*perSecond),
+		jetstream.WithPublishAsyncErrHandler(func(jetstream.JetStream, *nats.Msg, error) { l.refused.Add(1) }))
+	require.NoError(w.t, err)
+	text := make([]byte, size)
+	l.process = w.start(5*time.Millisecond, func(context.Context) error {
+		for owed := int64(time.Since(l.began).Seconds() * float64(perSecond)); l.sent.Load() < owed; {
+			n := l.sent.Add(1)
+			if _, err := js.PublishAsync(fmt.Sprintf("%s%c-awake-%d", directPrefix, "ab"[n%2], n%2000), text); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return l
+}
+
+func (l *load) perSecond() float64 { return float64(l.sent.Load()) / time.Since(l.began).Seconds() }

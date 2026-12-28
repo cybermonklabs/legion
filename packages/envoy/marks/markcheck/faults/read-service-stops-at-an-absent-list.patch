@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/markcheck/reads.go
++++ b/packages/envoy/marks/markcheck/reads.go
+@@ -345,7 +345,7 @@
+ 		return false, err
+ 	}
+ 	if standing, _ := reading.Judge(bothOwners); standing.Counts() {
+-		return true, nil
++		return false, nil
+ 	}
+ 	heard, err := silentSince(ctx, r.api, session)
+ 	return time.Since(heard) < r.w.ages.silence, err

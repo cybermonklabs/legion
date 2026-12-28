@@ -1,0 +1,11 @@
+--- a/packages/envoy/marks/agent.go
++++ b/packages/envoy/marks/agent.go
+@@ -122,7 +122,7 @@
+ 			return ActNone
+ 		}
+ 		return ActEnd
+-	case a.IsMarkOver:
++	case a.IsMarkOver || found.Data != nil && err != nil:
+ 		return ActNone
+ 	case isKnown && mark.ID == a.MarkID:
+ 		if mark.State == native.MarkStateEnded {

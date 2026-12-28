@@ -1,0 +1,12 @@
+--- a/packages/envoy/marks/markcheck/owner.go
++++ b/packages/envoy/marks/markcheck/owner.go
+@@ -207,6 +207,9 @@
+ 			failures = append(failures, err)
+ 			if kind == native.MarkKindMark && look.Data != nil && !brought[session] {
+ 				o.gaps.Add(1)
++				if o.name == "owner-2" {
++					failures = append(failures, o.does(ctx, marks.ActStart, o.book.see(session), look))
++				}
+ 			}
+ 		}
+ 	}

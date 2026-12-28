@@ -1,0 +1,10 @@
+--- a/packages/envoy/marks/markcheck/world.go
++++ b/packages/envoy/marks/markcheck/world.go
+@@ -91,6 +91,7 @@
+ func ownerGrant(owner string) testnats.Grant {
+ 	keys := "$KV." + native.MarksBucket + "."
+ 	allow := []string{
++		"$JS.API.STREAM.INFO." + fanoutStore,
+ 		keys + native.MarkKindMark + "." + owner + ".*", keys + native.MarkKindComplete + "." + owner,
+ 		"$JS.API.DIRECT.GET." + marksStore + "." + keys + native.MarkKindComplete + "." + owner,
+ 	}
