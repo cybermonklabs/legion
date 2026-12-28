@@ -28,6 +28,7 @@ import (
 	"github.com/nats-io/nkeys"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/testmemory"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1404,7 +1405,7 @@ func (c *logCapture) write(level, format string, args ...any) {
 	case !c.jetStreamFrom.IsZero() && c.jetStreamTo.IsZero() && strings.HasPrefix(line, clientsListening):
 		c.jetStreamTo = observeBegin()
 	case c.outOfRoom == nil && (strings.HasPrefix(line, jetStreamOutOfRoom) || strings.Contains(line, noRoomForAWrite)):
-		c.outOfRoom = memoryRoom(memoryRoot, math.MaxUint64)
+		c.outOfRoom = testmemory.Room(testmemory.Root, math.MaxUint64)
 	}
 }
 

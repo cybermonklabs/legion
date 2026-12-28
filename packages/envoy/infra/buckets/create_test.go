@@ -65,7 +65,7 @@ func runCreateWith(t *testing.T, env func(string) (string, bool), options []bus.
 	t.Helper()
 	run, client := noProof(t)
 	var stdout, stderr strings.Builder
-	code := command(t.Context(), clock.Real(), env, args, &stdout, &stderr, run, client, options...)
+	code := command(t.Context(), clocktest.TimeoutsAtGiveUp(t, clock.Real()), env, args, &stdout, &stderr, run, client, options...)
 	return code, stdout.String(), stderr.String()
 }
 
@@ -186,7 +186,7 @@ func TestACreateWhoseOwnAnswerWasLostNamesNoOtherClient(t *testing.T) {
 	done := make(chan int, 1)
 	go func() {
 		defer close(done)
-		done <- command(ctx, clock.Real(), testnats.SeedOnly(""), []string{"create", "--nats", relay.URL(), "--bucket", bucket, "--replicas", "3"}, &stdout, &stderr, run, client)
+		done <- command(ctx, clocktest.TimeoutsAtGiveUp(t, clock.Real()), testnats.SeedOnly(""), []string{"create", "--nats", relay.URL(), "--bucket", bucket, "--replicas", "3"}, &stdout, &stderr, run, client)
 	}()
 	t.Cleanup(func() { <-done })
 	select {
@@ -505,7 +505,7 @@ func startCreateWith(t *testing.T, ctx context.Context, clk clock.Clock, env fun
 	})
 	go func() {
 		defer close(exited)
-		done <- command(ctx, clk, env, args, stdout, stderr, run, client, options...)
+		done <- command(ctx, clk, env, args, stdout, stderr, run, client, append(options, bus.WithDialClock(clock.Real()))...)
 	}()
 	return done
 }
@@ -834,7 +834,7 @@ func startHeldCreate(t *testing.T, holds string) *heldCreate {
 		run.held.let()
 	})
 	go func() {
-		run.done <- createBuckets(ctx, clock.Real(), run.stdout, run.stderr, client.Conn, run.held, []string{bus.KnownSessionBucket}, 1, func(string) {})
+		run.done <- createBuckets(ctx, clocktest.TimeoutsAtGiveUp(t, clock.Real()), run.stdout, run.stderr, client.Conn, run.held, []string{bus.KnownSessionBucket}, 1, func(string) {})
 	}()
 	select {
 	case <-run.held.reached:
@@ -954,7 +954,7 @@ func TestACreateOnAConnectionReportingNoServerVersionIsRefusedForThat(t *testing
 			}
 			requests := watchStreamRequests(t, hub, conn)
 			var stdout, stderr strings.Builder
-			code := createBuckets(t.Context(), clock.Real(), &stdout, &stderr, versions, reads, []string{bus.KnownSessionBucket}, 1, func(string) {})
+			code := createBuckets(t.Context(), clocktest.TimeoutsAtGiveUp(t, clock.Real()), &stdout, &stderr, versions, reads, []string{bus.KnownSessionBucket}, 1, func(string) {})
 			if code != c.code || stdout.String() != c.stdout || stderr.String() != c.stderr {
 				t.Fatalf("the run = %d, want %d\nstdout: %q\nwant:   %q\nstderr: %q\nwant:   %q", code, c.code, stdout.String(), c.stdout, stderr.String(), c.stderr)
 			}
@@ -1055,7 +1055,7 @@ func reconnectingRun(t *testing.T, at string, drops bool, replicas int) (code in
 		reconnecting.dial = dial
 	}
 	var out, errOut strings.Builder
-	code = createBuckets(t.Context(), clock.Real(), &out, &errOut, conn, reconnecting, []string{bus.KnownSessionBucket}, replicas, func(string) {})
+	code = createBuckets(t.Context(), clocktest.TimeoutsAtGiveUp(t, clock.Real()), &out, &errOut, conn, reconnecting, []string{bus.KnownSessionBucket}, replicas, func(string) {})
 	if version := reconnecting.version.Load(); version == nil || (*version == "") != drops {
 		t.Fatalf("the connection reported server version %v when its %s returned, want none: %t: this row holds nothing", version, at, drops)
 	}
@@ -1136,7 +1136,7 @@ func TestACreateWhoseStreamCreateIsRefusedSaysNothingMayHaveLanded(t *testing.T)
 		t.Fatalf("make the account's one stream: %v", err)
 	}
 	var out, errOut strings.Builder
-	code := createBuckets(t.Context(), clock.Real(), &out, &errOut, conn, js, []string{bus.KnownSessionBucket}, 1, func(string) {})
+	code := createBuckets(t.Context(), clocktest.TimeoutsAtGiveUp(t, clock.Real()), &out, &errOut, conn, js, []string{bus.KnownSessionBucket}, 1, func(string) {})
 	stdout, stderr := out.String(), errOut.String()
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "maximum number of streams reached") {
 		t.Fatalf("the run = %d, want 1 naming the server's refusal\nstdout: %q\nstderr: %q", code, stdout, stderr)

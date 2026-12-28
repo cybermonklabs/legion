@@ -284,7 +284,7 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 		defer cancel()
 	}
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir, cmd.Env = c.Dir, c.Env
+	cmd.Dir, cmd.Env = c.Dir, append(slices.Clone(c.Env), "TMPDIR="+dir)
 	procgroup.Prepare(cmd)
 	cmd.WaitDelay = testwait.CleanupShare()
 	runtime.LockOSThread()

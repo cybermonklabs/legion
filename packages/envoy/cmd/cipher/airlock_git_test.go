@@ -310,11 +310,10 @@ type tunnelStandIn struct {
 	done     sync.WaitGroup
 	open     sync.WaitGroup
 
-	mu      sync.Mutex
-	closed  bool
-	conns   map[net.Conn]bool
-	last    string
-	reached chan struct{}
+	mu       sync.Mutex
+	closed   bool
+	conns    map[net.Conn]bool
+	lastAddr string
 }
 
 func newTunnelStandIn(listener net.Listener) *tunnelStandIn {
@@ -341,9 +340,9 @@ func (s *tunnelStandIn) serve(handle func(net.Conn)) {
 			conn.Close()
 			return
 		}
-		if conn.RemoteAddr().String() == s.last {
-			close(s.reached)
-			s.last = ""
+		if conn.RemoteAddr().String() == s.lastAddr {
+			s.open.Done()
+			s.lastAddr = ""
 			s.mu.Unlock()
 			conn.Close()
 			continue
@@ -370,19 +369,18 @@ func (s *tunnelStandIn) serve(handle func(net.Conn)) {
 // that accept: a listener accepts connections in the order they were made.
 func (s *tunnelStandIn) settle(t *testing.T) {
 	t.Helper()
-	reached := make(chan struct{})
 	s.mu.Lock()
 	last, err := (&net.Dialer{}).DialContext(testwait.Context(t), "tcp", s.listener.Addr().String())
 	if err == nil {
-		s.last, s.reached = last.LocalAddr().String(), reached
+		s.lastAddr = last.LocalAddr().String()
+		s.open.Add(1)
 	}
 	s.mu.Unlock()
 	if err != nil {
 		t.Fatalf("connect to the stand-in after its clients: %v", err)
 	}
 	defer last.Close()
-	testwait.Receive(t, "the stand-in to accept the connection made after its clients'", reached)
-	s.open.Wait()
+	testwait.Returns(t, "the stand-in to accept settle's own connection and handle each one before it", s.open.Wait)
 }
 
 func (s *tunnelStandIn) close() {

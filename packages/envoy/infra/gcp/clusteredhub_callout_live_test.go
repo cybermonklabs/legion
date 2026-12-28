@@ -124,7 +124,7 @@ func startRefusingAuthService(t *testing.T, uri, serviceSeed string, issuer, cur
 		s.answered.Add(1)
 	})
 	require.NoError(t, err)
-	require.NoError(t, conn.Flush())
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 	return s
 }
 
@@ -243,7 +243,7 @@ func startAdmittingAuthService(t *testing.T, uri, serviceSeed string, issuer, cu
 		}
 	})
 	require.NoError(t, err)
-	require.NoError(t, conn.Flush())
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 	return s
 }
 

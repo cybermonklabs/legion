@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -139,7 +138,7 @@ func serveExporter(t *testing.T, server *testnats.Server, exporter string, rende
 	for _, consumer := range exporterTestConsumers {
 		sub, err := js.PullSubscribe("live.limited.one", consumer.name, natsgo.Bind(exporterTestStream, consumer.name))
 		require.NoError(t, err)
-		messages, err := sub.Fetch(1, natsgo.MaxWait(5*time.Second))
+		messages, err := sub.Fetch(1, natsgo.Context(testnats.Context(t)))
 		require.NoError(t, err)
 		require.Len(t, messages, 1)
 		require.NoError(t, messages[0].AckSync())

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The tests of the `agent-secrets` command no longer run out of time on a machine whose disk is busy:
+  their temporary files are in memory where there is room.
+time: 2026-12-28T05:30:00Z
+custom:
+  Issue: INFRA-8088
