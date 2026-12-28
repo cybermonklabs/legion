@@ -21,7 +21,6 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 		onTask(t, pool, engine, key, "x", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 			return engine.startReady(ctx, tx, s.issue, s.plan, "", "the plan has a waiting task")
 		})
-		joinsEnd(t, pool, engine, key)
 	}
 	for _, tc := range []struct {
 		name           string
@@ -80,6 +79,7 @@ func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 					keyedTask{id: "x", steps: []string{"tester:k"}, state: record.TaskWaiting},
 					keyedTask{id: "y", steps: []string{"implementer", "tester:k"}, state: record.TaskWaiting},
 					keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+				ranBefore(t, pool, root.Key, root.Generation, "x", "k")
 				firstStep(t, pool, engine, root.Key)
 				seedTaskPRs(t, pool, root.Key, "y")
 				taskMoves(t, pool, engine, root.Key, "y", TriggerImplementationReady, "")

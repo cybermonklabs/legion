@@ -8,6 +8,7 @@ go_test(
         "//packages/envoy/infra/topology/realhub:commands_test.go",
         "//packages/envoy/infra/topology/realhub:fixture_test.go",
         "//packages/envoy/infra/topology/realhub:intake_test.go",
+        "//packages/envoy/infra/topology/realhub:route_settle_test.go",
     ],
     args = [
         "-nats-server=$(rootpath //bazel/tools:nats_server_2_15_4)",
@@ -17,6 +18,7 @@ go_test(
         "-test.parallel=4",
         "-test.v",
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/topology/realhub/realhub_test.tsv",
     data = [
         "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy/cmd/intake-receiver",
@@ -24,6 +26,7 @@ go_test(
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
     deadline = 300,  # keep
+    gotags = ["natslive"],
     tags = [
         "cpu:16",
         "exclusive-if-local",

@@ -283,10 +283,6 @@ func TestACreateFailureKeepsTheCandidateInfoFailure(t *testing.T) {
 	})
 }
 
-// A candidate that is absent after both of its creates failed is the candidate's absence, not the
-// selected consumer's: the error returned is the create's, which a caller retries, and not
-// ErrNotFound, which a caller reads as a consumer that is gone. The control is launch joining the
-// absent candidate's read into the error it returns, which then is ErrNotFound.
 func TestACandidateAbsentAfterTwoFailedCreatesIsNotAConsumerNotFound(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness()
@@ -341,11 +337,6 @@ func TestACreateWhoseAnswerIsLostAndThatDidNotLandIsRetired(t *testing.T) {
 	})
 }
 
-// The candidate lands while p2 waits on the open create. synctest.Wait holds the landing until p2
-// is durably blocked, which the in-memory store and server never are, so p2 is in its wait for the
-// settle age, the timer between its reads (names.go's sleep). A candidate on the server before p2's
-// first read is adopted at once (settleOp), which proves nothing of the wait, so at the landing the
-// row requires p2 to have read the record and not to have answered.
 func TestAnOpenCreateYoungerThanTheSettleAgeIsWaitedFor(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness()
@@ -610,8 +601,6 @@ func TestAMissingCurrentStartsAtItsOwnLastFloorOnThisStream(t *testing.T) {
 	}
 }
 
-// A stream that carries no identity cannot be told from one recreated with its sequences begun
-// again, so a last floor read on it never counts, and the saved start governs.
 func TestALastFloorOnAStreamWithNoIdentityDoesNotCount(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness()
@@ -628,13 +617,6 @@ func TestALastFloorOnAStreamWithNoIdentityDoesNotCount(t *testing.T) {
 	})
 }
 
-// With Config.NativeMissingCurrent, Ensure creates a current the server no longer holds by the
-// family's first-create rule when that rule answers a native start, and the record saves the start
-// it answers: the listener's durable, which the server removed, is created again at deliver policy
-// new, as its fixed-mode create is. A create of it lost before its publish is made again by
-// Step 0 by start sequence at that saved start. The control is the same steps without the option:
-// the current is created again at the start its record proves, the sequence after its own last
-// floor on this stream, as the session family keeps it.
 func TestAMissingCurrentIsCreatedByANativeFirstCreateRuleWithTheOption(t *testing.T) {
 	const key = "ses-1"
 	record := Record{Current: "session~N", Start: 3, LastFloor: &Floor{Floor: 40, Name: "session~N", StreamID: "stream-1"}}
@@ -1109,8 +1091,6 @@ func TestAFamilysOwnKeyCheckReplacesTheSessionCheck(t *testing.T) {
 	})
 }
 
-// A first create at deliver policy all keeps it under the cutover boundary, since every message the
-// stream holds starts no later than the boundary; one at deliver policy new starts at the boundary.
 func TestANativeAllFirstCreateIsKeptUnderTheBoundary(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		for native, want := range map[Native]Start{NativeAll: {Seq: 1, Native: NativeAll}, NativeNew: {Seq: 12}} {
@@ -1129,9 +1109,6 @@ func TestANativeAllFirstCreateIsKeptUnderTheBoundary(t *testing.T) {
 	})
 }
 
-// A replacement whose predecessor the server confirmed deleted keeps no record of it: a session
-// restarted many times keeps a record of one size. The control is a predecessor whose delete
-// failed, which stays retired for the cleanup.
 func TestAPredecessorTheReplacementDeletedIsRetiredNoLonger(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h := newHarness()
@@ -1161,10 +1138,6 @@ func TestAPredecessorTheReplacementDeletedIsRetiredNoLonger(t *testing.T) {
 
 func nativeNew(context.Context) (Start, error) { return Start{Native: NativeNew}, nil }
 
-// With Config.NativeFirstCreate, a logical name that never existed is created at deliver policy
-// new even when the cutover boundary is set, and the publish saves the start the created consumer
-// reports. The control is the same first create without the option, which the boundary turns into
-// a create by start sequence at B, as the sessions family keeps it.
 func TestANativeFirstCreateKeepsDeliverNewUnderTheBoundaryWithTheOption(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const key = "legion-go-p-github"
@@ -1196,8 +1169,6 @@ func TestANativeFirstCreateKeepsDeliverNewUnderTheBoundaryWithTheOption(t *testi
 	})
 }
 
-// A native first create whose candidate landed is adopted with the start it reports, whether its
-// create's answer was lost or another process left it open for Step 0.
 func TestAnAdoptedNativeFirstCreateSavesItsOwnStart(t *testing.T) {
 	const key = "legion-go-p-github"
 	t.Run("its create's answer lost", func(t *testing.T) {
@@ -1241,8 +1212,6 @@ func TestAnAdoptedNativeFirstCreateSavesItsOwnStart(t *testing.T) {
 	})
 }
 
-// A native first create whose candidate never landed, its start still unknown, is retired and
-// created natively again, as today's first create is: never by start sequence at 0.
 func TestANativeFirstCreateThatNeverLandedIsCreatedNativelyAgain(t *testing.T) {
 	const key = "legion-go-p-github"
 	check := func(t *testing.T, h *harness, sel Selection, lost string) {
@@ -1320,10 +1289,6 @@ func (c *countingServer) Delete(ctx context.Context, name string) (bool, error) 
 	return c.fakeServer.Delete(ctx, name)
 }
 
-// A family whose server cannot delete (Config.NoDelete) answers a full cap with ErrConsumerLimit
-// and reads or deletes none of its retired names, which the server holds. The control is the same
-// cap without the option: the retired name is read and deleted, which frees its slot, and the create
-// is served.
 func TestAFamilyThatCannotDeleteAnswersAFullCapWithoutTouchingItsRetiredNames(t *testing.T) {
 	for _, noDelete := range []bool{false, true} {
 		t.Run(fmt.Sprintf("NoDelete %t", noDelete), func(t *testing.T) {

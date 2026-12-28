@@ -42,9 +42,12 @@ func (m *mockPublisher) MaxPayload(context.Context) (int64, bool) {
 	return 0, false
 }
 
-func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _ time.Duration, published func(string, bool, bool)) (uint64, error) {
-	if err := m.PublishEachWithin(ctx, item, published); err != nil {
+func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contracts.Envelope, _, _ string, published func(string, bool, bool, int)) (uint64, error) {
+	if err := m.PublishEachWithin(ctx, item, nil); err != nil {
 		return 0, err
+	}
+	if published != nil {
+		published(item.Topic, false, false, 0)
 	}
 	if contracts.IsGitHubCIReceiptSubject(item.Topic) {
 		return 2, nil
@@ -53,18 +56,19 @@ func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contra
 }
 
 type mockRecorder struct {
-	calls         []contracts.CIObservation
-	suiteCalls    []contracts.CIObservation
-	eventCalls    []contracts.SuiteEventObservation
-	heldCalls     []contracts.CIObservation
-	statusCalls   []contracts.StatusObservation
-	heldHeads     []contracts.CIHead
-	statusRecords int
-	err           error
-	suiteErr      error
-	eventErr      error
-	heldErr       error
-	statusErr     error
+	calls          []contracts.CIObservation
+	suiteCalls     []contracts.CIObservation
+	eventCalls     []contracts.SuiteEventObservation
+	heldCalls      []contracts.CIObservation
+	heldEventCalls []contracts.SuiteEventObservation
+	statusCalls    []contracts.StatusObservation
+	heldHeads      []contracts.CIHead
+	statusRecords  int
+	err            error
+	suiteErr       error
+	eventErr       error
+	heldErr        error
+	statusErr      error
 }
 
 func (m *mockRecorder) Record(_ context.Context, observation contracts.CIObservation) error {
@@ -83,8 +87,8 @@ func (m *mockRecorder) RecordSuiteEvent(_ context.Context, observation contracts
 }
 
 func (m *mockRecorder) RecordSuiteEventHeld(_ context.Context, observation contracts.SuiteEventObservation) ([]contracts.CIHead, error) {
-	m.eventCalls = append(m.eventCalls, observation)
-	return m.heldHeads, m.eventErr
+	m.heldEventCalls = append(m.heldEventCalls, observation)
+	return m.heldHeads, m.heldErr
 }
 
 func (m *mockRecorder) RecordHeld(_ context.Context, observation contracts.CIObservation) ([]contracts.CIHead, error) {

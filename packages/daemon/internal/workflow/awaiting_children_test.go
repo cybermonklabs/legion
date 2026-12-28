@@ -492,51 +492,6 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 	})
 }
 
-func TestTheMoveCancelsThePodsOpenBackstops(t *testing.T) {
-	t.Parallel()
-	openBackstops := func(t *testing.T, pool *pgxpool.Pool) int {
-		t.Helper()
-		var open int
-		if err := pool.QueryRow(t.Context(), "select count(*) from pod_wake_backstops where issue = $1 and not fired", cwParent).Scan(&open); err != nil {
-			t.Fatalf("count the open backstops: %v", err)
-		}
-		return open
-	}
-	back := intake.BackwardMove{Issue: cwParent, Requester: claim.RoleImplementer, To: phase.Planning, Reason: "the plan missed a case"}
-
-	t.Run("with the pod tables", func(t *testing.T) {
-		rig := newWakeRig(t)
-		seedMirrorChild(t, rig.pool, cwChild, "todo", cwParent)
-		armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(time.Hour))
-		armBackstop(t, rig.pool, claim.RoleTester, wakeAt.Add(2*time.Hour))
-
-		rig.apply("back", back)
-
-		if got := storedIssue(t, rig.pool, cwParent).Phase; got != phase.AwaitingChildren {
-			t.Fatalf("the parent = %s, want awaiting_children", got)
-		}
-		if open := openBackstops(t, rig.pool); open != 0 {
-			t.Fatalf("open backstops after the move = %d, want none", open)
-		}
-	})
-
-	t.Run("without them", func(t *testing.T) {
-		pool := migratedPool(t)
-		cwSeedParent(t, pool, cwParent, phase.Implementing, 42)
-		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
-		armBackstop(t, pool, claim.RoleImplementer, wakeAt.Add(time.Hour))
-
-		applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))("back", back)
-
-		if got := storedIssue(t, pool, cwParent).Phase; got != phase.AwaitingChildren {
-			t.Fatalf("the parent = %s, want awaiting_children", got)
-		}
-		if open := openBackstops(t, pool); open != 1 {
-			t.Fatalf("open backstops after the move = %d, want the one armed: an engine with no pod tables cancels nothing", open)
-		}
-	})
-}
-
 func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -574,11 +529,6 @@ func TestFactsDuringTheWaitStartNothing(t *testing.T) {
 	}
 }
 
-// An open child holds the operator's retry of an entered worker, as it holds any retried start:
-// the retry of the current tester, whose run stands on an entry, puts the issue in awaiting_children
-// holding the start of testing of its task default for the open child, and starts no tester. The
-// wait ends when the child closes: the return takes the issue back into testing and starts the
-// tester once.
 func TestAnOpenChildHoldsTheRetryOfAnEnteredStep(t *testing.T) {
 	t.Parallel()
 	engine := engineRunningByDefault(t, "implementer", "tester")

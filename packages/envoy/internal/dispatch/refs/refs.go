@@ -209,6 +209,7 @@ func queueSettleSourceOwed(b *store.WriteBatch, fromKind, fromID string, forms b
 	// kept for one release: decisions-ref-repair
 	// kept for one release: store-forms-ref-repair
 	// kept for one release: result-forms-ref-repair
+	// kept for one release: one-source-ref-repair
 	if forms {
 		b.Queue(fmt.Sprintf("settle the relayed forms index owed by %s %s", fromKind, fromID),
 			settleRelayedFormsStatement, fromKind, id)
@@ -269,10 +270,6 @@ func Stamp(ctx context.Context, tx pgx.Tx, fromKind, fromID string, eventID int6
 
 func QueueStamp(b *store.WriteBatch, fromKind, fromID string) {
 	queueStamp(b, fromKind, fromID, nil)
-}
-
-func QueueStampAt(b *store.WriteBatch, fromKind, fromID string, eventID int64) {
-	queueStamp(b, fromKind, fromID, &eventID)
 }
 
 func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {

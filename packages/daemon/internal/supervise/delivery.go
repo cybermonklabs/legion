@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/commitid"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/jjrevset"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -23,6 +25,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -109,6 +112,9 @@ type Delivery struct {
 	SendFailures            int
 	LastSendFailureAt       time.Time
 	LastSendError           string
+	AnsweredFailures        int
+	AnsweredTold            bool
+	IssuedSends             []IssuedSend
 	Kept                    []byte
 	Resume                  []byte
 	News                    []byte
@@ -123,10 +129,38 @@ type Delivery struct {
 	StartAt                 StartAt
 }
 
+// IssuedSend is a send of its delivery this daemon issued, kept with the delivery so that a daemon
+// started after it counts the send's first answer and no repeat of it. The machine sets a
+// delivery's IssuedSends, at most maxIssuedSends of them, each time it writes the delivery, and
+// reads them back when it is built from the row. A send is written before its prompt goes out,
+// and its Answered mark only in the write that carries its answer's count and the end of the
+// silent run.
+type IssuedSend struct {
+	Request    string
+	Generation uint64
+	Answered   bool
+}
+
 type StartAt struct {
-	Bookmark   string `json:"bookmark"`
-	Base       string `json:"base"`
-	MergedHead string `json:"mergedHead"`
+	Bookmark           string `json:"bookmark"`
+	Base               string `json:"base"`
+	MergedHead         string `json:"mergedHead"`
+	ImplementationRole bool   `json:"implementationRole,omitempty"`
+}
+
+// RolePreparesNextChange permits the built-in implementer and a recorded custom implementation
+// role. A saved delivery from before the role mark cannot give a reader the writer's command.
+func RolePreparesNextChange(role claim.Role, implementationRole bool) bool {
+	return role == claim.RoleImplementer || (implementationRole && claim.IsPlanRoleName(role))
+}
+
+// HasBranchStart reports whether this delivery gives its worker the next-change command.
+func (d Delivery) HasBranchStart(claimRole claim.Role) bool {
+	role := d.Role
+	if role == "" {
+		role = claimRole
+	}
+	return d.Phase != "" && d.StartAt.Set() && RolePreparesNextChange(role, d.StartAt.ImplementationRole)
 }
 
 func (s StartAt) Set() bool { return s.Bookmark != "" }
@@ -136,19 +170,26 @@ func workingCopyLine(d Delivery) string {
 		return ""
 	}
 	command := shellprefix.Command([]string{"legion", "working-copy", "--branch", d.StartAt.Bookmark, "--base", d.StartAt.Base, "--merged-head", d.StartAt.MergedHead})
-	return fmt.Sprintf("Start your working copy at this change's branch before you change a file: `%s`. With a `legion` that has no working-copy command: `%s`.\n\n",
-		command, startFallback(d.StartAt))
+	const probe = `legion working-copy --help 2>/dev/null | grep -E '^[[:space:]]*--from[[:space:]]' >/dev/null`
+	return fmt.Sprintf("Start your working copy at this change's branch before you change a file: `if %s; then %s; else %s; fi`.\n\n",
+		probe, command, startFallback(d.StartAt))
 }
 
 func startFallback(s StartAt) string {
 	one := func(revset string) string { return shellprefix.Word("exactly(" + revset + ", 1)") }
 	leftBehind := shellprefix.Word(`::@ ~ ::(remote_bookmarks() | present(commit_id(` + s.MergedHead + `))) ~ (empty() & description(exact:""))`)
 	apart := shellprefix.Word("The copy did not move. Bookmark " + s.Bookmark + " does not stand where origin's does: push it, or set it to origin's, then run this again.")
-	return `(cd "$LEGION_WORKSPACE" && jj git fetch --config=git.abandon-unreachable-commits=false --branch ` + shellprefix.Word(s.Bookmark) + ` --branch ` + shellprefix.Word(s.Base) +
-		` && t=$(jj log --no-graph -r ` + one(s.Bookmark) + ` -T commit_id) && o=$(jj log --no-graph -r ` + one(jjrevset.Origin(s.Bookmark)) + ` -T commit_id)` +
-		` && if [ "$t" != "$o" ]; then echo ` + apart + ` >&2; false` +
+	upgrade := shellprefix.Word("The copy did not move. This fallback could not confirm that origin is ready. Use a newer Legion binary that lists --from in legion working-copy --help. Run this command again.")
+	head := one("present(commit_id(" + s.MergedHead + "))")
+	base := one(jjrevset.Origin(s.Base))
+	bookmark, baseName := jjrevset.String(s.Bookmark), jjrevset.String(s.Base)
+	return `(cd "$LEGION_WORKSPACE" && jj git fetch --ignore-working-copy --config=git.abandon-unreachable-commits=false --branch ` + shellprefix.Word("exact:"+bookmark) + ` --branch ` + shellprefix.Word("exact:"+baseName) +
+		` && if { o=$(jj log --ignore-working-copy --no-graph -r ` + one(jjrevset.Origin(s.Bookmark)) + ` -T commit_id) && b=$(jj log --ignore-working-copy --no-graph -r ` + base + ` -T commit_id) && ` +
+		`{ [ "$o" = "$b" ] || { h=$(jj log --ignore-working-copy --no-graph -r ` + head + ` -T commit_id) && merged=$(jj log --ignore-working-copy --no-graph -r "commit_id($o) & ::commit_id($h)" -T commit_id) && [ -z "$merged" ]; }; }; }; then ` +
+		`t=$(jj log --no-graph -r ` + one(`bookmarks(exact:`+bookmark+`)`) + ` -T commit_id) && if [ "$t" != "$o" ]; then echo ` + apart + ` >&2; false` +
 		`; else p=$(jj log --no-graph -r @- -T 'commit_id ++ "\n"') && if [ "$p" != "$t" ]; then w=$(jj log --no-graph -T 'commit_id ++ " "' -r ` + leftBehind + `)` +
-		` && if [ -z "$w" ]; then jj new "commit_id($t)"; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi)`
+		` && if [ -z "$w" ]; then jj new "commit_id($t)"; else echo "The copy did not move. Push these commits, then run this again: $w" >&2; false; fi; fi; fi` +
+		`; else echo ` + upgrade + ` >&2; false; fi)`
 }
 
 func (d *Delivery) BranchOf(issue string) string {
@@ -176,7 +217,7 @@ func (d Delivery) SupersededByPlanTask(request RequestDeliver) bool {
 
 type sentences struct{ abandoned, ended bool }
 
-func (d Delivery) message(c Claim) (string, sentences) {
+func (d Delivery) message(c Claim, comment bool) (string, sentences) {
 	text, carried := d.Task, sentences{}
 	relaunch := d.Relaunch()
 	if relaunch && c.EndedWork.Tells() {
@@ -185,14 +226,26 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if c.Role == claim.RoleReviewer && !relaunch && !d.RoundNamed {
 		text += reviewround.RoundSentence("")
 	}
-	if reviewround.IsHead(c.ReviewLaunchHead) {
+	guidance := d.stepGuidance()
+	switch {
+	case c.Role == claim.RoleReviewer && relaunch:
+		text += c.ReviewContract(comment)
+	case c.Role == claim.RoleReviewer:
+		body, round, _ := reviewround.Split(text)
+		text = body + guidance + c.ReviewContract(comment) + round
+	case commitid.Valid(c.ReviewLaunchHead):
 		recorded := "\n\n" + reviewround.LaunchHeadLabel + ": " + c.ReviewLaunchHead + "."
 		if relaunch {
 			text += recorded
 		} else {
 			body, round, _ := reviewround.Split(text)
-			text = body + recorded + round
+			text = body + guidance + recorded + round
 		}
+	default:
+		text += guidance
+	}
+	if !relaunch && MergerRulesApply(c.Role, d.Phase) {
+		text = MergingTask(text, c.Issue, comment)
 	}
 	again := !relaunch && c.sentAgain(d)
 	var prefix string
@@ -216,7 +269,75 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	if d.ProviderErrorNote != "" {
 		prefix += d.ProviderErrorNote + "\n\n"
 	}
-	return workingCopyLine(d) + prefix + text, carried
+	if d.HasBranchStart(c.Role) {
+		prefix = workingCopyLine(d) + prefix
+	}
+	return prefix + text, carried
+}
+
+func (c Claim) ReviewContract(comment bool) string {
+	var head, recorded string
+	if commitid.Valid(c.ReviewLaunchHead) {
+		head = c.ReviewLaunchHead
+		recorded = "\n\n" + reviewround.LaunchHeadLabel + ": " + head + "."
+	}
+	return reviewround.Contract(head, comment) + recorded
+}
+
+func MergingTask(task, issue string, comment bool) string {
+	names := "the pull request, the head and any review that a base merge of yours asked for"
+	freshReview := "After pushing a base merge, ask the reviewer for a fresh review of the new head only if the repository requires it. "
+	if comment {
+		names = "the pull request and the head"
+		freshReview = ""
+	}
+	return task + "\n\nRead GitHub for each assigned pull request. " +
+		"Read it in the same turn after a direct merge or when asked to check a possibly missed merge. " +
+		"If GitHub confirms the merge, use the `merged_pull_request` form of `handoff_complete`.\n\n" +
+		"If Legion says the merge report's run is not current or the completion was already recorded, read the task record. " +
+		"End the turn if it records that pull request merged at the reported head or shows the run ended. Otherwise tell the architect. " +
+		"If Legion cannot verify the merge on a current run, read GitHub again. " +
+		"Retry the same report once only if GitHub still shows that exact merge. Tell the architect if you cannot confirm it or the retry fails.\n\n" +
+		"For an open pull request, read its head, base rules, checks and queue. " +
+		"Apply the repository's and deployment's routing instructions before choosing a merge route. Follow their checks and refusals before any native GitHub operation. " +
+		"Tell the architect if the change cannot build or run without another change or if only a person can give a required review.\n\n" +
+		"If the base requires `merge-window`, read its newest run from the required App, or any App if none is named. " +
+		"If the read fails or the check has not passed, wait to merge. An advisory check adds no gate. " +
+		"`merge-window`, `merge-bot`, and `Dispatch verification` are merge checks. A hold, skipped check, draft run, or `ci-ok` that says the merge window prevented testing gives no CI failure to diagnose. " +
+		"Diagnose genuine required CI failures even while a merge check holds the head. " +
+		"For a head already in the queue, record the ordinary handoff below. Continue on success or `HANDOFF_ALREADY_RECORDED`. " +
+		"Leave queued entries in place. If an entry stays `UNMERGEABLE`, tell the architect once with its pull request, head, base commit and state. " +
+		"Declare a wait on that entry. Confirm a reported base conflict with `git merge-tree` before treating it as a conflict.\n\n" +
+		"If the base requires `merge-bot`, let Dispatch's merge bot merge it. For a GitHub stack, read the rule on its trunk. " +
+		"Do not merge, enqueue or submit it through another route. Wait for GitHub to report the head merged, not for a `merge-bot` run. " +
+		"End that wait to diagnose a genuine required CI failure or a staging failure the bot attributes to this head. " +
+		"Read the bot's issue comment or the failed CI job's log.\n\n" +
+		"If no repository or deployment route applies and this is a GitHub stack, merge one pull request at a time. Let each lower pull request merge through its owner first. " +
+		"If a lower pull request has no active owner, ask the architect to resume that work or take yours off the stack. " +
+		"When none below is open, use GitHub's `unstack`. Tell the architect which pull requests it removed, then read the pull request again.\n\n" +
+		"To record the ordinary handoff, call `handoff_complete` with a summary that names " + names + ". " +
+		"Send no `report` or `merged_pull_request` on that call. The call moves nothing. " +
+		"Record it before a direct merge or submission to a repository or deployment merge route. " +
+		"If `HANDOFF_ALREADY_RECORDED` is followed by another phase reminder, tell the architect that the completion was refused.\n\n" +
+		"If the repository or deployment names an alternative route for this base, use that route. Bind the submission to the exact head. " +
+		"Do not fall back to a native call if that route refuses. Declare a wait on the route and head until GitHub confirms the merge. " +
+		"If a native merge queue applies and the routing instructions permit enqueueing, call `enqueuePullRequest` with `expectedHeadOid` set to that head. " +
+		"If `squash_merge_commit_message` is `PR_BODY`, first put `Dispatch: " + issue + "` in the pull request body. " +
+		"After GitHub accepts an enqueue, record the ordinary handoff and declare a wait on the queue entry.\n\n" +
+		"If direct merging applies and the routing instructions permit it, use `gh pr merge --match-head-commit <head>` with the head you read. Do not enable auto-merge or bypass a rule. " +
+		"Use the pull request title and number as the subject and an empty body. " +
+		"Read the repository's allowed methods and the base's `allowed_merge_methods`. Exclude merge commits under `required_linear_history`. " +
+		"On the default branch, prefer squash, then merge commit, then rebase. " +
+		"On other bases, prefer a merge commit first to preserve ancestry. If no method is allowed, tell the architect.\n\n" +
+		"Before pushing a base merge, check the merged tree. " +
+		freshReview +
+		"If a required CI check also fails on the base, fix it in a separate pull request against the base from a branch of your tree. " +
+		"Link that pull request to no issue. Send its link to the architect to merge. Wait for the architect to confirm the merge. " +
+		"If a job fails outside the repository after the one allowed retry, send both logs to the architect."
+}
+
+func MergerRulesApply(role claim.Role, at phase.Phase) bool {
+	return role == claim.RoleMerger && (at == phase.Merging || at == "")
 }
 
 func HashBootToken(token string) []byte {
@@ -237,6 +358,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		return &RefusedError{State: m.claim.State, Request: "deliver", Err: ErrDeliveryPending}
 	}
 	queued := m.given(request)
+	codex := m.claim.RecordedSessionBackend() == runtime.BackendCodex
+	waitWake := request.WaitID != ""
 	if pending := m.claim.Pending; pending != nil {
 		if (id != "" && pending.ID == id && pending.Task == request.Task) || queued {
 			return nil
@@ -278,7 +401,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	}
 	if pending := m.claim.Pending; pending != nil {
 		switch {
-		case request.NewsOnly && HoldsTask(pending):
+		case request.NewsOnly && HoldsTask(pending),
+			codex && waitWake && pending.Phase != "" && !pending.NewsOnly && (m.askConfirmed == pending.ID || pending.ProviderErrorRetries > 0):
 			return m.refuseBehindPending(ctx)
 		case pending.ConfirmedAt.IsZero():
 			owed, attempt := pending.ID, pending.ProviderErrorRetries
@@ -328,6 +452,17 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 	if m.owedWrite != nil && m.owedWrite.retire != "" {
 		return m.refuseBehindPending(ctx)
 	}
+	if codex && (request.NewsOnly || waitWake) {
+		if r := m.currentRetiredAsk(); r != nil && r.Phase != "" && !r.NewsOnly && r.WaitID == "" {
+			stands, err := m.retiredAskStands(ctx, r)
+			if err != nil {
+				return err
+			}
+			if stands {
+				return m.refuseBehindPending(ctx)
+			}
+		}
+	}
 	if id == "" {
 		id = rand.Text()
 	}
@@ -372,6 +507,9 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		return err
 	}
 	m.claim.Pending, m.unsaved = &d, false
+	if codex {
+		m.askRetired = nil
+	}
 	return nil
 }
 
@@ -421,7 +559,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 	if _, holds := m.pauseHolds(); holds {
 		return nil
 	}
-	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.held != nil || m.launchWaits() || m.processGone || m.podReplacementHolds() {
+	if state := m.claim.State; (state != StateReady && state != StateIdle) || m.launchWaits() || m.processGone || m.podReplacementHolds() {
 		return nil
 	}
 	if m.deps.ProjectReleaseHolds != nil && m.deps.ProjectReleaseHolds() {
@@ -441,6 +579,11 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		return nil
 	}
 	if m.staleRefusesClaim() {
+		if m.staleHeldDelivery != p.ID {
+			m.staleHeldDelivery = p.ID
+			m.log.Info("supervise: the process speaks another plugin contract, so this daemon refuses its every legion call; the task waits for the process the refresh lane's relaunch starts",
+				"delivery", p.ID, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+		}
 		return nil
 	}
 	reviews, err := m.reviewsRecordedHead(ctx)
@@ -549,7 +692,7 @@ func (m *Machine) sendPendingBy(ctx context.Context, deliver func(context.Contex
 		}
 		return deliver(ctx, conn)
 	}
-	askAgent := m.askFirst && !m.askFirstNeverTakes(ctx, *p)
+	askAgent := m.askFirst && !m.askFirstNeverTakes(*p)
 	m.askFirst = false
 	if askAgent {
 		if streaming, _ := m.streaming(ctx, conn); streaming {
@@ -662,24 +805,14 @@ func (m *Machine) asksRoot(d Delivery) bool {
 
 func unsentNews(d Delivery) bool { return len(d.News) > 0 && len(d.Carried) == 0 }
 
-func unsentStart(d Delivery) bool { return d.StartAt.Set() && d.DeliveredAt.IsZero() }
+func unsentStart(d Delivery, role claim.Role) bool {
+	return d.HasBranchStart(role) && d.DeliveredAt.IsZero()
+}
 
 func unacknowledgedLook(d Delivery) bool { return d.CheckLook.Look > 0 && d.DeliveredAt.IsZero() }
 
-func (m *Machine) askFirstNeverTakes(ctx context.Context, d Delivery) bool {
-	if m.asksRoot(d) || unsentNews(d) || unsentStart(d) || unacknowledgedLook(d) {
-		return true
-	}
-	if d.Phase == "" || !d.DeliveredAt.IsZero() {
-		return false
-	}
-	reviews, err := m.reviewsRecordedHead(ctx)
-	if err != nil {
-		m.log.Warn("supervise: the store did not answer whether this claim's role commits in its phase; the question a restart left takes no turn for its phase task, which goes again",
-			"delivery", d.ID, "error", err)
-		return true
-	}
-	return reviews
+func (m *Machine) askFirstNeverTakes(d Delivery) bool {
+	return m.asksRoot(d) || unsentNews(d) || unsentStart(d, m.claim.Role) || unacknowledgedLook(d) || (d.Phase != "" && d.DeliveredAt.IsZero())
 }
 
 func (m *Machine) rootHears(ctx context.Context, d Delivery) (bool, error) {
@@ -818,6 +951,10 @@ func (m *Machine) RetireStoppedTask(ctx context.Context, p phase.Phase, generati
 	m.section = "RetireStoppedTask"
 	if err := m.rereadWait(); err != nil {
 		return false, err
+	}
+	if d := m.askRetired; d != nil && m.claim.RecordedSessionBackend() == runtime.BackendCodex &&
+		HoldsTaskOf(&d.Delivery, generation, p) && (entry <= 0 || d.Entry <= entry) {
+		m.askRetired = nil
 	}
 	d := m.claim.Pending
 	if d == nil || d.Phase == "" || d.Phase != p || d.Generation != generation || (entry > 0 && d.Entry > entry) {
@@ -959,15 +1096,10 @@ func (m *Machine) retroAfterCloseHolds(ctx context.Context, d Delivery) (bool, e
 }
 
 func (m *Machine) retirePending(ctx context.Context) error {
-	return m.retirePendingWithCompletion(ctx, false)
+	return m.retirePendingWithCompletion(ctx, false, false)
 }
 
-func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed bool) error {
-	if len(m.owedStops()) > 0 {
-		if err := m.putClaimAndPending(ctx); err != nil {
-			return m.claimWriteFailed("PauseStopped", err)
-		}
-	}
+func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, turnSettled bool) error {
 	p := m.claim.Pending
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
@@ -1000,7 +1132,7 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	}
 	retired.Budgets.Deaths = 0
 	retired.EndedWork.SentAgain = ""
-	err := m.writeClaim(ctx, func(ctx context.Context) error {
+	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) {
 		return m.deps.Store.RetireDelivery(ctx, retired, p.ID)
 	})
 	if errors.Is(err, ErrOtherDelivery) {
@@ -1017,9 +1149,16 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed boo
 	writtenWork := retired.WorkAdvance
 	retired.WorkAdvance = WorkAdvance{}
 	retired.CompletionWrite = PhaseCompletion{}
+	retired.Over = m.claim.Over
 	if p.ID == m.askConfirmed {
-		kept := *p
-		m.askRetired, m.askConfirmed = &kept, ""
+		codex := m.claim.RecordedSessionBackend() == runtime.BackendCodex
+		if turnSettled || !codex {
+			m.askRetired = &retiredAsk{Delivery: *p}
+			if codex {
+				m.askRetired.expires = m.deps.Clock.Now().Add(codexCarriedOutcomeWindow)
+			}
+		}
+		m.askConfirmed = ""
 	}
 	m.claim, m.unsaved = retired, false
 	if m.deps.DeliveryHoldEnds != nil {
@@ -1078,15 +1217,27 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 	return state.IsStreaming, true
 }
 
+var sendUnstored = storeFailureLines{
+	failed:  "supervise: the daemon's store did not record the send before its prompt; the prompt was not sent and the delivery waits",
+	stopped: "supervise: the daemon's stop cut short the record of the send before its prompt; the prompt was not sent and the delivery waits",
+}
+
 func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	if err := m.currentWorkingCopy(ctx); err != nil {
 		return err
 	}
 	d := *m.claim.Pending
 	token, generation := m.claim.Token, m.claim.Generation
+	prompted := runtime.NewSend(d.ID)
+	live := m.issued
+	m.issued = m.issuedWith(d.ID, prompted.ID, generation)
+	if err := m.putPending(ctx); err != nil {
+		m.issued = live
+		m.logStoreFailure(ctx, err, slog.LevelWarn, sendUnstored, "delivery", d.ID, "send", prompted.ID)
+		return nil
+	}
 	prompt := m.composePrompt(d)
 	recordsPrompt := m.recordsWorkerEvents() && m.claim.Session != ""
-	prompted := runtime.NewSend(d.ID)
 	var workerEvent workerevent.Event
 	if recordsPrompt {
 		m.rememberSend(recordedSend{id: prompted.ID, session: m.claim.Session})
@@ -1147,7 +1298,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 }
 
 func (m *Machine) composePrompt(d Delivery) string {
-	prompt, carried := d.message(m.claim)
+	prompt, carried := d.message(m.claim, m.deps.CommentReviews)
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
 	m.carried.ended = m.carried.ended || carried.ended
 	return prompt
@@ -1284,7 +1435,7 @@ func (m *Machine) turnAnswers(ctx context.Context) (news []byte, basis turnBasis
 	if p != nil && m.unansweredPrompt.delivery == p.ID {
 		return news, turnByUnansweredPrompt
 	}
-	if m.askFirst && (p == nil || !m.askFirstNeverTakes(ctx, *p)) {
+	if m.askFirst && (p == nil || !m.askFirstNeverTakes(*p)) {
 		return news, turnByQuestion
 	}
 	return news, turnNone
@@ -1323,10 +1474,10 @@ func (m *Machine) settle(ctx context.Context) error {
 		}
 	}
 	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending() && !m.podReplacementHolds()
-	suspended := m.claim.State == StateSuspended && p.Phase != "" && m.claim.SuspendedBy.RetiresPhaseTask()
-	if !turnOver && !suspended {
+	ended := m.endRetires != "" && p.ID == m.endRetires
+	if !turnOver && !ended {
 		if !p.ConfirmedAt.IsZero() || p.CheckLook.Look <= 0 || m.send != nil ||
-			(m.claim.State != StateSuspended && m.claim.State != StateFailed) {
+			(m.claim.State != StateQueued && m.claim.State != StateFailed) {
 			return nil
 		}
 		holds, err := m.lookHolds(ctx, *p)
@@ -1337,9 +1488,15 @@ func (m *Machine) settle(ctx context.Context) error {
 			return nil
 		}
 	}
-	completed := turnOver && !suspended && p.Ran && m.completedTask == p.ID &&
-		m.claim.State != StateFailed && m.claim.State != StateRetired && !m.claim.answeredOpenRound()
-	return m.retirePendingWithCompletion(ctx, completed)
+	completed := turnOver && !ended && p.Ran && m.completedTask == p.ID &&
+		m.claim.State != StateFailed && !m.claim.answeredOpenRound()
+	if err := m.retirePendingWithCompletion(ctx, completed, turnOver && !ended); err != nil {
+		return err
+	}
+	if ended {
+		m.endRetires = ""
+	}
+	return nil
 }
 
 func (m *Machine) sendUnproven() bool {
@@ -1356,6 +1513,25 @@ func (m *Machine) promptFailed(ctx context.Context, o runtime.Outcome, read bool
 		return err
 	}
 	return m.chargePrompt(ctx, o)
+}
+
+func (m *Machine) promptAnswered(ctx context.Context, read bool, why string, a taskAnswer) error {
+	p := m.claim.Pending
+	p.failedSend(m.deps.Clock.Now(), storetext.FarSideError(why))
+	err := m.takeBackPending(ctx, read)
+	m.disownTurn()
+	return errors.Join(err, m.settleAnswer(ctx, a))
+}
+
+func (m *Machine) promptAnsweredBusy(ctx context.Context, a taskAnswer) error {
+	err := m.takeBackPending(ctx, taskUnread)
+	m.disownTurn()
+	return errors.Join(err, m.recordBusyTurn(ctx), m.settleAnswer(ctx, a))
+}
+
+func (d *Delivery) failedSend(at time.Time, kept string) {
+	d.SendFailures++
+	d.LastSendFailureAt, d.LastSendError = at, kept
 }
 
 func interruptedTask(cause string) string {
@@ -1653,10 +1829,10 @@ func (m *Machine) readRefusedEarly(ctx context.Context, early *StreamLateRefusal
 	if row.act == nil {
 		return
 	}
-	from, held := m.claim.State, m.held != nil
+	from := m.claim.State
 	*err = errors.Join(*err, row.act(m, ctx, *early))
 	if m.refusal == nil {
-		*err = errors.Join(*err, m.outsideRow(row, from, held))
+		*err = errors.Join(*err, m.outsideRow(row, from))
 	}
 }
 

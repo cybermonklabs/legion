@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// newEngine is an engine of cfg, failing the test on New's error.
 func newEngine(t *testing.T, cfg engine.Config) *engine.Engine {
 	t.Helper()
 	e, err := engine.New(cfg)
@@ -25,16 +24,10 @@ func newEngine(t *testing.T, cfg engine.Config) *engine.Engine {
 	return e
 }
 
-// task is a task on keys of no tree whose Open is open.
 func task(name string, open func(ctx context.Context) error, keys ...engine.Key) engine.Task {
 	return engine.Task{Name: name, Keys: keys, Root: engine.NoTree(), Open: open}
 }
 
-// submitInOrder submits n tasks from n goroutines, each only after the one before it has taken its
-// place in the queues (Series.QueuedTasks counts it), so the engine sees them in index order.
-// Nothing may end before every task is submitted: the caller's bodies wait on a gate. The returned
-// wait blocks until every Submit has returned, or bound has passed, and fails the test on any
-// Submit's error or on the bound.
 func submitInOrder(t *testing.T, e *engine.Engine, n int, build func(i int) engine.Task) (wait func(bound time.Duration)) {
 	t.Helper()
 	errs := make([]error, n)
@@ -66,7 +59,8 @@ func submitInOrder(t *testing.T, e *engine.Engine, n int, build func(i int) engi
 
 // Three keys get forty tasks each from forty goroutines in a known order, on four workers. On each
 // key no two tasks' runs overlap and the runs follow the order of submission, and no key ever runs
-// on two workers.
+// on two workers. Each task stays in its body until every task the engine started has entered its
+// own, so a second task the engine started on a held key enters before the first one leaves.
 func TestOneTaskPerKeyRunsAtATime(t *testing.T) {
 	t.Parallel()
 	const perKey = 40
@@ -85,12 +79,14 @@ func TestOneTaskPerKeyRunsAtATime(t *testing.T) {
 		events[key] = append(events[key], event{i, enter})
 	}
 	n := perKey * len(keys)
+	var entered atomic.Uint64
 	wait := submitInOrder(t, e, n, func(i int) engine.Task {
 		key := keys[i%len(keys)]
 		return task(fmt.Sprintf("task %d", i), func(context.Context) error {
 			<-gate
 			record(key, i, true)
-			time.Sleep(2 * time.Millisecond)
+			entered.Add(1)
+			testwait.Eventually(t, "every task the engine started enters its body", func() bool { return entered.Load() == e.Series().Tasks })
 			record(key, i, false)
 			return nil
 		}, key)
@@ -119,8 +115,6 @@ func TestOneTaskPerKeyRunsAtATime(t *testing.T) {
 	}
 }
 
-// Twelve tasks on twelve keys block on a gate, on three workers: three run at once, and no fourth
-// starts while they hold their workers.
 func TestAtMostEWorkersRunTasks(t *testing.T) {
 	t.Parallel()
 	const workers, tasks = 3, 12
@@ -157,8 +151,6 @@ func TestAtMostEWorkersRunTasks(t *testing.T) {
 	}
 }
 
-// Tasks of one to three keys out of four, submitted in a random order on two workers, all end, and
-// on each key they run in the order they were submitted, whichever other keys each also holds.
 func TestMultiKeyTasksKeepOneOrderInMemory(t *testing.T) {
 	t.Parallel()
 	seed := time.Now().UnixNano()
@@ -208,10 +200,6 @@ func TestMultiKeyTasksKeepOneOrderInMemory(t *testing.T) {
 	}
 }
 
-// With a queue bound of two, a third Submit waits for a place; when its context ends it returns the
-// context's error and leaves the two places it waited behind as they were. A Submit whose context
-// ends while it waits behind another task on its key leaves no position on that key: the next task
-// on the key runs once the first ends.
 func TestSubmitWaitsAtTheQueueBoundHoldingNothing(t *testing.T) {
 	t.Parallel()
 	st := storeRig(t, "")
@@ -303,15 +291,12 @@ func TestSubmitWaitsAtTheQueueBoundHoldingNothing(t *testing.T) {
 	testwait.Eventually(t, "every place is free", func() bool { return e.Series().QueuedTasks == 0 })
 }
 
-// A task outside a transaction cannot wait for another task while holding a worker.
 func TestASubmitOnAKeyItsTaskHoldsIsRefused(t *testing.T) {
 	t.Parallel()
 	e := newEngine(t, engine.Config{})
 	var inner, other error
 	otherRan := false
 	_, err := e.Submit(context.Background(), task("outer", func(ctx context.Context) error {
-		// Bounded, so an engine that queues the task behind its own holder answers the deadline
-		// rather than hanging the test.
 		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
 		defer cancel()
 		_, inner = e.Submit(bounded, task("same key", func(context.Context) error { return nil }, engine.Tree("A"), engine.Tree("B")))
@@ -381,9 +366,6 @@ func TestNestedSubmitOutsideTransactionWithAFullQueueIsRefused(t *testing.T) {
 	}
 }
 
-// Submit refuses, before it opens anything, a task with no key, an invalid key, the global key
-// beside another, more keys than a task may hold, no root, no Open, or a fact mark with no id or
-// policy.
 func TestSubmitRefusesAnInvalidTaskBeforeOpeningIt(t *testing.T) {
 	t.Parallel()
 	e := newEngine(t, engine.Config{})
@@ -417,8 +399,6 @@ func TestSubmitRefusesAnInvalidTaskBeforeOpeningIt(t *testing.T) {
 	}
 }
 
-// Alone runs a task at once on the caller's goroutine, with no queue: two tasks on one key run at
-// the same time.
 func TestAloneRunsTasksAtOnceWithNoQueue(t *testing.T) {
 	t.Parallel()
 	both := make(chan struct{})

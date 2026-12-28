@@ -16,6 +16,7 @@ func TestEveryContentAlphabetIsListed(t *testing.T) {
 		"paragraph", "heading", "blockquote", "bullet_list", "ordered_list",
 		"code_block", "hr", "table", "footnote_definition", "frontmatter",
 		"callout", "ask", "requirement", "plan_task", "check", "decision", "plan_role",
+		"component", "conclusion",
 	}
 	inlines := []string{"text", "hardbreak", "image", "html", "footnote_reference"}
 	withReadings := append(slices.Clone(blocks), "reading")
@@ -50,6 +51,8 @@ func TestEveryContentAlphabetIsListed(t *testing.T) {
 		"decision":            withReadings,
 		"reading":             {"paragraph"},
 		"plan_role":           blocks,
+		"component":           {"paragraph"},
+		"conclusion":          {"paragraph"},
 		"unknown_node":        nil,
 	}
 	manifest := active.Load()

@@ -56,6 +56,7 @@ func TestTheTmuxBootGateRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
 }
 
 func TestTheTmuxBootRefusesARoleOverlayOhMyPiCannotParse(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process.
 	t.Setenv("LEGION_TEST_PG_DSN", "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
 	dir := t.TempDir()
 	omp := filepath.Join(dir, "omp")
@@ -148,11 +149,6 @@ func TestTheTmuxBootGateRefusesAnOhMyPiThatDoesNotTakeResumeInCWD(t *testing.T) 
 	}
 }
 
-// Under dispatch_token_broker a fresh Oh My Pi pane starts with `--session-id <id>`, but the boot
-// gate does not check that flag: an Oh My Pi without it fails at the pane's launch with its own
-// error. So help that lists --resume-in-cwd and no --session-id passes the gate under the broker.
-// The --resume-in-cwd check stays the same: help that lists neither flag is refused for
-// --resume-in-cwd under the broker too.
 func TestTheTmuxBootGateUnderTheDispatchBrokerPassesAnOhMyPiThatDoesNotTakeSessionID(t *testing.T) {
 	t.Parallel()
 	const resumeOnly = "printf '      --resume-in-cwd  Resume in the current working directory\\n'"

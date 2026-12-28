@@ -30,11 +30,11 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/platform/pg",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
-        "//packages/daemon/internal/clock",
         "//packages/daemon/internal/fault",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/treelock",
+        "//packages/envoy/clock",
         "//packages/envoy/poolguard",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -58,6 +58,7 @@ go_test(
         "guard_test.go",
         "keys_test.go",
         "lock_options_test.go",
+        "migrate_test.go",
         "opening_test.go",
         "query_refusal_test.go",
         "readonly_test.go",
@@ -75,16 +76,18 @@ go_test(
         "-test.skip",
         anchored(_GATE_WALK),
     ],  # keep
+    case_caps = "//bazel/casecap/fragments:packages/daemon/internal/platform/pg/pg_test.tsv",
     embed = [":pg"],
     services = ["postgres"],
     deps = [
-        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/fault",
+        "//packages/daemon/internal/platform/pg/gatewalk",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg/commitfixture",
         "//packages/daemon/internal/testpg/testdb",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/poolguard",
         "//packages/envoy/testcheckout",
@@ -92,6 +95,7 @@ go_test(
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgtype",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@org_golang_x_tools//go/analysis",
         "@org_golang_x_tools//go/packages",
     ],
 )
@@ -99,19 +103,16 @@ go_test(
 # keep
 go_test_part(
     name = "pg_gate_walk_test",
-    timeout = "long",
+    size = "small",
+    timeout = "short",
     of = "pg_test",
     args = [
         "-test.run",
         anchored(_GATE_WALK),
     ],
-    data = [
-        "//packages/daemon:tree",
-        "//packages/envoy:go_tree",
-    ],
+    data = ["//packages/daemon/internal/platform/pg/gatewalk:validation"],
+    env = {
+        "LEGION_PG_GATE_VALIDATION": "$(rlocationpath //packages/daemon/internal/platform/pg/gatewalk:validation)",
+    },
     tags = [],
-    tools = [
-        "go",
-        "source_tree",
-    ],
 )

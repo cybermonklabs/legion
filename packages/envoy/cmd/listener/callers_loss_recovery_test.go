@@ -12,10 +12,10 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -397,7 +397,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		client, hold := heldListenerClient(t)
 		subject := contracts.AgentSubject(contracts.NoProject, "ses_role_fwd_start")
 		item := contracts.Envelope{Topic: subject, Source: "test", DedupeKey: "role-fwd-start"}
-		msgID := bus.ForwardMsgID(item.DedupeKey, subject)
+		msgID := bus.KeyedMsgID(item, subject)
 		forward := startRoleForward(client, clock.Real())
 
 		heldFlush := hold.HoldFlush(subject)
@@ -451,7 +451,7 @@ func TestARoleForwardLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		client, hold := heldListenerClient(t)
 		subject := contracts.AgentSubject(contracts.NoProject, "ses_role_fwd_wait")
 		item := contracts.Envelope{Topic: subject, Source: "test", DedupeKey: "role-fwd-wait"}
-		msgID := bus.ForwardMsgID(item.DedupeKey, subject)
+		msgID := bus.KeyedMsgID(item, subject)
 		forward := startRoleForward(client, clock.Real())
 
 		listenerLostWhileCut(t, hold, client, "startRoleForward's PendingForward.Wait", subject, true, func() error {

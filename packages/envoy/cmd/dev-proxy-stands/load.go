@@ -22,22 +22,6 @@ import (
 	"time"
 )
 
-type loadTiming interface {
-	dial(addr string, d time.Duration) (net.Conn, error)
-	deadline(conn net.Conn, d time.Duration)
-	sleep(d time.Duration)
-}
-
-type wallTiming struct{}
-
-func (wallTiming) dial(addr string, d time.Duration) (net.Conn, error) {
-	return net.DialTimeout("tcp", addr, d)
-}
-
-func (wallTiming) deadline(conn net.Conn, d time.Duration) { _ = conn.SetDeadline(time.Now().Add(d)) }
-
-func (wallTiming) sleep(d time.Duration) { time.Sleep(d) }
-
 type loadOptions struct {
 	proxyURL string
 	host     string
@@ -51,12 +35,11 @@ type loadOptions struct {
 	to       string
 	out      string
 	pool     *x509.CertPool
-	timing   loadTiming
 }
 
 var refusedLoadFlags = map[string]string{"proxy": "proxy-file", "header": "header-file"}
 
-func runLoad(ctx context.Context, timing loadTiming, args []string, stdout, stderr io.Writer) int {
+func runLoad(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		fmt.Fprintln(stderr, "dev-airlock-stands load: name a mode: load, tunnel, upload, gap or upgrade")
 		return exitUsageError
@@ -70,7 +53,7 @@ func runLoad(ctx context.Context, timing loadTiming, args []string, stdout, stde
 	}
 	fs := flag.NewFlagSet("dev-airlock-stands load", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	o := loadOptions{timing: timing}
+	var o loadOptions
 	var proxyFile, headerFile, refused string
 	fs.StringVar(&proxyFile, "proxy-file", "", "a file holding the proxy to CONNECT through, credential and all")
 	fs.StringVar(&o.host, "host", "", "the bound host, which is reached on port 443")
@@ -164,7 +147,7 @@ func (o *loadOptions) connect(timeout time.Duration) (net.Conn, error) {
 	if err != nil {
 		return nil, errors.New("--proxy-file: the proxy URL is not a valid URL")
 	}
-	conn, err := o.timing.dial(u.Host, timeout)
+	conn, err := net.DialTimeout("tcp", u.Host, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -176,7 +159,7 @@ func (o *loadOptions) connect(timeout time.Duration) (net.Conn, error) {
 		request += "Proxy-Authorization: Basic " + credential + "\r\n"
 	}
 	request += "\r\n"
-	o.timing.deadline(conn, timeout)
+	_ = conn.SetDeadline(time.Now().Add(timeout))
 	if _, err := conn.Write([]byte(request)); err != nil {
 		conn.Close()
 		return nil, err
@@ -200,7 +183,7 @@ func (o *loadOptions) speak(timeout time.Duration) (net.Conn, *bufio.Reader, err
 		return nil, nil, err
 	}
 	conn := tls.Client(raw, &tls.Config{ServerName: o.host, RootCAs: o.pool})
-	o.timing.deadline(raw, timeout)
+	_ = raw.SetDeadline(time.Now().Add(timeout))
 	if err := conn.Handshake(); err != nil {
 		raw.Close()
 		return nil, nil, err
@@ -227,7 +210,7 @@ func (o *loadOptions) call(timeout time.Duration) error {
 		return err
 	}
 	defer conn.Close()
-	o.timing.deadline(conn, timeout)
+	_ = conn.SetDeadline(time.Now().Add(timeout))
 	answer, err := o.ask(conn, reader, "GET", "/ok", nil, "")
 	if err != nil {
 		return err
@@ -348,7 +331,7 @@ func (o *loadOptions) upload(stdout io.Writer) {
 		return
 	}
 	defer conn.Close()
-	o.timing.deadline(conn, 10*time.Minute)
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Minute))
 	answer, err := o.ask(conn, reader, "POST", "/upload", body, "")
 	if err != nil {
 		o.say(stdout, map[string]any{"error": err.Error(), "seconds": time.Since(at).Seconds()})
@@ -366,14 +349,14 @@ func (o *loadOptions) gapMode(stdout io.Writer) {
 		return
 	}
 	defer conn.Close()
-	o.timing.deadline(conn, time.Duration(o.gap+120)*time.Second)
+	_ = conn.SetDeadline(time.Now().Add(time.Duration(o.gap+120) * time.Second))
 	first, err := o.ask(conn, reader, "GET", "/first-event", nil, "")
 	if err != nil {
 		o.say(stdout, map[string]any{"error": "the first event: " + err.Error()})
 		return
 	}
 	_, _ = io.Copy(io.Discard, first.Body)
-	o.timing.sleep(time.Duration(o.gap) * time.Second)
+	time.Sleep(time.Duration(o.gap) * time.Second)
 	second, err := o.ask(conn, reader, "GET", "/second-event", nil, "")
 	if err != nil {
 		o.say(stdout, map[string]any{"first": first.StatusCode, "second_error": err.Error(), "gap": o.gap})
@@ -390,7 +373,7 @@ func (o *loadOptions) upgrade(stdout io.Writer) {
 		return
 	}
 	defer conn.Close()
-	o.timing.deadline(conn, 60*time.Second)
+	_ = conn.SetDeadline(time.Now().Add(60 * time.Second))
 	extra := "Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n" +
 		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
 	answer, err := o.ask(conn, reader, "GET", "/socket", nil, extra)

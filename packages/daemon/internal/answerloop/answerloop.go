@@ -32,6 +32,7 @@ type Store interface {
 	ReceiveQuestion(ctx context.Context, q store.AnswerQuestion) (store.AnswerQuestion, bool, error)
 	OpenQuestions(ctx context.Context, project string) ([]store.AnswerQuestion, error)
 	UpdateQuestion(ctx context.Context, q store.AnswerQuestion, from ...store.QuestionState) error
+	NoteForwardRefusal(ctx context.Context, id string) error
 	DeliverForward(ctx context.Context, q store.AnswerQuestion, notice workerevent.Event, from ...store.QuestionState) error
 	AnswerToolCalls(ctx context.Context, question string) ([]store.AnswerToolCall, error)
 	FinishAnswerToolCall(ctx context.Context, question string, seq int, result string, exit *int, at time.Time) error
@@ -143,11 +144,7 @@ const (
 	ReasonNoPrice        Reason = Reason(answer.NoPrice)
 	ReasonUnmetered      Reason = Reason(answer.Unmetered)
 	ReasonPostRefused    Reason = "post_refused"
-	// ReasonPostNoRoute is a reply that every send met a Dispatch process serving no route for
-	// (dispatch.NoRoute), through each wait of noRouteRetryDelays: an older build of Dispatch
-	// answered every one while a release rolled out. The reply is not posted, and its question
-	// ends, holding no later question of its conversation.
-	ReasonPostNoRoute Reason = "post_no_route"
+	ReasonPostNoRoute    Reason = "post_no_route"
 )
 
 type Config struct {

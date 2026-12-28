@@ -77,9 +77,6 @@ type createIssueInput struct {
 }
 
 func (s *server) createIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	var input createIssueInput
 	if err := decodeJSON(r, &input); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -101,22 +98,21 @@ type outageCreate struct {
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input createIssueInput, outage *outageCreate) {
-	r = s.withDocumentWriter(r)
+	r, ok := s.withDocumentWriter(w, r)
+	if !ok {
+		return
+	}
 	// The caller's credential rides with the actor the create records, which carries none
 	// (model.Actor.Recorded), for the p0 check below. The one project the credential names rides
 	// with the writer too (callerProject), for the project checks, as the PATCH reads it.
 	caller, err := s.requestWriter(r, input.Actor)
 	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	if outage != nil && !caller.provesProjectDaemon(input.Project) {
-		writeError(w, r, apicode.RoleHolderForbidden, "only the proven project daemon can create an outage")
-		return
-	}
 	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller, input.Project,
-		outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
+		outage == nil, outage != nil, outage != nil && s.outageIssueGranted(input.Project)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -214,7 +210,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				return
 			}
 		}
-		if !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
+		if !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, input.Project) {
 			s.writeHandlerError(w, r, pgx.ErrNoRows)
 			return
 		}
@@ -232,24 +228,8 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	if input.External != "" {
-		existingKey, err := s.resolveIssueRef(r.Context(), input.External)
+		existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, externalRepo, externalNumber)
 		if err == nil {
-			var existingProject string
-			if err := s.deps.Store.Pool.QueryRow(r.Context(), `
-				select project_key from issues where key = $1
-			`, existingKey).Scan(&existingProject); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
-			if existingProject != input.Project {
-				linked := fmt.Sprintf("%s of project %s", existingKey, existingProject)
-				if viewer, held := viewerFrom(r.Context()); held && !viewerSeesEveryRow(viewer) && !slices.Contains(viewer.Sees, existingProject) {
-					linked = "an issue of another project"
-				}
-				writeError(w, r, apicode.ExternalProjectMismatch, fmt.Sprintf(
-					"%s is already linked to %s, so it cannot be imported into project %s", input.External, linked, input.Project))
-				return
-			}
 			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
 			return
 		}
@@ -398,6 +378,25 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	defer tx.Rollback(r.Context())
+	if input.External != "" {
+		if err := lockGitHubIssueLinks(r.Context(), tx, []string{githubIssueLockKey(externalRepo, externalNumber)}); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		existingKey, err := externalIssueForImport(r.Context(), tx, input.External, input.Project, externalRepo, externalNumber)
+		switch {
+		case err == nil:
+			if err := tx.Rollback(r.Context()); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			s.respondWithExistingExternalIssue(w, r, existingKey, input.Project, actor)
+			return
+		case !errors.Is(err, pgx.ErrNoRows):
+			s.writeHandlerError(w, r, err)
+			return
+		}
+	}
 	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
 	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
 	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
@@ -651,7 +650,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			existingKey, err := s.resolveIssueRef(r.Context(), input.External)
+			existingKey, err := externalIssueForImport(r.Context(), s.deps.Store.Pool, input.External, input.Project, externalRepo, externalNumber)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -743,7 +742,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			return
 		}
 	}
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), s.goingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -913,6 +912,37 @@ func (outcome nearCopyOutcome) unrecorded() nearCopyOutcome {
 	check := *outcome.Check
 	check.outcome, check.reason = nearCopyNotMade, nearCopyNotMadeUnrecorded
 	return nearCopyOutcome{NearCopyCheck: nearCopyCheckUnrecorded(outcome.Refuse[0]), Check: &check}
+}
+
+// externalIssueForImport finds an existing import and checks that it belongs to the destination
+// project before its key can be returned to the caller.
+func externalIssueForImport(ctx context.Context, q queryer, ref, project, repo, number string) (string, error) {
+	rows, err := q.Query(ctx, `
+		select distinct issue_key from issue_external_links where lower(url) = any($1) order by issue_key
+	`, externalURLs(repo, number))
+	if err != nil {
+		return "", err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return "", err
+	}
+	key, err := oneIssueRefKey(ref, keys)
+	if err != nil {
+		return "", err
+	}
+	var ownerProject string
+	if err := q.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&ownerProject); err != nil {
+		return "", err
+	}
+	if ownerProject == project {
+		return key, nil
+	}
+	linked := fmt.Sprintf("%s of project %s", key, ownerProject)
+	if viewer, held := viewerFrom(ctx); held && !access.SeesEveryRow(viewer) && !slices.Contains(viewer.Sees, ownerProject) {
+		linked = "an issue of another project"
+	}
+	return "", errorf(apicode.ExternalProjectMismatch, "%s is already linked to %s, so it cannot be imported into project %s", ref, linked, project)
 }
 
 // respondWithExistingExternalIssue answers a create naming a GitHub issue Dispatch already holds

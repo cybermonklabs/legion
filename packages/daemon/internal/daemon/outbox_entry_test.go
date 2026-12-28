@@ -320,7 +320,7 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 		rig := newOneStartRig(t)
 		machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
-			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, "")
+			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"})
 		if err != nil {
 			t.Fatalf("create the implementer claim: %v", err)
 		}
@@ -369,7 +369,7 @@ func TestAnAppendOnlyStartThatDeliversNothingRecordsOnlyTheEntryItsClaimHolds(t 
 		rig := newOneStartRig(t)
 		machine, _, err := createPinnedForTest(t, rig.sup, ctx, supervise.Claim{Token: rig.token, Project: "legion", Tree: rig.issue.Tree,
 			Issue: rig.issue.Key, Role: claim.RoleImplementer, State: supervise.StateReady, Generation: 1,
-			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}, "")
+			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"})
 		if err != nil {
 			t.Fatalf("create the implementer claim: %v", err)
 		}
@@ -465,14 +465,6 @@ func TestAReadmissionLeavesTheEntryColumnsAndThePromotionWritesTheWorkAgain(t *t
 	}
 }
 
-// The operator's retry of the phase its worker stands in hands that worker the entry its run
-// already stands on, with a task of its own that names the retry's reason (intake.RestartPhase,
-// which the workflow core owes again through workflow.Engine.SendOwedEntryOfStep). The claim it
-// reaches here is the one the entry alone cannot decide: its worker confirmed the entry's last task
-// and the turn that worked it ended, so the claim holds that entry as its given one
-// (supervise.Claim.GivenEntry) with no delivery pending and no outbox row of the retry recorded
-// against it. The start says it resends that entry (record.SuperviseRequest.ResendEntry), and the
-// task reaches the worker; without the mark the claim would be relaunched with no prompt.
 func TestAPhasesRetryReachesAWorkerThatFinishedTheEntrysTask(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -956,7 +948,7 @@ func TestTheSupervisorStartsATaskWhileItsSiblingWaitsForChildren(t *testing.T) {
 			rig.sup.deps.StepStands = (&workflowRuntime{pool: rig.pool, records: record.NewStore()}).stepStands
 			spawn := func(task string, token claim.Token, role claim.Role, at phase.Phase) (*supervise.Machine, error) {
 				m, _, err := createPinnedForTest(t, rig.sup, t.Context(), supervise.Claim{Token: token, Project: "legion",
-					Tree: rig.issue.Tree, Issue: rig.issue.Key, Role: role, State: supervise.StateQueued}, "")
+					Tree: rig.issue.Tree, Issue: rig.issue.Key, Role: role, State: supervise.StateQueued})
 				if err != nil {
 					t.Fatalf("create claim for %s: %v", task, err)
 				}

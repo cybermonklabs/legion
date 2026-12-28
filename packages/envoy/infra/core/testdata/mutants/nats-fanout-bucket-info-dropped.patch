@@ -1,0 +1,15 @@
+# nats-fanout-bucket-info-dropped: FANOUT imports no STREAM.INFO of the presence and positions buckets.
+# package: ./infra/core/
+# must fail: TestAFanoutAccountClientReadsItsBuckets
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -376,9 +376,6 @@
+ 	// FANOUT: its readers' streams' info and each provisioned reader's reset, info and pull, with no
+ 	// create; its liveness get; its streamed takeover read of its state; the mailbox stream's
+ 	// stored-message delete; and its wakes.
+-	for _, stream := range fanoutReaderStreams() {
+-		b.service(holder(stream), FanoutAccount, jsAPI+"STREAM.INFO."+stream, Response{})
+-	}
+ 	for _, reader := range in.FanoutReaders {
+ 		consumer := reader.Stream + "." + reader.Durable
+ 		b.service(holder(reader.Stream), FanoutAccount, jsAPI+"CONSUMER.RESET."+consumer, Response{})

@@ -17,6 +17,7 @@ go_library(
 go_test(
     name = "hnswfreeze_test",
     srcs = ["freeze_test.go"],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/hnswfreeze/hnswfreeze_test.tsv",
     embed = [":hnswfreeze"],
     services = ["postgres"],
     deps = [

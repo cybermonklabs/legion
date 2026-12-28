@@ -5,12 +5,14 @@ import type {
   CreateAskInput,
   EditAskInput,
   OpenAsk,
+  Suggestions,
 } from "@legion/contracts";
 import { ASK_URGENCIES, isIdPrefix } from "@legion/contracts";
 import { textHead } from "../ask-answer";
 import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
-import { declinedAskLines, relatedCheckLines } from "../related-check";
+import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
+import { askStateLines } from "../search-answer";
 import { ToolInputError } from "../tool-input-errors";
 import {
   handBackApprovalCommand,
@@ -277,6 +279,31 @@ export async function openAsksCommand(
   };
 }
 
+// The ask is already written here, so a check result this client cannot read returns no answers
+// instead of failing the command; relatedCheckLines reports that result itself.
+async function previousAnswers(
+  client: DispatchClient,
+  suggestions: Suggestions | null | undefined
+): Promise<Map<string, string[]>> {
+  try {
+    const answered = [
+      ...(suggestions?.related ?? []),
+      ...(suggestions?.other_projects ?? []),
+    ].filter((item) => item.kind === "ask" && item.ask?.state === "answered");
+    const reads = await Promise.allSettled(
+      answered.map(async (item) => {
+        const { id, state, answer } = (await client.getAsk(item.id)).ask;
+        return state === "answered" && answer !== null
+          ? [[id, askStateLines({ state, answer })] as const]
+          : [];
+      })
+    );
+    return new Map(reads.flatMap((read) => (read.status === "fulfilled" ? read.value : [])));
+  } catch {
+    return new Map();
+  }
+}
+
 export async function askCommand(context: CommandContext): Promise<DispatchToolResult> {
   const {
     args,
@@ -329,6 +356,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
     project: resolved?.artifact.project ?? (ask.issue_key ?? "").replace(/-[0-9]+$/, ""),
     text: stringArg(args, "question"),
     linkBase,
+    answers: await previousAnswers(client, ask.advice?.suggestions),
   });
   const declinedLines =
     ask.issue_key === null ? [] : declinedAskLines(ask.advice, ask.issue_key, linkBase);
@@ -343,6 +371,7 @@ export async function askCommand(context: CommandContext): Promise<DispatchToolR
       text: [
         `Asked ${ask.id} on ${askOwner.label} (urgency ${ask.urgency})${asked === undefined ? "" : `, waiting on ${asked}`}: ${ask.question}`,
         ...checkLines,
+        DECISION_SUPPORT_LINE,
         ...declinedLines,
         await followsAsk(askOwner, input.subscriptions),
         ...adviceLines,

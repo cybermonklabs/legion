@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"slices"
@@ -144,14 +145,9 @@ type options struct {
 	recordsAddress  string
 	askAnsweredBy   string
 	clockOffsetFile string
-	githubNow       func() time.Time
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return runOn(ctx, wallTiming{}, args, stdout, stderr)
-}
-
-func runOn(ctx context.Context, timing loadTiming, args []string, stdout, stderr io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
 		case "front":
@@ -163,7 +159,7 @@ func runOn(ctx context.Context, timing loadTiming, args []string, stdout, stderr
 		case "probe-bound":
 			return runProbeBound(args[1:], stdout, stderr)
 		case "load":
-			return runLoad(ctx, timing, args[1:], stdout, stderr)
+			return runLoad(ctx, args[1:], stdout, stderr)
 		}
 	}
 	fs := flag.NewFlagSet("dev-airlock-stands", flag.ContinueOnError)
@@ -171,7 +167,7 @@ func runOn(ctx context.Context, timing loadTiming, args []string, stdout, stderr
 	o := options{addresses: standFlags{flagName: "--address"}, hosts: hostFlags{}, installations: map[string]int64{}, permissions: map[string]map[string]string{},
 		repositories: map[string]int64{}, personalTokens: map[string][]string{}}
 	fs.StringVar(&o.dir, "dir", "", "write the authority's and the services' files into `<path>`, and with none a directory of this run's own")
-	fs.Var(&o.addresses, "address", "bind `<stand>=<host:port>` at that address rather than 127.0.0.1 on a port the system picks (repeatable)")
+	fs.Var(&o.addresses, "address", "bind `<stand>=<host:port>` at that address rather than 127.0.0.1 on a port the system picks; the host loopback is the first address at or above 127.0.0.2 that has the port free, which the report names (repeatable)")
 	fs.Var(&o.hosts, "host", "add `<stand>=<name>`'s name or address to that stand's certificate (repeatable)")
 	fs.Var(installationFlags{installations: o.installations}, "installation", "the GitHub stand answers `<owner>=<installation id>` as an installation of the App (repeatable)")
 	fs.Var(permissionFlags{held: o.permissions}, "installation-permissions", "the App's installation on the owner of `<owner>=<permission>:<level>,...` holds those permissions, and nothing for an owner followed by nothing, in place of the stand's own map (repeatable)")
@@ -363,19 +359,19 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 		Stands: map[string]standReport{},
 	}
 	for _, name := range stands {
-		hosts := append([]string{"127.0.0.1", "localhost"}, o.hosts.values[name]...)
-		if host, _, err := net.SplitHostPort(o.addresses.values[name]); err == nil && net.ParseIP(host) != nil && !slices.Contains(hosts, host) {
-			hosts = append(hosts, host)
-		}
-		service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{
+		service, err := startStand(proxyrulestest.ServiceOptions{
 			Addr:      o.addresses.values[name],
-			Hosts:     hosts,
+			Hosts:     append([]string{"127.0.0.1", "localhost"}, o.hosts.values[name]...),
 			Authority: authority,
 			Plain:     plainStands[name],
 			Body:      "the " + name + " stand-in answered",
 		})
 		if err != nil {
 			fmt.Fprintf(stderr, "dev-airlock-stands: the %s stand: %v\n", name, err)
+			if errors.Is(err, syscall.EADDRINUSE) {
+				_, port, _ := net.SplitHostPort(o.addresses.values[name])
+				listListeners(ctx, stderr, port)
+			}
 			return 1
 		}
 		services[name] = service
@@ -397,7 +393,7 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	}
 	github := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
 		Installations: o.installations, Permissions: o.permissions, DistinctTokens: true,
-		AppKey: appKey, Lifetime: o.githubLifetime, Now: o.githubNow, GitRoot: out.GitHubGitRoot, LogsURL: services[standS].URL(),
+		AppKey: appKey, Lifetime: o.githubLifetime, GitRoot: out.GitHubGitRoot, LogsURL: services[standS].URL(),
 		RepositoryIDs: o.repositories, PersonalTokens: o.personalTokens,
 	})
 	services[standGitHub].AnswerWith(github.Answer)
@@ -481,6 +477,36 @@ func serve(ctx context.Context, o options, stdout, stderr io.Writer) int {
 	fmt.Fprintf(stderr, "dev-airlock-stands: stands listening records=%s\n", recordsURL)
 	<-ctx.Done()
 	return 0
+}
+
+const anyLoopback = "loopback"
+
+func startStand(o proxyrulestest.ServiceOptions) (*proxyrulestest.Service, error) {
+	host, port, _ := net.SplitHostPort(o.Addr)
+	if host != anyLoopback {
+		if net.ParseIP(host) != nil && !slices.Contains(o.Hosts, host) {
+			o.Hosts = append(o.Hosts, host)
+		}
+		return proxyrulestest.NewService(o)
+	}
+	var held error
+	for last := 2; last <= 254; last++ {
+		o.Addr = net.JoinHostPort(fmt.Sprintf("127.0.0.%d", last), port)
+		service, err := startStand(o)
+		if !errors.Is(err, syscall.EADDRINUSE) {
+			return service, err
+		}
+		held = err
+	}
+	return nil, fmt.Errorf("port %s is held at every address from 127.0.0.2 to 127.0.0.254: %w", port, held)
+}
+
+func listListeners(ctx context.Context, stderr io.Writer, port string) {
+	listeners, err := exec.CommandContext(ctx, "ss", "-ltnpe", "sport = :"+port).CombinedOutput()
+	fmt.Fprintf(stderr, "dev-airlock-stands: the listeners on port %s, by ss -ltnpe:\n%s", port, listeners)
+	if err != nil {
+		fmt.Fprintf(stderr, "dev-airlock-stands: ss did not list them: %v\n", err)
+	}
 }
 
 func serveRecords(server *http.Server, addr string) (string, func(), error) {

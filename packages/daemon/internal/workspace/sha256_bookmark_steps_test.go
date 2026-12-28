@@ -160,14 +160,20 @@ func TestStartAtBranchMovesAnIssuePodsWorkingCopyToTheMovedBranchInEitherFormat(
 			setup.Run(origin.work, "git", "push", "--quiet", "--force", "origin", "main:refs/heads/"+branch)
 
 			env := slices.Concat(setupEnvironment(), []string{"GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=url." + origin.remote + ".insteadOf", "GIT_CONFIG_VALUE_0=" + GitHubURL(req.Repo)})
-			started, err := StartAtBranch(func(args ...string) (string, error) {
+			prepare := WorkingCopyStart{Branch: branch, Base: "main", MergedHead: mergedHead}
+			exec := func(args ...string) (string, error) {
 				return RunCommand(t.Context(), procgroup.NoReaper, time.Minute, time.Now(), env, working.Dir, nil, args)
-			}, run.tools["jj"], working.Dir, branch, "main", mergedHead)
-			if err != nil {
-				t.Fatalf("StartAtBranch: %v", err)
 			}
-			if want := (StartedAt{Moved: true, From: old, At: merged}); started != want {
-				t.Fatalf("StartAtBranch = %+v, want %+v", started, want)
+			create := func(_, ref, _ string) (bool, error) {
+				t.Fatalf("Prepare tried to create existing ref %s", ref)
+				return false, nil
+			}
+			started, err := prepare.Prepare(exec, create, run.tools["git"], run.tools["jj"], working.Dir)
+			if err != nil {
+				t.Fatalf("Prepare: %v", err)
+			}
+			if want := (StartedAt{Moved: true, From: old, At: merged, Base: "main"}); started != want {
+				t.Fatalf("Prepare = %+v, want %+v", started, want)
 			}
 			if got := commitOf(t, working.Dir, "parents(@)"); got != merged {
 				t.Fatalf("the working copy's parents are %q, want main's head %s", got, merged)

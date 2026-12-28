@@ -137,6 +137,7 @@ func returnedToARefusedStart(t *testing.T, modelListed bool) (*harness, liveClai
 }
 
 func TestARefusedStartsClaimOwesNothing(t *testing.T) {
+	t.Parallel()
 	for _, modelListed := range []bool{false, true} {
 		name := "the deployment does not list first's model, so its refused start supersedes its run"
 		if modelListed {

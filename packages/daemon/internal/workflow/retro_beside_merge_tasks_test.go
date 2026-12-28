@@ -76,9 +76,6 @@ func laterTaskText(t *testing.T, pool *pgxpool.Pool, key string, generation uint
 	})
 }
 
-// The fault it catches is the move reading the pull request on the issue's own branch, which on a
-// plan of several tasks is another task's (its control: a's merged #42 starts no merger, and the
-// move closes the issue on a's merge).
 func TestTheMoveOfAParentOfTwoTasksIntoMergingNamesTheMergingTasksPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"

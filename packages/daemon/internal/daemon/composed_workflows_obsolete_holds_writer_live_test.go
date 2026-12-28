@@ -153,8 +153,6 @@ func sameObsoleteReviewHandoff(old, now obsoleteReviewHandoff) bool {
 		old.ReportSHA256 == now.ReportSHA256 && old.CompletedAt.Equal(now.CompletedAt)
 }
 
-// TestComposedWorkflowsCaptureObsoleteHolds runs in the unchanged writer's archive. No SQL
-// creates or edits a hold. The old boot, supervisor, and HTTP workflow handlers write them.
 func TestComposedWorkflowsCaptureObsoleteHolds(t *testing.T) {
 	// Not parallel: the proof owns a broker and the receipt names are unique only within the run.
 	writer := os.Getenv("LEGION_E2E_COMPOSED_HOLDS_WRITER")
@@ -374,7 +372,7 @@ func captureObsoleteHoldsTextless(t *testing.T, form string, p liveProof, board 
 	w.limits = supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 2}
 	c.State, c.Failure, c.FailureCause = supervise.StateFailed, "the launch budget ran out", supervise.CauseLaunchRefused
 	c.FailedAt, c.Budgets.LaunchFailures = now, 3
-	if err := p.st.PutClaim(ctx, c); err != nil {
+	if _, err := p.st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	if err := w.applyTerminal(ctx, c, supervise.StateFailed); err != nil {
@@ -420,10 +418,6 @@ func obsoleteHoldsWriterStore(t *testing.T, nats string, board *scratchDispatch,
 	return newLiveProofWithConfig(t, cfg, false, migrate)
 }
 
-// This is compiled in the integrated predecessor, separately from the historical writer.
-// It boots the unchanged daemon against the same paused database the candidate just migrated.
-// The candidate stages it for every fixture the writer left paused (proveObsoleteHoldsForm):
-// paused-failed and both textless forms, each held to its own shape below.
 func TestComposedWorkflowsObsoleteHoldsWayBackBoot(t *testing.T) {
 	// Not parallel: the candidate has stopped, and this process owns the shared paused database.
 	revision := os.Getenv("LEGION_E2E_COMPOSED_WAY_BACK_REVISION")

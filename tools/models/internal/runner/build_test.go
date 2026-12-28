@@ -50,7 +50,6 @@ func TestComp(t *testing.T) { t.Fatal("BuildGo ran a test body") }
 	}
 }
 
-// Count executed compiler invocations, not incidental text printed by go test -x.
 func TestBuildGoLeavesRunsGoTestNothingToCompile(t *testing.T) {
 	for _, tc := range []struct {
 		name           string

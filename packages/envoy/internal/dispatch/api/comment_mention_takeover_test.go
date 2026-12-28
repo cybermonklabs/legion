@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -393,9 +393,7 @@ func TestACommentDuringAListenerTakeOverReachesThePrimaryDocumentAuthorOnce(t *t
 // again while its next try would still start inside the take-over window, counted from the
 // relay's first try of it (intentShouldRetry), and settles the attempt with the last try's
 // answer. Those tries are the relay's, made after the comment's 201 and paced by the intent's
-// own next_attempt_at on the database's clock, not by any timer of the server's: the proof the
-// repository runs over the real binary (scripts/e2e/dispatch-claimant-delivery.sh,
-// mention-failed-claimant and mention-failed-follower) waits for the row, and the outbox
+// own next_attempt_at on the database's clock, not by any timer of the server's, and the outbox
 // publishes the session's own copy once it is failed. The server runs the window every
 // deployment runs, on a fake clock the wait for the attempt moves through the window of every
 // call the stand-in holds (settledCommentDeliveriesOn).

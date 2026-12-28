@@ -233,12 +233,6 @@ func (r *Runner[S, E, F]) end(ctx context.Context, tx pgx.Tx, subject string, id
 	return nil
 }
 
-// StateIn is the state of subject the record holds in tx for e, loaded as an apply of e loads it
-// (load), its kept effects among it. The runner writes nothing for it: no lock, no subject row, no
-// key; the core's Load may still write (workflowcore's Load writes the hold of a subject held for
-// its sinks, and refuses). It is what a caller judges an event on before a transaction of its own
-// applies it (a read-only transaction among them). A subject the runner has not yet recorded is
-// read at time 0 with no id minted.
 func (r *Runner[S, E, F]) StateIn(ctx context.Context, tx pgx.Tx, subject string, e E) (S, error) {
 	var h held
 	err := tx.QueryRow(ctx, `select now, minted from core_subjects where core = $1 and subject = $2`, r.core.Name(), subject).

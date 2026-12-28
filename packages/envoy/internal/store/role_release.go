@@ -12,17 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// RoleReleaseAuthority is how a release of a session's role claims is authorised: the process
-// that asked for it, or an administrator's force. Registry.Remove takes one, stated by its
-// caller rather than inferred from the rest of the request, because the two routes that reach
-// Remove are authorised differently and nothing in the shape of a request says which: POST
-// /v1/interests/unsubscribe is a client handing back the roles its own process holds, and DELETE
-// /v1/interests/<session_id> is an operator removing a session's interests whoever holds them.
-//
-// The zero value frees nothing, and that is the point of the type: a session id names no
-// process, so a release that cannot say which process it is looks exactly like the release a
-// second process that resumed a live session's id would send, and the live holder's claim is
-// what that release would take.
 type RoleReleaseAuthority struct {
 	ClientInstanceID string
 	Force            bool
@@ -163,29 +152,29 @@ func (r *Registry) releaseReadExpiredRoleClaim(ctx context.Context, role string,
 	}
 }
 
-func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) ([]string, error) {
+func (r *Registry) releaseAllRoleClaims(ctx context.Context, sessionID string, topics []string, release RoleReleaseAuthority) (weighed, superseded []string, err error) {
 	weighed, viewErr := r.weighedRoles(sessionID, topics)
-	var superseded []string
 	for _, role := range weighed {
 		_, err := r.releaseRoleClaim(ctx, sessionID, role, release)
 		if errors.Is(err, errRoleEffectSuperseded) {
 			superseded = append(superseded, role)
 		} else if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if viewErr != nil {
-		scanned, err := r.releaseAllRoleClaimsByScan(ctx, sessionID, weighed, viewErr, release)
+		tried, scannedSuperseded, err := r.releaseAllRoleClaimsByScan(ctx, sessionID, weighed, viewErr, release)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		superseded = append(superseded, scanned...)
+		weighed = append(weighed, tried...)
+		superseded = append(superseded, scannedSuperseded...)
 		slices.Sort(superseded)
 	}
-	return superseded, nil
+	return weighed, superseded, nil
 }
 
-func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID string, weighed []string, viewErr error, release RoleReleaseAuthority) ([]string, error) {
+func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID string, weighed []string, viewErr error, release RoleReleaseAuthority) (tried, superseded []string, err error) {
 	r.logger().Info("role registry fell back to a scan of the role bucket to release a session's claims; its claim view cannot be served",
 		slog.String("session_id", sessionID),
 		slog.String("reason", viewErr.Error()),
@@ -202,9 +191,8 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 	defer refusedKeys.report(r.logger(), sessionID)
 	claims, answered, err := bus.Bounded(ctx, r.roles().Conn(), func() ([]scannedRoleClaim, error) { return r.roleClaimsUntil(ctx) })
 	if !answered || err != nil {
-		return nil, fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
+		return nil, nil, fmt.Errorf("list the role bucket's keys to release %s's claims: %w", sessionID, err)
 	}
-	var superseded []string
 	for _, scanned := range claims {
 		role := scanned.Role
 		if slices.Contains(weighed, role) {
@@ -212,6 +200,7 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 		}
 		if err := r.roles().RefusesRead(role); err != nil {
 			refusedKeys.met(role, err)
+			tried = append(tried, role)
 			continue
 		}
 		if scanned.Err != nil {
@@ -227,10 +216,11 @@ func (r *Registry) releaseAllRoleClaimsByScan(ctx context.Context, sessionID str
 		if errors.Is(err, errRoleEffectSuperseded) {
 			superseded = append(superseded, role)
 		} else if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		tried = append(tried, role)
 	}
-	return superseded, nil
+	return tried, superseded, nil
 }
 
 type claimsLeft struct {

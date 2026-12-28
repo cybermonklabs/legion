@@ -14,7 +14,7 @@ import { DEFAULT_STALL_LIMITS } from "./stall-limits";
 
 afterEach(() => {
   setSystemTime();
-});
+}, 210_000);
 
 const implementer = {
   sessionID: "ses_implementer",

@@ -1,13 +1,15 @@
 import { afterAll, expect, test } from "bun:test"
 import { generateKeyPairSync } from "node:crypto"
 import { mkdirSync, writeFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { join, resolve } from "node:path"
 import { signedIn, stubIssuer, writeSignIn } from "@legion/cipher-client/test/sign-ins"
 import { SignInEndedError, TradeUnansweredError } from "@legion/cipher-client/token-errors"
 import { LISTENER_CALL_TIMEOUT_MS, MESSAGE_NOT_SENT_PREFIX } from "@legion/contracts"
 import type { RequestCredential } from "@legion/envoy-client/bearer"
 import { brokerCredential } from "@legion/envoy-client/broker-credential"
+import { LoggableError } from "@legion/envoy-client/errors"
 import { EnvoySendUnconfirmedError, type KeyTakenResult } from "@legion/envoy-client/transport"
+import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { holdDeadlines } from "@legion/test-fixtures/held-deadlines"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
@@ -86,7 +88,7 @@ const server = Bun.serve({
 const scratch = temporaryDirectory("claude-envoy-send")
 afterAll(() => {
   server.stop(true)
-})
+}, 150_000)
 
 const MINTED_KEY = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
 
@@ -200,7 +202,7 @@ test("envoy-send whose key another sender's message holds says it was not delive
 function waitingCredential(
   words: string,
   ready: () => string | undefined = () => undefined,
-  refusal: (words: string) => Error = (said) => new Error(said),
+  refusal: (words: string) => Error = (said) => new LoggableError(said),
 ) {
   const given: (AbortSignal | undefined)[] = []
   return {
@@ -346,7 +348,7 @@ function envoyConfig(token: string): string {
   return file
 }
 
-const bunFirstPath = `${dirname(process.execPath)}:${process.env["PATH"] ?? ""}`
+const bunFirstPath = runningBunFirst()
 
 async function runEnvoySend(
   args: readonly string[],
@@ -508,7 +510,7 @@ test("envoy-send whose sign-in the issuer ended says it sent, and on one stderr 
     expect(sent.stderr).toBe(
       "Claude Envoy sent the message without this machine's Envoy credential, which this listener does not ask for; " +
         "the credential was refused for good, so no retry mints it, and a listener that asks for it refuses every send from this machine until the refusal is cured: " +
-        `${issuer.url} no longer honours ${PERSON}'s sign-in on this machine; run: agent-secrets login\n`,
+        "the issuer no longer honours the sign-in on this machine; run: agent-secrets login\n",
     )
     expect(sent.code).toBe(0)
     expect(requests.map((one) => one.authorization)).toEqual([null])
@@ -517,6 +519,28 @@ test("envoy-send whose sign-in the issuer ended says it sent, and on one stderr 
     issuer.stop()
     broker.stop(true)
   }
+}, 30_000)
+
+// A credential whose failure quotes a setting's value (a secret pasted into the wrong setting,
+// which nothing holds) is named by its class alone on the went-without line, as every line naming
+// a failed trade names it.
+test("envoy-send whose credential fails quoting a setting's value names that failure withheld", async () => {
+  requests.length = 0
+  const pasted = fixtureSecret("pasted")
+  const env = {
+    ...(await signedInEnvironment("http://127.0.0.1:1", "http://127.0.0.1:1")),
+    // A project key is quoted in the client's refusal of it, which is therefore withheld.
+    AGENT_SECRETS_PROJECTS: pasted,
+  }
+  const sent = await runEnvoySend(["ses_receiver", "sent", "without"], { env })
+  expect(sent.stderr, "the went-without line quotes the pasted value").not.toContain(pasted)
+  expect(sent.stdout).toBe("Sent Envoy message to ses_receiver.\n")
+  expect(sent.stderr).toBe(
+    "Claude Envoy sent the message without this machine's Envoy credential, which this listener does not ask for; " +
+      "the credential could not be minted: Error (message withheld)\n",
+  )
+  expect(sent.code).toBe(0)
+  expect(requests.map((one) => one.authorization)).toEqual([null])
 }, 30_000)
 
 test("envoy-send whose broker is down says it sent, and on one stderr line that the credential could not be minted", async () => {

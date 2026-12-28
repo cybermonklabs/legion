@@ -20,13 +20,13 @@ import (
 	"github.com/nats-io/nkeys"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -110,6 +110,7 @@ func serviceSettings(t *testing.T, url string, keys testnats.CalloutKeys) Settin
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 		XKeySeedFile:   write("xkey.seed", keys.XKeySeed),
 		Services:       exampleServices,
+		Protected:      fixtureInventory(t),
 	}
 }
 
@@ -542,6 +543,7 @@ func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 		SeedFile:       write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 		XKeySeedFile:   write("xkey.seed", keys.XKeySeed),
+		Protected:      fixtureInventory(t),
 		Services:       exampleServices,
 	}, Deps{}, Decide)
 	require.Error(t, err)
@@ -555,6 +557,7 @@ func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 		SeedFile:       write("service.seed", keys.ServiceSeed),
 		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed),
 		XKeySeedFile:   write("xkey.seed", keys.XKeySeed),
+		Protected:      fixtureInventory(t),
 		Services:       exampleServices,
 	}, Deps{}, Decide)
 	require.Error(t, err)

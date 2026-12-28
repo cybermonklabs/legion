@@ -7,7 +7,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
-	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/clock"
 )
 
 type sessionStreamState struct {
@@ -75,10 +75,10 @@ func (s *SessionConsumers) readStreamStates() {
 		}
 		s.streamMu.Unlock()
 		go s.sendStreamRead(read)
-		overlap := time.NewTimer(sessionStreamReadOverlap)
+		overlap := s.client.overlapClock().NewTimer(sessionStreamReadOverlap)
 		select {
 		case <-read.done:
-		case <-overlap.C:
+		case <-overlap.C():
 		}
 		overlap.Stop()
 	}

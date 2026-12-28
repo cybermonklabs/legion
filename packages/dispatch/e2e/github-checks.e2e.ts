@@ -71,9 +71,19 @@ test("the checks pill ignores a cancelled run its newer run of the same event pa
       },
     ],
     [
-      { check_suite_id: 501, event: "pull_request", id: 701, name: "PR Title" },
-      { check_suite_id: 502, event: "pull_request", id: 702, name: "CI" },
-      { check_suite_id: 503, event: "pull_request", id: 703, name: "PR Title" },
+      {
+        check_suite_id: 501,
+        event: "pull_request",
+        id: 701,
+        path: ".github/workflows/pr-title.yml",
+      },
+      { check_suite_id: 502, event: "pull_request", id: 702, path: ".github/workflows/ci.yml" },
+      {
+        check_suite_id: 503,
+        event: "pull_request",
+        id: 703,
+        path: ".github/workflows/pr-title.yml",
+      },
     ],
     "success"
   );
@@ -104,8 +114,18 @@ test("the checks pill keeps a check that failed for one event and passed for ano
       },
     ],
     [
-      { check_suite_id: 601, event: "pull_request", id: 801, name: "PR Title" },
-      { check_suite_id: 602, event: "pull_request_review", id: 802, name: "PR Title" },
+      {
+        check_suite_id: 601,
+        event: "pull_request",
+        id: 801,
+        path: ".github/workflows/pr-title.yml",
+      },
+      {
+        check_suite_id: 602,
+        event: "pull_request_review",
+        id: 802,
+        path: ".github/workflows/pr-title.yml",
+      },
     ],
     "failure"
   );
@@ -137,9 +157,24 @@ test("the checks pill ignores checks of events GitHub does not evaluate for a pu
       { check_suite_id: 703, conclusion: null, id: 9203, name: "build", status: "queued" },
     ],
     [
-      { check_suite_id: 701, event: "pull_request", id: 901, name: "PR Title" },
-      { check_suite_id: 702, event: "pull_request_review_comment", id: 902, name: "PR Title" },
-      { check_suite_id: 703, event: "workflow_dispatch", id: 903, name: "Build" },
+      {
+        check_suite_id: 701,
+        event: "pull_request",
+        id: 901,
+        path: ".github/workflows/pr-title.yml",
+      },
+      {
+        check_suite_id: 702,
+        event: "pull_request_review_comment",
+        id: 902,
+        path: ".github/workflows/pr-title.yml",
+      },
+      {
+        check_suite_id: 703,
+        event: "workflow_dispatch",
+        id: 903,
+        path: ".github/workflows/build.yml",
+      },
     ],
     "success"
   );
@@ -172,7 +207,7 @@ test("the checks pill keeps a check of no App that failed in one unlisted suite 
         status: "completed",
       },
     ],
-    [{ check_suite_id: 1000, event: "pull_request", id: 1100, name: "CI" }],
+    [{ check_suite_id: 1000, event: "pull_request", id: 1100, path: ".github/workflows/ci.yml" }],
     "failure"
   );
 });
@@ -202,7 +237,7 @@ test("the checks pill keeps a GitHub Actions check that failed in one unlisted s
         status: "completed",
       },
     ],
-    [{ check_suite_id: 1010, event: "pull_request", id: 1200, name: "CI" }],
+    [{ check_suite_id: 1010, event: "pull_request", id: 1200, path: ".github/workflows/ci.yml" }],
     "failure"
   );
 });

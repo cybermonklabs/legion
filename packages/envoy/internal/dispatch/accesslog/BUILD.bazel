@@ -10,8 +10,8 @@ go_library(
     importpath = "github.com/sjawhar/envoy/internal/dispatch/accesslog",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/githubrate",
-        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/metrics",
@@ -25,12 +25,17 @@ go_test(
         "accesslog_test.go",
         "github_calls_test.go",
         "metrics_test.go",
+        "sample_line_test.go",
         "shares_test.go",
+    ],
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/accesslog/accesslog_test.tsv",
+    data = [
+        "//docs/site:src/content/docs/dispatch/server/access-log.md",  # keep
     ],
     embed = [":accesslog"],
     deps = [
-        "//packages/envoy/internal/clock",
-        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/clock",
+        "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/dispatch/auth",

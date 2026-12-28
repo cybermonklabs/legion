@@ -31,7 +31,7 @@ func TestTheSettleRejoinsNoAttesterBeforeItsFirstStep(t *testing.T) {
 		wantJoin bool
 	}{
 		{name: "before its first step", started: false, wantWait: "", wantPass: 0, wantJoin: false},
-		{name: "control: after its first step", started: true, wantWait: WaitJoin, wantPass: 1, wantJoin: true},
+		{name: "control: after its first step", started: true, wantPass: 1, wantJoin: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -42,7 +42,7 @@ func TestTheSettleRejoinsNoAttesterBeforeItsFirstStep(t *testing.T) {
 			}
 			joined := false
 			for _, e := range effects {
-				if e.Kind == EffectJoin && e.Join.Task == "d" {
+				if e.Kind == EffectStartCarriedTask && e.CarriedTask == "d" {
 					joined = true
 				}
 			}

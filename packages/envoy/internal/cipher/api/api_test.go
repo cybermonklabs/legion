@@ -19,6 +19,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
@@ -39,8 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -895,16 +895,19 @@ func TestCreateRequestWithUnknownSecretNameIs400UnknownSecret(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
 	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), "sjawhar")
-	for _, name := range []string{"NOT_A_REAL_SECRET", "github.leg_ion"} {
-		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", name)
+	for _, names := range [][]string{{"NOT_A_REAL_SECRET"}, {"github.leg_ion"}, {"run", "WORKER_TOKEN"}} {
+		compact := signAgentSecretRequest(t, sessionKey, ts.URL, "need it", names...)
 		status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
 			map[string]any{"request": compact, "session_id": nil})
 		if status != http.StatusBadRequest {
-			t.Fatalf("POST /v1/requests (%s) = %d, want 400: %s", name, status, body)
+			t.Fatalf("POST /v1/requests (%v) = %d, want 400: %s", names, status, body)
 		}
 		werr := decode[wireError](t, body)
 		if werr.Code != "UNKNOWN_SECRET" {
-			t.Fatalf("POST /v1/requests (%s): code = %q, want UNKNOWN_SECRET", name, werr.Code)
+			t.Fatalf("POST /v1/requests (%v): code = %q, want UNKNOWN_SECRET", names, werr.Code)
+		}
+		if want := names[0] + ": "; !strings.HasPrefix(werr.Error, want) || strings.Contains(werr.Error, "WORKER_TOKEN") {
+			t.Errorf("POST /v1/requests (%v): error = %q, want it to begin %q and name no served secret", names, werr.Error, want)
 		}
 	}
 }
@@ -1532,6 +1535,7 @@ func TestEachPersonsMachineLoginSpendsTheirOwnBucket(t *testing.T) {
 		d.LauncherLimits = &api.LauncherLimits{
 			PerAddress: ratelimit.Limit{Every: time.Hour, Burst: 100},
 			PerLogin:   ratelimit.Limit{Every: time.Hour, Burst: 1},
+			PerAccount: ratelimit.Limit{Every: time.Hour, Burst: 100},
 		}
 	})
 	login := func(loginHint, service string) int {

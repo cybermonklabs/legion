@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// The old writers for resting-root and retro-held both use the ordinary notice lane. Their
-// queued rows must not reach the new decoder; other notices and work already queued stay intact.
 func TestObsoleteHoldMigrationRetiresOnlyRemovedNotices(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -76,7 +74,7 @@ func TestObsoleteHoldMigrationRetiresOnlyRemovedNotices(t *testing.T) {
 			}
 		}
 	}
-	if _, err := st.Migrate(ctx); err != nil {
+	if _, err := st.pool.pg.Migrate(ctx, migrationsThrough(t, version)); err != nil {
 		t.Fatalf("apply the real migrations: %v", err)
 	}
 	check("after deploy")
@@ -96,7 +94,7 @@ func TestObsoleteHoldMigrationRetiresOnlyRemovedNotices(t *testing.T) {
 			queue(i)
 		}
 	}
-	if _, err := st.Migrate(ctx); err != nil {
+	if _, err := st.pool.pg.Migrate(ctx, migrationsThrough(t, version)); err != nil {
 		t.Fatalf("roll forward through the re-armed migration: %v", err)
 	}
 	check("after roll-forward")

@@ -15,10 +15,6 @@ import (
 
 const revisionKind = "ci-revision"
 
-// DecodedRevisionBytes is the most bytes a revision's text decompresses to: 16 MiB, about thirteen
-// times the largest JSON revision measured over the 200 public heads with the most check runs in a
-// week, 1,242,216 bytes with no output. EncodeRevision writes no text that decompresses to more,
-// and DecodeRevision refuses one.
 const DecodedRevisionBytes = 16 << 20
 
 const revisionCompression = 6
@@ -38,13 +34,6 @@ type revisionWriter struct {
 	writer *flate.Writer
 }
 
-// Revision is one revision of a head's record, published on the head's subject (HeadSubject). It
-// carries the head's whole record at one committed version, held runs left out, and the inclusive
-// range of record changes it carries: from LowestSeq, the first change it carries, to Seq, the
-// last, the sequence of the version it carries. Changes it carries after the first are changes
-// joined into it. The sequence only grows for a head, so a consumer drops a revision it holds a
-// newer one of (RevisionNewer). Its text is its JSON, deflate-compressed (compress/flate), and
-// decompresses to at most DecodedRevisionBytes, 16 MiB (EncodeRevision, DecodeRevision).
 type Revision struct {
 	Seq         uint64 `json:"seq"`
 	LowestSeq   uint64 `json:"lowest_seq"`
@@ -59,13 +48,8 @@ type revisionText struct {
 	Revision
 }
 
-// Head is the head r is a revision of.
 func (r Revision) Head() Head { return r.Record.Head }
 
-// Covers reports whether r carries the change of head's record whose sequence is seq: r is of
-// head, of the same repository and SHA, and seq lies in r's inclusive range, from LowestSeq to Seq.
-// A read answer or a settlement names the change it made by its sequence, and matches the
-// revision that covers it, whether that change was the revision's first or one joined into it.
 func (r Revision) Covers(head Head, seq uint64) bool {
 	return r.Head() == head && r.LowestSeq <= seq && seq <= r.Seq
 }
@@ -80,9 +64,6 @@ func (r Revision) problem() string {
 	return r.Record.problem()
 }
 
-// EncodeRevision is r's text, or why r is no revision a reader would take: r's JSON, compressed
-// with deflate (compress/flate, level 6). It writes no text that decompresses to more than
-// DecodedRevisionBytes, 16 MiB, since DecodeRevision refuses such a text.
 func EncodeRevision(r Revision) ([]byte, error) {
 	if reason := r.problem(); reason != "" {
 		return nil, fmt.Errorf("cievidence: the revision %d of %s: %s", r.Seq, r.Head(), reason)
@@ -120,8 +101,6 @@ func EncodeRevision(r Revision) ([]byte, error) {
 	return compressed.Bytes(), nil
 }
 
-// NotARevisionError is DecodeRevision's refusal of a message on Subject: it is no revision of the
-// head that Subject names, for Reason. A reader takes it and applies nothing of the message.
 type NotARevisionError struct {
 	Subject string
 	Reason  string
@@ -131,19 +110,6 @@ func (e *NotARevisionError) Error() string {
 	return fmt.Sprintf("cievidence: the message on %s is no revision of its head: %s", e.Subject, e.Reason)
 }
 
-// DecodeRevision reads data, a message on subject, as a revision of the head subject names: JSON
-// compressed with deflate, as EncodeRevision writes it. It decompresses data through a reader
-// bounded at DecodedRevisionBytes plus one byte, so it never holds more of a text that would
-// decompress further. It decodes strictly and fails closed, with a *NotARevisionError: a text that
-// does not decompress, that decompresses to more than DecodedRevisionBytes (16 MiB), that holds
-// any byte after the end of its compressed stream, whose JSON is not one JSON object, that holds a
-// repeated decoded member name in any JSON object at any depth, that holds a member the contract
-// does not know, that names another kind, that breaks a rule of the contract (a held run, a range
-// of no changes, a head GitHub cannot name, an output above its bound), that is not the JSON
-// EncodeRevision writes of the revision it holds (a member missing, at any depth, or written
-// otherwise), or whose head's subject is not subject. Any caller can have the server store a
-// JetStream API answer on a subject of the stream, as the reply of its request, so such an answer
-// is refused like any other text that is no revision.
 func DecodeRevision(subject string, data []byte) (Revision, error) {
 	refuse := func(format string, args ...any) (Revision, error) {
 		return Revision{}, &NotARevisionError{Subject: subject, Reason: fmt.Sprintf(format, args...)}

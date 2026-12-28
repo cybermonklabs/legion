@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -104,13 +104,13 @@ func newPromptSessionConsumerRig(t *testing.T, streamURL, consumerURL string) *s
 	cfg := listenerDeliveryHandlerConfig{client: client, registry: registry, sessions: sessions, logger: logger, machineID: "test-machine", now: func() time.Time { return now }}
 	delivery, err := connectSessionDelivery([]string{consumerURL},
 		inactiveThresholdFor(sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, logger, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))
+		client, logger, heldClient(t, bus.WithPromptReconnect(), bus.WithLogger(logger.Slog()))...)
 	if err != nil {
 		t.Fatalf("connect the listener's session consumers: %v", err)
 	}
 	t.Cleanup(delivery.close)
 	delivery.relay = &recordingRelay{}
-	deps := &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &cfg}
+	deps := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: &cfg})
 	mux := http.NewServeMux()
 	registerV1Routes(mux, deps, cfg.machineID, logger)
 	return &sessionConsumerRig{
@@ -154,22 +154,27 @@ func registerReconnectSession(t *testing.T, rig *sessionConsumerRig, body string
 type consumerCallCutRig struct {
 	*sessionConsumerRig
 	proxy *testnats.Proxy
+	clock *clocktest.Fake
 }
 
 func newConsumerCallCutRig(t *testing.T) *consumerCallCutRig {
 	t.Helper()
 	_, uri := testnats.Start(t)
 	proxy := testnats.StartProxy(t, uri)
-	rig := &consumerCallCutRig{sessionConsumerRig: newPromptSessionConsumerRig(t, uri, proxy.URL()), proxy: proxy}
+	rig := &consumerCallCutRig{
+		sessionConsumerRig: newPromptSessionConsumerRig(t, uri, proxy.URL()),
+		proxy:              proxy,
+		clock:              clocktest.New(time.Unix(0, 0)),
+	}
+	rig.deps.clock = rig.clock
+	rig.deps.consumers.clock = rig.clock
 	t.Cleanup(proxy.Restore)
 	return rig
 }
 
 func (rig *consumerCallCutRig) unsubscribeInOutage(t *testing.T, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	fake := clocktest.New(time.Unix(0, 0))
-	rig.deps.clock = fake
-	rig.deps.consumers.clock = fake
+	fake := rig.clock
 	arrived := fake.Now()
 	ctx := testwait.Context(t)
 	disconnected := make(chan struct{})
@@ -265,9 +270,9 @@ func TestTheRetryOfAnUnsubscribeThatEmptiedTheRecordAnswers200(t *testing.T) {
 		t.Fatalf("the first attempt answered %d %s (Retry-After %q), want 503 naming %q with Retry-After 1",
 			first.Code, first.Body.String(), first.Header().Get("Retry-After"), reconnectingReason)
 	}
-	if gone := get(); gone.Code != http.StatusNotFound {
-		t.Fatalf("GET /v1/interests/%s after the first attempt answered %d %s, want 404: that attempt deleted the record",
-			sessionID, gone.Code, gone.Body.String())
+	if emptied := get(); emptied.Code != http.StatusOK || !strings.Contains(emptied.Body.String(), `"topics":[]`) {
+		t.Fatalf("GET /v1/interests/%s after the first attempt answered %d %s, want 200 with topics []: that attempt emptied the record",
+			sessionID, emptied.Code, emptied.Body.String())
 	}
 	rig.restore(t, sessionID)
 
@@ -282,11 +287,11 @@ func TestTheRetryOfAnUnsubscribeThatEmptiedTheRecordAnswers200(t *testing.T) {
 	if err := json.Unmarshal(retry.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the retry's answer %s: %v", retry.Body.String(), err)
 	}
-	if answer.Removed == nil || len(answer.Removed) != 0 {
-		t.Errorf("the retry answered removed %v (%s), want the empty list: no topic left a record in that request",
-			answer.Removed, retry.Body.String())
+	if !slices.Equal(answer.Removed, record.Topics) {
+		t.Errorf("the retry answered removed %v (%s), want the topics it named, %v: the record holds none of them",
+			answer.Removed, retry.Body.String(), record.Topics)
 	}
-	if gone := get(); gone.Code != http.StatusNotFound {
-		t.Errorf("GET /v1/interests/%s after the retry answered %d %s, want 404", sessionID, gone.Code, gone.Body.String())
+	if emptied := get(); emptied.Code != http.StatusOK || !strings.Contains(emptied.Body.String(), `"topics":[]`) {
+		t.Errorf("GET /v1/interests/%s after the retry answered %d %s, want 200 with topics []", sessionID, emptied.Code, emptied.Body.String())
 	}
 }

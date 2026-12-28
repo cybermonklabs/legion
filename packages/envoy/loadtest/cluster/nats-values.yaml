@@ -67,7 +67,7 @@ podTemplate:
     metadata:
       labels:
         dispatch-loadtest/role: nats
-        theorem.dev/omp-session: __OMP_SESSION__
+        loadtest-billing-label: __OMP_SESSION__
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
     spec:
@@ -97,7 +97,7 @@ natsBox:
       metadata:
         labels:
           dispatch-loadtest/role: nats-box
-          theorem.dev/omp-session: __OMP_SESSION__
+          loadtest-billing-label: __OMP_SESSION__
         annotations:
           cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
       spec:

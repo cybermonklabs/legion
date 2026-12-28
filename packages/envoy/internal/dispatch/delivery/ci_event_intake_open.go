@@ -67,6 +67,18 @@ func (o *ciOpenMessages) quiet() bool {
 	return len(o.inFlight) == 0 && len(o.handedBack) == 0 && len(o.holding) == 0
 }
 
+func (o *ciOpenMessages) publishedAt(seq uint64) time.Time {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if at := o.inFlight[seq]; !at.IsZero() {
+		return at
+	}
+	if at := o.holding[seq]; !at.IsZero() {
+		return at
+	}
+	return o.handedBack[seq]
+}
+
 func (o *ciOpenMessages) forgetLostHandbacks() {
 	o.mu.Lock()
 	defer o.mu.Unlock()

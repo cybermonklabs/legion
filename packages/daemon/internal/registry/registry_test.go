@@ -1,6 +1,7 @@
 package registry
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -119,7 +120,7 @@ func TestRemoveIfTakesTheStoppedLegionOut(t *testing.T) {
 	path := registryFile(t)
 	mustClaim(t, path, entry("LEGION", 4321))
 	mustClaim(t, path, entry("WIDGETS", 99))
-	if err := RemoveIf(path, "LEGION", 4321); err != nil {
+	if err := RemoveIf(path, Entry{Team: "LEGION", PID: 4321}); err != nil {
 		t.Fatalf("RemoveIf: %v", err)
 	}
 
@@ -138,7 +139,7 @@ func TestRemoveIfTakesTheStoppedLegionOut(t *testing.T) {
 func TestRemoveIfOfATeamThatIsNotThereLeavesTheRegistryAlone(t *testing.T) {
 	path := registryFile(t)
 	mustClaim(t, path, entry("WIDGETS", 99))
-	if err := RemoveIf(path, "LEGION", 4321); err != nil {
+	if err := RemoveIf(path, Entry{Team: "LEGION", PID: 4321}); err != nil {
 		t.Fatalf("RemoveIf of an unregistered team: %v", err)
 	}
 	entries, err := Read(path)
@@ -153,7 +154,7 @@ func TestRemoveIfOfATeamThatIsNotThereLeavesTheRegistryAlone(t *testing.T) {
 func TestRemoveIfLeavesTheEntryAnotherProcessOwns(t *testing.T) {
 	path := registryFile(t)
 	mustClaim(t, path, entry("LEGION", 4321))
-	if err := RemoveIf(path, "LEGION", 9999); err != nil {
+	if err := RemoveIf(path, Entry{Team: "LEGION", PID: 9999}); err != nil {
 		t.Fatalf("RemoveIf of an entry another pid owns: %v", err)
 	}
 
@@ -163,6 +164,40 @@ func TestRemoveIfLeavesTheEntryAnotherProcessOwns(t *testing.T) {
 	}
 	if found.PID != 4321 {
 		t.Fatalf("entry pid = %d, want the running daemon's 4321", found.PID)
+	}
+}
+
+func TestRemoveIfLeavesAReplacementWithTheSamePID(t *testing.T) {
+	path := registryFile(t)
+	replacement := Entry{Team: "LEGION", PID: 4321, StateDir: t.TempDir(), StartedAt: time.Now(), ProcessStart: "new", Control: "/control", Revision: "rev"}
+	mustClaim(t, path, replacement)
+	if err := RemoveIf(path, Entry{Team: "LEGION", PID: 4321, ProcessStart: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := Find(path, "LEGION")
+	if err != nil || !found || got.ProcessStart != "new" {
+		t.Fatalf("replacement = %+v, %v, %v", got, found, err)
+	}
+}
+
+func TestAStaleSidecarDoesNotAttachToANewerEntryWithTheSamePID(t *testing.T) {
+	path := registryFile(t)
+	old := entry("LEGION", 4321)
+	old.StateDir = t.TempDir()
+	old.ProcessStart, old.Control, old.Revision = "old-start", "/old.sock", "old-revision"
+	mustClaim(t, path, old)
+	if _, err := os.Stat(identityPath(old)); err != nil {
+		t.Fatalf("identity was not persisted: %v", err)
+	}
+	newer := old
+	newer.StartedAt = newer.StartedAt.Add(time.Second)
+	newer.ProcessStart, newer.Control, newer.Revision = "", "", ""
+	if err := write(path, []Entry{newer}); err != nil {
+		t.Fatal(err)
+	}
+	got, found, err := Find(path, "LEGION")
+	if err != nil || !found || got != newer {
+		t.Fatalf("new entry got stale identity: %+v, %v, %v", got, found, err)
 	}
 }
 
@@ -230,10 +265,27 @@ func TestReadRefusesAFileOfAnotherShape(t *testing.T) {
 
 func TestClaimWritesTheEntryFieldsTheRegistryPromises(t *testing.T) {
 	path := registryFile(t)
-	mustClaim(t, path, entry("LEGION", 4321))
+	want := entry("LEGION", 4321)
+	want.StateDir = t.TempDir()
+	want.ProcessStart, want.Control, want.Revision = "boot:42", filepath.Join(want.StateDir, "legiond.sock"), "rev"
+	mustClaim(t, path, want)
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read the registry file: %v", err)
+	}
+	var legacy []struct {
+		Team       string    `json:"team"`
+		ConfigPath string    `json:"configPath"`
+		PID        int       `json:"pid"`
+		Port       int       `json:"port"`
+		Bind       string    `json:"bind"`
+		StateDir   string    `json:"stateDir"`
+		StartedAt  time.Time `json:"startedAt"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&legacy); err != nil {
+		t.Fatalf("previous-release decoder refused registry: %v", err)
 	}
 	var wire []map[string]any
 	if err := json.Unmarshal(raw, &wire); err != nil {
@@ -242,10 +294,17 @@ func TestClaimWritesTheEntryFieldsTheRegistryPromises(t *testing.T) {
 	if len(wire) != 1 {
 		t.Fatalf("registry = %v, want one entry", wire)
 	}
+	if len(wire[0]) != 7 {
+		t.Fatalf("registry has %d keys, want only the seven previous-release keys: %s", len(wire[0]), raw)
+	}
 	for _, key := range []string{"team", "configPath", "pid", "port", "bind", "stateDir", "startedAt"} {
 		if _, ok := wire[0][key]; !ok {
 			t.Errorf("entry has no %q field: %s", key, raw)
 		}
+	}
+	got, found, err := Find(path, "LEGION")
+	if err != nil || !found || got != want {
+		t.Fatalf("read identity = %+v, %v, %v; want %+v", got, found, err, want)
 	}
 }
 
@@ -254,28 +313,28 @@ func TestAliveIsFalseForAReapedPid(t *testing.T) {
 	if err := done.Run(); err != nil {
 		t.Fatalf("run /bin/true: %v", err)
 	}
-	if Alive(done.Process.Pid) {
+	if Alive(Entry{PID: done.Process.Pid}) {
 		t.Fatalf("pid %d is reported alive after it exited and was reaped", done.Process.Pid)
 	}
 }
 
 func TestAliveIsTrueForARunningLegion(t *testing.T) {
 	pid := startProbe(t, filepath.Join(t.TempDir(), "legion"))
-	if !Alive(pid) {
+	if !Alive(Entry{PID: pid}) {
 		t.Fatalf("pid %d is reported dead while the legion runs", pid)
 	}
 }
 
 func TestAliveIsFalseForAPidAnotherProcessReused(t *testing.T) {
 	pid := startProbe(t, filepath.Join(t.TempDir(), "other-probe"))
-	if Alive(pid) {
+	if Alive(Entry{PID: pid}) {
 		t.Fatalf("pid %d belongs to another process and is reported as a live legion", pid)
 	}
 }
 
 func TestAliveIsFalseForAProcessWhosePathMerelyContainsLegion(t *testing.T) {
 	pid := startProbe(t, filepath.Join(t.TempDir(), "src", "legion", "other-probe"))
-	if Alive(pid) {
+	if Alive(Entry{PID: pid}) {
 		t.Fatalf("pid %d is reported as a live legion because %q is in its path", pid, "legion")
 	}
 }

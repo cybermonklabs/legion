@@ -38,7 +38,6 @@ type ControllerSecretRequest struct {
 type ControllerSecretResponse struct {
 	Secret           string                `json:"secret"`
 	DesignGateSteps  []record.DesignStep   `json:"designGateSteps"`
-	WatchedWorkflows []WatchedWorkflow     `json:"watchedWorkflows"`
 	RoleProfile      string                `json:"roleProfile,omitempty"`
 	RepositoryRole   string                `json:"repositoryRole,omitempty"`
 	RepositorySkills []RepositorySkillFile `json:"repositorySkills,omitempty"`
@@ -57,6 +56,9 @@ type ControllerRepository struct {
 	Skills []RepositorySkillFile
 }
 
+// WatchedWorkflow is an entry of the controller registration's `watchedWorkflows`, which no daemon
+// fills: shapeAnswer serves the key only to a caller between the watched-workflows entry and the
+// daemon-slack-and-watched-workflows-gone entry, whose records describe it.
 type WatchedWorkflow struct {
 	Owner    string   `json:"owner"`
 	Repo     string   `json:"repo"`
@@ -122,7 +124,7 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 			named = fmt.Sprintf("holds the controller's pi-legion to daemon API contract %d", req.PluginContract)
 		}
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-			"legion controller start %s; this daemon requires %d: run the legion built with this daemon",
+			"legion controller start %s; this daemon requires %d: run legion controller start with legion and legiond from this daemon's release",
 			named, DaemonAPIVersion()))
 		return
 	}
@@ -144,7 +146,7 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "controller secret failed: the daemon could not record it")
 		return
 	}
-	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps, WatchedWorkflows: []WatchedWorkflow{},
+	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps,
 		RoleProfile: runtime.RebuiltRoleProfile, RepositoryRole: repository.Role, RepositorySkills: repository.Skills})
 }
 
@@ -282,6 +284,10 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 	token := claim.ControllerToken(s.project)
 	s.log.Info("api: controller registered", "claim", token, "generation", stored.Generation,
 		"session", req.SessionID, "agent", req.AgentID)
+	if s.controllerRegistered != nil {
+		s.controllerRegistered(ctx, supervise.Claim{Token: token, Project: s.project, Role: claim.RoleController,
+			Session: req.SessionID, SessionFile: req.OmpSessionFile})
+	}
 	s.writeAnswer(w, r, AnswerRegisterController, http.StatusOK, ControllerRegisterResponse{
 		ClaimToken: token,
 		Role:       claim.RoleController,

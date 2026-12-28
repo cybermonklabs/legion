@@ -19,6 +19,7 @@ import { otherAdviceLines, renderAdvice } from "./advice";
 import { leftOutAt, leftOutWords } from "./as-of";
 import {
   askOnceWithinDryRun,
+  asObject,
   type CommandContext,
   type DispatchToolResult,
   type DryRunContext,
@@ -485,6 +486,43 @@ export async function planApproveCommand(context: CommandContext): Promise<Dispa
     },
     review
   );
+}
+
+export async function parentApproveCommand(context: CommandContext): Promise<DispatchToolResult> {
+  const { args, client } = context;
+  const issue = context.issue();
+  const { spec_version, verification_version, divides, carries } = args;
+  const answer = await client.sendRoute(
+    "POST",
+    `/api/v2/issues/${encodeURIComponent(issue)}/parent-approvals`,
+    JSON.stringify({ spec_version, verification_version, divides, carries })
+  );
+  const payload = "payload" in answer ? asObject(answer.payload) : null;
+  const reviews = payload?.["reviews"];
+  const notice = payload?.["notice"];
+  if (
+    Array.isArray(reviews) &&
+    reviews.length === 0 &&
+    typeof notice === "string" &&
+    notice !== ""
+  ) {
+    return withWriteRecipients({ text: notice, details: { issue, reviews, notice } }, payload);
+  }
+  if (!Array.isArray(reviews) || reviews.length === 0) {
+    throw new Error("Dispatch did not return any recorded child design reviews.");
+  }
+  const lines = reviews.map((raw: unknown) => {
+    const review = asObject(raw);
+    if (
+      typeof review?.["id"] !== "string" ||
+      typeof review["version"] !== "number" ||
+      typeof review["artifact_id"] !== "string"
+    ) {
+      throw new Error("Dispatch returned an unreadable child design review.");
+    }
+    return `${issue}: document ${review["artifact_id"]} v${review["version"]} is approved (review ${review["id"]}).`;
+  });
+  return withWriteRecipients({ text: lines.join("\n"), details: { issue, reviews } }, payload);
 }
 
 export async function artifactRenameCommand(context: CommandContext): Promise<DispatchToolResult> {

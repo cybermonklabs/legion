@@ -3,7 +3,7 @@ import { http } from "msw";
 
 import { ApiError } from "../api/client";
 import type { IssueSummary, UserState } from "../api/types";
-import { installIntersectionObserver } from "./intersection-observer";
+import { type IntersectionControl, installIntersectionObserver } from "./intersection-observer";
 import { answerRequests } from "./network";
 
 interface ListOptions {
@@ -11,10 +11,10 @@ interface ListOptions {
   readonly label?: readonly string[];
 }
 
-export function installBoardViewport(): () => void {
+export function installBoardViewport(): IntersectionControl {
   return installIntersectionObserver((target) =>
     target.hasAttribute("data-board-column") ? {} : undefined
-  ).restore;
+  );
 }
 
 export type BoardFixtureIssue = IssueSummary & { readonly holder_state?: "gone" | "live" };

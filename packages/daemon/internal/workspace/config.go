@@ -37,6 +37,12 @@ const CloneTimeout = 30 * time.Minute
 
 const CheckoutTimeout = time.Hour
 
+// ProvisionBound is the longest workspace-init's provision of an issue may take: its fetch's
+// clocked budget (FetchBudget), its Jujutsu setup (CloneTimeout) and its checkout
+// (CheckoutTimeout). The daemon counts it in a launch's bound (sandbox.Runtime.ProvisionBound), and
+// a warm pod's launcher stops the provision it runs at adoption once it is spent.
+const ProvisionBound = FetchBudget + CloneTimeout + CheckoutTimeout
+
 type Command struct {
 	Argv        []string
 	Env         []string
@@ -862,8 +868,171 @@ func configureCloneReads(ctx context.Context, run Runner, cloneDir string) error
 	return err
 }
 
-func configureIssueCloneMaintenance(ctx context.Context, run Runner, cloneDir string) error {
-	return replaceCloneConfig(ctx, run, cloneDir, noAutoMaintenance)
+const agentMaintenanceMigration = "legion.agentMaintenanceMigration"
+
+var ErrAgentMaintenanceMigration = errors.New("agent Git maintenance migration did not finish")
+
+func restoreAgentMaintenance(ctx context.Context, run Runner, workspace Workspace, previousDirs ...string) error {
+	cloneDir := workspace.Clone
+	gitDir := filepath.Join(cloneDir, ".git")
+	config := func(location []string, absent int, args ...string) (string, error) {
+		command := slices.Concat([]string{"git", "--git-dir=" + gitDir, "config", "--no-includes"}, location, args)
+		result, err := runCommand(ctx, run, command, nil, cloneDir)
+		if err := answered(command, result, err); err != nil {
+			return "", err
+		}
+		switch result.ExitCode {
+		case 0:
+			return result.Stdout, nil
+		case absent:
+			return "", nil
+		default:
+			return "", commandFailure(command, result)
+		}
+	}
+	state, err := config([]string{"--local"}, 1, "--null", "--get-all", agentMaintenanceMigration)
+	if err != nil || state != "" {
+		return err
+	}
+
+	path := filepath.Join(gitDir, "config")
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("cannot record agent maintenance decision in non-regular config %s", path)
+	}
+	original, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	staged, err := os.CreateTemp(gitDir, "config-agent-maintenance-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(staged.Name())
+	_, writeErr := staged.Write(original)
+	if err := errors.Join(writeErr, staged.Close()); err != nil {
+		return err
+	}
+	location := []string{"--file", staged.Name()}
+	read := func(key string) (string, error) {
+		return config(location, 1, "--null", "--get-all", key)
+	}
+	if state, err := read(agentMaintenanceMigration); err != nil || state != "" {
+		return err
+	}
+
+	legacy := workspace.Bookmark != ""
+	for _, setting := range noAutoMaintenance {
+		if !legacy {
+			break
+		}
+		value, err := read(setting[0])
+		if err != nil {
+			return err
+		}
+		legacy = value == setting[1]+"\x00"
+	}
+	// Both provisioners install this issue's narrow refspec in the clone before the
+	// old writer ran. The clone retains it when a workspace is reset or falls back.
+	if legacy {
+		fetch, err := read("remote.origin.fetch")
+		if err != nil {
+			return err
+		}
+		defaultRef, issueRefs, _ := strings.Cut(fetch, "\x00")
+		defaultBranch, _, _ := strings.Cut(strings.TrimPrefix(defaultRef, "+refs/heads/"), ":")
+		tagOpt, err := read("remote.origin.tagOpt")
+		if err != nil {
+			return err
+		}
+		configured, err := read("core.warnAmbiguousRefs")
+		if err != nil {
+			return err
+		}
+		refspecs := strings.Join(issuePodRefspecs(defaultBranch, workspace.Bookmark), "\x00") + "\x00"
+		configuredByLegion := defaultBranch != "" && !strings.Contains(defaultBranch, "*") &&
+			tagOpt == "--no-tags\x00" && configured == "false\x00"
+		legacy = configuredByLegion && fetch == refspecs
+		partial := configuredByLegion && !legacy && strings.HasPrefix(refspecs, fetch)
+		if partial && issueRefs == "" {
+			imports, err := runCheckedOnClone(ctx, run, cloneDir, "op", "log", "--no-graph", "-T", initialGitImportTemplate)
+			if err != nil {
+				return err
+			}
+			operations := OutputLines(imports.Stdout)
+			partial = len(operations) == 1 && operationID.MatchString(operations[0])
+		}
+		if partial {
+			created, err := maintenanceCreationRecorded(cloneDir, append([]string{workspace.Dir}, previousDirs...))
+			if err != nil {
+				return err
+			}
+			if created {
+				tags, err := runCheckedOnClone(ctx, run, cloneDir, "config", "list", "--repo", "--include-overridden",
+					"-T", `value ++ "\n"`, "remotes.origin.fetch-tags")
+				if err != nil {
+					return err
+				}
+				legacy = strings.TrimSpace(tags.Stdout) == `"~*"`
+			}
+		}
+	}
+	decision := "preserved"
+	if legacy {
+		for _, setting := range noAutoMaintenance {
+			if _, err := config(location, -1, "--fixed-value", "--unset", setting[0], setting[1]); err != nil {
+				return err
+			}
+		}
+		decision = "complete"
+	}
+	if _, err := config(location, -1, agentMaintenanceMigration, decision); err != nil {
+		return err
+	}
+	if err := os.Chmod(staged.Name(), info.Mode().Perm()); err != nil {
+		return err
+	}
+
+	// Hold Git's config lock only for the compare and rename. The config and marker
+	// become visible together, and an intervening Git write invalidates the staged edit.
+	lock := path + ".lock"
+	if err := os.Link(staged.Name(), lock); err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(lock)
+		}
+	}()
+	currentInfo, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	current, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(info, currentInfo) || info.Mode() != currentInfo.Mode() || !bytes.Equal(original, current) {
+		return errors.New("repository config changed during agent maintenance migration")
+	}
+	if err := os.Rename(lock, path); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+func migrateIssueAgentMaintenance(ctx context.Context, run Runner, workspace Workspace, previousDirs ...string) error {
+	if err := restoreAgentMaintenance(ctx, run, workspace, previousDirs...); err != nil {
+		// Provisioning can install the same Git settings that identify an old clone.
+		// Stop before doing that if the migration could not record its decision.
+		return fmt.Errorf("%w for %s: %w", ErrAgentMaintenanceMigration, workspace.Clone, err)
+	}
+	return nil
 }
 
 func UseWatchman(ctx context.Context, run Runner, cloneDir string) error {

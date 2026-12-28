@@ -2,14 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os/exec"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -136,6 +137,11 @@ func resultGrantEnviron(t *testing.T, brokerURL string) []string {
 		cipherclient.ActionsIDTokenRequestTokenVar + "=" + runnerRequestToken, "DISPATCH_URL=https://" + resultHost,
 	}
 }
+
+var resultGrantJobs = []struct {
+	name string
+	env  []string
+}{{"github-job", []string{"GITHUB_ACTIONS=true"}}, {"no-job", nil}}
 
 func childVar(stdout, name string) (string, bool) {
 	for _, line := range strings.Split(stdout, "\n") {
@@ -269,10 +275,7 @@ func TestResultGrantsUnboundHostRefusalQuotesNoHostOfTheBroker(t *testing.T) {
 	t.Parallel()
 	const unbound = "dispatch.elsewhere.test"
 	bound := []string{"evil.example.test\n::warning::planted", resultPlaceholder + ".example.test", resultHost}
-	for _, job := range []struct {
-		name string
-		env  []string
-	}{{"github-job", []string{"GITHUB_ACTIONS=true"}}, {"no-job", nil}} {
+	for _, job := range resultGrantJobs {
 		t.Run(job.name, func(t *testing.T) {
 			broker := startResultBroker(t, http.StatusOK, placeholderGrant(t, bound...))
 			stdout, stderr, exit := runResultGrant(t, broker, append([]string{"DISPATCH_URL=https://" + unbound}, job.env...)...)
@@ -347,28 +350,57 @@ func TestResultGrantRejectsWorkflowCommandInProxyPassword(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestResultGrantRefusesAPlaceholderOutsideTheBrokersForm(t *testing.T) {
 	t.Parallel()
-	refusal := fmt.Sprintf(placeholderFormRefusal, cipherclient.ErrPlaceholderForm)
 	tail := resultPlaceholder[len(placeholder.MintedPrefix(oauthwire.AirlockResultsWord)):]
+	numbers := regexp.MustCompile(`[0-9]+`)
 	for _, c := range []struct{ row, name, held string }{
 		{"R7", "a line break and a workflow command after it", resultPlaceholder + "\n::warning::planted"},
 		{"R8", "a secret release's placeholder", placeholder.Prefix + tail},
 		{"R9", "the approve kind's placeholder", placeholder.MintedPrefix("approve") + tail},
 	} {
-		for _, job := range []struct {
-			name string
-			env  []string
-		}{{"github-job", []string{"GITHUB_ACTIONS=true"}}, {"no-job", nil}} {
+		for _, job := range resultGrantJobs {
 			t.Run(c.row+"/"+job.name, func(t *testing.T) {
 				broker := startResultBroker(t, http.StatusOK, placeholderGrantOf(t, c.held))
 				stdout, stderr, exit := runResultGrant(t, broker, job.env...)
 				if exit != 1 || stdout != "" {
 					t.Errorf("%s, %q: result-grant = exit %d, stdout %q (%q); want exit 1 and nothing on stdout, no mask and nothing run", c.name, c.held, exit, stdout, stderr)
 				}
-				if stderr != refusal {
-					t.Errorf("%s, %q: result-grant's stderr = %q; want exactly %q, which quotes no part of the placeholder", c.name, c.held, stderr, refusal)
+				// The form's facts are written here, not read from the product's message, so a
+				// message that names the wrong prefix or length cannot pass by changing both sides.
+				if strings.Count(stderr, "agent-secrets-placeholder-result-") != 1 || strings.Count(stderr, "agent-secrets-placeholder-") != 1 {
+					t.Errorf("%s, %q: result-grant's stderr = %q; want the form named by the result grant's prefix agent-secrets-placeholder-result-, once, and by no other prefix", c.name, c.held, stderr)
+				}
+				if got := numbers.FindAllString(stderr, -1); !slices.Equal(got, []string{"32"}) {
+					t.Errorf("%s, %q: result-grant's stderr = %q names the numbers %q; want the form's length, 32, and no other number", c.name, c.held, stderr, got)
+				}
+				if !strings.HasSuffix(stderr, "; nothing was run\n") || strings.Count(stderr, "\n") != 1 {
+					t.Errorf("%s, %q: result-grant's stderr = %q; want one line that ends saying nothing was run", c.name, c.held, stderr)
+				}
+				if strings.Contains(stderr, tail) || strings.Contains(stderr, "::warning::") {
+					t.Errorf("%s, %q: result-grant's stderr = %q quotes the placeholder", c.name, c.held, stderr)
 				}
 			})
 		}
+	}
+}
+
+func TestRunIdentityCutsTheRunsTokenFromWhatTheCommandPrints(t *testing.T) {
+	t.Parallel()
+	// A GitHub Actions OIDC token is a JWT: three base64url parts joined by dots. It is built
+	// here rather than written out, since a written JWT reads as a leaked secret to the push check.
+	part := func(text string) string { return base64.RawURLEncoding.EncodeToString([]byte(text)) }
+	token := part(`{"alg":"RS256","typ":"JWT"}`) + "." + part(`{"repository":"cybermonklabs/legion","ref":"refs/heads/main"}`) + "." + part("signed by GitHub Actions")
+	runner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"value": token})
+	}))
+	t.Cleanup(runner.Close)
+	subject := &runIdentity{Source: &cipherclient.GitHubActionsIdentity{RequestURL: runner.URL, RequestToken: runnerRequestToken, Audience: "example-broker"}}
+	got, kind, err := subject.Token(context.Background())
+	if err != nil || got != token || kind != oauthwire.SubjectTokenTypeGitHub {
+		t.Fatalf("Token() = %q, %q, %v; want the runner's token as a workflow run's", got, kind, err)
+	}
+	printed := subject.cut("no result entry lists the run of subject token " + token + " (asked as " + token + ")")
+	if strings.Contains(printed, token) || strings.Count(printed, "[redacted]") != 2 {
+		t.Fatalf("cut() = %q; want each copy of the run's token as [redacted], and never the token", printed)
 	}
 }
 
@@ -379,10 +411,7 @@ func TestResultGrantNamesABadExpiresInBeforeThePlaceholdersForm(t *testing.T) {
 		answer["expires_in"] = 0
 		return answer
 	}
-	for _, job := range []struct {
-		name string
-		env  []string
-	}{{"github-job", []string{"GITHUB_ACTIONS=true"}}, {"no-job", nil}} {
+	for _, job := range resultGrantJobs {
 		t.Run(job.name, func(t *testing.T) {
 			alone := startResultBroker(t, http.StatusOK, zero(resultPlaceholder))
 			_, want, _ := runResultGrant(t, alone, job.env...)
@@ -401,12 +430,39 @@ func TestResultGrantNamesABadExpiresInBeforeThePlaceholdersForm(t *testing.T) {
 
 func TestABrokerRefusalRunsNothing(t *testing.T) {
 	t.Parallel()
-	broker := startResultBroker(t, http.StatusBadRequest, map[string]any{"error": "invalid_request", "error_description": "no result entry lists the run of subject token the-runs-oidc-token"})
-	stdout, stderr, exit := runResultGrant(t, broker)
-	if exit != 1 || strings.Contains(stdout, "PATH=") || !strings.Contains(stderr, "invalid_request") {
-		t.Fatalf("result-grant refused by the broker = exit %d, stdout %q, stderr %q; want exit 1, nothing run and the refusal printed", exit, stdout, stderr)
+	grantWith := func(member string, value any) map[string]any {
+		answer := placeholderGrant(t)
+		answer[member] = value
+		return answer
 	}
-	if strings.Contains(stderr, "the-runs-oidc-token") || !strings.Contains(stderr, "subject token [redacted]") {
-		t.Fatalf("the refusal printed = %q; want the run's token as [redacted], and never the token", stderr)
+	for _, c := range []struct {
+		name   string
+		names  []string
+		status int
+		answer map[string]any
+	}{
+		{"error", []string{"HTTP 400"}, http.StatusBadRequest, map[string]any{"error": resultPlaceholder}},
+		{"error_description", []string{"HTTP 400 invalid_request", "error_description"}, http.StatusBadRequest,
+			map[string]any{"error": "invalid_request", "error_description": "no result entry lists the run of subject token the-runs-oidc-token, " + resultPlaceholder}},
+		{"issued_token_type", []string{"issued_token_type"}, http.StatusOK, grantWith("issued_token_type", resultPlaceholder)},
+		{"expires_in", []string{"not JSON"}, http.StatusOK, grantWith("expires_in", resultPlaceholder)},
+		{"503", []string{"HTTP 503"}, http.StatusServiceUnavailable, map[string]any{"error": resultPlaceholder}},
+		{"302", []string{"HTTP 302"}, http.StatusFound, map[string]any{"error": resultPlaceholder}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			broker := startResultBroker(t, c.status, c.answer)
+			stdout, stderr, exit := runResultGrant(t, broker, "GITHUB_ACTIONS=true")
+			if exit != 1 || stdout != "" {
+				t.Errorf("result-grant = exit %d, stdout %q, stderr %q; want exit 1 and nothing on stdout", exit, stdout, stderr)
+			}
+			for _, name := range c.names {
+				if !strings.Contains(stderr, name) {
+					t.Errorf("result-grant's stderr %q does not name %s", stderr, name)
+				}
+			}
+			if strings.Contains(stderr, resultPlaceholder) || strings.Contains(stderr, "the-runs-oidc-token") {
+				t.Errorf("result-grant's stderr %q quotes the broker's answer, which no mask covers yet", stderr)
+			}
+		})
 	}
 }

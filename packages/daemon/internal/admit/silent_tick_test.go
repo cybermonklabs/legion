@@ -37,7 +37,7 @@ func steppedAt(t *testing.T, pool *pgxpool.Pool, token claim.Token, at time.Time
 func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, key, rank string, stands phase.Phase, role claim.Role, lastStep time.Time) {
 	t.Helper()
 	working := seedQuietRoot(t, pool, key, rank, stands)
-	token := putWorkerClaim(t, pool, key, key, role, working.Generation, supervise.StateReady, "")
+	token := putWorkerClaim(t, pool, key, key, role, working.Generation, supervise.StateReady)
 	steppedAt(t, pool, token, lastStep)
 }
 
@@ -60,8 +60,6 @@ func tickNotice(t *testing.T, pool *pgxpool.Pool) record.Notice {
 	return record.Notice(queued[0])
 }
 
-// last stepped and how long it has been quiet (record.SilentIssue). The tick gives the controller
-// a project-wide view without sending the worker its task.
 func TestControllerTickNamesTheSilentIssues(t *testing.T) {
 	t.Parallel()
 	silentStep := fixedNow.Add(-2 * time.Hour)

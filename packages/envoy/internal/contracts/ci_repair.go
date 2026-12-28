@@ -10,22 +10,14 @@ import (
 	"time"
 )
 
-// GithubCheckRun is the GitHub event of a check run.
 const GithubCheckRun = "check_run"
 
-// GithubCheckSuite is the GitHub event of a check suite.
 const GithubCheckSuite = "check_suite"
 
 const githubCIToken = "ci"
 
-// GithubCIRepair is the token after githubCIToken on the subject Dispatch publishes its repair and
-// backfill answers on (GithubCIRepairSubject): one subject for every reason, under the filter of
-// Dispatch's durable, beside the GitHub events' notifications.github.<owner>.<repo>.ci.<event>.<action>.
 const GithubCIRepair = "repair"
 
-// GithubCIRepairSubject is the subject of every repair message of the repository owner/repo:
-// notifications.github.<owner>.<repo>.ci.repair, each name made one subject token as the GitHub
-// lane makes them (GithubRepositoryPrefix).
 func GithubCIRepairSubject(owner, repo string) string {
 	return GithubSubject(owner, repo, githubCIToken) + "." + GithubCIRepair
 }
@@ -44,14 +36,8 @@ func DispatchCIFilterSubjects() []string {
 	return append(filters, prefix+GithubCIRepair, GitHubCIReceiptFilter)
 }
 
-// CIRepairSource is the envelope source of every repair message (GithubCIRepairEnvelope).
 const CIRepairSource = "dispatch-repair"
 
-// The reasons of a repair message. Every one but RepairReplay is a read of GitHub, which the intake
-// applies as a read answer: RepairOverdue, RepairUnresolved and RepairSuiteShort are the repair's own
-// reads, RepairBodyOmitted the read of an object the lane carried as a marker, RepairReadFailed a read
-// GitHub answered with no body, and RepairColdStart the backfill's. RepairReplay is no read: it is a
-// message Dispatch parked, published again so a handler that holds messages can hold it.
 const (
 	RepairOverdue     = "overdue"
 	RepairBodyOmitted = "body_omitted"
@@ -62,44 +48,28 @@ const (
 	RepairReplay      = "replay"
 )
 
-// The phases of a read: RepairPhaseToken where minting the installation's token failed, so GitHub
-// was never asked for the object; RepairPhaseObject otherwise.
 const (
 	RepairPhaseObject = "object"
 	RepairPhaseToken  = "token"
 )
 
-// The results a suite_runs listing's last message carries (CIRepair.ListingResult).
 const (
 	ListingChanged    = "changed"
 	ListingNothingNew = "nothing_new"
 	ListingFailed     = "failed"
 )
 
-// Cut is one string W1-D's marker repair shortened to fit the hub: its path relative to the body and
-// its length in bytes before the cut.
 type Cut struct {
 	Path  string `json:"path"`
 	Bytes int    `json:"bytes"`
 }
 
-// ReplayOf names the parked message a RepairReplay message stands for: its publish time, and its
-// stream epoch (microseconds since the Unix epoch of the stream's created time) and sequence, which
-// the rows the replay writes keep.
 type ReplayOf struct {
 	PublishedAt time.Time `json:"published_at"`
 	StreamEpoch int64     `json:"stream_epoch"`
 	StreamSeq   uint64    `json:"stream_seq"`
 }
 
-// RepairInput is what GithubCIRepairEnvelope builds one repair message from. Repo is owner/repo. For
-// a read, Boundary and BoundaryEpoch are the stream's last sequence and epoch when the read began,
-// ReadAt the read's time, Status GitHub's HTTP status (0 for a parked answer), and Body GitHub's
-// answer, which the envelope leaves out for RepairReadFailed, TooLarge and RepairPhaseToken.
-// Delivery and Cut are W1-D's marker repair's (Reason RepairBodyOmitted). ListingResult is set on a
-// listing's last message alone (ListingLast). BackfillStartedAt is the backfill run's start, which
-// names its RepairColdStart answers. A RepairReplay message carries only Kind, Repo, Delivery (the
-// original X-GitHub-Delivery), ReplayOf and Body (the original delivery's body).
 type RepairInput struct {
 	Kind              string
 	Repo              string
@@ -126,9 +96,6 @@ type RepairInput struct {
 	TraceID           string
 }
 
-// CIRepair is a repair message's payload as DecodeCIRepair reads it: every member of every form.
-// Body is GitHub's answer (or, for RepairReplay, the original delivery's body) as raw JSON, nil
-// where the message carries none.
 type CIRepair struct {
 	Repair        bool            `json:"repair"`
 	Kind          string          `json:"kind"`
@@ -153,7 +120,6 @@ type CIRepair struct {
 	Body          json.RawMessage `json:"body"`
 }
 
-// IsRead reports whether the message is a read of GitHub, every reason but RepairReplay.
 func (r CIRepair) IsRead() bool { return r.Reason != RepairReplay }
 
 type repairRead struct {
@@ -189,9 +155,6 @@ type repairReplay struct {
 	Body     json.RawMessage `json:"body"`
 }
 
-// GithubCIRepairEnvelope is the CI-lane envelope of one repair message on the repository's repair
-// subject, under its message id (RepairMessageID) as both source event id and dedupe key, so a
-// publish sent again within the stream's duplicate window stores one copy.
 func GithubCIRepairEnvelope(in RepairInput) Envelope {
 	owner, repo, _ := strings.Cut(in.Repo, "/")
 	id := RepairMessageID(in)
@@ -287,7 +250,6 @@ func RepairMessageID(in RepairInput) string {
 	}
 }
 
-// GithubStatusKind is the CI-lane kind of a commit status.
 const GithubStatusKind = "status"
 
 func digest16(b []byte) string {
@@ -297,9 +259,6 @@ func digest16(b []byte) string {
 
 var errNotRepair = errors.New("contracts: the payload is no CI-lane repair message")
 
-// DecodeCIRepair reads a repair message's payload. It refuses one whose repair member is not true,
-// that names no kind or repository, whose reason is none of the repair reasons, or a replay that
-// names no delivery or parked message.
 func DecodeCIRepair(payload []byte) (CIRepair, error) {
 	var r CIRepair
 	if err := json.Unmarshal(payload, &r); err != nil {

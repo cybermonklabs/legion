@@ -35,20 +35,6 @@ func putAcceptTesterPlan(ctx context.Context, tx pgx.Tx) error {
 	return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
 }
 
-// A task sent back into an acceptance the owner signed off on an earlier visit stands there
-// unsigned. The store clears a place's sign-off only when that place's next run starts (the run
-// start's cleared_sign_off, record/step_starts.go) or when the move into merging takes it
-// (record.Store.TakeSignOff), and the owner's acceptance starts no run, so the sign-off of the
-// earlier visit still stands when the task comes back; the loader presents it as the acceptance's
-// row completed (signOffRows).
-//
-// The plan puts the tester after the acceptance (putAcceptTesterPlan). The task stands at the
-// tester's place 3, running under the tester's entry 1, and the record holds the sign-off of the
-// acceptance, place 2, at the issue's generation 7, made on the earlier visit. The tester fails,
-// naming place 2 to return to. After that report the task stands at the acceptance with no wait, and
-// the record holds no sign-off of place 2: the earlier visit's sign-off moved the task neither in the
-// report's own step nor at a later Settle, which reads the record afresh. The control: a sign-off of
-// this visit and a Settle move the task on to its tester.
 func TestASignOffOfAnEarlierVisitDoesNotMoveATaskThatReentersTheAcceptance(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Admitted)
@@ -125,14 +111,6 @@ func TestASignOffOfAnEarlierVisitDoesNotMoveATaskThatReentersTheAcceptance(t *te
 	}
 }
 
-// The save deletes the sign-off of an acceptance whose completion the step cleared (saveRows), as
-// the core's entry into the acceptance clears a sign-off of an earlier visit. The reentry above
-// cannot tell that deletion apart: the apply that enters the acceptance also starts the
-// acceptance's run, whose start clears the place's sign-off itself. Here the task default stands at
-// its acceptance, place 5, whose run is open, and the record holds the place's sign-off at
-// generation 7; a step scripted over the adapter (carry) starts no run. A step that leaves the
-// acceptance's row keeps the sign-off, which is the control that nothing else of the apply deletes
-// it; a step that clears the row's completion deletes it.
 func TestTheSaveDeletesTheSignOffOfAClearedAcceptance(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting)
@@ -178,10 +156,6 @@ func TestTheSaveDeletesTheSignOffOfAClearedAcceptance(t *testing.T) {
 	}
 }
 
-// The core's entry into an acceptance (enter) and the save (rowIn) read one row per task, place and
-// role; the loader's skip of the architect's phases rows keeps it so at the owner's acceptance. Here
-// the task default stands at its acceptance, place 5, and the record holds both the place's sign-off
-// and an architect's phases row that holds a completion: the load gives the one row of the sign-off.
 func TestTheLoaderGivesOneRowPerAcceptanceKey(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, phase.Accepting)

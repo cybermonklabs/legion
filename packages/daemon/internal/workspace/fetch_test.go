@@ -1507,7 +1507,7 @@ func slowGitGC(t *testing.T, cache string) {
 	if err := blob.Close(); err != nil {
 		t.Fatal(err)
 	}
-	object := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "hash-object", "-w", blob.Name()))
+	object := strings.TrimSpace(runSetup(t, cache, "git", "--git-dir="+cache, "-c", "core.looseCompression=0", "hash-object", "-w", blob.Name()))
 	runSetup(t, cache, "git", "--git-dir="+cache, "update-ref", "refs/large-blob", object)
 }
 

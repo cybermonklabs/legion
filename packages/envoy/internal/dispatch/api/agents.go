@@ -99,9 +99,6 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
-	if !s.requireAuthenticated(w, r) {
-		return nil, false
-	}
 	listed, ok := s.rosterSessions(w, r)
 	if !ok {
 		return nil, false
@@ -184,9 +181,6 @@ func (s *server) rosterSessions(w http.ResponseWriter, r *http.Request) ([]envoy
 	return roster.sessions, true
 }
 
-var sessionsSeenStatement = `select listed.id from unnest($1::text[]) as listed (id) where ` +
-	access.SessionClause("listed.id", "$2")
-
 const agentRosterScope = "Project-based visibility fails closed while private projects exist and the session-project " +
 	"backfill is unfinished. A signed-in person can still see their own session when a fresh, trusted pod binding " +
 	"matches it and there is no project evidence for the session. A stored session owner takes precedence over " +
@@ -208,7 +202,7 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 		return rosterVisibility{}, err
 	}
 	result := rosterVisibility{seen: seen}
-	canOwn := viewer.Person != "" && viewer.Session == "" && !viewerSeesEveryRow(viewer) && len(seen) < len(ids)
+	canOwn := viewer.Person != "" && viewer.Session == "" && !access.SeesEveryRow(viewer) && len(seen) < len(ids)
 	if s.deps.PodView == nil || !canOwn && (!withPods || len(seen) == 0) {
 		return result, nil
 	}
@@ -229,13 +223,13 @@ func (s *server) agentRosterVisibility(ctx context.Context, ids []string, withPo
 
 func (s *server) projectVisibleSessions(ctx context.Context, ids []string, viewer model.Viewer) (map[string]bool, error) {
 	seen := make(map[string]bool, len(ids))
-	if viewerSeesEveryRow(viewer) || len(ids) == 0 {
+	if access.SeesEveryRow(viewer) || len(ids) == 0 {
 		for _, id := range ids {
 			seen[id] = true
 		}
 		return seen, nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, sessionsSeenStatement, ids, access.VisibilityArgument(viewer))
+	rows, err := s.deps.Store.Pool.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("query the sessions the caller sees: %w", err)
 	}
@@ -306,9 +300,6 @@ type agentStatesQuery struct {
 }
 
 func (s *server) listAgentStates(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
-	}
 	query := v2Query[agentStatesQuery](r)
 	if err := checkAgentStatesQuery(query); err != nil {
 		s.writeHandlerError(w, r, err)

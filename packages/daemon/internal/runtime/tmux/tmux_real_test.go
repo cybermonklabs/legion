@@ -32,10 +32,10 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testgo"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
@@ -492,6 +492,8 @@ type rig struct {
 	argvs        [][]string
 }
 
+const rigShell = "/bin/sh"
+
 func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 	t.Helper()
 	r := &rig{t: t, clock: clocktest.New(time.Now()), tmuxPath: requireTmux(t)}
@@ -518,11 +520,11 @@ func newRig(t *testing.T, adjust ...func(*Options)) *rig {
 		t.Fatal(err)
 	}
 	for _, entry := range os.Environ() {
-		if !strings.HasPrefix(entry, "TMUX_TMPDIR=") && !strings.HasPrefix(entry, "HOME=") {
+		if !strings.HasPrefix(entry, "TMUX_TMPDIR=") && !strings.HasPrefix(entry, "HOME=") && !strings.HasPrefix(entry, "SHELL=") {
 			r.environ = append(r.environ, entry)
 		}
 	}
-	r.environ = append(r.environ, "TMUX_TMPDIR="+dir, "HOME="+home, "LEGION_STANDIN_PLUGIN_CONTRACT="+strconv.Itoa(api.DaemonAPIVersion()))
+	r.environ = append(r.environ, "TMUX_TMPDIR="+dir, "HOME="+home, "SHELL="+rigShell, "LEGION_STANDIN_PLUGIN_CONTRACT="+strconv.Itoa(api.DaemonAPIVersion()))
 	watchdog := armOrphanWatchdog(t, r.tmuxPath, "legion-"+r.project, r.environ)
 	r.daemon = newFakeDaemon()
 	r.stream = newStreamStub(t, filepath.Join(dir, "stream.sock"), r.daemon)
@@ -789,6 +791,61 @@ func panePid(t *testing.T, loc runtime.Locator) int {
 	return inc.pid
 }
 
+func TestRealTmuxReleaseStopsDetachedWriter(t *testing.T) {
+	t.Parallel()
+	setsid, err := exec.LookPath("setsid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	writes := filepath.Join(dir, "writes")
+	pidFile := filepath.Join(dir, "pid")
+	script := shellprefix.Word(setsid) + " /bin/sh -c " + shellprefix.Word(
+		`trap '' HUP TERM; echo "$$" >"$1"; while :; do date +%s%N >>"$2"; sleep 0.05; done`) +
+		" sh " + shellprefix.Word(pidFile) + " " + shellprefix.Word(writes) +
+		" </dev/null >/dev/null 2>&1 & exec /bin/sleep 60"
+	r := newRig(t, func(o *Options) {
+		o.Launchers = ompOnly(shellprefix.Word("/bin/sh") + " -c " + shellprefix.Word(script) + " sh")
+	})
+	ctx := testwait.Context(t)
+	loc, err := r.rt.Spawn(ctx, r.spec("LEGION-20", "LEGION-20", claim.RoleArchitect))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.stream.await(t, loc.Claim)
+	writer := testwait.Until(t, "detached process to publish its pid", paced(costlyPace, func() (int, bool) {
+		data, _ := os.ReadFile(pidFile)
+		pid, _ := strconv.Atoi(strings.TrimSpace(string(data)))
+		return pid, pid > 1
+	}))
+	t.Cleanup(func() { _ = syscall.Kill(-writer, syscall.SIGKILL) })
+	writing := func() (int, bool) {
+		raw, _ := os.ReadFile(writes)
+		lines := strings.Count(string(raw), "\n")
+		return lines, lines >= 2
+	}
+	testwait.Until(t, "the detached writer to write repeatedly before release", paced(costlyPace, writing))
+	if err := r.rt.Release(ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}); err != nil {
+		t.Fatal(err)
+	}
+	awaitGone(t, r.rt, loc, "release")
+	after, _ := writing()
+	limit := time.NewTimer(350 * time.Millisecond)
+	defer limit.Stop()
+	tick := time.NewTicker(costlyPace)
+	defer tick.Stop()
+	for {
+		select {
+		case <-tick.C:
+			if now, _ := writing(); now > after {
+				t.Fatalf("detached writer appended %d lines after release returned and the pane was gone", now-after)
+			}
+		case <-limit.C:
+			return
+		}
+	}
+}
+
 func procCmdline(pid int) []string {
 	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid))
 	if err != nil {
@@ -1025,8 +1082,8 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	}
 
 	before := len(r.recorded())
-	if err := r.rt.Suspend(ctx, loc); err != nil {
-		t.Fatalf("Suspend: %v", err)
+	if err := r.rt.Stop(ctx, loc); err != nil {
+		t.Fatalf("Stop: %v", err)
 	}
 	if hasKillPane(r.recorded()[before:]) {
 		t.Errorf("a graceful stop killed the pane")
@@ -1344,9 +1401,9 @@ func TestRealTmuxUncertainOnABrokenSocket(t *testing.T) {
 	if probeErr != nil || obs.Kind != runtime.Uncertain || !strings.Contains(obs.Detail, "cannot verify pane %1: list-panes -t %1 timed out") {
 		t.Errorf("Probe on a hung server = %+v, %v; want uncertain naming the timeout", obs, probeErr)
 	}
-	hung.returning(t, r, "the suspend on the hung server", func() { suspendErr = r.rt.Suspend(ctx, loc) })
+	hung.returning(t, r, "the suspend on the hung server", func() { suspendErr = r.rt.Stop(ctx, loc) })
 	if suspendErr == nil || !strings.Contains(suspendErr.Error(), "cannot verify pane %1") {
-		t.Errorf("Suspend on a hung server = %v, want a refusal", suspendErr)
+		t.Errorf("Stop on a hung server = %v, want a refusal", suspendErr)
 	}
 	hung.returning(t, r, "the release on the hung server", func() { releaseErr = r.rt.Release(ctx, runtime.Known{Claim: loc.Claim, Locator: &loc}) })
 	if releaseErr == nil || !strings.Contains(releaseErr.Error(), "cannot verify pane %1") {
@@ -1446,7 +1503,7 @@ func TestRealTmuxScrubSetsCurrentValuesAndRemovesStaleNames(t *testing.T) {
 		}
 	})
 	forked := []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMUX_TMPDIR=" + r.dir,
+		"PATH=" + os.Getenv("PATH"), "HOME=" + filepath.Join(r.dir, "home"), "TMUX_TMPDIR=" + r.dir, "SHELL=" + rigShell,
 		"ERRANDS_HOME=" + stale, "ERRANDS_SCRATCH=/opt/errands/scratch", "ERRANDS_TOKEN=planted",
 	}
 	session := rt.Socket()
@@ -1684,8 +1741,8 @@ func TestRealTmuxNeverKillsAPaneThatIsNotTheRecordedProcess(t *testing.T) {
 				t.Errorf("Probe = %+v, want not_recorded_process: %s", obs, tc.detail)
 			}
 			before := len(r.recorded())
-			if err := r.rt.Suspend(ctx, tc.loc); err != nil {
-				t.Errorf("Suspend: %v", err)
+			if err := r.rt.Stop(ctx, tc.loc); err != nil {
+				t.Errorf("Stop: %v", err)
 			}
 			if err := r.rt.Release(ctx, runtime.Known{Claim: tc.loc.Claim, Locator: &tc.loc}); err != nil {
 				t.Errorf("Release: %v", err)
@@ -2075,7 +2132,7 @@ func TestRealTmuxAReleasedClaimsPaneIsTheSweeps(t *testing.T) {
 	if err := r.rt.Release(ctx, runtime.Known{Claim: worker.Claim, Locator: &worker}); err == nil {
 		t.Fatal("the worker's release succeeded with no pane lookup")
 	}
-	if err := r.rt.Suspend(ctx, root); err == nil {
+	if err := r.rt.Stop(ctx, root); err == nil {
 		t.Fatal("the root's suspend succeeded with no pane lookup")
 	}
 	r.rt.run = run

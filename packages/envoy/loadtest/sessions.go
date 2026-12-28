@@ -47,7 +47,7 @@ func (st *step) subscribeSessions() (*natsSessions, error) {
 	} else {
 		ns.pulls = spy
 	}
-	ns.relay = newRelaySessions(len(st.ids), len(ns.conns))
+	ns.relay = newRelaySessions(len(st.ids), len(ns.conns), os.Getenv("LOADTEST_NO_RESUME") == "1")
 	for i, id := range st.ids {
 		nc := ns.conns[i%len(ns.conns)]
 		if _, err := nc.Subscribe(bus.DeliverSubject(id), ns.relay.handler(ns, i, contracts.LegacyAgentSubject(id), st.nonce)); err != nil {

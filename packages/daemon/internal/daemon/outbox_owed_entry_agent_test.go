@@ -133,7 +133,7 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 
 				sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 				machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: token, Project: "legion", Tree: key, Issue: key,
-					Role: role, State: supervise.StateQueued}, "")
+					Role: role, State: supervise.StateQueued})
 				if err != nil {
 					t.Fatalf("create the %s's claim: %v", role, err)
 				}
@@ -147,8 +147,8 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 				if err := machine.Handle(ctx, supervise.RequestReady{Claim: token, Generation: launch, Session: "ses-held"}); err != nil {
 					t.Fatalf("ready the held session: %v", err)
 				}
-				if err := machine.Handle(ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon, Reason: "its task was stopped"}); err != nil {
-					t.Fatalf("suspend the held agent: %v", err)
+				if err := machine.Handle(ctx, supervise.RequestEnd{Claim: token, Reason: "its task was stopped"}); err != nil {
+					t.Fatalf("end the held agent's session: %v", err)
 				}
 				if got := machine.Claim().SessionAgent; got != tc.held {
 					t.Fatalf("the claim records the agent %q of its session, want the held %q", got, tc.held)
