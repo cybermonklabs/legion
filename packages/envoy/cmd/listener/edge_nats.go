@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -51,6 +52,7 @@ func (r streamReader) present(client *bus.Client, c clock.Timeouts, timeout time
 	reconnected := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
 	defer conn.RemoveStatusListener(reconnected)
 	_, err := client.JS().StreamInfo(bus.Stream, nats.Context(ctx))
+	eventline.APIError("streamReader.present", "STREAM.INFO", err)
 	switch {
 	case err == nil:
 		return nil

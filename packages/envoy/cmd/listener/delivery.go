@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
@@ -172,6 +174,7 @@ type deliveryMessage struct {
 	mode            deliveryMode
 	subject         string
 	msg             *nats.Msg
+	durable         string
 	metadata        *nats.MsgMetadata
 	heldForConsumer bool
 	consumerCopy    bool
@@ -189,29 +192,36 @@ func (message deliveryMessage) finalize(retry bool) {
 		return
 	}
 	if retry {
-		_ = message.msg.NakWithDelay(durableRetryDelay)
+		message.answered(eventline.AckNak, message.msg.NakWithDelay(durableRetryDelay))
 		return
 	}
-	_ = message.msg.Ack()
+	message.answered(eventline.AckAck, message.msg.Ack())
 }
 
 func (message deliveryMessage) finalizeAfter(delay time.Duration) {
 	if message.mode != durableDelivery {
 		return
 	}
-	_ = message.msg.NakWithDelay(delay)
+	message.answered(eventline.AckNak, message.msg.NakWithDelay(delay))
+}
+
+func (message deliveryMessage) answered(outcome eventline.AckOutcome, sendErr error) {
+	if sendErr == nil {
+		eventline.NewDurableAck(message.durable, message.msg.Subject, message.metadata, outcome).Write()
+	}
 }
 
 func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler {
 	handler := listenerDeliveryHandler(cfg)
+	durable := bus.ListenerDurable(cfg.machineID)
 	return func(msg *nats.Msg) {
+		metadata, _ := msg.Metadata()
+		message := deliveryMessage{data: msg.Data, mode: durableDelivery, subject: msg.Subject, msg: msg, durable: durable, metadata: metadata}
 		if isLegionHandoffSubject(msg.Subject) {
-			_ = msg.Ack()
+			message.finalize(false)
 			return
 		}
-		message := deliveryMessage{data: msg.Data, mode: durableDelivery, subject: msg.Subject, msg: msg}
-		if metadata, err := msg.Metadata(); err == nil {
-			message.metadata = metadata
+		if metadata != nil {
 			message.heldForConsumer = cfg.deferredUnplaceable.release(metadata.Sequence.Stream)
 		}
 		if durableLaneRefused(cfg, message) {
@@ -223,7 +233,7 @@ func jetStreamDeliveryHandler(cfg listenerDeliveryHandlerConfig) nats.MsgHandler
 			for range skipped {
 				cfg.messagesDelivered.Inc([2]string{"delivery_status", "skipped"})
 			}
-			_ = msg.Ack()
+			message.finalize(false)
 			return
 		case durableHoldForConsumer:
 			message.consumerCopy = true
@@ -379,6 +389,9 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 		}
 		cfg.messagesReceived.Inc([2]string{"source", item.Source}, [2]string{"topic_prefix", metrics.TopicPrefix(item.Topic)})
 		cfg.logger.Info("listener received", slog.String("source", item.Source), slog.String("source_session", item.SourceSession), slog.String("topic", item.Topic), slog.String("event_id", item.EventID), slog.String("payload_summary", item.PayloadSummary))
+		if message.mode == coreDelivery {
+			writeCoreLaneRoleSend(item)
+		}
 		if (message.mode == coreDelivery || strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)) && endsUnlessConcrete(cfg, message.subject, item) {
 			message.finalize(false)
 			return
@@ -400,6 +413,14 @@ func listenerDeliveryHandler(cfg listenerDeliveryHandlerConfig) func(deliveryMes
 			fanoutDelivery(cfg, message, item)
 		}
 	}
+}
+
+func writeCoreLaneRoleSend(item contracts.Envelope) {
+	lane, isRole := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix)
+	if !isRole || strings.HasPrefix(item.DedupeKey, roleForwardDedupePrefix) {
+		return
+	}
+	eventline.NewRoleSend(eventline.ViaCoreLane, cmp.Or(store.RoleClaimKeyOf(lane), lane), eventline.CallerCoreUnverified, item.SourceSession).Write()
 }
 
 func endsUnlessConcrete(cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope) bool {
