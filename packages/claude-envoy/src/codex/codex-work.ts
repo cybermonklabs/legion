@@ -9,7 +9,7 @@ import {
   WORK_ROWS_MAX,
   type WorkDeps,
 } from "../agent-work"
-import { rememberBoundedEntry } from "../bounded-set"
+import { rememberBounded, rememberBoundedEntry } from "../bounded-set"
 import {
   type CodexAgentStatus,
   type CodexSubagentItem,
@@ -83,6 +83,7 @@ export class CodexWork {
   readonly #subagents: Subagents
   readonly #paths = new Map<string, string>()
   readonly #spawned = new Map<string, Omit<SubagentStart, "at">>()
+  readonly #followups = new Set<string>()
   #plan: readonly AgentStreamPlanEntry[] = []
   #changed = false
 
@@ -101,6 +102,9 @@ export class CodexWork {
         break
       case "tool-call":
         if (event.name === "update_plan") this.#planned(event.arguments)
+        else if (event.name === "followup_task") {
+          rememberBounded(this.#followups, event.callId, WORK_ROWS_MAX)
+        }
         break
       case "subagent": {
         const started = event.startedAt ?? dated(event.at)
@@ -135,6 +139,7 @@ export class CodexWork {
   reset(): void {
     this.#paths.clear()
     this.#spawned.clear()
+    this.#followups.clear()
     this.#plan = []
     this.#subagents.clear()
     this.#changed = false
@@ -192,7 +197,7 @@ export class CodexWork {
   ): void {
     const { id, path } = item
     if (path !== undefined) rememberBoundedEntry(this.#paths, path, id, WORK_ROWS_MAX)
-    if (item.activity === "started") {
+    if (item.activity === "started" || this.#followedUp(item.activity, item.call)) {
       const title = pathName(path) ?? id
       this.#mark(
         this.#subagents.start(id, { at: started, title }) || this.#subagents.run(id, started),
@@ -201,6 +206,10 @@ export class CodexWork {
     }
     const state = ACTIVITY_ENDS.get(item.activity)
     if (state !== undefined) this.#mark(this.#subagents.end(id, state, ended))
+  }
+
+  #followedUp(activity: string | undefined, call: string | undefined): boolean {
+    return activity === "interacted" && call !== undefined && this.#followups.has(call)
   }
 
   #notified(said: string | undefined, at: number | undefined): void {

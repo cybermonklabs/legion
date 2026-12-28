@@ -105,6 +105,7 @@ export type CodexSubagentItem =
   | {
       readonly type: "activity"
       readonly id: string
+      readonly call: string | undefined
       readonly path: string | undefined
       readonly activity: string | undefined
     }
@@ -642,7 +643,13 @@ function subagentItem(item: Json): CodexSubagentItem | undefined {
   if (item["type"] === "SubAgentActivity") {
     const id = agentId(item["agent_thread_id"])
     if (id === undefined) return undefined
-    return { activity: text(item["kind"]), id, path: text(item["agent_path"]), type: "activity" }
+    return {
+      activity: text(item["kind"]),
+      call: text(item["id"]),
+      id,
+      path: text(item["agent_path"]),
+      type: "activity",
+    }
   }
   const receivers = Array.isArray(item["receiver_agents"]) ? item["receiver_agents"] : []
   return {
