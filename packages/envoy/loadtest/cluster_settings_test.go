@@ -700,6 +700,7 @@ var copyUnrenderedSettings = map[string]unrendered{
 	"DISPATCH_GITHUB_WEB_ORIGIN":                   {"", whyDefault},
 	"DISPATCH_IDENTITY_HEADER_TRUSTED":             {"", "header identity is for the local stack (stack.sh, results-load.sh), the VM driver (vm/vm.sh) and the tests that start Dispatch so; the copy signs its people in with Google, as production does"},
 	"DISPATCH_INSECURE_COOKIE":                     {"", whyDefault},
+	"DISPATCH_ISSUE_STREAM_BOUND":                  {"", whyNewer + "; unset, each streamed unpaged GET /api/v1/issues is bounded at the server's default, 130 s (cmd/dispatch/settings_issue_list.go)"},
 	"DISPATCH_LISTEN_FD":                           {"", whyDefault},
 	"DISPATCH_MAX_DOC_CONNECTIONS":                 {"", whyDefault},
 	"DISPATCH_MAX_LIVE_ROOMS":                      {"", whyDefault},
