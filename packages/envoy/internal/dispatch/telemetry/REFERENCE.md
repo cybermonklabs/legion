@@ -2449,7 +2449,7 @@ One row per stage visit with a start and per segment: the visit's seconds in tha
 
 ### events.stage_visit_segments_public
 
-Publicly eligible stage visits cut against the issue's stored claims, from `events.visit_segment_rows.public_segments` through `events.stored_visit_segments_by_audience(audience = 'public')`. The project must be marked public, Dispatch's first visibility snapshot must exist, and the issue must have no credited pull request in a private repository. It takes no parameters: name the issue in the `WHERE`.
+Publicly eligible stage visits cut against the issue's stored claims, from `events.visit_segment_rows.public_segments` through `events.stored_visit_segments_by_audience(audience = 'public')`. The project must be marked public, Dispatch's first visibility snapshot must exist, and the issue must have no credited pull request in a private repository and no private repository in its stored row. The rule reads sets of the public projects, the private repositories and the issues credited to them, and no `private_repo_count`. It takes no parameters: name the issue in the `WHERE`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2480,7 +2480,7 @@ Each issue of `issues` (as `events.pull_request_heads_of` takes it) with a desig
 
 ### events.stored_visit_segments
 
-Each authorized stage visit's segments, as `events.stage_visit_segments` gives them, for every issue: the issue's stored cut (`events.visit_segment_rows.segments`), read by key, as the segment refresh last cut it from the issue's timeline row (its visits and `segment_claims`) and its CI row (`ci_claims`). An open visit's spans are cut at now at the read and its last span runs to now; `private_repo_count` is read at the read. `events.stage_visit_segments` reads this authorized wrapper. The public view selects the separate public cut through `events.stored_visit_segments_by_audience`.
+Each authorized stage visit's segments, as `events.stage_visit_segments` gives them, for every issue: the issue's stored cut (`events.visit_segment_rows.segments`), read by key, as the segment refresh last cut it from the issue's timeline row (its visits and `segment_claims`) and its CI row (`ci_claims`). An open visit's spans are cut at now at the read and its last span runs to now; `private_repo_count` is read at the read. `events.stage_visit_segments` reads this authorized wrapper. This view alone computes `private_repo_count`. The public view selects the separate public cut through `events.stored_visit_segments_by_audience`.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -2510,7 +2510,7 @@ Each issue's stage visit segments, cut and stored one row per issue by the segme
 | `issue_key` | `String` | The issue. |
 | `segments` | `Array(Tuple(stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, 'UTC')), ended_at Nullable(DateTime64(3, 'UTC')), open UInt8, sessions Array(String), segment String, spans Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC'))), cut_end DateTime64(3, 'UTC')))` | For each visit with a start and each segment, the visit's columns of `events.stage_visit_segments`, the segment, its spans, and `cut_end`, where the cut ended: the visit's end, or for an open visit 1 ms past the latest of its start and of each start and end of the claims it holds. The read cuts an open visit's spans at now and runs the one that ends at `cut_end` to now. |
 | `public_segments` | `Array(Tuple(stage String, visit UInt16, vid String, started_at Nullable(DateTime64(3, 'UTC')), ended_at Nullable(DateTime64(3, 'UTC')), open UInt8, sessions Array(String), segment String, spans Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC'))), cut_end DateTime64(3, 'UTC')))` | The same cut calculation applied to `issue_timeline_rows.public_visits`, never to filtered authorized output. Empty until the segment refresh has cut the public visits. |
-| `repos` | `Array(String)` | The repositories of the timeline row's pull requests and of the CI row's, which `private_repo_count` reads at the read. |
+| `repos` | `Array(String)` | The repositories of the timeline row's pull requests and of the CI row's, which `private_repo_count` and the rule of `events.stage_visit_segments_public` read at the read. |
 | `computed_at` | `DateTime64(3, 'UTC')` | The `computed_at` of the timeline row the cut was made from. |
 | `ci_computed_at` | `DateTime64(3, 'UTC')` | The `computed_at` of the CI row the cut was made from; the epoch where the issue had none. |
 | `stored_at` | `DateTime64(3, 'UTC')` | When the segment refresh cut it; of two rows of one issue, `FINAL` keeps the later. |
@@ -4877,7 +4877,7 @@ The shared window type summary (`issues`, `since`, `until`, `audience`), using t
 
 ### events.stored_visit_segments_by_audience
 
-The shared stored-cut read, selecting authorized or public segments by `audience` and retaining current repository-privacy evaluation.
+The shared stored-cut read, selecting authorized or public segments by `audience`. It gives the row's `repos`, from which each of the two views evaluates repository privacy at the read.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4895,4 +4895,4 @@ The shared stored-cut read, selecting authorized or public segments by `audience
 | `seconds` | `Float64` | As `events.stored_visit_segments`. |
 | `visit_seconds` | `Float64` | As `events.stored_visit_segments`. |
 | `spans` | `Array(Tuple(DateTime64(3, 'UTC'), DateTime64(3, 'UTC')))` | As `events.stored_visit_segments`. |
-| `private_repo_count` | `UInt64` | As `events.stored_visit_segments`. |
+| `repos` | `Array(String)` | As `events.visit_segment_rows`. |

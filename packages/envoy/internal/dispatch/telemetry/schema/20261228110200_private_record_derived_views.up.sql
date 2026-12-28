@@ -1143,31 +1143,35 @@ WHERE project IN (SELECT project_key FROM events.public_projects);
 
 CREATE OR REPLACE VIEW events.stored_visit_segments_by_audience
 SQL SECURITY INVOKER AS
-WITH now64(3, 'UTC') AS as_of,
-    (SELECT groupArray(repository) FROM events.private_repositories) AS private_repos,
-    (SELECT groupArray((toString(project), issue_key, toString(repo))) FROM events.pull_request_credits
-        WHERE has(private_repos, repo)) AS private_credits
+WITH now64(3, 'UTC') AS as_of
 SELECT project, issue_key, s.stage AS stage, s.visit AS visit, s.vid AS vid, s.started_at AS started_at, s.ended_at AS ended_at,
     s.open AS open, s.sessions AS sessions, computed_at, s.segment AS segment,
     arraySum(arrayMap(r -> dateDiff('millisecond', r.1, r.2), spans)) / 1000 AS seconds,
     dateDiff('millisecond', assumeNotNull(s.started_at), greatest(assumeNotNull(s.started_at), ifNull(s.ended_at, as_of))) / 1000 AS visit_seconds,
     CAST(if(s.ended_at IS NULL, arrayFilter(r -> r.2 > r.1, arrayMap(r -> (r.1, if(r.2 >= s.cut_end, as_of, least(r.2, as_of))), s.spans)), s.spans),
-        'Array(Tuple(DateTime64(3, \'UTC\'), DateTime64(3, \'UTC\')))') AS spans,
-    toUInt64(length(arrayDistinct(arrayConcat(
-        arrayMap(x -> x.3, arrayFilter(x -> x.1 = project AND x.2 = issue_key, private_credits)),
-        arrayFilter(r -> has(private_repos, r), repos))))) AS private_repo_count
+        'Array(Tuple(DateTime64(3, \'UTC\'), DateTime64(3, \'UTC\')))') AS spans, repos
 FROM events.visit_segment_rows FINAL
 ARRAY JOIN if({audience:String} = 'authorized', segments, public_segments) AS s;
 
 CREATE OR REPLACE VIEW events.stored_visit_segments
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * FROM events.stored_visit_segments_by_audience(audience = 'authorized');
+WITH (SELECT groupArray(repository) FROM events.private_repositories) AS private_repos,
+    (SELECT groupArray((toString(project), issue_key, toString(repo))) FROM events.pull_request_credits
+        WHERE has(private_repos, repo)) AS private_credits
+SELECT * EXCEPT (repos),
+    toUInt64(length(arrayDistinct(arrayConcat(
+        arrayMap(x -> x.3, arrayFilter(x -> x.1 = project AND x.2 = issue_key, private_credits)),
+        arrayFilter(r -> has(private_repos, r), repos))))) AS private_repo_count
+FROM events.stored_visit_segments_by_audience(audience = 'authorized');
 
 CREATE OR REPLACE VIEW events.stage_visit_segments_public
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT * EXCEPT (private_repo_count)
+SELECT * EXCEPT (repos)
 FROM events.stored_visit_segments_by_audience(audience = 'public')
-WHERE private_repo_count = 0 AND project IN (SELECT project_key FROM events.public_projects)
+WHERE project IN (SELECT project_key FROM events.public_projects)
+    AND NOT arrayExists(r -> r IN (SELECT repository FROM events.private_repositories), repos)
+    AND (project, issue_key) NOT IN (SELECT project, issue_key FROM events.pull_request_credits
+        WHERE repo IN (SELECT repository FROM events.private_repositories))
     AND (SELECT count() FROM events.project_visibility WHERE is_snapshot = 1) > 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.timeline_changes_record_publications_mv TO events.timeline_changes
