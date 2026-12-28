@@ -1799,7 +1799,6 @@ func (c *Client) ensureConnWithContext(ctx context.Context) error {
 			nc.Close()
 			return err
 		}
-		c.keepOperatorMade(nc)
 		maxPayload, _ := readWithin(ctx, nc.MaxPayload)
 
 		c.mu.Lock()
