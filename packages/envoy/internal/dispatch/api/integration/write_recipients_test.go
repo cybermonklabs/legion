@@ -1,4 +1,4 @@
-package outside
+package integration_test
 
 import (
 	"bytes"

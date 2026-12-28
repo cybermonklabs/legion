@@ -1,8 +1,8 @@
-// Package outside holds the tests that use the Dispatch API as another package does: through what
-// package api exports, with the routes that import it. They are a package of their own because an
-// external test package of api (package api_test) makes each build that reads it compile api again
-// with all of api's own test files, and routes with it.
-package outside
+// Package integration_test holds the tests that use the Dispatch API as another package does:
+// through what package api exports, with the routes that import it. They are a package of their own
+// because an external test package of api (package api_test) makes each build that reads it compile
+// api again with all of api's own test files, and routes with it.
+package integration_test
 
 import (
 	"fmt"
@@ -22,7 +22,7 @@ func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
 	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnRefusalAtCut)
 	if err := apitest.SendDefaultLoggerToFile(); err != nil {
-		fmt.Fprintf(os.Stderr, "dispatch api outside tests: %v\n", err)
+		fmt.Fprintf(os.Stderr, "dispatch api integration tests: %v\n", err)
 		os.Exit(1)
 	}
 	os.Exit(storetest.Main(m))

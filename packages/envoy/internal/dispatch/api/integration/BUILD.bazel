@@ -1,14 +1,14 @@
 load("//bazel/go:defs.bzl", "go_test")
 
 go_test(
-    name = "outside_test",
+    name = "integration_test",
     size = "medium",
     srcs = [
         "identity_cache_test.go",
         "main_test.go",
         "write_recipients_test.go",
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/outside/outside_test.tsv",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/api/integration/integration_test.tsv",
     check = "//packages/envoy/scripts:database_skips_check",
     deadline = 300,
     race = "on",
