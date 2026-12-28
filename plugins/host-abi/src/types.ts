@@ -44,9 +44,7 @@ export interface HostAbiRegistration {
   readonly capabilities: readonly HostAbiCapability[];
 }
 
-export interface HostAbiMethodHandler {
-  (session: string, params: unknown): Promise<unknown>;
-}
+export type HostAbiMethodHandler = (session: string, params: unknown) => Promise<unknown>;
 
 export interface HostAbiEvent {
   readonly id: string;
@@ -71,6 +69,4 @@ export interface HostAbiDisposition {
   readonly result?: unknown;
 }
 
-export type HostAbiEventHandler = (
-  event: HostAbiEvent,
-) => Promise<HostAbiDisposition>;
+export type HostAbiEventHandler = (event: HostAbiEvent) => Promise<HostAbiDisposition>;

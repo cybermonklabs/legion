@@ -3,17 +3,15 @@ import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { isDescendantOf } from "./peer-check";
-import { getPeerCredentials } from "./peercred";
 import type { PeerCredentials } from "./peercred";
-import {
-  HostAbiDeliveryError,
-} from "./types";
+import { getPeerCredentials } from "./peercred";
 import type {
   HostAbiDisposition,
   HostAbiMethodHandler,
   HostAbiRegistration,
   HostAbiResponse,
 } from "./types";
+import { HostAbiDeliveryError } from "./types";
 
 export interface HostAbiServerOptions {
   readonly hostPid: number;
@@ -131,15 +129,12 @@ function socketFd(socket: Socket): number {
   return -1;
 }
 
-export async function startHostAbiServer(
-  options: HostAbiServerOptions,
-): Promise<HostAbiServer> {
+export async function startHostAbiServer(options: HostAbiServerOptions): Promise<HostAbiServer> {
   const { hostPid } = options;
   const sessions = new Map<string, SessionRecord>();
   const methods = new Map<string, HostAbiMethodHandler>();
   const ownedDir = options.socketDir === undefined;
-  const socketDir =
-    options.socketDir ?? (await mkdtemp(join(tmpdir(), "host-abi-")));
+  const socketDir = options.socketDir ?? (await mkdtemp(join(tmpdir(), "host-abi-")));
   const socketPath = join(socketDir, "host-abi.sock");
   let nextGeneration = 1;
   let nextAttempt = 1;
@@ -162,7 +157,11 @@ export async function startHostAbiServer(
 
   function hasPendingDelivery(session: string, eventId: string, generation: number): boolean {
     for (const entry of pendingDeliveries.values()) {
-      if (entry.session === session && entry.eventId === eventId && entry.generation === generation) {
+      if (
+        entry.session === session &&
+        entry.eventId === eventId &&
+        entry.generation === generation
+      ) {
         return true;
       }
     }
@@ -176,8 +175,8 @@ export async function startHostAbiServer(
         entry.reject(
           new HostAbiDeliveryError(
             `subscriber disconnected for session ${session}`,
-            "SUBSCRIBER_DISCONNECTED",
-          ),
+            "SUBSCRIBER_DISCONNECTED"
+          )
         );
       }
     }
@@ -228,12 +227,16 @@ export async function startHostAbiServer(
     let buffer = "";
     socket.on("data", (chunk) => {
       buffer += chunk.toString("utf8");
-      let newline: number;
-      while ((newline = buffer.indexOf("\n")) >= 0) {
+      let newline = buffer.indexOf("\n");
+      while (newline >= 0) {
         const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
-        if (line.length === 0) continue;
+        if (line.length === 0) {
+          newline = buffer.indexOf("\n");
+          continue;
+        }
         void processMessage(socket, line);
+        newline = buffer.indexOf("\n");
       }
     });
 
@@ -243,10 +246,7 @@ export async function startHostAbiServer(
     });
   }
 
-  async function processMessage(
-    socket: Socket,
-    line: string,
-  ): Promise<void> {
+  async function processMessage(socket: Socket, line: string): Promise<void> {
     let msg: unknown;
     try {
       msg = JSON.parse(line);
@@ -467,8 +467,8 @@ export async function startHostAbiServer(
         return Promise.reject(
           new HostAbiDeliveryError(
             `no subscriber for session ${JSON.stringify(session)}`,
-            "NO_SUBSCRIBER",
-          ),
+            "NO_SUBSCRIBER"
+          )
         );
       }
 
@@ -477,8 +477,8 @@ export async function startHostAbiServer(
         return Promise.reject(
           new HostAbiDeliveryError(
             `session ${JSON.stringify(session)} is not registered`,
-            "NO_SUBSCRIBER",
-          ),
+            "NO_SUBSCRIBER"
+          )
         );
       }
 
@@ -486,8 +486,8 @@ export async function startHostAbiServer(
         return Promise.reject(
           new HostAbiDeliveryError(
             `event ${JSON.stringify(id)} is already in flight for session ${JSON.stringify(session)}`,
-            "DUPLICATE_DELIVERY",
-          ),
+            "DUPLICATE_DELIVERY"
+          )
         );
       }
 
@@ -526,12 +526,7 @@ export async function startHostAbiServer(
   return server;
 }
 
-function respond(
-  socket: Socket,
-  requestId: number | undefined,
-  response: HostAbiResponse,
-): void {
-  const frame =
-    requestId !== undefined ? { ...response, id: requestId } : response;
+function respond(socket: Socket, requestId: number | undefined, response: HostAbiResponse): void {
+  const frame = requestId !== undefined ? { ...response, id: requestId } : response;
   socket.write(`${JSON.stringify(frame)}\n`);
 }

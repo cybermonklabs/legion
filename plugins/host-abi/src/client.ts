@@ -27,51 +27,60 @@ export class HostAbiConnection {
     this.socket = socket;
     socket.on("data", (chunk) => {
       this.buffer += chunk.toString("utf8");
-      let newline: number;
-      while ((newline = this.buffer.indexOf("\n")) >= 0) {
+      let newline = this.buffer.indexOf("\n");
+      while (newline >= 0) {
         const line = this.buffer.slice(0, newline);
         this.buffer = this.buffer.slice(newline + 1);
-        if (line.length === 0) continue;
+        if (line.length === 0) {
+          newline = this.buffer.indexOf("\n");
+          continue;
+        }
         let parsed: unknown;
         try {
           parsed = JSON.parse(line);
         } catch {
+          this.rejectAllPending(new HostAbiError("invalid JSON from server", "INVALID_REQUEST"));
+          newline = this.buffer.indexOf("\n");
           continue;
         }
 
         if (isEventFrame(parsed)) {
           void this.handleEvent(parsed.event);
+          newline = this.buffer.indexOf("\n");
           continue;
         }
 
         const resp = parsed as HostAbiResponse & { id?: number };
-        if (typeof resp.id === "number") {
-          const entry = this.pending.get(resp.id);
-          if (entry !== undefined) {
-            this.pending.delete(resp.id);
-            entry.resolve(resp);
-          }
+        if (typeof resp.id !== "number") {
+          this.rejectAllPending(
+            new HostAbiError("server response missing numeric id", "INVALID_REQUEST")
+          );
+          newline = this.buffer.indexOf("\n");
+          continue;
         }
+        const entry = this.pending.get(resp.id);
+        if (entry !== undefined) {
+          this.pending.delete(resp.id);
+          entry.resolve(resp);
+        }
+        newline = this.buffer.indexOf("\n");
       }
     });
-    socket.on("error", (err) => {
+    socket.on("error", () => {
       this.closed = true;
-      for (const entry of this.pending.values()) {
-        entry.reject(err);
-      }
-      this.pending.clear();
+      this.rejectAllPending(new HostAbiError("connection closed", "NOT_CONNECTED"));
     });
     socket.on("close", () => {
       this.closed = true;
-      const closeErr = new HostAbiError(
-        "connection closed",
-        "NOT_CONNECTED",
-      );
-      for (const entry of this.pending.values()) {
-        entry.reject(closeErr);
-      }
-      this.pending.clear();
+      this.rejectAllPending(new HostAbiError("connection closed", "NOT_CONNECTED"));
     });
+  }
+
+  private rejectAllPending(err: Error): void {
+    for (const entry of this.pending.values()) {
+      entry.reject(err);
+    }
+    this.pending.clear();
   }
 
   private async handleEvent(event: HostAbiEvent): Promise<void> {
@@ -94,10 +103,14 @@ export class HostAbiConnection {
         result: `handler returned disposition for ${JSON.stringify(disposition.id)}, expected ${JSON.stringify(event.id)}`,
       };
     }
-    if (!this.closed) {
-      this.socket.write(
-        `${JSON.stringify({ dispose: { id: event.id, attempt: event.attempt, accepted: disposition.accepted, result: disposition.result } })}\n`,
-      );
+    if (!this.closed && !this.socket.destroyed) {
+      try {
+        this.socket.write(
+          `${JSON.stringify({ dispose: { id: event.id, attempt: event.attempt, accepted: disposition.accepted, result: disposition.result } })}\n`
+        );
+      } catch {
+        // socket destroyed between check and write; dispose is fire-and-forget
+      }
     }
   }
 
@@ -106,14 +119,11 @@ export class HostAbiConnection {
   }
 
   private send(msg: Record<string, unknown>): Promise<HostAbiResponse> {
-    if (this.closed) {
-      return Promise.reject(
-        new HostAbiError("connection closed", "NOT_CONNECTED"),
-      );
+    if (this.closed || this.socket.destroyed) {
+      return Promise.reject(new HostAbiError("connection closed", "NOT_CONNECTED"));
     }
     const id = this.nextId++;
-    const { promise, resolve, reject } =
-      Promise.withResolvers<HostAbiResponse>();
+    const { promise, resolve, reject } = Promise.withResolvers<HostAbiResponse>();
     this.pending.set(id, { resolve, reject });
     this.socket.write(`${JSON.stringify({ ...msg, id })}\n`);
     return promise;
@@ -183,7 +193,7 @@ export class HostAbiClient {
       return path;
     }
     throw new Error(
-      "host-abi: no Envoy plugin is running; the Dispatch or Legion plugin requires @sjawhar/claude-envoy or @sjawhar/codex-envoy",
+      "host-abi: no Envoy plugin is running; the Dispatch or Legion plugin requires @sjawhar/claude-envoy or @sjawhar/codex-envoy"
     );
   }
 
@@ -204,11 +214,7 @@ export class HostAbiClient {
     return conn;
   }
 
-  async call(
-    method: string,
-    session: string,
-    params?: unknown,
-  ): Promise<unknown> {
+  async call(method: string, session: string, params?: unknown): Promise<unknown> {
     const conn = await this.connect(session);
     try {
       return await conn.call(method, params);

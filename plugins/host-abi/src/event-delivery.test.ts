@@ -4,7 +4,7 @@ import { createConnection, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HostAbiClient, HostAbiConnection, HostAbiError } from "./client";
-import { startHostAbiServer, type HostAbiServer } from "./server";
+import { type HostAbiServer, startHostAbiServer } from "./server";
 import type { HostAbiDisposition, HostAbiEvent } from "./types";
 import { HOST_ABI_MAJOR, HostAbiDeliveryError } from "./types";
 
@@ -515,10 +515,8 @@ describe("event delivery over host-abi", () => {
   test("single-socket rebind retires old session subscription and pending", async () => {
     const sessionA = registerSession(uniqueSession("dispatch-a"));
     const sessionB = registerSession(uniqueSession("dispatch-b"));
-    const client = new HostAbiClient({ socketPath: server.socketPath });
 
-    const { promise: connPromise, resolve: resolveConn } =
-      Promise.withResolvers<Socket>();
+    const { promise: connPromise, resolve: resolveConn } = Promise.withResolvers<Socket>();
     const raw = createConnection(server.socketPath, () => resolveConn(raw));
     const sock = await connPromise;
     const conn = new HostAbiConnection(sock);
@@ -755,8 +753,8 @@ describe("event delivery over host-abi", () => {
     const resultA = await deliverA;
     expect(resultA.accepted).toBe(false);
     expect(typeof resultA.result).toBe("string");
-    expect((resultA.result as string)).toContain("evt-b");
-    expect((resultA.result as string)).toContain("evt-a");
+    expect(resultA.result as string).toContain("evt-b");
+    expect(resultA.result as string).toContain("evt-a");
 
     const resultB = await deliverB;
     expect(resultB.accepted).toBe(true);
@@ -941,10 +939,8 @@ describe("event delivery over host-abi", () => {
   test("two differently named sessions on same socket via rebind", async () => {
     const sessionA = registerSession(uniqueSession("dispatch-a"));
     const sessionB = registerSession(uniqueSession("dispatch-b"));
-    const client = new HostAbiClient({ socketPath: server.socketPath });
 
-    const { promise: connPromise, resolve: resolveConn } =
-      Promise.withResolvers<Socket>();
+    const { promise: connPromise, resolve: resolveConn } = Promise.withResolvers<Socket>();
     const raw = createConnection(server.socketPath, () => resolveConn(raw));
     const sock = await connPromise;
     const conn = new HostAbiConnection(sock);
@@ -1002,7 +998,7 @@ describe("event delivery over host-abi", () => {
     await spoofConn.bind(spoofSession, HOST_ABI_MAJOR);
 
     spoofSock.write(
-      `${JSON.stringify({ dispose: { id: "guarded-evt", attempt: capturedAttempt, accepted: true, result: "wrong-connection" } })}\n`,
+      `${JSON.stringify({ dispose: { id: "guarded-evt", attempt: capturedAttempt, accepted: true, result: "wrong-connection" } })}\n`
     );
 
     await spoofConn.call("echo", "roundtrip");
@@ -1014,5 +1010,134 @@ describe("event delivery over host-abi", () => {
 
     conn.close();
     spoofConn.close();
+  });
+
+  test("missing-id response rejects pending calls instead of hanging", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+
+    const { promise: connPromise, resolve: resolveConn } = Promise.withResolvers<Socket>();
+    const raw = createConnection(server.socketPath, () => resolveConn(raw));
+    const sock = await connPromise;
+    const conn = new HostAbiConnection(sock);
+
+    await conn.bind(session, HOST_ABI_MAJOR);
+
+    const callPromise = conn.call("echo", "test");
+    callPromise.catch(() => {});
+
+    sock.write('{"ok":true,"result":"no-id-reply"}\n');
+
+    try {
+      await callPromise;
+      expect.unreachable("call should fail on missing-id response");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("INVALID_REQUEST");
+      expect((err as HostAbiError).message).toContain("missing numeric id");
+    }
+
+    conn.close();
+  });
+
+  test("server error response without id rejects pending calls", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+
+    const { promise: connPromise, resolve: resolveConn } = Promise.withResolvers<Socket>();
+    const raw = createConnection(server.socketPath, () => resolveConn(raw));
+    const sock = await connPromise;
+    const conn = new HostAbiConnection(sock);
+
+    await conn.bind(session, HOST_ABI_MAJOR);
+
+    const callPromise = conn.call("echo", "test");
+    callPromise.catch(() => {});
+
+    sock.write("not valid json\n");
+
+    try {
+      await callPromise;
+      expect.unreachable("call should fail when server returns no-id response");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("INVALID_REQUEST");
+      expect((err as HostAbiError).message).toContain("missing numeric id");
+    }
+
+    conn.close();
+  });
+
+  test("incompatible major version is explicitly rejected on bind", async () => {
+    const session = registerSession(uniqueSession("dispatch"));
+    const { promise: connPromise, resolve: resolveConn } = Promise.withResolvers<Socket>();
+    const raw = createConnection(server.socketPath, () => resolveConn(raw));
+    const sock = await connPromise;
+    const conn = new HostAbiConnection(sock);
+
+    try {
+      await conn.bind(session, HOST_ABI_MAJOR + 1);
+      expect.unreachable("wrong major should reject");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("MAJOR_MISMATCH");
+    }
+
+    conn.close();
+  });
+
+  test("stop with outstanding call and delivery rejects both", async () => {
+    const socketDir2 = mkdtempSync(join(tmpdir(), "host-abi-stopout-"));
+    const server2 = await startHostAbiServer({
+      hostPid: readPpid(),
+      socketDir: socketDir2,
+    });
+
+    const { promise: callGate, resolve: openCallGate } = Promise.withResolvers<void>();
+    server2.onMethod("slow", async () => {
+      await callGate;
+      return "late";
+    });
+    server2.onMethod("echo", async (_session, params) => params);
+
+    const session = uniqueSession("dispatch");
+    server2.register({
+      session,
+      major: HOST_ABI_MAJOR,
+      capabilities: ["subscribe"],
+    });
+
+    const client = new HostAbiClient({ socketPath: server2.socketPath });
+    const conn = await client.connect(session);
+
+    const { promise: evtGate, resolve: openEvtGate } = Promise.withResolvers<void>();
+    conn.onEvent(async (e) => {
+      await evtGate;
+      return { id: e.id, accepted: true };
+    });
+    await conn.subscribe();
+
+    const slowCall = conn.call("slow");
+    slowCall.catch(() => {});
+    const delivery = server2.deliver(session, "evt-stop", { type: "noop" });
+    delivery.catch(() => {});
+
+    await server2.stop();
+    openCallGate();
+    openEvtGate();
+
+    try {
+      await slowCall;
+      expect.unreachable("outstanding call should fail on stop");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiError);
+      expect((err as HostAbiError).code).toBe("NOT_CONNECTED");
+    }
+
+    try {
+      await delivery;
+      expect.unreachable("outstanding delivery should fail on stop");
+    } catch (err) {
+      expect(err).toBeInstanceOf(HostAbiDeliveryError);
+      expect((err as HostAbiDeliveryError).code).toBe("SUBSCRIBER_DISCONNECTED");
+    }
   });
 });
