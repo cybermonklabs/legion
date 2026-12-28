@@ -217,13 +217,25 @@ func (tour *routeTour) readIssue(t *testing.T) tourIssue {
 	return *tour.sharedIssue
 }
 
-func (tour *routeTour) awaitSettled(t *testing.T, document string) {
+func (tour *routeTour) awaitPendingSettlements(t *testing.T) {
+	t.Helper()
+	var pending []string
+	if err := tour.database.Pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(artifact_id::text order by artifact_id), '{}') from doc_settlements_pending
+	`).Scan(&pending); err != nil {
+		t.Fatalf("read pending settlements: %v", err)
+	}
+	if len(pending) > 0 {
+		tour.awaitSettled(t, pending...)
+	}
+}
+
+func (tour *routeTour) awaitSettled(t *testing.T, documents ...string) {
 	t.Helper()
 	if tour.commits == nil {
-		awaitSettled(t, tour.database, document)
+		awaitSettled(t, tour.database, documents...)
 		return
 	}
-	documents := []string{document}
 	testwait.UntilChanged(t, fmt.Sprintf("documents %v to owe no settlement (the count of their pending settlements)", documents), func() (int, bool, <-chan struct{}) {
 		committed := tour.commits.next()
 		var pending int

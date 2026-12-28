@@ -553,6 +553,7 @@ func holdUnknownKeys(t *testing.T, tour *routeTour, step tourStep, route apiRout
 	if write {
 		awaitBackgroundWrites(t, tour.served)
 		awaitRelayAndOutboxIdle(t, tour.database)
+		tour.awaitPendingSettlements(t)
 		if _, err := tour.database.Pool.Exec(t.Context(), `update agent_tokens set last_used_at = now()`); err != nil {
 			t.Fatalf("stamp the personal tokens' last use: %v", err)
 		}
