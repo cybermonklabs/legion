@@ -135,7 +135,7 @@ Run the statement-count regression test on a small fixture:
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
-go test -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
+go test -tags testhooks -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api
 ```
 
 Each of the nine route subtests checks an exact SQL statement count, every statement of a batch included, and an exact round-trip count, a batch counting once.
@@ -146,7 +146,7 @@ Check the same nine response bodies against the bytes the server answered at the
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
-go test -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
+go test -tags testhooks -count=1 -run '^TestExpertPressAnswerBytesMatchBaseline$' ./packages/envoy/internal/dispatch/api
 ```
 
 For the negative control, add `-args -expert-press-drop-claimant`.
