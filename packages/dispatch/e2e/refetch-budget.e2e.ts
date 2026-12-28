@@ -23,7 +23,7 @@ import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
 import { COMPONENT_MODEL, COMPONENT_REFERENCE, COMPONENT_REPO } from "./reference-surfaces";
 import { type Browser, expect, type Page, type Request, type TestInfo, test } from "./test";
-import { isLiveSocket, loadsDocument } from "./traffic";
+import { activityAfterFrames, isLiveSocket, loadsDocument } from "./traffic";
 import { asUser } from "./users";
 
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
@@ -345,7 +345,28 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
     const traffic = watchTraffic(page);
     await page.clock.install();
     await tagTimedPolls(page);
-    await page.goto(`/issues/${source.key}/conversation`);
+    // The shell can finish its unread count before the lazy issue page mounts.
+    const release = Promise.withResolvers<void>();
+    let held = false;
+    await page.route("**/assets/IssuePage-*.js", async (route) => {
+      held = true;
+      await release.promise;
+      await route.continue();
+    });
+    const total = page.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return url.pathname === "/api/v1/me/replies" && url.searchParams.get("limit") === "1";
+    });
+    try {
+      await page.goto(`/issues/${source.key}/conversation`, { waitUntil: "commit" });
+      expect(await (await total).json()).toMatchObject({ total: 0 });
+      await expect.poll(() => held).toBe(true);
+      await expect
+        .poll(() => activityAfterFrames(page))
+        .toMatchObject({ fetching: 0, scheduled: 0 });
+    } finally {
+      release.resolve();
+    }
     const turns = page.getByRole("list", { name: "Conversation turns" });
     await expect(
       turns.getByRole("link", { name: /^CORE-\d+(, Triage,)? Cited issue \d\d$/ })

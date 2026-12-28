@@ -1,0 +1,14 @@
+# nats-clickhouse-imports-whole-api: CLICKHOUSE imports JETSTREAM's whole API, a store operation its two durables never take among it.
+# package: ./infra/core/
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/first-hold/clickhouse-api
+# must fail: TestEachImportCarriesOnlyItsDeclaredOperation/containment/clickhouse-api
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -258,6 +258,7 @@
+ 		}
+ 	}
+ 
++	b.service(JetStreamAccount, ClickHouseAccount, jsAPI+">", streamedResponse)
+ 	// CLICKHOUSE: its two durables' info, pull and acknowledgements alone.
+ 	for _, durable := range []struct{ stream, name string }{{bus.Stream, bus.ClickHouseDurable}, {topology.CIEventsStream, topology.ClickHouseCIDurable}} {
+ 		consumer := durable.stream + "." + durable.name

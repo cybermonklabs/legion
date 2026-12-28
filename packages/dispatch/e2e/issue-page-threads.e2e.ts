@@ -2149,7 +2149,8 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
 // SLOW(>=2s): seeds issue threads, then opens Threads by tab, chord and direct link at both widths.
 test("the default issue page opens Threads next to Conversation @phone", async ({ browser }) => {
   const seed = await seedThreads();
-  const first = (await allPages(seed.key))[0]?.rows[0]?.id;
+  const all = pageIds(await allPages(seed.key))[0];
+  const first = all?.[0];
   if (first === undefined) throw new Error("the seed holds no thread rows");
   const context = await asUser(browser, READER);
   try {
@@ -2170,6 +2171,23 @@ test("the default issue page opens Threads next to Conversation @phone", async (
       await expectRowsDrawn(page, `default Threads at ${width} px`);
       if (width === DESKTOP_WIDTH) await expect(page.getByTestId("margin-sheet")).toBeVisible();
       await expectLayout(page, seed.key, width, first);
+      await pickChoice(page, "waiting");
+      // A quoted post has its own row but the badge counts its thread only once.
+      const expected = pageIds(waiting.pages)[0];
+      const drawn = () =>
+        threadRows(page).evaluateAll((rows) => rows.map((row) => row.getAttribute("data-thread-row")));
+      await expect.poll(drawn).toEqual(expected);
+      await tabs.getByRole("tab", { name: "Conversation" }).click();
+      await expect(page).toHaveURL(`/issues/${seed.key}/conversation`);
+      await expect(threads).toHaveAccessibleName(`Threads ${waiting.rows.length}`);
+      await page.goBack();
+      await expect(page).toHaveURL(`/issues/${seed.key}/threads`);
+      await expect(threads).toHaveAttribute("aria-selected", "true");
+      await expect(threads).toHaveAccessibleName(`Threads ${waiting.rows.length}`);
+      await expect(choiceButton(page, "all")).toHaveAttribute("aria-pressed", "true");
+      await expect.poll(drawn).toEqual(all);
+      await pickChoice(page, "waiting");
+      await expect.poll(drawn).toEqual(expected);
 
       await page.goto(`/issues/${seed.key}/spec`);
       await expect(tabs.getByRole("tab", { name: "Spec", selected: true })).toBeVisible();

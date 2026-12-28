@@ -1015,6 +1015,7 @@ export const QUESTION_MAP_RULES: Record<
   "user_agent_state.updated": "none",
   "user_state.updated": "none",
   "user_thread_state.updated": "none",
+  "workflow.report.accepted": "none",
 };
 
 const QUESTION_MAPS = ["references", "questions"] as const;
@@ -1292,11 +1293,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "project.access_changed") {
     const project = payloadString(event, "project") ?? event.project;
     return project === undefined
-      ? []
-      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
+      ? [{ queryKey: myRepliesKey }]
+      : [
+          { exact: true, queryKey: projectAccessQuery(project).queryKey },
+          { queryKey: myRepliesKey },
+        ];
   }
   if (event.type === "access_group.changed") {
-    return [];
+    return [{ queryKey: myRepliesKey }];
   }
   if (event.type === "github_repository.invalidated") {
     return [];
@@ -1580,7 +1584,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     targets.push(referencePanel(issueReference));
     return targets;
   }
-  if (event.type === "child.status") {
+  if (event.type === "child.status" || event.type === "workflow.report.accepted") {
     return targets;
   }
   targets.push({ queryKey: ["issue"] }, { queryKey: projectsKey }, ...INBOX_AND_ASK_COUNTS);
