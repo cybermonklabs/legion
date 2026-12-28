@@ -157,7 +157,11 @@ func TestMergeBotJournalAnswersEachDrainedRowsDrainID(t *testing.T) {
 	staging := landingStaging(t, db)
 	before := databaseClock(t, db)
 	intendMerge(t, bot, staging, 5)
-	for _, drain := range []string{"rollback-1", "rollback-1", "rollback-2"} {
+	if err := bot.JournalDrained(t.Context(), journalRepo, "rollback-1"); err != nil {
+		t.Fatalf("journal the first drain: %v", err)
+	}
+	reapplied := databaseClock(t, db)
+	for _, drain := range []string{"rollback-1", "rollback-2"} {
 		if err := bot.JournalDrained(t.Context(), journalRepo, drain); err != nil {
 			t.Fatalf("journal the drained row of %s: %v", drain, err)
 		}
@@ -184,6 +188,9 @@ func TestMergeBotJournalAnswersEachDrainedRowsDrainID(t *testing.T) {
 					t.Errorf("the journal answers drain_id %#v on a row that is not drained: %v", id, entry)
 				}
 				continue
+			}
+			if id == "rollback-1" {
+				entryTime(t, entry, "intended_at", before, reapplied)
 			}
 			drains = append(drains, id)
 		}

@@ -103,6 +103,8 @@ settle, posts `merge-bot` failure on each unmerged head where the bot's success 
 the success of each head that merged. Then it writes one `drained` row for the ID.
 For rollback, read the journal with `drain_ids=true`. The newest row (greatest `id`) must be
 `drained`, give this drain's `drain_id`, and have an `intended_at` at or after the start of this drain.
+If the row for that ID predates this drain or a later row has superseded it, set `drain:<id>`
+with a fresh ID and record when the new drain starts.
 The two reads that show what is in flight take
 `?repo=<owner/name>&day=<YYYY-MM-DD>` and answer for that one UTC day:
 `GET /api/v2/merge-bot/staging` and `GET /api/v2/merge-bot/journal`. Read them for each repository
