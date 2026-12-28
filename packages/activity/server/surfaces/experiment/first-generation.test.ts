@@ -4,8 +4,10 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { openModel, surfacePreparation } from "../../model";
 import { withSelection } from "../../selection";
 import { createSources } from "../../sources";
+import { cutHostsSql } from "../../sources/cut-guard";
 import type { ExperimentMembership } from "../../sources/experiments";
-import type { Params, StoreReader } from "../../sources/store";
+import { createReader, type Params, type StoreReader } from "../../sources/store";
+import { storeAnswer } from "../../sources/store.fixture";
 import type { Sources } from "../../sources/types";
 import { registerSurfaces } from "../../surface-registry";
 import { migrations as pullsMigrations } from "../pulls/schema";
@@ -278,3 +280,123 @@ test("Experiment history keeps its checkpoint when the published members have no
     model.close();
   }
 });
+
+test.each(["lagging", "mixed"] as const)(
+  "Experiment history refuses a %s replica and fills the same cut after recovery",
+  async (fault) => {
+    const range = { ...cut, from: Date.parse("2026-12-25T12:00:00Z") };
+    const firstCompleteHour = Date.parse("2026-12-26T00:00:00Z");
+    const earlierHour = Date.parse("2026-12-25T18:00:00Z");
+    let phase: "initial" | "fault" | "recovered" = "initial";
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        const form = await request.formData();
+        const sql = String(form.get("query")).replaceAll("\r\n", "\n");
+        const lagging = phase === "fault" && fault === "lagging";
+        const healthyBackend = phase === "recovered" ? "restored" : "current";
+        let backend = lagging ? "behind" : healthyBackend;
+        let answer: readonly object[];
+        if (sql.includes("FROM system.replicas")) {
+          answer = [
+            ["transcripts", "loads"],
+            ["transcripts", "sessions"],
+            ["events", "session_batches"],
+          ].map(([database, table]) => ({
+            database,
+            table,
+            is_readonly: 0,
+            is_session_expired: 0,
+            log_pointer: lagging && table === "loads" ? "20" : "21",
+            log_max_index: "20",
+            inserts_in_queue: "0",
+          }));
+        } else if (sql === cutHostsSql) {
+          const batch = lagging ? 1 : 2;
+          answer = [
+            {
+              host: call.host,
+              state: "committed",
+              loads: batch,
+              batch,
+              at: lagging ? cut.to : cut.to + 300_000,
+              block: batch,
+              hash: String(batch),
+            },
+          ];
+        } else {
+          const row = sql.startsWith("/* experiment:tools */")
+            ? tool
+            : sql.startsWith("/* experiment:cost */")
+              ? cost
+              : null;
+          if (row === null) throw new Error(`Unexpected Experiment history fixture read: ${sql}`);
+          const from = Number(form.get("param_from"));
+          const to = Number(form.get("param_to"));
+          if (phase === "fault" && fault === "mixed") backend = "behind";
+          const available = backend === "behind" ? [row] : [row, { ...row, hour: earlierHour }];
+          answer = available.filter(({ hour }) => from <= hour && hour < to);
+        }
+        return storeAnswer(answer.map((row) => JSON.stringify(row)).join("\n"), {
+          headers: { "X-ClickHouse-Server-Display-Name": backend },
+        });
+      },
+    });
+    const store = createReader({ TRANSCRIPT_STORE_URL: upstream.url.href });
+    const model = registerSurfaces([{ migrations, refresh, routes: () => [] }], store).openWriter(
+      join(await directories(), "replica.sqlite")
+    );
+    const preparation = () => surfacePreparation(model.db, "experiment");
+    const tools = () =>
+      model.db.query("SELECT hour, ms FROM experiment_tool_hours ORDER BY hour").values();
+    const costs = () =>
+      model.db.query("SELECT hour, usd FROM experiment_cost_hours ORDER BY hour").values();
+    try {
+      const signal = new AbortController().signal;
+      const generation = await model.refresh(
+        {
+          ...sourcesFor([{ ...member, startedAt: range.from }]),
+          proveReplica: store.proveReplica,
+        },
+        range,
+        signal
+      );
+      const before = preparation();
+      if (before === null) throw new Error("The initial Experiment preparation was not saved.");
+      expect(before).toMatchObject({
+        generation: generation.id,
+        observedAt: cut.observedAt,
+        completeFrom: firstCompleteHour,
+      });
+      expect(tools()).toEqual([[call.hour, 1500]]);
+      expect(costs()).toEqual([[call.hour, 2.75]]);
+
+      phase = "fault";
+      await model.fillHistory(Date.now() + 5_000, signal);
+      expect(preparation()).toEqual(before);
+      expect(tools()).toEqual([[call.hour, 1500]]);
+      expect(costs()).toEqual([[call.hour, 2.75]]);
+      expect(
+        model.db
+          .query("SELECT failed_waits FROM surface_history_status WHERE surface = 'experiment'")
+          .get()
+      ).toEqual({ failed_waits: 1 });
+
+      phase = "recovered";
+      await model.fillHistory(Date.now() + 5_000, signal);
+      expect(preparation()).toEqual({ ...before, completeFrom: null });
+      expect(tools()).toEqual([
+        [earlierHour, 1500],
+        [call.hour, 1500],
+      ]);
+      expect(costs()).toEqual([
+        [earlierHour, 2.75],
+        [call.hour, 2.75],
+      ]);
+    } finally {
+      model.close();
+      await upstream.stop(true);
+    }
+  }
+);

@@ -8,6 +8,7 @@ import type {
   WriteGeneration,
 } from "../../model";
 import { cutGuard, type OpenLoadWait, openLoadWait, refuseCut } from "../../sources/cut-guard";
+import { withReplicaScope } from "../../sources/replica";
 import {
   type Params,
   partsWithinFieldLimit,
@@ -536,7 +537,6 @@ export function refresh(
           return undefined;
         };
       },
-      // One UTC day before the checkpoint, for the hosts the kept rows were read for.
       async prepareHistory(cut, signal, { db, generation, last }) {
         const to = last?.completeFrom ?? null;
         if (to === null) return null;
@@ -544,9 +544,12 @@ export function refresh(
         if (from >= to) return null;
         const hosts = checkExperimentHosts(generation, readKeptHosts(db));
         const observed = cut.observedAt ?? cut.to;
-        const part = await atCut(store, loadWait, hosts, observed, signal, () =>
-          readPart(store, hosts, from, to, observed, signal)
-        );
+        const part = await withReplicaScope(async () => {
+          if (hosts.length > 0) await store.proveReplica?.(signal);
+          return atCut(store, loadWait, hosts, observed, signal, () =>
+            readPart(store, hosts, from, to, observed, signal)
+          );
+        })();
         const write: WriteGeneration = (writer) => {
           writePart(writer, part);
           return undefined;
