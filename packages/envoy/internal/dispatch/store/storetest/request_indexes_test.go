@@ -533,7 +533,7 @@ func TestTheTransportSessionOwnerFunctionsPassTheirCatalogueProofs(t *testing.T)
 		t.Fatal(err)
 	}
 
-	for _, fn := range []string{"session_clause_visible", "session_content_visible", "session_title_readable"} {
+	for _, fn := range []string{"dispatch_session_visible", "dispatch_session_content_visible", "session_title_readable"} {
 		if got := ownerFaultsOf(faults, fn); len(got) != 0 {
 			t.Errorf("transport session function %s failed its catalogue proof: %v", fn, got)
 		}
@@ -543,18 +543,18 @@ func TestTheTransportSessionOwnerFunctionsPassTheirCatalogueProofs(t *testing.T)
 func TestAnIndexEntryOfARolledBackRowProvesNothing(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t)
-	listed := ownerFunctionProofs["session_clause_visible"]
-	unseeded := OwnerFunctionProof{Calls: ownerFunctionProofs["session_content_visible"].Calls}
+	listed := ownerFunctionProofs["dispatch_session_visible"]
+	unseeded := OwnerFunctionProof{Calls: ownerFunctionProofs["dispatch_session_content_visible"].Calls}
 	faults, err := proveOwnerFunctions(ctx, conn, map[string]OwnerFunctionProof{
-		"session_clause_visible": listed, "session_content_visible": unseeded,
+		"dispatch_session_visible": listed, "dispatch_session_content_visible": unseeded,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ownerFaultsOf(faults, "session_clause_visible"); len(got) != 0 {
+	if got := ownerFaultsOf(faults, "dispatch_session_visible"); len(got) != 0 {
 		t.Fatalf("the seeded proof failed: %v", got)
 	}
-	if got := ownerFaultsOf(faults, "session_content_visible"); !slices.ContainsFunc(got, func(fault OwnerFunctionFault) bool { return fault.Table == "agent_sessions" && fault.Refused != nil }) {
+	if got := ownerFaultsOf(faults, "dispatch_session_content_visible"); !slices.ContainsFunc(got, func(fault OwnerFunctionFault) bool { return fault.Table == "agent_sessions" && fault.Refused != nil }) {
 		t.Errorf("a call that finds only the rolled-back row of an earlier proof answers %v, want agent_sessions not proved", got)
 	}
 }
@@ -595,7 +595,7 @@ func TestTheOwnerFunctionCatalogueFailsAnIdTextWholeLookup(t *testing.T) {
 		admits          bool
 	}{
 		{"handoffs", "probe_id_text_lookup", true},
-		{"handoffs", "session_clause_visible", false},
+		{"handoffs", "dispatch_session_visible", false},
 		{"issues", "probe_id_text_lookup", false},
 		{"handoffs", "", false},
 	} {
@@ -747,7 +747,7 @@ func TestAWholeReadOnPurposeIsNotLaidOnAFunctionBesideIt(t *testing.T) {
 	t.Parallel()
 	ctx, conn := checkConnection(t)
 	report, err := checkStatementsWithProofs(ctx, conn, []requestStatement{
-		{sql: "select public.session_content_visible($1, $2::jsonb), public.dispatch_search_sees_every_project()",
+		{sql: "select public.dispatch_session_content_visible($1, $2::jsonb), public.dispatch_search_sees_every_project()",
 			place: "prod.caller (caller.go:1)", args: []any{"absent-session", `{"open":true,"sees":[]}`}, kept: true},
 	}, nil, ownerFunctionProofs)
 	if err != nil {
@@ -756,13 +756,13 @@ func TestAWholeReadOnPurposeIsNotLaidOnAFunctionBesideIt(t *testing.T) {
 	if got := faultsOf(report.faults, "dispatch_search_sees_every_project"); !slices.ContainsFunc(got, func(f IndexFault) bool { return f.Table == "projects" && f.Whole }) {
 		t.Fatalf("the function that reads every project answered %v, so the statement shows no whole read to lay on another", got)
 	}
-	if got := faultsOf(report.faults, "session_content_visible"); len(got) != 0 {
+	if got := faultsOf(report.faults, "dispatch_session_content_visible"); len(got) != 0 {
 		t.Errorf("the function beside it answered %v, want no fault", got)
 	}
 	if !slices.ContainsFunc(report.deferred, func(d deferredFunction) bool {
-		return d.function == "session_content_visible" && d.table == "projects"
+		return d.function == "dispatch_session_content_visible" && d.table == "projects"
 	}) {
-		t.Errorf("the check left %+v to the catalogue, want how session_content_visible reads projects", report.deferred)
+		t.Errorf("the check left %+v to the catalogue, want how dispatch_session_content_visible reads projects", report.deferred)
 	}
 }
 
@@ -1013,10 +1013,10 @@ func TestAProcessCountsCatalogueDeferredFunctionsAndKeepsBothFactsInEvidence(t *
 			if len(evidence.Faults) != 0 {
 				t.Errorf("the process evidence recorded faults %+v, want none", evidence.Faults)
 			}
-			if len(evidence.Statements) != 1 || !slices.Equal(evidence.Statements[0].OwnerFunctions, []string{"session_clause_visible"}) || len(evidence.Statements[0].CallReads) == 0 {
+			if len(evidence.Statements) != 1 || !slices.Equal(evidence.Statements[0].OwnerFunctions, []string{"dispatch_session_visible"}) || len(evidence.Statements[0].CallReads) == 0 {
 				t.Errorf("the process evidence did not keep the observed call reads: %+v", evidence.Statements)
 			}
-			if len(evidence.DeferredToCatalogue) != 1 || evidence.DeferredToCatalogue[0].Function != "session_clause_visible" || evidence.DeferredToCatalogue[0].Table != "agent_sessions" {
+			if len(evidence.DeferredToCatalogue) != 1 || evidence.DeferredToCatalogue[0].Function != "dispatch_session_visible" || evidence.DeferredToCatalogue[0].Table != "agent_sessions" {
 				t.Errorf("the process evidence did not keep the deferred catalogue fact: %+v", evidence.DeferredToCatalogue)
 			}
 		})
@@ -1030,7 +1030,7 @@ func TestAProcessCountsCatalogueDeferredFunctionsChild(t *testing.T) {
 	}
 	send := func(ctx context.Context, request *store.Store) error {
 		ctx = store.WithOwnerRules(requestContext(ctx), sendingRoute, nil)
-		return store.SendRequestStatementForTest(ctx, request.Pool, `select public.session_clause_visible($1, $2::jsonb, $3)`, "absent-session", `{"open":true,"sees":[]}`, true)
+		return store.SendRequestStatementForTest(ctx, request.Pool, `select public.dispatch_session_visible($1, $2::jsonb)`, "absent-session", `{"open":true,"sees":[]}`)
 	}
 	if sent == inAFill {
 		OpenFilled(t, Filled{Key: "a request of its Fill", Fill: func(ctx context.Context, database *store.Store) error {

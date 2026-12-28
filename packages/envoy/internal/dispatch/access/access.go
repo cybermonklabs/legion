@@ -271,7 +271,7 @@ func PersonClause(loginExpr, viewerParam string) string {
 // protect transcripts, not identity.
 func SessionClause(sessionExpr, viewerParam string) string {
 	return clause("SessionClause", fmt.Sprintf(`(%[3]s or (%[4]s and not %[5]s)
-		or public.session_clause_visible((%[1]s), %[2]s::jsonb, true))`,
+		or public.dispatch_session_visible((%[1]s), %[2]s::jsonb))`,
 		sessionExpr, viewerParam, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"),
 		ViewerFlag(viewerParam, "private")))
 }
@@ -284,7 +284,7 @@ const RosterSessionsSQL = Marker + "SessionClause */ " + `
 	where coalesce(($2::jsonb->>'all')::boolean, false)
 		or (coalesce(($2::jsonb->>'open')::boolean, false)
 			and not coalesce(($2::jsonb->>'private')::boolean, false))
-		or public.session_clause_visible(listed.id, $2::jsonb, true)`
+		or public.dispatch_session_visible(listed.id, $2::jsonb)`
 
 func sessionClauseFunctionBody() string {
 	return `select coalesce((
@@ -296,20 +296,20 @@ func sessionClauseFunctionBody() string {
 	), coalesce(($2->>'open')::boolean, false))`
 }
 
-// SessionContentClause passes a complete transcript only when the viewer covers every project
-// any credential used with it could read. A name that no project has counts from the moment on
+// SessionContentClause passes a complete transcript only when the viewer covers each project that
+// a credential used with it was held to. A name that no project has counts from the moment on
 // which a project takes it. A limited viewer must also be the person that the
 // session's complete history names as its only one. Proof of the session itself opens no content,
 // because another person can have used it. The function that decides runs as the tables' owner: to
 // the caller, a hidden project would look like a name that no project has.
 func SessionContentClause(sessionExpr, viewerParam string) string {
 	return clause("SessionContentClause", fmt.Sprintf(`(%[3]s or (%[4]s and not %[5]s)
-		or public.session_content_visible((%[1]s), %[2]s::jsonb))`,
+		or public.dispatch_session_content_visible((%[1]s), %[2]s::jsonb))`,
 		sessionExpr, viewerParam, ViewerFlag(viewerParam, "all"), ViewerFlag(viewerParam, "open"),
 		ViewerFlag(viewerParam, "private")))
 }
 
-// sessionContentFunctionBody is the body of session_content_visible(session_id text, viewer
+// sessionContentFunctionBody is the body of dispatch_session_content_visible(session_id text, viewer
 // jsonb), the migration's function: SessionContentClause's decision for the session $1 and the
 // visibility argument $2 for every viewer the clause's own SQL does not answer first, the rule
 // SessionContentClause's comment states. It is written here, beside the clause whose rule it is,
