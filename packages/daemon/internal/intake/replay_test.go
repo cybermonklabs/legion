@@ -470,6 +470,45 @@ func TestADiscardNeedsAReasonAndClosesTheRecord(t *testing.T) {
 	}
 }
 
+func TestABulkDiscardClosesAConsumersOpenRecordsAtOrBelowASequence(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := migratedPool(t)
+	dispatch := dispatchConsumerName("CAPTURE")
+	feed := newDispatchFeed()
+	giveUps := giveUpsOf(t, pool, replaySpec(t, &lockedBuffer{}, feed), &keysHandler{})
+	ids := map[uint64]int64{}
+	for _, seq := range []uint64{20, 10, 30, 5} {
+		key := fmt.Sprintf("CAPTURE-%d", seq)
+		ids[seq] = storedGiveUp(t, pool, dispatch, replayIssueSubject(key), replayIssueEnvelope(t, feed, key, int64(7000+seq)), seq, 21).ID
+	}
+	wake := envelopeJSON(t, "wake-15", "envoy", fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, replayNow.UnixMilli()))
+	other := storedGiveUp(t, pool, WakeConsumerName("CAPTURE"), legionWakeSubject, wake, 15, 21)
+	if _, err := giveUps.Discard(ctx, record.IntakeSelector{ID: ids[5]}, "operator", "the first discard"); err != nil {
+		t.Fatalf("discard give-up %d: %v", ids[5], err)
+	}
+
+	const actor, reason = "controller session ses-controller", "Dispatch removed the issues"
+	closed, err := giveUps.Discard(ctx, record.IntakeSelector{Consumer: dispatch, ThroughSeq: 20}, actor, reason)
+	if want := []int64{ids[10], ids[20]}; err != nil || !slices.Equal(closed, want) {
+		t.Errorf("the bulk discard closed %v (%v), want %v in stream order", closed, err, want)
+	}
+	for _, seq := range []uint64{10, 20} {
+		discarded := replayedRecord(t, pool, ids[seq])
+		if discarded.ClosedHow != record.IntakeDiscarded || discarded.DiscardedBy != actor || discarded.DiscardReason != reason {
+			t.Errorf("record %d = %+v, want it discarded by %s for %q", seq, discarded, actor, reason)
+		}
+	}
+	for _, id := range []int64{ids[30], other.ID} {
+		if open := replayedRecord(t, pool, id); !open.ClosedAt.IsZero() {
+			t.Errorf("record %d of %s at %d was closed, want it open", id, open.Consumer, open.StreamSeq)
+		}
+	}
+	if first := replayedRecord(t, pool, ids[5]); first.DiscardReason != "the first discard" || first.DiscardedBy != "operator" {
+		t.Errorf("the record discarded before = %+v, want its first discard kept", first)
+	}
+}
+
 func TestADiscardedRecordCanBeReplayedAndKeepsItsDiscard(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
