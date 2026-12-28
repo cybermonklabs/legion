@@ -553,3 +553,73 @@ the issue's own row because its key and title are the only text Dispatch indexes
 (`migrations/0088_issues_title_lexemes.up.sql`), and each query shares no lexeme with them. Each
 query does share lexemes with its issue's spec, so a hit on a document the issue owns would be a
 keyword match, not meaning search.
+
+## Cases of an older plugin
+
+`older-plugin-cases.ts` counts the comments that Dispatch sent to an agent's session and that the
+session was never shown, or was shown more than once, as can happen on an older plugin. It counts
+one window of time. For a window after a release it also counts the last working day before the
+release, so that the two can be compared. It reads Dispatch's database in read-only transactions
+and the stored transcripts, and writes nothing.
+
+It counts each comment on an issue or a document, and each message on an issue as a comment. A
+message on no issue is left out. A day before the release gives the same count whether the
+database still keeps messages apart or the release has already stored them as comments.
+
+### What the count needs
+
+- `OLDER_PLUGIN_CASES_DATABASE_URL`: the URL of a read-only login to Dispatch's database that can
+  read `comments`, `comment_mentions`, `comment_deliveries`, `messages`, `message_deliveries` and
+  `events`. It is read from the environment alone, so that it stands in no process list.
+- `tq` on the `PATH`, which reads the transcript store. `--transcripts FILE` reads saved
+  transcripts in its place.
+- For a window after the release, the sessions of each hub, each a saved
+  `GET /v1/sessions?include=unresponsive`: `--sessions-attached` from before the release, which is
+  required, and `--sessions-now` from the time of the count, without which no session counts as
+  live. Each repeats, one file for each hub.
+
+### Run the count
+
+```bash
+# One working day before the release.
+bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z --day 2026-12-25
+
+# After the release, beside the last working day before it.
+bun scripts/dispatch/older-plugin-cases.ts --release-at 2026-12-28T10:00:00Z \
+  --from 2026-12-28T10:00:00Z --to 2026-12-30T00:00:00Z \
+  --sessions-attached attached-hub-a.json --sessions-now now-hub-a.json
+```
+
+`--release-at` is the time from which production runs the release. While that time is not known,
+give any time at or after the end of the window. Days are in UTC, and a working day is one from
+Monday to Friday; `--before-day` names another day to compare with, such as when that day was a
+holiday. `--json` prints the numbers and every pair as one JSON object, and `--counted-at` sets the
+time of the count that the report shows.
+
+### Read the result
+
+Each number is a pair of a comment and a session. With two windows it reads
+`after the release / before it`. The windows differ in length and traffic, so compare each number
+with its `Comments read`, the comments whose cards the count could look for.
+
+A card is a row that a plugin writes for a delivery. It is matched by the id of the comment or of
+its event, never by its words, so the output of `dispatch read` is no card. A missing card counts
+as lost only where the session began a later turn, or is live and in no turn.
+
+| Finding | What the count takes for it |
+| --- | --- |
+| Lost | No card, and neither case 6 nor case 7 |
+| Case 6 | No card, on Oh My Pi or Claude Code, where another session with the same host and working directory had one and ended before this session's next turn |
+| Case 7 | No card of the session's own copy, where a mention of a role went to another session |
+| Case 1 | A second card on Claude Code or Codex that meets no other case |
+| Case 2 | A second card more than 72 hours after the last one |
+| Case 3 | A card in a fork on Claude Code or Codex, where its parent had one before the fork |
+| Case 4 | A card after the card of a Retry |
+| Case 5 | The card of a Retry, after an attempt in the same mode that is queued, or that failed with a cause that says it may have been delivered |
+| With the rules loaded | A second card, or none, in a session whose plugin registers `comment-once` |
+| No case, No loss | An edit, any other Retry or repeat, a send that was refused, or a card under another id |
+| Not seen | The count cannot tell: the transcript is missing or behind, or the session did nothing later |
+
+"Not seen" is not zero losses. The last part of the report says how many sessions it holds and what
+else the count cannot see. After a release, "Report at once" lists each lost comment with its
+session. For a window before the release, only `--json` names the pairs.
