@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  An Oh My Pi session now sends its to-do list and its subagents to Dispatch's live agent view. The
+  to-do list is the newest `todo` result or edit on the session's branch, and a list whose every
+  task is done or dropped clears when the agent's next turn starts. Each subagent the session
+  started shows its task, agent, state, current tool and tool count; a start or an end goes out at
+  once and progress at most once a second. A new or restarted session sends empty lists, so an
+  open page drops the lists an earlier process left. Both go out live and after each replay answer.
+time: 2026-12-28T20:55:34Z
+custom:
+    Issue: LINUX-2501
