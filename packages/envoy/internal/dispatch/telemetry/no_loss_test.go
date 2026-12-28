@@ -2,6 +2,7 @@ package telemetry_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/md5"
 	"encoding/hex"
@@ -686,7 +687,11 @@ func TestTwoReplicaRig(t *testing.T) {
 	for _, way := range []struct {
 		name     string
 		takeDown func(t testing.TB, name string)
-	}{{"stopped", store.StopServer}, {"killed", store.KillServer}} {
+	}{{"stopped", func(t testing.TB, name string) {
+		resume := store.PauseFetches(t, other(servers, name))
+		store.StopServer(t, name)
+		resume()
+	}}, {"killed", store.KillServer}} {
 		for _, down := range servers {
 			p := newPhase(t, "rig: "+down+" "+way.name, rigBudget)
 			up := other(servers, down)
@@ -706,8 +711,60 @@ func TestTwoReplicaRig(t *testing.T) {
 			store.StartServer(t, down)
 			took, held := p.await(t, store, batch, down, batch.n, time.Now())
 			t.Logf("two replicas: %s, started again, held it within %s: %s", down, took, held.describe(batch.n))
+			if way.name == "stopped" {
+				requireFetched(t, store, p, down, up)
+			}
 		}
 	}
+}
+
+const rigControlStream = "RIG_CONTROL"
+
+func requireFetched(t *testing.T, store *telemetrytest.Store, p phase, down, up string) {
+	t.Helper()
+	subject := "rig.control." + uuid.NewString()
+	row := "stream = '" + rigControlStream + "' AND subject = '" + subject + "'"
+	insert := "INSERT INTO events.bus (stream, subject, body) VALUES ('" + rigControlStream + "', '" + subject + "', 'a row no view reads, for " + up + " to fetch from " + down + "')"
+	inserting, stopInserting := context.WithDeadline(t.Context(), p.deadline)
+	err := store.ServerClient(t, down, telemetrytest.Admin).Exec(inserting, insert)
+	stopInserting()
+	if err != nil {
+		t.Fatalf("control: insert on %s the row %s for %s to fetch, by the phase's end at %s: %v", down, subject, up, p.deadline.Format(time.RFC3339), err)
+	}
+	inserted := time.Now()
+	deadline := inserted.Add(oneDownBound)
+	if p.deadline.Before(deadline) {
+		deadline = p.deadline
+	}
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	defer cancel()
+	count := "SELECT count() FROM events.bus WHERE " + row
+	var lastErr error
+	fetched := testwait.Until(t, fmt.Sprintf("control: %s to fetch the row %s from %s by %s", up, subject, down, deadline.Format(time.RFC3339)), func() (time.Time, bool) {
+		answer, err := store.ServerClient(t, up, telemetrytest.Admin).Query(ctx, count+" FORMAT TabSeparated")
+		lastErr = err
+		if err == nil && strings.TrimSpace(answer) == "1" {
+			return time.Now(), true
+		}
+		return time.Time{}, !time.Now().Before(deadline)
+	})
+	if fetched.IsZero() || fetched.After(deadline) {
+		show := func(server, query string) string {
+			reading, stopReading := context.WithTimeout(t.Context(), 10*time.Second)
+			defer stopReading()
+			answer, err := store.ServerClient(t, server, telemetrytest.Admin).Query(reading, query+" FORMAT TabSeparated")
+			if err != nil {
+				return fmt.Sprintf("unread (%v)", err)
+			}
+			return cmp.Or(strings.TrimSuffix(answer, "\n"), "none")
+		}
+		t.Fatalf("control: %s did not fetch from %s the row %s by %s, %s after its insert there (the last read's error: %v): %s holds it (part, rows): %s; %s holds %s rows of it; %s's replication queue of events.bus (type, part, source replica, tries, postponements, postpone_reason, last_exception):\n%s",
+			up, down, subject, deadline.Format(time.RFC3339Nano), deadline.Sub(inserted).Round(time.Millisecond), lastErr,
+			down, show(down, "SELECT _part, count() FROM events.bus WHERE "+row+" GROUP BY _part"),
+			up, show(up, count),
+			up, show(up, "SELECT type, new_part_name, source_replica, num_tries, num_postponed, postpone_reason, last_exception FROM system.replication_queue WHERE database = 'events' AND table = 'bus'"))
+	}
+	t.Logf("control: %s fetched from %s the row %s %s after its insert there, so its fetches run again", up, down, subject, fetched.Sub(inserted).Round(time.Millisecond))
 }
 
 type ciMessage struct {
