@@ -6,7 +6,7 @@ import { focusEntry, staysOnControl, watchFocusLeaving } from "../features/shell
 
 export interface Press<T> {
   readonly read?: () => Promise<T>;
-  readonly draw?: () => void;
+  readonly draw?: (answer: T | undefined) => void;
   readonly focusTarget: (answer: T | undefined) => Element | null | undefined;
 }
 
@@ -23,7 +23,7 @@ export function usePressAndFocus(): PressAndFocus {
   const held = loss.current;
   useFocusLossOwner(
     originOfLoss,
-    () => held !== null && held.active && held.left && held.origin?.isConnected === false
+    () => held?.active === true && held.left && held.origin?.isConnected === false
   );
   return {
     busy,
@@ -54,7 +54,7 @@ export function usePressAndFocus(): PressAndFocus {
         stopWatching();
         flushSync(() => {
           setBusy(false);
-          draw?.();
+          draw?.(answer);
         });
         if (!departure.left && (owned === null || pressLive(owned))) {
           focusEntry(focusTarget(answer));

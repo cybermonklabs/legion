@@ -44,7 +44,7 @@ import {
   referencedByPagesQuery,
   type SourceSize,
   useListedCount,
-  useRefillAfterRefresh,
+  useReadUpToWindow,
 } from "./referenced-by-pages";
 import type { DispatchReferenceRoute } from "./routes";
 import { parseNodeReference, referenceHref } from "./routes";
@@ -204,7 +204,6 @@ function Excerpt({
       </div>
     ) : (
       <p className={`mt-1 whitespace-pre-wrap text-sm [overflow-wrap:anywhere] ${tokens.excerpt}`}>
-        {}
         {text}
       </p>
     );
@@ -243,7 +242,6 @@ function Excerpt({
         <p
           className={`mt-1 whitespace-pre-wrap text-sm ${clamped ? "line-clamp-3" : ""} ${tokens.excerpt}`}
         >
-          {}
           {text}
         </p>
       )}
@@ -373,7 +371,7 @@ function PagedList({
   const paged = page ? pages : undefined;
   const [ownDrawn, setOwnDrawn] = useState(REFERENCED_BY_PAGE_ROWS);
   const drawn = paged?.drawn ?? ownDrawn;
-  useRefillAfterRefresh(reference, surface, drawn, async () => {
+  useReadUpToWindow(reference, surface, drawn, async () => {
     const answer = await query.fetchNextPage({ cancelRefetch: false });
     return answer.isFetchNextPageError ? undefined : answer.data;
   });
@@ -399,51 +397,27 @@ function PagedList({
     flushSync(() => setFailedAt(answer.data?.pages.length ?? 0));
     return false;
   };
-  const pressOwn = (rowAt: RowAt) => {
-    const first = ownDrawn;
+  const pressNext = (rowAt: RowAt, reading: boolean) => {
+    const first = drawn;
     const wanted = first + REFERENCED_BY_PAGE_ROWS;
-    const reading = held < wanted && more;
-    let answer: boolean | undefined;
     return press({
-      draw: () => {
-        if (!reading || answer === true) setOwnDrawn(wanted);
-      },
-      focusTarget: (read) => {
-        if (read === false) return nextRetry.current;
-        return !reading || read === true ? rowAt(Math.min(first, held)) : undefined;
-      },
-      read: reading
-        ? async () => {
-            answer = await readNext(wanted);
-            return answer;
-          }
-        : undefined,
-    });
-  };
-  const retryNext = (rowAt: RowAt) => {
-    const wanted = drawn + REFERENCED_BY_PAGE_ROWS;
-    let answer: boolean | undefined;
-    return press({
-      draw: () => {
-        if (answer !== true) return;
+      draw: (read) => {
+        if (reading && read !== true) return;
         if (paged === undefined) setOwnDrawn(wanted);
         else paged.reveal?.(wanted);
       },
       focusTarget: (read) => {
         if (read === false) return nextRetry.current;
-        return read === true ? rowAt(Math.min(drawn, held)) : undefined;
+        return !reading || read === true ? rowAt(Math.min(first, held)) : undefined;
       },
-      read: async () => {
-        answer = await readNext(wanted);
-        return answer;
-      },
+      read: reading ? () => readNext(wanted) : undefined,
     });
   };
-  const known = more ? (count !== undefined && count > held ? count : undefined) : held;
+  const known = count === undefined ? undefined : more ? (count > held ? count : undefined) : held;
   return (
     <ListDrawing
       {...drawing}
-      count={count ?? (query.data === undefined || more ? undefined : held)}
+      count={page ? count : query.data === undefined || more ? undefined : held}
       drawn={drawn}
       edges={edges}
       empty={query.data !== undefined && !more && held === 0}
@@ -456,7 +430,7 @@ function PagedList({
           return {
             held: busy,
             kind: "retry",
-            onRetry: () => void retryNext(rowAt),
+            onRetry: () => void pressNext(rowAt, true),
             retryRef: nextRetry,
           };
         }
@@ -478,7 +452,7 @@ function PagedList({
           fetching: busy,
           hasMore: held > drawn || more,
           kind: "app",
-          onFetch: () => void pressOwn(rowAt),
+          onFetch: () => void pressNext(rowAt, held < drawn + REFERENCED_BY_PAGE_ROWS && more),
         };
       }}
     />
@@ -510,6 +484,17 @@ type ListFooter =
       readonly retryRef: Ref<HTMLButtonElement>;
     };
 
+function Unavailable({ children, page }: { children: ReactNode; page: boolean }): ReactNode {
+  return (
+    <p
+      className={`flex flex-wrap items-center gap-2 text-sm ${LIST_TOKENS[page ? "page" : "app"].line}`}
+    >
+      <span>Referenced by unavailable.</span>
+      {children}
+    </p>
+  );
+}
+
 function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean }): ReactNode {
   if (footer.kind === "details") return <ListMoreControl more={footer.more} />;
   if (footer.kind === "app") {
@@ -517,10 +502,8 @@ function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean
       <ShowMore fetching={footer.fetching} hasMore={footer.hasMore} onFetch={footer.onFetch} />
     );
   }
-  const tokens = LIST_TOKENS[page ? "page" : "app"];
   return (
-    <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
-      <span>Referenced by unavailable.</span>
+    <Unavailable page={page}>
       <Button
         onClick={(event) => {
           armHeldClick(event);
@@ -535,7 +518,7 @@ function ListFooterControl({ footer, page }: { footer: ListFooter; page: boolean
       >
         Retry
       </Button>
-    </p>
+    </Unavailable>
   );
 }
 
@@ -603,9 +586,7 @@ function ListDrawing({
         <p className={`text-sm ${tokens.line}`}>Loading references…</p>
       ) : null}
       {failed ? (
-        <p className={`flex flex-wrap items-center gap-2 text-sm ${tokens.line}`}>
-          <span>Referenced by unavailable.</span>
-          {}
+        <Unavailable page={page}>
           <button
             className={`font-medium underline ${tokens.link}`}
             {...heldPress(read.isFetching, retry)}
@@ -614,7 +595,7 @@ function ListDrawing({
           >
             {read.isFetching ? "Retrying…" : "Retry"}
           </button>
-        </p>
+        </Unavailable>
       ) : null}
       {empty ? <p className={`text-sm ${tokens.line}`}>Nothing references this yet.</p> : null}
       {groups.length === 0 ? null : (
@@ -683,7 +664,6 @@ function ListDrawing({
                           </>
                         )}
                       </div>
-                      {}
                       {deleted !== null ? (
                         <DeletedBody className="mt-1 block text-sm" deleted={deleted} />
                       ) : edge.excerpt === undefined || edge.excerpt.text === "" ? null : (

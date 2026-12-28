@@ -167,8 +167,9 @@ export function openList(
   options?: { readonly dialog?: boolean }
 ) {
   const dialog = options?.dialog ?? false;
+  let mounts = 0;
   const tree = (open: boolean) => {
-    const panel = <Panel form={form} open={open} />;
+    const panel = <Panel form={form} key={mounts} open={open} />;
     return (
       <MemoryRouter>
         <QueryClientProvider client={client}>
@@ -195,6 +196,10 @@ export function openList(
     client,
     close: () => view.rerender(tree(false)),
     open: () => view.rerender(tree(true)),
+    remount: () => {
+      mounts += 1;
+      view.rerender(tree(true));
+    },
   };
 }
 
@@ -213,6 +218,8 @@ export function controlOf(form: Form): HTMLElement {
 }
 
 export const COUNT_KEY = ["referenced-by-count", REFERENCE, "details"];
+
+export const pagesKey = (form: Form) => ["referenced-by", REFERENCE, form.surface];
 
 export const CITATION = {
   actor: { id: "planner", kind: "session" },

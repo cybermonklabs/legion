@@ -1,8 +1,9 @@
 /** The first page of an issue's Referenced by list, and the next, as today's header and the new
  *  page's Details draw them, against the same surface's rows of today's whole read, for a reader
- *  who may read every source and one who may not; and the count the new page's Show more and its
- *  margin's control name only once the count's read answers. The time each step of the click
- *  takes is e2e/referenced-by-clocks.e2e.ts's.
+ *  who may read every source and one who may not; the count the new page's Show more and its
+ *  margin's control name only once a count's read has answered, after a remount too; and Details
+ *  opened again after its pages left the query cache, which reads up to the rows it was asked for.
+ *  The time each step of the click takes is e2e/referenced-by-clocks.e2e.ts's.
  *
  *  @stack real The server decides which of the issue's links the first page holds, for the surface
  *  that asks and the person reading: filtered and grouped by source as each surface draws them,
@@ -13,7 +14,8 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { referencedByRowKey } from "../web/src/features/refs/referenced-by-keys";
-import { viewportAt } from "./issue-page";
+import { holdRequests, untilRoutesSeeRequests } from "./held-press";
+import { issueRead, openDetails, viewportAt } from "./issue-page";
 import {
   COUNT_ROUTE,
   LIST_PANELS,
@@ -219,4 +221,169 @@ test("the new page's References opens Referenced by on its first page from one f
   test.setTimeout(60_000);
   const seeded = await seedReferencedBy();
   for (const login of READERS) await firstPageAndNext(browser, testInfo, seeded, "details", login);
+});
+
+const QUERY_CACHE_LIFETIME_MS = 5 * 60_000;
+
+async function remountByLinkAndBack(
+  page: Page,
+  panel: Locator,
+  seeded: ReferencedBySeed
+): Promise<void> {
+  const away = panel.locator(`a[href^="/issues/${seeded.citing}"]`).first();
+  await expect(away, "the list draws no link to the issue that cites it").toBeVisible();
+  const here = page.url();
+  await away.click();
+  await expect.poll(() => page.url(), { message: "the list's link left no page" }).not.toBe(here);
+  await page.goBack();
+  await expect.poll(() => page.url(), { message: "Back did not return to the issue" }).toBe(here);
+  await issueRead(page);
+  await openDetails(page);
+  await expect(panel, "the remount kept Referenced by open").toHaveCount(0);
+}
+
+// SLOW(>=2s): fifty links seeded, every page read with the count's read held, a remount by a link and Back.
+test("the new page's Show more names no number after a remount with every page held, until the count's read answers", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(60_000);
+  const seeded = await seedReferencedBy();
+  const rows = await readerRows(seeded, "alice", "details");
+  expect(rows.length, "the seed gives alice no third page").toBeGreaterThan(2 * PAGE_ROWS);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize(viewportAt(widthOf(testInfo)));
+    const held = await holdTheCount(page);
+    const control = await listControl(page, seeded, "details");
+    await control.click();
+    const panel = page.locator(LIST_PANELS.details);
+    const drawn = panel.locator("[data-reference-rows]");
+    const more = panel.locator(LIST_SHOW_MORE.details);
+    await expect.poll(held.sent, { message: "the new page sent no count read" }).toBe(true);
+    for (let shown = PAGE_ROWS; shown < rows.length; shown += PAGE_ROWS) {
+      await expect(drawn).toHaveCount(shown);
+      await expect(
+        more,
+        `with ${shown} rows drawn, Show more names a number before the count's read answers`
+      ).toHaveText(CONTROL_LABELS.show_more);
+      await more.click();
+    }
+    await expect(drawn).toHaveCount(rows.length);
+
+    await remountByLinkAndBack(page, panel, seeded);
+    await control.click();
+    await expect(drawn).toHaveCount(PAGE_ROWS);
+    await expect(
+      more,
+      "after a remount with every page held, Show more names a number before the count's read answers"
+    ).toHaveText(CONTROL_LABELS.show_more);
+    held.release();
+    await expect(more, "Show more does not name the count's answer").toHaveText(
+      showMoreName(rows.length - PAGE_ROWS)
+    );
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): fifty links seeded, every page read, later count reads held, a remount by a link and Back.
+test("the new page's Show more names a count that answered at once after a remount with every page held, while a later count read is held", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(60_000);
+  const seeded = await seedReferencedBy();
+  const rows = await readerRows(seeded, "alice", "details");
+  expect(rows.length, "the seed gives alice no third page").toBeGreaterThan(2 * PAGE_ROWS);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize(viewportAt(widthOf(testInfo)));
+    const control = await listControl(page, seeded, "details");
+    await control.click();
+    const panel = page.locator(LIST_PANELS.details);
+    const drawn = panel.locator("[data-reference-rows]");
+    const more = panel.locator(LIST_SHOW_MORE.details);
+    await expect(drawn).toHaveCount(PAGE_ROWS);
+    await expect(more, "Show more does not name the count's answer").toHaveText(
+      showMoreName(rows.length - PAGE_ROWS)
+    );
+    for (let shown = PAGE_ROWS; shown < rows.length; shown += PAGE_ROWS) {
+      await expect(drawn).toHaveCount(shown);
+      await more.click();
+    }
+    await expect(drawn).toHaveCount(rows.length);
+    const held = await holdTheCount(page);
+    await untilRoutesSeeRequests(page);
+
+    await remountByLinkAndBack(page, panel, seeded);
+    await control.click();
+    await expect(drawn).toHaveCount(PAGE_ROWS);
+    await expect(
+      more,
+      "after a remount with every page held, Show more does not name the count that answered and that the client still holds"
+    ).toHaveText(showMoreName(rows.length - PAGE_ROWS));
+    held.release();
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): fifty links seeded, two pages read, the page's clock run past the query cache's lifetime, the list opened again.
+test("the new page's Details opened again after its pages left the query cache reads up to the rows it was asked for, and no page after", async ({
+  browser,
+}, testInfo) => {
+  test.setTimeout(60_000);
+  const seeded = await seedReferencedBy();
+  const rows = await readerRows(seeded, "alice", "details");
+  expect(rows.length, "the seed gives alice no third page").toBeGreaterThan(2 * PAGE_ROWS);
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize(viewportAt(widthOf(testInfo)));
+    const traffic = await watchLoad(page);
+    const control = await listControl(page, seeded, "details");
+    const panel = page.locator(LIST_PANELS.details);
+    const drawn = panel.locator("[data-reference-rows]");
+    await control.click();
+    await expect(drawn).toHaveCount(PAGE_ROWS);
+    await panel.locator(LIST_SHOW_MORE.details).click();
+    await expect(drawn).toHaveCount(2 * PAGE_ROWS);
+    await control.click();
+    await expect(panel, "closing the list left its section drawn").toHaveCount(0);
+    await page.clock.fastForward(QUERY_CACHE_LIFETIME_MS + 10_000);
+
+    const pageReads: Request[] = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === PAGE_ROUTE) pageReads.push(request);
+    });
+    const first = await holdRequests(page, "GET", /reference-rows/u, (request) => {
+      const url = new URL(request.url());
+      return url.pathname === PAGE_ROUTE && (url.searchParams.get("offset") ?? "0") === "0";
+    });
+    await control.click();
+    await expect
+      .poll(first.count, { message: "opened again, the list read no first page" })
+      .toBe(1);
+    await expect(
+      panel.getByText("Loading references…"),
+      "opened again, the list drew rows its query cache still held"
+    ).toBeVisible();
+    await expect(drawn).toHaveCount(0);
+    await first.release();
+    await expect(
+      drawn,
+      `opened again after its pages left the query cache, Details draws other than the ${2 * PAGE_ROWS} rows it was asked for`
+    ).toHaveCount(2 * PAGE_ROWS);
+    await expectNothingLater(page, traffic, () => expect(drawn).toHaveCount(2 * PAGE_ROWS));
+    expect(
+      pageReads.map(readName),
+      "opened again, the list read other pages than those up to the rows it was asked for"
+    ).toEqual([
+      `GET ${PAGE_ROUTE} surface=details offset=0`,
+      `GET ${PAGE_ROUTE} surface=details offset=${PAGE_ROWS}`,
+    ]);
+  } finally {
+    await context.close();
+  }
 });

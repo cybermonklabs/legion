@@ -112,7 +112,7 @@ async function readUpTo(
   }
 }
 
-export function useRefillAfterRefresh(
+export function useReadUpToWindow(
   reference: string,
   surface: ReferencedBySurface,
   asked: number,
@@ -124,25 +124,21 @@ export function useRefillAfterRefresh(
   useEffect(() => {
     const { queryKey } = referencedByPagesQuery(reference, surface);
     const hash = hashKey(queryKey);
-    let refreshing = false;
     let active = true;
+    const read = () =>
+      void readUpTo(latest.current.asked, client.getQueryData(queryKey), () =>
+        active ? latest.current.next() : Promise.resolve(undefined)
+      );
     const stop = client.getQueryCache().subscribe((event) => {
       if (event.type !== "updated" || event.query.queryHash !== hash) return;
       const { action } = event;
-      if (action.type === "fetch") {
-        refreshing = action.meta?.fetchMore === undefined && event.query.state.data !== undefined;
-      } else if (action.type === "error") {
-        refreshing = false;
-      } else if (action.type === "success" && action.manual !== true && refreshing) {
-        refreshing = false;
-        queueMicrotask(() => {
-          if (!active) return;
-          void readUpTo(latest.current.asked, client.getQueryData(queryKey), () =>
-            active ? latest.current.next() : Promise.resolve(undefined)
-          );
-        });
-      }
+      if (action.type !== "success" || action.manual === true) return;
+      if (event.query.state.fetchMeta?.fetchMore !== undefined) return;
+      queueMicrotask(() => {
+        if (active) read();
+      });
     });
+    if (client.getQueryState(queryKey)?.fetchStatus === "idle") read();
     return () => {
       active = false;
       stop();

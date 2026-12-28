@@ -89,23 +89,15 @@ export function useListPages<E extends Element = HTMLElement>(): ListPages<E> {
       return {
         held: busy,
         left: counted && count > drawn ? count - drawn : undefined,
-        onMore: () => {
-          let available = next === undefined;
+        onMore: () =>
           void press({
-            draw: () => {
-              if (available) {
-                reveal(drawn + LIST_PAGE);
-              }
+            draw: (available) => {
+              if (next === undefined || available === true) reveal(drawn + LIST_PAGE);
             },
-            focusTarget: () => (available ? entry(drawn) : retryTarget?.()),
-            read:
-              next === undefined
-                ? undefined
-                : async () => {
-                    available = await next();
-                  },
-          });
-        },
+            focusTarget: (available) =>
+              next === undefined || available === true ? entry(drawn) : retryTarget?.(),
+            read: next,
+          }),
         words: LIST_MORE_WORDS,
       };
     },

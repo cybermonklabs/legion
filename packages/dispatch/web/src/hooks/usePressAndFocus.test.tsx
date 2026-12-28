@@ -14,11 +14,13 @@ afterEach(disarm);
 function List({
   armed = false,
   dialog = false,
+  drew,
   remove = false,
   read,
 }: {
   armed?: boolean;
   dialog?: boolean;
+  drew?: (answer: unknown) => void;
   remove?: boolean;
   read: () => Promise<unknown>;
 }): ReactNode {
@@ -38,7 +40,10 @@ function List({
           onClick={(event) => {
             if (armed) armHeldClick(event);
             void press({
-              draw: () => setRows(rows + 1),
+              draw: (answer) => {
+                drew?.(answer);
+                setRows(rows + 1);
+              },
               focusTarget: () => screen.queryByRole("button", { name: `Row ${rows}` }),
               read,
             });
@@ -273,5 +278,21 @@ test("a press whose read fails lets go of Show more, and draws and moves the foc
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Row 0" }));
   } finally {
     view.unmount();
+  }
+});
+
+test("a press draws with its read's answer, and with none when its read fails", async () => {
+  for (const { answer, read } of [
+    { answer: "the next rows", read: () => Promise.resolve("the next rows") },
+    { answer: undefined, read: () => Promise.reject(new Error("the next page is down")) },
+  ]) {
+    const drawn: unknown[] = [];
+    const view = render(<List drew={(given) => drawn.push(given)} read={read} />);
+    try {
+      await act(async () => screen.getByRole("button", { name: "Show more" }).click());
+      expect(drawn).toEqual([answer]);
+    } finally {
+      view.unmount();
+    }
   }
 });
