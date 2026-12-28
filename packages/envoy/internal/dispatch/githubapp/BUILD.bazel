@@ -71,6 +71,7 @@ go_test(
         "export_test.go",
         "file_at_test.go",
         "file_test.go",
+        "graphql_hold_test.go",
         "graphql_slots_test.go",
         "holds_test.go",
         "installations_test.go",
@@ -99,6 +100,7 @@ go_test(
         "user_agent_test.go",
         "user_scopes_test.go",
     ],
+    data = glob(["*.go"]),  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/githubapp/githubapp_test.tsv",
     embed = [":githubapp"],
     services = ["postgres"],
