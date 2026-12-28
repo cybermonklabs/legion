@@ -149,7 +149,7 @@ func TestMembershipPassBoundsEachRun(t *testing.T) {
 	start := time.Date(2026, time.December, 18, 12, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
 	google := &passRefresher{clock: fake, calls: make(chan passRefresh, len(rows))}
-	membership := &identity.Membership{People: people, Sessions: peoplestore.NewPgSessionStore(pool), SignIn: google, Rule: identity.DomainRule{Domain: "example.com"}, Clock: fake}
+	membership := &identity.Membership{People: people, SignIn: google, Rule: identity.DomainRule{Domain: "example.com"}, Clock: fake}
 	pass := identity.MembershipPass{People: people, Membership: membership, Clock: fake}
 
 	if counts := pass.Run(ctx); counts != (identity.PassCounts{CouldNotAsk: 20}) {
@@ -243,7 +243,7 @@ func TestMembershipPassRetriesAClaimWhoseRefreshDidNotStart(t *testing.T) {
 	}}
 	google := &passRefresher{clock: fake, reply: oidc.ErrGrantRefused}
 	pass := identity.MembershipPass{People: people, Clock: fake, Membership: &identity.Membership{
-		People: read, Sessions: peoplestore.NewPgSessionStore(pool), SignIn: google,
+		People: read, SignIn: google,
 		Rule: identity.DomainRule{Domain: "example.com"}, Clock: fake,
 	}}
 	pass.Run(ctx)
@@ -497,7 +497,7 @@ func checkMembershipPassCanceledClaim(t *testing.T, atCommit bool) {
 			fake := clocktest.New(time.Now())
 			google := &passRefresher{clock: fake, reply: oidc.ErrGrantRefused}
 			pass := identity.MembershipPass{People: people, Clock: fake, Membership: &identity.Membership{
-				People: people, Sessions: peoplestore.NewPgSessionStore(pool), SignIn: google,
+				People: people, SignIn: google,
 				Rule: identity.DomainRule{Domain: "example.com"}, Clock: fake,
 			}}
 			done := make(chan identity.PassCounts, 1)

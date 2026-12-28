@@ -42,7 +42,7 @@ const (
 // heldWalkPresented is every credential naming a person that the walk presents on every route,
 // whether the route accepts it or not: a route answers a credential it does not accept only after
 // it has resolved it, so a held token on a browser-only route is told it is held before it is told
-// to sign in at a browser, as a revoked one is told it is revoked (callerCodes).
+// to sign in at a browser, as a revoked one is told it is revoked (CallerCodes).
 var heldWalkPresented = []heldWalkCredential{heldWalkCookie, heldWalkPersonal, heldWalkBroker}
 
 // heldWalkCredentials is the credentials naming a person that a route of the auth cell admits,
@@ -254,7 +254,7 @@ func checkHeldWalkConfinement(t *testing.T, name string, listed map[string]any, 
 }
 
 // The OpenAPI document lists 401 MEMBERSHIP_HELD and 503 IDENTITY_UNAVAILABLE among an /api/v2
-// operation's x-refusal-codes (openAPIOperationCodes, callerCodes). The walk holds that list to what
+// operation's x-refusal-codes (RefusalCodes, CallerCodes). The walk holds that list to what
 // the server answers. It takes every /api/v2 route of (&server{}).routes() that the document gives
 // x-refusal-codes, public routes included, and presents every credential naming a person
 // (heldWalkPresented) twice: for a held person and for a person whose hold cannot be read.
@@ -296,7 +296,7 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 	cache := identity.NewCache(clocktest.New(time.Now()))
 	people := peoplestore.NewPgPeopleStore(database.Pool, testSigningKey, nil)
 	sessions := peoplestore.NewPgSessionStore(database.Pool)
-	membership := &identity.Membership{People: people, Sessions: sessions, Rule: identity.DomainRule{Domain: "example.com"}, Cache: cache}
+	membership := &identity.Membership{People: people, Rule: identity.DomainRule{Domain: "example.com"}, Cache: cache}
 	broker := ciphertokentest.NewStubBroker(t)
 	secrets := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -427,7 +427,7 @@ func TestEveryRouteRefusesAHeldCallerAndOneWhoseHoldCannotBeRead(t *testing.T) {
 				t.Errorf("%s is %q, an auth cell the walk names no credential for", name, cell)
 				continue
 			}
-			listed := openAPIOperationCodes(route)
+			listed := RefusalCodes(mountedPolicy(route), routeFactsOf(route, false))
 			walkedRoutes++
 			if gated {
 				cell += " (gated)"

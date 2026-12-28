@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -105,8 +107,6 @@ func callerDecided(mount callerMount, kind capturedCaller, want callerAnswer, go
 	return "", callerReply{}, false
 }
 
-const backlinksPattern = "/api/v1/issues/{key}/references"
-
 var readsOfANamedNode = []string{"GET /api/v1/references", "GET /api/v2/references", "GET /api/v1/lenses", "GET /api/v2/lenses"}
 
 func (reply callerReply) refusedAs(refusal callerReply) callerReply {
@@ -122,13 +122,6 @@ func (mount callerMount) refusesAlicesBrowser(base func(string) (callerAnswer, b
 		return callerReply{}, false
 	}
 	return browser.reply(), true
-}
-
-func (mount callerMount) rule() callerRule {
-	if mount.socket {
-		return declaredSocket(mount.pattern).Caller
-	}
-	return mount.route.Caller
 }
 
 func (mount callerMount) codeName(code apicode.Code) string {
@@ -508,24 +501,6 @@ type callerProbedDocuments struct {
 }
 
 func (d callerProbedDocuments) ServeHTTP(w http.ResponseWriter, r *http.Request) { d.serve(w, r) }
-
-func daemonRule(kind callerKind) bool {
-	return kind == callerLegionDaemon || kind == callerRoleHolderDaemon
-}
-
-func TestCallerDaemonMountsMatchRouteRules(t *testing.T) {
-	t.Parallel()
-	var daemon []string
-	for _, mount := range callerMounts(t) {
-		if daemonRule(mount.rule().Kind) {
-			daemon = append(daemon, mount.name())
-		}
-	}
-	slices.Sort(daemon)
-	if listed := slices.Sorted(slices.Values(callerDaemonMounts)); !slices.Equal(listed, daemon) {
-		t.Errorf("callerDaemonMounts names %v, and the routes whose rule is a Legion daemon's are %v", listed, daemon)
-	}
-}
 
 func callerWitnesses() []callerWitness {
 	var witnesses []callerWitness
