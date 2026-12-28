@@ -149,6 +149,7 @@ Run each `.down.sql` file with `psql -v ON_ERROR_STOP=1 --single-transaction -f 
 A rollback that a migration's comment prints runs the same way, copied into a file of its own without its `-- ` marks.
 Without `--single-transaction`, `psql` commits each statement on its own, so a statement that fails leaves the ones before it done and the version row still recorded: a recorded version whose schema is partly gone, which no boot puts back.
 With it, a failure rolls the whole file back.
+A file that does not delete its version row from `schema_migrations` leaves the migration recorded, so no boot applies it again: to put it back, run its `.up.sql` by hand the same way.
 The exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with `psql -v ON_ERROR_STOP=1 -f <file>`.
 Each such file is that one `drop index concurrently if exists` statement, and, run in `packages/envoy`, `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` lists them.
 Such a file keeps its version row, so no boot builds the index again; its `.up.sql` statement, run by hand with `psql -v ON_ERROR_STOP=1 -f <file>` outside a transaction, does.
@@ -182,7 +183,9 @@ The next cut covers every file through its own cut, the earlier baseline's among
 The next cut is due by 2026-12-31: at `f1717f69` the cold migration took 3.21 s for the baseline and 212 files ([run 50584978437](https://github.com/cybermonklabs/legion/actions/runs/50584978437)), main adds 16.21 files a day (the migration directory's 454 up files at 2026-12-06T05:15:40Z to its 681 at 2026-12-20T05:15:40Z, counted at main's heads at those times in GitHub's activity log for refs/heads/main, 14 days before that run and at it), and each added file costs 46.3 ms (the larger of 22 ms, the spec's highest measured growth, and the slope of 8 readings of `coldmigration_test` on main from 2026-12-19 to 2026-12-20, spanning 679 to 681 files), so the time reaches the 12 s target after (12 − 3.21) × 1000 / (16.21 × 46.3) days.
 
 See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mechanism: transactional per-statement bounds, a migration's `SET LOCAL statement_timeout` override and its declared bound (`-- pgmigrate:statement-timeout`), and a non-transactional session's `statement_timeout`.
-`PinSession` leaves that setting as it finds it; a concurrent drop sets it to its declared bound, or ten minutes (`pgmigrate.IndexBuildStatementTimeout`) where it declares none, and a concurrent build sets it to 0 with `transaction_timeout` and refuses a declared bound; both give the earlier values back on return.
+`PinSession` leaves that setting as it finds it; a concurrent drop uses its declared bound, then `Locking.StatementTimeout`, or ten minutes (`pgmigrate.IndexBuildStatementTimeout`) where neither sets one.
+The template's bounded copy supplies its statement allowance without changing the production store.
+A concurrent build sets it to 0 with `transaction_timeout` and refuses a declared bound; both give the earlier values back on return.
 That section also owns the shared retry budget and selective lock-watch semantics, including why the budget is not a whole-boot deadline.
 The vacuum after a baseline sets `statement_timeout`, and `transaction_timeout` on a server that has it, to 0 on a session that the key's release resets (`vacuumRewritten` in `store.go`).
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
@@ -191,7 +194,7 @@ The runner takes the exclusive lock for `20261223223505_document_block_position`
 If a transaction holds `document_blocks`, the attempt rolls back without queuing an exclusive lock and retries within the migration budget.
 The recorded SQL and schema stay unchanged.
 
-The Dispatch server starts serving before building the optional indexes that `deferredIndexVersion` names.
+A Dispatch process whose roles include `worker` builds the optional indexes that `deferredIndexVersion` names after it starts serving.
 Until each is valid, the reads it serves use a narrower index or scan their table.
 The background runner serializes these builds on their own advisory key, not the key other starting servers need to migrate.
 It logs the session, redacted query and transaction age of a lock holder while waiting.
@@ -265,7 +268,7 @@ Ship the contraction no earlier than the following release, once no running buil
 - To narrow a type, make a nullable column `NOT NULL` or add a check, first release code that writes only values the narrower shape allows.
   Apply the narrowing in a later release.
 
-- An index the release before reads is dropped no earlier than the release after the one that stops reading it, and by the store once the process serves rather than by a migration ([Retired indexes](#retired-indexes)).
+- An index the release before reads is dropped no earlier than the release after the one that stops reading it, and by the store, in a process whose roles include `worker` once it serves, rather than by a migration ([Retired indexes](#retired-indexes)).
 
 - The release whose issue, ask and message meaning arms read `meaning_vectors` keeps `embeddings_cosine_issue`, `embeddings_cosine_ask_part` and `embeddings_cosine_message_block` valid and maintained: the release before it walks those graphs of `embeddings`, and may still serve beside it during the roll or after a rollback.
   Its own searches walk them too, of the present and at a past time, while `DISPATCH_MEANING_VECTOR_ARMS` is off or the `meaning_vectors` fill is not done ([The arms switch](#the-arms-switch)).
@@ -505,7 +508,7 @@ Migration `20261120021308_search_text_versions` creates two tables, with no fore
 A new version is a new row, and a row is updated in three cases alone: the fill's re-read, after a fill of a lower rules version wrote (`textversions`' `rereadBatch`), writes again a post's row whose cut body that version read from another source than this build reads first, with its body, its `body_from` and its vector; the fill's spec vector pass narrows an issue version once a later version of the same issue has replaced it (below); and `envoy-dispatch keyword-versions-restore` writes a narrowed row whole again.
 `search_text_versions_fill` holds the one cursor row of the keyword fill (`internal/dispatch/textversions`): every event at or below its `event_id` has its rows.
 Its `rules` is the lowest rules version that wrote the rows up to the cursor; a batch of a higher version that finds a lower one stored reads again what that version passed over before it writes past the cursor, and only that re-read raises the column.
-The fill writes both tables from the event log while Dispatch serves, under the hold `search-text-versions-fill`.
+The fill writes both tables from the event log while Dispatch serves, in a process whose roles include `api`, under the hold `search-text-versions-fill`.
 It pauses while an answers read that its process serves takes longer than 800 ms (`../textversions/pause.go`, `sessionanswers.SlowRead`).
 No migration writes a row of either table, except migration `20261202072449`, whose volatile default on `search_text_versions_fill.token` rewrites the one cursor row to give it a token.
 
@@ -586,7 +589,7 @@ A document's name and slug stay out of its vector because the vector of a name, 
 So the triggers that keep the `search` columns of `issues`, `comments`, `asks` and `messages` are no input of the table, and `artifact_versions_document_search`, which search at a past time keeps, is an input only through the version that `document_search` names.
 A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes at most one queue row inside the person's transaction; a message with no issue, which no arm searches, writes none.
 A trigger on `artifact_versions` (migration `20261224203453_artifact_versions_search_items_queue`) queues an issue at each new version of its primary document, whose newest version is part of the issue's text.
-A statement that queued a row notifies `dispatch_events` with the empty payload at its commit (migration `20261222175301_search_items_queue_notify`), the notification every event insert sends, which Postgres folds into one per transaction; the worker (`api.RunSearchItemsWorker`) wakes on it, at most once a second.
+A statement that queued a row notifies `dispatch_events` with the empty payload at its commit (migration `20261222175301_search_items_queue_notify`), the notification every event insert sends, which Postgres folds into one per transaction; the worker (`api.RunSearchItemsWorker`), which runs in each process whose roles include `worker`, wakes on it, at most once a second.
 The worker drains the queue in batches (`Store.DrainSearchItemsQueue`): a batch takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more, so an item's row follows its write within a second or two.
 A batch takes at most `SearchItemsQueueBatch` rows, and the time that the last one held the lock sizes the next (`NextTimedBatch`, `SearchItemsQueueBatchTarget`); each process keeps that size between drains and starts at one row.
 A batch that the `statement_timeout` ends wrote nothing, so the drain goes on at once with at most half of its rows.
@@ -655,14 +658,14 @@ The text is never put in `artifact_versions.markdown`, which other readers take 
 Migration `20261224024627`'s trigger on `artifact_versions` marks the row `pending` at each new version of a file, from either build of a roll, only where that version is at least the one the row names, and clears its text and its claim and sets `owed_at` to its transaction's time; the same migration marks `pending` the latest version of each file stored before it, owed at the time that version was created (`artifact_versions.created_at`).
 Two writers then write the result, each only `where number = <its version> and state = 'pending'` (`store.WriteFileText`), so a result read from an older version's bytes never lands over a newer version:
 an upload of this build writes it after its version's insert, in that transaction, from the bytes it holds (`api`'s `storeArtifact`);
-and the extractor (`Store.ExtractFileTexts`, which `api.RunFileTextExtractor` runs every second in every process) claims up to `FileTextBatch` owed rows in one short statement, reads each version's bytes as serving the version reads them, from its row and otherwise from the file store by its hash, with no transaction open and no connection held during the read, and writes the result.
+and the extractor (`Store.ExtractFileTexts`, which `api.RunFileTextExtractor` runs every second in every process whose roles include `worker`) claims up to `FileTextBatch` owed rows in one short statement, reads each version's bytes as serving the version reads them, from its row and otherwise from the file store by its hash, with no transaction open and no connection held during the read, and writes the result.
 A batch claims the rows owed latest first (`owed_at desc`, then key order, through the partial index `file_text_pending`), so a version the release before inserts during the first deploy's backfill waits for one batch, not for every file stored before the migration, and the backfill reads those files newest first.
 A claim keeps every other batch off the row for a minute, with `for update skip locked` between two batches at once, so two processes read no file twice within a minute, and a batch takes a row a stopped process left once its claim is a minute old; a row whose bytes could not be read stays `pending` and is claimed again only after its backoff (above).
 
 **An ask's inbound count is kept across requests, and a read answers it only where it is exact.**
 Migration `20261221015400_backlink_counts` creates `backlink_counts`, `backlink_marks`, `backlink_pending` and `backlink_count_epochs`, and `20261221015401` to `20261221015412` put four marking triggers on each of the twelve tables the count reads, one migration per table; its header gives the design.
 A write marks, in its own transaction, each ask whose links its rows name (`backlink_marks`), and leaves a pending row for a change found only through other rows (`backlink_pending`), which the worker turns into marks after the commit.
-Every process runs the worker (`refs.KeptCounts`), which counts each marked ask again under REPEATABLE READ and stores its parts, and the read of an ask (`refs.QueueAskBacklinkCounts`) answers them only where its own snapshot holds no mark of the ask and no pending row that reaches it, which the read expands itself as the worker will, under this build's definition and the storage identity it reads (`store.StorageIdentity`); otherwise it counts live, as before.
+Each process whose roles include `worker` runs the worker (`refs.KeptCounts`, the job `kept backlink counts`), which counts each marked ask again under REPEATABLE READ and stores its parts, and the read of an ask (`refs.QueueAskBacklinkCounts`) answers them only where its own snapshot holds no mark of the ask and no pending row that reaches it, which the read expands itself as the worker will, under this build's definition and the storage identity it reads (`store.StorageIdentity`); otherwise it counts live, as before.
 Every transaction of the worker, each unit and its read of the asks left to fill, begins in one message whose statements after BEGIN set, without taking a snapshot, a 4.5 s `transaction_timeout`, set to 0 first, and a 3.5 s `statement_timeout` (`refs.keptCountBegin`), so no unit holds a migration's concurrent index build, which waits for every older snapshot up to its 5-minute `lock_timeout`, for long.
 A unit those bounds end rolls back and is logged at WARN as a failed unit, and the worker rests 5 s (`refs.keptCountRetry`), or as long as the unit took where that is longer; the pending rows and marks it read stay for a later unit, a batch of asks to fill, taken off the list before its unit began, waits for the next read of that list, and a read of that list that they end is read again only after `refs.keptCountRoll`, 10 minutes.
 From the first unit those bounds end, the worker counts one ask per unit, and a recount that cannot count its one ask within the bounds leaves it marked and goes on with the marked asks after it, so an ask that cannot be counted within the bounds holds back no other ask; it is tried again once per sweep of the marked asks, and its reads count live.
@@ -692,11 +695,15 @@ After the migrations, a step-off boot that finds every index valid with its defi
 Otherwise it reads `pg_total_relation_size('search_items')`.
 At most 64 MiB (`searchIndexSyncLimit`, `cmd/dispatch/startup_search_indexes.go`), it builds them before it serves, logging `dispatch: built the search indexes before serving`:
 the ten builds of the `bm25` and GIN indexes took 1.0 s on a test's table of 16 kB, and 6.3 s on a synthetic table of 63 MB at the limit.
-Past it, it logs `dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves`, serves at once, and builds them in a background task (`api.RunSearchIndexBuild`).
+Past it, a process whose roles include `worker` logs `dispatch: search_items is too large to build the search indexes before serving; building them in the background while this process serves`, serves at once, and builds them in a background task (`api.RunSearchIndexBuild`).
+A process of other roles logs `...; a worker process builds them in the background while this process serves` and serves at once, and a process whose roles include `worker`, where the deployment runs one, builds them.
 A read or a build that fails before serving leaves them to that task too, logged at ERROR, rather than stop the boot.
-A try that finds meaning graph builds running (`store.ErrMeaningGraphBuildsRunning`, below) leaves them to that task at once, logged at INFO as `dispatch: meaning graph builds are running; building the search indexes in the background`, since a graph build can run for hours.
-Under `DISPATCH_MIGRATE_STEP=on` a serving process builds none before it is ready: `envoy-dispatch migrate` makes the same reads and the same build after its release passes, logging `dispatch: built the search indexes in the migrate step` or, past the limit, `dispatch: search_items is too large to build the search indexes in the migrate step; the serving processes build them in the background once they are ready`, and never fails for them, and a step-on process that finds any index missing or not valid once its readiness opens logs `dispatch: the search indexes are missing; this process builds them in the background now that it is ready` and starts that task, whatever the table's size.
-There, a try that finds meaning graph builds running logs `dispatch: meaning graph builds are running; the serving processes build the search indexes in the background once they are ready`.
+A try that finds meaning graph builds running (`store.ErrMeaningGraphBuildsRunning`, below) leaves them to that task at once, logged at INFO as `dispatch: meaning graph builds are running; building the search indexes in the background`, or, in a process of other roles, `...; a worker process builds the search indexes in the background once they end`, since a graph build can run for hours.
+Under `DISPATCH_MIGRATE_STEP=on` a serving process builds none before it is ready.
+`envoy-dispatch migrate` makes the same reads and the same build after its release passes, logging `dispatch: built the search indexes in the migrate step` or, past the limit, `dispatch: search_items is too large to build the search indexes in the migrate step; the worker processes build them in the background once they are ready`.
+A try there that finds meaning graph builds running logs `dispatch: meaning graph builds are running; the worker processes build the search indexes in the background once they are ready`.
+A failed build is logged and does not fail `migrate`.
+Once its readiness opens, a step-on process whose roles include `worker` checks the indexes and starts that task if any is missing or not valid, whatever the table's size, logging `dispatch: the search indexes are missing; this process builds them in the background now that it is ready`.
 
 `store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
 There it first tries a session-level advisory lock of its own, `store.SearchIndexLockKey` (`SRCHIDXB`), and builds nothing where another session holds it.
@@ -764,19 +771,19 @@ Each batch first holds the items it writes `FOR SHARE` in a statement of its own
 Counting in the statement that takes the lock would keep the old text's counts: PostgreSQL re-checks a row it waited on at its newest version but keeps what a function of the row already computed (`TestBM25CountsFillCountsTheTextAWriterCommittedWhileItWaited`).
 A fill already finished costs one read of its record, takes no lease and writes no line.
 The fingerprint covers the configuration's and the parser's names, the ordered dictionary mappings with their options and templates, PostgreSQL's major version, pg_textsearch's version, and the database's `LC_CTYPE` and collation version.
-At each boot, before it reads whether the fill is done, the server reopens a finished fill from the first key when the smallest or the largest stored stamp differs from the current fingerprint (`ReopenStaleBM25CountsFill`, two reads of the stamp index's ends), so the fill repairs counts a fingerprint change left stale; until it does, the read scores those items from their text.
-A fill still running when the fingerprint changes is not reopened: the rows before its cursor keep the old stamp until the first boot after it finishes, which reopens it, and are scored from their text until then.
+At each boot of a process that runs the BM25 counts fill, before it reads whether the fill is done, the process reopens a finished fill from the first key when the smallest or the largest stored stamp differs from the current fingerprint (`ReopenStaleBM25CountsFill`, two reads of the stamp index's ends), so the fill repairs counts a fingerprint change left stale; until it does, the read scores those items from their text.
+A fill still running when the fingerprint changes is not reopened: the rows before its cursor keep the old stamp until the first boot of such a process after it finishes, which reopens it, and are scored from their text until then.
 
 **The bm25 indexes' configuration.**
 The index builder resolves `search_items_bm25_config()` into a schema-qualified literal for each build of a bm25 index, and only the builder does; the reloption must continue to name the index's metapage configuration.
-After changing the parser, configuration or dictionaries, rebuild the BM25 indexes; the next boot reopens the count fill for the changed fingerprint.
+After changing the parser, configuration or dictionaries, rebuild the BM25 indexes; the next boot of a process that runs the BM25 counts fill reopens it for the changed fingerprint.
 Migration 20261217064910 dropped `search_items_bm25_counts`, the per-chunk vectors of cybermonklabs/legion#9412, which no read took; migration 20261218160046 counts each long text again in the form the read takes.
 
 ## Retired indexes
 
 An index that no statement of a release reads any longer is dropped by a later release, never by a migration.
 The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
-The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and each of its processes drops the index once it serves (`api.RunIndexRetirement`, `store.RetireIndexes`).
+The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and each of its processes whose roles include `worker` drops the index once it serves (`api.RunIndexRetirement`, `store.RetireIndexes`).
 
 The drop runs in the background once the registry has admitted the process and it serves, so it never holds the boot or readiness.
 It is `DROP INDEX CONCURRENTLY IF EXISTS`, run through the migration runner's concurrent-index path (`pgmigrate.Locking.ExecIndexDrop`) on one connection of the shared pool, under the advisory key `store.IndexRetirementLockKey`, so two processes of a roll never drop one index at once.
@@ -805,7 +812,7 @@ The removal writes these lines:
 
 - `dispatch: retired the indexes this release no longer reads`, with the indexes dropped, once the removal is complete; a process that finds nothing retired standing writes nothing.
 
-Migration `0072` still builds `embeddings_cosine` on a new database, and is not edited: `storetest`'s template, `processestest`'s databases and `dispatch-seed` (unless `--no-migrate`) drop the retired indexes after their migrations, as a server does once it serves.
+Migration `0072` still builds `embeddings_cosine` on a new database, and is not edited: `storetest`'s template, `processestest`'s databases and `dispatch-seed` (unless `--no-migrate`) drop the retired indexes after their migrations, as a server process whose roles include `worker` does once it serves.
 
 **`embeddings_cosine` is retired.**
 It is the HNSW graph of the vectors of every kind in `embeddings`, which migration `0072` builds.
@@ -824,7 +831,7 @@ The release that drops it deploys in this order:
 
 A rollback onto the release before this one needs nothing: that release neither reads nor builds the graph.
 A rollback onto a build before that release needs the graph back first, since that build's search at a past time walks it and, without it, reads and sorts every comment and document vector:
-first replace every process of this release with the release before it, since a process of this release drops the graph again;
+first replace every process of this release with the release before it, since a process of this release whose roles include `worker` drops the graph again;
 then drop whatever graph of that name stands and build it again concurrently, neither of which holds off a read or a write;
 then start the earlier build only once the catalog reads the graph valid, ready and live (`pg_index`).
 The drop comes first whatever stands: a graph this release has not dropped yet has had no index cleanup since 2026-12-13, so an HNSW walk over it fails, and a drop or build cut short leaves it not valid, which `create index … if not exists` would leave as it is.

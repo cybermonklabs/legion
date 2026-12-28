@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -832,16 +833,29 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			sets, len(counts), slices.Collect(maps.Values(counts)), sets-1)
 	}
 
-	over := func(path string, query url.Values) func(*testing.T) displaymodel.SearchResponse {
-		return func(t *testing.T) displaymodel.SearchResponse {
+	type searchServer struct {
+		handler    http.Handler
+		deps       Deps
+		statements *backendStatements
+	}
+	const searchServerLimit = 4
+	servers := []searchServer{{handler, deps, statements}}
+	for len(servers) < min(searchServerLimit, runtime.GOMAXPROCS(0)) {
+		recorded := &backendStatements{}
+		handler, _, deps := newTestServer(t, testServerOptions{store: database, embedder: embedder, tracer: recorded})
+		servers = append(servers, searchServer{handler, deps, recorded})
+	}
+
+	over := func(path string, query url.Values) func(*testing.T, searchServer) displaymodel.SearchResponse {
+		return func(t *testing.T, on searchServer) displaymodel.SearchResponse {
 			t.Helper()
-			return searchResponseOn(t, handler, path, query.Encode())
+			return searchResponseOn(t, on.handler, path, query.Encode())
 		}
 	}
-	direct := func(parameters searchParameters) func(*testing.T) displaymodel.SearchResponse {
-		return func(t *testing.T) displaymodel.SearchResponse {
+	direct := func(parameters searchParameters) func(*testing.T, searchServer) displaymodel.SearchResponse {
+		return func(t *testing.T, on searchServer) displaymodel.SearchResponse {
 			t.Helper()
-			served := directServer(deps)
+			served := directServer(on.deps)
 			response, err := served.runSearch(withHeldViewer(context.Background(), parameters.viewer), directSearchOrigin(), parameters)
 			served.detached.Wait()
 			if err != nil {
@@ -852,7 +866,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 	type searchShape struct {
 		name      string
-		search    func(*testing.T) displaymodel.SearchResponse
+		search    func(*testing.T, searchServer) displaymodel.SearchResponse
 		statement string
 		read      string
 		degraded  bool
@@ -909,11 +923,12 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		)
 	}
 
+	var coveredMu sync.Mutex
 	covered := map[string]bool{}
-	for _, shape := range shapes {
+	run := func(on searchServer, shape searchShape) {
 		t.Run(shape.name, func(t *testing.T) {
-			mark := len(statements.statements())
-			response := shape.search(t)
+			mark := len(on.statements.statements())
+			response := shape.search(t, on)
 			if (response.Degraded != "") != shape.degraded {
 				t.Fatalf("the search answered degraded=%q, want degraded %v: the fixture no longer reaches this shape",
 					response.Degraded, shape.degraded)
@@ -923,7 +938,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			}) {
 				t.Fatalf("the any-word search did not find issue %s: %+v", issue.Key, response.Results)
 			}
-			seen := statements.statements()
+			seen := on.statements.statements()
 			ran := map[string]int{}
 			readAt, countAt := -1, -1
 			for at := mark; at < len(seen); at++ {
@@ -941,7 +956,9 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 				if why := unboundedBecause(seen, at, false, searchBoundSetting, searchClientConnectionCheck); why != "" {
 					t.Errorf("%s, run %d of this search: %s", name, ran[name], why)
 				} else {
+					coveredMu.Lock()
 					covered[name] = true
+					coveredMu.Unlock()
 				}
 				var why string
 				switch {
@@ -959,6 +976,20 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			}
 		})
 	}
+	next := make(chan searchShape, len(shapes))
+	for _, shape := range shapes {
+		next <- shape
+	}
+	close(next)
+	var searching sync.WaitGroup
+	for _, on := range servers {
+		searching.Go(func() {
+			for shape := range next {
+				run(on, shape)
+			}
+		})
+	}
+	searching.Wait()
 	for set := range searchKinds(sets) {
 		for _, field := range set.statements().fields() {
 			if name := texts[field.text]; !covered[name] {

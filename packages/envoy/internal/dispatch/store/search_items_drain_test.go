@@ -67,6 +67,54 @@ func queuedSearchItems(t *testing.T, store *Store) (texts []string) {
 	return texts
 }
 
+// The queue is almost empty most of the time, so a backlog can follow statistics that say one row.
+// A batch then still reads each waiting row a few times at most, and not again for each row it takes.
+func TestABatchReadsABacklogOnceWhenTheQueueWasAnalyzedAlmostEmpty(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := openTestStore(t)
+	const backlog, readsOfEachRow = 2_000, 4
+	const fill = `insert into search_items_queue (kind, item_id) select 'comment', gen_random_uuid()::text from generate_series(1, $1::int)`
+	seedSearchItemsExec(t, database, "no autovacuum of the queue", `alter table search_items_queue set (autovacuum_enabled = false)`)
+	seedSearchItemsExec(t, database, "an earlier backlog", fill, backlog)
+	seedSearchItemsExec(t, database, "its drain", `delete from search_items_queue`)
+	seedSearchItemsExec(t, database, "one row", fill, 1)
+	seedSearchItemsExec(t, database, "the queue's statistics", `vacuum analyze search_items_queue`)
+	seedSearchItemsExec(t, database, "the backlog", fill, backlog)
+	const oldestBehind = `select id from search_items_queue order by id offset $1 limit 1`
+	var next, left int64
+	if err := database.Pool.QueryRow(ctx, oldestBehind, SearchItemsQueueBatch).Scan(&next); err != nil {
+		t.Fatalf("read the first row behind a batch: %v", err)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	rowsRead := func() (read int64) {
+		t.Helper()
+		if err := tx.QueryRow(ctx, `select coalesce(sum(seq_tup_read + idx_tup_fetch), 0) from pg_stat_xact_user_tables where relname = 'search_items_queue'`).Scan(&read); err != nil {
+			t.Fatalf("read how many rows of the queue the connection has read: %v", err)
+		}
+		return read
+	}
+	before := rowsRead()
+	batch, err := DrainSearchItemsQueueIn(ctx, tx, versions.HeadForm, SearchItemsQueueBatch)
+	if err != nil || batch.Taken != SearchItemsQueueBatch {
+		t.Fatalf("a batch took %d rows (%v), want %d", batch.Taken, err, SearchItemsQueueBatch)
+	}
+	read := rowsRead() - before
+	if read < SearchItemsQueueBatch || read > readsOfEachRow*backlog {
+		t.Errorf("a batch of %d read %d rows of a queue of %d, want at least the batch and at most %d", SearchItemsQueueBatch, read, backlog+1, readsOfEachRow*backlog)
+	}
+	if err := tx.QueryRow(ctx, oldestBehind, 0).Scan(&left); err != nil {
+		t.Fatalf("read the oldest row the batch left: %v", err)
+	}
+	if left != next {
+		t.Errorf("the oldest row left is %d, want %d: a batch takes the oldest rows", left, next)
+	}
+}
+
 // Twelve rows of 60 ms each cannot be written in one statement of 500 ms. A batch of the most rows
 // fails however often it runs, and the drain that begins with such a batch empties the queue.
 func TestTheSearchItemsDrainGoesOnWithFewerRowsAfterTheLimitEndedABatch(t *testing.T) {
