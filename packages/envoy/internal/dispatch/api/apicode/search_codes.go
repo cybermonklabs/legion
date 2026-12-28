@@ -20,6 +20,7 @@ var (
 
 var (
 	SearchCoverageFoldBehind = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
+	SearchCoverageNotFilled  = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable)
 	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
 	SearchBusy               = both("SEARCH_BUSY", http.StatusServiceUnavailable)
 	SearchTimeout            = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)

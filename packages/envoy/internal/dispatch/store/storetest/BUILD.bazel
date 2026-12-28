@@ -8,6 +8,7 @@ go_library(
     srcs = [
         "causes.go",
         "check_rows.go",
+        "clock_coverage.go",
         "clones.go",
         "document_storage.go",
         "elsewhere.go",
