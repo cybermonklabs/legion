@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `dispatch review` on a person's approve route now always sends the review through Cipher's proxy, whatever `NO_PROXY` or `no_proxy` says. Before, Bun applied the bypass list to the proxy the review named. When the list covered Dispatch's host (`*`, the host itself, or a suffix such as `.ts.net`), the review went directly to Dispatch with Cipher's CA as its only trusted root, its TLS handshake failed, and Dispatch did not record the review.
+time: 2026-12-28T12:15:42Z
+custom:
+  Issue: INFRA-9398

@@ -48,7 +48,10 @@ function credential(
 
 interface Sent {
   readonly url: string;
-  readonly init: RequestInit & { readonly proxy?: string; readonly tls?: { readonly ca?: string } };
+  readonly init: RequestInit & {
+    readonly proxy?: { readonly url: string; readonly respectNoProxy?: boolean };
+    readonly tls?: { readonly ca?: string };
+  };
 }
 
 function recordingFetch(status: number, body: unknown): typeof fetch & { readonly sent: Sent[] } {
@@ -74,7 +77,8 @@ test("a person's review uses the proxy password in the proxy URL and the placeho
   const [sent] = fetchImpl.sent;
   expect(sent?.url).toBe("https://dispatch.example/api/v1/artifacts/artifact-1/versions/3/reviews");
   expect(sent?.init.method).toBe("POST");
-  const proxy = new URL(sent?.init.proxy ?? "");
+  expect(sent?.init.proxy?.respectNoProxy).toBe(false);
+  const proxy = new URL(sent?.init.proxy?.url ?? "");
   expect(`${proxy.protocol}//${proxy.host}`).toBe("http://proxy.example:3128");
   expect(proxy.username).toBe("agent");
   expect(proxy.password).toBe(PROXY_PASSWORD);
@@ -94,7 +98,7 @@ test("a legacy approve route uses the placeholder for both the proxy password an
   );
   await client.reviewArtifact("artifact-1", 3, { state: "approved" });
   const [sent] = fetchImpl.sent;
-  expect(new URL(sent?.init.proxy ?? "").password).toBe(PLACEHOLDER);
+  expect(new URL(sent?.init.proxy?.url ?? "").password).toBe(PLACEHOLDER);
   expect(new Headers(sent?.init.headers).get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
 });
 
@@ -174,7 +178,8 @@ test("a review through the proxy is a keyed write: one Idempotency-Key, asked ag
   expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
   expect(keys[1]).toBe(keys[0]);
   for (const sent of fetchImpl.sent) {
-    expect(new URL(sent.init.proxy ?? "").host).toBe("proxy.example:3128");
+    expect(new URL(sent.init.proxy?.url ?? "").host).toBe("proxy.example:3128");
+    expect(sent.init.proxy?.respectNoProxy).toBe(false);
     expect(sent.init.tls?.ca).toBe(AUTHORITY);
     expect(new Headers(sent.init.headers).get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
     expect(new Headers(sent.init.headers).get("DPoP")).toBeNull();
