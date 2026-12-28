@@ -722,6 +722,7 @@ func TestAPageRefusedALegionViewIsAnsweredOnceItsReaderIsLetInAgain(t *testing.T
 			rig, caller := world.rig, model.BrowserActor(person)
 			makeProjectPrivateTo(t, rig.database, rig.deps.Events, "HIDE", "alice")
 			seedMember(t, rig.database, rig.deps, person, "full", "HIDE")
+			world.subscribe(t, model.BrowserActor("alice"), row.view(world))
 			page := world.subscribe(t, caller, row.view(world))
 			held := page.snapshot(t, legionIssueSub)
 			rig.waitFor(t, 0, "the listener's first connection", listenerConnected)
