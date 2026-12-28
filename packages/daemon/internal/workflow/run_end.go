@@ -103,7 +103,6 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 	for {
 		var own []string
 		for _, key := range slices.Concat(record.IssuesWritten(ctx), runs.named(), runs.handedOffIssues()) {
-			// The pull request source wrote the issue's mirror, and Dispatch owns its advancement.
 			if key != runs.taskPullObservation && !settled[key] && !slices.Contains(own, key) {
 				own = append(own, key)
 			}
