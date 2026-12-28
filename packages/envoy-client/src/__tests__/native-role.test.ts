@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RoleMailCopy } from "@legion/contracts/envoy-native";
+import { KNOWN } from "../../test/native/envelope-text";
 import type { CopyReading } from "../native/hand-over";
 import type { RoleWord } from "../native/host";
 import { newRole, type RoleEvent, type RoleRequest, step } from "../native/role";
@@ -27,7 +28,7 @@ class Rig {
   #at: number | undefined;
   #seen: string[] = [];
 
-  constructor(read: (mail: RoleMailCopy) => CopyReading = () => "known") {
+  constructor(read: (mail: RoleMailCopy) => CopyReading = () => KNOWN) {
     this.role = newRole({
       name: { project: "ACME", role: "reviewer" },
       me: { session: "s1", process: "p1" },
@@ -212,7 +213,7 @@ describe("a role from its claim to a receipt", () => {
   test("R9 and R10: a newer message is told once, and a broken one is refused with its reason", () => {
     const reason = { kind: "malformed" };
     const rig = new Rig(({ seq }) =>
-      seq === 1n ? "newer" : seq === 2n ? { never: reason } : "known"
+      seq === 1n ? "newer" : seq === 2n ? { never: reason } : KNOWN
     );
     rig.start().answer("claim", HELD);
     rig.since();
@@ -574,7 +575,7 @@ describe("a role that the host lets go", () => {
   });
 
   test("E3: nothing is given again while the release has no answer, and an open read counts no more", () => {
-    const rig = new Rig(({ seq }) => (seq === 4n ? { never: { kind: "malformed" } } : "known"));
+    const rig = new Rig(({ seq }) => (seq === 4n ? { never: { kind: "malformed" } } : KNOWN));
     rig.holds(1, 2).on({ kind: "push", epoch: 7n }).word("m1", "handled").since();
     letGo(rig)
       .word("m2", "not-now")

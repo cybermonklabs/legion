@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { RoleMailCopy } from "@legion/contracts/envoy-native";
+import { KNOWN } from "../../test/native/envelope-text";
 import {
   cut,
   ended,
@@ -133,7 +134,7 @@ class World {
       { result: "page", next: end, more: read.more, gap_at: read.gap, copies: read.copies },
       (mail) => {
         const { reads } = this.#stored(mail.copy);
-        return reads === "broken" ? NEVER : reads;
+        return reads === "broken" ? NEVER : reads === "known" ? KNOWN : reads;
       }
     );
     this.#state = taken.state;

@@ -1,3 +1,4 @@
+import type { Envelope } from "@legion/contracts";
 import type { RoleCatchupAnswer, RoleMailCopy } from "@legion/contracts/envoy-native";
 import type { RefusalReason, RoleItem, RoleWord } from "./host";
 
@@ -6,7 +7,10 @@ export const PUT_OFF_MS = 5_000;
 
 type RoleMailPage = Extract<RoleCatchupAnswer, { readonly result: "page" }>;
 
-export type CopyReading = "known" | "newer" | { readonly never: RefusalReason };
+export type CopyReading =
+  | { readonly known: Envelope }
+  | { readonly never: RefusalReason }
+  | "newer";
 
 export type Ending = { readonly copy: string; readonly seq: bigint } & (
   | { readonly kind: "receipt" }
@@ -145,10 +149,11 @@ export function takePage(
   for (const mail of page.copies) {
     if (inWork.has(mail.copy)) continue;
     const reading = read(mail);
-    if (reading === "known") put(row, mail, state.paused);
-    else if (reading !== "newer") {
-      refusals.push({ kind: "refuse", copy: mail.copy, seq: mail.seq, reason: reading.never });
-    } else if (!state.toldNewer.has(mail.copy)) newer.push(mail);
+    if (reading === "newer") {
+      if (!state.toldNewer.has(mail.copy)) newer.push(mail);
+    } else if ("known" in reading) {
+      put(row, { kind: "copy", mail, envelope: reading.known }, state.paused);
+    } else refusals.push({ kind: "refuse", copy: mail.copy, seq: mail.seq, reason: reading.never });
   }
   putGap(row, page.gap_at, state.savedGap);
   return {
@@ -166,8 +171,8 @@ export function takePage(
   };
 }
 
-function put(row: Entry[], mail: RoleMailCopy, paused: boolean): void {
-  const item: RoleItem = { kind: "copy", mail };
+function put(row: Entry[], item: Extract<RoleItem, { kind: "copy" }>, paused: boolean): void {
+  const { mail } = item;
   const at = row.findIndex(
     (entry) => entry.item.kind === "copy" && entry.item.mail.seq >= mail.seq
   );

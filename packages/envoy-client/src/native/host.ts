@@ -1,9 +1,10 @@
+import type { Envelope } from "@legion/contracts";
 import type { RoleMailCopy, RoleRefuseRequest } from "@legion/contracts/envoy-native";
 
 export type RefusalReason = RoleRefuseRequest["reason"];
 
 export type RoleItem =
-  | { readonly kind: "copy"; readonly mail: RoleMailCopy }
+  | { readonly kind: "copy"; readonly mail: RoleMailCopy; readonly envelope: Envelope }
   | { readonly kind: "gap"; readonly at: number };
 
 export type RoleWord = "handled" | "handled-before" | "not-now" | { readonly never: RefusalReason };

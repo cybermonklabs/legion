@@ -18,8 +18,7 @@ export function readRoleCopy({ role, project }: RoleName, mail: RoleMailCopy): C
     return { never: { kind: read.refused.reason, case: read.refused.case } };
   }
   try {
-    decodeEnvelope(mail.body);
-    return "known";
+    return { known: decodeEnvelope(mail.body) };
   } catch (error) {
     if (error instanceof UnsupportedEnvelopeFormatError) return "newer";
     return { never: { kind: "unreadable" } };

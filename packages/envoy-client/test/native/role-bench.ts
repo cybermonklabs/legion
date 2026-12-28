@@ -1,4 +1,3 @@
-import { decodeEnvelope } from "@legion/contracts";
 import type { CanonicalScope } from "@legion/contracts/envoy-native";
 import type { RoleHost, RoleWord } from "../../src/native/host";
 import { openRoleMail } from "../../src/native/role-links";
@@ -166,7 +165,7 @@ export class Bench {
     return {
       give: ({ role, item, answer }) => {
         const isGap = item.kind === "gap";
-        const what = isGap ? `gap ${item.at}` : decodeEnvelope(item.mail.body).payload_summary;
+        const what = isGap ? `gap ${item.at}` : item.envelope.payload_summary;
         this.said.push(!isGap && item.mail.repeat ? `${what}, maybe again` : what);
         const known = this.record.get(what);
         const word =

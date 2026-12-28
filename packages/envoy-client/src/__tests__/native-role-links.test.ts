@@ -156,7 +156,7 @@ authorization { users: [
     };
     const host: RoleHost = {
       give: ({ item, answer }) => {
-        said.push(item.kind === "copy" ? decodeEnvelope(item.mail.body).payload_summary : "gap");
+        said.push(item.kind === "copy" ? item.envelope.payload_summary : "gap");
         answer("handled");
       },
       tell: (role, { kind }) => said.push(`${role.role} ${kind}`),

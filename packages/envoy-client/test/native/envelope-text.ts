@@ -1,3 +1,5 @@
+import { decodeEnvelope } from "@legion/contracts";
+
 export function envelopeText(summary: string, source = "agent"): string {
   return JSON.stringify({
     event_id: summary,
@@ -11,3 +13,5 @@ export function envelopeText(summary: string, source = "agent"): string {
     sender: { session_id: "ses_a" },
   });
 }
+
+export const KNOWN = { known: decodeEnvelope(envelopeText("a message")) };

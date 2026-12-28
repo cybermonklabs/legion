@@ -1,5 +1,10 @@
-import { expect, test } from "bun:test";
-import type { RoleMailCopy } from "@legion/contracts/envoy-native";
+import { describe, expect, test } from "bun:test";
+import {
+  decodeRoleCatchupAnswer,
+  encodeRoleCatchupAnswer,
+  type RoleMailCopy,
+} from "@legion/contracts/envoy-native";
+import blankFields from "../../../contracts/fixtures/envelope-blank-fields.json";
 import envelopes from "../../../contracts/fixtures/envoy-native/envelope.json";
 import { readRoleCopy } from "../native/read-copy";
 
@@ -31,16 +36,66 @@ const ENVELOPE = {
 };
 
 test("an envelope is known, also from Dispatch by the role service", () => {
-  expect(readRoleCopy(REVIEWER, copy({}))).toBe("known");
+  expect<unknown>(readRoleCopy(REVIEWER, copy({}))).toEqual({ known: { ...ENVELOPE, format: 1 } });
 });
 
-test("each shared row is read as the Go library reads it", () => {
-  const words = { supported: "known", unsupported: "newer" } as const;
-  for (const { name, body, status } of envelopes.formats) {
-    const read = readRoleCopy(REVIEWER, copy({ body }));
-    const word =
-      status in words ? words[status as keyof typeof words] : { never: { kind: "unreadable" } };
-    expect([name, read]).toEqual([name, word]);
+type Row = (typeof envelopes.formats)[number];
+
+function bodyOf(row: Row): string {
+  let body = row.body ?? "";
+  if (row.with !== undefined) {
+    const members = new Map<string, string>(envelopes.sender_base as [string, string][]);
+    for (const [key, value] of Object.entries(row.with)) members.set(key, value);
+    body = `{${[...members].map(([key, value]) => `"${key}":${value}`).join(",")}}`;
+  }
+  const { nest, zeros, splice } = row;
+  if (nest) body = body.replace(nest.at, "[".repeat(nest.depth) + "]".repeat(nest.depth));
+  if (zeros) body = body.replace(zeros.at, "0".repeat(zeros.count));
+  const units = splice?.units;
+  return units ? body.replace(splice.at, String.fromCharCode(...units)) : body;
+}
+
+const isBytes = ({ splice }: Row) => splice !== undefined && splice.units === undefined;
+
+describe("each shared row is read as the Go library reads it", () => {
+  for (const row of envelopes.formats.filter((row) => !isBytes(row))) {
+    test(row.name, () => {
+      const read = readRoleCopy(REVIEWER, copy({ body: bodyOf(row) }));
+      if (row.status === "unsupported") expect(read).toBe("newer");
+      else if (row.status === "malformed") expect(read).toEqual({ never: { kind: "unreadable" } });
+      else {
+        const { known } = read as { known: Record<string, unknown> };
+        expect(known).toMatchObject({ format: row.format, ...row.reads });
+        for (const key of row.omits ?? []) expect(known).not.toHaveProperty(key);
+      }
+    });
+  }
+
+  for (const { name, set, valid } of blankFields.cases) {
+    test(name, () => {
+      const envelope = { ...blankFields.base, ...set };
+      const read = readRoleCopy(REVIEWER, copy({ body: JSON.stringify(envelope) }));
+      expect<unknown>(read).toEqual(
+        valid ? { known: { ...envelope, format: 1 } } : { never: { kind: "unreadable" } }
+      );
+    });
+  }
+
+  for (const row of envelopes.formats.filter(isBytes)) {
+    test(`${row.name}: the page that carries it is not read`, () => {
+      const { at = "", bytes = [] } = row.splice ?? {};
+      const page = encodeRoleCatchupAnswer({
+        result: "page",
+        next: 1n,
+        more: false,
+        gap_at: null,
+        copies: [copy({ body: bodyOf(row) })],
+      });
+      const [before = "", after = ""] = page.split(at);
+      const text = new TextEncoder();
+      const whole = Uint8Array.from([...text.encode(before), ...bytes, ...text.encode(after)]);
+      expect(() => decodeRoleCatchupAnswer(whole)).toThrow("UTF-8");
+    });
   }
 });
 

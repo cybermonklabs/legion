@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { RoleMailCopy } from "@legion/contracts/envoy-native";
+import { KNOWN } from "../../test/native/envelope-text";
 import {
   type CopyReading,
   cut,
@@ -109,7 +110,7 @@ class Row {
         gap_at: this.gapAt,
         copies: read.copies,
       },
-      (mail) => this.#reading.get(mail.copy) ?? "known"
+      (mail) => this.#reading.get(mail.copy) ?? KNOWN
     );
     this.state = taken.state;
     this.newer.push(...taken.newer.map((mail) => mail.copy));
