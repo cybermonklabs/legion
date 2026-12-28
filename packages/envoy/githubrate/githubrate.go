@@ -450,7 +450,8 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 				*sample = WindowSample{Installation: held.installation, Resource: call.Resource, Used: answer.Used, Taken: true}
 			}
 			after, has := c.liveAtLocked(key, answer.Reset, now)
-			rose = has && (!had || after > before)
+			_, _, _ = before, had, after
+			rose = has
 		}
 	case app != "":
 		call.Installation = app
