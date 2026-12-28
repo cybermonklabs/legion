@@ -78,11 +78,9 @@ func TestOlderCheckSettlementCannotConsumeParentVerificationRepair(t *testing.T)
 	if err != nil || len(marks) == 0 {
 		t.Fatalf("read the previous release's marks: %v, err = %v", marks, err)
 	}
-	rig.underLease(t, rig.settler, func(ctx context.Context) {
-		if _, err := rig.settler.publish(ctx, rig.issue, marks, failures, liveDraft); err != nil {
-			t.Fatalf("publish the previous release's settlement: %v", err)
-		}
-	})
+	if _, err := rig.settler.publish(ctx, rig.issue, marks, failures, liveDraft); err != nil {
+		t.Fatalf("publish the previous release's settlement: %v", err)
+	}
 	assertPublished("after the previous release publishes", 2, "no", "fail")
 	serial, oldOwed, stillOwed := readPublication(0)
 	if serial <= before || oldOwed != nil || stillOwed == nil || *stillOwed != *parentOwed {

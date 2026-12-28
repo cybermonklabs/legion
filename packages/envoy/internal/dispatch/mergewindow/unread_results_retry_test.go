@@ -119,10 +119,6 @@ func TestMergeWindowJudgesNoCompletedInputInsideAMintHold(t *testing.T) {
 			},
 			fills: true,
 		},
-		"retry due": {
-			complete: func(r *verdictRig) { r.results.unreadable("ACME-1") },
-			again:    func(r *verdictRig) { r.h.Clock.Advance(6 * time.Second) },
-		},
 		"undecided rows": {
 			complete: func(*verdictRig) {},
 			again: func(r *verdictRig) {

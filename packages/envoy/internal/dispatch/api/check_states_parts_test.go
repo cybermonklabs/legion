@@ -12,7 +12,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/duty/dutytest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -436,18 +435,6 @@ func TestARowRefusedForGoodInALaterPartLeavesThePartsBeforeItPublished(t *testin
 	}
 }
 
-type unreadHeadCI struct {
-	cievents.Reader
-	sha string
-}
-
-func (r unreadHeadCI) Read(ctx context.Context, repo, sha string) (cievents.Head, error) {
-	if sha == r.sha {
-		return cievents.Head{}, errors.New("the CI record's tables do not answer")
-	}
-	return r.Reader.Read(ctx, repo, sha)
-}
-
 func TestASettleInPartsKeepsTheStatesOfAHeadWhoseCIReadFailed(t *testing.T) {
 	t.Parallel()
 	const heads, checks, readRerun, unread = 4, 20, 2, 3
@@ -483,7 +470,7 @@ func TestASettleInPartsKeepsTheStatesOfAHeadWhoseCIReadFailed(t *testing.T) {
 	changed = append(changed, stateWant{"c1", partsHead(readRerun), "no", "fail"})
 
 	evidence := rig.settler.evidence
-	rig.settler.evidence = unreadHeadCI{Reader: evidence, sha: partsHead(unread)}
+	rig.settler.evidence = unreadCI{Reader: evidence, head: partsHead(unread)}
 	marks, after := markIDs(marksHeld(t, rig.database, rig.issue)), lastEventID(t, rig.database)
 	parts := 0
 	rig.settler.hooks.afterPart = func(string) {
