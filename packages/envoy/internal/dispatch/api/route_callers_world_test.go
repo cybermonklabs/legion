@@ -254,7 +254,6 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 	drive.seedReportReads(t)
 	seedAsksAtOdds(t, drive.rig.handler, raw, driveProject)
 	awaitSettledDocuments(t, raw)
-	fillCoverageCounts(t, raw)
 	drainSearchItems(t, t.Context(), raw)
 	var definition string
 	if err := raw.Pool.QueryRow(context.Background(), `

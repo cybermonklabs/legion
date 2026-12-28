@@ -33,21 +33,13 @@ The test wrapper then puts the declared runfiles first on `PATH`.
 An external test can inherit the caller's `PATH`, since Bazel does not reuse its result.
 In a developer run, the launcher removes directories of mise shims because the shims would read the caller's configuration from the sandbox and refuse it.
 
-Go package builds run the standard vet analyzers through rules_go's `nogo` validation; non-race builds also apply Envoy's code rules to the Envoy module.
+Go package builds run the standard vet analyzers through rules_go's `nogo` validation.
 The daemon's PostgreSQL gate census and its tree-barrier census also run as per-package `nogo` analyzers (`pggatewalk`, `barriercensus`).
 `//packages/daemon/internal/platform/pg:pg_gate_walk_test` runs its PostgreSQL assertions and checks a receipt that depends on those package validations; `//packages/daemon/internal/daemon/barriercensus:barriercensus_test` checks the barrier census's receipt.
 Each receipt names its analyzer and the packages whose validations it requires (`bazel/go/nogo_receipt.bzl`).
 An uncached test run does not recompile Go packages to read their type information.
-The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:code_rules_vet`, fail on findings from the package builds for their platform and build tags.
-`//packages/envoy:code_rules_vet_tag_sets` checks that the configured tag sets cover the Linux builds reported by `bazel/go/go_build_tags.py`.
-On shared development boxes, use the [Envoy development recipe](../../packages/envoy/README.md#development) for a direct code-rule vet that reuses Go's build cache without hiding changes in build-excluded files.
-Each Bazel package that holds Go files or a `go_sleeps.txt` has a small `:go_sleep_test` target (`packages/envoy/internal/lint/testsleep/defs.bzl`).
-It checks the package's test files, regardless of build tags or module, against the allowed sleeps in `go_sleeps.txt` beside `BUILD.bazel`.
-After removing a listed sleep, run `sleeplist prune -root <checkout>` (`packages/envoy/internal/lint/testsleep/sleeplist`) and commit the updated lists.
-`//packages/envoy/internal/lint/testsleep:testsleep_test` checks the lists (`//:go_sleeps_tree`) and `seed.txt` against the change base and reports the counts for each category at the base and the head.
-To compare locally, pass `--repo_env=LEGION_BASE_SHA=<commit>`; pull-request CI passes the merge base.
-To inspect the base's files, use `bash bazel/change-base.sh <checkout> <commit> <out> <path>...`.
-Without a base, the test checks against the seed alone unless the configuration requires a base.
+The supplemental vet tests, such as `//packages/envoy:go_vet_linux` and `//packages/envoy:go_vet_darwin`, fail on findings from the package builds for their platform and build tags.
+`//packages/envoy:go_vet_linux_tag_sets` checks that the configured tag sets cover the Linux builds reported by `bazel/go/go_build_tags.py`.
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports.
 The target `//:gazelle_test` fails on drift; `bazel/test-inventory.sh` checks test source coverage.
@@ -75,7 +67,9 @@ For a Bun or shell test that invokes the host Go tool, use `go_srcs` (`bazel/go/
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that reads the source files of a package of another module names its import path in `external_importpaths` of a `go_srcs` whose deps build with it, and finds the files through `$(rlocationpaths)` in its `env`, so it reads no module cache.
 A test that invokes the host `go` and inherits CI's `GOCACHE` needs `no-sandbox` when that cache is outside the sandbox's writable directories.
-A test that needs a build of this repository's Go code that no `go_binary` gives (one with files edited, say) takes it as data from a build action, not by running `go` itself: build it once in an action from a `go_source_tree` (`bazel/go/srcs.bzl`) with the declared SDK and `@go_module_proxy`, as `dispatch_next_release_build` (`packages/envoy/scripts/defs.bzl`) builds release N+1 for `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`.
+A test that needs a build of this repository's Go code that no `go_binary` gives (one with files edited, say) takes it as data from the build graph, not by running `go` itself.
+Where the change leaves what importers of the package compile against as it was (another content of an embedded file, a statement added on an existing line of a function the compiler does not inline), link the program again with that one package changed: `link_variant` (`bazel/go/variant.bzl`), as `dispatch_next_release_build` (`packages/envoy/cmd/dispatch/server_variants.bzl`) makes release N+1 for `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`.
+A `go build` in an action of its own compiles the whole module from nothing at each change of any of it, minutes of a 4-CPU runner.
 `//packages/daemon/cmd/legion:legion_test` takes its standalone commands and compiled Git stand-ins as `go_binary` runfiles, so the test runs no `go build`.
 For a direct `go test` of a case that starts one of these programs, set the matching `LEGION_TEST_FIXTURE_*` variable from the rule's `env` to the absolute path of the built executable.
 The worker image carries Bazel:
@@ -140,6 +134,8 @@ bazel test --test_output=all --test_arg=--case=TestEveryGitHubCallerCountsUnderI
 
 The checker lists the built binary without running the cases, verifies the partition, and fails if no shard lists that name.
 Use the reported one-based number: shard 1 is `dispatch_test`; shard N is `dispatch_test_shard_N` for N greater than 1.
+A shard lists every case its partition holds, including the cases its wrapper then skips with `-test.skip`, so the checker can name a shard that does not run the case.
+Where a `go_test_part` takes those cases, run them under that part instead: `sandbox_test` and its shards skip the cases that `sandbox_postgres_test` runs.
 
 Remove stale rows when deleting statically enumerated cases.
 The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.

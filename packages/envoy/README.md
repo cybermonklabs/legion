@@ -91,35 +91,20 @@ go test -timeout 20m ./...
 go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
-go run ./cmd/dispatch-modules lint
-bash scripts/code-rules-vet.sh
+bazel test //packages/envoy/checks/subject-order:subject_order_test
 ```
 
-Bazel's `dispatchboundary` Go analyzer checks Dispatch's imports of Envoy internals and raw bus handles when it compiles each package.
-`go run ./cmd/dispatch-modules lint` checks the separate module-order rules.
-It fills a temporary configuration from the module notes and `cmd/dispatch-modules/baseline.txt`, then runs the pinned golangci-lint release.
-Pass `--exact` after changing inputs that can affect the output of `write`.
+`checks/subject-order/depguard.yml` holds the order of Dispatch's subjects, the wire families' imports, lib's, and the independent evaluation's, which golangci-lint's depguard checks over every tree of Dispatch's code, generated files included.
+CI runs it as `//packages/envoy/checks/subject-order:subject_order_test`, with golangci-lint at the version `.github/ci-tools.yaml` pins.
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing/gos-package-deadline.md` at the
 repository root).
 
-Plain `go vet ./...` runs none of the code rules under `internal/lint`.
-`bash scripts/code-rules-vet.sh` uses the caller's Go caches: Go's vet key includes the analyzer binary's content, and the script adds the content of files the build leaves out because some analyzers read them too.
-The script needs `jq`, `shasum` and Python 3.
-It does not accept `-overlay` in `GOFLAGS` because the checkout can differ from the files that Go reads through an overlay.
-Bazel's Bun dependency install also keeps the caller's `BUN_INSTALL_CACHE_DIR` when set and uses its private cache when unset.
-Bazel runs the same analyzers beside each non-race compile of a package in this module (`//bazel/go:nogo`).
+Bazel runs `go vet`'s passes beside each compile of a package in this module (`//bazel/go:nogo`).
 The package's result includes its declared files even if the build leaves them out.
-`//packages/envoy:code_rules_vet` fails on findings under the Linux tag sets, and `//packages/envoy:code_rules_vet_tag_sets` checks those sets against the source build constraints.
-
-The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file of the repository, whatever Go module holds it, by its syntax.
-A Bazel package whose Go tests keep a real-clock sleep lists it in its own `go_sleeps.txt` beside its BUILD file, one line for each file and category, `<path> <count> <category> <reason>`, with the path relative to that directory.
-Each Bazel package that holds a Go file, in its own directory or in a subdirectory with no BUILD file, or a list, has a Bazel test `:go_sleep_test` that judges the package's files against its list, and `//packages/envoy/internal/lint/testsleep:testsleep_test` judges every list and `seed.txt` by their form and against those at the change's base.
-A sleep that stays is a line with its reason.
-A change that removes sleeps runs `sleeplist prune -root <checkout>`, which lowers or deletes the lines of the files that lost them, and deletes a list left with no line, and commits the lists it rewrote; no change adds a line or raises a count.
-Run the lists' test with `--repo_env=LEGION_BASE_SHA=<commit>` to compare the lists with that commit's; without a base it judges them against `seed.txt` alone.
-`sleeplist check -root <checkout> [-base <commit>]` makes the same judgments over a whole checkout outside Bazel, and `sleeplist census -root <checkout>` prints the census `seed.txt` is held to.
+`//packages/envoy:go_vet_linux` fails on findings with no build tag and under the Linux tag sets, and `//packages/envoy:go_vet_linux_tag_sets` checks those sets against the source build constraints.
+Bazel's Bun dependency install keeps the caller's `BUN_INSTALL_CACHE_DIR` when set and uses its private cache when unset.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
@@ -523,7 +508,11 @@ A token sees no private project unless it names it, whatever its project scope.
 - **Frames**: the relay acknowledges undelivered each frame of a private project to a session whose registration entry says a broker token registered it that does not name the project, counted in `envoy_private_frames_withheld_total{reason="private_project_not_named"}`, so a topic stored before the project became private, a wildcard among them, and a role claimed then, stop at once (`cmd/listener/private_frames.go`).
   The relay reads the session registry's replicated entry, which every registration and every role claim that lands writes, and which a registration refused for a private project's topic narrows, so the replica that relays a session's consumer holds it whichever replica took its registration; an entry that names projects is a broker token's whatever build wrote it.
   The relay and the send judge a session by the replica's session cache, which the bucket's watcher feeds: a credential another replica writes takes effect on this replica once its cache receives it, and a frame or send judged a moment before that is judged by the credential the cache held.
-  A frame on the session's own agent subject is judged by what its envelope carries: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
+  A frame on the session's own agent subject or on one of its per-session forms is judged by what its envelope carries too: a role forward or a role-marked send by the project its role's claim works for, a forwarded topic by that topic's project, and a Dispatch event by its event's project on any subject; a role message whose role another session now holds is moved to that holder first.
+  Both rules read one scope of a copy (`cmd/listener/copy_scope.go`): its session from the subject it is stored on, and its projects from the subject it was first read on, the stored subject or the `Envoy-Origin-Subject` of a listener's forward or keep where the listener trusts it; the private rule names no project of the session's own agent subject, and does name that of its own Dispatch form and of a trusted origin, so a successor's or a role holder's copy keeps its origin's rule.
+  An edge listener's relay socket reads the form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, or a role subject or kept role lane that names a project, from the `Envoy-Scope-Subject` header the relay writes, judges the copy by the socket's own token, and strips every case of that header before its host.
+  A frame whose `Envoy-Scope-Subject` is named twice or in another case, is empty, names no such subject, equals its `Envoy-Subject` or is one no relay writes beside that subject (`bus.RelayFrameCopy`) is answered `done` and counted in `envoy_edge_github_withheld_total{reason="scope_subject"}`, and a gap it marked is owed to the session's next frame.
+  A frame whose `Envoy-Subject` is itself a per-session form is answered the same way, under `reason="shown_form_subject"`.
   For `child.added`, `child.removed`, and `child.status` events, the listener also checks the project named by `child_key`.
   The edge requires the token to list that project. The shared listener applies its private-project rule to it.
   Both listeners remove issue relationships the session cannot read from delivered `issue.*` events.
@@ -538,6 +527,9 @@ A token sees no private project unless it names it, whatever its project scope.
   Any other such payload is one no read can place.
   A frame the readers cannot place in a project - a repeated, case-variant or `"__proto__"` key, a topic or role mark no read can tell, a Dispatch payload that is no event and no announcement, a project and issue key that disagree, or an event naming neither that is no person's message in the session's own conversation - is acknowledged undelivered under `reason="ambiguous_key"`, `"prototype_key"`, `"frame_unread"` or `"dispatch_project_unread"` while some private project is one the token does not name, and delivered once none is.
   While the list cannot be read, a frame of any project the token does not name, and one the readers cannot place, is given back to the consumer unacknowledged and uncounted, and judged again at its redelivery.
+  A message stored on the broker's lane or the notice lane reaches its session only under its writer's id, judged by its raw header block as stored and before the private rule, on every listener: the relay and the durable path acknowledge every other undelivered, the takeover pass copies none, and an edge relay socket answers a notice of one done, each counted in `envoy_lane_messages_refused_total{reason, path}`, `reason` one of `lane_header_block`, `lane_direct_get` and `lane_message_id`, and `path` one of `relay`, `durable`, `handover` and `socket_notice` (`internal/bus/lane_rule.go`, `cmd/listener/lane_rule.go`).
+  The relay and the durable path read a lane message again by its sequence for that block, and give back one whose read fails to be judged at its redelivery.
+  That failure counts no lane refusal; the durable path counts its NAK as a delivery retry.
 
 - **Unknown scope**: a session entry an earlier build wrote naming no project carries no record of its credential, so it may be a broker token's of no project or a service's, and a known-session record an earlier build wrote names no scope at all.
   The rule holds such a session as one of a private project the token does not name while any such project exists: it is hidden from reads, sends to it are answered `404`, and a frame of a private project, or one the readers cannot place, is given back to its consumer until its next registration rewrites the entry; with no such project it is served as every session was before the rule.

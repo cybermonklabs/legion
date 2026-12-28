@@ -1,6 +1,3 @@
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/bus dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/roles dispatch://INFRA-7347
-//envoyboundary:allow import github.com/sjawhar/envoy/internal/session dispatch://INFRA-7347
 package outbox
 
 import (
@@ -250,7 +247,7 @@ func resolveRoleHolders(ctx context.Context, deps Deps, events []*batchEvent, re
 	}
 	for _, event := range events {
 		for _, dest := range event.destinationsOf {
-			if _, ok := event.delivered[dest.subject]; ok {
+			if event.delivered.has(dest.subject) {
 				continue
 			}
 			if dest.intent != nil {
@@ -532,7 +529,7 @@ func resolveUnpinnedRoleMentions(ctx context.Context, deps Deps, read ...mention
 // wait of its own and is asked first, a live mention being in no settled map at all
 // (mentionHolds.live).
 func roleCopyWaitsForAMention(event *batchEvent, dest destination) bool {
-	if _, reached := event.delivered[dest.subject]; reached {
+	if event.delivered.has(dest.subject) {
 		return false
 	}
 	switch forward := dest.forward; {
@@ -580,7 +577,7 @@ func holdsTheForwardAsARow(ctx context.Context, deps Deps, event *batchEvent, de
 	if forward.keptFor != "" || forward.skip != "" || forward.err != nil || forward.holder == "" {
 		return false
 	}
-	if _, reached := event.delivered[dest.subject]; reached {
+	if event.delivered.has(dest.subject) {
 		return false
 	}
 	if !dest.mentionStates.pastTheUnnamedForwardsBound(forward.holder) {

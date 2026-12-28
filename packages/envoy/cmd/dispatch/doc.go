@@ -40,7 +40,7 @@
 // does not make the server unready.
 //
 // signin and service_tokens report discovery of their respective issuers. Each is false before
-// discovery and null if its issuer is not configured.
+// discovery, and null if its issuer is not configured or the process does not run `api`.
 //
 // The process checks the database and file store in parallel. Each check has its own deadline:
 // store.HealthProbeTimeout or files.HealthTimeout. Both leave time for the three-second
@@ -58,7 +58,8 @@
 // reads it. It is null when db is false.
 //
 // outbox_publisher is true while this process holds the publisher lease and its deadline has not
-// passed. It is false while on standby, after lease loss or when NATS is disabled.
+// passed. It is false while on standby, after lease loss, when NATS is disabled, or where the
+// process does not run `worker`.
 //
 // One process publishes the outbox at a time. A healthy standby can report false without changing
 // readiness.
@@ -79,9 +80,9 @@
 // readiness. A GitHub outage does not stop Dispatch from serving its other work.
 //
 // Dispatch reads the App configuration from the DISPATCH_APP_* settings or app.json.
-// Without an App configuration, github is null. Otherwise it lists webhook_redelivery,
-// architecture_import, delivery_reconcile and ci_reconcile in that order. Each entry has state, at
-// and cause.
+// Without an App configuration, or where the process does not run `worker`, github is null.
+// Otherwise it lists webhook_redelivery, architecture_import, delivery_reconcile and ci_reconcile
+// in that order. Each entry has state, at and cause.
 //
 // state is succeeded for a recorded attempt that sent GitHub requests and noted no failure. It is
 // failed for a recorded failure, no_attempt if the record is empty, unknown before the first
@@ -412,20 +413,22 @@
 //
 // # Connection budget
 //
-// DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES (connection_budget.go) check the
-// deployment's connection ceiling before the process opens any connection. The budget is the most
-// connections that all server processes of the deployment may hold together. The processes value
-// is the most of those processes that hold connections at one time: while a release rolls, the new
+// DISPATCH_CONNECTION_BUDGET and DISPATCH_CONNECTION_PROCESSES (connection_budget.go) check a role
+// entry's connection ceiling before the process opens any connection. The budget is the most
+// connections that the processes of one role entry may hold together. The processes value is the
+// most of those processes that hold connections at one time: while a release rolls, the new
 // replicas, the surge pods and the old pods still in their grace period, and with the migrate step
 // the migrate process beside them.
 //
-// The server multiplies the processes by store.ConnectionsPerProcess, the connections of one
-// process at its ceiling: every pool plus store.ListenerConnections, store.HNSWFreezeConnections
-// and store.HealthRetirementConnections (see the [Operating limits] reference for their values).
-// It refuses to start when the product is above the budget, and names the budget, the processes,
-// the connections of one process, the product and how to fix it. It checks the configured worst
-// case, not the connections open now, because the worst case is what reaches the database's
-// max_connections while a release rolls.
+// The server multiplies the processes by store.ConnectionsFor, the connection demand of this
+// process's roles (DISPATCH_ROLES) at its configured pool sizes: every pool those roles open plus
+// their listener and fixed connections, store.HNSWFreezeConnections and
+// store.HealthRetirementConnections among them (see the [Operating limits] reference for their
+// values). store.ConnectionsPerProcess is that demand for `all` at the default sizes. It refuses to
+// start when the product is above the budget, and names the budget, the processes, the connections
+// of one process, the product and how to fix it. It checks the configured worst case, not the
+// connections open now, because the worst case is what reaches the database's max_connections
+// while a release rolls.
 //
 // At or below the budget it starts and logs one INFO line, msg="dispatch: connection budget", with
 // budget, processes, connections_per_process and connections (the product). The two settings are
@@ -433,9 +436,10 @@
 // names the setting. With neither set, nothing is checked and the server logs
 // msg="dispatch: no connection budget is set" once.
 //
-// Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings and
-// counts the processes from the Deployment's update rule (packages/envoy/infra/docs/gcp-dispatch-inputs.md,
-// "Connection budget"). The dispatch_db_pool_* series (Prometheus metrics, above) show the pools' use.
+// Under envoy-infra's gcp:Dispatch, the component's connectionBudget input sets both settings for
+// each Deployment, counting the processes from that Deployment's replica count and update rule
+// (packages/envoy/infra/docs/gcp-dispatch-inputs.md, "Connection budget"). The dispatch_db_pool_*
+// series (Prometheus metrics, above) show the pools' use.
 //
 // # Default statement timeout
 //
@@ -532,9 +536,8 @@
 //   - 120 s, edgesStatementTimeout: the references' edge read (refs/graph.go, readEdgeRows).
 //   - 110 s, commitStatementTimeout: the embedding queue's commit (embedqueue/queue.go,
 //     commitEmbeddings).
-//   - 70 s, priorityReadStatementTimeout: the full priorities read (api/priority_queries.go):
-//     priorityReadQuery; priorityReadIssuesQuery while the fields fill is incomplete; and
-//     priorityReadWalkQuery while the membership fill is incomplete or at a cut.
+//   - 70 s, priorityReadStatementTimeout: the full priorities read (api/priority_queries.go),
+//     priorityReadQuery.
 //
 // Statements that no Query Insights row names keep a bound of their own as well:
 //
@@ -654,10 +657,9 @@
 //     prioritystore: the priority order's rank allocation. In pushstore: the push waits' lock,
 //     which the sender's comparison and a subscription write take (LockWaits), and the
 //     subscription write's lock on its person's row (lockPerson).
-//   - In store: the search items lock of the worker and the fills (lockSearchItems); the share
-//     lock the BM25 counts fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
-//     lock that the priority_members and issue_resolved boot fills' batches take
-//     (lockPriorityMembers); the snippet cache's publication (lockSnippetCachePublication); a
+//   - In store: the search items lock of the worker and the BM25 counts fill (lockSearchItems); the
+//     share lock that fill's batch takes on the rows it writes (lockBM25CountsFillRows); the
+//     snippet cache's publication (lockSnippetCachePublication); a
 //     pending GitHub link's row, which a completion holds to its commit (lockPendingLink); and a
 //     GitHub GraphQL lane's slot, a session-level lock on the lane's own connection
 //     (Pool.TakeGraphQLSlot).
@@ -700,81 +702,6 @@
 // its kind hold each lock wait past a role default of 200 ms. TestALockWaitKeepsATransactionsOwnBound
 // and TestTheInboxsLockWaitsKeepItsOwnBound hold that a transaction's own bound still ends its lock
 // waits.
-//
-// The code-rule analyzer lockwaits (internal/lint/lockwaits), which //packages/envoy:code_rules_vet
-// runs, holds the server's source to this section. A statement that it reads as taking a lock that
-// waits must reach Postgres through one of the helpers above, which it checks at the calls that
-// carry the lock, or stand on its named list of exemptions (lockwaits.Exemptions) under an entry
-// that names that statement with its reason, such as the reasons this section gives. A new lock
-// that does neither fails the vet, in an exempt function as anywhere else. Each package that holds
-// a helper site (lockwaits.HelperSites) declares, in a test file of its own, a test whose name ends
-// in PastTheRolesDefault; the analyzer judges that in the pass that holds the package's test files,
-// so review holds a helper-site package with no test file of its own to it.
-//
-// The analyzer reads a lock spelled in a literal, in a chain of literals, constants and
-// package-level string variables, in a fmt.Sprintf, or in a chain that concatenates a local that
-// its function declares once and sets only from literals or constants, once for each value the
-// local can take. It also reads a statement whose only work is to call a function of the server's
-// migrations whose body does nothing but take a lock that waits, such as
-// public.priority_members_lock(): the analyzer reads no file but its package's Go files, so it
-// reads those functions from lockwaits.LockFunctions, which
-// TestTheLockFunctionsAreTheLockWaitsAnalyzersList (internal/dispatch/api/lock_wait_functions_test.go)
-// holds to the migrations. It misses these forms:
-//
-//   - A bare lock and a name, with no mode, no table and no semicolon (or after another statement,
-//     with no mode and no table): `lock issues` reads the same as English such as `lock owners`.
-//   - `"lock table " + name` with no mode: it renders as `lock table` and a gap, which reads the same
-//     as internal/pgmigrate's own statement-kind text `lock table`.
-//   - A lock clause held in a variable that the analyzer cannot fold (one set from a call, a
-//     parameter, a range variable, or +=, or passed to fmt.Sprintf), or split across calls such as
-//     strings.Builder or strings.Join rather than concatenation: it renders as a gap or as separate
-//     literals, because its text is known only at run time.
-//   - An advisory or row lock written without select or perform (such as
-//     `values (pg_advisory_xact_lock(…))` or `table t for update`), an owner_lock call whose mode is
-//     not a literal 'exclusive' or 'shared', or a lock in a Go string literal broken by a SQL
-//     comment: the analyzer requires select or perform beside those clauses, matches only literal
-//     owner_lock modes, and does not strip SQL comments from Go strings.
-//   - A lock in a file whose build constraints leave it out of the default build and of every linux
-//     tag set code_rules_vet vets: no compile of the package holds that file.
-//   - A lock-only function in a schema other than public or none, or with a double-quoted name or
-//     a $ in its name: the migration scan reads only unquoted names in schema public or with no
-//     schema.
-//   - A lock-only function whose body is not dollar-quoted (such as a single-quoted body, a begin
-//     atomic body or a return body), or whose language is neither plpgsql nor sql: the scan reads
-//     only a dollar-quoted body in plpgsql or sql.
-//   - A plpgsql or sql lock-only body with anything beside begin, end, table locks, and bare select
-//     or perform calls of waiting advisory locks or known lock functions (such as a declare
-//     section, a trailing return;, control flow, a row lock, or an advisory lock with a from
-//     clause): the body check admits only those statements and cannot prove that a declare or
-//     other statement does no work.
-//   - A lock-only function whose name a later migration defines again with different argument
-//     types (such as lock-only f(int) followed by non-lock-only f(text)): the scan keys functions
-//     by name alone and deletes the name on the later definition.
-//   - A lock-only function renamed or moved with alter function (such as alter function … rename
-//     to): the scan reads only create or create or replace function statements.
-//   - A procedure (create procedure and call): the scan reads only create function and select or
-//     perform.
-//   - A lock-only function whose body calls another lock function defined in a later statement or
-//     migration: the scan reads migrations in one forward pass in version order.
-//   - A lock-only function defined anywhere outside internal/dispatch/store/migrations/*.up.sql, or
-//     dynamically inside a do block: the scan reads only top-level create function statements in
-//     those forward migrations.
-//   - A call to a lock function in any form other than one bare select f(…) or perform f(…) in
-//     schema public or none (such as select * from f(), select f(); select 1, select f(), g(),
-//     select pg_catalog.f(), a quoted name, or a call inside with or do): the scan checks only a
-//     single bare select or perform of an unquoted name in schema public or none.
-//
-// The server's migrations hold one of these forms: priority_members_lock_shared()
-// (20261206010100_priority_members_fields.up.sql) has a lock-only body with control flow
-// (if … else). Only trigger functions call it, directly or through priority_members_trigger_lock,
-// so no statement that the server's Go code sends takes its lock past the helpers. The server's code
-// holds one of these forms: api/going_grant.go's goingTokenCaller takes its token row's lock clause
-// as a parameter (lock, which goingGrantCallerOn sets to for share when a storing call holds the
-// grant, and passes from its token case), so the analyzer does not see that row lock, and no
-// lockwaits.Exemptions entry can name it. It reads its answer (the token's owner, name, scopes,
-// revocation and expiry, in a materialized with) under the role's default, as the exempt row locks
-// do; goingGrantCallerOn's own lock of the grant row, folded from its local, stands in
-// lockwaits.Exemptions. Review, not this analyzer, holds that form and any new one to the rule.
 //
 // # Caller share of database time
 //

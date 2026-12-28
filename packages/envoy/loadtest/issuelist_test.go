@@ -2588,7 +2588,7 @@ func TestTheV2GateJudgesTheMedianOfEachPagesReadsAfterAWarmUp(t *testing.T) {
 set +e
 out=$TEST_WORK/out work=$TEST_WORK dispatch_port=1 run=fixture side=head dispatch_commit=d head_commit=h
 pg_locale=en_US.UTF-8 mix=$TEST_WORK/mix.txt explain_errors=0 LOADTEST_ROOT=$TEST_WORK
-mkdir -p "$out/explain" "$out/explain-not-done" "$work/tmp"
+mkdir -p "$out/explain" "$work/tmp"
 printf '{"person-0":"fixture"}' >"$LOADTEST_ROOT/tokens.json"
 gate_forms=$out/gate.jsonl
 printf '%s\n' '{"form":"v2-priority-all"}' '{"form":"v2-advances-none"}' >"$gate_forms"
@@ -2596,11 +2596,8 @@ row() {
   jq -n -c --arg f "$1" --arg p "$2" '{form: $f, mix_form: ($f | sub("-last$"; "")), page: $p, path: ("/api/v2/issues?f=" + $f),
     identity: "token", encoding: "identity", trees: false, status: 200, error_code: "", bytes: 1, total_s: 0.1, statements: []}'
 }
-for d in explain explain-not-done; do
-  { row v2-priority-all first; row v2-priority-all-last last; row v2-advances-none first; } >"$out/$d/forms.jsonl"
-  : >"$out/$d/plans.jsonl"
-done
-row v2-plain first >>"$out/explain/forms.jsonl"
+{ row v2-priority-all first; row v2-priority-all-last last; row v2-advances-none first; row v2-plain first; } >"$out/explain/forms.jsonl"
+: >"$out/explain/plans.jsonl"
 curl() {
   local agent="" form n elapsed=200 status=200 times
   while (($#)); do
@@ -2618,14 +2615,10 @@ curl() {
 }
 log=$out/explain-dispatch.log
 v2_gate_reads "$out/explain"
-log=$out/explain-not-done-dispatch.log
-v2_gate_reads "$out/explain-not-done"
-printf '%s\n' '{"table":"issue_resolved_fill","done":true,"when":"after the pass"}' >"$out/explain-done-fills.jsonl"
-printf '%s\n' '{"table":"issue_resolved_fill","done":false,"cursor":"c","when":"after the pass"}' >"$out/explain-not-done/fills.jsonl"
 printf '{"profile":"tenfold","issues":1,"open":1,"events":1,"largest_project":"P01","projects":[{"issues":1}],"largest_project_reader":"person-11"}' >"$out/issue-list-corpus.json"
 printf 'version: PostgreSQL 18\n' >"$out/database.txt"
 v2_explain_report
-jq -r '[.priority_gate.reads[] | select(.fills == "done" and .referred)] | length' "$out/explain-v2.json"
+jq -r '[.priority_gate.reads[] | select(.referred)] | length' "$out/explain-v2.json"
 jq -r .priority_gate.verdict "$out/explain-v2.json"
 `
 			scriptPath := filepath.Join(work, "run.sh")
@@ -2643,7 +2636,7 @@ jq -r .priority_gate.verdict "$out/explain-v2.json"
 				t.Fatalf("the gate's verdict %q, want %q:\n%s", verdict, tc.verdict, output)
 			}
 			if referred := lines[len(lines)-2]; referred != tc.referred {
-				t.Fatalf("the gate named %s reads with the fills done apart over 235 ms, want %s:\n%s", referred, tc.referred, output)
+				t.Fatalf("the gate named %s reads apart over 235 ms, want %s:\n%s", referred, tc.referred, output)
 			}
 		})
 	}
