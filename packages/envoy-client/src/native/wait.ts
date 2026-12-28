@@ -22,7 +22,7 @@ export interface Wait {
 export function ask(call: number, now: number, random: () => number, before?: Wait): Wait {
   const tries = (before?.tries ?? 0) + 1;
   const until = now + doubled(REPEAT_FIRST_MS, tries, REPEAT_MAX_MS, random);
-  const named = before?.named && tries === 1 ? { named: before.named } : {};
+  const named = before?.named && before.call === undefined ? { named: before.named } : {};
   return { call, since: before?.since ?? now, tries, until, ...named };
 }
 
@@ -37,7 +37,7 @@ export function pause(ms: number, now: number, random: () => number, before: Wai
  *  and not of these, so it stays. */
 export function recall(wait: Wait, now: number): Wait {
   const { call, ...rest } = wait;
-  return call === undefined ? wait : { ...rest, until: now };
+  return call === undefined ? wait : { ...rest, tries: 0, until: now };
 }
 
 export function isDue(wait: Wait, now: number): boolean {

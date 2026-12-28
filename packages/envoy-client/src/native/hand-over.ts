@@ -140,6 +140,11 @@ export function startRead(state: HandOver): { readonly state: HandOver; readonly
   };
 }
 
+/** The open read goes again. The request that goes now covers what came before it. */
+export function repeatRead(state: HandOver): HandOver {
+  return { ...state, endedInRead: NONE, asked: false };
+}
+
 /** Takes the answer of the open read. `refusals` go out now, and `newer` are told to the host. */
 export function takePage(
   state: HandOver,

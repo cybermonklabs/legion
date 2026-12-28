@@ -25,6 +25,7 @@ import {
   newHandOver,
   pushed,
   readWanted,
+  repeatRead,
   startRead,
   takeAnswer,
   takePage,
@@ -56,7 +57,7 @@ import {
 import { ask, isDue, pause, recall, type Wait } from "./wait";
 
 /** How long a role that the host lets go waits for the host's open calls and their receipts. */
-export const LET_GO_MS = 5_000;
+export const LET_GO_MS = 4_000;
 const HOLDER_MS = 5_000;
 const SILENT_MS = 2 * 60_000;
 
@@ -190,6 +191,12 @@ export function isSettled({ mail }: Role): boolean {
   return hostIsDone(mail) && mail.endings.length === 0;
 }
 
+/** The calls whose answer still counts. */
+export function openCalls({ leaseWait, readWait, endWaits }: Role): ReadonlySet<number> {
+  const calls = [leaseWait, readWait, ...endWaits.values()].map((wait) => wait?.call);
+  return new Set(calls.filter((call) => call !== undefined));
+}
+
 /** Takes one event in, and says what is to be done now. It alone makes the decisions of a role. */
 export function step(role: Role, event: RoleEvent, now: number): RoleStep {
   const next = new Step(role, now);
@@ -217,42 +224,53 @@ class Step {
     const { lease, mail } = this.#role;
     switch (event.kind) {
       case "want":
-        return this.#set({ lease: want(lease, now, event.previous) });
+        this.#set({ lease: want(lease, now, event.previous) });
+        break;
       case "take":
-        return this.#set({ lease: take(lease, event.seen) });
+        this.#set({ lease: take(lease, event.seen) });
+        break;
       case "let-go":
         this.#set({ lease: giveUp(lease, event.mode), letGoBy: now + LET_GO_MS });
-        return this.#stopReading();
+        this.#stopReading();
+        break;
       case "who":
-        return this.#set({
+        this.#set({
           lease: { ...lease, check: true },
           questions: [
             ...this.#role.questions,
             { ask: event.ask, by: now + HOLDER_MS, asked: false },
           ],
         });
+        break;
       case "word": {
         const { state } = takeAnswer(mail, event.call, event.word, now);
-        return this.#set({ mail: state });
+        this.#set({ mail: state });
+        break;
       }
       case "answer":
-        return this.#answered(event.call, event.answer);
+        this.#answered(event.call, event.answer);
+        break;
       case "push":
         if (event.epoch === lease.epoch) this.#set({ mail: pushed(mail) });
-        return;
+        break;
       case "beat":
-        return this.#set({ lease: heartbeat(lease, now) });
+        this.#set({ lease: heartbeat(lease, now) });
+        break;
       case "down":
         this.#set({ up: false });
-        return this.#recallAll();
+        this.#recallAll();
+        break;
       case "up":
-        return this.#set({ up: true, lease: connected(lease, now) });
+        this.#set({ up: true, lease: connected(lease, now) });
+        break;
       case "rights":
         this.#set({ up: true, lease: rightsChanged(lease, now) });
-        return this.#recallAll();
+        this.#recallAll();
+        break;
       case "end":
         this.#set({ ending: true });
-        return this.#stopReading();
+        this.#stopReading();
+        break;
       case "time":
         return;
     }
@@ -299,10 +317,19 @@ class Step {
 
   #answered(call: number, answer: RoleAnswer): void {
     const { leaseWait, readWait, endWaits } = this.#role;
-    if (leaseWait?.call === call) return this.#leaseAnswered(leaseWait, answer);
-    if (readWait?.call === call) return this.#pageAnswered(readWait, answer as RoleCatchupAnswer);
+    if (leaseWait?.call === call) {
+      this.#leaseAnswered(leaseWait, answer);
+      return;
+    }
+    if (readWait?.call === call) {
+      this.#pageAnswered(readWait, answer as RoleCatchupAnswer);
+      return;
+    }
     for (const [copy, wait] of endWaits) {
-      if (wait.call === call) return this.#endAnswered(copy, wait, answer as RoleEndAnswer);
+      if (wait.call === call) {
+        this.#endAnswered(copy, wait, answer as RoleEndAnswer);
+        return;
+      }
     }
   }
 
@@ -314,22 +341,26 @@ class Step {
     const now = this.#now;
     const { lease, inputs } = this.#role;
     if (answer.result === "unavailable") {
-      return this.#set({ leaseWait: pause(answer.retry_after_ms, now, inputs.random, wait) });
+      this.#set({ leaseWait: pause(answer.retry_after_ms, now, inputs.random, wait) });
+      return;
     }
     this.#definite();
     this.#set({ leaseWait: undefined });
     switch (lease.open?.verb) {
       case "claim":
-        return this.#changeLease(
+        this.#changeLease(
           claimAnswered(lease, answer as Definite<RoleClaimAnswer>, now, inputs.random)
         );
+        break;
       case "read": {
         const read = answer as Definite<RoleLeaseRead>;
         this.#reply(({ asked }) => asked, read);
-        return this.#changeLease(readAnswered(lease, read, now, inputs.random));
+        this.#changeLease(readAnswered(lease, read, now, inputs.random));
+        break;
       }
       case "release":
-        return this.#changeLease(released(lease, now));
+        this.#changeLease(released(lease, now));
+        break;
     }
   }
 
@@ -346,7 +377,8 @@ class Step {
     const { lease, mail, after, inputs } = this.#role;
     if (answer.result === "page" && answer.more && answer.next <= after) return;
     if (answer.result === "unavailable") {
-      return this.#set({ readWait: pause(answer.retry_after_ms, now, inputs.random, wait) });
+      this.#set({ readWait: pause(answer.retry_after_ms, now, inputs.random, wait) });
+      return;
     }
     this.#definite();
     this.#set({ readWait: undefined });
@@ -357,7 +389,8 @@ class Step {
       return;
     }
     if (answer.result === "not_allowed") {
-      return this.#changeLease(notAllowed(lease, lease.epoch ?? 0n));
+      this.#changeLease(notAllowed(lease, lease.epoch ?? 0n));
+      return;
     }
     this.#epochEnded(answer.result);
   }
@@ -367,12 +400,16 @@ class Step {
     if (answer.result === "unavailable") {
       const { random } = this.#role.inputs;
       endWaits.set(copy, pause(answer.retry_after_ms, this.#now, random, wait));
-      return this.#set({ endWaits });
+      this.#set({ endWaits });
+      return;
     }
     this.#definite();
     endWaits.delete(copy);
     this.#set({ endWaits });
-    if (answer.result === "done") return this.#set({ mail: ended(this.#role.mail, copy) });
+    if (answer.result === "done") {
+      this.#set({ mail: ended(this.#role.mail, copy) });
+      return;
+    }
     this.#epochEnded(answer.result);
   }
 
@@ -427,7 +464,10 @@ class Step {
     if (next.at !== undefined) this.#due.push(next.at);
     if (lease.leaving !== undefined && !settled) this.#due.push(letGoBy);
     const { call } = next;
-    if (call === undefined) return this.#set({ leaseWait: undefined });
+    if (call === undefined) {
+      this.#set({ leaseWait: undefined });
+      return;
+    }
     const forReceipts = lease.stale && mail.endings.length > 0;
     if (ending && call.verb !== "release" && !forReceipts) return;
     this.#set({ lease: sent(next.lease, call, this.#now) });
@@ -480,7 +520,8 @@ class Step {
     if (epoch === undefined || !this.#goesOn()) return;
     if (!mail.reading && readWanted(mail) === undefined) return;
     if (!this.#canGo(readWait)) return;
-    if (!mail.reading) {
+    if (mail.reading) this.#set({ mail: repeatRead(mail) });
+    else {
       const { state, after } = startRead(mail);
       this.#set({ mail: state, after });
     }

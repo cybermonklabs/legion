@@ -34,11 +34,11 @@ describe("a call without an answer", () => {
     expect(ask(2, 5_000, least, first)).toEqual({ call: 2, since: 0, tries: 2, until: 15_000 });
   });
 
-  test("P3: goes again at once on a new connection, one time", () => {
+  test("P3: goes again at once on a new connection, one time, and its waits begin anew", () => {
     const long = ask(4, 0, least, ask(3, 0, least, ask(2, 0, least, ask(1, 0, least))));
     const back = recall(long, 7 * SECOND);
     expect(isDue(back, 7 * SECOND)).toBe(true);
-    expect(ask(5, 7 * SECOND, least, back).until).toBe(87 * SECOND);
+    expect(ask(5, 7 * SECOND, least, back).until).toBe(12 * SECOND);
   });
 });
 

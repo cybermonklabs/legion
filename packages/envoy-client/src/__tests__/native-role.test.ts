@@ -195,6 +195,12 @@ describe("a role from its claim to a receipt", () => {
     ]);
   });
 
+  test("a read that goes again covers a push that came before it", () => {
+    const rig = new Rig().start().answer("claim", HELD).on({ kind: "push", epoch: 7n });
+    rig.wait(5 * SECOND).since();
+    expect(rig.answer("catchup", page([])).since()).toEqual([]);
+  });
+
   test("R4: a page that goes no further is no answer", () => {
     const rig = new Rig()
       .start()
@@ -382,7 +388,7 @@ describe("a lost connection", () => {
     ]);
     rig.answer("read", mine(7n));
     expect(rig.since()).toEqual(["claim soft"]);
-    expect(rig.wait(9 * SECOND).since()).toEqual(["claim soft"]);
+    expect(rig.wait(4 * SECOND).since()).toEqual([]);
   });
 
   test("P6: the rest of a page is dropped, and a refused claim says who has the role", () => {
@@ -516,6 +522,18 @@ describe("answers that end a hold", () => {
     expect(rig.answer("release", DONE).since()).toEqual(["read"]);
   });
 
+  test("a claim that waits for a named pause does not go once a page said not_allowed", () => {
+    const rig = new Rig().holds().on({ kind: "rights" }).answer("claim", NO_ANSWER);
+    rig.answer("catchup", { result: "not_allowed" }).since();
+    expect(rig.wait(MINUTE).since()).toEqual(["read"]);
+  });
+
+  test("A8: while the rights deny the role, the lease of an earlier process leads to no claim", () => {
+    const rig = new Rig().start().answer("claim", { result: "refused", reason: "not_allowed" });
+    rig.answer("read", { result: "lease", holder: holder("s1", "p0"), holder_epoch: 3n });
+    expect(rig.wait(MINUTE).since()).toEqual(["claim soft", "told not-allowed", "read"]);
+  });
+
   test("A6: an answer for older rights changes nothing", () => {
     const rig = new Rig().holds().on({ kind: "rights" }).on({ kind: "rights" });
     rig.answer("claim", { result: "refused", reason: "not_allowed" }, 1);
@@ -565,14 +583,72 @@ describe("a role that the host lets go", () => {
     letGo(rig)
       .word("m2", "not-now")
       .answer("catchup", page([4]));
-    expect(rig.wait(9 * SECOND).since()).toEqual(["release 7", "receipt 7 m1"]);
+    expect(rig.wait(8 * SECOND).since()).toEqual(["release 7", "receipt 7 m1"]);
   });
 
-  test("E3: after 5 seconds it is released all the same", () => {
+  test("E3: after 4 seconds it is released all the same", () => {
     const rig = letGo(new Rig().holds(1));
-    expect(rig.wait(4_999).since()).toEqual([]);
+    expect(rig.wait(3_999).since()).toEqual([]);
     expect(rig.wait(1).since()).toEqual(["release 7"]);
     expect(rig.answer("release", DONE).word("m1", "handled").wait(MINUTE).since()).toEqual([]);
+  });
+});
+
+describe("the host's word while a call is open", () => {
+  test("a claim that the host asked for stays due when an older read says that nobody has the role", () => {
+    const rig = new Rig().holds().on({ kind: "beat" }).on({ kind: "want" });
+    rig.answer("read", { result: "lease", holder: null, holder_epoch: 9n });
+    expect(rig.since()).toEqual(["read", "claim soft"]);
+    expect(rig.answer("claim", { ...HELD, holder_epoch: 10n }).since()).toEqual([
+      "catchup 10 after 0",
+    ]);
+  });
+
+  test("a claim that the host asked for outlasts a loss and an older refusal", () => {
+    const rig = new Rig()
+      .holds(1)
+      .word("m1", "handled")
+      .answer("receipt", { result: "superseded" });
+    rig.on({ kind: "want" }).since();
+    rig.answer("read", { result: "no_lease" });
+    expect(rig.since()).toEqual(["claim soft"]);
+    rig.on({ kind: "want" }).answer("claim", refused("s2"));
+    expect(rig.since()).toEqual(["told lost", "claim soft"]);
+    expect(rig.answer("claim", refused("s2")).wait(MINUTE).since()).toEqual([]);
+  });
+
+  test("rule 8: the 5 seconds end though the host has asked for the role meanwhile", () => {
+    const rig = new Rig()
+      .holds(1)
+      .word("m1", "handled")
+      .answer("receipt", { result: "superseded" });
+    rig.on({ kind: "want" }).since();
+    expect(rig.wait(5 * SECOND).since()).toEqual(["told lost", "read"]);
+    expect(rig.answer("read", { result: "no_lease" }).since()).toEqual(["claim soft"]);
+  });
+
+  test("E3: a role that is let go while its claim is open still waits for the host's open calls", () => {
+    const rig = new Rig()
+      .holds(1)
+      .word("m1", "not-now")
+      .wait(5 * SECOND);
+    rig.on({ kind: "push", epoch: 7n }).answer("catchup", { result: "claim_again" });
+    rig.on({ kind: "let-go", mode: "hand_back" }).since();
+    rig
+      .answer("claim", { ...HELD, holder_epoch: 8n })
+      .wait(SECOND)
+      .word("m1", "handled");
+    expect(rig.since()).toEqual(["receipt 8 m1"]);
+    expect(rig.answer("receipt", DONE).since()).toEqual(["hand_back 8"]);
+  });
+
+  test("a role that is wanted again before the open claim has its answer is not released", () => {
+    const rig = new Rig().start().on({ kind: "let-go", mode: "release" }).on({ kind: "want" });
+    expect(rig.answer("claim", HELD).since()).toEqual([
+      "claim soft",
+      "told held",
+      "catchup 7 after 0",
+    ]);
   });
 });
 

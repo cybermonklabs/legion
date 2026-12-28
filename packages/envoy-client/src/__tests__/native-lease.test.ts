@@ -339,7 +339,7 @@ describe("a claim", () => {
     desk.silent();
     if (desk.lease.open !== undefined) desk.answer(desk.lease.open).run();
     expect(desk.calls).toEqual(["claim soft", "release 1"]);
-    expect([desk.told, desk.mail]).toEqual([[], []]);
+    expect([desk.told, desk.mail]).toEqual([[], ["hold", "lose"]]);
   });
 
   test("K11: a pending role that the host lets go is not claimed again", () => {
@@ -379,9 +379,19 @@ test("E3: the release waits for the last receipt", () => {
   });
 });
 
-test("a role that is held is neither claimed nor told again when the host asks for it again", () => {
+test("a held role is claimed again at the host's word, since another session can have had it", () => {
   const desk = new Desk().start().start();
-  expect([desk.calls, desk.told]).toEqual([["claim soft"], ["held"]]);
+  expect([desk.calls, desk.told, desk.mail]).toEqual([
+    ["claim soft", "claim soft"],
+    ["held"],
+    ["hold"],
+  ]);
+  desk.someone("s2").release(2n);
+  expect([desk.start().lease.epoch, desk.told, desk.mail]).toEqual([
+    3n,
+    ["held"],
+    ["hold", "hold"],
+  ]);
 });
 
 test("a heartbeat during an open read asks for no second one", () => {
