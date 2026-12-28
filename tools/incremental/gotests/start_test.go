@@ -383,25 +383,53 @@ func TestAFlagOfTheTestsInGOFLAGSIsRefused(t *testing.T) {
 	}
 }
 
-// A test can ask how long it has.
-func TestDoubtAnotherTimeLimit(t *testing.T) {
-	engine, store := program(t), t.TempDir()
-	h := only(t, map[string]string{
-		"p.go":      helped,
-		"p_test.go": "package project\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestHasTime(t *testing.T) {\n\tif end, ok := t.Deadline(); ok && time.Until(end) < time.Minute {\n\t\tt.Fatal(end)\n\t}\n}\n",
-	})
-	args := h.args
-	with := func(limit string) (held bool) {
-		h.args = append(args[:len(args):len(args)], "-timeout", limit)
-		held, _ = h.keptBy(engine, store, "TestHasTime")
-		return held
+// A test can ask how long it has, and how many tests run beside each other.
+func TestDoubtAnotherLimit(t *testing.T) {
+	engine := program(t)
+	for flag, way := range map[string]struct{ holds, fails, file string }{
+		"-timeout": {"5m", "30s", `package project
+
+import (
+	"testing"
+	"time"
+)
+
+func TestLimit(t *testing.T) {
+	if end, ok := t.Deadline(); ok && time.Until(end) < time.Minute {
+		t.Fatal(end)
 	}
-	with("5m")
-	if with("5m"); !with("5m") {
-		t.Fatal("with no change the test is never kept")
+}
+`},
+		"-parallel": {"3", "2", `package project
+
+import (
+	"flag"
+	"testing"
+)
+
+func TestLimit(t *testing.T) {
+	if n := flag.Lookup("test.parallel").Value.String(); n != "3" {
+		t.Fatal(n)
 	}
-	if with("30s") {
-		t.Error("WRONG KEEP: with 30 seconds the test fails, and the engine keeps it")
+}
+`},
+	} {
+		t.Run(flag, func(t *testing.T) {
+			h := only(t, map[string]string{"p.go": helped, "p_test.go": way.file})
+			args, store := h.args, t.TempDir()
+			with := func(limit string) (held bool) {
+				h.args = append(args[:len(args):len(args)], flag, limit)
+				held, _ = h.keptBy(engine, store, "TestLimit")
+				return held
+			}
+			with(way.holds)
+			if with(way.holds); !with(way.holds) {
+				t.Fatal("with no change the test is never kept")
+			}
+			if with(way.fails) {
+				t.Errorf("WRONG KEEP: with %s %s the test fails, and the engine keeps it", flag, way.fails)
+			}
+		})
 	}
 }
 
