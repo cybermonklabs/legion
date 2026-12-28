@@ -605,6 +605,8 @@ func TestBazelBuildSummaryMatchesConfiguredFailure(t *testing.T) {
 	}{
 		{"matching", summary, false},
 		{"different target", strings.Replace(summary, "//:required", "//:other", 1), true},
+		{"untyped different target", strings.ReplaceAll(strings.Replace(summary, "//:required", "//:other", 1), `"kind":"build_failure",`, ""), true},
+		{"unknown outcome kind", strings.Replace(summary, `"kind":"build_failure"`, `"kind":"other"`, 1), true},
 		{"different configuration", strings.Replace(summary, "k8", "arm64", 1), true},
 		{"different status", strings.Replace(summary, "FAILED_TO_BUILD", "PASSED", 1), true},
 	} {
@@ -913,11 +915,20 @@ func TestCompletedBazelSummaryPreservesFetchFailure(t *testing.T) {
 	const summary = `{"producer":"github-actions","version":1,"run_id":"acme/widgets/100/1/ci","head_sha":"` + head + `","base_sha":"` + mergeBase + `","command":"build","termination":"exited","exit_code":1,"event_file":"complete","events_read":true,"first_error":{"phase":"build","text":"` + output + `"},"failed_targets":[]}`
 	const step = `{"name":"Build and test","status":"completed","conclusion":"failure"}`
 	bound := stagedBEP(finished)
+	unclosed := strings.TrimSuffix(bound, `,"lastMessage":true}`) + "}"
+	incomplete := strings.Replace(summary, `"event_file":"complete"`, `"event_file":"incomplete"`, 1)
 	for _, tc := range []struct {
 		name, record, stream, base string
 		want                       bool
 	}{
 		{"bound summary", summary, bound, mergeBase, true},
+		{"confirmed exit without stream closure", incomplete, unclosed, mergeBase, true},
+		{"complete claim for an unclosed stream", summary, unclosed, mergeBase, false},
+		{"incomplete claim for a closed stream", incomplete, bound, mergeBase, false},
+		{"no observed exit", incomplete, stagedBEP(strings.SplitN(finished, "\n", 2)[0] + "\n"), mergeBase, false},
+		{"malformed event after observed exit", incomplete, unclosed + "\n{", mergeBase, false},
+		{"wrong exit without closure", strings.Replace(incomplete, `"exit_code":1`, `"exit_code":3`, 1), unclosed, mergeBase, false},
+		{"unread events without closure", strings.Replace(incomplete, `"events_read":true`, `"events_read":false`, 1), unclosed, mergeBase, false},
 		{"foreign attempt", strings.Replace(summary, "/100/1/", "/100/2/", 1), bound, mergeBase, false},
 		{"foreign checkout", strings.Replace(summary, head, other, 1), bound, mergeBase, false},
 		{"wrong base", strings.Replace(summary, mergeBase, group, 1), bound, mergeBase, false},
@@ -937,6 +948,9 @@ func TestCompletedBazelSummaryPreservesFetchFailure(t *testing.T) {
 			})
 			if err != nil || len(failures.Jobs) != 1 {
 				t.Fatalf("staging read: %+v, %v", failures, err)
+			}
+			if file := failures.Jobs[0].Evidence.File; tc.want && (file == nil || file.Complete || !file.TargetsOnly) {
+				t.Fatalf("saved fetch error supplied coverage: %+v", file)
 			}
 			cause := failures.StagingCause([]mergebot.MemberChange{{Number: 22}}, nil)
 			if _, named := cause.Verdict(); len(named) != 0 || tc.want && cause.Complete || cause.Unknown == "" || len(cause.Targets) != 0 ||

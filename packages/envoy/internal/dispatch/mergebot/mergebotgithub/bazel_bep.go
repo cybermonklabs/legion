@@ -69,6 +69,17 @@ func (s bazelSummary) completed() bool {
 		(s.EventsRead == nil || *s.EventsRead)
 }
 
+// An observed exit can bind a saved diagnostic from an incomplete event stream.
+func (s bazelSummary) matchesDiagnosticExit(stream *mergebot.BazelFailureStream) bool {
+	if s.ExitCode == nil || *s.ExitCode != stream.ExitCode {
+		return false
+	}
+	if stream.Complete {
+		return s.completed()
+	}
+	return s.EventFile == "incomplete" && s.EventsRead != nil && *s.EventsRead
+}
+
 func (s bazelSummary) matchesOutcomes(stream, preparation *mergebot.BazelFailureStream) bool {
 	for _, test := range s.TestSummaries {
 		if !stream.MatchesTestSummary(test.Label, test.Configuration, test.Status) {
@@ -90,6 +101,8 @@ func (s bazelSummary) matchesOutcomes(stream, preparation *mergebot.BazelFailure
 			if target.Status != "FAILED_TO_BUILD" || !build.MatchesBuildFailure(target.Label, target.Configuration) {
 				return false
 			}
+		default:
+			return false
 		}
 	}
 	return true
@@ -389,7 +402,7 @@ func (a bazelArchive) failedTargets(testedSHA string, staging bool) (*mergebot.F
 			stream.File = summary.stoppedFile(phase)
 		case "exited":
 			if stream.File == nil && stream.BuildFailed && !a.baseUnbound && stream.BaseSHA != "" &&
-				summary.completed() && *summary.ExitCode == stream.ExitCode &&
+				summary.matchesDiagnosticExit(stream) &&
 				summary.FirstError != nil && summary.FirstError.Phase == phase && summary.FirstError.Text != "" {
 				stream.File = &mergebot.FailedTargetsFile{
 					Version: mergebot.FailedTargetsVersion, TargetsOnly: true, Infrastructure: summary.FirstError.Text,

@@ -79,6 +79,7 @@ type BazelFailureStream struct {
 	BuildTestsOnly bool
 	Started        time.Time
 	ExitCode       int
+	Complete       bool
 	BuildFailed    bool
 	File           *FailedTargetsFile
 	tests          map[configuredBazelTarget]bazelTestEvidence
@@ -227,12 +228,12 @@ func ReadBazelFailureStream(r io.Reader) (BazelFailureStream, error) {
 	if err != nil {
 		return stream, err
 	}
-	stream.Command, stream.ExitCode = run.Command, run.ExitCode
+	stream.Command, stream.ExitCode, stream.Complete = run.Command, run.ExitCode, run.Complete
+	stream.BuildFailed = run.ExitCode == 1 && buildFailure
 	if !run.Complete {
 		return stream, runner.ErrIncompleteBazelBEP
 	}
 	file := &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true}
-	stream.BuildFailed = run.ExitCode == 1 && buildFailure
 	stream.tests = tests
 	if stream.BuildFailed && (run.Command == "build" || run.Command == "test") {
 		for _, target := range failedBuilds {
