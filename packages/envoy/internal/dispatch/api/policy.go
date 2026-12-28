@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
 )
 
 // Policy is every fact of one route that the chain of layers around its handler reads and that is
@@ -69,7 +69,7 @@ type Policy struct {
 	AnswersLatency          bool
 	RefusesCut              bool
 	RefusesClosedOwner      bool
-	AbsentFields            []asof.AbsentField
+	AbsentFields            []absent.Field
 }
 
 // Freshness is how fresh a route's answer must be. Its zero value is every route's today.
@@ -166,7 +166,7 @@ func (declaration routeDecl) policy() Policy {
 	return policy
 }
 
-func (p Policy) admitsDelegation(method string) bool {
+func admitsDelegation(p Policy, method string) bool {
 	return p.CallerIntrospection || p.Delegation != "" || p.DelegationRead ||
 		(method == http.MethodGet && p.Read.Writes == ReadWritesNothing)
 }
