@@ -1427,5 +1427,8 @@ exports_files(
         "role_keep.go",
         "send_role.go",
     ],
-    visibility = ["//tools/models/internal/runner:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/mergestate:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
 )

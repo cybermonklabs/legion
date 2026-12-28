@@ -109,12 +109,28 @@ exports_files(
     ["manifest.json"],
     visibility = [
         "//packages/envoy/cmd/spec-check:__pkg__",
+        "//packages/envoy/internal/mergestate:__pkg__",
+        "//packages/envoy/modelreplay/deliverypromise:__pkg__",
         "//packages/envoy/modelreplay/roleepoch:__pkg__",
         "//tools/models/cmd/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
         "//tools/models/internal/runner:__pkg__",
         "//tools/models/internal/selection:__pkg__",
     ],
+)
+
+# keep
+filegroup(
+    name = "delivery_promise_files",
+    srcs = glob(["delivery-promise/**"]),
+    visibility = ["//packages/envoy/modelreplay/deliverypromise:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "stall_notice_envoy_files",
+    srcs = glob(["stall-notice-envoy/**"]),
+    visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
 )
 
 # keep

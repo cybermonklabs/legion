@@ -1501,5 +1501,8 @@ exports_files(
         "merge_state.go",
         "startup_github_loops.go",
     ],
-    visibility = ["//tools/models/internal/runner:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/mergestate:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
 )

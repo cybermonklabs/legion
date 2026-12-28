@@ -127,5 +127,8 @@ go_test(
 # keep
 exports_files(
     ["client.go"],
-    visibility = ["//tools/models/internal/runner:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/mergestate:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
 )
