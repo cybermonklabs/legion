@@ -11,7 +11,6 @@
  * the dispatch CLI instructions, and session identity. Turn delivery,
  * stop and conversation watching belong to the Envoy plugin.
  */
-import { writeFileSync } from "node:fs"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import {
@@ -74,118 +73,129 @@ function sessionId(env: Readonly<Record<string, string | undefined>>): string {
     "unknown"
   )
 }
-
 export async function runDispatchServer(): Promise<void> {
-  // Instrumented checkpoints — counts only, no values, stderr or credentials.
-  // Written to DISPATCH_CHECKPOINT_FILE when set, else discarded.
-  const checkpointFile = configuredValue(process.env["DISPATCH_CHECKPOINT_FILE"])
-  const checkpoints: Record<string, number> = {}
-  function checkpoint(name: string): void {
-    checkpoints[name] = (checkpoints[name] ?? 0) + 1
+  const hostAbi = await resolveHostAbiClient(process.env)
+  if (hostAbi === undefined) {
+    refuseWithoutEnvoy()
   }
-  function flushCheckpoints(): void {
-    if (checkpointFile === undefined) return
-    try {
-      writeFileSync(checkpointFile, JSON.stringify(checkpoints) + "\n")
-    } catch { /* best-effort */ }
-  }
-
-  checkpoint("process_entered")
 
   const session = sessionId(process.env)
-  checkpoint(session !== "unknown" ? "session_supplied" : "session_missing")
-
-  // ---- One-variable candidate: early MCP handshake ----
-  // When DISPATCH_EARLY_MCP=1, connect the MCP transport before host-abi
-  // discovery. The handshake completes immediately so Claude Code can
-  // list tools while discovery retries. If discovery ultimately fails,
-  // the process still exits via refuseWithoutEnvoy after the transport
-  // is live.
-  //
-  // Default (no env var): existing behavior — discovery blocks first.
-  const earlyMcp = configuredValue(process.env["DISPATCH_EARLY_MCP"]) === "1"
 
   const server = new Server(MCP_SERVER_INFO, {
     capabilities: { tools: {} },
     instructions: DISPATCH_INSTRUCTIONS,
   })
 
-  // ---- Person-turn policy state ----
+  // ---- Person-turn policy ----
+  //
   // The subscriber receives person-turn events from the Envoy plugin's
   // host-abi server. Each accepted event authorizes Envoy's single
   // TurnDelivery executor to run. Rejections cause Envoy to nak so NATS
   // redelivers when the subscriber reconnects.
   //
+  // Subscriber lifecycle:
+  //   "not-started"   — connectSubscriber has not been called yet.
+  //   "connecting"    — bind/subscribe in progress.
+  //   "connected"     — subscriber is live, events flow.
+  //   "disconnected"  — subscriber was connected and then lost. The host
+  //                     evidence (subscriber was here) distinguishes this
+  //                     from never having connected. Envoy's gate must nak
+  //                     on NO_SUBSCRIBER after a disconnect, not fall through
+  //                     to standalone.
+  //   "failed"        — initial setup failed (bind or subscribe rejected).
+  //                     The session may be unknown or the envoy plugin not
+  //                     ready. No host evidence exists.
+  //
   // State tracked for the live projection (dispatch_status tool):
-  //   - subscriber connection state
-  //   - last accepted turn (messageId, conversation, identity, time)
-  //   - last rejected turn (messageId, reason, time)
-  //   - set of accepted messageIds for idempotent re-acceptance
-  interface AcceptedTurn {
+  //   - subscriber lifecycle phase
+  //   - last processed turn (accepted: messageId, conversation, identity, time)
+  //   - last refused turn (rejected: messageId, reason, time)
+  //   - set of processed messageIds for idempotent re-acceptance
+  type SubscriberPhase = "not-started" | "connecting" | "connected" | "disconnected" | "failed"
+  interface ProcessedTurn {
     readonly messageId: string
     readonly conversation: string
     readonly identity: string
-    readonly acceptedAt: number
+    readonly at: number
   }
-  let lastAccepted: AcceptedTurn | undefined
-  let lastRejection: { messageId: string; reason: string; at: number } | undefined
-  const accepted = new Set<string>()
-  let subscriberState: "not-started" | "connected" | "disconnected" = "not-started"
+  interface RefusedTurn {
+    readonly messageId: string
+    readonly reason: string
+    readonly at: number
+  }
+
+  let subscriberPhase: SubscriberPhase = "not-started"
+  let lastProcessed: ProcessedTurn | undefined
+  let lastRefused: RefusedTurn | undefined
+  const processed = new Set<string>()
   let subscriberConn: HostAbiConnection | undefined
 
-  // Person-turn event handler — shared between both paths.
+  function refuse(event: HostAbiEvent, reason: string): { id: string; accepted: boolean } {
+    lastRefused = {
+      messageId: event.data.messageId ?? event.id,
+      reason,
+      at: Date.now(),
+    }
+    return { id: event.id, accepted: false }
+  }
+
+  // Person-turn event handler — the shared policy.
+  //
+  // Accept when:
+  //   - type is "person-turn"
+  //   - session matches this server's session (the event was intended for us)
+  //   - identity (dedupe key) is present and non-empty
+  //   - content is present
+  //   - messageId is new, or already processed (idempotent re-accept)
+  //
+  // Reject with reason otherwise. Envoy naks rejected events so NATS
+  // redelivers when the subscriber reconnects or standalone kicks in.
   function handlePersonTurn(event: HostAbiEvent): { id: string; accepted: boolean } {
     if (event.data.type !== "person-turn") {
-      return { id: event.id, accepted: false }
+      return refuse(event, "not a person-turn")
     }
     if (event.data.session !== session) {
-      lastRejection = {
-        messageId: event.data.messageId ?? event.id,
-        reason: "wrong session",
-        at: Date.now(),
-      }
-      return { id: event.id, accepted: false }
+      return refuse(event, "wrong session")
     }
 
     const identity = event.data.identity
     if (identity === undefined || identity === "") {
-      lastRejection = {
-        messageId: event.data.messageId ?? event.id,
-        reason: "missing identity",
-        at: Date.now(),
-      }
-      return { id: event.id, accepted: false }
+      return refuse(event, "missing identity")
     }
     if (event.data.content === undefined) {
-      lastRejection = {
-        messageId: event.data.messageId ?? event.id,
-        reason: "missing content",
-        at: Date.now(),
-      }
-      return { id: event.id, accepted: false }
+      return refuse(event, "missing content")
     }
 
     const messageId = event.data.messageId ?? event.id
     const conversation = event.data.conversation ?? session
 
-    // Idempotent re-acceptance on reconnect.
-    if (accepted.has(messageId)) {
+    // Idempotent re-acceptance: on reconnect the envoy plugin may
+    // redeliver a message the handler already processed.
+    if (processed.has(messageId)) {
       return { id: event.id, accepted: true }
     }
 
-    accepted.add(messageId)
-    lastAccepted = { messageId, conversation, identity, acceptedAt: Date.now() }
+    processed.add(messageId)
+    lastProcessed = { messageId, conversation, identity, at: Date.now() }
     return { id: event.id, accepted: true }
   }
 
   async function connectSubscriber(client: HostAbiClient): Promise<void> {
+    subscriberPhase = "connecting"
     try {
       subscriberConn = await client.connect(session)
-      checkpoint("bind_ok")
+
+      // Track socket close — a connected subscriber that drops moves to
+      // "disconnected" (not "failed"), preserving host evidence.
+      subscriberConn.onClose(() => {
+        if (subscriberPhase === "connected") {
+          subscriberPhase = "disconnected"
+        }
+      })
+
       subscriberConn.onEvent(async (event: HostAbiEvent) => handlePersonTurn(event))
       await subscriberConn.subscribe()
-      subscriberState = "connected"
-      checkpoint("subscribed")
+      subscriberPhase = "connected"
     } catch (err) {
       process.stderr.write(
         `dispatch: could not subscribe to person-turn events: ` +
@@ -193,9 +203,22 @@ export async function runDispatchServer(): Promise<void> {
       )
       subscriberConn?.close()
       subscriberConn = undefined
-      subscriberState = "disconnected"
+      subscriberPhase = "failed"
     }
   }
+
+  // Verify the envoy plugin's host-abi is reachable.
+  if (hostAbi !== undefined) {
+    const alive = await hostAbi.ping(session).catch(() => false)
+    if (!alive) {
+      process.stderr.write(
+        `dispatch: the Envoy plugin's host-abi did not respond to a ping ` +
+          `for session ${session}; it may not be running yet. Continuing.\n`,
+      )
+    }
+  }
+
+  await connectSubscriber(hostAbi!)
 
   const tools = [
     {
@@ -206,16 +229,12 @@ export async function runDispatchServer(): Promise<void> {
     },
   ]
 
-  server.setRequestHandler(ListToolsRequestSchema, async () => {
-    checkpoint("tools_list")
-    return { tools }
-  })
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools }))
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name } = request.params
     try {
       if (name === "dispatch_status") {
-        checkpoint("dispatch_status_invocation")
         if (hostAbi === undefined) {
           return {
             content: [
@@ -236,9 +255,9 @@ export async function runDispatchServer(): Promise<void> {
               text: JSON.stringify({
                 session,
                 conversation,
-                subscriber: subscriberState,
-                lastAccepted,
-                lastRejection,
+                subscriber: subscriberPhase,
+                lastProcessed,
+                lastRefused,
               }),
             },
           ],
@@ -260,58 +279,8 @@ export async function runDispatchServer(): Promise<void> {
     }
   })
 
-  // ---- Candidate path: early MCP handshake ----
-  let hostAbi: HostAbiClient | undefined
-  if (earlyMcp) {
-    // Connect MCP transport first so Claude Code can complete initialize +
-    // tools/list while discovery runs. If discovery fails, the process
-    // still exits via refuseWithoutEnvoy.
-    const transport = new StdioServerTransport()
-    await server.connect(transport)
-    checkpoint("mcp_initialize")
-
-    hostAbi = await resolveHostAbiClient(process.env)
-    if (hostAbi === undefined) {
-      flushCheckpoints()
-      refuseWithoutEnvoy()
-    }
-    checkpoint("pointer_found")
-
-    const alive = await hostAbi!.ping(session).catch(() => false)
-    checkpoint(alive ? "ping_ok" : "ping_fail")
-
-    await connectSubscriber(hostAbi!)
-
-    const stopped = Promise.withResolvers<void>()
-    transport.onclose = () => stopped.resolve()
-    process.on("SIGTERM", () => stopped.resolve())
-    process.on("SIGINT", () => stopped.resolve())
-    flushCheckpoints()
-    await stopped.promise
-    subscriberConn?.close()
-    return
-  }
-
-  // ---- Existing path: discovery blocks first ----
-  hostAbi = await resolveHostAbiClient(process.env)
-  if (hostAbi === undefined) {
-    flushCheckpoints()
-    refuseWithoutEnvoy()
-  }
-  checkpoint("pointer_found")
-
-  // Verify the envoy plugin's host-abi is reachable.
-  if (hostAbi !== undefined) {
-    const alive = await hostAbi.ping(session).catch(() => false)
-    checkpoint(alive ? "ping_ok" : "ping_fail")
-  }
-
-  await connectSubscriber(hostAbi!)
-
   const transport = new StdioServerTransport()
   await server.connect(transport)
-  checkpoint("mcp_initialize")
-  flushCheckpoints()
 
   const stopped = Promise.withResolvers<void>()
   transport.onclose = () => stopped.resolve()
@@ -319,7 +288,6 @@ export async function runDispatchServer(): Promise<void> {
   process.on("SIGINT", () => stopped.resolve())
   await stopped.promise
   subscriberConn?.close()
-  flushCheckpoints()
 }
 
 function refuseWithoutEnvoy(): never {

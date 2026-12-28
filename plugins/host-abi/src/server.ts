@@ -142,6 +142,10 @@ export async function startHostAbiServer(
   const bindings = new WeakMap<Socket, BoundConnection>();
   const allConnectedSockets = new Set<Socket>();
 
+  // Sessions that have ever had a subscriber. Used to distinguish
+  // "truly standalone" (NO_SUBSCRIBER) from "subscriber was here but
+  // dropped" (SUBSCRIBER_DISCONNECTED) in deliver().
+  const everSubscribed = new Set<string>();
   const subscribers = new Map<string, Socket>();
   const pendingDeliveries = new Map<
     string,
@@ -337,6 +341,7 @@ export async function startHostAbiServer(
       }
 
       subscribers.set(bound.session, socket);
+      everSubscribed.add(bound.session);
       respond(socket, { ok: true, result: { subscribed: true } });
       return;
     }
@@ -391,6 +396,7 @@ export async function startHostAbiServer(
     unregister(session: string) {
       sessions.delete(session);
       clearSessionSubscription(session);
+      everSubscribed.delete(session);
     },
     onMethod(method: string, handler: HostAbiMethodHandler) {
       methods.set(method, handler);
@@ -398,12 +404,16 @@ export async function startHostAbiServer(
     deliver(session: string, id: string, data: unknown): Promise<HostAbiDisposition> {
       const sub = subscribers.get(session);
       if (sub === undefined) {
-        return Promise.reject(
-          new HostAbiDeliveryError(
-            `no subscriber for session ${JSON.stringify(session)}`,
-            "NO_SUBSCRIBER",
-          ),
-        );
+        // Distinguish truly standalone (never had a subscriber) from
+        // subscriber-was-here-but-dropped. Envoy's gate uses this to
+        // decide whether to fall through to TurnDelivery or nak.
+        const code = everSubscribed.has(session)
+          ? "SUBSCRIBER_DISCONNECTED" as const
+          : "NO_SUBSCRIBER" as const;
+        const msg = code === "NO_SUBSCRIBER"
+          ? `no subscriber for session ${JSON.stringify(session)}`
+          : `subscriber disconnected for session ${JSON.stringify(session)}`;
+        return Promise.reject(new HostAbiDeliveryError(msg, code));
       }
 
       const key = deliveryKey(session, id);
