@@ -1497,13 +1497,15 @@ func TestASurvivingWorkerTakesEveryLeaseAndHoldOfAKilledOne(t *testing.T) {
 	}
 }
 
+// requireMergeWindowOff checks that a process started without a merge window list runs no merge
+// bot. The merge window reconcile job may start there: with no list it holds no repository to
+// evaluate and runs only its repository branch refresh (startup_github_loops.go starts it with
+// WithRepositoryBranchRefresh, and WindowReconcile.Run returns at once with neither).
 func requireMergeWindowOff(t *testing.T, p *dispatchProcess) {
 	t.Helper()
 	started := strings.Split(roleLogFields(t, p, roleJobsLog)["jobs"], ", ")
-	for _, id := range [...]jobID{jobMergeWindowReconcile, jobMergeWindow} {
-		if name := jobs[id].name; slices.Contains(started, name) {
-			t.Fatalf("%s started without a merge window list", name)
-		}
+	if name := jobs[jobMergeWindow].name; slices.Contains(started, name) {
+		t.Fatalf("%s started without a merge window list", name)
 	}
 }
 
