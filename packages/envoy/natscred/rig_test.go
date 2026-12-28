@@ -87,7 +87,7 @@ func startRig(t *testing.T, services string, deps natscallout.Deps) *rig {
 	}
 	listed, err := config.ParseNATSServices(services, boot.Settings{})
 	require.NoError(t, err)
-	protected, err := calloutinventory.Of(listed)
+	protected, err := calloutinventory.Of(listed, deps.DaemonProjects)
 	require.NoError(t, err)
 	log := &logtest.Buffer{}
 	registry := metrics.New()
