@@ -57,6 +57,7 @@ import {
   stopRetry,
 } from "./host-records-transitions";
 import {
+  bornOnTheOldImage,
   chaos,
   cleared,
   cloneLines,
@@ -719,6 +720,10 @@ export class Scenarios {
       ["terminal-retained-handle", "side-question", "terminal-save", "outage-line", "tester-chaos-terminal", "tester-list-terminal", "tester-clear", "tester-two-processes"].includes(
         schedule.name
       );
+    if (schedule.name === "tester-born-old") {
+      await bornOnTheOldImage(this, dir, (of, topic) => follow(this, of, topic));
+      return;
+    }
     const host = this.host(dir, terminal);
     host.localKeeper =
       host.placement === "local" &&

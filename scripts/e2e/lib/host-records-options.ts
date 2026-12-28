@@ -69,6 +69,7 @@ export const schedules: readonly Schedule[] = [
   { case: "receipt-time", name: "periodic-save-control", placement: ["local", "pod"] },
   { case: "event-restore", name: "database-restore", placement: ["local"] },
   { case: "rollback", name: "new-old-new", placement: ["pod"] },
+  { case: "rollback", name: "tester-born-old", placement: ["pod"] },
 ];
 const relayCases = [
   "startup",

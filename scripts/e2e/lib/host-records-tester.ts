@@ -605,3 +605,86 @@ export async function twoProcesses(scenarios: Scenarios, host: Host): Promise<vo
   assert(both.every((rows) => rows >= 1), "Two processes of one session lost a message");
   assert.deepEqual(after, both, "A message showed again after both processes ended");
 }
+
+/** In a pod: a session that started on today's image, and its first and second start on this build. Each session goes through it at the release. */
+export async function bornOnTheOldImage(
+  scenarios: Scenarios,
+  dir: string,
+  follow: (host: Host, topic: string) => Promise<void>
+): Promise<void> {
+  const { relay } = scenarios;
+  const old = scenarios.host(join(dir, "old-image"));
+  old.image = scenarios.selection.baseImage;
+  await old.start(false);
+  const topic = `notifications.team.host-records-born-old-${randomUUID()}`;
+  await follow(old, topic);
+  const sent: { words: string; delivery: Json }[] = [];
+  const stored = async (host: Host): Promise<string> => host.stored("transcript");
+  for (let index = 0; index < 24; index += 1) {
+    const words = tag(`born-old-${index}`);
+    const floor = relay.deliveries.length;
+    if (index % 3 === 0) await relay.person(old.id, words, "steer");
+    else if (index % 3 === 1) await relay.publish(old.id, words, {}, topic);
+    else await relay.publish(old.id, words);
+    const delivery = await relay.delivery(old.id, words, floor);
+    await until(`${words} in the old image's saved transcript`, async () =>
+      matching(await stored(old), old.id, words).length === 1 ? true : undefined
+    , 120_000);
+    await relay.done(delivery);
+    sent.push({ words, delivery });
+  }
+  await Bun.sleep(5_000);
+  await old.capture("old-image");
+  await old.kill(true);
+  const owed = [tag("born-old-owed-topic"), tag("born-old-owed-direct"), tag("born-old-owed-person")];
+  await relay.publish(old.id, owed[0]!, {}, topic);
+  await relay.publish(old.id, owed[1]!);
+  await relay.person(old.id, owed[2]!, "steer");
+
+  const seen: Json[] = [];
+  let run = old.run;
+  let generation = old.generation;
+  for (const name of ["first-on-head", "second-on-head"]) {
+    const host = scenarios.host(join(dir, name), false, old.id, run);
+    host.generation = generation;
+    const from = Date.now();
+    await host.start(true);
+    for (const words of owed)
+      await until(`${words} after ${name}`, async () =>
+        matching(await stored(host), host.id, words).length === 1 ? true : undefined
+      , 180_000);
+    const shownAfterMs = Date.now() - from;
+    for (const { words, delivery } of sent) {
+      const floor = relay.deliveries.length;
+      await relay.replay(delivery, host.id);
+      await relay.done(await relay.delivery(host.id, words, floor));
+    }
+    const fresh = tag(`born-old-${name}`);
+    const floor = relay.deliveries.length;
+    await relay.publish(host.id, fresh, {}, topic);
+    const delivery = await relay.delivery(host.id, fresh, floor);
+    await relay.done(delivery);
+    sent.push({ words: fresh, delivery });
+    const raw = await stored(host);
+    const wrong = Object.fromEntries(
+      [...sent.map(({ words }) => words), ...owed]
+        .map((words) => [words, matching(raw, host.id, words).length])
+        .filter(([, rows]) => rows !== 1)
+    );
+    const interests = await relay.get(scenarios.rig.listener, `/v1/interests/${host.id}`);
+    const records = jsonl(await host.stored("records"));
+    const kinds: Json = {};
+    for (const { kind } of records) kinds[kind] = (kinds[kind] ?? 0) + 1;
+    seen.push({ name, shownAfterMs, wrong, follows: interests.topics?.includes(topic), kinds });
+    console.log(`LIST born-old ${JSON.stringify(seen.at(-1))}`);
+    record(join(dir, "born-old.jsonl"), seen.at(-1));
+    await host.capture(name);
+    await host.kill(true);
+    run = host.run;
+    generation = host.generation;
+  }
+  for (const { name, wrong, follows } of seen) {
+    assert.deepEqual(wrong, {}, `Messages that do not stand once after ${name}`);
+    assert(follows, `The follow of the old image was lost at ${name}`);
+  }
+}
