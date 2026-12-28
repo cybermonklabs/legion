@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A controller's card of a request that was edited shows its new text with its edit time. An answer sent
+  with `\r\n` line ends is reported as posted, where `dispatch message --in-reply-to` said that Dispatch
+  had kept another answer.
+time: 2026-12-27T21:00:00Z
+custom:
+  Issue: INFRA-9373
