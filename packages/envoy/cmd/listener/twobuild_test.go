@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -294,7 +295,8 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 // each session takes each of its messages exactly once (tbRequireEachOnce).
 //
 // ENVOY_LISTENER_OLD_BINARY names a listener built from the commit production's
-// dispatch-listener image was built from. Without it the row skips; CI does not set it.
+// dispatch-listener image was built from. Without it only the repeat rule's cases run and the two
+// rolls are skipped; CI does not set it.
 //
 // The row waits for this build's pod to wait on the binding or to be active, and fails there,
 // before the SIGTERM, when the pod is active instead: it did not wait out the old build's binding.
@@ -305,6 +307,7 @@ func TestTwoBuildsSkipOrDoubleNoMessage(t *testing.T) {
 // consumer split its messages rather than copy them, so a build that subscribed beside the binding
 // doubles no message here. tbRequireEachOnce catches any message missing or doubled.
 func TestTwoBuildsTheFirstRollFromTheReleasedBuildSkipsOrDoublesNoMessage(t *testing.T) {
+	t.Run("repeat rule", tbRepeatRule)
 	old := os.Getenv("ENVOY_LISTENER_OLD_BINARY")
 	if old == "" {
 		t.Skip("ENVOY_LISTENER_OLD_BINARY names no listener built from the commit production's dispatch-listener image was built from")
@@ -997,19 +1000,20 @@ func tbReleasedLinkDrop(t *testing.T, old, plain string) {
 	})
 	tbObserveTraffic(t, publisher, serving, targets, 6*time.Second, "new build keeping the durable while the released binary retries its startup bind", keeps, nil)
 	read.mu.Lock()
-	writes = slices.Clone(read.writes)
 	asks := slices.Clone(read.asks)
 	read.mu.Unlock()
+	askedBefore := map[string]bool{}
 	retryConnection := ""
-	for _, write := range writes {
-		if !write.at.Before(retryStarted) && write.config.AckWait == time.Minute {
-			retryConnection = write.from
-			break
-		}
-	}
 	var tries []time.Time
 	for _, ask := range asks {
-		if retryConnection == "" || ask.from != retryConnection || ask.at.Before(retryStarted) {
+		if ask.at.Before(retryStarted) {
+			askedBefore[ask.from] = true
+			continue
+		}
+		if retryConnection == "" && !askedBefore[ask.from] {
+			retryConnection = ask.from
+		}
+		if ask.from != retryConnection {
 			continue
 		}
 		if len(tries) == 0 || ask.at.Sub(tries[len(tries)-1]) >= time.Second {
@@ -1073,7 +1077,22 @@ func tbReleasedLinkDrop(t *testing.T, old, plain string) {
 		return true
 	})
 	tbRequireReleasedAcks(t, publisher, read, acks, messages)
-	tbRequireReleasedSessions(t, serving, messages, oldA, newB, restored)
+	tbRequireReleasedSessions(t, serving, messages, tbRepeatFacts{
+		restored: restored,
+		bothRelay: func(at time.Time) bool {
+			return tbRelayedAt(oldA.Output.String(), at) && tbRelayedAt(newB.Output.String(), at)
+		},
+		answers: func(session, event string) []ackRecord {
+			consumer, ok := bus.SessionConsumerName(session)
+			if !ok {
+				t.Fatalf("%s names no session consumer", session)
+			}
+			read.mu.Lock()
+			sequence := read.stored[event]
+			read.mu.Unlock()
+			return acks.of(consumer, sequence)
+		},
+	})
 	t.Logf("the new pod's relays found no consumer %d times and paused for that %d times",
 		linesWith(newB.Output.String(), relayFoundNoConsumer), linesWith(newB.Output.String(), relayPausedWithNoConsumer))
 	t.Logf("released link-drop proof: %d messages, durable %q stayed on %q for %s after restoration",
@@ -1164,40 +1183,159 @@ func tbRequireReleasedAcks(t *testing.T, publisher *mpPublisher, read *tbRelease
 	}
 }
 
-func tbRequireReleasedSessions(t *testing.T, serving *mpNATSSession, messages []mpMessage, old, next *mpPod, restored time.Time) {
-	t.Helper()
-	serving.requireKnown(t, messages)
-	serving.requireOrder(t, messages)
-	journal := mpJournalOf(t)
-	journal.mu.Lock()
-	receipts := slices.Clone(journal.receipts)
-	journal.mu.Unlock()
-	seen := map[string]int{}
-	repeats := 0
+const tbRepeatWithin = 30 * time.Second
+
+type tbRepeatFacts struct {
+	restored  time.Time
+	bothRelay func(at time.Time) bool
+	answers   func(session, event string) []ackRecord
+}
+
+func (f tbRepeatFacts) permits(first, second mpReceipt, oldRelay string) (overlap, handedBack bool) {
+	within := func(at time.Time) bool { return !at.Before(f.restored) && !at.After(f.restored.Add(tbRepeatWithin)) }
+	if !within(second.at) {
+		return false, false
+	}
+	if f.bothRelay(second.at) {
+		return true, false
+	}
+	return false, within(first.at) && first.relay == oldRelay && tbHandedBackUnconfirmed(f.answers(first.session, first.event))
+}
+
+func tbHandedBackUnconfirmed(answers []ackRecord) bool {
+	returned, confirmed := false, 0
+	for _, answer := range answers {
+		if answer.acknowledged() {
+			confirmed++
+		} else if confirmed == 0 && answer.answer == string(natsserver.AckNak) {
+			returned = true
+		}
+	}
+	return returned && confirmed == 1
+}
+
+func tbJudgeSessions(messages []mpMessage, receipts []mpReceipt, facts tbRepeatFacts) (repeats, faults []string) {
+	publishedTo := map[string]string{}
+	for _, message := range messages {
+		publishedTo[message.event] = message.session
+	}
+	oldRelay := map[string]string{}
+	copies := map[string][]mpReceipt{}
+	arrived := map[string][]string{}
 	for _, receipt := range receipts {
 		if receipt.answer != mpFrameTaken {
 			continue
 		}
-		seen[receipt.event]++
-		if seen[receipt.event] == 1 {
+		if to := publishedTo[receipt.event]; to != receipt.session {
+			faults = append(faults, fmt.Sprintf("%s reached %s, and was published to %q", receipt.event, receipt.session, to))
 			continue
 		}
-		repeats++
-		overlap := !receipt.at.Before(restored) && !receipt.at.After(restored.Add(30*time.Second)) &&
-			tbRelayedAt(old.Output.String(), receipt.at) && tbRelayedAt(next.Output.String(), receipt.at)
-		t.Logf("session repeat: %s to %s, copy %d, relay %q, %s after restoration, permitted overlap %t",
-			receipt.event, receipt.session, seen[receipt.event], receipt.relay, receipt.at.Sub(restored).Round(time.Millisecond), overlap)
-		if seen[receipt.event] > 2 || !overlap {
-			t.Errorf("%s reached %s %d times, permitted overlap %t; only one same-id repeat during both relays' first 30s is allowed",
-				receipt.event, receipt.session, seen[receipt.event], overlap)
+		if _, known := oldRelay[receipt.session]; !known {
+			oldRelay[receipt.session] = receipt.relay
+		}
+		earlier := copies[receipt.event]
+		copies[receipt.event] = append(earlier, receipt)
+		if len(earlier) == 0 {
+			arrived[receipt.session] = append(arrived[receipt.session], receipt.event)
+			continue
+		}
+		overlap, handedBack := facts.permits(earlier[0], receipt, oldRelay[receipt.session])
+		repeat := fmt.Sprintf("%s to %s, copy %d, relay %q, %s after restoration, permitted overlap %t, handed back by the old relay %t",
+			receipt.event, receipt.session, len(earlier)+1, receipt.relay, receipt.at.Sub(facts.restored).Round(time.Millisecond), overlap, handedBack)
+		repeats = append(repeats, repeat)
+		if len(earlier) > 1 || (!overlap && !handedBack) {
+			faults = append(faults, fmt.Sprintf("session repeat not permitted: %s; one same-id repeat is, within %s of the restored link, if both relays run or the old relay gave that message back unconfirmed",
+				repeat, tbRepeatWithin))
 		}
 	}
+	sent := map[string][]string{}
 	for _, message := range messages {
-		if seen[message.event] == 0 {
-			t.Errorf("%s never reached %s", message.event, message.session)
+		if len(copies[message.event]) == 0 {
+			faults = append(faults, fmt.Sprintf("%s never reached %s", message.event, message.session))
+			continue
+		}
+		sent[message.session] = append(sent[message.session], message.event)
+	}
+	for _, session := range slices.Sorted(maps.Keys(sent)) {
+		for index, event := range sent[session] {
+			if got := arrived[session][index]; got != event {
+				faults = append(faults, fmt.Sprintf("%s took %s before %s, out of the publish order", session, got, event))
+				break
+			}
 		}
 	}
-	t.Logf("%d session messages, %d same-id overlap repeats; first arrivals keep the publish order", len(messages), repeats)
+	return repeats, faults
+}
+
+func tbRequireReleasedSessions(t *testing.T, serving *mpNATSSession, messages []mpMessage, facts tbRepeatFacts) {
+	t.Helper()
+	serving.requireKnown(t, messages)
+	journal := mpJournalOf(t)
+	journal.mu.Lock()
+	receipts := slices.Clone(journal.receipts)
+	journal.mu.Unlock()
+	repeats, faults := tbJudgeSessions(messages, receipts, facts)
+	for _, repeat := range repeats {
+		t.Logf("session repeat: %s", repeat)
+	}
+	for _, fault := range faults {
+		t.Error(fault)
+	}
+	t.Logf("%d session messages, %d same-id overlap repeats", len(messages), len(repeats))
+}
+
+func tbRepeatRule(t *testing.T) {
+	const session, oldRelay, newRelay = "ses_tb_ghostwispr", "_INBOX.old", "_INBOX.new"
+	const oldStops, resumes = 7771 * time.Millisecond, 10395 * time.Millisecond
+	restored := time.Now()
+	messages := []mpMessage{{event: "first", session: session}, {event: "in hand", session: session}, {event: "last", session: session}}
+	took := func(event, relay string, after time.Duration) mpReceipt {
+		return mpReceipt{session: session, event: event, at: restored.Add(after), answer: mpFrameTaken, relay: relay}
+	}
+	first := took("first", oldRelay, -10*time.Second)
+	inHand := took("in hand", oldRelay, oldStops-5*time.Millisecond)
+	again := took("in hand", newRelay, resumes)
+	last := took("last", newRelay, resumes)
+	confirmed := ackRecord{answer: string(natsserver.AckAck)}
+	returned := ackRecord{answer: string(natsserver.AckNak)}
+	handedBack := []ackRecord{returned, confirmed}
+	for _, row := range []struct {
+		name     string
+		receipts []mpReceipt
+		answers  []ackRecord
+		oldRuns  time.Duration
+		fault    string
+	}{
+		{name: "each message once", receipts: []mpReceipt{first, inHand, last}, answers: []ackRecord{confirmed}},
+		{name: "a repeat while both relays run", receipts: []mpReceipt{first, inHand, again, last}, answers: []ackRecord{confirmed, confirmed}, oldRuns: resumes},
+		{name: "a repeat of what the old relay gave back as it stopped", receipts: []mpReceipt{first, inHand, again, last}, answers: handedBack},
+		{name: "a third copy", receipts: []mpReceipt{first, inHand, again, took("in hand", newRelay, resumes+time.Second), last}, answers: handedBack, fault: "copy 3"},
+		{name: "a repeat too late, given back", receipts: []mpReceipt{first, inHand, last, took("in hand", newRelay, tbRepeatWithin+time.Millisecond)}, answers: handedBack, fault: "copy 2"},
+		{name: "a repeat too late, both relays running", receipts: []mpReceipt{first, inHand, last, took("in hand", newRelay, tbRepeatWithin+time.Millisecond)}, oldRuns: time.Minute, fault: "copy 2"},
+		{name: "a repeat of what the old relay confirmed", receipts: []mpReceipt{first, inHand, again, last}, answers: []ackRecord{confirmed, confirmed}, fault: "copy 2"},
+		{name: "a repeat of what the old relay gave back and then confirmed", receipts: []mpReceipt{first, inHand, again, last}, answers: []ackRecord{returned, confirmed, confirmed}, fault: "copy 2"},
+		{name: "a repeat of what the old relay confirmed and then gave back", receipts: []mpReceipt{first, inHand, again, last}, answers: []ackRecord{confirmed, returned}, fault: "copy 2"},
+		{name: "a repeat of what the old relay left unanswered", receipts: []mpReceipt{first, inHand, again, last}, answers: []ackRecord{confirmed}, fault: "copy 2"},
+		{name: "a repeat of what only the new relay delivered", receipts: []mpReceipt{first, took("in hand", newRelay, oldStops), again, last}, answers: handedBack, fault: "copy 2"},
+		{name: "a repeat of what arrived before the link returned", receipts: []mpReceipt{first, took("in hand", oldRelay, -time.Second), again, last}, answers: handedBack, fault: "copy 2"},
+		{name: "a message that never arrives", receipts: []mpReceipt{first, last}, fault: "in hand never reached"},
+		{name: "a message that reaches another session too", receipts: []mpReceipt{first, inHand, {session: "ses_tb_slack", event: "in hand", at: inHand.at, answer: mpFrameTaken, relay: oldRelay}, last}, answers: []ackRecord{confirmed}, fault: "in hand reached ses_tb_slack"},
+		{name: "first arrivals out of order", receipts: []mpReceipt{first, last, inHand}, answers: []ackRecord{confirmed}, fault: "last before in hand, out of the publish order"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, faults := tbJudgeSessions(messages, row.receipts, tbRepeatFacts{
+				restored:  restored,
+				bothRelay: func(at time.Time) bool { return at.Sub(restored) <= max(oldStops, row.oldRuns) },
+				answers:   func(string, string) []ackRecord { return row.answers },
+			})
+			if row.fault == "" && len(faults) != 0 {
+				t.Errorf("faults %q, want none", faults)
+			}
+			if row.fault != "" && (len(faults) != 1 || !strings.Contains(faults[0], row.fault)) {
+				t.Errorf("faults %q, want one that names %q", faults, row.fault)
+			}
+		})
+	}
 }
 
 func tbRelayedAt(output string, at time.Time) bool {

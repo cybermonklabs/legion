@@ -590,6 +590,7 @@ The next holder waits until the server drops that connection, and logs the alarm
 
 The old build can also resume its session relays when its link returns; it has no delivery term to stop them.
 During that overlap a session message can arrive once more with the same id, within 30 s of the returning link.
+So can a message that the old relay had sent and gave back unconfirmed as it stopped, shortly after the overlap.
 The session drops the repeat by its id.
 The two-build check still requires every durable message once, every session message present and first arrivals in stream order; an allowed same-id repeat can arrive after a later message.
 
