@@ -251,7 +251,7 @@ func (r *subArchitectLive) ownershipStep() {
 
 func (r *subArchitectLive) todoStep() {
 	d := r.todoChild
-	r.publishIssue(d, "todo", r.tree, nil, false)
+	r.publishIssue(d, "todo", r.tree, nil)
 	r.note("drove a person's move of %s to todo under %s: a notifications.dispatch.issue.%s.issue.updated envelope, actor operator", d, r.tree, d)
 	r.startsWithItsArchitect(d)
 	r.todoArchitect = r.register(d, claim.RoleArchitect, "ses_d_architect", 0)
@@ -262,9 +262,9 @@ func (r *subArchitectLive) todoStep() {
 func (r *subArchitectLive) blockerStep() {
 	t := r.t
 	b, e := r.blocker, r.heldChild
-	r.waitProcessedEvent(r.publishIssue(b, "in_progress", "", nil, false))
+	r.waitProcessedEvent(r.publishIssue(b, "in_progress", "", nil))
 	r.note("drove %s in progress with no parent and no Legion label: an issue.updated envelope, which the daemon took", b)
-	r.publishIssue(e, "todo", r.tree, []string{b}, false)
+	r.publishIssue(e, "todo", r.tree, []string{b})
 	r.note("drove a person's move of %s to todo under %s, blocked_by %s: an issue.updated envelope", e, r.tree, b)
 	held := r.waitFor(e+" recorded and admitted, blocked on "+b, e, func(got api.Issue) bool {
 		return got.Phase == phase.Admitted && got.Why != nil && got.Why.State == api.WhyBlocked && strings.Contains(got.Why.Reason, b)
@@ -279,7 +279,7 @@ func (r *subArchitectLive) blockerStep() {
 	}
 	r.note("read back over %s: %s stays %s with no architect entry and no launch of %s; why: %s — %s",
 		liveSettle, e, phase.Admitted, architect, held.Why.State, held.Why.Reason)
-	r.publishIssue(b, "done", "", nil, false)
+	r.publishIssue(b, "done", "", nil)
 	r.note("drove a person's close of %s: an issue.updated envelope, status done", b)
 	r.startsWithItsArchitect(e)
 	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
@@ -670,12 +670,16 @@ func (r *subArchitectLive) answersWritesAsDispatch(key string) {
 	r.board.trackStatusWrites(key, seq)
 }
 
+// echo publishes the event Dispatch appended for the daemon's own status write of key, at the sequence the stand-in
+// gave that event: Dispatch publishes each appended event at its issue's own sequence
+// (packages/envoy/internal/dispatch/api/issue_patch.go:1240), not at a count the rig keeps across issues.
 func (r *subArchitectLive) echo(key string) {
 	r.t.Helper()
 	r.board.mu.Lock()
 	issue := r.board.issues[key]
+	seq := r.board.lastSeq(key)
 	r.board.mu.Unlock()
-	r.publishIssue(key, issue.status, issue.parent, r.links.of(key), true)
+	r.publishIssueAt(map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}, key, issue.status, issue.parent, r.links.of(key), seq)
 }
 
 func (r *subArchitectLive) sessionWrite(by *subArchitectSession, key, status string) string {
@@ -686,33 +690,43 @@ func (r *subArchitectLive) sessionWrite(by *subArchitectSession, key, status str
 	return r.publishIssueBy(map[string]string{"kind": "session", "id": by.session}, key, status, issue.parent, r.links.of(key))
 }
 
-func (r *subArchitectLive) publishIssue(key, status, parent string, blockers []string, daemon bool) string {
+func (r *subArchitectLive) publishIssue(key, status, parent string, blockers []string) string {
 	r.t.Helper()
-	actor := map[string]string{"kind": "user", "id": "operator"}
-	if daemon {
-		actor = map[string]string{"kind": "session", "id": dispatch.DaemonSession(key)}
-	}
-	return r.publishIssueBy(actor, key, status, parent, blockers)
+	return r.publishIssueBy(map[string]string{"kind": "user", "id": "operator"}, key, status, parent, blockers)
 }
 
+// publishIssueBy publishes a new event of key at the next sequence of that issue, as Dispatch numbers each issue's
+// events (issue_patch.go:1236, appendedIssueLastSeq).
 func (r *subArchitectLive) publishIssueBy(actor map[string]string, key, status, parent string, blockers []string) string {
+	r.t.Helper()
+	r.board.mu.Lock()
+	seq := r.board.lastSeq(key) + 1
+	r.board.mu.Unlock()
+	return r.publishIssueAt(actor, key, status, parent, blockers, seq)
+}
+
+func (r *subArchitectLive) publishIssueAt(actor map[string]string, key, status, parent string, blockers []string, seq int64) string {
 	r.t.Helper()
 	r.board.place(key, status, parent, false)
 	r.links.link(key, blockers)
-	r.seq++
+	r.board.mu.Lock()
+	held := r.board.issues[key]
+	held.listedSeq = max(held.listedSeq, seq)
+	r.board.issues[key] = held
+	r.board.mu.Unlock()
 	var parentKey any
 	if parent != "" {
 		parentKey = parent
 	}
 	issue := map[string]any{
 		"key": key, "status": status, "title": key, "parent": parentKey, "rank": "M",
-		"labels": liveDispatchLabels(false), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
+		"labels": liveDispatchLabels(false), "last_seq": seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 	}
 	if len(blockers) > 0 {
 		issue["blocked_by"] = blockers
 	}
 	return r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
-		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
+		"issue_key": key, "project": r.cfg.Project, "seq": seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano), "payload": issue,
 	})
 }
