@@ -1423,8 +1423,6 @@ fi
 export LC_ALL=C TZ=UTC
 
 CLUSTER_ROOT=${LOADTEST_CLUSTER_ROOT:-${TMPDIR:-/tmp}/dispatch-loadtest-cluster}
-LOCK=dispatch-loadtest-lock
-STALE_SECONDS=900
 JOB_DEADLINE_SECONDS=${LOADTEST_JOB_DEADLINE_SECONDS:-} RUNNER_DEADLINE_SECONDS=43200
 job_pod_deadline() {
   if [[ " prepare derive shape calibrate tenfold all up " == *" ${CMD:-} "* ]] && [ -n "$JOB_DEADLINE_SECONDS" ]; then
@@ -1435,6 +1433,8 @@ job_pod_deadline() {
     echo "$1"
   fi
 }
+LOCK=dispatch-loadtest-lock
+STALE_SECONDS=900
 LOCK_READ_TRIES=3
 LOCK_READ_RETRY_SECONDS=2
 RUNNER_STOP_GRACE_SECONDS=120
@@ -8436,9 +8436,9 @@ cmd_run_job() {
               env: [
                 {name: "LOADTEST_CLUSTER_IN_CLUSTER", value: "1"},
                 {name: "LEGION_ISSUE", value: $issue},
+                {name: "LOADTEST_JOB_DEADLINE_SECONDS", value: ($deadline | tostring)},
                 {name: "POD_UID", valueFrom: {fieldRef: {fieldPath: "metadata.uid"}}}
               ],
-                {name: "LOADTEST_JOB_DEADLINE_SECONDS", value: ($deadline | tostring)},
               resources: {requests: {cpu: $cpureq, memory: $memreq}, limits: {cpu: $cpulim, memory: $memlim}}
             }]
           }
