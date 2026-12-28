@@ -417,6 +417,8 @@ type asOfSyntheticIssue struct {
 	created, text    int64
 	title, status    string
 	closedAt, claim  any
+	parent           any
+	labels           []string
 }
 
 type asOfSyntheticDocument struct {
@@ -581,7 +583,7 @@ func zzAskLife(random *rand.Rand) int64 {
 
 var zzCountsNow = func() asOfSyntheticCounts {
 	counts := asOfProductionCounts
-	counts.issues, counts.issueUpdates, counts.issueCloses, counts.issueClaims, counts.issueReleases = 30_241, 259_000, 28_000, 42_300, 14_600
+	counts.issues, counts.issueUpdates, counts.issueCloses, counts.issueClaims, counts.issueReleases = 30_241, 259_000, 23_600, 42_300, 14_600
 	counts.asks, counts.askAnswers, counts.askEdits, counts.askResolutions = 32_000, 23_700, 14_600, 8_150
 	return counts
 }()
@@ -809,8 +811,13 @@ func (c *asOfSyntheticCorpus) makeIssueEvents() {
 		}
 		c.add(at, kind, index)
 	}
+	closed := map[int]bool{}
 	for _, index := range c.random.Perm(len(c.issues))[:c.counts.issueCloses] {
 		c.add(c.after(c.issues[index].created), asOfIssueClosed, index)
+		closed[index] = true
+	}
+	if zzNow {
+		c.zzParentsAndLabels(closed)
 	}
 	for _, others := range []struct {
 		kind  asOfSyntheticKind
@@ -921,7 +928,7 @@ func (s *asOfSyntheticStream) row(id int64, e asOfSyntheticEvent) ([]any, error)
 		}
 		payload = map[string]any{
 			"key": issue.key, "number": issue.number, "project": project, "title": issue.title, "status": issue.status,
-			"labels": []string{}, "parent": nil, "route": nil, "rank": "", "priority": nil, "repo": nil,
+			"labels": append([]string{}, issue.labels...), "parent": issue.parent, "route": nil, "rank": "", "priority": nil, "repo": nil,
 			"assignee": c.personIDs[issue.assignee], "claim": issue.claim, "created_at": asOfSyntheticStamp(issue.created),
 			"created_by": c.sessions[issue.author], "updated_at": asOfSyntheticStamp(e.at), "closed_at": issue.closedAt,
 			"primary_artifact_id": issue.spec,
