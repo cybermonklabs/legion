@@ -50,6 +50,15 @@ func migratedStoreWith(t *testing.T, options telemetrytest.Options) *telemetryte
 	return store
 }
 
+func migrateThrough(t *testing.T, store *telemetrytest.Store, version int) []int {
+	t.Helper()
+	applied, err := telemetry.MigrateBefore(t.Context(), store.Client(telemetrytest.Schema), version+1)
+	if err != nil {
+		t.Fatalf("apply the migrations through %d: %v", version, err)
+	}
+	return applied
+}
+
 func TestStoreFixtureResetsTheDatabaseAndStreams(t *testing.T) {
 	options := telemetrytest.EnvOptions()
 	probe := func(t *testing.T, store *telemetrytest.Store) (string, uint64, bool) {
