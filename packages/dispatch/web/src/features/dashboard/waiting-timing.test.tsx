@@ -145,14 +145,15 @@ function serve(store: Store): void {
   );
 }
 
-function HeaderCount(): ReactNode {
-  return <output data-testid="header-count">{useWaitingItems(KEY).items.length}</output>;
+function HeaderCount({ trees }: { trees: boolean }): ReactNode {
+  return <output data-testid="header-count">{useWaitingItems(KEY, { trees }).items.length}</output>;
 }
 
 const mismatches: string[] = [];
 
 function Harness({ store, page }: { store: Store; page: "new" | "today" }): ReactNode {
-  const { items } = useWaitingItems(KEY);
+  const trees = page === "new";
+  const { items } = useWaitingItems(KEY, { trees });
   const names = useDashboardNames(store.issue, {
     references: [],
     settled: false,
@@ -172,7 +173,7 @@ function Harness({ store, page }: { store: Store; page: "new" | "today" }): Reac
   }
   return (
     <PublishedReferenceNames published={names.published}>
-      <HeaderCount />
+      <HeaderCount trees={trees} />
       <WaitingList
         drawn={drawn}
         issue={store.issue}

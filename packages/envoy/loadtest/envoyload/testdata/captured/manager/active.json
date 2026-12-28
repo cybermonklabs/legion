@@ -389,7 +389,7 @@
                 ],
                 "dnsPolicy": "ClusterFirst",
                 "nodeSelector": {
-                    "cloud.google.com/compute-class": "build-nosandbox-c4d"
+                    "cloud.google.com/compute-class": "identity-14"
                 },
                 "restartPolicy": "Never",
                 "schedulerName": "default-scheduler",

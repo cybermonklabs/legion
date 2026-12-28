@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/stallrelay"
 )
 
 type relay struct {
@@ -524,7 +526,7 @@ func payloadAfter(line []byte, fromServer bool) (int, error) {
 	arguments := len(fields) - 1
 	switch op := strings.ToUpper(string(fields[0])); {
 	case !fromServer && (op == "PUB" || op == "HPUB"):
-		_, _, size, err := messageLine(line)
+		_, _, size, err := stallrelay.MessageLine(line)
 		if err != nil {
 			return 0, err
 		}
@@ -540,7 +542,7 @@ func payloadAfter(line []byte, fromServer bool) (int, error) {
 	default:
 		return 0, nil
 	}
-	size, ok := messageSize(fields[len(fields)-1])
+	size, ok := stallrelay.MessageSize(fields[len(fields)-1])
 	if !ok {
 		return 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
 	}

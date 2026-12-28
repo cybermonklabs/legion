@@ -27,6 +27,7 @@ import (
 )
 
 func TestProfileRoleRequestsKeepTheirActualCoreAndStoredEffects(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	run := newWorkloadTestRun(ctx, t, nil)
@@ -42,7 +43,7 @@ func TestProfileRoleRequestsKeepTheirActualCoreAndStoredEffects(t *testing.T) {
 	t.Cleanup(w.abandonSessions)
 	instance := program.Generations[0].InstanceID
 	driver, err := NewListenerSessions(ListenerSessionsConfig{
-		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731,
+		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731, recipients: w.ledger,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -190,6 +191,7 @@ func TestProfileRoleRequestsKeepTheirActualCoreAndStoredEffects(t *testing.T) {
 }
 
 func TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	sched, err := buildRampedSchedule(resolveTestProfile(t, committedTestProfiles(t), "1", nil), 20261201, time.Minute, 5*time.Minute)
@@ -213,7 +215,7 @@ func TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt(t *
 	t.Cleanup(w.abandonSessions)
 	instance := program.Generations[0].InstanceID
 	driver, err := NewListenerSessions(ListenerSessionsConfig{
-		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731,
+		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731, recipients: w.ledger,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -301,6 +303,7 @@ func TestKeptClaimAllowsLateCompletionInsideTheScheduleLimitAndRefusesPastIt(t *
 }
 
 func TestARoleReleaseTakesAnUnservedHolderEpochOnlyFromABuildBeforeTheCounters(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
 	defer cancel()
 	lacks := func(names ...string) func(map[string]json.RawMessage) {
@@ -347,7 +350,7 @@ func TestARoleReleaseTakesAnUnservedHolderEpochOnlyFromABuildBeforeTheCounters(t
 	t.Cleanup(w.abandonSessions)
 	instance := program.Generations[0].InstanceID
 	driver, err := NewListenerSessions(ListenerSessionsConfig{
-		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731,
+		Connect: w.connectSession, Listeners: map[string]*listenerclient.Client{instance: w.clients[instance]}, Seed: 731, recipients: w.ledger,
 	})
 	if err != nil {
 		t.Fatal(err)

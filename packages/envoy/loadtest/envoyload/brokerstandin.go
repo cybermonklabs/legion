@@ -60,7 +60,7 @@ func (c BrokerStandInConfig) validate() error {
 }
 
 // BrokerStandIn serves a BrokerStandInConfig as the broker's two routes a listener calls, and
-// takes changes while it serves: a revocation, an outage and an identity's new answer.
+// takes changes while it serves: a revocation (Revoke) and a whole new config (Replace).
 type BrokerStandIn struct {
 	mu         sync.Mutex
 	bearer     string
@@ -103,7 +103,7 @@ func (b *BrokerStandIn) Replace(cfg BrokerStandInConfig) error {
 }
 
 // Revoke has the stand-in answer token {"active":false} from now on, as the broker answers a token
-// it revoked. SetIdentity does not undo it: the broker revives no token it revoked.
+// it revoked, until a Replace whose Revoked does not name it.
 func (b *BrokerStandIn) Revoke(token string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -115,21 +115,6 @@ func (b *BrokerStandIn) Revoked(token string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.revoked[token]
-}
-
-// SetOutage starts (on) or ends the broker's outage: while it lasts, every request is answered 503.
-func (b *BrokerStandIn) SetOutage(on bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.outage = on
-}
-
-// SetIdentity has the stand-in answer token with answer from now on: a new identity, or a change
-// of one, its membership held among them.
-func (b *BrokerStandIn) SetIdentity(token string, answer oauthwire.Introspection) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.identities[token] = cloneIntrospection(answer)
 }
 
 // Answer is the introspection answer the stand-in gives token now, and false while it is out.

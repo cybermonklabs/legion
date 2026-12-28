@@ -140,6 +140,9 @@ func familyStores(axes ProfileAxes, schedule Schedule, ramp time.Duration, repla
 		families[message.Family] = stores
 	}
 	for _, message := range stored {
+		if message.Control {
+			continue
+		}
 		stores := families[message.Family]
 		stores.Stored++
 		families[message.Family] = stores

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/eventline/eventlinetest"
@@ -454,6 +456,65 @@ func TestARelaySocketsClosedRecordNamesWhoEndedIt(t *testing.T) {
 				if closed[key] != want {
 					t.Fatalf("the closed record's %s is %v, want %v: %v", key, closed[key], want, closed)
 				}
+			}
+		})
+	}
+}
+
+// gorilla/websocket sends the 1009 of a frame past the read limit before the reader's call returns,
+// so a write between the two fails; the reader still names the end in the closed record.
+func TestAWriteAfterTheReadLimitsCloseLeavesTheClosedRecordToTheReader(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		write func(socket *relaySocket)
+	}{
+		{"a ping", func(socket *relaySocket) { socket.ping() }},
+		{"a queued frame", func(socket *relaySocket) {
+			socket.queue = []queuedFrame{{msg: &natsgo.Msg{Subject: "notifications.agent.ses_census_limit_write"}}}
+			socket.wake <- struct{}{}
+			socket.pump()
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			upgraded := make(chan *websocket.Conn, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Errorf("upgrade the socket: %v", err)
+					return
+				}
+				upgraded <- conn
+			}))
+			t.Cleanup(server.Close)
+			client, _, err := websocket.DefaultDialer.DialContext(testwait.Context(t), "ws"+strings.TrimPrefix(server.URL, "http"), nil)
+			if err != nil {
+				t.Fatalf("dial the socket: %v", err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			conn := testwait.Receive(t, "the upgraded socket", upgraded)
+			t.Cleanup(func() { _ = conn.Close() })
+			conn.SetReadLimit(1)
+			if err := client.WriteMessage(websocket.TextMessage, []byte("past the limit")); err != nil {
+				t.Fatalf("send a frame past the read limit: %v", err)
+			}
+			if _, _, err := conn.ReadMessage(); !errors.Is(err, websocket.ErrReadLimit) {
+				t.Fatalf("the read of a frame past the limit answered %v, want %v", err, websocket.ErrReadLimit)
+			}
+
+			logs := &cmdtest.LockedBuffer{}
+			socket := &relaySocket{
+				sockets: &relaySockets{records: newTestCensusRecords(t, logs), logger: logging.NewWithWriter("test", io.Discard), writeWait: relaySocketWriteWait, now: time.Now},
+				conn:    conn, session: "ses_census_limit_write", caller: &relayCaller{},
+				replies: map[string]time.Time{}, done: make(chan struct{}), pumped: make(chan struct{}), wake: make(chan struct{}, 1),
+			}
+			row.write(socket)
+			testwait.Eventually(t, "the write to return", func() bool { return !socket.pinging.Load() })
+			socket.endRecorded(0, "", websocket.CloseMessageTooBig)
+			closed := slices.DeleteFunc(censusRecordsOf(t, logs.String()), func(record map[string]any) bool { return record["kind"] != censusRecordSocketClosed })
+			if len(closed) != 1 || closed[0]["ended_by"] != censusSocketEndedByListener || closed[0]["code"] != float64(websocket.CloseMessageTooBig) {
+				t.Fatalf("the closed records are %v, want one of the listener's end with code %d", closed, websocket.CloseMessageTooBig)
 			}
 		})
 	}

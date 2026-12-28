@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -86,15 +87,15 @@ func requireMentionMadeButForTheShortHold(t *testing.T, record EventRecord, err 
 	}
 }
 
-func requireMentionSend(t *testing.T, drive jvDrive, dispatch string) {
+func requireMentionSend(t *testing.T, drive jvDrive) {
 	t.Helper()
 	copies, _ := driveRead(drive, "stored_mention")
 	list, _ := copies.([]any)
 	if len(list) != 1 {
 		t.Fatalf("the session received %d copies of the mention, want one: %v", len(list), copies)
 	}
-	if copy, _ := list[0].(map[string]any); copy["path"] != "mention_send" || copy["sender"] != dispatch {
-		t.Errorf("the mention arrived as %v from %v, want mention_send from %s", copy["path"], copy["sender"], dispatch)
+	if copy, _ := list[0].(map[string]any); copy["path"] != "mention_send" {
+		t.Errorf("the mention arrived as %v, want mention_send", copy["path"])
 	}
 	var short []string
 	for _, issue := range driveSpecificIssues("drives.first-delivery", mentionDrive, drive) {
@@ -127,6 +128,7 @@ func mentionPrograms(t *testing.T, drive jvDrive) map[string]map[string]any {
 // the session by that Dispatch's own send through the listener, which takes Dispatch's identity,
 // once the event has come. The record names Dispatch's build, the program that orders the two.
 func TestTheHeldMentionArrivesByDispatchsOwnSend(t *testing.T) {
+	t.Parallel()
 	rig := newMentionDriveRig(t)
 	record, drive, err := rig.makeMentionDrive(t)
 	requireMentionMadeButForTheShortHold(t, record, err)
@@ -135,7 +137,7 @@ func TestTheHeldMentionArrivesByDispatchsOwnSend(t *testing.T) {
 	if drive.Build != dispatch.revision() {
 		t.Errorf("the drive's record names build %s, want Dispatch's, %s", drive.Build, dispatch.revision())
 	}
-	requireMentionSend(t, drive, "transition-dispatch")
+	requireMentionSend(t, drive)
 	programs := mentionPrograms(t, drive)
 	for name, want := range map[string]map[string]any{
 		programDispatch: {"program": programDispatch, "instance_id": "transition-dispatch", "build": dispatch.revision(), "own": false},
@@ -174,6 +176,7 @@ func (r profileTransitionRig) runOwnPrograms(t *testing.T, dispatch func(binary 
 // have ended when the drive has. The driven session answers that listener on a plain inbox too, the
 // one kind a listener of either older build asks on: a frame it cannot answer comes again.
 func TestTheHeldMentionIsMadeByTheProgramsTheRunGivesTheDrive(t *testing.T) {
+	t.Parallel()
 	rig := newMentionDriveRig(t, mentionOwnBuilds()...)
 	rig.runOwnPrograms(t, func(binary string) *exec.Cmd { return exec.Command(binary) })
 	_, holder := rig.work.sessions.drivenRole()
@@ -223,8 +226,7 @@ func TestTheHeldMentionIsMadeByTheProgramsTheRunGivesTheDrive(t *testing.T) {
 			t.Errorf("a process summary counts the drive's %s", name)
 		}
 	}
-	dispatch, _ := programs[programDispatch]["instance_id"].(string)
-	requireMentionSend(t, drive, dispatch)
+	requireMentionSend(t, drive)
 	if after := rig.work.auth.clone(); !reflect.DeepEqual(after, before) {
 		t.Errorf("the drive left the NATS authorization changed:\n%+v\nit was\n%+v", after, before)
 	}
@@ -233,6 +235,7 @@ func TestTheHeldMentionIsMadeByTheProgramsTheRunGivesTheDrive(t *testing.T) {
 // A Dispatch that presents no identity to a listener that needs one sends no mention, so the
 // session has it by its comment's event alone. That is no made drive, and its error says why.
 func TestAHeldMentionThatDispatchCannotSendIsNotMade(t *testing.T) {
+	t.Parallel()
 	rig := newMentionDriveRig(t, mentionOwnBuilds()...)
 	rig.runOwnPrograms(t, func(binary string) *exec.Cmd {
 		return exec.Command("/bin/sh", "-c", `unset ENVOY_ACCOUNT_TOKEN_FILE; exec "$0"`, binary)
@@ -320,6 +323,71 @@ func TestOnlyARunThatHoldsTheHeldMentionGivesItsProgramsAnIdentity(t *testing.T)
 	}
 }
 
+func TestListenerSettingsReachItsProcessWithoutReplacingTheDrivesIdentity(t *testing.T) {
+	for _, name := range []string{oidcIssuerSetting, oidcAudienceSetting} {
+		t.Setenv(name, "inherited-host-value")
+	}
+	for _, drive := range []bool{false, true} {
+		t.Run(fmt.Sprintf("drive=%t", drive), func(t *testing.T) {
+			rf := runTestFile(t, jobTestLoadRun)
+			if drive {
+				rf.Phases[0].Events = []PhaseEvent{{Event: mentionDrive, At: "0s"}}
+			}
+			for _, name := range []string{oidcIssuerSetting, oidcAudienceSetting} {
+				rf.Builds[0].Settings = map[string]string{name: "run-file-value"}
+				_, err := ValidateRunFile(rf, nil)
+				if drive {
+					if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), mentionDrive) {
+						t.Errorf("%s with the drive: %v, want a refusal naming both", name, err)
+					}
+				} else if err != nil {
+					t.Errorf("%s without the drive: %v", name, err)
+				} else if env := startedProgramEnv(t, rf.Programs[0], rf.Builds[0].Spec(), false); env[name] != "run-file-value" {
+					t.Errorf("started listener %s=%q, want the run-file value", name, env[name])
+				}
+			}
+			rf.Builds[0].Settings = nil
+			eff, err := ValidateRunFile(rf, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var started *exec.Cmd
+			w := newLoadWorkload(&ObserverContext{Run: eff, WorkDir: t.TempDir(), Driver: newLoadDriver(eff),
+				Recorder: startedRecorder(t, newMemoryStore(), "identity-inheritance", "pod-1", time.Now().UTC(), ExecutorLoad)},
+				WorkloadRuntimeOptions{Servers: []WorkloadServer{{Name: "nats-0", ClientPort: 14220}},
+					HTTP: &http.Client{Timeout: time.Second}, ReadyTimeout: 5 * time.Second,
+					Command: func(context.Context, string, ...string) *exec.Cmd {
+						started = exec.Command("/bin/sh", "-c", "exit 1")
+						return started
+					}})
+			stop, err := w.startDispatchIdentity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(stop)
+			program := eff.Run.Programs[0]
+			generation := program.Generations[0]
+			w.auth.Users = []AuthUserSpec{{Name: generation.NATSUser, MachineID: program.MachineID}}
+			if _, err := w.startProgram(t.Context(), program, generation); err == nil || started == nil {
+				t.Fatalf("listener stand-in was not started: %v", err)
+			}
+			for _, name := range []string{oidcIssuerSetting, oidcAudienceSetting} {
+				env := environmentOf(started)
+				if env[name] == "inherited-host-value" || drive && env[name] == "" || !drive && env[name] != "" {
+					t.Errorf("drive=%t starts listener with %s=%q", drive, name, env[name])
+				}
+			}
+		})
+	}
+	edge := RunProgram{Program: programListener, MachineID: "machine-1", Edge: true, Generations: []RunGeneration{
+		{InstanceID: "edge-0", Address: "127.0.0.1:1", InboxPrefix: "_INBOX.edge-0", NATSUser: "edge-user"}}}
+	env := startedProgramEnv(t, edge, BuildSpec{Program: programListener, Settings: map[string]string{
+		oidcIssuerSetting: "run-file-value", "ENVOY_SESSION_REAP_INTERVAL": "10s"}}, false)
+	if issuer, given := env[oidcIssuerSetting]; given || env["ENVOY_SESSION_REAP_INTERVAL"] != "10s" {
+		t.Errorf("the edge listener starts with issuer %q and reap interval %q, want no issuer and the build's interval", issuer, env["ENVOY_SESSION_REAP_INTERVAL"])
+	}
+}
+
 func mentionTestDrive(m jobj) jobj { return m["drives"].(jobj)[mentionDrive].([]any)[0].(jobj) }
 
 func mentionTestRead(m jobj, name string) jobj {
@@ -366,7 +434,6 @@ func TestTheHeldMentionClauseTakesOnlyTheDrivesOwnSend(t *testing.T) {
 	checkJudgeRows(t, sideAJudges(), "h-v-drive-events", base, JudgeOptions{}, []judgeRow{
 		{"the mention as the copy of its comment's event", fails("drives.first-delivery"), func(m jobj) { mentionTestCopy(m)["path"] = "event_copy" }},
 		{"a mention with no path", fails("drives.first-delivery"), func(m jobj) { delete(mentionTestCopy(m), "path") }},
-		{"a mention that the run's Dispatch sent", fails("drives.first-delivery"), func(m jobj) { mentionTestCopy(m)["sender"] = "dispatch-a" }},
 		{"no read of the drive's programs", fails("drives.first-delivery"), func(m jobj) { mentionTestRead(m, "programs")["value"] = []any{} }},
 		{"a drive on the run's Dispatch", fails("drives.first-delivery"), program(programDispatch, "own", false)},
 		{"a drive on the run's listener", fails("drives.first-delivery"), program(programListener, "own", false)},

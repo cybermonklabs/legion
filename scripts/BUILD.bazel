@@ -1,6 +1,8 @@
+load("//bazel:controls.bzl", "control_run_inventory_test")  # keep
 load("//bazel/bun:defs.bzl", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
+load("//bazel/images:tags.bzl", "IMAGE_TAGS", "built_image_tag")
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
 load("//scripts/e2e/lib:delivery-rank.bzl", "delivery_rank_tests")  # keep
@@ -88,6 +90,7 @@ tool_harness_test(
     size = "small",
     src = "e2e/epoch-gate-two-daemons.sh",
     data = [
+        "//bazel/postgres:legion_schema",
         "//packages/daemon/cmd/legion",
         "//packages/daemon/cmd/legiond",
         "//packages/envoy/scripts:lib/pg-url.sh",
@@ -99,6 +102,7 @@ tool_harness_test(
     env = {
         "LEGION_EPOCH_BIN": "$(rlocationpath //packages/daemon/cmd/legion)",
         "LEGION_EPOCH_DAEMON_BIN": "$(rlocationpath //packages/daemon/cmd/legiond)",
+        "LEGION_EPOCH_SCHEMA": "$(rlocationpath //bazel/postgres:legion_schema)",
     },
     services = ["postgres"],
     tools = [
@@ -128,6 +132,100 @@ daemon_proof_test(
         "bun",
         "git",
         "tmux",
+    ],
+)
+
+tool_harness_test(
+    name = "dispatch_credential_preflight_test",
+    size = "small",
+    timeout = "short",
+    src = "e2e/dispatch-credential-preflight.test.sh",
+    data = [
+        "e2e/dispatch-compose-credential.sh",
+        "e2e/nats-callout-sessions.sh",
+        "//:.agents/plugins/marketplace.json",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:callout_helpers",
+        "//scripts/e2e/lib:credential_guard",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ],
+    tools = [
+        "jq",
+        "postgresql",
+    ],
+)
+
+tool_harness_test(
+    name = "dispatch_compose_credential_render_test",
+    size = "small",
+    timeout = "short",
+    src = "e2e/dispatch-compose-credential-render.test.sh",
+    data = [
+        "e2e/dispatch-compose-credential.sh",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//packages/envoy/deploy/scripts:compose-refusal.sh",
+        "//packages/envoy/scripts:callout_stack",
+        "//scripts/e2e/lib:credential_guard",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ],
+    tags = ["x86_64"],
+    tools = [
+        "docker_compose_2_12_2",
+        "docker_compose_2_40_3",
+        "jq",
+        "postgresql",
+    ],
+)
+
+harness_test(
+    name = "dispatch_compose_credential_ownership_test",
+    size = "small",
+    timeout = "short",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e",
+        "dispatch_compose_credential_ownership_test",
+    ],
+    data = [
+        "e2e/dispatch-compose-credential-live.py",
+        "e2e/dispatch_compose_credential_ownership_test.py",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ],
+)
+
+tool_harness_test(
+    name = "dispatch_compose_credential_live_test",
+    size = "small",
+    timeout = "short",
+    src = "e2e/dispatch-compose-credential-live.py",
+    data = [
+        "//packages/envoy:callout_binaries",
+        "//packages/envoy:deploy/compose/dispatch.compose.yml",
+        "//scripts/e2e/lib:dispatch_credential_settings",
+    ],
+    env = {
+        "LEGION_CALLOUT_BIN": "$(rlocationpath //packages/envoy:callout_binaries)",
+        "LEGION_HARNESS_READONLY_RUNFILES": "yes",
+        "LEGION_TEST_BUSYBOX_IMAGE": IMAGE_TAGS["//bazel/images:ci_busybox"],
+        "LEGION_TEST_DISPATCH_IMAGE": built_image_tag("//packages/envoy:smoke_image_built_load"),
+    },
+    images = [
+        "//bazel/images:ci_busybox",
+        "//packages/envoy:smoke_image_built_load",
+    ],
+    services = ["postgres"],
+    shard_count = 1,
+    tags = [
+        "cpu:4",
+        "requires-docker",
+        "x86_64",
+    ],
+    tools = [
+        "docker_compose_2_40_3",
+        "postgresql",
     ],
 )
 
@@ -536,6 +634,7 @@ bun_test(
     bun_args = ["scripts/e2e/results-many-heads-receipts.test.ts"],
     data = [
         ":e2e_files",
+        "//packages/dispatch:pg_url",
         "//packages/test-fixtures:srcs",
         "//scripts/e2e/lib:all_files",
     ],
@@ -572,7 +671,10 @@ filegroup(
 
 exports_files(
     ["e2e/dispatch-live-stop.sh"],
-    visibility = ["//scripts/e2e/lib:__pkg__"],
+    visibility = [
+        "//packages/envoy/scripts:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
 )
 
 filegroup(
@@ -623,9 +725,6 @@ exports_files(
     [
         "e2e/daemon-go-job.sh",
         "e2e/daemon-go-job.yaml",
-        "e2e/docs/daemon-go-job.md",
-        "e2e/docs/results-many-heads.md",
-        "e2e/docs/verification-results.md",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
 )
@@ -687,6 +786,30 @@ exports_files(
 )
 
 agentsession_controls()  # keep
+
+# keep
+control_run_inventory_test(
+    name = "entry16_judge_control_runs",
+    size = "small",
+    patches = ["//packages/envoy/cmd/cipherd:entry16_judge_control_patches"],
+    roots = ["packages/envoy/cmd/cipherd/controls/entry16-judge/"],
+    runs = [
+        "//packages/envoy/cmd/cipherd:control_entry16_c2_judge_sender_clock_run",
+        "//packages/envoy/cmd/cipherd:control_entry16_a1_startup_aggregate_judge_phase_run",
+        "//packages/envoy/cmd/cipherd:control_entry16_a2_startup_aggregate_access_phase_run",
+    ],
+    tags = ["manual"],
+)
+
+# keep
+control_run_inventory_test(
+    name = "entry16_serving_control_runs",
+    size = "small",
+    patches = ["//packages/envoy/cmd/cipherd:entry16_serving_control_patches"],
+    roots = ["packages/envoy/cmd/cipherd/controls/entry16-serving/"],
+    runs = ["//packages/envoy/cmd/cipherd:control_entry16_serving_judge_client_clock_run"],
+    tags = ["manual"],
+)
 
 all_files()
 

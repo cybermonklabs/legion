@@ -281,9 +281,12 @@ type reportKey struct {
 // (ReserveLeases), reading the settings again on each signal of settingsWake: in the server, the
 // shared listener's wake on SettingsChannel, and presenting to each project's daemon the read-only
 // bearer readers holds for it, only at the URL bound to it (StateReaders). options set the parts of
-// its durable's tuning a caller may set (delivery.IntakeOption).
+// its durable's tuning a caller may set (delivery.IntakeOption). Its durable's hold is fenced
+// (delivery.WithFencedHold), so its message batches, whole reads and owed-read writes commit only
+// while the subscription's generation still stands. PruneReads deletes by age outside that fence.
 func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}, readers StateReaders, options ...delivery.IntakeOption) *Intake {
 	in := newIntake(pool, settingsWake, readers)
+	options = append([]delivery.IntakeOption{delivery.WithFencedHold()}, options...)
 	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver, options...)
 	return in
 }
@@ -307,11 +310,18 @@ type timeSource interface {
 	AfterFunc(d time.Duration, f func()) clock.Timer
 }
 
+func LeaseCallers() []string {
+	return delivery.DurableLeaseCallers(bus.DispatchLegionStateDurable)
+}
+
+func Duties() []string {
+	return delivery.DurableDuties(bus.DispatchLegionStateDurable)
+}
+
 // ReserveLeases reserves the intake's callers of the lease pool: three, as every held durable's
 // (delivery.ReserveDurableLeases) - the consumer lease its take-over runs under, its hold's
-// statements and its hold's renewal, each of bus.DispatchLegionStateDurable. The server reserves
-// them while it wires itself, before the lease pool's callers are complete, whether or not it then
-// starts the intake, so every configuration reserves the same callers.
+// statements and its hold's renewal, each of bus.DispatchLegionStateDurable.
+// A process running the worker role reserves them even when the intake is idle.
 func ReserveLeases(callers *store.LeaseCallers) (delivery.DurableLeases, error) {
 	return delivery.ReserveDurableLeases(callers, bus.DispatchLegionStateDurable)
 }
@@ -577,10 +587,9 @@ const (
 // is not made, so deliver logs no heldLine for it: HandBackAfter logs its own line, and the next
 // holder's take-over delivers the message again. A message that went back stateMaxHolds times is
 // acknowledged at its next delivery, which logs releasedLine at WARN only where it ends the hold
-// with the read still owed, and that acknowledgement gives the message up (HeldMessage.GiveUp):
-// the intake stops trying it. A message whose hold a write of the setting ended is acknowledged
-// unapplied, superseded by the write, and logged at INFO (writeReleasedLine). A message on its
-// project's crowded key is judged there and applies nothing (judgeCrowded): it is
+// with the read still owed. A message whose hold a write of the setting ended is acknowledged
+// unapplied, and logged at INFO (writeReleasedLine). A message on its project's crowded key is
+// judged there and applies nothing (judgeCrowded): it is
 // acknowledged, or goes back to the stream where it holds the read it owes. A message that does
 // not decode is acknowledged and logged: the next one of its project is then a gap, which a whole
 // read covers. A message the runner could not apply before the handling ended is handed back

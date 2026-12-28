@@ -34,6 +34,14 @@ func (m CIMessage) NakWithDelay(delay time.Duration) error { return m.msg.NakWit
 
 func (m CIMessage) InProgress() error { return m.msg.InProgress() }
 
+// Metadata is the delivery's stream and consumer sequences and its delivery count.
+func (m CIMessage) Metadata() *nats.MsgMetadata {
+	return &nats.MsgMetadata{
+		Sequence:     nats.SequencePair{Consumer: m.ConsumerSeq, Stream: m.StreamSeq},
+		NumDelivered: m.NumDelivered,
+	}
+}
+
 type CIConsumerState struct {
 	Exists             bool
 	StreamAbsent       bool
