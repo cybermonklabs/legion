@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -377,6 +378,8 @@ func runTakeoverPasses(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 
 const takeoverRecordRefresh = 15 * time.Minute
 
+const takeoverPlaceAge = 10 * time.Minute
+
 type takeoverPassResult struct {
 	record        bus.StoredTakeoverRecord
 	done          bool
@@ -406,8 +409,9 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		result.done = done
 		return result, nil
 	}
+	changesRecord := func(record bus.TakeoverRecord) bool { return due || record != stored.Record }
 	settle := func(record bus.TakeoverRecord, done bool, err error) (takeoverPassResult, error) {
-		if record == stored.Record && !due {
+		if !changesRecord(record) {
 			result.done = done && err == nil
 			return result, err
 		}
@@ -455,19 +459,17 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	bounded := lifeOver && !handover
 	reads := bus.WithStreamReach(ctx, stored.Sequence)
 	var last uint64
-	if lifeOver {
-		newest, err := lastTakenSequence(reads, cfg.client, record.Previous)
+	if bounded {
+		var err error
+		last, err = lastTakenSequence(reads, cfg.client, record.Previous)
 		if err != nil {
 			return result, err
 		}
-		reads = bus.WithStreamReach(reads, newest)
-		if bounded {
-			last = newest
-			if last == 0 || last < record.Next {
-				record.Finished = true
-				return settle(record, true, nil)
-			}
+		if last == 0 || last < record.Next {
+			record.Finished = true
+			return settle(record, true, nil)
 		}
+		reads = bus.WithStreamReach(reads, last)
 	}
 	holder, _, err := readRoleClaimHolder(ctx, cfg, record.Role)
 	if err != nil {
@@ -489,10 +491,18 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	if verdict != passCopies {
 		return setBack(verdict, 0, 0)
 	}
+	if handover && lifeOver {
+		newest, err := lastTakenSequence(reads, cfg.client, record.Previous)
+		if err != nil {
+			return result, err
+		}
+		reads = bus.WithStreamReach(reads, newest)
+	}
 	base := takeoverBase(record)
 	next := record.Next
+	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.formMail)
 	if next == 0 {
-		start, missed, err := takeoverStart(reads, cfg, record, base.Add(-maxRoleKeepWindow), handover)
+		start, missed, err := takeoverStart(reads, cfg, scan, record, base.Add(-maxRoleKeepWindow), handover)
 		if err != nil {
 			return result, err
 		}
@@ -514,6 +524,9 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 	}()
 	stop := func(err error) (takeoverPassResult, error) {
+		if errors.Is(err, bus.ErrStreamWentBack) {
+			return result, err
+		}
 		record.Next = next
 		return settle(record, false, err)
 	}
@@ -523,7 +536,6 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		return nil
 	}
-	scan := newTakenSubjectScan(cfg.client, record.Previous, last, cfg.formMail)
 	for i, scanBound := 0, cfg.keptScanBound(); i < scanBound && (!bounded || next <= last); i++ {
 		message, err := scan.next(reads, next)
 		if errors.Is(err, nats.ErrMsgNotFound) {
@@ -594,8 +606,8 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	reachedEnd = reachedEnd || (bounded && next > last)
 	record.Next = next
 	record.Finished = reachedEnd && lifeOver
-	if reachedEnd && !record.Finished && (due || record != stored.Record) {
-		record.Next = max(next, scan.mail.settledPlace(ctx, cfg.client, cfg.takeoverPlaceAge()))
+	if reachedEnd && !record.Finished && changesRecord(record) {
+		record.Next = max(next, scan.mail.settledPlace(ctx, cfg.client, cmp.Or(cfg.placeAge, takeoverPlaceAge)))
 	}
 	switch {
 	case handover && (copied > 0 || handed > 0 || record.Finished):
@@ -642,7 +654,7 @@ func floorStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous
 	return floor + 1, true, nil
 }
 
-func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, record bus.TakeoverRecord, since time.Time, handover bool) (uint64, bool, error) {
+func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, scan *takenSubjectScan, record bus.TakeoverRecord, since time.Time, handover bool) (uint64, bool, error) {
 	if refuse := cfg.takeoverFaults.faults().floorRead; refuse != nil {
 		if err := refuse(record.Previous); err != nil {
 			return 0, false, err
@@ -661,7 +673,7 @@ func takeoverStart(ctx context.Context, cfg listenerDeliveryHandlerConfig, recor
 	if handover {
 		from = "its first message"
 	}
-	start, err := takenStart(ctx, cfg.client, record.Previous, cfg.formMail, func(ctx context.Context, subject string) (bus.StoredMessage, error) {
+	start, err := scan.start(ctx, func(ctx context.Context, subject string) (bus.StoredMessage, error) {
 		if handover {
 			return cfg.client.NextStoredMessage(ctx, subject, next)
 		}

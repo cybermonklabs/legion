@@ -2163,7 +2163,7 @@ The copy's message id remains the kept message id followed by `:frame:` and the 
 Two copies of one frame are stored once, while each takeover can forward the message to a previous holder again.
 A host that already showed the message drops its copy by the event id.
 A pass reads at most
-two hundred messages and writes the record again with the sequence it reached. The claim route's
+two hundred messages and writes the record again. The claim route's
 handover runs passes before it walks the lane, and the sweep runs passes of every record that is
 not finished every five minutes, so a listener that stopped at any step delays a message and loses
 none. After an ordinary record's one-hour window ends, a pass uses filtered stream info and,
@@ -2188,14 +2188,19 @@ A pass that was set back, or that found no message to start at, saves none.
 The scan reads each subject by one `next_by_subj` request from the replay position, and keeps each answer until it returns it, so the messages keep their stream order.
 A refresh that fails returns no message.
 The pass then ends at its place, and the next pass starts a new scan, so it skips no earlier mail.
-A list, a subject's end or a "no message found" fails in the same way when it comes from a stream that ends before a message the pass knows of (`bus.WithStreamReach`): the stream lost its newest messages, or a former leader answered, and mail can stand at a place that the scan has passed.
-A pass knows of its own record, of the end of its list, of each message that its scan holds and, in a record's last pass, of the former holder's newest message, which it reads before it lists.
-A message inside the list's end but stored after that end tells of a stream that lost its newest messages and grew again: the scan drops what it holds, lists once more and takes what it then finds.
-It takes the message even where the new list looks older too, since a whole stream can hold such a pair after a change of leader, each server with its own clock.
-Two ways to pass over mail are left: a former leader that answers the search and the end of a subject while the leader answers the stream's info between them, and a held message that the stream lost and has grown past again, with no younger message to tell of it.
+Where a pass has proof that the stream went back (`bus.ErrStreamWentBack`), because it lost its newest messages or a former leader answered, the pass fails and writes nothing: mail can stand anywhere behind what the pass has read, so its record keeps the place that it had.
+One proof is a list, a subject's end or a "no message found" from a stream that ends before a message that the pass knows of (`bus.WithStreamReach`): its own record, the end of its list, each message that its scan holds and, in a record's last pass, the former holder's newest message, which a pass that is to copy reads before it lists.
+The other is a message at a place inside the list that was stored after the list's end, on any of the subjects: the scan lists once more, and fails where the new list's end is no older than the message.
+Where that end is older too, the stream is whole and a change of leader set its clock back, so the pass goes on.
+What a failed pass copied is stored once, since the next pass sends it with the same message id.
+Four ways to pass over mail are left, each with a loss or a former leader's answer in the middle of a pass:
+a loss between a pass's last read and the write of its record;
+a held message that the stream lost and has grown past again, with no younger message to tell of it;
+a former leader that answers the search and the end of a subject while the leader answers the stream's info between them;
+and one answer of a former leader to the read of the former holder's newest message, which can end a takeover's record early.
 A read that finds nothing then reads the subject's end (`bus.Client.NextStoredMessage`), and a failed read of the end never means empty.
 Every read of a form names the former holder's session to the bus (`bus.WithStoredReadOwner`), so a message the leader lists and cannot read holds the pass and is logged at ERROR under that session.
-A pass with no saved sequence and no floor starts at the lowest message it finds, and never past the end that the stream had before the first of those reads (`takenStart`).
+A pass with no saved sequence and no floor starts at the lowest message it finds, and never past the end that the stream had before the first of those reads (`takenSubjectScan.start`).
 No pass runs a finished record again or writes over it. Each listener reads it again only when
 the age limit removes an older message from its subject. The record ages out with the stream.
 The sweep does not read the kept lane for a role absent from its walk unless a takeover pass

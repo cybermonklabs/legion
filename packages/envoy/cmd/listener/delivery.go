@@ -111,13 +111,6 @@ func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
 	return cfg.clock
 }
 
-func (cfg listenerDeliveryHandlerConfig) takeoverPlaceAge() time.Duration {
-	if cfg.placeAge > 0 {
-		return cfg.placeAge
-	}
-	return 10 * time.Minute
-}
-
 func (cfg listenerDeliveryHandlerConfig) keptScanBound() int {
 	if cfg.keptScanMax > 0 {
 		return cfg.keptScanMax

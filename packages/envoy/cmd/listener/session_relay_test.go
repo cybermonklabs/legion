@@ -752,6 +752,9 @@ func TestARelayRestartLeavesOutAFollowOfAListThatAnEarlierListenerStored(t *test
 	unlock := rig.deps.consumers.locks.lock(sessionID)
 	rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 2)
+	if err := rig.consumers.UpdateFilter(testwait.Context(t), sessionID, bus.SessionConsumerFilters(bus.SessionOwnSubjects(sessionID), lists)); err != nil {
+		t.Fatalf("filter the consumer of %s on the lists, as an earlier listener did: %v", sessionID, err)
+	}
 	storeRawRow(t, rig.harness.registry, rig.harness.client, sessionID, append(lists, followed)...)
 	unlock()
 	awaitLockUsers(t, &rig.deps.consumers.locks, sessionID, 0)

@@ -29,16 +29,16 @@ const (
 	searchReadTry = 5 * time.Second
 )
 
-// ErrStreamBehind is a read answered from a stream that ends before a message the reader knows of
-// (WithStreamReach).
-var ErrStreamBehind = errors.New("bus: the stream that answered ends before a message the reader knows of")
+// ErrStreamWentBack is a read whose answer shows a stream without a message that the reader knows of:
+// the stream lost its newest messages, or a server answered that no longer leads it.
+var ErrStreamWentBack = errors.New("bus: the stream went back behind a message the reader knows of, or a former leader answered")
 
 type streamReachKey struct{}
 
 // WithStreamReach carries a sequence that the stream is known to have reached. A server whose stream
 // ends before it leads the stream no more, or has lost its newest messages, so what it does not hold
 // proves nothing: under ctx its list of subjects, its end of a subject and its "no message found"
-// answer ErrStreamBehind. The farthest sequence that ctx carries counts.
+// answer ErrStreamWentBack. The farthest sequence that ctx carries counts.
 func WithStreamReach(ctx context.Context, sequence uint64) context.Context {
 	return context.WithValue(ctx, streamReachKey{}, max(sequence, streamReach(ctx)))
 }
@@ -240,7 +240,7 @@ func (c *Client) filteredStreamInfo(ctx context.Context, filter string, offset i
 		return leaderStreamInfo{}, fmt.Errorf("bus: filtered info of %s has no valid subject count", Stream)
 	}
 	if reach := streamReach(ctx); info.State.LastSeq < reach {
-		return leaderStreamInfo{}, fmt.Errorf("%w: %s ends at %d, before %d", ErrStreamBehind, Stream, info.State.LastSeq, reach)
+		return leaderStreamInfo{}, fmt.Errorf("%w: %s ends at %d, before %d", ErrStreamWentBack, Stream, info.State.LastSeq, reach)
 	}
 	return info, nil
 }
