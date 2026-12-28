@@ -295,7 +295,7 @@ func (r *liveRig) checkProviderKey() error {
 }
 
 func (r *liveRig) agentPid(c *liveClaim) (string, error) {
-	const findAgent = `for d in /proc/[0-9]*; do [ "$(tr '\0' ' ' 2>/dev/null <"$d/cmdline")" = "sleep infinity " ] && echo "${d#/proc/}"; done; true`
+	const findAgent = `l=; for d in /proc/[0-9]*; do [ "$d" != "$l" ] || continue; l=$d; [ "$(tr '\0' ' ' 2>/dev/null <"$d/cmdline")" = "sleep infinity " ] && echo "${d#/proc/}"; done; true`
 	pid, err := r.exec(c, "sh", "-c", findAgent)
 	if err != nil {
 		return "", err

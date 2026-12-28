@@ -900,7 +900,7 @@ func (f fence) provePods(ctx context.Context, out io.Writer, kube string) ([]str
 const hostQueryDone = "envoy-buckets-host-query-done"
 
 func hostQuery(names []string) string {
-	return `n=0; for d in /proc/[0-9]*; do read -r c < "$d/comm" 2>/dev/null || continue; n=$((n+1)); case "$c" in ` +
+	return `n=0; l=; for d in /proc/[0-9]*; do [ "$d" != "$l" ] || continue; l=$d; read -r c < "$d/comm" 2>/dev/null || continue; n=$((n+1)); case "$c" in ` +
 		strings.Join(names, "|") + `) echo "${d#/proc/} $c";; esac; done; echo "processes=$n"; echo ` + hostQueryDone
 }
 

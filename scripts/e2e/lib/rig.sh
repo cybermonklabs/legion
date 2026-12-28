@@ -219,7 +219,7 @@ listening_holders() {
     return 2
   }
   # shellcheck disable=SC2185 # find reads its paths from stdin (-files0-from -), not from argv
-  listing=$(printf '%s\0' "${entries[@]}" | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit "$?") || status=$?
+  listing=$(printf '%s\0' "${entries[@]}" | uniq -z | LC_ALL=C find -files0-from - -maxdepth 1 -lname "socket:\\[$inodes\\]" 2>"$err" || exit "$?") || status=$?
   [ -z "$listing" ] || mapfile -t holders <<<"$listing"
   complaint=
   [ "$status" = 0 ] || complaint=$(proc_walk_complaint "$err" "$proc") || complaint=

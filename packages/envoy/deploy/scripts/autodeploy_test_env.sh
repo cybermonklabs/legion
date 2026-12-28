@@ -334,7 +334,7 @@ poll_sleep=
 deadline=$((SECONDS + 30))
 while ((SECONDS < deadline)); do
   for pid in "$job" $(pgrep -P "$job" || true); do
-    poll_sleep=$(pgrep -P "$pid" -x sleep) && break 2
+    poll_sleep=$(pgrep -P "$pid" -x sleep | sort -un) && [[ -n "$poll_sleep" ]] && break 2
   done
   sleep 0.1
 done
@@ -342,7 +342,7 @@ if [[ -z "$poll_sleep" ]]; then
   tree=()
   descendants() {
     local pid=$1 child
-    for child in $(pgrep -P "$pid" || true); do
+    for child in $(pgrep -P "$pid" | sort -un || true); do
       descendants "$child"
       tree+=("$child")
     done

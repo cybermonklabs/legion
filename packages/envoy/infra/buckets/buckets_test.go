@@ -756,6 +756,23 @@ func TestTheHostQuerySeesARealWriterProcessUnderEachOfItsNamesUntilItEnds(t *tes
 	}
 }
 
+func TestTheHostQueryReadsAProcessTheListingRepeatsOnce(t *testing.T) {
+	process := startStandIn(t, "envoy-listener")
+	dir := "/proc/" + strconv.Itoa(process.Process.Pid)
+	query := hostQuery(fence{}.writerProcesses())
+	if !strings.Contains(query, "/proc/[0-9]*") {
+		t.Fatalf("the host query lists no /proc/[0-9]*: %s", query)
+	}
+	out, err := exec.Command("sh", "-c", strings.Replace(query, "/proc/[0-9]*", dir+" "+dir, 1)).Output()
+	if err != nil {
+		t.Fatalf("run the host query: %v", err)
+	}
+	want := strconv.Itoa(process.Process.Pid) + " envoy-listener\nprocesses=1\n" + hostQueryDone + "\n"
+	if string(out) != want {
+		t.Fatalf("the host query over a listing that names pid %d twice printed %q, want %q", process.Process.Pid, out, want)
+	}
+}
+
 func startStandIn(t *testing.T, name string) *exec.Cmd {
 	t.Helper()
 	sleep, err := exec.LookPath("sleep")

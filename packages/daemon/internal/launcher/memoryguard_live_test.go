@@ -1468,6 +1468,7 @@ func controllerLiveProcSizes(buf []byte) (string, []byte) {
 	if err != nil {
 		return "unlisted=" + strconv.Quote(err.Error()), buf
 	}
+	entries = slices.CompactFunc(entries, func(a, b os.DirEntry) bool { return a.Name() == b.Name() })
 	self := os.Getpid()
 	var pids []int
 	for _, e := range entries {
