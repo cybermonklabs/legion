@@ -653,6 +653,88 @@ class CaseTimes(unittest.TestCase):
                 if not expected:
                     self.assertIn("Bazel failed it, so it is named, not judged", output)
 
+    def test_cis_index_beside_its_directories_shows_its_layout(self):
+        # ci's collector writes test-xml-index.json beside test-reports and failed-tests. The flaky
+        # target's retry left neither test.xml nor test.log, so only the index says the bare report
+        # is the first attempt. Without it, the bare report may be either attempt's.
+        other = {"test-reports/pkg/other_test/test.xml": go_report(3, ("TestOther", 3)),
+                 "test-reports/pkg/other_test/run-1-shard-2-attempt-1/test.xml": go_report(3, ("TestOther", 3))}
+        for index, first, retry, expected in ((True, "61000", "3000", 0), (True, "3000", "61000", 1),
+                                              (False, "61000", "3000", 1)):
+            with self.subTest(index=index, first=first, retry=retry):
+                status, output = self.judge(
+                    {"failed-tests/pkg/go_test/test.xml": self.broken_report(), **other,
+                     **({"test-xml-index.json": "{}\n"} if index else {})},
+                    dirs=("failed-tests", "test-reports"),
+                    bep=[result("//pkg:go_test", status="FAILED", testAttemptDurationMillis=first),
+                         result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis=retry),
+                         summary("//pkg:go_test", "FLAKY"), result("//pkg:other_test", 1, status="PASSED"),
+                         result("//pkg:other_test", 2, status="PASSED"), summary("//pkg:other_test", "PASSED")])
+                self.assertEqual(status, expected)
+                if expected:
+                    self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
+
+    def test_a_stale_report_of_a_target_outside_the_build_event_file_shows_no_layout(self):
+        # A raw-shaped report of a target the build event file does not name is not judged, and it
+        # does not make ci's failed-tests read as raw Bazel's, where the bare report is the last attempt.
+        for index in (False, True):
+            with self.subTest(index=index):
+                status, output = self.judge(
+                    {"failed-tests/pkg/go_test/test.xml": self.broken_report(),
+                     "failed-tests/pkg/stale_test/shard_2_of_2/test.xml": go_report(3, ("TestStale", 3)),
+                     "test-reports/pkg/other_test/test.xml": go_report(3, ("TestOther", 3)),
+                     "test-reports/pkg/other_test/run-1-shard-2-attempt-1/test.xml": go_report(3, ("TestOther", 3)),
+                     **({"test-xml-index.json": "{}\n"} if index else {})},
+                    dirs=("failed-tests", "test-reports"),
+                    bep=[result("//pkg:go_test", status="FAILED", testAttemptDurationMillis="3000"),
+                         result("//pkg:go_test", attempt=2, status="PASSED", testAttemptDurationMillis="61000"),
+                         summary("//pkg:go_test", "FLAKY"), result("//pkg:other_test", 1, status="PASSED"),
+                         result("//pkg:other_test", 2, status="PASSED"), summary("//pkg:other_test", "PASSED")])
+                self.assertEqual(status, 1)
+                self.assertIn("not judged: pkg/stale_test", output)
+                self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
+
+    def test_a_loose_placeholder_charges_only_the_candidates_without_cases_of_their_own(self):
+        # Raw bazel-testlogs hold Bazel's own report at the bare path, which may be configuration a's
+        # or b's; ci's directory holds a's, and maybe b's, with the runner's cases, named by digest.
+        def digested(config):
+            return f"test-reports/pkg/go_test/{hashlib.sha256(config.encode()).hexdigest()}/test.xml"
+
+        def timing(millis):
+            return {} if millis is None else {"testAttemptDurationMillis": millis}
+        for a_millis, b_millis, both, expected in (("61000", "3000", True, 0), (None, "3000", True, 0),
+                                                   ("61000", "3000", False, 0), ("3000", "61000", False, 1)):
+            with self.subTest(a_millis=a_millis, b_millis=b_millis, both=both):
+                status, output = self.judge(
+                    {"bazel-testlogs/pkg/go_test/test.xml": own_report(3), digested("a"): go_report(3, ("TestFast", 3)),
+                     **({digested("b"): go_report(3, ("TestFast", 3))} if both else {})},
+                    dirs=("bazel-testlogs", "test-reports"),
+                    bep=[configured(result("//pkg:go_test", status="PASSED", **timing(a_millis)), "a"),
+                         configured(result("//pkg:go_test", status="PASSED", **timing(b_millis)), "b"),
+                         configured(summary("//pkg:go_test", "PASSED"), "a"),
+                         configured(summary("//pkg:go_test", "PASSED"), "b")])
+                self.assertEqual(status, expected)
+                if expected:
+                    self.assertIn("//pkg:go_test took 61.0 s in one attempt", output)
+
+    def test_a_log_only_copy_does_not_charge_a_result_whose_report_has_its_cases(self):
+        # Raw bazel-testlogs hold shard 2's test.log and no test.xml; ci's directory holds shard 2's
+        # test.xml with the runner's cases. Without that report, shard 2's attempt time judges it.
+        for millis in ("61000", None):
+            for with_report, expected in ((True, 0), (False, 1 if millis else 2)):
+                with self.subTest(millis=millis, with_report=with_report):
+                    timing = {} if millis is None else {"testAttemptDurationMillis": millis}
+                    report = {"test-reports/pkg/go_test/run-1-shard-2-attempt-1/test.xml": go_report(3, ("TestOther", 3))}
+                    status, output = self.judge(
+                        {"bazel-testlogs/pkg/go_test/shard_1_of_2/test.xml": go_report(3, ("TestFast", 3)),
+                         "bazel-testlogs/pkg/go_test/shard_2_of_2/test.log": "PASS\n", **(report if with_report else {})},
+                        dirs=("bazel-testlogs", "test-reports"),
+                        bep=[result("//pkg:go_test", 1, status="PASSED", testAttemptDurationMillis="3000"),
+                             result("//pkg:go_test", 2, status="PASSED", **timing), summary("//pkg:go_test", "PASSED")])
+                    self.assertEqual(status, expected)
+                    if expected:
+                        self.assertIn("holds test.log and no test.xml", output)
+
     def test_an_unreadable_failed_report_does_not_stop_its_sibling_from_being_judged(self):
         encoded = '<?xml version="1.0" encoding="Shift_JIS"?><testsuites></testsuites>'
         bep = [result("//pkg:go_test", 1, status="FAILED", testAttemptDurationMillis="5000"),
