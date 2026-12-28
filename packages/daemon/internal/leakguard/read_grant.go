@@ -56,7 +56,7 @@ func (g *Guard) sharedPush(ctx context.Context, req PushRequest, what string, c 
 		if err != nil {
 			return sharedNotRun(what, err, printed)
 		}
-		return readStatus(what, status, withoutBrokerLines(printed))
+		return readStatus(what, status, printed)
 	} else if !errors.Is(statErr, fs.ErrNotExist) {
 		err = statErr
 	}
