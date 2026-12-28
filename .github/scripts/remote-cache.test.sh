@@ -9,13 +9,13 @@ work=$(realpath "$(mktemp -d)")
 # shellcheck source=bazel/sh/test-lib.sh
 source "$script_dir/../../bazel/sh/test-lib.sh"
 
-export RUNNER_TEMP="$work/temp"
+export RUNNER_TEMP="$work/temp" HOME="$work/home"
 export LEGION_CACHE_R2_ENDPOINT=endpoint.example LEGION_CACHE_R2_BUCKET=private-bucket
 export LEGION_CACHE_R2_ACCESS_KEY_ID=example LEGION_CACHE_R2_SECRET_ACCESS_KEY=example
 export BAZEL_REMOTE_WAIT_SECONDS=20
 export GITHUB_RUN_ID=12 GITHUB_RUN_ATTEMPT=1 GITHUB_JOB=ci
 unset GITHUB_REF_NAME GITHUB_EVENT_NAME
-mkdir -p "$RUNNER_TEMP"
+mkdir -p "$RUNNER_TEMP" "$HOME"
 trap 'bash "$cache" stop; rm -rf "$work"' EXIT
 
 read -r BAZEL_REMOTE_GRPC_ADDRESS BAZEL_REMOTE_HTTP_ADDRESS < <(python3 - <<'PY'
@@ -80,7 +80,7 @@ wait
 check "drain waits for a queued upload before it reports" "$(is "$output" "$refusals 0"$'\n'"$(folder_line)")"
 
 for verb in READ WRITE; do
-  printf "2026/12/28 10:00:03 GRPC BYTESTREAM %s FAILED: %s The item (9) + reserved space (8) is larger than the cache's maximum size (6).\n" \
+  printf "2026/12/28 10:00:03 GRPC BYTESTREAM %s FAILED: %s The item (3) + reserved space (4) is larger than the cache's maximum size (6).\n" \
     "$verb" "$hash" >> "$log"
 done
 drain
