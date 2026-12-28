@@ -118,7 +118,7 @@ func (p *podLife) retryController(s *upgradeStep) <-chan string {
 		text, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 		answered <- fmt.Sprintf("%d %s", resp.StatusCode, text)
 	}()
-	s.note("at %s the operator retries the stopped controller %s", time.Now().UTC().Format(time.RFC3339Nano), p.controller)
+	s.note("at %s the operator retries the stopped controller %s, which reads %s", time.Now().UTC().Format(time.RFC3339Nano), p.controller, p.controllerLine())
 	return answered
 }
 
@@ -150,7 +150,7 @@ func (p *podLife) controllerStartOverUnboundLauncher(s *upgradeStep, recreate bo
 			s.fail("UNKNOWN: no start of the controller reached a suspension of its pod %s within 5m0s of the operator's stop, so the run cannot judge the start: the retry's answer %q; the controller %s; the gate's suspensions %+v",
 				c.pod.UID, retry, p.controllerLine(), p.gate.endingsSince(planted))
 		case <-tick.C:
-			if retried == nil && retry == "" && operatorClaimOf(p.listed(p.controller)).State == string(api.ClaimFailedToStart) {
+			if state := operatorClaimOf(p.listed(p.controller)).State; retried == nil && retry == "" && (state == string(api.ClaimQueued) || state == string(api.ClaimFailedToStart)) {
 				p.controllerKeepsItsPod(s, c, planted, "by the operator's stop")
 				retried = p.retryController(s)
 			}
