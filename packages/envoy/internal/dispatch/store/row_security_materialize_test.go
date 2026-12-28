@@ -406,49 +406,40 @@ func TestContentMigrationColumnsPrecedeStampers(t *testing.T) {
 	}
 }
 
-func TestLiveMigrationColumnsPrecedeStampers(t *testing.T) {
-	migrations, err := RowSecurityLiveMigrations()
+// TestEveryStagesColumnsPrecedeTheJoinedStamps: the joined stage alone installs the stamps of the other surfaces, and each
+// reads the columns of every one of them.
+func TestEveryStagesColumnsPrecedeTheJoinedStamps(t *testing.T) {
+	t.Parallel()
+	const stamp = "_row_security_stamp() returns trigger"
+	for stage, render := range map[string]func() ([]RowSecurityMigration, error){
+		"live": RowSecurityLiveMigrations, "graph": RowSecurityGraphMigrations,
+		"repository columns": RowSecurityRepositoryColumnMigrations, "repository events": RowSecurityRepositoryEventMigrations,
+	} {
+		migrations, err := render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		columns := false
+		for _, migration := range migrations {
+			adds := strings.Contains(migration.Up, "add column ")
+			if adds && migration.Name >= joinedFunctions {
+				t.Errorf("%s adds a protection column after a stamper can read it", migration.Name)
+			}
+			if strings.Contains(migration.Up, stamp) {
+				t.Errorf("%s installs a stamper before the joined stage", migration.Name)
+			}
+			columns = columns || adds
+		}
+		if !columns {
+			t.Errorf("control: the %s stage adds no column", stage)
+		}
+	}
+	joined, err := RowSecurityJoinedMigrations()
 	if err != nil {
 		t.Fatal(err)
 	}
-	var columns, stampers bool
-	for _, migration := range migrations {
-		adds := strings.Contains(migration.Up, " add column ")
-		stamps := strings.Contains(migration.Up, "_row_security_stamp() returns trigger")
-		if adds && stampers {
-			t.Fatalf("%s adds a live-source column after a stamper can read it", migration.Name)
-		}
-		columns = columns || adds
-		if stamps && !columns {
-			t.Fatalf("%s installs a stamper before any live-source columns", migration.Name)
-		}
-		stampers = stampers || stamps
-	}
-	if !columns || !stampers {
-		t.Fatalf("rendered live columns=%t stampers=%t, want both stages", columns, stampers)
-	}
-}
-
-func TestGraphMigrationColumnsPrecedeStampers(t *testing.T) {
-	migrations, err := RowSecurityGraphMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var columns, stampers bool
-	for _, migration := range migrations {
-		adds := strings.Contains(migration.Up, " add column ")
-		stamps := strings.Contains(migration.Up, "_row_security_stamp() returns trigger")
-		if adds && stampers {
-			t.Fatalf("%s adds a graph column after a stamper can read it", migration.Name)
-		}
-		columns = columns || adds
-		if stamps && !columns {
-			t.Fatalf("%s installs a stamper before any graph columns", migration.Name)
-		}
-		stampers = stampers || stamps
-	}
-	if !columns || !stampers {
-		t.Fatalf("rendered graph columns=%t stampers=%t, want both stages", columns, stampers)
+	if len(joined) == 0 || joined[0].Name != joinedFunctions || !strings.Contains(joined[0].Up, stamp) {
+		t.Errorf("control: the joined stage installs no stamper")
 	}
 }
 

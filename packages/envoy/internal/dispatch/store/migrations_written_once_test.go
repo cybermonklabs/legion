@@ -47,6 +47,7 @@ var writtenAgain = map[string]string{
 	"function dispatch_lock_going_inputs":                   keptFile + "this form reads no table that its input does not name",
 	"function dispatch_message_state_event_keys":            answersByRepository,
 	"function dispatch_person_words_event_keys":             answersByRepository,
+	"function dispatch_person_words_form_event_keys":        answersByRepository,
 	"function dispatch_session_failed_delivery_event_keys":  answersByRepository,
 	"function dispatch_session_last_event_keys":             answersByRepository,
 	"function dispatch_session_write_event_keys":            answersByRepository,

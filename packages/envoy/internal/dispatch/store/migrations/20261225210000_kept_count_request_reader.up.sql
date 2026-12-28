@@ -190,7 +190,7 @@ with pending_rows as materialized (
 		and (not (select public.dispatch_request_role()) or ((select public.dispatch_viewer_sees_every_project()) and not c.source_restricted))
 		and c.definition = $2::text
 		and c.storage = coalesce((
-	select case when count(part) = 104 then md5(string_agg(part, ',' order by part)) end
+	select case when count(part) = 102 then md5(string_agg(part, ',' order by part)) end
 	from (
 		select case when c.relfilenode = pg_relation_filenode(c.oid) and c.relpersistence = 'p'
 			then concat_ws(' ', 'table', c.relname, c.oid, c.relfilenode) end as part
