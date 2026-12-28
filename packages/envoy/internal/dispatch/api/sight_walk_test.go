@@ -1,6 +1,10 @@
 package api
 
 import (
+	"context"
+	"runtime/pprof"
+	"path/filepath"
+	"os"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -742,6 +746,17 @@ func sightWalkTests() []func(*testing.T) {
 func holdSightWalkPart(t *testing.T) {
 	t.Parallel()
 	part := testPartOf(t, sightWalkParts, sightWalkTests())
+	if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
+		if file, err := os.Create(filepath.Join(dir, fmt.Sprintf("profile-sight-part%d.pprof", part+1))); err == nil {
+			if pprof.StartCPUProfile(file) == nil {
+				defer func() { pprof.StopCPUProfile(); file.Close() }()
+			} else {
+				t.Logf("PROBE: another test holds the CPU profile")
+			}
+		}
+	}
+	probeStart := time.Now()
+	pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "sight", "part", fmt.Sprint(part+1), "phase", "setup")))
 	walk := newSightWalk(t)
 	served := walk.f.rig.served
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)
@@ -776,7 +791,10 @@ func holdSightWalkPart(t *testing.T) {
 	if len(unlisted) != 0 {
 		t.Errorf("the report rows %v are no rows the server lists, so no part walks them", slices.Sorted(maps.Keys(unlisted)))
 	}
+	t.Logf("PROBE sight part %d: setup done %.2fs", part+1, time.Since(probeStart).Seconds())
+	pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "sight", "part", fmt.Sprint(part+1), "phase", "walk")))
 	tally := walkSightPart(t, walk, part, mine)
+	t.Logf("PROBE sight part %d: walk done %.2fs", part+1, time.Since(probeStart).Seconds())
 	if tally.walked == 0 || tally.walked+tally.hooks != len(dealt[part]) {
 		t.Fatalf("part %d of %d walked %d rows and left out %d test hooks, want every one of the %d dealt to it of the %d the server mounts",
 			part+1, sightWalkParts, tally.walked, tally.hooks, len(dealt[part]), mounted)

@@ -1,6 +1,8 @@
 package api
 
 import (
+	"runtime/pprof"
+	"path/filepath"
 	"context"
 	"fmt"
 	"maps"
@@ -740,6 +742,17 @@ func driveDeal(rows []string, seconds rowSeconds) [][]string {
 func driveReadPart(t *testing.T) {
 	t.Parallel()
 	part := testPartOf(t, driveParts, driveReadTests())
+	if dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"); dir != "" {
+		if file, err := os.Create(filepath.Join(dir, fmt.Sprintf("profile-drive-part%d.pprof", part+1))); err == nil {
+			if pprof.StartCPUProfile(file) == nil {
+				defer func() { pprof.StopCPUProfile(); file.Close() }()
+			} else {
+				t.Logf("PROBE: another test holds the CPU profile")
+			}
+		}
+	}
+	probeStart := time.Now()
+	pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "drive", "part", fmt.Sprint(part+1), "phase", "setup")))
 	all, drives := drivenRows(t, readWritesNothing)
 	seconds := readRowSeconds(t, driveSecondsPath)
 	logUnusedSeconds(t, driveSecondsPath, seconds, all)
@@ -786,6 +799,8 @@ func driveReadPart(t *testing.T) {
 					world := newDriveWorld(t)
 					world.calibrate(t)
 					world.precheck(t)
+					t.Logf("PROBE part %d world %d: setup done %.2fs", part+1, first+1, time.Since(probeStart).Seconds())
+					pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "drive", "part", fmt.Sprint(part+1), "phase", "rows")))
 					tally := driveTally{writes: map[string]int{}}
 					for _, name := range lanes[first] {
 						started := time.Now()
@@ -795,6 +810,8 @@ func driveReadPart(t *testing.T) {
 						logRowSeconds(t, driveSecondsPath, name, time.Since(started))
 					}
 					done()
+					t.Logf("PROBE part %d world %d: rows done %.2fs", part+1, first+1, time.Since(probeStart).Seconds())
+					pprof.SetGoroutineLabels(pprof.WithLabels(context.Background(), pprof.Labels("case", "drive", "part", fmt.Sprint(part+1), "phase", "tail")))
 					tail := world.tracer.window(t, "after the part's last row", driveCalibrationWindow, rowsDriven.Wait)
 					requireReadsWrites(t, "after the part's last row", nonOracleStatements(tail))
 					writes := make([]string, 0, len(tally.writes))
