@@ -12,7 +12,7 @@ Run it:
 
 - once, at the deploy of the release that brings the CI record's repair step;
 
-- again in full after a recorded lane gap whose loss the repair could not name, which it logs with the reason `receipt_window_incomplete` or as `dispatch ci loss recovery: unknown`, an outage of the CI lane, a rollback of the webhook listener, a rollback of the listener's CI copies, or a roll forward after Dispatch's pin moved back past the release that brings the CI-lane intake; where the [CI lane](/legion/dispatch/server/ci-lane/) asks for a new activation, run it after that activation;
+- again in full after a recorded lane gap whose loss the repair could not name, which it logs with the reason `receipt_window_incomplete` or as `dispatch ci loss recovery: unknown`, an outage of the CI lane, a rollback of the webhook listener, or a rollback of the listener's CI copies; where the [CI lane](/legion/dispatch/server/ci-lane/) asks for a new activation, run it after that activation;
 
 - again in full after a recorded lane gap that no covered loss range holds ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves"), before any `--statuses-only` run;
   a status held as `status_before_lane_gap` can be the only sign that the gap lost a check run of its head, and a statuses-only read clears that hold without reading the head's check runs, suites or workflow runs, so a later full run finds the head whole and skips it.
