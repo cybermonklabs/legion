@@ -3,12 +3,9 @@ package texttreefill
 import (
 	"context"
 	"fmt"
-	"io/fs"
 	"log/slog"
-	"path"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -21,11 +18,27 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// A recorded other build determines the bound; without one, retention keeps two table versions.
-// The two table versions are read per partition, and a partition with no row counts as no version:
-// envoy-dispatch migrate or a step-off boot makes the next version's partition before any row
-// exists, and counting it would move the bound past a version the rule keeps.
+var retentionFillTemplate = storetest.Filled{
+	Key: "display tree retention without baseline constraint and lens nodes",
+	Fill: func(ctx context.Context, database *store.Store) error {
+		_, err := database.Pool.Exec(ctx, `delete from graph_nodes where kind in ($1, $2)`, kindLensKind, kindConstraint)
+		return err
+	},
+}
+
+func openRetentionFill(t *testing.T) (*store.Store, *store.Pool) {
+	t.Helper()
+	database := storetest.OpenFilled(t, retentionFillTemplate)
+	fill, err := database.Pool.TextTrees()
+	if err != nil {
+		t.Fatalf("open the display tree fill's pool: %v", err)
+	}
+	return database, fill
+}
+
+// A step-off boot can make the next version's partition before any row exists. It must not count toward the two-version fallback.
 func TestRetentionUsesBuildVersions(t *testing.T) {
+	t.Parallel()
 	type build struct {
 		commit  string
 		version int
@@ -48,8 +61,9 @@ func TestRetentionUsesBuildVersions(t *testing.T) {
 		{name: "an empty partition counts as no version", builds: []build{{"B", 8}}, running: "B", version: 8, trees: []int{7, 8}, empty: []int{9}, want: map[int]int{7: 1, 8: 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
-			database, fill := openFill(t)
+			database, fill := openRetentionFill(t)
 			for _, version := range tc.trees {
 				seedTrees(t, database, version, 1)
 			}
@@ -74,47 +88,38 @@ func TestRetentionUsesBuildVersions(t *testing.T) {
 	}
 }
 
-// textTreesLegacyCheckVersion is the first of the migrations that partition text_trees by
-// display-tree version (20261221081300_text_trees_legacy_check).
 const textTreesLegacyCheckVersion = 20261221081300
 
-// versionBefore is the highest version of the embedded migration set below version.
-func versionBefore(t *testing.T, version int) int {
-	t.Helper()
-	names, err := fs.Glob(store.Migrations(), "migrations/*.up.sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	before := 0
-	for _, name := range names {
-		digits, _, _ := strings.Cut(path.Base(name), "_")
-		number, err := strconv.Atoi(digits)
+var beforeTextTreePartitioning = storetest.Built{
+	Key:  "release before text tree partitioning",
+	From: storetest.Template1,
+	Build: func(ctx context.Context, databaseURL string) error {
+		migrations, err := store.EmbeddedMigrations()
 		if err != nil {
-			t.Fatalf("%s: %v", name, err)
+			return err
 		}
-		if number < version {
-			before = max(before, number)
+		var before int
+		for _, migration := range migrations {
+			if migration.Version < textTreesLegacyCheckVersion {
+				before = max(before, migration.Version)
+			}
 		}
-	}
-	return before
+		database, err := store.Open(ctx, databaseURL)
+		if err != nil {
+			return err
+		}
+		storetest.WithBuildDeadline(database)
+		defer database.Pool.Close()
+		return database.MigrateThrough(ctx, before)
+	},
 }
 
-// A legacy partition that holds two versions - a database where the partitioning migrations ran
-// over rows of several - gives the fallback both, as the rows gave today's rule: the second newest
-// version is the bound, and its cursor stays. The database is migrated from empty to the release
-// before the partitioning, given trees and finished cursors at versions 8 and 9, and migrated
-// forward, so its legacy partition holds both, below 10.
+// The fallback must count both versions even when they share a single legacy partition.
 func TestRetentionReadsTheTwoNewestVersionsOfALegacyPartitionThatHoldsTwo(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	database, err := store.Open(ctx, storetest.Empty(t))
-	if err != nil {
-		t.Fatalf("open an empty database: %v", err)
-	}
+	database := storetest.OpenBuilt(t, beforeTextTreePartitioning)
 	storetest.WithTestDeadline(t, database)
-	t.Cleanup(database.Pool.Close)
-	if err := database.MigrateThrough(ctx, versionBefore(t, textTreesLegacyCheckVersion)); err != nil {
-		t.Fatalf("migrate to the release before the partitioning: %v", err)
-	}
 	for _, version := range []int{8, 9} {
 		seed(t, database, fmt.Sprintf(`insert into text_trees (sum, mode, version, tree) values (sha256('legacy/%d'), 0, %d, '\x7b7d')`, version, version),
 			fmt.Sprintf(`insert into text_tree_rebuild (version, through, done) values (%d, now(), true)`, version))
@@ -148,8 +153,6 @@ func TestRetentionReadsTheTwoNewestVersionsOfALegacyPartitionThatHoldsTwo(t *tes
 	}
 }
 
-// bootBuild records commit at version 9 as its boot does (RecordBuild), and then moves the start
-// it recorded back to ago before now, so the builds of a test start in the order it names.
 func bootBuild(t *testing.T, database *store.Store, commit string, ago time.Duration) {
 	t.Helper()
 	ctx := context.Background()
@@ -162,15 +165,13 @@ func bootBuild(t *testing.T, database *store.Store, commit string, ago time.Dura
 	}
 }
 
-// serveUnrecorded writes a live server_processes row of rolled-back, a build that records no
-// version and reads 8, started ago before now.
+// Builds before text_tree_builds have no version to record.
 func serveUnrecorded(t *testing.T, database *store.Store, ago time.Duration) {
 	t.Helper()
 	seed(t, database, fmt.Sprintf(`insert into server_processes (instance, commit, started_at, owner_lock_protocol)
 		values (gen_random_uuid(), 'rolled-back', now() - make_interval(secs => %f), %d)`, ago.Seconds(), store.OwnerLockProtocol))
 }
 
-// cursorVersions is the versions text_tree_rebuild holds a cursor of, lowest first.
 func cursorVersions(t *testing.T, database *store.Store) []int {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select version from text_tree_rebuild order by version`)
@@ -184,16 +185,12 @@ func cursorVersions(t *testing.T, database *store.Store) []int {
 	return versions
 }
 
-// announce writes the row of server_build_announcements that a fleet serving commit alone writes
-// (internal/dispatch/startup's announcer), announced ago before now.
 func announce(t *testing.T, database *store.Store, commit string, ago time.Duration) {
 	t.Helper()
 	seed(t, database, fmt.Sprintf(`insert into server_build_announcements (commit, announced_at)
 		values ('%s', now() - make_interval(secs => %f))`, commit, ago.Seconds()))
 }
 
-// unknownBuildRowVersions is the transaction id that wrote each row of text_tree_builds (xmin), by
-// its build commit: a row an upsert rewrites gets a new one.
 func unknownBuildRowVersions(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `select build_commit, xmin::text from text_tree_builds`)
@@ -214,12 +211,10 @@ func unknownBuildRowVersions(t *testing.T, database *store.Store) map[string]str
 	return versions
 }
 
-// A boot and every hourly pass record the builds of unknown version again, so a recording that
-// finds nothing newer rewrites no row, and a newer announcement rewrites the one row it moves
-// forward, to that announcement's time.
 func TestRecordingUnknownBuildsAgainRewritesOnlyTheRowANewerStartMoves(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	database, _ := openFill(t)
+	database := storetest.OpenFilled(t, retentionFillTemplate)
 	announce(t, database, "first", 3*time.Hour)
 	announce(t, database, "second", 2*time.Hour)
 	record := func() map[string]string {
@@ -257,7 +252,6 @@ func TestRecordingUnknownBuildsAgainRewritesOnlyTheRowANewerStartMoves(t *testin
 	}
 }
 
-// partitionCalled is the partition of text_trees named name, and whether there is one.
 func partitionCalled(t *testing.T, database *store.Store, name string) (store.TextTreePartition, bool) {
 	t.Helper()
 	partitions, err := store.TextTreePartitions(context.Background(), database.Pool)
@@ -272,14 +266,11 @@ func partitionCalled(t *testing.T, database *store.Store, name string) (store.Te
 	return store.TextTreePartition{}, false
 }
 
-// A newer build at version N+1 was retiring version N when its detach stopped partway, leaving
-// text_trees_v<N> pending, and a rollback brought back a build at N. That build's first pass stores
-// at N - its fill's ensure finishes the pending detach and attaches the same table again - and the
-// rows the partition held stay. Were the ensure to refuse, every pass's fill would fail at its first
-// store and never reach the retention, the only other step that attaches the partition again.
+// If the fill cannot repair the pending detach, it fails before it can get to retention.
 func TestARollbackToAVersionANewerBuildLeftPendingStoresAtItOnItsFirstPass(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	database, fill := openFill(t)
+	database, fill := openRetentionFill(t)
 	now := pmdoc.DisplayTreeVersionNow()
 	for _, version := range []int{now, now + 1} {
 		if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
@@ -308,7 +299,6 @@ func TestARollbackToAVersionANewerBuildLeftPendingStoresAtItOnItsFirstPass(t *te
 	}
 }
 
-// passLog runs one pass on database and answers the lines it logged, each decoded.
 func passLog(t *testing.T, database *store.Store) []map[string]any {
 	t.Helper()
 	var logs logtest.Buffer
@@ -318,13 +308,11 @@ func passLog(t *testing.T, database *store.Store) []map[string]any {
 	return logtest.JSONLines(t, logs.String())
 }
 
-// A fill pass whose version only a detach-pending partition covers, while another process holds
-// the partition key to repair it, skips its pass and logs that at INFO, not ERROR: the other
-// process repairs the partition, and the next pass tries again. The control is a real failure,
-// logged at ERROR by the same capture: a pass whose ensure times out on a lock on text_trees.
+// The lock on text_trees is the control: this capture must log a failed ensure at ERROR.
 func TestAFillPassBesideAnotherProcesssRepairLogsTheSkipAtInfo(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	database, _ := openFill(t)
+	database := storetest.OpenFilled(t, retentionFillTemplate)
 	now := pmdoc.DisplayTreeVersionNow()
 	if err := store.EnsureTextTreePartition(ctx, database.Pool, now); err != nil {
 		t.Fatalf("make the partition of version %d: %v", now, err)
@@ -353,7 +341,7 @@ func TestAFillPassBesideAnotherProcesssRepairLogsTheSkipAtInfo(t *testing.T) {
 		t.Errorf("the pass beside another process's repair logged %d skips at INFO, want 1: %v", skips, lines)
 	}
 
-	control, _ := openFill(t)
+	control := storetest.OpenFilled(t, retentionFillTemplate)
 	storetest.DropTextTreePartition(t, control, now)
 	locker, err := pgx.ConnectConfig(ctx, control.Pool.Config().ConnConfig)
 	if err != nil {
@@ -379,13 +367,11 @@ func TestAFillPassBesideAnotherProcesssRepairLogsTheSkipAtInfo(t *testing.T) {
 	_ = held.Rollback(ctx)
 }
 
-// The retention bound's fallback, the two newest versions text_trees holds, reads through the
-// parent, which a partition whose detach is pending is no longer part of: with rows at 9, 10 and 11
-// and no other build recorded, a build at 11 keeps from 10, and from 9 once text_trees_v11 is
-// pending.
+// The fallback reads through the parent, which excludes a partition as soon as its detach is pending.
 func TestTheRetentionBoundsFallbackLeavesOutAPartitionWhoseDetachIsPending(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	database, fill := openFill(t)
+	database, fill := openRetentionFill(t)
 	for _, version := range []int{9, 10, 11} {
 		if err := store.EnsureTextTreePartition(ctx, database.Pool, version); err != nil {
 			t.Fatalf("make the partition of version %d: %v", version, err)
