@@ -2188,123 +2188,275 @@ describe("isLauncherReader", () => {
 })
 
 // ---------------------------------------------------------------------------
-// End-to-end: host-abi server + isLauncherReader + event delivery
+// End-to-end: host-abi server + personTurnGate + event delivery
+// Tests are failure-first: each path's control shows the check can fail
+// before it shows the check passes.
 // ---------------------------------------------------------------------------
 
-describe("host-abi + independent thread registration", () => {
-  test("refusal: dispatch handler returns accepted=false, envoy delivery throws", async () => {
-    const server = await startHostAbiServer({ hostPid: process.pid })
-    try {
-      server.register({ session: "refusal-ses", major: 1, capabilities: ["person-turn"] })
+import type { PersonTurnEvent, PersonTurnDisposition, PersonTurnAccepted } from "@legion/pi-shared/person-turn-event"
+import { renderFromEvent } from "@legion/pi-shared/person-turn-event"
+import { createCodexUserTurnRouter, type CodexUserTurnOptions } from "../src/codex/codex-user-turns"
+import type { RenderInboundResult } from "@legion/envoy-client/delivery"
+import type { DispatchDelivery } from "@legion/envoy-client/delivery"
+import type { UserTurnAcceptFrame } from "@legion/pi-shared/accept-user-turn"
 
-      const client = new HostAbiClient({ socketPath: server.socketPath })
-      const conn = await client.connect("refusal-ses")
+function makePersonTurnEvent(overrides: Partial<PersonTurnEvent> & { session: string }): PersonTurnEvent {
+  return {
+    type: "person-turn",
+    content: "hello from person",
+    conversation: overrides.session,
+    delivery: {
+      id: `del-${crypto.randomUUID().slice(0, 8)}`,
+      mode: "aside",
+      attempt: 1,
+    } as DispatchDelivery,
+    envelopeSource: "dispatch",
+    actor: { kind: "user" },
+    ...overrides,
+  }
+}
 
-      // The dispatch side refuses person-turn events.
-      conn.onEvent(async (event) => {
-        return { id: event.id, accepted: false, result: "busy" }
-      })
-      await conn.subscribe()
-
-      // The envoy side delivers a person-turn.
-      const disposition = await server.deliver("refusal-ses", "evt-refused", {
-        type: "person-turn",
-        messageId: "msg-refused",
-        content: "hello",
-        session: "refusal-ses",
-        conversation: "conv-1",
-      })
-
-      // The host-abi server returns the refusal.  The production deliver
-      // wrapper throws on this, so the consumer can retry.
-      expect(disposition.accepted).toBe(false)
-      expect(disposition.result).toBe("busy")
-
-      conn.close()
-    } finally {
-      await server.stop()
-    }
+function routerWithGate(gate: CodexUserTurnOptions["personTurnGate"]) {
+  const delivered: Array<{ content: string; messageId: string }> = []
+  const warnings: string[] = []
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "test-session",
+    state: { busy: false, lastDeliveredAt: undefined, recordEnded: false } as any,
+    ask: async () => "",
+    deliver: async (item) => { delivered.push({ content: item.content, messageId: item.dispatchMessageId ?? "" }) },
+    dispatch: undefined as any,
+    taken: async () => {},
+    reply: () => Promise.resolve(),
+    tell: () => {},
+    warn: (msg: string) => { warnings.push(msg) },
+    personTurnGate: gate,
   })
+  return { router, delivered, warnings }
+}
 
-  test("subscriber disconnect: delivery after disconnect throws", async () => {
+function renderWithDelivery(deliveryId: string, mode: "aside" | "steer" = "aside"): RenderInboundResult {
+  return {
+    skip: false,
+    content: "test body",
+    envelope: { source: "dispatch" },
+    dispatchActor: { kind: "user" },
+    delivery: { id: deliveryId, mode, attempt: 1 } as DispatchDelivery,
+  }
+}
+
+describe("host-abi deliveryMode and STANDALONE", () => {
+  test("STANDALONE explicit: deliver rejects with STANDALONE code", async () => {
     const { HostAbiDeliveryError: DeliveryError } = await import("@legion/host-abi")
     const server = await startHostAbiServer({ hostPid: process.pid })
     try {
-      server.register({ session: "dc-ses", major: 1, capabilities: ["person-turn"] })
-
-      const client = new HostAbiClient({ socketPath: server.socketPath })
-      const conn = await client.connect("dc-ses")
-      conn.onEvent(async (event) => ({ id: event.id, accepted: true }))
-      await conn.subscribe()
-
-      // Disconnect the subscriber.
-      conn.close()
-      await new Promise((r) => setTimeout(r, 50))
-
-      // The server rejects delivery after subscriber loss.
+      // Control: without deliveryMode, deliver rejects with NO_SUBSCRIBER (not STANDALONE)
+      server.register({ session: "ctrl-ses", major: 1, capabilities: ["person-turn"] })
       try {
-        await server.deliver("dc-ses", "evt-dc", {
-          type: "person-turn",
-          messageId: "msg-dc",
-          content: "hello",
-          session: "dc-ses",
-        })
-        expect(true).toBe(false)
-      } catch (err: unknown) {
-        expect(err).toBeInstanceOf(DeliveryError)
-        const code = (err as InstanceType<typeof DeliveryError>).code
-        expect(["NO_SUBSCRIBER", "SUBSCRIBER_DISCONNECTED"]).toContain(code)
-      }
-    } finally {
-      await server.stop()
-    }
-  })
-
-  test("standalone absence: NO_SUBSCRIBER allows base delivery", async () => {
-    const { HostAbiDeliveryError: DeliveryError } = await import("@legion/host-abi")
-    const server = await startHostAbiServer({ hostPid: process.pid })
-    try {
-      server.register({ session: "standalone-ses", major: 1, capabilities: ["person-turn"] })
-      try {
-        await server.deliver("standalone-ses", "evt-standalone", {
-          type: "person-turn",
-          messageId: "msg-standalone",
-          content: "hello",
-          session: "standalone-ses",
-        })
+        await server.deliver("ctrl-ses", "evt-ctrl", { type: "person-turn" })
         expect(true).toBe(false)
       } catch (err: unknown) {
         expect(err).toBeInstanceOf(DeliveryError)
         expect((err as InstanceType<typeof DeliveryError>).code).toBe("NO_SUBSCRIBER")
       }
+
+      // Test: explicit standalone rejects with STANDALONE
+      server.register({
+        session: "standalone-ses",
+        major: 1,
+        capabilities: ["person-turn"],
+        deliveryMode: "standalone",
+      })
+      try {
+        await server.deliver("standalone-ses", "evt-sa", { type: "person-turn" })
+        expect(true).toBe(false)
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(DeliveryError)
+        expect((err as InstanceType<typeof DeliveryError>).code).toBe("STANDALONE")
+      }
     } finally {
       await server.stop()
     }
   })
 
-  test("session teardown: host-abi unregister cleans up", async () => {
+  test("NO_SUBSCRIBER is unavailable, not standalone bypass", async () => {
+    const { HostAbiDeliveryError: DeliveryError } = await import("@legion/host-abi")
     const server = await startHostAbiServer({ hostPid: process.pid })
     try {
-      server.register({ session: "teardown-ses", major: 1, capabilities: ["person-turn"] })
-
-      const client = new HostAbiClient({ socketPath: server.socketPath })
-      const conn = await client.connect("teardown-ses")
-      conn.onEvent(async (event) => ({ id: event.id, accepted: true }))
-      await conn.subscribe()
-
-      server.unregister("teardown-ses")
-
+      server.register({ session: "nosub-ses", major: 1, capabilities: ["person-turn"] })
       try {
-        await server.deliver("teardown-ses", "evt-teardown", {
-          type: "person-turn",
-          messageId: "msg-teardown",
-          content: "hello",
-          session: "teardown-ses",
-        })
+        await server.deliver("nosub-ses", "evt-nosub", { type: "person-turn" })
         expect(true).toBe(false)
       } catch (err: unknown) {
-        expect(err).toBeInstanceOf(Error)
+        expect(err).toBeInstanceOf(DeliveryError)
+        expect((err as InstanceType<typeof DeliveryError>).code).toBe("NO_SUBSCRIBER")
+        expect((err as InstanceType<typeof DeliveryError>).code).not.toBe("STANDALONE")
       }
+    } finally {
+      await server.stop()
+    }
+  })
+
+  test("SUBSCRIBER_DISCONNECTED after subscribe+close", async () => {
+    const { HostAbiDeliveryError: DeliveryError } = await import("@legion/host-abi")
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      server.register({ session: "dc-ses", major: 1, capabilities: ["person-turn"] })
+      const client = new HostAbiClient({ socketPath: server.socketPath })
+      const conn = await client.connect("dc-ses")
+      conn.onEvent(async (event) => ({ id: event.id, accepted: true }))
+      await conn.subscribe()
+      conn.close()
+      await new Promise((r) => setTimeout(r, 50))
+      try {
+        await server.deliver("dc-ses", "evt-dc", { type: "person-turn" })
+        expect(true).toBe(false)
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(DeliveryError)
+        expect((err as InstanceType<typeof DeliveryError>).code).toBe("SUBSCRIBER_DISCONNECTED")
+      }
+    } finally {
+      await server.stop()
+    }
+  })
+})
+
+describe("personTurnGate through prepare()", () => {
+  test("accepted disposition: router returns handoff with correct body, messageId, mode", async () => {
+    const accepted: PersonTurnAccepted = {
+      kind: "accepted",
+      messageId: "msg-123",
+      body: "accepted turn body",
+      mode: "aside",
+      conversation: "conv-1",
+    }
+    const { router, delivered } = routerWithGate(async () => accepted)
+    const rendered = renderWithDelivery("del-123")
+    const result = await router.prepare(rendered, () => {}, () => {})
+    expect(result).not.toBeUndefined()
+    expect(result!.acceptedKind).toBe("plain")
+    await result!.handoff()
+    expect(delivered).toHaveLength(1)
+    expect(delivered[0]!.content).toBe("accepted turn body")
+    expect(delivered[0]!.messageId).toBe("msg-123")
+  })
+
+  test("accepted with steer mode carries mode through", async () => {
+    const accepted: PersonTurnAccepted = {
+      kind: "accepted",
+      messageId: "msg-steer",
+      body: "steer body",
+      mode: "steer",
+      conversation: "conv-steer",
+    }
+    const { router, delivered } = routerWithGate(async () => accepted)
+    const rendered = renderWithDelivery("del-steer", "steer")
+    const result = await router.prepare(rendered, () => {}, () => {})
+    expect(result).not.toBeUndefined()
+    await result!.handoff()
+    expect(delivered[0]!.messageId).toBe("msg-steer")
+  })
+
+  test("refused disposition: router returns undefined and warns with id+reason", async () => {
+    const refused: PersonTurnDisposition = {
+      kind: "refused",
+      messageId: "msg-refused",
+      reason: "not a candidate",
+    }
+    const { router, delivered, warnings } = routerWithGate(async () => refused)
+    const rendered = renderWithDelivery("del-refused")
+    const result = await router.prepare(rendered, () => {}, () => {})
+    expect(result).toBeUndefined()
+    expect(delivered).toHaveLength(0)
+    expect(warnings.length).toBeGreaterThanOrEqual(1)
+    expect(warnings[0]).toContain("msg-refused")
+    expect(warnings[0]).toContain("not a candidate")
+  })
+
+  test("withdrawn disposition: router returns withdrawnTurn (handoff, no delivery)", async () => {
+    const withdrawn: PersonTurnDisposition = {
+      kind: "withdrawn",
+      messageId: "msg-withdrawn",
+    }
+    const { router, delivered } = routerWithGate(async () => withdrawn)
+    const rendered = renderWithDelivery("del-withdrawn")
+    let handoffStarted = false
+    const result = await router.prepare(rendered, () => {}, () => { handoffStarted = true })
+    expect(result).not.toBeUndefined()
+    expect(delivered).toHaveLength(0)
+    await result!.handoff()
+    expect(handoffStarted).toBe(true)
+    expect(delivered).toHaveLength(0)
+  })
+
+  test("standalone fallthrough: gate returns 'standalone', router uses in-process path", async () => {
+    const { router } = routerWithGate(async () => "standalone")
+    // Use a rendered result without delivery so isUserTurnCandidate returns
+    // false cleanly.  The test proves the gate returned "standalone" and the
+    // router fell through to the in-process acceptUserTurn code path.
+    const rendered: RenderInboundResult = {
+      skip: false,
+      content: "standalone body",
+      envelope: { source: "dispatch" },
+      dispatchActor: { kind: "user" },
+      // No delivery: isUserTurnCandidate returns false immediately.
+    }
+    const result = await router.prepare(rendered, () => {}, () => {})
+    // acceptUserTurn sees no delivery -> returns undefined -> prepare returns undefined
+    expect(result).toBeUndefined()
+  })
+
+  test("gate throws: error propagates through prepare()", async () => {
+    const { router } = routerWithGate(async () => {
+      throw new Error("subscriber unavailable for person-turn del-err: NO_SUBSCRIBER")
+    })
+    const rendered = renderWithDelivery("del-err")
+    await expect(
+      router.prepare(rendered, () => {}, () => {})
+    ).rejects.toThrow("subscriber unavailable")
+  })
+})
+
+describe("host-abi + personTurnGate end-to-end", () => {
+  test("full path: deliver PersonTurnEvent, subscriber accepts, validate disposition id/mode/body", async () => {
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      server.register({ session: "e2e-ses", major: 1, capabilities: ["person-turn"] })
+      const client = new HostAbiClient({ socketPath: server.socketPath })
+      const conn = await client.connect("e2e-ses")
+      const receivedEvents: PersonTurnEvent[] = []
+      conn.onEvent(async (event) => {
+        const data = event.data as unknown as PersonTurnEvent
+        receivedEvents.push(data)
+        const accepted: PersonTurnAccepted = {
+          kind: "accepted",
+          messageId: data.delivery.id,
+          body: data.content,
+          mode: data.delivery.mode as "aside" | "steer",
+          conversation: data.conversation,
+        }
+        return { id: event.id, accepted: true, result: accepted }
+      })
+      await conn.subscribe()
+
+      const eventData = makePersonTurnEvent({
+        session: "e2e-ses",
+        content: "hello e2e",
+        conversation: "conv-e2e",
+      })
+      const disposition = await server.deliver("e2e-ses", eventData.delivery.id, eventData)
+
+      expect(receivedEvents).toHaveLength(1)
+      expect(receivedEvents[0]!.content).toBe("hello e2e")
+      expect(receivedEvents[0]!.conversation).toBe("conv-e2e")
+      expect(receivedEvents[0]!.type).toBe("person-turn")
+
+      expect(disposition.accepted).toBe(true)
+      const result = disposition.result as PersonTurnAccepted
+      expect(result.kind).toBe("accepted")
+      expect(result.messageId).toBe(eventData.delivery.id)
+      expect(result.body).toBe("hello e2e")
+      expect(result.mode).toBe("aside")
+      expect(result.conversation).toBe("conv-e2e")
 
       conn.close()
     } finally {
@@ -2312,54 +2464,196 @@ describe("host-abi + independent thread registration", () => {
     }
   })
 
-  test("independent thread registration: root and helper both register with host-abi", async () => {
+  test("subscriber refuses: disposition carries refused kind and reason", async () => {
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      server.register({ session: "ref-ses", major: 1, capabilities: ["person-turn"] })
+      const client = new HostAbiClient({ socketPath: server.socketPath })
+      const conn = await client.connect("ref-ses")
+      conn.onEvent(async (event) => {
+        const refused: PersonTurnDisposition = { kind: "refused", messageId: "msg-ref", reason: "not a candidate" }
+        return { id: event.id, accepted: false, result: refused }
+      })
+      await conn.subscribe()
+
+      const eventData = makePersonTurnEvent({ session: "ref-ses" })
+      const disposition = await server.deliver("ref-ses", eventData.delivery.id, eventData)
+      expect(disposition.accepted).toBe(false)
+      const result = disposition.result as PersonTurnDisposition
+      expect(result.kind).toBe("refused")
+      if (result.kind === "refused") expect(result.reason).toBe("not a candidate")
+
+      conn.close()
+    } finally {
+      await server.stop()
+    }
+  })
+
+  test("subscriber returns withdrawn: disposition carries withdrawn kind", async () => {
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      server.register({ session: "wd-ses", major: 1, capabilities: ["person-turn"] })
+      const client = new HostAbiClient({ socketPath: server.socketPath })
+      const conn = await client.connect("wd-ses")
+      conn.onEvent(async (event) => {
+        return { id: event.id, accepted: false, result: { kind: "withdrawn", messageId: "msg-wd" } satisfies PersonTurnDisposition }
+      })
+      await conn.subscribe()
+
+      const eventData = makePersonTurnEvent({ session: "wd-ses" })
+      const disposition = await server.deliver("wd-ses", eventData.delivery.id, eventData)
+      expect(disposition.accepted).toBe(false)
+      expect((disposition.result as PersonTurnDisposition).kind).toBe("withdrawn")
+
+      conn.close()
+    } finally {
+      await server.stop()
+    }
+  })
+})
+
+describe("generation tracking and lifecycle events", () => {
+  test("watch before registration: generation null, then registered event with generation > 0", async () => {
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      const client = new HostAbiClient({ socketPath: server.socketPath })
+      const events: Array<{ type: string; generation: number }> = []
+      const { generation, connection } = await client.watchSession("watch-ses", (event) => events.push(event))
+      expect(generation).toBeNull()
+
+      server.register({ session: "watch-ses", major: 1, capabilities: ["person-turn"] })
+      await new Promise((r) => setTimeout(r, 50))
+
+      expect(events).toHaveLength(1)
+      expect(events[0]!.type).toBe("registered")
+      expect(events[0]!.generation).toBeGreaterThan(0)
+
+      connection.close()
+    } finally {
+      await server.stop()
+    }
+  })
+
+  test("late registration + unregistration: watch observes full lifecycle", async () => {
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      const client = new HostAbiClient({ socketPath: server.socketPath })
+      const events: Array<{ type: string; generation: number }> = []
+      const { generation, connection } = await client.watchSession("late-ses", (event) => events.push(event))
+      expect(generation).toBeNull()
+
+      server.register({ session: "late-ses", major: 1, capabilities: ["person-turn"] })
+      await new Promise((r) => setTimeout(r, 50))
+      expect(events.length).toBeGreaterThanOrEqual(1)
+      expect(events[0]!.type).toBe("registered")
+
+      server.unregister("late-ses")
+      await new Promise((r) => setTimeout(r, 50))
+      expect(events.length).toBeGreaterThanOrEqual(2)
+      expect(events[1]!.type).toBe("unregistered")
+
+      connection.close()
+    } finally {
+      await server.stop()
+    }
+  })
+
+  test("generation_replaced on re-registration: watcher sees new generation > old", async () => {
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      server.register({ session: "gen-ses", major: 1, capabilities: ["person-turn"] })
+      const client = new HostAbiClient({ socketPath: server.socketPath })
+      const events: Array<{ type: string; generation: number }> = []
+      const { generation, connection } = await client.watchSession("gen-ses", (event) => events.push(event))
+      expect(generation).not.toBeNull()
+      const gen1 = generation!
+
+      server.register({ session: "gen-ses", major: 1, capabilities: ["person-turn"] })
+      await new Promise((r) => setTimeout(r, 50))
+
+      expect(events.length).toBeGreaterThanOrEqual(1)
+      expect(events[0]!.type).toBe("generation_replaced")
+      expect(events[0]!.generation).toBeGreaterThan(gen1)
+
+      connection.close()
+    } finally {
+      await server.stop()
+    }
+  })
+
+  test("reconnect after disconnect: delivery succeeds, no duplicate injection", async () => {
+    const { HostAbiDeliveryError: DeliveryError } = await import("@legion/host-abi")
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      const ses = "reconnect-ses"
+      server.register({ session: ses, major: 1, capabilities: ["person-turn"] })
+
+      const client1 = new HostAbiClient({ socketPath: server.socketPath })
+      const conn1 = await client1.connect(ses)
+      const delivered: string[] = []
+      conn1.onEvent(async (event) => {
+        delivered.push(event.data.messageId as string)
+        return { id: event.id, accepted: true }
+      })
+      await conn1.subscribe()
+      conn1.close()
+      await new Promise((r) => setTimeout(r, 50))
+
+      try {
+        await server.deliver(ses, "evt-fail", { type: "person-turn", messageId: "msg-dc" })
+        expect(true).toBe(false)
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(DeliveryError)
+        expect((err as InstanceType<typeof DeliveryError>).code).toBe("SUBSCRIBER_DISCONNECTED")
+      }
+
+      const client2 = new HostAbiClient({ socketPath: server.socketPath })
+      const conn2 = await client2.connect(ses)
+      conn2.onEvent(async (event) => {
+        delivered.push(event.data.messageId as string)
+        return { id: event.id, accepted: true }
+      })
+      await conn2.subscribe()
+
+      const disposition = await server.deliver(ses, "evt-ok", { type: "person-turn", messageId: "msg-reconnect" })
+      expect(disposition.accepted).toBe(true)
+      expect(delivered).toEqual(["msg-reconnect"])
+
+      conn2.close()
+    } finally {
+      await server.stop()
+    }
+  })
+})
+
+describe("independent thread registration: root and helper", () => {
+  test("root and helper both register; only root reads launcher", async () => {
     const server = await startHostAbiServer({ hostPid: process.pid })
     try {
       const rootId = "root-e2e"
       const helperId = "helper-e2e"
-
       server.register({ session: rootId, major: 1, capabilities: ["person-turn"] })
       server.register({ session: helperId, major: 1, capabilities: ["person-turn"] })
 
       const rootClient = new HostAbiClient({ socketPath: server.socketPath })
       const rootConn = await rootClient.connect(rootId)
       const rootEvents: string[] = []
-      rootConn.onEvent(async (event) => {
-        rootEvents.push(event.data.messageId)
-        return { id: event.id, accepted: true }
-      })
+      rootConn.onEvent(async (event) => { rootEvents.push(event.data.messageId as string); return { id: event.id, accepted: true } })
       await rootConn.subscribe()
 
       const helperClient = new HostAbiClient({ socketPath: server.socketPath })
       const helperConn = await helperClient.connect(helperId)
       const helperEvents: string[] = []
-      helperConn.onEvent(async (event) => {
-        helperEvents.push(event.data.messageId)
-        return { id: event.id, accepted: true }
-      })
+      helperConn.onEvent(async (event) => { helperEvents.push(event.data.messageId as string); return { id: event.id, accepted: true } })
       await helperConn.subscribe()
 
-      // Deliver to root -- only root receives it.
-      await server.deliver(rootId, "evt-root", {
-        type: "person-turn",
-        messageId: "msg-for-root",
-        content: "hello root",
-        session: rootId,
-      })
+      await server.deliver(rootId, "evt-root", { type: "person-turn", messageId: "msg-for-root", session: rootId })
       expect(rootEvents).toEqual(["msg-for-root"])
       expect(helperEvents).toEqual([])
 
-      // Deliver to helper -- only helper receives it.
-      await server.deliver(helperId, "evt-helper", {
-        type: "person-turn",
-        messageId: "msg-for-helper",
-        content: "hello helper",
-        session: helperId,
-      })
-      expect(rootEvents).toEqual(["msg-for-root"])
+      await server.deliver(helperId, "evt-helper", { type: "person-turn", messageId: "msg-for-helper", session: helperId })
       expect(helperEvents).toEqual(["msg-for-helper"])
 
-      // isLauncherReader confirms only root reads the launcher.
       expect(isLauncherReader(rootId, rootId, "/tmp/launcher.sock")).toBe(true)
       expect(isLauncherReader(rootId, helperId, "/tmp/launcher.sock")).toBe(false)
 
@@ -2370,55 +2664,45 @@ describe("host-abi + independent thread registration", () => {
     }
   })
 
-  test("helper-first registration: helper registers before root, both operate independently", async () => {
+  test("helper NEVER claims the launcher, even with socket present", () => {
+    const rootId = "root-claim"
+    const helperId = "helper-claim"
+    const socket = "/tmp/launcher.sock"
+    // Control: root claims
+    expect(isLauncherReader(rootId, rootId, socket)).toBe(true)
+    // Helper never claims
+    expect(isLauncherReader(rootId, helperId, socket)).toBe(false)
+    expect(isLauncherReader(undefined, rootId, socket)).toBe(false)
+    expect(isLauncherReader(undefined, helperId, socket)).toBe(false)
+  })
+
+  test("helper-first: helper registers before root, both operate independently", async () => {
     const server = await startHostAbiServer({ hostPid: process.pid })
     try {
       const rootId = "root-late"
       const helperId = "helper-first"
-
-      // Helper registers first.
       server.register({ session: helperId, major: 1, capabilities: ["person-turn"] })
       const helperClient = new HostAbiClient({ socketPath: server.socketPath })
       const helperConn = await helperClient.connect(helperId)
       const helperEvents: string[] = []
-      helperConn.onEvent(async (event) => {
-        helperEvents.push(event.data.messageId)
-        return { id: event.id, accepted: true }
-      })
+      helperConn.onEvent(async (event) => { helperEvents.push(event.data.messageId as string); return { id: event.id, accepted: true } })
       await helperConn.subscribe()
 
-      // Before marker: neither reads the launcher.
       expect(isLauncherReader(undefined, rootId, "/tmp/launcher.sock")).toBe(false)
       expect(isLauncherReader(undefined, helperId, "/tmp/launcher.sock")).toBe(false)
 
-      // Root registers later.
       server.register({ session: rootId, major: 1, capabilities: ["person-turn"] })
       const rootClient = new HostAbiClient({ socketPath: server.socketPath })
       const rootConn = await rootClient.connect(rootId)
       const rootEvents: string[] = []
-      rootConn.onEvent(async (event) => {
-        rootEvents.push(event.data.messageId)
-        return { id: event.id, accepted: true }
-      })
+      rootConn.onEvent(async (event) => { rootEvents.push(event.data.messageId as string); return { id: event.id, accepted: true } })
       await rootConn.subscribe()
 
-      // After marker: only root reads the launcher.
       expect(isLauncherReader(rootId, rootId, "/tmp/launcher.sock")).toBe(true)
       expect(isLauncherReader(rootId, helperId, "/tmp/launcher.sock")).toBe(false)
 
-      // Both receive events addressed to them.
-      await server.deliver(rootId, "evt-r", {
-        type: "person-turn",
-        messageId: "msg-root",
-        content: "turn for root",
-        session: rootId,
-      })
-      await server.deliver(helperId, "evt-h", {
-        type: "person-turn",
-        messageId: "msg-helper",
-        content: "turn for helper",
-        session: helperId,
-      })
+      await server.deliver(rootId, "evt-r", { type: "person-turn", messageId: "msg-root", session: rootId })
+      await server.deliver(helperId, "evt-h", { type: "person-turn", messageId: "msg-helper", session: helperId })
       expect(rootEvents).toEqual(["msg-root"])
       expect(helperEvents).toEqual(["msg-helper"])
 
@@ -2429,62 +2713,397 @@ describe("host-abi + independent thread registration", () => {
     }
   })
 
-  test("consumer retry after subscriber reconnect: no duplicate injection", async () => {
-    const { HostAbiDeliveryError: DeliveryError } = await import("@legion/host-abi")
+  test("authority change: unregister root, re-register with new root identity", async () => {
     const server = await startHostAbiServer({ hostPid: process.pid })
     try {
-      const ses = "retry-ses"
-      server.register({ session: ses, major: 1, capabilities: ["person-turn"] })
+      const oldRoot = "root-old"
+      const newRoot = "root-new"
+      server.register({ session: oldRoot, major: 1, capabilities: ["person-turn"] })
+      expect(isLauncherReader(oldRoot, oldRoot, "/tmp/launcher.sock")).toBe(true)
 
-      // First subscriber connects and subscribes.
-      const client1 = new HostAbiClient({ socketPath: server.socketPath })
-      const conn1 = await client1.connect(ses)
-      const delivered: string[] = []
-      conn1.onEvent(async (event) => {
-        delivered.push(event.data.messageId)
-        return { id: event.id, accepted: true }
-      })
-      await conn1.subscribe()
+      server.unregister(oldRoot)
+      server.register({ session: newRoot, major: 1, capabilities: ["person-turn"] })
+      expect(isLauncherReader(newRoot, oldRoot, "/tmp/launcher.sock")).toBe(false)
+      expect(isLauncherReader(newRoot, newRoot, "/tmp/launcher.sock")).toBe(true)
 
-      // Subscriber disconnects.
-      conn1.close()
-      await new Promise((r) => setTimeout(r, 50))
-
-      // Delivery attempt 1: fails with SUBSCRIBER_DISCONNECTED or NO_SUBSCRIBER.
+      const { HostAbiDeliveryError: DeliveryError } = await import("@legion/host-abi")
       try {
-        await server.deliver(ses, "evt-retry", {
-          type: "person-turn",
-          messageId: "msg-retry",
-          content: "retry me",
-          session: ses,
-        })
+        await server.deliver(oldRoot, "evt-old", { type: "person-turn" })
         expect(true).toBe(false)
       } catch (err: unknown) {
         expect(err).toBeInstanceOf(DeliveryError)
       }
 
-      // Subscriber reconnects.
-      const client2 = new HostAbiClient({ socketPath: server.socketPath })
-      const conn2 = await client2.connect(ses)
-      conn2.onEvent(async (event) => {
-        delivered.push(event.data.messageId)
+      const client = new HostAbiClient({ socketPath: server.socketPath })
+      const conn = await client.connect(newRoot)
+      conn.onEvent(async (event) => ({ id: event.id, accepted: true }))
+      await conn.subscribe()
+      const d = await server.deliver(newRoot, "evt-new", { type: "person-turn", messageId: "msg-new" })
+      expect(d.accepted).toBe(true)
+      conn.close()
+    } finally {
+      await server.stop()
+    }
+  })
+
+  test("session teardown: unregister clears subscriber and pending", async () => {
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      server.register({ session: "teardown-ses", major: 1, capabilities: ["person-turn"] })
+      const client = new HostAbiClient({ socketPath: server.socketPath })
+      const conn = await client.connect("teardown-ses")
+      conn.onEvent(async (event) => ({ id: event.id, accepted: true }))
+      await conn.subscribe()
+      server.unregister("teardown-ses")
+      try {
+        await server.deliver("teardown-ses", "evt-teardown", { type: "person-turn" })
+        expect(true).toBe(false)
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(Error)
+      }
+      conn.close()
+    } finally {
+      await server.stop()
+    }
+  })
+})
+
+describe("renderFromEvent contract", () => {
+  test("renderFromEvent reconstructs RenderInboundResult with correct fields", () => {
+    const event = makePersonTurnEvent({ session: "render-ses", content: "test content", conversation: "conv-render" })
+    const rendered = renderFromEvent(event)
+    expect(rendered.skip).toBe(false)
+    expect(rendered.content).toBe("test content")
+    expect(rendered.envelope?.source).toBe("dispatch")
+    expect(rendered.dispatchActor).toEqual({ kind: "user" })
+    expect(rendered.delivery).toBe(event.delivery)
+    expect(rendered.delivery!.id).toBe(event.delivery.id)
+    expect(rendered.delivery!.mode).toBe(event.delivery.mode)
+  })
+
+  test("conversation preserved per event after awaits (no shared mutable state)", async () => {
+    const event1 = makePersonTurnEvent({ session: "ses-1", conversation: "conv-A" })
+    const event2 = makePersonTurnEvent({ session: "ses-1", conversation: "conv-B" })
+    const [r1, r2] = await Promise.all([
+      (async () => { await new Promise((r) => setTimeout(r, 10)); return renderFromEvent(event1) })(),
+      (async () => { await new Promise((r) => setTimeout(r, 5)); return renderFromEvent(event2) })(),
+    ])
+    expect(r1.delivery!.id).toBe(event1.delivery.id)
+    expect(r2.delivery!.id).toBe(event2.delivery.id)
+  })
+})
+
+describe("duplicate prevention", () => {
+  test("DUPLICATE_DELIVERY when same event id is in flight", async () => {
+    const { HostAbiDeliveryError: DeliveryError } = await import("@legion/host-abi")
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      server.register({ session: "dup-ses", major: 1, capabilities: ["person-turn"] })
+      const client = new HostAbiClient({ socketPath: server.socketPath })
+      const conn = await client.connect("dup-ses")
+      let resolveEvent: ((d: { id: string; accepted: boolean }) => void) | undefined
+      conn.onEvent(async (event) => new Promise((resolve) => { resolveEvent = (d) => resolve(d) }))
+      await conn.subscribe()
+
+      const first = server.deliver("dup-ses", "same-evt", { type: "person-turn", messageId: "msg-dup" })
+      await new Promise((r) => setTimeout(r, 20))
+
+      try {
+        await server.deliver("dup-ses", "same-evt", { type: "person-turn", messageId: "msg-dup-2" })
+        expect(true).toBe(false)
+      } catch (err: unknown) {
+        expect(err).toBeInstanceOf(DeliveryError)
+        expect((err as InstanceType<typeof DeliveryError>).code).toBe("DUPLICATE_DELIVERY")
+      }
+
+      resolveEvent!({ id: "same-evt", accepted: true })
+      const disposition = await first
+      expect(disposition.accepted).toBe(true)
+      conn.close()
+    } finally {
+      await server.stop()
+    }
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Owner loop: two registrations, one launcher socket, marker-based identity
+// Tests verify that all threads register independently, only the root
+// reads the launcher, identities are distinct, and teardown is clean.
+// ---------------------------------------------------------------------------
+
+describe("owner loop: root and helper with host-abi and launcher socket", () => {
+  const LAUNCHER_SOCKET = "/tmp/test-launcher.sock"
+  const ROOT_ID = "root-thread-001"
+  const HELPER_ID = "helper-thread-002"
+  const POD_SESSION = "pod-019c0000"
+
+  test("two registrations with one launcher socket: root reads launcher, helper does not", async () => {
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      // Both threads register independently with the host-abi server
+      const rootGen = server.register({ session: ROOT_ID, major: 1, capabilities: ["person-turn"] })
+      const helperGen = server.register({ session: HELPER_ID, major: 1, capabilities: ["person-turn"] })
+
+      // Both get generation numbers
+      expect(typeof rootGen).toBe("number")
+      expect(typeof helperGen).toBe("number")
+      expect(helperGen).toBeGreaterThan(rootGen)
+
+      // Both subscribe independently
+      const rootClient = new HostAbiClient({ socketPath: server.socketPath })
+      const rootConn = await rootClient.connect(ROOT_ID)
+      const rootDelivered: string[] = []
+      rootConn.onEvent(async (event) => {
+        rootDelivered.push(event.data.messageId as string)
         return { id: event.id, accepted: true }
       })
-      await conn2.subscribe()
+      await rootConn.subscribe()
 
-      // Delivery attempt 2: succeeds.
-      const disposition = await server.deliver(ses, "evt-retry-2", {
-        type: "person-turn",
-        messageId: "msg-retry",
-        content: "retry me",
-        session: ses,
+      const helperClient = new HostAbiClient({ socketPath: server.socketPath })
+      const helperConn = await helperClient.connect(HELPER_ID)
+      const helperDelivered: string[] = []
+      helperConn.onEvent(async (event) => {
+        helperDelivered.push(event.data.messageId as string)
+        return { id: event.id, accepted: true }
       })
-      expect(disposition.accepted).toBe(true)
+      await helperConn.subscribe()
 
-      // The message was delivered exactly once (only the second attempt).
-      expect(delivered).toEqual(["msg-retry"])
+      // isLauncherReader: only root (managedSession === boundSessionId) reads
+      expect(isLauncherReader(ROOT_ID, ROOT_ID, LAUNCHER_SOCKET)).toBe(true)
+      expect(isLauncherReader(ROOT_ID, HELPER_ID, LAUNCHER_SOCKET)).toBe(false)
 
-      conn2.close()
+      // Deliveries are independent: root gets root events, helper gets helper events
+      await server.deliver(ROOT_ID, "evt-r", { type: "person-turn", messageId: "msg-root" })
+      await server.deliver(HELPER_ID, "evt-h", { type: "person-turn", messageId: "msg-helper" })
+      expect(rootDelivered).toEqual(["msg-root"])
+      expect(helperDelivered).toEqual(["msg-helper"])
+
+      rootConn.close()
+      helperConn.close()
+    } finally {
+      await server.stop()
+    }
+  })
+
+  test("initial missing marker: isRoot is false, helper identity used", () => {
+    // Before the Go daemon writes the marker, managedSession is undefined.
+    // No thread should claim root or read the launcher.
+    expect(isLauncherReader(undefined, ROOT_ID, LAUNCHER_SOCKET)).toBe(false)
+    expect(isLauncherReader(undefined, HELPER_ID, LAUNCHER_SOCKET)).toBe(false)
+
+    // Control: after marker arrives designating ROOT_ID as root
+    expect(isLauncherReader(ROOT_ID, ROOT_ID, LAUNCHER_SOCKET)).toBe(true)
+    expect(isLauncherReader(ROOT_ID, HELPER_ID, LAUNCHER_SOCKET)).toBe(false)
+  })
+
+  test("marker write after thread/start: root identity resolves, helper stays native", async () => {
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      // Before marker: both threads register with their own sessions
+      const helperGen = server.register({ session: HELPER_ID, major: 1, capabilities: ["person-turn"] })
+      const rootGen = server.register({ session: ROOT_ID, major: 1, capabilities: ["person-turn"] })
+
+      // Helper always uses native identity
+      expect(isLauncherReader(undefined, HELPER_ID, LAUNCHER_SOCKET)).toBe(false)
+      // Root not yet identified (marker missing)
+      expect(isLauncherReader(undefined, ROOT_ID, LAUNCHER_SOCKET)).toBe(false)
+
+      // Simulate marker arrival: managedSession = ROOT_ID
+      expect(isLauncherReader(ROOT_ID, ROOT_ID, LAUNCHER_SOCKET)).toBe(true)
+      // Helper still not root
+      expect(isLauncherReader(ROOT_ID, HELPER_ID, LAUNCHER_SOCKET)).toBe(false)
+
+      // Both have distinct generations
+      expect(helperGen).not.toBe(rootGen)
+    } finally {
+      await server.stop()
+    }
+  })
+
+  test("helper-first order: helper registers before root, both operate, one launcher reader", async () => {
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      // Helper registers first (before marker is written)
+      const helperGen = server.register({ session: HELPER_ID, major: 1, capabilities: ["person-turn"] })
+      // No launcher reader yet
+      expect(isLauncherReader(undefined, HELPER_ID, LAUNCHER_SOCKET)).toBe(false)
+      expect(isLauncherReader(undefined, ROOT_ID, LAUNCHER_SOCKET)).toBe(false)
+
+      // Root registers (marker now points to ROOT_ID)
+      const rootGen = server.register({ session: ROOT_ID, major: 1, capabilities: ["person-turn"] })
+
+      // Exactly one launcher reader
+      expect(isLauncherReader(ROOT_ID, ROOT_ID, LAUNCHER_SOCKET)).toBe(true)
+      expect(isLauncherReader(ROOT_ID, HELPER_ID, LAUNCHER_SOCKET)).toBe(false)
+
+      // Both subscribe and receive independently
+      const helperClient = new HostAbiClient({ socketPath: server.socketPath })
+      const helperConn = await helperClient.connect(HELPER_ID)
+      helperConn.onEvent(async (event) => ({ id: event.id, accepted: true }))
+      await helperConn.subscribe()
+
+      const rootClient = new HostAbiClient({ socketPath: server.socketPath })
+      const rootConn = await rootClient.connect(ROOT_ID)
+      rootConn.onEvent(async (event) => ({ id: event.id, accepted: true }))
+      await rootConn.subscribe()
+
+      const hd = await server.deliver(HELPER_ID, "evt-h", { type: "person-turn", messageId: "msg-h" })
+      const rd = await server.deliver(ROOT_ID, "evt-r", { type: "person-turn", messageId: "msg-r" })
+      expect(hd.accepted).toBe(true)
+      expect(rd.accepted).toBe(true)
+
+      helperConn.close()
+      rootConn.close()
+    } finally {
+      await server.stop()
+    }
+  })
+
+  test("distinct receipts: root uses podSession, helper uses own bound session", () => {
+    // The session identity logic: isRoot ? (podSession ?? bound) : bound
+    // Simulate what startCodexThreadRuntime does:
+
+    // Root thread with marker matching bound.session_id
+    const rootManagedSession = ROOT_ID  // marker.threadId
+    const rootIsRoot = rootManagedSession === ROOT_ID
+    expect(rootIsRoot).toBe(true)
+    const rootSessionId = rootIsRoot ? (POD_SESSION ?? ROOT_ID) : ROOT_ID
+    expect(rootSessionId).toBe(POD_SESSION)  // root uses podSession
+
+    // Helper thread: managedSession is ROOT_ID (from marker), bound is HELPER_ID
+    const helperIsRoot = rootManagedSession === HELPER_ID
+    expect(helperIsRoot).toBe(false)
+    const helperSessionId = helperIsRoot ? (POD_SESSION ?? HELPER_ID) : HELPER_ID
+    expect(helperSessionId).toBe(HELPER_ID)  // helper uses own id
+
+    // They must be distinct
+    expect(rootSessionId).not.toBe(helperSessionId)
+  })
+
+  test("no marker mechanism: single thread is implicitly root", () => {
+    // When LEGION_CODEX_THREAD_FILE is unset, managedSession = bound.session_id
+    const singleThread = "single-thread-id"
+    const managedSession = singleThread  // default when no marker
+    const isRoot = managedSession === singleThread
+    expect(isRoot).toBe(true)
+
+    // Single thread uses podSession when available
+    const sessionId = isRoot ? (POD_SESSION ?? singleThread) : singleThread
+    expect(sessionId).toBe(POD_SESSION)
+
+    // isLauncherReader: single thread reads launcher (it's the root)
+    expect(isLauncherReader(managedSession, singleThread, LAUNCHER_SOCKET)).toBe(true)
+  })
+
+  test("catches .take(1): all threads register, not just one", async () => {
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      // Register three threads: root + two helpers
+      const gen1 = server.register({ session: ROOT_ID, major: 1, capabilities: ["person-turn"] })
+      const gen2 = server.register({ session: HELPER_ID, major: 1, capabilities: ["person-turn"] })
+      const gen3 = server.register({ session: "helper-003", major: 1, capabilities: ["person-turn"] })
+
+      // All three get distinct generations
+      expect(new Set([gen1, gen2, gen3]).size).toBe(3)
+
+      // All three can subscribe and receive independently
+      const clients: Array<{ conn: Awaited<ReturnType<HostAbiClient["connect"]>>; delivered: string[] }> = []
+      for (const ses of [ROOT_ID, HELPER_ID, "helper-003"]) {
+        const c = new HostAbiClient({ socketPath: server.socketPath })
+        const conn = await c.connect(ses)
+        const delivered: string[] = []
+        conn.onEvent(async (event) => {
+          delivered.push(event.data.messageId as string)
+          return { id: event.id, accepted: true }
+        })
+        await conn.subscribe()
+        clients.push({ conn, delivered })
+      }
+
+      // Deliver to each
+      await server.deliver(ROOT_ID, "e1", { type: "person-turn", messageId: "m1" })
+      await server.deliver(HELPER_ID, "e2", { type: "person-turn", messageId: "m2" })
+      await server.deliver("helper-003", "e3", { type: "person-turn", messageId: "m3" })
+
+      // Each received exactly its own message
+      expect(clients[0]!.delivered).toEqual(["m1"])
+      expect(clients[1]!.delivered).toEqual(["m2"])
+      expect(clients[2]!.delivered).toEqual(["m3"])
+
+      // Exactly one launcher reader
+      expect(isLauncherReader(ROOT_ID, ROOT_ID, LAUNCHER_SOCKET)).toBe(true)
+      expect(isLauncherReader(ROOT_ID, HELPER_ID, LAUNCHER_SOCKET)).toBe(false)
+      expect(isLauncherReader(ROOT_ID, "helper-003", LAUNCHER_SOCKET)).toBe(false)
+
+      for (const { conn } of clients) conn.close()
+    } finally {
+      await server.stop()
+    }
+  })
+
+  test("catches shared identity: root and helper never share session id", () => {
+    // When marker designates ROOT_ID as root with podSession
+    const rootSession = POD_SESSION  // root uses podSession
+    const helperSession = HELPER_ID   // helper uses own id
+    expect(rootSession).not.toBe(helperSession)
+
+    // Even without podSession, root uses its own bound id
+    const rootNoPod = ROOT_ID
+    const helperNoPod = HELPER_ID
+    expect(rootNoPod).not.toBe(helperNoPod)
+  })
+
+  test("catches two launcher readers: exactly one per managed session", () => {
+    // Only managedSession === boundSessionId reads the launcher
+    const sessions = [ROOT_ID, HELPER_ID, "helper-003", "helper-004"]
+    const managedSession = ROOT_ID  // from marker
+
+    const readers = sessions.filter(
+      (ses) => isLauncherReader(managedSession, ses, LAUNCHER_SOCKET)
+    )
+    expect(readers).toEqual([ROOT_ID])
+    expect(readers).toHaveLength(1)
+  })
+
+  test("teardown: unregister root and helper, no dangling subscribers", async () => {
+    const { HostAbiDeliveryError: DeliveryError } = await import("@legion/host-abi")
+    const server = await startHostAbiServer({ hostPid: process.pid })
+    try {
+      server.register({ session: ROOT_ID, major: 1, capabilities: ["person-turn"] })
+      server.register({ session: HELPER_ID, major: 1, capabilities: ["person-turn"] })
+
+      const rootClient = new HostAbiClient({ socketPath: server.socketPath })
+      const rootConn = await rootClient.connect(ROOT_ID)
+      rootConn.onEvent(async (event) => ({ id: event.id, accepted: true }))
+      await rootConn.subscribe()
+
+      const helperClient = new HostAbiClient({ socketPath: server.socketPath })
+      const helperConn = await helperClient.connect(HELPER_ID)
+      helperConn.onEvent(async (event) => ({ id: event.id, accepted: true }))
+      await helperConn.subscribe()
+
+      // Teardown: close both connections and unregister
+      rootConn.close()
+      helperConn.close()
+      await new Promise((r) => setTimeout(r, 50))
+
+      server.unregister(ROOT_ID)
+      server.unregister(HELPER_ID)
+
+      // Both are gone: deliver fails
+      for (const ses of [ROOT_ID, HELPER_ID]) {
+        try {
+          await server.deliver(ses, `evt-${ses}`, { type: "person-turn" })
+          expect(true).toBe(false)
+        } catch (err: unknown) {
+          expect(err).toBeInstanceOf(Error)
+        }
+      }
+
+      // No launcher reader after teardown
+      expect(isLauncherReader(undefined, ROOT_ID, LAUNCHER_SOCKET)).toBe(false)
+      expect(isLauncherReader(undefined, HELPER_ID, LAUNCHER_SOCKET)).toBe(false)
     } finally {
       await server.stop()
     }

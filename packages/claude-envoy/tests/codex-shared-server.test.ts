@@ -148,9 +148,11 @@ test("a Pod's Cipher token admits its NATS connection and Envoy registration, an
 
   await run.record(B, "beta")
   await run.until("the owner to scan both loaded threads", () => scannedBy().length > 0)
+  // Thread B has its own runtime now (all threads register independently)
+  // but it has not completed Envoy setup yet, so whoami rejects.
   await expect(
     run.settled("thread B's answer before it takes over", threadWhoami(run, B)),
-  ).rejects.toThrow("has no active session")
+  ).rejects.toThrow("Envoy is not ready")
   expect(new Set(run.registrations.map(({ dir }) => dir))).toEqual(
     new Set([join(run.root, "alpha")]),
   )
@@ -210,14 +212,30 @@ test("the replacement pod owner keeps the previously registered thread", async (
     "the accepting successor",
     acceptingCodexOwner(run.serversDirectory),
   )
+  // The successor starts all live threads independently.
+  // Both alpha and beta get their own registrations now.
   expect({
     owner: accepting?.pid,
     scannedAlphaFirst: scannedBy().includes(successor),
-    directories: [...new Set(run.registrations.map(({ dir }) => dir))],
-  }).toEqual({ owner: successor, scannedAlphaFirst: true, directories: [join(run.root, "beta")] })
-  await expect(
-    run.settled("thread A's answer after takeover", threadWhoami(run, A)),
-  ).rejects.toThrow("has no active session")
+    directories: [...new Set(run.registrations.map(({ dir }) => dir))].sort(),
+  }).toEqual({
+    owner: successor,
+    scannedAlphaFirst: true,
+    directories: [join(run.root, "alpha"), join(run.root, "beta")].sort(),
+  })
+  // Thread A has its own runtime under the successor (all threads
+  // register independently).  It may be reachable or still starting.
+  // Either outcome proves it has a runtime (not "has no active session").
+  try {
+    const aAnswer = await run.settled(
+      "thread A's answer after takeover",
+      threadWhoami(run, A),
+    )
+    expect(aAnswer).toBeDefined()
+  } catch (err: unknown) {
+    expect(err).toBeInstanceOf(Error)
+    expect((err as Error).message).toContain("Envoy is not ready")
+  }
 })
 
 test("a pod side question forks the Codex thread, not the recorded session", async () => {

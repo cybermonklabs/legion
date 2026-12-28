@@ -2,12 +2,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { isDescendantOf } from "./peer-check";
-import { getPeerCredentials } from "./peercred";
 import type { PeerCredentials } from "./peercred";
-import {
-  HostAbiDeliveryError,
-} from "./types";
+import { getPeerCredentials } from "./peercred";
 import type {
   HostAbiDisposition,
   HostAbiLifecycleEvent,
@@ -15,6 +13,7 @@ import type {
   HostAbiRegistration,
   HostAbiResponse,
 } from "./types";
+import { HOST_ABI_MAJOR, HostAbiDeliveryError } from "./types";
 
 export interface HostAbiServerOptions {
   readonly hostPid: number;
@@ -24,7 +23,7 @@ export interface HostAbiServerOptions {
 
 export interface HostAbiServer {
   readonly socketPath: string;
-  register(registration: HostAbiRegistration): void;
+  register(registration: HostAbiRegistration): number;
   unregister(session: string): void;
   onMethod(method: string, handler: HostAbiMethodHandler): void;
   deliver(session: string, id: string, data: unknown): Promise<HostAbiDisposition>;
@@ -64,6 +63,7 @@ interface SubscribeRequest {
 interface DisposeRequest {
   readonly dispose: {
     readonly id: string;
+    readonly attempt: number;
     readonly accepted: boolean;
     readonly result?: unknown;
   };
@@ -110,6 +110,7 @@ function isDisposeRequest(msg: unknown): msg is DisposeRequest {
     typeof (msg as DisposeRequest).dispose === "object" &&
     (msg as DisposeRequest).dispose !== null &&
     typeof (msg as DisposeRequest).dispose.id === "string" &&
+    typeof (msg as DisposeRequest).dispose.attempt === "number" &&
     typeof (msg as DisposeRequest).dispose.accepted === "boolean"
   );
 }
@@ -149,50 +150,58 @@ function socketFd(socket: Socket): number {
   return -1;
 }
 
-export async function startHostAbiServer(
-  options: HostAbiServerOptions,
-): Promise<HostAbiServer> {
+export async function startHostAbiServer(options: HostAbiServerOptions): Promise<HostAbiServer> {
   const { hostPid } = options;
   const sessions = new Map<string, SessionRecord>();
   const methods = new Map<string, HostAbiMethodHandler>();
   const ownedDir = options.socketDir === undefined;
-  const socketDir =
-    options.socketDir ?? (await mkdtemp(join(tmpdir(), "host-abi-")));
+  const socketDir = options.socketDir ?? (await mkdtemp(join(tmpdir(), "host-abi-")));
   const socketPath = join(socketDir, "host-abi.sock");
-
   let nextGeneration = 1;
+  let nextAttempt = 1;
   const peerCreds = new WeakMap<Socket, PeerCredentials | null>();
   const bindings = new WeakMap<Socket, BoundConnection>();
   const watchBindings = new WeakMap<Socket, { session: string; major: number }>();
   const allConnectedSockets = new Set<Socket>();
 
   const watchers = new Map<string, Set<Socket>>();
+
   const everSubscribed = new Map<string, number>();
   const subscribers = new Map<string, Socket>();
-  const allSubscriberSockets = new Set<Socket>();
   const pendingDeliveries = new Map<
-    string,
+    number,
     {
       session: string;
+      eventId: string;
       socket: Socket;
+      generation: number;
       resolve: (d: HostAbiDisposition) => void;
       reject: (err: Error) => void;
     }
   >();
 
-  function deliveryKey(session: string, id: string): string {
-    return `${session}\0${id}`;
+  function hasPendingDelivery(session: string, eventId: string, generation: number): boolean {
+    for (const entry of pendingDeliveries.values()) {
+      if (
+        entry.session === session &&
+        entry.eventId === eventId &&
+        entry.generation === generation
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
-  function rejectPendingForSocket(socket: Socket, session: string): void {
-    for (const [key, entry] of pendingDeliveries) {
-      if (entry.socket === socket) {
-        pendingDeliveries.delete(key);
+  function rejectPendingForSession(session: string): void {
+    for (const [attempt, entry] of pendingDeliveries) {
+      if (entry.session === session) {
+        pendingDeliveries.delete(attempt);
         entry.reject(
           new HostAbiDeliveryError(
             `subscriber disconnected for session ${session}`,
-            "SUBSCRIBER_DISCONNECTED",
-          ),
+            "SUBSCRIBER_DISCONNECTED"
+          )
         );
       }
     }
@@ -202,7 +211,31 @@ export async function startHostAbiServer(
     const sub = subscribers.get(session);
     if (sub !== undefined) {
       subscribers.delete(session);
-      rejectPendingForSocket(sub, session);
+      rejectPendingForSession(session);
+    }
+  }
+
+  function retireSocketBinding(socket: Socket): void {
+    const old = bindings.get(socket);
+    if (old !== undefined) {
+      const sub = subscribers.get(old.session);
+      if (sub === socket) {
+        clearSessionSubscription(old.session);
+      }
+    }
+  }
+
+  function isBindingLive(bound: BoundConnection): boolean {
+    const record = sessions.get(bound.session);
+    return record !== undefined && record.generation === bound.generation;
+  }
+
+  function invalidateSessionBindings(session: string): void {
+    for (const sock of allConnectedSockets) {
+      const bound = bindings.get(sock);
+      if (bound !== undefined && bound.session === session) {
+        bindings.delete(sock);
+      }
     }
   }
 
@@ -239,42 +272,36 @@ export async function startHostAbiServer(
       peerCreds.set(socket, creds ?? null);
     }
 
+    const decoder = new StringDecoder("utf8");
     let buffer = "";
     socket.on("data", (chunk) => {
-      buffer += chunk.toString("utf8");
-      let newline: number;
-      while ((newline = buffer.indexOf("\n")) >= 0) {
+      buffer += decoder.write(chunk);
+      let newline = buffer.indexOf("\n");
+      while (newline >= 0) {
         const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
-        if (line.length === 0) continue;
+        if (line.length === 0) {
+          newline = buffer.indexOf("\n");
+          continue;
+        }
         void processMessage(socket, line);
+        newline = buffer.indexOf("\n");
       }
     });
 
     socket.on("close", () => {
       allConnectedSockets.delete(socket);
-      allSubscriberSockets.delete(socket);
-      const bound = bindings.get(socket);
-      if (bound !== undefined) {
-        const sub = subscribers.get(bound.session);
-        if (sub === socket) {
-          subscribers.delete(bound.session);
-        }
-        rejectPendingForSocket(socket, bound.session);
-      }
+      retireSocketBinding(socket);
       retireSocketWatch(socket);
     });
   }
 
-  async function processMessage(
-    socket: Socket,
-    line: string,
-  ): Promise<void> {
+  async function processMessage(socket: Socket, line: string): Promise<void> {
     let msg: unknown;
     try {
       msg = JSON.parse(line);
     } catch {
-      respond(socket, {
+      respond(socket, undefined, {
         ok: false,
         error: "invalid JSON",
         code: "INVALID_REQUEST",
@@ -282,10 +309,18 @@ export async function startHostAbiServer(
       return;
     }
 
+    const requestId =
+      typeof msg === "object" &&
+      msg !== null &&
+      "id" in msg &&
+      typeof (msg as Record<string, unknown>).id === "number"
+        ? ((msg as Record<string, unknown>).id as number)
+        : undefined;
+
     if (isBindRequest(msg)) {
       const creds = peerCreds.get(socket);
       if (creds === null || creds === undefined) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: "cannot read peer credentials: no socket fd or getsockopt failed",
           code: "UNAUTHORIZED_CALLER",
@@ -294,7 +329,7 @@ export async function startHostAbiServer(
       }
 
       if (!isDescendantOf(creds.pid, hostPid)) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: `caller pid ${creds.pid} is not a descendant of host pid ${hostPid}`,
           code: "UNAUTHORIZED_CALLER",
@@ -303,9 +338,20 @@ export async function startHostAbiServer(
       }
 
       const { session, major } = msg.bind;
+
+      const wb = watchBindings.get(socket);
+      if (wb !== undefined && wb.session !== session) {
+        respond(socket, requestId, {
+          ok: false,
+          error: `socket is watching session ${JSON.stringify(wb.session)}; cannot bind to ${JSON.stringify(session)}`,
+          code: "INVALID_REQUEST",
+        });
+        return;
+      }
+
       const record = sessions.get(session);
       if (record === undefined) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: `session ${JSON.stringify(session)} is not registered`,
           code: "UNKNOWN_SESSION",
@@ -313,22 +359,28 @@ export async function startHostAbiServer(
         return;
       }
       if (record.registration.major !== major) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: `major mismatch: server registered ${record.registration.major}, caller sent ${major}`,
           code: "MAJOR_MISMATCH",
         });
         return;
       }
-      bindings.set(socket, { peerPid: creds.pid, session, major, generation: record.generation });
-      respond(socket, { ok: true, result: { bound: session } });
+      retireSocketBinding(socket);
+      bindings.set(socket, {
+        peerPid: creds.pid,
+        session,
+        major,
+        generation: record.generation,
+      });
+      respond(socket, requestId, { ok: true, result: { bound: session } });
       return;
     }
 
     if (isCallRequest(msg)) {
       const bound = bindings.get(socket);
       if (bound === undefined) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: "connection not bound to a session; send a bind message first",
           code: "NOT_CONNECTED",
@@ -336,9 +388,18 @@ export async function startHostAbiServer(
         return;
       }
 
+      if (!isBindingLive(bound)) {
+        respond(socket, requestId, {
+          ok: false,
+          error: `session ${JSON.stringify(bound.session)} is no longer registered`,
+          code: "UNKNOWN_SESSION",
+        });
+        return;
+      }
+
       const handler = methods.get(msg.call.method);
       if (handler === undefined) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: `unknown method ${JSON.stringify(msg.call.method)}`,
           code: "INVALID_REQUEST",
@@ -348,9 +409,9 @@ export async function startHostAbiServer(
 
       try {
         const result = await handler(bound.session, msg.call.params);
-        respond(socket, { ok: true, result });
+        respond(socket, requestId, { ok: true, result });
       } catch (error) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: error instanceof Error ? error.message : String(error),
           code: "INVALID_REQUEST",
@@ -362,7 +423,7 @@ export async function startHostAbiServer(
     if (isSubscribeRequest(msg)) {
       const bound = bindings.get(socket);
       if (bound === undefined) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: "connection not bound to a session; send a bind message first",
           code: "NOT_CONNECTED",
@@ -370,9 +431,18 @@ export async function startHostAbiServer(
         return;
       }
 
+      if (!isBindingLive(bound)) {
+        respond(socket, requestId, {
+          ok: false,
+          error: `session ${JSON.stringify(bound.session)} is no longer registered`,
+          code: "UNKNOWN_SESSION",
+        });
+        return;
+      }
+
       const existing = subscribers.get(bound.session);
       if (existing !== undefined && existing !== socket && !existing.destroyed) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: `session ${JSON.stringify(bound.session)} already has a subscriber`,
           code: "INVALID_REQUEST",
@@ -381,27 +451,26 @@ export async function startHostAbiServer(
       }
 
       if (existing !== undefined && existing !== socket && existing.destroyed) {
-        rejectPendingForSocket(existing, bound.session);
+        rejectPendingForSession(bound.session);
       }
 
       subscribers.set(bound.session, socket);
-      allSubscriberSockets.add(socket);
       everSubscribed.set(bound.session, bound.generation);
-      respond(socket, { ok: true, result: { subscribed: true } });
+      respond(socket, requestId, { ok: true, result: { subscribed: true } });
       return;
     }
 
     if (isDisposeRequest(msg)) {
+      const entry = pendingDeliveries.get(msg.dispose.attempt);
+      if (entry === undefined) return;
+
       const bound = bindings.get(socket);
       if (bound === undefined) return;
-
-      const key = deliveryKey(bound.session, msg.dispose.id);
-      const entry = pendingDeliveries.get(key);
-      if (entry === undefined) return;
+      if (!isBindingLive(bound)) return;
       if (entry.socket !== socket) return;
-      if (entry.session !== bound.session) return;
+      if (entry.eventId !== msg.dispose.id) return;
 
-      pendingDeliveries.delete(key);
+      pendingDeliveries.delete(msg.dispose.attempt);
       entry.resolve({
         id: msg.dispose.id,
         accepted: msg.dispose.accepted,
@@ -413,7 +482,7 @@ export async function startHostAbiServer(
     if (isWatchRequest(msg)) {
       const creds = peerCreds.get(socket);
       if (creds === null || creds === undefined) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: "peer credentials unavailable; connection refused",
           code: "UNAUTHORIZED_CALLER",
@@ -422,7 +491,7 @@ export async function startHostAbiServer(
       }
 
       if (!isDescendantOf(creds.pid, hostPid)) {
-        respond(socket, {
+        respond(socket, requestId, {
           ok: false,
           error: `caller pid ${creds.pid} is not a descendant of host pid ${hostPid}`,
           code: "UNAUTHORIZED_CALLER",
@@ -432,31 +501,56 @@ export async function startHostAbiServer(
 
       const { session, major } = msg.watch;
 
-      const record = sessions.get(session);
-      if (record !== undefined && record.registration.major !== major) {
-        respond(socket, {
+      const bound = bindings.get(socket);
+      if (bound !== undefined && bound.session !== session) {
+        respond(socket, requestId, {
           ok: false,
-          error: `major mismatch: server registered ${record.registration.major}, caller sent ${major}`,
+          error: `socket is bound to session ${JSON.stringify(bound.session)}; cannot watch ${JSON.stringify(session)}`,
+          code: "INVALID_REQUEST",
+        });
+        return;
+      }
+
+      const existingWatch = watchBindings.get(socket);
+      if (existingWatch !== undefined && existingWatch.session !== session) {
+        respond(socket, requestId, {
+          ok: false,
+          error: `socket is already watching session ${JSON.stringify(existingWatch.session)}; cannot watch ${JSON.stringify(session)}`,
+          code: "INVALID_REQUEST",
+        });
+        return;
+      }
+
+      const record = sessions.get(session);
+      const expectedMajor = record !== undefined ? record.registration.major : HOST_ABI_MAJOR;
+      if (major !== expectedMajor) {
+        respond(socket, requestId, {
+          ok: false,
+          error:
+            record !== undefined
+              ? `major mismatch: server registered ${record.registration.major}, caller sent ${major}`
+              : `major mismatch: protocol requires ${HOST_ABI_MAJOR}, caller sent ${major}`,
           code: "MAJOR_MISMATCH",
         });
         return;
       }
 
-      retireSocketWatch(socket);
-      watchBindings.set(socket, { session, major });
-      let set = watchers.get(session);
-      if (set === undefined) {
-        set = new Set();
-        watchers.set(session, set);
+      if (existingWatch === undefined) {
+        watchBindings.set(socket, { session, major });
+        let set = watchers.get(session);
+        if (set === undefined) {
+          set = new Set();
+          watchers.set(session, set);
+        }
+        set.add(socket);
       }
-      set.add(socket);
 
       const generation = record !== undefined ? record.generation : null;
-      respond(socket, { ok: true, result: { generation } });
+      respond(socket, requestId, { ok: true, result: { generation } });
       return;
     }
 
-    respond(socket, {
+    respond(socket, requestId, {
       ok: false,
       error: "message must be a bind, call, subscribe, dispose, or watch request",
       code: "INVALID_REQUEST",
@@ -481,17 +575,16 @@ export async function startHostAbiServer(
 
   const server: HostAbiServer = {
     socketPath,
-    register(registration: HostAbiRegistration) {
+    register(registration: HostAbiRegistration): number {
       const existing = sessions.get(registration.session);
       if (existing !== undefined) {
-        // Re-registration: clear subscriber tracking for the old generation.
         clearSessionSubscription(registration.session);
+        invalidateSessionBindings(registration.session);
         everSubscribed.delete(registration.session);
       }
       const generation = nextGeneration++;
       sessions.set(registration.session, { registration, generation });
 
-      // Push lifecycle to watchers; disconnect watchers with wrong major
       const set = watchers.get(registration.session);
       if (set !== undefined) {
         const event: HostAbiLifecycleEvent = {
@@ -513,12 +606,14 @@ export async function startHostAbiServer(
         }
         if (set.size === 0) watchers.delete(registration.session);
       }
+      return generation;
     },
     unregister(session: string) {
       const record = sessions.get(session);
       const lastGen = record?.generation ?? 0;
       sessions.delete(session);
       clearSessionSubscription(session);
+      invalidateSessionBindings(session);
       everSubscribed.delete(session);
       pushLifecycle(session, { type: "unregistered", generation: lastGen });
     },
@@ -534,8 +629,8 @@ export async function startHostAbiServer(
           return Promise.reject(
             new HostAbiDeliveryError(
               `session ${JSON.stringify(session)} is standalone`,
-              "STANDALONE",
-            ),
+              "STANDALONE"
+            )
           );
         }
 
@@ -552,27 +647,41 @@ export async function startHostAbiServer(
         return Promise.reject(new HostAbiDeliveryError(msg, code));
       }
 
-      const key = deliveryKey(session, id);
-      if (pendingDeliveries.has(key)) {
+      const record = sessions.get(session);
+      if (record === undefined) {
         return Promise.reject(
           new HostAbiDeliveryError(
-            `event ${JSON.stringify(id)} is already in flight for session ${JSON.stringify(session)}`,
-            "DUPLICATE_DELIVERY",
-          ),
+            `session ${JSON.stringify(session)} is not registered`,
+            "NO_SUBSCRIBER"
+          )
         );
       }
 
+      if (hasPendingDelivery(session, id, record.generation)) {
+        return Promise.reject(
+          new HostAbiDeliveryError(
+            `event ${JSON.stringify(id)} is already in flight for session ${JSON.stringify(session)}`,
+            "DUPLICATE_DELIVERY"
+          )
+        );
+      }
+
+      const attempt = nextAttempt++;
       const { promise, resolve, reject } = Promise.withResolvers<HostAbiDisposition>();
-      pendingDeliveries.set(key, { session, socket: sub, resolve, reject });
-      sub.write(`${JSON.stringify({ event: { id, data } })}\n`);
+      pendingDeliveries.set(attempt, {
+        session,
+        eventId: id,
+        socket: sub,
+        generation: record.generation,
+        resolve,
+        reject,
+      });
+      sub.write(`${JSON.stringify({ event: { id, attempt, data } })}\n`);
       return promise;
     },
     async stop() {
       for (const sock of allConnectedSockets) {
-        const bound = bindings.get(sock);
-        if (bound !== undefined) {
-          rejectPendingForSocket(sock, bound.session);
-        }
+        retireSocketBinding(sock);
         if (!sock.destroyed) {
           sock.destroy();
         }
@@ -594,6 +703,7 @@ export async function startHostAbiServer(
   return server;
 }
 
-function respond(socket: Socket, response: HostAbiResponse): void {
-  socket.write(`${JSON.stringify(response)}\n`);
+function respond(socket: Socket, requestId: number | undefined, response: HostAbiResponse): void {
+  const frame = requestId !== undefined ? { ...response, id: requestId } : response;
+  socket.write(`${JSON.stringify(frame)}\n`);
 }

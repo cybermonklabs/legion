@@ -1145,7 +1145,7 @@ async function runSharedCodexOwner(
   signal: AbortSignal,
   standbyFor?: string,
 ): Promise<void> {
-  const { stateDirectory, codexPid, warn } = options
+  const { stateDirectory, codexPid, podSession, warn } = options
   const started = processStarted(codexPid)
   if (started === undefined || (standbyFor !== undefined && started !== standbyFor)) {
     warn(`the start of codex process ${codexPid} cannot be read; its threads cannot register`)
@@ -1293,10 +1293,11 @@ async function runSharedCodexOwner(
         const ready = state.live
           .entries()
           .filter(([thread]) => !threads.has(thread) && backoff.mayStart(thread))
-        // All threads get runtimes regardless of managed/unmanaged.
-        // The launcher socket gate lives inside startCodexThreadRuntime
-        // (gated on managedSession === bound.session_id), not here.
-        // Each runtime registers with Envoy and host-abi independently.
+        // Every live thread gets its own runtime and Envoy registration.
+        // The launcher socket is read by exactly one thread: the root,
+        // identified by isLauncherReader inside startCodexThreadRuntime.
+        // Helpers register with their own bound.session_id and never
+        // claim the launcher socket or the pod identity.
         for (const [thread, record] of ready) {
           const startedAt = performance.now()
           const runtime = startCodexThreadRuntime(record, options)
@@ -1488,18 +1489,37 @@ function startCodexThreadRuntime(
 
   const run = async (): Promise<void> => {
     const marker = process.env["LEGION_CODEX_THREAD_FILE"]
-    // Read the marker early so the thread identity is known before
-    // constructing SessionIdentity.  Helpers must never register as
-    // the pod root (podSession).  Only the root thread -- whose
-    // bound.session_id matches the marker's threadId -- uses podSession.
+    // The marker lifecycle drives root identity and launcher access.
+    //
+    // When no marker mechanism exists (marker === undefined), this is
+    // a traditional single-thread codex session: managedSession defaults
+    // to bound.session_id so isRoot is true and podSession is used.
+    //
+    // When a marker is configured, the Go daemon writes it after
+    // thread/start.  The thread starts immediately as a helper (own
+    // bound.session_id) and watches the marker file.  When the marker
+    // arrives and matches, the thread becomes root: its Envoy identity
+    // upgrades to podSession and the launcher socket opens.
     let managedSession: string | undefined
-    if (marker !== undefined) {
-      try {
-        managedSession = (await readCodexThreadMarker(marker)).threadId
-      } catch {
-        // Marker not yet written.  managedSession stays undefined.
-        // This thread will NOT use podSession for its identity.
+    let markerResolved: Promise<void> | undefined
+    if (marker === undefined) {
+      managedSession = bound.session_id
+    } else {
+      const { promise, resolve: resolveMarker } = Promise.withResolvers<void>()
+      markerResolved = promise
+      const tryReadMarker = (): void => {
+        readCodexThreadMarker(marker).then(
+          (m) => {
+            const prev = managedSession
+            managedSession = m.threadId
+            if (prev === undefined) resolveMarker()
+          },
+          () => {},
+        )
       }
+      tryReadMarker()
+      watchFile(marker, { interval: 200 }, tryReadMarker)
+      stopping.signal.addEventListener("abort", () => unwatchFile(marker, tryReadMarker), { once: true })
     }
     const isRoot = managedSession !== undefined && managedSession === bound.session_id
     const inbox = codexInboxDirectory(stateDirectory, bound.session_id)
@@ -1528,8 +1548,10 @@ function startCodexThreadRuntime(
         },
         RECORD_POLL_MS,
       )
-    // Only the root thread uses podSession for its Envoy identity.
-    // Helpers always register with their own bound.session_id.
+    // Start with bound.session_id.  When the marker watcher confirms
+    // this thread is root, it calls id.set(podSession) to upgrade.
+    // For no-marker sessions, isRoot is already true so podSession
+    // applies immediately.
     const sessionId = isRoot ? (podSession ?? bound.session_id) : bound.session_id
     const id = new SessionIdentity(sessionId, bound.cwd)
     const receiptWaitMs =
@@ -1585,8 +1607,9 @@ function startCodexThreadRuntime(
     const runningSession = (): string => record.session_id
     const takes = codexTakes(stateDirectory, warn)
     let following: string | undefined
-    // managedSession was computed early (line 1488-1501).
-    // isRoot = managedSession === bound.session_id.
+    // managedSession is event-driven: undefined until the marker is
+    // first read, then updated on every marker file change.  isRoot
+    // tracks whether managedSession === bound.session_id.
     const phaseRole =
       marker !== undefined && isRoot &&
       bound.codex_home === process.env["CODEX_HOME"]
@@ -1867,7 +1890,13 @@ function startCodexThreadRuntime(
     // subscription on it is the authoritative source for the current
     // conversation.  Helpers run normal Envoy runtimes but do NOT
     // read the launcher -- only the root does.
+    //
+    // When a marker is configured, wait for it to resolve before
+    // checking isLauncherReader.
     const launcherSocket = launcherSocketPath()
+    if (launcherSocket !== undefined && markerResolved !== undefined) {
+      await Promise.race([markerResolved, stopped.promise])
+    }
     if (launcherSocket !== undefined && isLauncherReader(managedSession, bound.session_id, launcherSocket)) {
       const ld = createLauncherTurnDelivery({
         socketPath: launcherSocket,
@@ -1915,6 +1944,7 @@ function startCodexThreadRuntime(
         session: runningSession(),
         major: 1,
         capabilities: ["person-turn"],
+        ...(dispatch.enabled ? {} : { deliveryMode: "standalone" as const }),
       })
       personTurnGate = async (rendered, frame, conversation) => {
         const delivery = rendered.delivery
