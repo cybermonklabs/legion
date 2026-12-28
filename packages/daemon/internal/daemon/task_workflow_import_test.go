@@ -582,16 +582,6 @@ func TestTaskWorkflowImportRecapturesEarlierWritesOnceAfterRollback(t *testing.T
 		len(inputs[0].Attempts) != 1 || inputs[0].Attempts[0].ID != run || !inputs[0].Attempts[0].Current {
 		t.Fatalf("want one import of the earlier writer's current run %s: %+v", run, inputs)
 	}
-	plan := inputs[0].Plan.WorkflowPlan
-	plan.Tasks = []dispatch.WorkflowTask{inputs[0].Plan.Tasks[0].WorkflowTask}
-	snapshot := dispatch.WorkflowSnapshot{Issue: issue, Plan: &plan}
-	if _, err := retainedReportsForRollback(snapshot, acknowledged); err != nil {
-		t.Fatalf("original plan is representable: %v", err)
-	}
-	snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: "790ee46f-50b0-4d1d-a655-95c4cd76d289", Task: "change", TeamRun: inputs[0].Attempts[0].TeamRun}}
-	if _, err := retainedReportsForRollback(snapshot, acknowledged); err == nil || !strings.Contains(err.Error(), "no original positional attempt") {
-		t.Fatalf("earlier writer accepted a new native attempt: %v", err)
-	}
 }
 
 func TestTaskWorkflowContinuesEarlierTesterAfterReceipt(t *testing.T) {

@@ -75,15 +75,12 @@ const (
 
 // NeedsTaskRootReopen reports whether a stored verified close still requires its authorized reopen fact.
 func (e *Engine) NeedsTaskRootReopen(issue record.Issue) bool {
-	return e.taskSynchronize && (issue.VerifiedClosedRoot() || issue.Parent == nil && claim.IsTreeRoot(issue.Key, issue.Tree) &&
-		issue.ClosedOnChecksAt != nil && issue.Phase == phase.Done && issue.MergeReadWaits)
+	return issue.VerifiedClosedRoot() || issue.Parent == nil && claim.IsTreeRoot(issue.Key, issue.Tree) &&
+		issue.ClosedOnChecksAt != nil && issue.Phase == phase.Done && issue.MergeReadWaits
 }
 
 // TaskRootStatusWaitsForHistory reports whether an admission or stop needs its preceding Dispatch events.
 func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.DispatchIssue) bool {
-	if !e.taskSynchronize {
-		return false
-	}
 	// An actorless listing at todo must leave the person’s status event available.
 	if fact.Type == "" && fact.Status == "todo" && parkedVerificationRoot(issue) && !personMovesToTodo(issue, fact) {
 		return true
@@ -233,7 +230,7 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 		return nil, err
 	}
 	reasons := requestedChangeReasons(open, nextGeneration(*issue))
-	if e.taskSynchronize && issue.ClosedOnChecksAt != nil && claim.IsTreeRoot(issue.Key, issue.Tree) {
+	if issue.ClosedOnChecksAt != nil && claim.IsTreeRoot(issue.Key, issue.Tree) {
 		var retained []record.Defect
 		for _, defect := range open {
 			if retainedClosedCheck(*issue, defect) {
