@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/delivery/item_protection.go
++++ b/packages/envoy/internal/dispatch/delivery/item_protection.go
+@@ -90,7 +90,7 @@
+ 			return item.GitHubItemUse, nil
+ 		}
+ 	}
+-	if kind != "branch" || everyProject {
++	if kind != "" || everyProject {
+ 		return GitHubItemUse{}, nil
+ 	}
+ 	named, err := branchNamesHiddenIssue(ctx, q, id, projects)

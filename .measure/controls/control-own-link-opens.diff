@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/github_item_question.go
++++ b/packages/envoy/internal/dispatch/api/github_item_question.go
+@@ -89,8 +89,7 @@
+ 		return false, err
+ 	}
+ 	defer tx.Rollback(ctx)
+-	facts := standingFacts{server: s}
+-	return facts.covers(ctx, tx, repo)
++	return true, nil
+ }
+ 
+ // standInError names the ID that the caller sent where GitHub's error names the stand-in, which would show that the

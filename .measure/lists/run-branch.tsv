@@ -1,0 +1,2 @@
+./internal/dispatch/api	TestASourceTellsNothingOfAHiddenPullRequestsBranch|TestTheForwardMergeReadAnswersAHiddenPullRequestsBranchAsAMissingOne	20m
+./internal/dispatch/delivery	TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository	10m

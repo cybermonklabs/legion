@@ -1,0 +1,13 @@
+--- a/packages/envoy/internal/dispatch/api/github_item_question.go
++++ b/packages/envoy/internal/dispatch/api/github_item_question.go
+@@ -74,8 +74,8 @@
+ 		if err != nil || !opened {
+ 			return false, true, err
+ 		}
+-		use, err := s.repositoryUse(ctx, lazy.caller, repo)
+-		if err != nil || use.Hidden() {
++		_, err = s.repositoryUse(ctx, lazy.caller, repo)
++		if err != nil {
+ 			return false, true, err
+ 		}
+ 	}

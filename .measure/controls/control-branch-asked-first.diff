@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/dispatch/api/architecture_source.go
++++ b/packages/envoy/internal/dispatch/api/architecture_source.go
+@@ -182,7 +182,7 @@
+ 	// Every reader of the repository knows its default branch, so a hidden pull request from that
+ 	// branch does not hide it.
+ 	var refused error
+-	if branch == check.DefaultBranch {
++	if branch == check.DefaultBranch || branch != "" {
+ 		refused = ask(branch)
+ 	} else if refused, err = s.askGitHub(ctx, owner+"/"+name, RepositoryItem{Kind: RepositoryItemBranch, ID: branch}, ask); err != nil {
+ 		return 0, err
