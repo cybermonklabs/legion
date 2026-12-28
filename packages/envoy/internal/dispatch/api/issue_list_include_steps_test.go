@@ -1,8 +1,10 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -73,11 +75,13 @@ var namedReadRoute = regexp.MustCompile(`GET (/api/v2/[A-Za-z0-9_{}/-]+)`)
 
 var (
 	namedLimitedRead = regexp.MustCompile(`GET (/api/v2/[A-Za-z0-9_{}/-]+\?[A-Za-z0-9_{}=&/-]*\blimit=\d+[A-Za-z0-9_{}=&/-]*)`)
-	namedLimit       = regexp.MustCompile(`\blimit=(\d+)`)
-	namedStepsPage   = regexp.MustCompile(`offset=(\d+)&limit=(\d+)\b`)
+	namedLimit       = regexp.MustCompile(`\blimit=(\d+)\b`)
+	namedStepsPage   = regexp.MustCompile(`\boffset=(\d+)&limit=(\d+)\b`)
 	statedFirst      = regexp.MustCompile(`the first (\d+)`)
 	statedPage       = regexp.MustCompile(`a page of (\d+)`)
 	statedHolds      = regexp.MustCompile(`holds (\d+)`)
+	statedNumber     = regexp.MustCompile(`\b(\d+)\b`)
+	stepsNumbers     = []int{50, 200, 400}
 )
 
 func servedDescription(t *testing.T, handler http.Handler, route string) string {
@@ -109,17 +113,6 @@ func namedNumbers(t *testing.T, pattern *regexp.Regexp, text string) [][]int {
 		}
 	}
 	return numbers
-}
-
-func includeStepsPassage(description string) string {
-	start, end := len(description), 0
-	for _, pattern := range []*regexp.Regexp{namedLimitedRead, namedStepsPage} {
-		for _, span := range pattern.FindAllStringIndex(description, -1) {
-			start, end = min(start, span[0]), max(end, span[1])
-		}
-	}
-	rest, _, _ := strings.Cut(description[end:], ".")
-	return description[start:end] + rest
 }
 
 func TestIssueListIncludeStepsCarriesEachIssuesRuns(t *testing.T) {
@@ -239,31 +232,54 @@ func TestIssueListIncludeStepsRowAndTheStepsPagesAfterItReadEveryRunOnce(t *test
 		{"/api/v2/issues", "/api/v2/issues?project=LEG&include=steps"},
 	} {
 		description := servedDescription(t, handler, list.route)
-		reads := namedLimitedRead.FindAllStringSubmatch(description, -1)
-		if len(reads) != 1 {
-			t.Errorf("GET %s names %d reads with a limit, want the one read a row's steps hold the answer of", list.route, len(reads))
+		reads := namedLimitedRead.FindAllStringSubmatchIndex(description, -1)
+		pageAt := namedStepsPage.FindAllStringIndex(description, -1)
+		if len(reads) != 1 || len(pageAt) == 0 || pageAt[0][0] < reads[0][1] {
+			t.Errorf("GET %s names %d reads with a limit and %d offset=&limit= pages, want the one read a row's steps hold the answer of, then its pages", list.route, len(reads), len(pageAt))
 			continue
 		}
-		named := reads[0][1]
-		limits, pages := namedNumbers(t, namedLimit, named), namedNumbers(t, namedStepsPage, description)
+		named := description[reads[0][2]:reads[0][3]]
+		end := pageAt[len(pageAt)-1][1]
+		if stop := strings.Index(description[end:], "."); stop >= 0 {
+			end += stop + 1
+		} else {
+			end = len(description)
+		}
+		passage := description[reads[0][0]:end]
+		limits, pages := namedNumbers(t, namedLimit, named), namedNumbers(t, namedStepsPage, passage)
 		if !slices.EqualFunc(limits, [][]int{{200}}, slices.Equal[[]int]) || !slices.EqualFunc(pages, [][]int{{200, 200}, {400, 200}}, slices.Equal[[]int]) {
-			t.Errorf("GET %s names the steps reads %s and offset=&limit= %v, want one limit=200 and [[200 200] [400 200]]", list.route, named, pages)
+			t.Errorf("GET %s names the steps read %s and the pages offset=&limit= %v, want one limit=200 and [[200 200] [400 200]]", list.route, named, pages)
 			continue
 		}
-		passage, stated := includeStepsPassage(description), true
+		route, _, _ := strings.Cut(named, "?")
+		switch routes := namedReadRoute.FindAllStringSubmatch(description[reads[0][1]:end], -1); len(routes) {
+		case 0:
+		case 1:
+			route = routes[0][1]
+		default:
+			t.Errorf("GET %s names %d routes for the pages after the first read, want at most one", list.route, len(routes))
+			continue
+		}
+		stated := true
 		for _, phrase := range []struct {
 			pattern *regexp.Regexp
 			want    int
 		}{{statedFirst, 200}, {statedPage, 200}, {statedHolds, 50}} {
 			numbers := namedNumbers(t, phrase.pattern, passage)
 			if len(numbers) == 0 {
-				t.Logf("GET %s states no %q, so the test reads no number there", list.route, phrase.pattern.String())
+				t.Logf("GET %s states no %q in its include=steps passage, so the test reads no number there", list.route, phrase.pattern.String())
 			}
 			for _, number := range numbers {
 				if number[0] != phrase.want {
-					t.Errorf("GET %s states %q as %d, want %d", list.route, phrase.pattern.String(), number[0], phrase.want)
+					t.Errorf("GET %s states %q as %d in its include=steps passage, want %d", list.route, phrase.pattern.String(), number[0], phrase.want)
 					stated = false
 				}
+			}
+		}
+		for _, number := range namedNumbers(t, statedNumber, passage) {
+			if !slices.Contains(stepsNumbers, number[0]) {
+				t.Errorf("GET %s states %d in its include=steps passage, want only numbers the steps route uses, %v", list.route, number[0], stepsNumbers)
+				stated = false
 			}
 		}
 		if !stated {
@@ -295,14 +311,13 @@ func TestIssueListIncludeStepsRowAndTheStepsPagesAfterItReadEveryRunOnce(t *test
 			}
 			return readRuns{path, runIDs(t, path, page.Items)}
 		}
-		route, _, _ := strings.Cut(strings.ReplaceAll(named, "{key}", busy), "?")
+		pageRoute := strings.ReplaceAll(route, "{key}", busy)
 		runs := []readRuns{{list.path, runIDs(t, list.path, *row.Steps)}, readPage(strings.ReplaceAll(named, "{key}", busy))}
-		for _, page := range namedStepsPage.FindAllString(description, -1) {
-			runs = append(runs, readPage(route+"?"+page))
+		for _, page := range namedStepsPage.FindAllString(passage, -1) {
+			runs = append(runs, readPage(pageRoute+"?"+page))
 		}
-		runs = append(runs, readPage(route+"?offset="+strconv.Itoa(pages[0][0])))
-		spans := [][2]int{{0, 200}, {0, 200}, {200, 400}, {400, ran}, {200, 250}}
-		for index, span := range spans {
+		runs = append(runs, readPage(pageRoute+"?offset="+strconv.Itoa(pages[0][0])))
+		for index, span := range [][2]int{{0, 200}, {0, 200}, {200, 400}, {400, ran}, {200, 250}} {
 			if read := runs[index]; !slices.Equal(read.runs, want[span[0]:span[1]]) {
 				t.Errorf("%s read %d runs, want the %d from %d of the route's order: each task's runs in the order they started, the tasks in the order of their first runs, b, c, a", read.path, len(read.runs), span[1]-span[0], span[0])
 			}
@@ -375,14 +390,88 @@ func TestIssueListIncludeStepsReadsAPagesRunsInAFixedNumberOfStatements(t *testi
 		return statements
 	}
 	for _, list := range []string{"/api/v2/projects/LEG/issues", "/api/v2/issues?project=LEG"} {
-		added := map[int]int{}
-		for _, page := range []struct{ rows, past int }{{2, 1}, {20, 2}} {
-			path := withQuery(list, "limit="+strconv.Itoa(page.rows))
-			added[page.rows] = sent(withQuery(path, "include=steps"), page.rows, page.past, true) - sent(path, page.rows, 0, false)
+		var added []int
+		for _, page := range []struct{ rows, offset, past int }{{2, 0, 1}, {20, 0, 2}, {2, 1, 0}, {18, 1, 0}} {
+			path := withQuery(list, "limit="+strconv.Itoa(page.rows)+"&offset="+strconv.Itoa(page.offset))
+			added = append(added, sent(withQuery(path, "include=steps"), page.rows, page.past, true)-sent(path, page.rows, 0, false))
 		}
-		t.Logf("%s with include=steps sends %d statements more than without on a page of 2 rows, one of more than 200 runs, and %d more on a page of 20 rows, two of more than 200 runs", list, added[2], added[20])
-		if added[2] < 1 || added[2] != added[20] {
-			t.Errorf("%s with include=steps sends %d statements more than without on a page of 2 rows, one of more than 200 runs, and %d more on a page of 20 rows, two of more than 200 runs; want the same number, at least one", list, added[2], added[20])
+		t.Logf("%s with include=steps sends %v statements more than without on the pages of 2 and 20 rows from offset 0, with one and two rows of more than 200 runs, and of 2 and 18 rows from offset 1, with none", list, added)
+		if added[0] < 1 || slices.ContainsFunc(added, func(more int) bool { return more != added[0] }) {
+			t.Errorf("%s with include=steps sends %v statements more than without on the pages of 2 and 20 rows from offset 0, with one and two rows of more than 200 runs, and of 2 and 18 rows from offset 1, with none; want the same number, at least one", list, added)
+		}
+	}
+}
+
+func TestIssueListIncludeStepsPagesAreThePlainPagesWithEachRowsOwnSteps(t *testing.T) {
+	t.Parallel()
+	handler := newTestHandler(t)
+	keys := createListedIssues(t, handler, "LEG", 5)
+	for index, key := range keys {
+		for run := range index + 1 {
+			startRun(t, handler, "LEG", key, "a", "implementer", 1, 1, stepStart.Add(time.Duration(run)*time.Minute))
+		}
+	}
+	read := func(path string) (map[string]json.RawMessage, []map[string]json.RawMessage) {
+		t.Helper()
+		body := wantStatus(t, path, dispatchRequest(t, handler, http.MethodGet, path, nil, "alice"), http.StatusOK).Body.Bytes()
+		var envelope map[string]json.RawMessage
+		var page struct {
+			Items []map[string]json.RawMessage `json:"items"`
+		}
+		if err := errors.Join(json.Unmarshal(body, &envelope), json.Unmarshal(body, &page)); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		delete(envelope, "items")
+		return envelope, page.Items
+	}
+	same := func(a, b map[string]json.RawMessage) bool {
+		return maps.EqualFunc(a, b, func(x, y json.RawMessage) bool { return bytes.Equal(x, y) })
+	}
+	for _, list := range []string{"/api/v2/projects/LEG/issues", "/api/v2/issues?project=LEG"} {
+		compared := 0
+		for offset := 0; offset < len(keys); offset += 2 {
+			plain := withQuery(list, "limit=2&offset="+strconv.Itoa(offset))
+			included := withQuery(plain, "include=steps")
+			wantEnvelope, wantRows := read(plain)
+			gotEnvelope, gotRows := read(included)
+			if len(wantRows) == 0 || !same(gotEnvelope, wantEnvelope) || len(gotRows) != len(wantRows) {
+				t.Errorf("%s answers %d rows and the envelope %v, want the %d rows and the envelope %v of %s", included, len(gotRows), gotEnvelope, len(wantRows), wantEnvelope, plain)
+				continue
+			}
+			for index, row := range gotRows {
+				steps, count := row["steps"], row["step_count"]
+				delete(row, "steps")
+				delete(row, "step_count")
+				if !same(row, wantRows[index]) {
+					t.Errorf("%s answers at %d the row %s less steps and step_count, want the row %s of %s there", included, offset+index, row["key"], wantRows[index]["key"], plain)
+					continue
+				}
+				var key string
+				if err := json.Unmarshal(row["key"], &key); err != nil {
+					t.Fatalf("decode the key of a row of %s: %v", included, err)
+				}
+				own := "/api/v2/issues/" + key + "/steps?limit=200"
+				var runs struct {
+					Items []json.RawMessage `json:"items"`
+					Total int               `json:"total"`
+				}
+				if err := json.Unmarshal(wantStatus(t, own, dispatchRequest(t, handler, http.MethodGet, own, nil, "alice"), http.StatusOK).Body.Bytes(), &runs); err != nil {
+					t.Fatalf("decode %s: %v", own, err)
+				}
+				var gotSteps []json.RawMessage
+				var gotCount int
+				if err := errors.Join(json.Unmarshal(steps, &gotSteps), json.Unmarshal(count, &gotCount)); err != nil {
+					t.Errorf("%s gives %s the steps %s and the step_count %s: %v", included, key, steps, count, err)
+					continue
+				}
+				compared++
+				if len(runs.Items) == 0 || !slices.Equal(rawTexts(gotSteps), rawTexts(runs.Items)) || gotCount != runs.Total {
+					t.Errorf("%s gives %s %d runs and the step_count %d, want the %d runs and the total %d %s answers", included, key, len(gotSteps), gotCount, len(runs.Items), runs.Total, own)
+				}
+			}
+		}
+		if compared != len(keys) {
+			t.Errorf("%s with include=steps, a page of 2 at a time, compares %d rows with their own steps, want all %d", list, compared, len(keys))
 		}
 	}
 }
