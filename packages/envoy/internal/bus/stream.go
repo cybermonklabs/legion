@@ -1202,6 +1202,19 @@ func SubjectsMeet(a, b string) (string, bool) {
 	return strings.Join(meet, "."), true
 }
 
+func tokensOverlap(aTokens, bTokens []string) bool {
+	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
+		aToken, bToken := aTokens[index], bTokens[index]
+		if aToken == ">" || bToken == ">" {
+			return true
+		}
+		if aToken != "*" && bToken != "*" && aToken != bToken {
+			return false
+		}
+	}
+	return len(aTokens) == len(bTokens)
+}
+
 type streamReconciliation struct {
 	subjects []string
 	replaced []subjectReplacement
