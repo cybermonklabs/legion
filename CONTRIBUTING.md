@@ -57,6 +57,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A change worth a changelog line adds a changie fragment to each package it changes that `.github/changelog-packages` lists, and never edits a `CHANGELOG.md`:
   a release renders the fragments into its notes.
+  A change to a package the list leaves out, such as `packages/envoy-client`, adds its fragment to each listed package whose release ships it (the paths in `.github/release-version-args.json` show which releases a change reaches), since CI refuses a fragment that no release renders.
 
 - A change to the daemon API (`packages/daemon/internal/api`, mirrored in `packages/contracts/src/legion-api.ts`) adds one contract entry and edits no contract number:
   `bash scripts/daemon-contract-entry.sh <slug>` writes `packages/daemon/internal/api/contract_<id>_<slug>.go`, whose id is the UTC second the script ran, and the change writes there the entry's text (what it does to the contract, and why) and every row it adds to a table the daemon serves from.
