@@ -36,6 +36,9 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 		return handler
 	}
 	resolve, _ := s.resolverOf(of)
+	if hook := route.hooks.DocumentOwner; hook != nil {
+		resolve = hookResolver(hook)
+	}
 	hidden := s.hiddenDocumentAnswer(route, of, handler)
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r, ok := s.readsDocumentProjectOf(w, r, resolve, hidden); ok {
