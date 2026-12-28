@@ -327,7 +327,7 @@ func TestANewRoundOfTheIssueRunsBesideAnEarlierRoundsFinishedRecord(t *testing.T
 		rig.tick()
 	}
 
-	if len(calls) != 1 || calls[0].PodUID != podUpdatePod {
+	if len(calls) != 1 || podOf(calls[0].Pod.Locator) != podUpdatePod {
 		t.Errorf("the sweeps replaced %+v, want the new round's pod %s once", calls, podUpdatePod)
 	}
 	var after string
