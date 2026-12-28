@@ -203,7 +203,6 @@ func (r *renewalRig) assertSessionLeader(pid int) {
 	}
 }
 
-// A tracer can stop a child before delivering SIGSTOP; its real parent's wait confirms delivery.
 func (r *renewalRig) holdReaped(pid int) (release func()) {
 	r.t.Helper()
 	running := func() reapedChild {
@@ -226,7 +225,6 @@ func (r *renewalRig) holdReaped(pid int) (release func()) {
 	return release
 }
 
-// WNOWAIT leaves the child's status to the goroutine that waits for its end.
 func (r *renewalRig) holdChild(process *os.Process) (release func()) {
 	r.t.Helper()
 	pid, fd := process.Pid, r.childPIDFD(process)
@@ -248,12 +246,8 @@ func (r *renewalRig) holdChild(process *os.Process) (release func()) {
 	return release
 }
 
-// cldStopped is CLD_STOPPED, the si_code of a child's stop in <asm-generic/siginfo.h>, which
-// golang.org/x/sys/unix does not export.
 const cldStopped = 5
 
-// cldContinued is CLD_CONTINUED, the si_code of a stopped child's continue in
-// <asm-generic/siginfo.h>, which golang.org/x/sys/unix does not export.
 const cldContinued = 6
 
 func (r *renewalRig) childPIDFD(process *os.Process) int {
