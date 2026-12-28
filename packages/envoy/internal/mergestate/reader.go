@@ -134,7 +134,7 @@ func (r *Reader) pass(ctx context.Context) (next time.Time, found health) {
 }
 
 func (r *Reader) pick(now time.Time) (pulls []PullRequest, rested time.Time) {
-	installation := int64(0)
+	var installation int64
 	var firstRested time.Time
 	for i := range r.recs {
 		in := r.of[r.recs[i].repository()]

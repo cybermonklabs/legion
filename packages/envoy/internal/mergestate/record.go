@@ -21,7 +21,8 @@ const (
 	TopicKind       = "merge_state"
 
 	// UnresolvedWait is how long a topic that resolves to no installed repository waits before its
-	// next resolution. Only an installation of the App on the repository can change that answer.
+	// next resolution, and a pull request of a repository without the App before its next read. Only
+	// an installation of the App on the repository can change either answer.
 	UnresolvedWait = 10 * time.Minute
 )
 

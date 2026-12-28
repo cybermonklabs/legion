@@ -1053,6 +1053,61 @@ func TestAReaderThatLostGitHubLeavesTheHoldInTime(t *testing.T) {
 	}
 }
 
+func TestTwoProcessesWithoutGitHubKeepAsking(t *testing.T) {
+	t.Parallel()
+	const most = 10 * time.Minute
+	for _, due := range []int{1, 2} {
+		inBubble(t, func(t *testing.T, ctx context.Context) {
+			pulls := pullsOf("acme", due)
+			r := newRunRig(t, pulls...)
+			for reader := range 2 {
+				go r.run(ctx, reader, func(_ *Reader, g *runGitHub) {
+					g.answer = func([]PullRequest) (Read, error) { return Read{}, errors.New("502") }
+				})
+			}
+			const runs = 3 * time.Hour
+			_ = loadWait(ctx, runs)
+			for _, p := range pulls {
+				last := time.Duration(0)
+				for _, q := range append(r.queries(func(q runQuery) bool { return q.names(p) }), runQuery{start: runs}) {
+					if gap := q.start - last; gap > most {
+						t.Errorf("with %d due #%s was not asked for %s before %s", due, p.Number, gap, q.start)
+					}
+					last = q.start
+				}
+			}
+		})
+	}
+}
+
+func TestShortLossesOfNATSKeepTheHold(t *testing.T) {
+	t.Parallel()
+	const runs, limit, every, lasts = 35 * time.Minute, 40 * time.Minute, 5 * time.Minute, 5 * time.Second
+	inBubble(t, func(t *testing.T, ctx context.Context) {
+		r := newRunRig(t, pullsOf("acme", 1)...)
+		var losses atomic.Int64
+		go r.run(ctx, 0, func(paced *Reader, g *runGitHub) {
+			g.answer = func([]PullRequest) (Read, error) {
+				return Read{}, &HeldError{Wait: limit, Err: errors.New("rate limited")}
+			}
+			paced.Bucket = func() (Bucket, error) {
+				if since := time.Since(r.began); since > every && since%every < lasts {
+					losses.Add(1)
+					return nil, nats.ErrConnectionClosed
+				}
+				return r.bucket, nil
+			}
+		})
+		_ = loadWait(ctx, runs)
+		if ended := r.noted(&r.ended); len(ended) != 0 {
+			t.Errorf("short losses of NATS ended the hold at %+v", ended)
+		}
+		if met := losses.Load(); met < int64(runs/every)-1 {
+			t.Errorf("the reader met %d losses, want one each %s", met, every)
+		}
+	})
+}
+
 func TestAStopDuringALookupWritesNoWait(t *testing.T) {
 	t.Parallel()
 	const stop, most = time.Second, time.Second

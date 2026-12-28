@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -641,6 +642,37 @@ func TestMergeStateHoldHasOneHolder(t *testing.T) {
 	taken, err := second(t.Context())
 	if err != nil || taken == nil {
 		t.Fatalf("the second process took %v, %v after the release; want the hold", taken, err)
+	}
+	if err := taken.Release(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestMergeStateHoldOutlivesItsHolderByItsTTL(t *testing.T) {
+	t.Parallel()
+	const ttl = 45 * time.Second
+	database := storetest.Open(t)
+	dying := storetest.SecondProcess(t, database)
+	log := slog.New(slog.DiscardHandler)
+	first, second := mergeStateHolder(dying.Pool, log), mergeStateHolder(database.Pool, log)
+	hold, err := first(t.Context())
+	if err != nil || hold == nil {
+		t.Fatalf("the first process took %v, %v; want the hold", hold, err)
+	}
+	dying.Pool.Close()
+	left, held, err := duty.Expiry(t.Context(), database.Pool, mergeStateHold)
+	if err != nil || !held || left > ttl {
+		t.Fatalf("after its holder died the hold has %s left (held %t, %v), want at most %s", left, held, err, ttl)
+	}
+	if other, err := second(t.Context()); err != nil || other != nil {
+		t.Fatalf("the second process took %v, %v before the hold ran out; want a nil interface", other, err)
+	}
+	if _, err := database.Pool.Exec(t.Context(), `update duty_holds set expires_at = expires_at - make_interval(secs => $1) where name = $2`, ttl.Seconds(), mergeStateHold); err != nil {
+		t.Fatal(err)
+	}
+	taken, err := second(t.Context())
+	if err != nil || taken == nil {
+		t.Fatalf("the second process took %v, %v once the hold ran out; want the hold", taken, err)
 	}
 	if err := taken.Release(t.Context()); err != nil {
 		t.Fatal(err)
