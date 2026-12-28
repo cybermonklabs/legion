@@ -1,22 +1,19 @@
+//go:build testhooks
+
 package api
 
 import (
-	"fmt"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-const plannerSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
 
 const reviewerSessionID = "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
 
@@ -33,15 +30,6 @@ func (c *socketClient) agentFrame(t *testing.T, sub, event string) string {
 func (c *socketClient) endedAs(t *testing.T, sub string) string {
 	t.Helper()
 	return endedReasonOf(t, c.next(t, "the end of "+sub), sub)
-}
-
-func endedReasonOf(t *testing.T, frame any, sub string) string {
-	t.Helper()
-	ended, ok := frame.(LiveEnded)
-	if !ok || ended.Sub != sub {
-		t.Fatalf("frame = %+v, want the end of %s", frame, sub)
-	}
-	return ended.Reason
 }
 
 func (c *socketClient) subscribeAgent(t *testing.T, sub, session string) {
@@ -133,20 +121,6 @@ func TestAgentStreamReportsADeploymentWithNoRelay(t *testing.T) {
 	client.refusal(t, "agent", "STREAM_UNAVAILABLE")
 }
 
-func paddedFrame(seq, size int) agentstream.Frame {
-	head := fmt.Sprintf(`{"seq":%d,"pad":"`, seq)
-	return agentstream.Frame(head + strings.Repeat("x", size-len(head)-len(`"}`)) + `"}`)
-}
-
-func agentFrameOf(t *testing.T, stream *gatedStream, event string) string {
-	t.Helper()
-	frame, ok := stream.next(t, "the "+event+" of agent").(LiveAgentFrame)
-	if !ok || frame.Sub != "agent" || frame.Event != event {
-		t.Fatalf("frame = %+v, want the %s of agent", frame, event)
-	}
-	return string(frame.Data)
-}
-
 const agentViewLossBound = 2 * time.Second
 
 func endedAsBy(t *testing.T, arrived <-chan socketArrival, sub string, deadline time.Time) (string, bool) {
@@ -208,14 +182,4 @@ func (r *heldReplay) endedWith() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.ended
-}
-
-func armedCountAt(fake *clocktest.Fake, at time.Time) int {
-	count := 0
-	for _, armed := range fake.Armed() {
-		if armed.Equal(at) {
-			count++
-		}
-	}
-	return count
 }
