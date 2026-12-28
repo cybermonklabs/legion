@@ -91,7 +91,17 @@ func TestADocumentsNewWriterStopsTheNextOutboundFrameWithoutAnAccessNotice(t *te
 		t.Fatal(err)
 	}
 	service := routedDocuments(t, rig.served)
-	if _, err := replaceDocumentText(database, service, room, "# Initially readable\n", model.BrowserActor("alice")); err != nil {
+	seed, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer seed.Rollback(context.Background())
+	joined, ledger := service.Join(t.Context(), seed)
+	defer ledger.Discard()
+	if _, err := service.SeedText(joined, room, "# Initially readable\n", model.BrowserActor("alice")); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Commit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(rig.handler)

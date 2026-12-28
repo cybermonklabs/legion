@@ -10,9 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type deployReplayRig struct {
@@ -26,9 +28,18 @@ type storedDeployState struct{ rows, keys string }
 
 func newDeployReplayRig(t *testing.T) deployReplayRig {
 	t.Helper()
+	return newDeployReplayRigWithTrace(t, nil)
+}
+
+func newDeployReplayRigWithTrace(t *testing.T, tracer pgx.QueryTracer) deployReplayRig {
+	t.Helper()
 	f := newItemConsumerFixture(t)
 	standIn := newReadThroughStandIn(t, itemConsumerRepo)
-	handler, _, served := standIn.process(t, f.database)
+	database := f.database
+	if tracer != nil {
+		database = storetest.TracedStore(t, database, tracer)
+	}
+	handler, _, served := standIn.process(t, database)
 	standIn.fake.holdsCommits()
 	return deployReplayRig{itemConsumerFixture: f, served: handler, server: served, github: standIn.fake}
 }
@@ -169,7 +180,8 @@ type freshDeployCase struct {
 
 func TestAFreshDeployWriteNamesNoFieldOfAHiddenDeploy(t *testing.T) {
 	t.Parallel()
-	rig := newDeployReplayRig(t)
+	statements := &listReadStatements{}
+	rig := newDeployReplayRigWithTrace(t, statements)
 	rig.project(t, "ITEMOTHER")
 	send := func(t *testing.T, version string, body map[string]any, key string) (answer *httptest.ResponseRecorder, admissions int) {
 		t.Helper()
@@ -177,13 +189,18 @@ func TestAFreshDeployWriteNamesNoFieldOfAHiddenDeploy(t *testing.T) {
 		if key != "" {
 			request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		}
-		request = request.WithContext(store.WithRequestViewerObserverForTest(request.Context(), func(_ context.Context, state store.RequestViewerStateForTest) {
-			if strings.Contains(state.SQL, "delivery_pull_requests p") {
-				admissions++
-			}
-		}))
+		request = request.WithContext(context.WithValue(request.Context(), countedRead{}, true))
 		answer = httptest.NewRecorder()
 		rig.served.ServeHTTP(answer, request)
+		sent := statements.take()
+		if len(sent) == 0 {
+			t.Fatal("the deploy post sent no statement the request trace saw")
+		}
+		for _, statement := range sent {
+			if strings.Contains(statement.sql, "delivery_pull_requests p") {
+				admissions++
+			}
+		}
 		return answer, admissions
 	}
 	sameAnswer := func(t *testing.T, what string, got, want *httptest.ResponseRecorder) {
@@ -367,8 +384,7 @@ func TestConfiguredDeployRecorderBypassesAffectedProgramRestriction(t *testing.T
 				insert into delivery_pull_requests (repo, number, title, url, author, issue_key, deploy_id)
 				values ($1, 8801, 'Hidden PR', 'https://github.com/' || $1 || '/pull/8801', 'alice', $2, $3)
 			`, itemConsumerRepo, issue, hiddenID)
-			wantStatus(t, "make project private", dispatchRequest(t, rig.handler, http.MethodPatch, "/api/v2/projects/RECPRIV",
-				map[string]any{"visibility": "private"}, accessOwner), http.StatusOK)
+			makeProjectPrivateTo(t, rig.database, rig.deps.Events, "RECPRIV", accessOwner)
 
 			outsider := dispatchRequest(t, rig.handler, http.MethodPost, path, map[string]any{
 				"repo": itemConsumerRepo, "program": "recorded", "commit": strings.Repeat("c", 39) + "2", "deployed_at": baseAt.Add(time.Hour), "generation": 6,
