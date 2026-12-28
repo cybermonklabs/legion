@@ -40,7 +40,7 @@ begin
       execute format('create policy dispatch_row_security on %s to dispatch_app using (false) with check (false)', part.name);
     end if;
     if not part.others then
-      execute format('create policy dispatch_other_roles on %s using (not (select public.dispatch_request_role()))', part.name);
+      execute format('create policy dispatch_other_roles on %s using (not (select public.dispatch_request_role() or current_user = ''dispatch_open''))', part.name);
     end if;
     execute format('revoke select, insert, update, delete on %s from dispatch_app', part.name);
     execute format('comment on policy dispatch_row_security on %s is %L', part.name,

@@ -37,8 +37,8 @@ const requestTables = `
 			bool_or(polpermissive and polcmd in ('w', '*') and using_rule <> 'false' and check_rule <> 'false') as updates,
 			bool_or(polpermissive and polcmd in ('d', '*') and using_rule <> 'false') as deletes,
 			bool_or(polpermissive and using_rule = 'true') as everybody,
-			bool_or(polcmd in ('r', '*') and using_rule like '%(target_project_keys IS NOT NULL)%') as read_demands_keys,
-			bool_or(polcmd = 'a' or polcmd = '*' and check_rule like '%(target_project_keys IS NOT NULL)%') as insert_demands_keys
+			bool_or(polcmd in ('r', '*') and using_rule like '%(target_owner_required IS NOT NULL)%') as read_demands_keys,
+			bool_or(polcmd = 'a' or polcmd = '*' and check_rule like '%(target_owner_required IS NOT NULL)%') as insert_demands_keys
 		from rules where polrelid = c.oid) r on r.reads
 	where c.relnamespace = 'public'::regnamespace and not c.relispartition
 	order by c.relname`
@@ -193,7 +193,7 @@ func TestAFullMemberReachesARowWithoutKeysOnEveryTableAndALimitedMemberOnNone(t 
 		}
 	}
 	for _, control := range []struct{ policy, relation, clause, demand string }{
-		{"dispatch_going_evidence_read", "going_request_sources", "using", `target_project_keys is not null`},
+		{store.RowSecurityPolicyName, "going_request_sources", "using", `target_project_keys is not null`},
 		{"dispatch_search_opened_hits_insert", "search_opened_hits", "with check", `maker_key = 'person:' || (select public.dispatch_viewer_person())`},
 		{store.RowSecurityPolicyName, "going_events", "using", `project_key is not null or owner is not null`},
 	} {

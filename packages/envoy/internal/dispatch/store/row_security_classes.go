@@ -55,8 +55,9 @@ type RowSecurityParent struct {
 // RowSecurityTable is one relation's entry in RowSecurityClasses.
 type RowSecurityTable struct {
 	Class RowSecurityClass
-	// Key names the column that holds a row's project where it is not project_key. A table with a
-	// project_key of another meaning keeps the row's project in subject_project.
+	// Key names the column that holds a row's project where it is not project_key. The row's project
+	// is in subject_project where project_key has another meaning in the table, or where the earlier
+	// build reads another table's project_key by its bare name in a join with this one.
 	Key string
 	// Parties names the column that holds the persons who may read a row of no project, where it is
 	// not parties.
@@ -75,6 +76,10 @@ type RowSecurityTable struct {
 	// Targets are the rows that can give a link its second project, asked as Parents are. A link that
 	// names no project's row holds the empty string there.
 	Targets []RowSecurityParent
+	// Placed says who gives a row its project where the entry names no parent and no owner.
+	Placed string
+	// HomeOnly says why a row leaves out the second projects of a parent that has them.
+	HomeOnly string
 	// EachTarget says that a link holds the project of every row that Targets reaches, in
 	// target_project_keys, and not of the first, in target_project_key. A project that a row holds
 	// there stays, so a writer can add one that no other row gives.
@@ -406,6 +411,13 @@ const carriedPass = `t.carried_from is not null and p.check_artifact_id = t.chec
 
 const deploymentOwned = `'deployment'`
 
+// projectsOwn is what places a row that is about its project itself and copies no item.
+const projectsOwn = "its writer: the row is the project's own and copies no item"
+
+// quotesWithinItsIssue is why a table of issues' messages alone holds no second project.
+// TestAMessageOnAnIssueAnswersOnlyWithinThatIssue (api) holds it.
+const quotesWithinItsIssue = "a message on an issue answers only a message of the same issue (loadMessageReplyParent, api/messages.go)"
+
 func actorOwner(column string) string {
 	return fmt.Sprintf(`case t.%[1]s ->> 'kind' when 'session' then 'session:' || (t.%[1]s ->> 'id') when 'user' then 'person:' || (t.%[1]s ->> 'id') else 'deployment' end`, column)
 }
@@ -417,16 +429,16 @@ var nodeOwner = `case when t.kind = 'session' then 'session:' || t.id when t.kin
 // TestEveryTableIsClassedForRowSecurity compares it with the catalog of a migrated database, so a
 // migration that makes a relation adds its entry here.
 var RowSecurityClasses = RowSecurityList{
-	"architecture_snapshots":        {Class: RowSecurityProject},
-	"architecture_sources":          {Class: RowSecurityProject},
+	"architecture_snapshots":        {Class: RowSecurityProject, Placed: projectsOwn},
+	"architecture_sources":          {Class: RowSecurityProject, Placed: projectsOwn},
 	"check_state_serials":           {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true},
 	"check_state_sets":              {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Targets: from{documentOf("check_artifact_id")}},
 	"check_states":                  {Class: RowSecurityLink, Parents: from{issueOf("issue_key")}, Targets: from{documentOf("check_artifact_id")}},
-	"component_depends":             {Class: RowSecurityProject},
-	"component_facts":               {Class: RowSecurityProject},
-	"components":                    {Class: RowSecurityProject, KeyOrder: []string{"project_key", "id"}, LockOrder: 700},
-	"core_outage_effects":           {Class: RowSecurityProject, Key: "project"},
-	"core_outage_items":             {Class: RowSecurityProject, Key: "project"},
+	"component_depends":             {Class: RowSecurityProject, Placed: projectsOwn},
+	"component_facts":               {Class: RowSecurityProject, Placed: projectsOwn},
+	"components":                    {Class: RowSecurityProject, Placed: projectsOwn, KeyOrder: []string{"project_key", "id"}, LockOrder: 700},
+	"core_outage_effects":           {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
+	"core_outage_items":             {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
 	"design_gate_changes":           {Class: RowSecurityProject, Parents: from{issueOf("issue")}, Unkeyed: true},
 	"design_gate_publications":      {Class: RowSecurityProject, Parents: from{issueOf("issue")}, Unkeyed: true},
 	"design_gates":                  {Class: RowSecurityProject, Parents: from{issueOf("issue")}, Unkeyed: true},
@@ -439,53 +451,50 @@ var RowSecurityClasses = RowSecurityList{
 	"issue_external_links":          {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
 	"issue_facts":                   {Class: RowSecurityLink, Targets: from{issueOf("issue_key"), rowOf("issues", "p.key = nullif(t.root_key, '')")}, EachTarget: true, Surface: "content"},
 	"issue_filings":                 {Class: RowSecurityLink, Targets: from{issueOf("issue_key"), rowOf("issues", "p.key = nullif(t.filer_issue, '')"), rowOf("issues", "p.key = nullif(t.root_key, '')")}, EachTarget: true, Surface: "content"},
-	"issue_folds":                   {Class: RowSecurityProject, Surface: "relationships", Activated: true},
-	"issue_last_event":              {Class: RowSecurityProject, Surface: "relationships", Activated: true},
+	"issue_folds":                   {Class: RowSecurityProject, Placed: "its writer: the project of the issue, which no change moves", Surface: "relationships", Activated: true},
+	"issue_last_event":              {Class: RowSecurityProject, Placed: "its writer: the project of the issue, which no change moves", Surface: "relationships", Activated: true},
 	"issue_resolved":                {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, GenericPlanStamp: true},
 	"issue_role_holders":            {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
 	"issue_role_session_holders":    {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
 	"issue_sessions":                {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true},
 	"issue_task_progress_rules":     {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "content"},
-	"issues":                        {Class: RowSecurityProject, Surface: "issues", FixedKeys: "the project is part of the issue's key, is there from the insert, and searchlabel refuses code that updates it", KeyOrder: []string{"key"}, LockOrder: 40},
+	"issues":                        {Class: RowSecurityProject, Placed: "the issue itself, whose key names the project", Surface: "issues", FixedKeys: "the project is part of the issue's key, is there from the insert, and searchlabel refuses code that updates it", KeyOrder: []string{"key"}, LockOrder: 40},
 	"issues_never_appended":         {Class: RowSecurityProject, Parents: from{issueOf("key")}, Surface: "relationships", Activated: true},
-	"legion_current":                {Class: RowSecurityProject, Key: "project"},
-	"legion_event_cursors":          {Class: RowSecurityProject, Key: "project"},
-	"legion_event_parts":            {Class: RowSecurityProject, Key: "project"},
-	"legion_observations":           {Class: RowSecurityProject, Key: "project"},
-	"legion_reads":                  {Class: RowSecurityProject, Key: "project"},
-	"legion_settings":               {Class: RowSecurityProject, Key: "project"},
-	"meaning_vectors":               {Class: RowSecurityProject},
-	"meaning_vectors_default":       {Class: RowSecurityProject, PartitionOf: "meaning_vectors"},
-	"near_copy_checks":              {Class: RowSecurityProject},
+	"legion_current":                {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
+	"legion_event_cursors":          {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
+	"legion_event_parts":            {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
+	"legion_observations":           {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
+	"legion_reads":                  {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
+	"legion_settings":               {Class: RowSecurityProject, Placed: projectsOwn, Key: "project"},
+	"near_copy_checks":              {Class: RowSecurityProject, Placed: "its writer: the project that the issue was to be made in, whose issues alone are candidates"},
 	"outbox_role_undelivered_notes": {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true, Surface: "live", KeyOrder: []string{"event_id", "role"}, LockOrder: 950},
 	"priority_members":              {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, GenericPlanStamp: true},
-	"project_access":                {Class: RowSecurityProject},
-	"project_access_changes":        {Class: RowSecurityProject, Parents: from{rowOf("events", `p.id = t.event_id`)}, Unkeyed: true},
-	"project_controllers":           {Class: RowSecurityProject},
-	"project_privacy_acks":          {Class: RowSecurityProject},
-	"project_privacy_preparations":  {Class: RowSecurityProject},
-	"project_rank_orders":           {Class: RowSecurityProject},
-	"project_role_holder_marks":     {Class: RowSecurityProject},
-	"projects":                      {Class: RowSecurityProject, Key: "key", FixedKeys: "the key is the row's own name, is there from the insert, and searchlabel refuses code that updates it", KeyOrder: []string{"key"}, LockOrder: 20},
-	"question_project_revisions":    {Class: RowSecurityProject},
-	"related_checks":                {Class: RowSecurityProject},
-	"repo_projects":                 {Class: RowSecurityProject, Key: "project", KeyOrder: []string{"repo"}, LockOrder: 2200},
+	"project_access":                {Class: RowSecurityProject, Placed: projectsOwn},
+	"project_access_changes":        {Class: RowSecurityProject, Parents: from{rowOf("events", `p.id = t.event_id`)}, HomeOnly: "an event that changes access names no other row", Unkeyed: true},
+	"project_controllers":           {Class: RowSecurityProject, Placed: projectsOwn},
+	"project_privacy_acks":          {Class: RowSecurityProject, Placed: projectsOwn},
+	"project_privacy_preparations":  {Class: RowSecurityProject, Placed: projectsOwn},
+	"project_rank_orders":           {Class: RowSecurityProject, Placed: projectsOwn},
+	"project_role_holder_marks":     {Class: RowSecurityProject, Placed: projectsOwn},
+	"projects":                      {Class: RowSecurityProject, Placed: projectsOwn, Key: "key", FixedKeys: "the key is the row's own name, is there from the insert, and searchlabel refuses code that updates it", KeyOrder: []string{"key"}, LockOrder: 20},
+	"question_project_revisions":    {Class: RowSecurityProject, Placed: projectsOwn},
+	"related_checks":                {Class: RowSecurityProject, Placed: "its writer: the project of the text that was checked"},
+	"repo_projects":                 {Class: RowSecurityProject, Placed: projectsOwn, Key: "project", KeyOrder: []string{"repo"}, LockOrder: 2200},
 	"search_coverage_issues":        {Class: RowSecurityProject, Parents: from{issueOf("key")}, Unkeyed: true},
-	"search_term_stats":             {Class: RowSecurityProject},
-	"search_term_totals":            {Class: RowSecurityProject},
-	"search_text_versions":          {Class: RowSecurityProject, KeyOrder: []string{"kind", "id", "event_seq"}, LockOrder: 1800},
+	"search_text_versions":          {Class: RowSecurityProject, Placed: "its fill: the project of the version's event. A message that quotes another project never stands here: decodePost (textversions/rules.go) leaves out a message without an issue, and " + quotesWithinItsIssue, KeyOrder: []string{"kind", "id", "event_seq"}, LockOrder: 1800},
 	"search_text_versions_spec":     {Class: RowSecurityProject, Parents: from{requiredRowOf("search_text_versions", "p.kind = 'issue' and p.id = t.id and p.event_seq = t.event_seq", "true")}, Unkeyed: true},
-	"spec_check_results":            {Class: RowSecurityProject},
-	"spec_check_run_reads":          {Class: RowSecurityProject},
-	"spec_sources":                  {Class: RowSecurityProject},
+	"spec_check_results":            {Class: RowSecurityProject, Placed: projectsOwn},
+	"spec_check_run_reads":          {Class: RowSecurityProject, Placed: projectsOwn},
+	"spec_sources":                  {Class: RowSecurityProject, Placed: projectsOwn},
 	"user_issue_state":              {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true},
 	"user_threads":                  {Class: RowSecurityProject},
 	"workflow_run_launch_seals":     {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "relationships", Activated: true},
 	"workflow_run_launches":         {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "relationships", Activated: true},
 	"workflow_run_reports":          {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "relationships", Activated: true},
 
-	"answer_agreements":              {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
-	"artifact_deletions":             {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
+	"answer_agreements": {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
+	// The earlier build joins this one to artifacts (docs.ArtifactColumns).
+	"artifact_deletions":             {Class: RowSecurityOwned, Key: "subject_project", Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"artifact_retirements":           {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"artifact_reviews":               {Class: RowSecurityOwned, Parents: from{projectDocumentOf("artifact_id")}, Owner: actorOwner("actor"), Writer: true, WriterActor: "t.actor"},
 	"artifact_version_counts":        {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
@@ -518,9 +527,9 @@ var RowSecurityClasses = RowSecurityList{
 	"commit_pull_reads":              {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"decision_keeps":                 {Class: RowSecurityOwned, Parents: from{projectDocumentOf("artifact_id")}, Owner: `'person:' || t.kept_by`, Writer: true, Unkeyed: true},
 	"definitions":                    {Class: RowSecurityOwned, Key: "project", Parents: from{askOf("ask_id"), projectDocumentOf("artifact_id")}, Owner: `'person:' || t.person`, Writer: true, WriterActor: "jsonb_build_object('kind', 'user', 'id', t.person)", KeyOrder: []string{"id"}, LockOrder: 1000},
-	"delivery_changes":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_pull_requests", `t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and `+numberNamed("number", "t.ref"))), secondProjectOf(rowOf("delivery_runs", `t.kind in ('run', 'run_job') and p.repo = t.repo and `+numberNamed("run_id", "t.ref")))}, Unkeyed: true},
+	"delivery_changes":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_pull_requests", `t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and `+numberNamed("number", "t.ref"))), secondProjectOf(rowOf("delivery_runs", `t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and `+numberNamed("run_id", "t.ref")))}, Unkeyed: true},
 	"delivery_session_group_members": {Class: RowSecurityOwned, Parents: from{sessionOf("session_id")}, Owner: `'session:' || t.session_id`, Unkeyed: true},
-	"deploys":                        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `t.source = 'delivery_run' and p.repo = t.repo and p.run_id = t.run_id`))}, Unkeyed: true},
+	"deploys":                        {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_runs", `t.source = 'delivery_run' and lower(p.repo) = lower(t.repo) and p.run_id = t.run_id`))}, Unkeyed: true},
 	"doc_ask_block_authors":          {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"doc_checkpoints":                {Class: RowSecurityOwned, Parents: from{copiedRowOf(documentOf("artifact_id"))}, Unkeyed: true},
 	"doc_closed_edit_sources":        {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
@@ -543,7 +552,7 @@ var RowSecurityClasses = RowSecurityList{
 	"going_plan_landings":            {Class: RowSecurityLink, Parents: from{requiredRowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`, "true")}, Targets: from{secondProjectOf(rowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`)), copiedRowOf(rowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`)), copiedRowOf(secondProjectOf(rowOf("going_plan_rows", `p.run_id = t.run_id and p.plan = t.plan and p.row = t.row`)))}, EachTarget: true, CopyChanges: []string{"run_id", "plan", "row"}},
 	"going_plan_rows":                {Class: RowSecurityLink, Parents: from{requiredRowOf("going_plans", `p.run_id = t.run_id and p.plan = t.plan`, "true")}, Targets: secondProjectsOf(from{rowOf("going_plans", `p.run_id = t.run_id and p.plan = t.plan`)}), EachTarget: true, KeyOrder: []string{"run_id", "plan", "row"}, LockOrder: 1600},
 	"going_plans":                    {Class: RowSecurityLink, Parents: from{requiredRowOf("going_runs", `p.id = t.run_id`, "true")}, Targets: secondProjectsOf(from{rowOf("going_runs", `p.id = t.run_id`)}), EachTarget: true, KeyOrder: []string{"run_id", "plan"}, LockOrder: 1500},
-	"going_request_posts":            {Class: RowSecurityLink, Parents: from{requiredRowOf("going_requests", `p.id = t.request_id`, "true")}, Targets: copiedRowsOf(from{commentOf("comment_id"), messageOf("message_id"), secondProjectOf(messageOf("message_id"))}), EachTarget: true, Changes: from{rowOf("going_requests", `p.id = t.request_id`)}, LockOrder: 1300},
+	"going_request_posts":            {Class: RowSecurityLink, Parents: from{requiredRowOf("going_requests", `p.id = t.request_id`, "true")}, Targets: copiedRowsOf(from{commentOf("comment_id"), messageOf("message_id"), secondProjectOf(messageOf("message_id"))}), EachTarget: true, HomeOnly: "the request takes its second projects from these rows, and their policy asks for the request", Changes: from{rowOf("going_requests", `p.id = t.request_id`)}, LockOrder: 1300},
 	"going_request_sources":          {Class: RowSecurityLink, Parents: from{requiredRowOf("going_requests", `p.id = t.request_id`, "true")}, Targets: secondProjectsOf(from{rowOf("going_requests", `p.id = t.request_id`)}), EachTarget: true},
 	"going_requests":                 {Class: RowSecurityLink, Parents: from{requiredRowOf("projects", `p.key = t.project`, "nullif(t.project, '') is not null")}, Owner: actorOwner("author"), Writer: true, WriterActor: "t.author", Targets: copiedRowsOf(from{secondProjectOf(rowOf("going_request_posts", `p.request_id = t.id`))}), EachTarget: true, KeyOrder: []string{"id"}, LockOrder: 1200},
 	"going_run_events":               {Class: RowSecurityLink, Parents: from{requiredRowOf("going_runs", `p.id = t.run_id`, "true")}, Targets: secondProjectsOf(from{rowOf("going_runs", `p.id = t.run_id`)}), EachTarget: true},
@@ -575,7 +584,6 @@ var RowSecurityClasses = RowSecurityList{
 	"reference_excerpt_freshness":    {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"reference_excerpt_owed":         {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"route_roster":                   {Class: RowSecurityOwned, Owner: deploymentOwned, Unkeyed: true},
-	"search_term_queue":              {Class: RowSecurityOwned, Parents: copiedRowsOf(from{rowOf("comments", `t.kind = 'comment' and p.id = t.item_id`), rowOf("asks", `t.kind = 'ask' and p.id = t.item_id`), rowOf("messages", `t.kind = 'message' and p.id = t.item_id`), issueOf("issue_key"), documentOf("artifact_id")}), Unkeyed: true},
 	"session_owners":                 {Class: RowSecurityOwned, Parents: from{sessionOf("session_id")}, Owner: `'session:' || t.session_id`, Unkeyed: true},
 	"session_titles":                 {Class: RowSecurityOwned, Owner: `'session:' || t.session_id`, Writer: true, WriterActor: "t.writer_actor"},
 	"user_agent_pin":                 {Class: RowSecurityOwned, Parents: from{sessionOf("session_id")}, Owner: `'session:' || t.session_id`, Unkeyed: true},
@@ -585,7 +593,6 @@ var RowSecurityClasses = RowSecurityList{
 	"user_agent_thread_dismissed":    {Class: RowSecurityOwned, Parents: from{messageOf("message_id")}, Unkeyed: true},
 	"user_ask_snooze":                {Class: RowSecurityProject, Parents: from{askOf("ask_id")}, Unkeyed: true},
 	"user_document_reads":            {Class: RowSecurityOwned, Parents: from{projectDocumentOf("artifact_id")}, Owner: `'person:' || t.login`, Writer: true, Unkeyed: true},
-	"word_questions":                 {Class: RowSecurityOwned, Key: "project", Parents: from{rowOf("definitions", `t.source = 'define' and 'define:' || p.id::text = t.text_key and p.id = `+uuidOf("substr(t.text_key, 8)")), rowOf("events", `t.source = 'event' and p.id = t.event_id`), rowOf("projects", `p.key = t.project`)}, Owner: `case when t.person is null then 'deployment' else 'person:' || t.person end`},
 	"workflow_nodes":                 {Class: RowSecurityOwned, Parents: from{rowOf("issues", `p.key = (select newest.to_id from public.workflow_tuples newest where newest.from_kind = t.kind and newest.from_id = t.id and newest.kind = 'part_of' and newest.to_kind = 'issue' order by newest.seq desc limit 1)`)}, Owner: actorOwner("made_by"), Writer: true, WriterActor: "t.made_by", Unkeyed: true, KeyOrder: []string{"kind", "id"}, LockOrder: 9000, GenericPlanStamp: true, GenericPlanPropagation: true},
 	"workflow_tuples":                {Class: RowSecurityLink, Parents: from{rowOf("workflow_nodes", `p.kind = t.from_kind and p.id = t.from_id`)}, Owner: actorOwner("who"), Targets: append(from{rowOf("workflow_nodes", `p.kind = t.to_kind and p.id = t.to_id`), rowOf("handoffs", `t.to_kind = 'handoff' and `+uuidNamed("id", "t.to_id"))}, itemNamed("to_kind", "to_id")...), Changes: from{rowOf("workflow_nodes", `p.kind = t.from_kind and p.id = t.from_id and t.kind = 'part_of' and t.to_kind = 'issue'`)}, EachTarget: true, Unkeyed: true, KeyOrder: []string{"seq"}, LockOrder: 11000, GenericPlanStamp: true, GenericPlanPropagation: true},
 
@@ -632,6 +639,7 @@ var RowSecurityClasses = RowSecurityList{
 	"refs":                             {Class: RowSecurityLink, Parents: itemNamed("from_kind", "from_id"), Owner: deploymentOwned, Targets: itemLinked("to_kind", "to_id"), EachTarget: true, Unkeyed: true, LockOrder: 9100, GenericPlanStamp: true},
 	"search_opened_hits":               {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_records":                   {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
+	"word_questions":                   {Class: RowSecurityLink, Key: "project", Parents: from{rowOf("definitions", `t.source = 'define' and 'define:' || p.id::text = t.text_key and p.id = `+uuidOf("substr(t.text_key, 8)")), rowOf("events", `t.source = 'event' and p.id = t.event_id`), rowOf("projects", `p.key = t.project`)}, Owner: `case when t.person is null then 'deployment' else 'person:' || t.person end`, Targets: from{secondProjectOf(rowOf("events", `t.source = 'event' and p.id = t.event_id`))}, EachTarget: true},
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, itemNamed("suggested_kind", "suggested_id")...), EachTarget: true},
 
 	"agent_tokens":                         {Class: RowSecurityServer, Holds: "the projects that a token is held to", Requests: true},
@@ -675,6 +683,8 @@ var RowSecurityClasses = RowSecurityList{
 	"issue_sessions_fill":                  {Class: RowSecurityServer, Holds: "the issue that a fill reached", Requests: true},
 	"key_fill_control":                     {Class: RowSecurityServer, Holds: "whether the background key fill is paused", Requests: true, Surface: "content", Activated: true},
 	"key_fills":                            {Class: RowSecurityServer, Holds: "the row that a key fill reached", Requests: true},
+	"meaning_vectors":                      {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true},
+	"meaning_vectors_default":              {Class: RowSecurityServer, Holds: "the vector of an item's text", Requests: true, PartitionOf: "meaning_vectors"},
 	"meaning_vectors_fill":                 {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
 	"meaning_vectors_owner_repairs":        {Class: RowSecurityServer, Holds: "an item whose vectors a worker owes a repair", Requests: true},
 	"merge_bot_judgements":                 {Class: RowSecurityServer, Holds: "a repository"},
@@ -728,6 +738,7 @@ var RowSecurityClasses = RowSecurityList{
 	"request_key_steps":                    {Class: RowSecurityServer, Holds: "the rows that a keyed request wrote", Requests: true, KeyOrder: []string{"login", "idempotency_key", "id"}, LockOrder: 1700},
 	"request_keys":                         {Class: RowSecurityServer, Holds: "a request's path, and its answer's bytes", Requests: true},
 	"route_roster_session_projects":        {Class: RowSecurityServer, Holds: "the projects of each session, until the table is dropped", Requests: true},
+	"row_security_switch":                  {Class: RowSecurityServer, Holds: "whether requests run under the row policies", Requests: true, Surface: "content", Activated: true},
 	"search_builtin_ranking":               {Class: RowSecurityServer, Holds: "that a boot ranked keyword search with PostgreSQL's built-in text search", Surface: "relationships", Activated: true},
 	"search_coverage_counts":               {Class: RowSecurityServer, Holds: "totals over every project", Requests: true},
 	"search_coverage_deltas":               {Class: RowSecurityServer, Holds: "changes to the totals over every project", Requests: true},
@@ -737,6 +748,9 @@ var RowSecurityClasses = RowSecurityList{
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},
 	"search_items_fill":                    {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
 	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true},
+	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text", Requests: true},
+	"search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items", Requests: true},
+	"search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its words are counted from", Requests: true},
 	"search_word_counts":                   {Class: RowSecurityServer, Holds: "how many items of a project hold a word", Surface: "relationships", Activated: true},
 	"search_word_projects":                 {Class: RowSecurityServer, Holds: "how many items of a project hold a word, and the item that a fill reached", Requests: true, Surface: "relationships", Activated: true},
 	"session_history_complete":             {Class: RowSecurityServer, Holds: "from when the record of every session's use is complete", Requests: true, Surface: "content", Activated: true},

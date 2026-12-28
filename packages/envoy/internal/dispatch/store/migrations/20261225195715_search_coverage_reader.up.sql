@@ -62,6 +62,7 @@ $$;
 revoke all on function public.dispatch_search_coverage(text) from public;
 grant execute on function public.dispatch_search_coverage(text) to dispatch_app;
 
+-- "offset 0" keeps the viewer a row of its own: PostgreSQL would otherwise ask for it again for each listed session.
 create function public.dispatch_search_coverage_facts()
 returns table (filled boolean, sessions bigint)
 language sql stable security definer
@@ -75,7 +76,7 @@ as $$
     from (select public.dispatch_viewer_open() as open,
                  public.dispatch_privacy_active() as private,
                  jsonb_build_object('open', public.dispatch_viewer_open(), 'person', public.dispatch_viewer_person(),
-                   'sees', to_jsonb(public.dispatch_viewer_projects())) as argument) viewer
+                   'sees', to_jsonb(public.dispatch_viewer_projects())) as argument offset 0) viewer
 $$;
 revoke all on function public.dispatch_search_coverage_facts() from public;
 grant execute on function public.dispatch_search_coverage_facts() to dispatch_app;

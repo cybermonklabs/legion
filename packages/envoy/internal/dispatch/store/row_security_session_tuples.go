@@ -22,7 +22,7 @@ create table public.session_tuple_marks (
 revoke all on public.session_tuple_marks from public, dispatch_app;
 alter table public.session_tuple_marks enable row level security;
 create policy dispatch_row_security on public.session_tuple_marks to dispatch_app using (false) with check (false);
-create policy dispatch_other_roles on public.session_tuple_marks using (not (select public.dispatch_request_role()));
+create policy dispatch_other_roles on public.session_tuple_marks using (not (select public.dispatch_request_role() or current_user = 'dispatch_open'));
 `
 
 func beforeSessionTuples(source RowSecurityList) RowSecurityList {
