@@ -498,6 +498,6 @@ func (s *RepairStep) retireStoredAnswer(ctx context.Context, r storedAnswer, row
 		if err != nil {
 			return err
 		}
-		return rewindLossCursors(write, tx, r.epoch, released)
+		return rewindLossCursors(write, tx, r.epoch, released[:0])
 	})
 }
