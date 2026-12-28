@@ -1,0 +1,295 @@
+Write a package's types into its nogo facts file, and read a dependency's types from there.
+
+rules_go gives nogo the export data that the compile of each dependency writes, so a vet of a
+package under build tags, a platform or a test variant that no binary uses compiles every
+dependency only for its types. nogo has just type-checked that dependency, so its facts file can
+hold them. A dependency that nogo did not analyze still gives the export data of its compile.
+
+The types name less than a compile's export data does, so each fact's path is written for the types
+beside it. A facts file is found by its package's path, as an import is, and not by its import path.
+
+diff --git a/go/private/actions/compilepkg.bzl b/go/private/actions/compilepkg.bzl
+index 61d8eff..a234cb2 100644
+--- a/go/private/actions/compilepkg.bzl
++++ b/go/private/actions/compilepkg.bzl
+@@ -351,8 +351,9 @@ def _run_nogo(
+     sdk = go.sdk
+ 
+     inputs_direct = (sources + [sdk.package_list] +
+-                     [archive.data.facts_file for archive in archives if archive.data.facts_file] +
+-                     [archive.data.export_file for archive in archives])
++                     # A facts file holds the types of its package too, so an analysis needs no
++                     # compile of an analyzed dependency.
++                     [archive.data.facts_file or archive.data.export_file for archive in archives])
+     inputs_transitive = [sdk.tools, sdk.headers, go.stdlib.libs]
+     outputs = [out_diagnostics, out_facts]
+ 
+diff --git a/go/tools/builders/BUILD.bazel b/go/tools/builders/BUILD.bazel
+index 232179d..81d774f 100644
+--- a/go/tools/builders/BUILD.bazel
++++ b/go/tools/builders/BUILD.bazel
+@@ -187,6 +187,7 @@ go_source(
+     deps = [
+         "@org_golang_x_tools//go/analysis",
+         "@org_golang_x_tools//go/gcexportdata",
++        "@org_golang_x_tools//go/types/objectpath",
+         "@org_golang_x_tools//internal/facts",
+     ],
+ )
+diff --git a/go/tools/builders/nogo.go b/go/tools/builders/nogo.go
+index c7d6e7d..36128bc 100644
+--- a/go/tools/builders/nogo.go
++++ b/go/tools/builders/nogo.go
+@@ -126,7 +126,7 @@ func runNogo(workDir string, nogoPath string, srcs, otherFiles, ignoredFiles, ig
+ 		args = append(args, "-go_version", goVersion)
+ 	}
+ 	for _, fact := range facts {
+-		args = append(args, "-fact", fmt.Sprintf("%s=%s", fact.importPath, fact.file))
++		args = append(args, "-fact", fmt.Sprintf("%s=%s", fact.packagePath, fact.file))
+ 	}
+ 	if factsOnly {
+ 		args = append(args, "-facts_only")
+diff --git a/go/tools/builders/nogo_main.go b/go/tools/builders/nogo_main.go
+index eee8185..fce8921 100644
+--- a/go/tools/builders/nogo_main.go
++++ b/go/tools/builders/nogo_main.go
+@@ -21,6 +21,7 @@ package main
+ 
+ import (
+ 	"bytes"
++	"encoding/binary"
+ 	"encoding/gob"
+ 	"errors"
+ 	"flag"
+@@ -41,6 +42,7 @@ import (
+ 
+ 	"golang.org/x/tools/go/analysis"
+ 	"golang.org/x/tools/go/gcexportdata"
++	"golang.org/x/tools/go/types/objectpath"
+ 	"golang.org/x/tools/internal/facts"
+ )
+ 
+@@ -109,7 +111,10 @@ func run(args []string) (error, int) {
+ 	if *xPath != "" {
+ 		var factsContent []byte
+ 		if pkg != nil {
+-			factsContent = pkg.facts.Encode()
++			factsContent, err = encodeFacts(pkg)
++			if err != nil {
++				return fmt.Errorf("error encoding the package's types: %v", err), nogoError
++			}
+ 		}
+ 
+ 		if err := os.WriteFile(abs(*xPath), factsContent, 0o666); err != nil {
+@@ -576,6 +581,7 @@ func load(packagePath, goVersion string, imp *importer, filenames []string) (*go
+ 	pkg.types, pkg.typesInfo = types, info
+ 
+ 	pkg.facts, err = facts.NewDecoder(pkg.types, imp.cachedPackage).Decode(imp.readFacts)
++	pkg.imported = imp.cachedPackage
+ 	if err != nil {
+ 		return nil, fmt.Errorf("internal error decoding facts: %v", err)
+ 	}
+@@ -597,6 +603,8 @@ type goPackage struct {
+ 	ignoredFiles []string
+ 	// types provides type information for the package.
+ 	types *types.Package
++	// imported returns a package that types refers to, by its path, or nil.
++	imported func(path string) *types.Package
+ 	// facts contains information saved by the analysis framework. Passes may
+ 	// import facts for imported packages and may also export facts for this
+ 	// package to be consumed by analyses in downstream packages.
+@@ -745,13 +753,14 @@ type config struct {
+ }
+ 
+ // importer is an implementation of go/types.Importer that imports type
+-// information from the export data in compiled .a files.
++// information from the facts files of packages nogo analyzed, and from the
++// export data in compiled .a files of the others.
+ type importer struct {
+ 	fset         *token.FileSet
+ 	importMap    map[string]string         // map import path in source code to package path
+ 	packageCache map[string]*types.Package // cache of previously imported packages
+ 	packageFile  map[string]string         // map package path to .a file with export data
+-	factMap      map[string]string         // map import path in source code to file containing serialized facts
++	factMap      map[string]string         // map package path to file containing serialized facts
+ }
+ 
+ func newImporter(importMap, packageFile map[string]string, factMap map[string]string) *importer {
+@@ -764,6 +773,146 @@ func newImporter(importMap, packageFile map[string]string, factMap map[string]st
+ 	}
+ }
+ 
++// encodeFacts returns the content of a package's facts file: the length of its facts, the facts, and
++// its types as export data, so that the analysis of an importing package needs no compile of this one.
++func encodeFacts(pkg *goPackage) ([]byte, error) {
++	var exported bytes.Buffer
++	if err := gcexportdata.Write(&exported, pkg.fset, pkg.types); err != nil {
++		return nil, err
++	}
++	facts, err := readableFacts(pkg, exported.Bytes())
++	if err != nil {
++		return nil, err
++	}
++	file := binary.BigEndian.AppendUint64(nil, uint64(len(facts)))
++	return append(append(file, facts...), exported.Bytes()...), nil
++}
++
++// gobFact is the form in which golang.org/x/tools/internal/facts writes a fact.
++type gobFact struct {
++	PkgPath string
++	Object  objectpath.Path
++	Fact    analysis.Fact
++}
++
++// readableFacts returns the package's facts, each with a path that an importer can follow in the
++// exported types. The path of a field or an interface method starts at the first type name that leads
++// to it. The exported types can lack that name and still reach the object through another one.
++func readableFacts(pkg *goPackage, exported []byte) ([]byte, error) {
++	encoded := pkg.facts.Encode()
++	if len(encoded) == 0 {
++		return nil, nil
++	}
++	var facts, readable []gobFact
++	if err := gob.NewDecoder(bytes.NewReader(encoded)).Decode(&facts); err != nil {
++		return nil, err
++	}
++	fset, reached := token.NewFileSet(), make(map[string]*types.Package)
++	if _, err := gcexportdata.Read(bytes.NewReader(exported), fset, reached, pkg.types.Path()); err != nil {
++		return nil, err
++	}
++	paths := make(map[string]map[string][]objectpath.Path)
++	for _, fact := range facts {
++		to := reached[fact.PkgPath]
++		if to == nil {
++			continue
++		}
++		if _, err := objectpath.Object(to, fact.Object); fact.Object == "" || err == nil {
++			readable = append(readable, fact)
++			continue
++		}
++		from := pkg.types
++		if fact.PkgPath != from.Path() {
++			from = pkg.imported(fact.PkgPath)
++		}
++		object, err := objectpath.Object(from, fact.Object)
++		if err != nil {
++			return nil, fmt.Errorf("fact %s of %s: %v", fact.Object, fact.PkgPath, err)
++		}
++		if paths[fact.PkgPath] == nil {
++			paths[fact.PkgPath] = objectPaths(to, fset)
++		}
++		for _, fact.Object = range paths[fact.PkgPath][objectPlace(object, pkg.fset)] {
++			readable = append(readable, fact)
++		}
++	}
++	var out bytes.Buffer
++	err := gob.NewEncoder(&out).Encode(readable)
++	return out.Bytes(), err
++}
++
++// objectPlace names an object by its name and position, which a package and its exported types share.
++func objectPlace(object types.Object, fset *token.FileSet) string {
++	return object.Name() + " " + fset.Position(object.Pos()).String()
++}
++
++// objectPaths returns the paths of the fields, parameters and interface methods in pkg's types.
++func objectPaths(pkg *types.Package, fset *token.FileSet) map[string][]objectpath.Path {
++	paths, encoder := make(map[string][]objectpath.Path), new(objectpath.Encoder)
++	var walk func(t types.Type)
++	add := func(object types.Object) {
++		if path, err := encoder.For(object); object.Pkg() == pkg && err == nil {
++			place := objectPlace(object, fset)
++			paths[place] = append(paths[place], path)
++		}
++		walk(object.Type())
++	}
++	walk = func(t types.Type) {
++		switch t := t.(type) {
++		case interface{ Elem() types.Type }:
++			if m, ok := t.(*types.Map); ok {
++				walk(m.Key())
++			}
++			walk(t.Elem())
++		case *types.Struct:
++			for field := range t.Fields() {
++				add(field)
++			}
++		case *types.Interface:
++			for method := range t.ExplicitMethods() {
++				add(method)
++			}
++			for embedded := range t.EmbeddedTypes() {
++				walk(embedded)
++			}
++		case *types.Signature:
++			for param := range t.Params().Variables() {
++				add(param)
++			}
++			for result := range t.Results().Variables() {
++				add(result)
++			}
++		}
++	}
++	for _, name := range pkg.Scope().Names() {
++		object := pkg.Scope().Lookup(name)
++		named, ok := object.Type().(*types.Named)
++		if _, isType := object.(*types.TypeName); !ok || !isType {
++			walk(types.Unalias(object.Type()))
++			continue
++		}
++		walk(named.Underlying())
++		for method := range named.Methods() {
++			walk(method.Type())
++		}
++		for param := range named.TypeParams().TypeParams() {
++			walk(param.Constraint())
++		}
++	}
++	return paths
++}
++
++// readFactsFile returns the facts and the export data that encodeFacts wrote. A package with no Go
++// file under the build constraints has an empty file, and neither.
++func readFactsFile(name string) (facts, types []byte, err error) {
++	data, err := os.ReadFile(name)
++	if err != nil || len(data) == 0 {
++		return nil, nil, err
++	}
++	size := binary.BigEndian.Uint64(data)
++	return data[8:][:size], data[8:][size:], nil
++}
++
+ func (i *importer) Import(path string) (*types.Package, error) {
+ 	if imp, ok := i.importMap[path]; ok {
+ 		// Translate import path if necessary.
+@@ -778,6 +927,20 @@ func (i *importer) Import(path string) (*types.Package, error) {
+ 		return pkg, nil // cache hit
+ 	}
+ 
++	if factsFile, ok := i.factMap[path]; ok {
++		_, exported, err := readFactsFile(factsFile)
++		if err != nil {
++			return nil, err
++		}
++		if len(exported) == 0 {
++			pkg := types.NewPackage(path, "empty")
++			pkg.MarkComplete()
++			i.packageCache[path] = pkg
++			return pkg, nil
++		}
++		return gcexportdata.Read(bytes.NewReader(exported), i.fset, i.packageCache, path)
++	}
++
+ 	archive, ok := i.packageFile[path]
+ 	if !ok {
+ 		return nil, fmt.Errorf("could not import %q", path)
+@@ -822,7 +985,8 @@ func (i *importer) readFacts(pkgPath string) ([]byte, error) {
+ 		// fmt.Printf accepts a format string.
+ 		return nil, nil
+ 	}
+-	return os.ReadFile(facts)
++	encoded, _, err := readFactsFile(facts)
++	return encoded, err
+ }
+ 
+ type factMultiFlag map[string]string
