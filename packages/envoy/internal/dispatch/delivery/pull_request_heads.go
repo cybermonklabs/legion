@@ -414,9 +414,7 @@ func upsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	if err := tx.Commit(ctx); err != nil {
 		return "", fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, written.repo, head.Number, err)
 	}
-	if written.applied {
-		projectionCommitted(ctx, projectionHead)
-	}
+	_ = projectionHead
 	for _, event := range written.moved {
 		broker.Publish(event)
 	}
