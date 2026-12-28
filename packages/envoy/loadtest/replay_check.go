@@ -45,13 +45,10 @@ func (f *dbFlags) connect(ctx context.Context) (*pgx.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return connectHarness(ctx, u)
+	return connectWithoutStatementTimeout(ctx, u)
 }
 
-// connectHarness opens a session of the harness's own. The server's role starts every session in
-// its database at a statement bound meant for Dispatch's requests (store.RoleStatementTimeout),
-// and the replay's waits and the parity comparison read longer than that.
-func connectHarness(ctx context.Context, url string) (*pgx.Conn, error) {
+func connectWithoutStatementTimeout(ctx context.Context, url string) (*pgx.Conn, error) {
 	config, err := pgx.ParseConfig(url)
 	if err != nil {
 		return nil, err

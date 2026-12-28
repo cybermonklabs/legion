@@ -37,7 +37,7 @@ REAL_RM=$(command -v rm)
 readonly REAL_RM
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/vm-test.XXXXXX")
 readonly tmp
-readonly fake=$tmp/fake bin=$tmp/bin
+readonly fake=$tmp/fake bin=$tmp/bin remote=$tmp/remote
 export FAKE_DIR=$fake
 export LOADTEST_VM_ROOT=$tmp/root
 
@@ -529,13 +529,31 @@ esac
 exit 0
 EOF
 
-printf '#!%s\n' "$BASH" >"$bin/sleep"
+cat >"$bin/sleep" <<EOF
+#!$BASH
+REAL_SLEEP=$REAL_SLEEP
+STUB_EMBED=$remote/work/stub-embed
+EOF
 cat >>"$bin/sleep" <<'EOF'
 # The fake sleep: it records the wait and returns at once, so a poll's naps cost the test no
 # wall clock. No order a case reads rests on a wait of vm.sh's: the driver reads nothing of
-# Dispatch, so every wait it makes is for something of its own to end.
+# Dispatch, so every wait it makes is for something of its own to end. The start of the fake stub
+# embedder is the exception: it is a process of its own, which a busy machine can start late, so
+# while it runs and has written no certificate the sleep lasts as long as it was asked to.
 set -u
 printf 'sleep\t%s\n' "$*" >>"$FAKE_DIR/actions.log"
+stub_starting() {
+  local pid stat state
+  [ ! -s "$STUB_EMBED.pem" ] || return 1
+  read -r pid 2>/dev/null <"$STUB_EMBED.pid" || return 1
+  read -r stat 2>/dev/null <"/proc/$pid/stat" || return 1
+  state=${stat##*") "}
+  [ "${state%% *}" != Z ]
+}
+for ((naps = ${1%%.*} * 20; naps > 0; naps--)); do
+  stub_starting || break
+  "$REAL_SLEEP" 0.05
+done
 exit 0
 EOF
 
@@ -678,20 +696,6 @@ case ${1:-} in
       *) exit 1 ;;
     esac
     ;;
-  archive)
-    case ${2:-} in
-      aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) source='var fill = "priority_members_fill"' ;;
-      bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) source='// priority_members_fill is a build after this one'\''s.' ;;
-      *) exit 128 ;;
-    esac
-    d=$(mktemp -d)
-    mkdir -p "$d/packages/envoy/cmd/dispatch" "$d/packages/envoy/internal/dispatch/store"
-    printf 'package store\n\n%s\n' "$source" >"$d/packages/envoy/internal/dispatch/store/fill.go"
-    tar -C "$d" -cf - "${@:3}"
-    rc=$?
-    rm -rf -- "$d"
-    exit "$rc"
-    ;;
   *) exit 2 ;;
 esac
 EOF
@@ -700,7 +704,6 @@ chmod +x "$bin"/*
 export PATH="$bin:$PATH"
 
 
-readonly remote=$tmp/remote
 readonly dispatch_image=europe-docker.pkg.dev/p/r/envoy@sha256:1111111111111111111111111111111111111111111111111111111111111111
 readonly listener_image=europe-docker.pkg.dev/p/r/listener@sha256:2222222222222222222222222222222222222222222222222222222222222222
 readonly proxy_image=gcr.io/cloud-sql-connectors/cloud-sql-proxy@sha256:3333333333333333333333333333333333333333333333333333333333333333
@@ -921,7 +924,7 @@ run_vm seed --config "$config"
 ((RC == 0)) || fail 'seed refused adoption of a compatible template'
 jq -e '.adopted and .evidence.loop_ids == 891' "$(run_dir)/seed.json" >/dev/null ||
   fail 'compatible adoption did not preserve its seed proof'
-pass "reset and adoption read the template ledger before destructive work, accept current seeds without fill markers and accept matching old builds"
+pass "reset and adoption read the template ledger before destructive work, accept current seeds and accept matching old builds"
 
 }
 
@@ -1080,8 +1083,6 @@ pass "every ssh accepts a new host key into the run's own known_hosts file and r
 
 run_vm seed --config "$config" --embed-timeout 8h
 ((RC == 0)) || fail "the seed of the credential case failed: see the output above"
-[[ $(grep '^seed-finish ' "$fake/loadgen.log") == *' -boot-fills priority_members_fill '* ]] ||
-  fail "seed-finish was not told the boot fill that the image runs: $(grep '^seed-finish ' "$fake/loadgen.log")"
 run_vm step --config "$config" 1x 1 --duration 10m
 ((RC == 0)) || fail "the step of the credential case failed: see the output above"
 
@@ -1180,10 +1181,16 @@ pass "both collectors read the step database over a file of mode 600 under the r
 
 rm -- "$fake/db/dispatch_seed" "$(run_dir)/seed.json"
 : >"$fake/loadgen.log"
-FAKE_DISPATCH_COMMIT=unknown run_vm seed --config "$config"
-((RC != 0)) || fail 'seed took an image with no revision, whose boot fills it cannot know'
-[ ! -s "$fake/loadgen.log" ] || fail "seed ran loadgen before it refused the image: $(<"$fake/loadgen.log")"
-pass "seed waits for the boot fill that the image's own commit runs, and refuses an image of no known commit before it writes"
+while IFS=$'\t' read -r revision want; do
+  FAKE_DISPATCH_COMMIT=$revision run_vm seed --config "$config"
+  ((RC != 0)) || fail "seed took an image whose revision label is '$revision'"
+  grep -qF -- "$want" "$tmp/out" || fail "seed's refusal of an image whose revision label is '$revision' does not say '$want': $(tail -3 "$tmp/out")"
+  [ ! -s "$fake/loadgen.log" ] || fail "seed ran loadgen before it refused the image: $(<"$fake/loadgen.log")"
+done <<'EOF'
+unknown	has no full revision label
+cccccccccccccccccccccccccccccccccccccccc	cannot read Dispatch cccccccccccccccccccccccccccccccccccccccc's migrations
+EOF
+pass "seed refuses an image with no revision, or of a commit that this checkout does not hold, before it writes"
 
 [ -d "$run_secrets" ] || fail "the run wrote no credential directory on the load machine before down"
 run_vm down --config "$config"
