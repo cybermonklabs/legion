@@ -28,7 +28,9 @@ body: |-
   that names a sequence at or before its last copy, once the copy intake has applied any copies
   the stream retained past the range when it was recorded, by its committed position and the copy
   durable's acknowledgement floor, or the stream holds none of them any
-  more. A receipt matched to a stored status context without case withholds that status, and a
+  more; a receipt whose own copy the stream still retains past that floor, or past more than 256
+  copies of its repository and kind, is left to the copy intake, with no claim and no GitHub read,
+  until that copy is gone. A receipt matched to a stored status context without case withholds that status, and a
   status receipt is settled only by an answer holding a status of the context created at or after
   the `status_created_at` the receipt names, and for a status of that same second only by one with
   an id at or above the receipt's: the loss repair reads such a receipt's context from the first

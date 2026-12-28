@@ -21,6 +21,8 @@ import (
 const (
 	lossReceiptScanLimit = 128
 	lossRangesPerPass    = 8
+	// retainedCopyScan bounds the copies one receipt read checks for its own copy (copyRetained).
+	retainedCopyScan = 256
 )
 
 // CIIntakeGapAlertMessage is the ERROR message matched by dispatch-ci-intake-gap.
@@ -42,6 +44,39 @@ func copyPositionKey(stream string) string {
 		return bus.DispatchCIDurable
 	}
 	return bus.DispatchCICopiesPosition
+}
+
+// copyRetained reports whether the copy stream may still deliver d's copy to the copy intake: a
+// retained copy of d's delivery under its object's repository and kind, through boundary, past both
+// the copy durable's acknowledgement floor and the sequence below the receipt's lower bound, or more
+// copies there than one read checks (retainedCopyScan). The intake applies such a copy and settles
+// the receipt, so the repair reads GitHub for the receipt only once its copy is gone. The floor
+// counts only where the durable delivers every copy with explicit acknowledgements; otherwise the
+// check starts at the receipt's lower bound. A legacy receipt, whose copy is in the notification
+// stream, is not checked.
+func (s *RepairStep) copyRetained(ctx context.Context, d receiptDebt, boundary uint64) (bool, error) {
+	stream := s.Publisher.CopyStream()
+	if stream != cievidence.CopiesStream || d.rawSeq <= 0 || d.delivery == "" {
+		return false, nil
+	}
+	after := uint64(d.rawSeq) - 1
+	copies, err := s.Publisher.Bus.CIConsumerInfoOn(ctx, stream, bus.DispatchCIDurable)
+	if err != nil {
+		return false, err
+	}
+	if copies.Exists && copies.AckFloorStreamSeq > after && copies.Config.FilterSubject == cievidence.CopiesSubjects &&
+		len(copies.Config.FilterSubjects) == 0 && copies.Config.DeliverPolicy == nats.DeliverAllPolicy &&
+		copies.Config.AckPolicy == nats.AckExplicitPolicy {
+		after = copies.AckFloorStreamSeq
+	}
+	owner, repo, err := d.object.OwnerRepo()
+	if err != nil {
+		return false, err
+	}
+	filter := cievidence.CopiesSubjectPrefix + contracts.SanitizeSubjectSegment(owner) + "." +
+		contracts.SanitizeSubjectSegment(repo) + "." + contracts.SanitizeSubjectSegment(d.object.Kind) + ".*"
+	found, complete, err := s.Publisher.Bus.CIDeliveryRetained(ctx, stream, filter, after, boundary, d.delivery, retainedCopyScan)
+	return found || !complete, err
 }
 
 // CaptureCILoss runs under the intake's position lock, before the intake can

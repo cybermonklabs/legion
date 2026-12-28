@@ -281,6 +281,9 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		if boundary < uint64(d.rawSeq) || boundary > math.MaxInt64 {
 			return false, fmt.Errorf("CI receipt repair cannot prove the read's boundary")
 		}
+		if retained, err := s.copyRetained(ctx, d, boundary); err != nil || retained {
+			return false, err
+		}
 		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary), interior)
 		if claimed {
 			claimedTo = int64(boundary)
