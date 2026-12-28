@@ -84,6 +84,14 @@ func StartGranted(t testing.TB, users ...GrantedUser) *Granted {
 	return &Granted{Server: server, AdminURL: admin.String()}
 }
 
+// StartGrantedCluster is StartGranted on n servers. A connection with no credential may do everything there.
+func StartGrantedCluster(t testing.TB, n int, users ...GrantedUser) *Cluster {
+	t.Helper()
+	_, admin := User(t)
+	entries := append([]string{fmt.Sprintf("{ nkey: %q }", admin)}, grantedEntries(users)...)
+	return StartClusterConfig(t, n, fmt.Sprintf("no_auth_user: %q\nauthorization {\n  users = [ %s ]\n}\n", admin, strings.Join(entries, ", ")))
+}
+
 func (g *Granted) Regrant(t testing.TB, users ...GrantedUser) {
 	t.Helper()
 	if err := g.Reload(t, grantedConfig(users)); err != nil {
@@ -92,12 +100,17 @@ func (g *Granted) Regrant(t testing.TB, users ...GrantedUser) {
 }
 
 func grantedConfig(users []GrantedUser) string {
-	entries := []string{fmt.Sprintf("{ user: %q, password: %q }", grantedAdmin, grantedAdmin)}
-	for _, user := range users {
-		entries = append(entries, fmt.Sprintf("{ nkey: %q, permissions: { publish: %s, subscribe: %s } }",
-			user.Public, grantRulesConfig(user.Grant.Publish), grantRulesConfig(user.Grant.Subscribe)))
-	}
+	entries := append([]string{fmt.Sprintf("{ user: %q, password: %q }", grantedAdmin, grantedAdmin)}, grantedEntries(users)...)
 	return nkeyConfig(strings.Join(entries, ", "))
+}
+
+func grantedEntries(users []GrantedUser) []string {
+	entries := make([]string, len(users))
+	for i, user := range users {
+		entries[i] = fmt.Sprintf("{ nkey: %q, permissions: { publish: %s, subscribe: %s } }",
+			user.Public, grantRulesConfig(user.Grant.Publish), grantRulesConfig(user.Grant.Subscribe))
+	}
+	return entries
 }
 
 func grantRulesConfig(rules GrantRules) string {

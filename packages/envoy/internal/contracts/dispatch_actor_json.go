@@ -52,6 +52,7 @@ type openText struct {
 	kind, session, act textSpan
 	position           int
 	agents             []heldAgent
+	found              int
 }
 
 func (open *openText) isMember(name string) bool {
@@ -61,7 +62,9 @@ func (open *openText) isMember(name string) bool {
 // DispatchAgents are the places at which a JSON text names an agent, at any depth: a session
 // actor, the act of an agent for a person or for the user of an answer, the bare session of a
 // definition's agent or of the token an answer went through, and an object's member session that
-// repeats an actor it holds.
+// repeats an actor it holds. The audience of a write, the text's own member write_recipients, is no
+// such place: its writer already hides the sessions that the reader may not see, and keeps the name
+// of one that the write itself addressed.
 type DispatchAgents struct {
 	encoded []byte
 	found   []namedAgent
@@ -80,7 +83,7 @@ func FindDispatchAgents(encoded []byte) (DispatchAgents, error) {
 	for at := 0; at < len(encoded); {
 		switch encoded[at] {
 		case '{', '[':
-			text := openText{start: at, list: encoded[at] == '['}
+			text := openText{start: at, list: encoded[at] == '[', found: len(agents.found)}
 			if len(open) > 0 {
 				text.member = open[len(open)-1].name
 			}
@@ -94,7 +97,9 @@ func FindDispatchAgents(encoded []byte) (DispatchAgents, error) {
 			if len(open) > 0 {
 				parent = &open[len(open)-1]
 			}
-			if closed.list {
+			if len(open) == 1 && closed.isMember("write_recipients") {
+				agents.found = agents.found[:closed.found]
+			} else if closed.list {
 				agents.closeList(closed, at, parent)
 			} else {
 				agents.closeObject(closed, at, parent)

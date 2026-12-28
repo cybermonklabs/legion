@@ -258,7 +258,21 @@ func (s *SessionConsumers) Publish(ctx context.Context, msg *nats.Msg) error {
 	if err := s.client.checkSend(msg); err != nil {
 		return err
 	}
-	if err := s.client.ensureConnWithContext(ctx); err != nil {
+	if err := s.AwaitConnection(ctx); err != nil {
+		return err
+	}
+	return s.PublishNow(msg)
+}
+
+// AwaitConnection waits until the connection can send, or ctx ends.
+func (s *SessionConsumers) AwaitConnection(ctx context.Context) error {
+	return s.client.ensureConnWithContext(ctx)
+}
+
+// PublishNow sends msg on the connection as it is, and fails where that is lost. A message that was judged for its
+// receiver goes this way: a wait for the next connection would outlast the judgement.
+func (s *SessionConsumers) PublishNow(msg *nats.Msg) error {
+	if err := s.client.checkSend(msg); err != nil {
 		return err
 	}
 	return s.client.refused(s.client.Connection().PublishMsg(msg), msg)

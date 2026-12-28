@@ -22,9 +22,11 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/routing"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -2460,6 +2462,13 @@ func (m *sessionRelays) judgeFrame(ctx context.Context, sessionID string, msg bu
 	if afterTakeover {
 		verdict = m.edgeWithholds(sessionID, msg)
 	}
+	if verdict.action == framePass {
+		judged := msg
+		judged.Data = verdict.data(msg.Data)
+		if recipient := m.recipientWithholds(ctx, sessionID, judged); recipient.action != framePass {
+			return recipient, roleFrameResult{}
+		}
+	}
 	return verdict, roleFrameResult{}
 }
 
@@ -2471,7 +2480,7 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 	if !admitted {
 		return frameHolds()
 	}
-	return edgeFrameVerdict(m.repositories, projects, messageScope(sessionID, msg))
+	return edgeFrameVerdict(m.repositories, projects, m.scopeOf(sessionID, msg))
 }
 
 func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.SessionMessage, reason string) bool {
@@ -2493,9 +2502,17 @@ func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.
 		return false
 	}
 	m.endRefusal(sessionID, streamID, msg.StreamSeq, relayRefusalEndEdgeWithheld)
-	m.logger.Info(who+" withheld a frame from a session",
-		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason))
+	attrs := []slog.Attr{slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason)}
+	if reason == withheldRecipientPartHidden {
+		attrs = append(attrs, withheldEventAttrs(msg.Data)...)
+	}
+	m.logger.Info(who+" withheld a frame from a session", attrs...)
 	return true
+}
+
+func withheldEventAttrs(data []byte) []slog.Attr {
+	eventID, _, _ := roleframe.Field(data, "event_id")
+	return []slog.Attr{slog.String("event_id", eventID), slog.String("event_type", roleframe.JSONText(frameprojects.Read(data).Event["type"]))}
 }
 
 func (m *sessionRelays) giveBackWithheld(sessionID string, msg bus.SessionMessage, err error) {
@@ -2585,6 +2602,14 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 }
 
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame) error {
+	if err := m.delivery.consumers.AwaitConnection(ctx); err != nil {
+		return err
+	}
+	recipient := m.recipientWithholds(ctx, run.sessionID, msg)
+	if recipient.action != framePass {
+		return errors.New("the receiving registration no longer authorizes the frame")
+	}
+	msg.Data = recipient.data(msg.Data)
 	stored := msg
 	shown, scope := bus.RelayFrameSubjects(msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin)
 	msg.Subject = shown
@@ -2600,7 +2625,7 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		Header:  header,
 		Data:    msg.Data,
 	}
-	err := m.delivery.consumers.Publish(ctx, out)
+	err := m.delivery.consumers.PublishNow(out)
 	var tooLarge *bus.MessageTooLargeError
 	if !errors.As(err, &tooLarge) {
 		return err
@@ -2608,13 +2633,13 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 	if frame.proofReply != "" {
 		header.Del(relayHeaderFirstHandling)
 		header.Del(relayHeaderFirstHandlingReply)
-		if err := m.delivery.consumers.Publish(ctx, out); !errors.As(err, &tooLarge) {
+		if err := m.delivery.consumers.PublishNow(out); !errors.As(err, &tooLarge) {
 			return err
 		}
 	}
 	if scope != "" && !scopeDecides(stored, scope) {
 		header.Del(bus.RelayHeaderScopeSubject)
-		if err := m.delivery.consumers.Publish(ctx, out); !errors.As(err, &tooLarge) {
+		if err := m.delivery.consumers.PublishNow(out); !errors.As(err, &tooLarge) {
 			return err
 		}
 	}

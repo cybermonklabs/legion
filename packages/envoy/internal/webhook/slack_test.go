@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/bus"
+	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strconv"
@@ -208,5 +210,50 @@ func TestSlackHandler(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAGatedSlackEventIsAnswered503UntilTheGateOpens(t *testing.T) {
+	const secret = "s"
+	gated := errors.New("the gate is closed")
+	pub := &mockPublisher{}
+	handler := SlackHandler(secret, pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), WithSlackEventGate(func() error { return gated }))
+	post := func(signedWith, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/webhook/slack", strings.NewReader(body))
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		req.Header.Set("X-Slack-Request-Timestamp", ts)
+		req.Header.Set("X-Slack-Signature", slackSign(signedWith, ts, []byte(body)))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+	const published = `{"type":"event_callback","event_id":"ev-gated","team_id":"T01234567","event":{"type":"message","channel":"C01234567","user":"U01234567","text":"hello"}}`
+	const unpublished = `{"type":"event_callback","event_id":"","team_id":"T01234567","event":{"type":"message","channel":"C01234567"}}`
+	for name, event := range map[string]string{"an event the route publishes": published, "an event the route publishes nothing for": unpublished} {
+		if rec := post(secret, event); rec.Code != http.StatusServiceUnavailable || rec.Header().Get("Retry-After") != "1" {
+			t.Errorf("%s: status %d, Retry-After %q, want 503 and 1", name, rec.Code, rec.Header().Get("Retry-After"))
+		}
+	}
+	if len(pub.published) != 0 {
+		t.Fatalf("a closed gate let %d events through, want none", len(pub.published))
+	}
+	if rec := post(secret, `{"type":"url_verification","challenge":"gated-challenge"}`); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "gated-challenge") {
+		t.Errorf("the URL check answered %d %s, want its challenge whatever the gate says", rec.Code, rec.Body.String())
+	}
+	if rec := post("another secret", published); rec.Code != http.StatusUnauthorized {
+		t.Errorf("an event signed with another secret answered %d, want 401 whatever the gate says", rec.Code)
+	}
+	if rec := post(secret, `{`); rec.Code != http.StatusBadRequest {
+		t.Errorf("a body that is no JSON answered %d, want 400 whatever the gate says", rec.Code)
+	}
+
+	gated = nil
+	for name, event := range map[string]string{"the published event": published, "the unpublished event": unpublished} {
+		if rec := post(secret, event); rec.Code != http.StatusOK {
+			t.Errorf("%s sent again through the open gate answered %d, want 200", name, rec.Code)
+		}
+	}
+	if len(pub.published) != 1 {
+		t.Fatalf("the open gate published %d events, want the one the route publishes", len(pub.published))
 	}
 }

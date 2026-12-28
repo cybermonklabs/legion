@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,11 +49,12 @@ type privateRig struct {
 }
 
 type privateRigOptions struct {
-	now      func() time.Time
-	unread   bool
-	noBucket bool
-	nakDelay time.Duration
-	url      string
+	now         func() time.Time
+	unread      bool
+	noBucket    bool
+	nakDelay    time.Duration
+	url         string
+	deliveryURL string
 }
 
 func newPrivateRig(t *testing.T) *privateRig {
@@ -81,11 +83,14 @@ func newPrivateRigWith(t *testing.T, options privateRigOptions) *privateRig {
 	if options.url == "" {
 		rig = newEdgeRigServing(t, nil, configure)
 	} else {
-		rig = newEdgeRigServingOn(t, nil, newRelayRigUnownedOnAs(t, relayRigClient(t, options.url), options.url, relayPauseFirst, relayPauseMax, nil), configure)
+		consumers := newSessionConsumerRigWithConnections(t, relayRigClient(t, options.url), options.url, cmp.Or(options.deliveryURL, options.url), nil, nil)
+		rig = newEdgeRigServingOn(t, nil, relayRigOver(t, consumers, options.url, relayPauseFirst, relayPauseMax, nil), configure)
 	}
 	conn = rig.harness.client.Connection
 	onStillClock(rig.deps, rig.harness.sessionClock)
 	rig.deps.privateProjects = private
+	rig.deps.delivery.private = private
+	rig.relays.cfg.private = private
 	rig.deps.known = openKnownSessionsOn(t, rig.harness.client.Conn, time.Now)
 	rig.deps.wakes = newRigWakeReporter(t, rig.url)
 	p := &privateRig{edgeRig: rig, private: private, met: met, issuer: newClusterIssuer(t),

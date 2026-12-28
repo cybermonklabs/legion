@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  An Envoy listener gives a session an item of Dispatch's only if the credential that the session registered with may read it. While `envoy_privacy_answer` says `restricted`, it asks Dispatch about each item, and an item waits while no Dispatch answers. While the answer is `open`, or none was ever stored, it delivers as before and asks nothing. `envoy_privacy_answer_unknown` reads 1 while a listener cannot read the answer: Dispatch's items then wait, and a request that needs the answer gets `503 private_projects_unknown`. A listener whose NATS grant refuses that read holds Dispatch's items even when everything is public, so follow "Stored privacy answer" in `packages/envoy/deploy/README.md` before you deploy this one.
+time: 2026-12-28T19:00:00Z
+custom:
+  Issue: INFRA-10021

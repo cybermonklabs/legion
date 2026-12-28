@@ -22,6 +22,8 @@ const withheldNoticeUnread = "notice_unread"
 
 const withheldNoticeNotCanonical = "notice_not_canonical"
 
+const withheldNoticeRecipient = "notice_recipient_withheld"
+
 const withheldScopeSubject = "scope_subject"
 
 func noticeHold(reason string) frameVerdict {
@@ -39,7 +41,7 @@ func (socket *relaySocket) frameVerdict(shown string, msg *nats.Msg) (frameVerdi
 	if relayNoticeClaimed(msg.Data) {
 		return socket.noticeVerdict(msg, subject)
 	}
-	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, subject, origin, msg.Data)), nil
+	return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, socket.scopeOf(subject, origin, msg.Data)), nil
 }
 
 func relayFrameCopy(shown string, header nats.Header) (subject, origin string, ok bool) {
@@ -87,15 +89,26 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 	if reason := bus.LaneMessageRefusal(original); reason != "" {
 		return frameVerdict{action: frameEnd, reason: reason, storedSubject: original.Subject}, nil
 	}
-	if bytes.Equal(msg.Data, original.Data) {
-		socket.endNoticeHolds()
-		return edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, original.Subject, original.Keep.Origin, msg.Data)), nil
-	}
-	verdict := edgeFrameVerdict(socket.repositories, socket.admitted.Projects, copyScopeOf(socket.session, original.Subject, original.Keep.Origin, original.Data))
+	verdict := edgeFrameVerdict(socket.repositories, socket.admitted.Projects, socket.scopeOf(original.Subject, original.Keep.Origin, original.Data))
 	if verdict.action != framePass {
 		return verdict, nil
 	}
+	itself := bytes.Equal(msg.Data, original.Data)
 	original.Data = verdict.data(original.Data)
+	if socket.sockets.recipient != nil {
+		message := bus.SessionMessage{Subject: original.Subject, Data: original.Data, StreamSeq: original.Sequence, StoredAt: original.Time}
+		recipient := socket.sockets.recipient(ctx, socket.session, message)
+		if recipient.action != framePass {
+			return noticeHold(withheldNoticeRecipient), nil
+		}
+		if recipient.projected != nil {
+			verdict.projected, original.Data = recipient.projected, *recipient.projected
+		}
+	}
+	if itself {
+		socket.endNoticeHolds()
+		return verdict, nil
+	}
 	if err := socket.canonicalNotice(msg, subject, original, streamID); err != nil {
 		return noticeHold(withheldNoticeNotCanonical), err
 	}
