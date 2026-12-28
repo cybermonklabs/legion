@@ -208,6 +208,9 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 				return err
 			}
 		}
+		if err := q.applyTriageRootEvent(ctx, hint); err != nil {
+			return err
+		}
 		switch {
 		case hint.Kind == "artifact.approved" && snapshot.Open && snapshot.Plan != nil:
 			err = q.noticeVerificationBranchEntries(ctx, snapshot, hint)
@@ -626,6 +629,34 @@ func (q *taskIssueQueue) applyTaskCloseFactFrom(ctx context.Context, source stri
 		})}
 	}
 	_, err := intake.ApplyFact(ctx, q.work.pool, source, intake.DispatchEventID(id), fact, handlers...)
+	return err
+}
+
+// applyTriageRootEvent takes an issue event of an unrecorded root in triage through admission's
+// event door, as its own processed Dispatch event: Admission.Apply queues the person's handover of
+// a label a person added and no later status move answered, or logs why not. The door admits
+// nothing, since the root is not todo: no record, no slot and no role start come from it. Every
+// other event stays with the task reconcile alone.
+func (q *taskIssueQueue) applyTriageRootEvent(ctx context.Context, hint intake.IssueHint) error {
+	if hint.Event == 0 || hint.Kind != "issue.created" && hint.Kind != "issue.updated" {
+		return nil
+	}
+	fact, err := intake.ReadTaskIssueFact(ctx, q.work.dispatch.IssueEvent, hint)
+	if err != nil {
+		return err
+	}
+	issue, ok := fact.(intake.DispatchIssue)
+	if !ok || issue.Status != "triage" || issue.UnderParentOfItsProject() {
+		return nil
+	}
+	recorded, err := q.work.recordOf(ctx, issue.Key)
+	if err != nil || recorded != nil {
+		return err
+	}
+	if issue, err = q.work.prepareIssue(ctx, issue, true); err != nil {
+		return err
+	}
+	_, err = intake.ApplyFact(ctx, q.work.pool, "dispatch", intake.DispatchEventID(hint.Event), issue, q.lifecycleHandlers...)
 	return err
 }
 

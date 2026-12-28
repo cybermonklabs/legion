@@ -1159,13 +1159,18 @@ func (r *personHandoverRig) cleaned(key string) {
 func TestAPersonsLabelOnATriageRootIsQueuedByTheDaemonAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)
+	held := r.holdOutboxOf()
 	r.boot()
 
 	taker := r.create(asSession, "Occupant keeps the cap", map[string]any{"labels": []string{"legion"}})
 	r.admit(taker.Key)
 
 	handed := r.create(asPerson, "Rollout handed over by hand", nil)
+	held.hold(handed.Key)
 	labelled := r.addLabel(handed.Key, asPerson, "legion")
+	r.applied(r.newestEvent(handed.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == labelled.LastSeq }))
+	r.doorQueuedOnly(handed.Key, "event")
+	held.release(handed.Key)
 	r.queuedByThePerson(handed.Key, "event", 1)
 	if notices := r.triageNotices(handed.Key); notices != 0 {
 		t.Fatalf("the daemon queued %d triage notices on %s, a root a person labelled; want none: the daemon queued its todo instead", notices, handed.Key)
@@ -1390,8 +1395,10 @@ func TestAPersonsApprovalOfAParkedRootsSpecIsQueuedByTheDaemonAgainstScratchDisp
 func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newPersonHandoverRig(t, 1)
+	held := r.holdOutboxOf()
 
 	booted := r.create(asPerson, "Nightly rotation configured offline", nil)
+	held.hold(booted.Key)
 	labelled := r.addLabel(booted.Key, asPerson, "legion")
 	r.onTheBus(booted.Key, r.newestEvent(booted.Key, "issue.updated", func(e scratchEvent) bool { return e.Seq == labelled.LastSeq }))
 	t.Logf("the person labelled %s at Dispatch's sequence %d, and its event was on the bus, before the daemon's first boot", booted.Key, labelled.LastSeq)
@@ -1400,6 +1407,8 @@ func TestABootListingQueuesAPersonsLabelAgainstScratchDispatch(t *testing.T) {
 	if lines := r.personHandoverLogLines(booted.Key, "listing"); lines != 1 {
 		t.Fatalf("the first boot logged %d queues of %s from its listing; want one; its log:\n%s", lines, booted.Key, r.logs.String())
 	}
+	r.doorQueuedOnly(booted.Key, "listing")
+	held.release(booted.Key)
 	daemonsTodo := func(e scratchEvent) bool {
 		return e.Actor == (scratchActor{Kind: "session", ID: dispatch.DaemonSession(booted.Key)}) && e.status() == "todo"
 	}
@@ -1479,6 +1488,66 @@ func (r *personHandoverRig) holdBackEvents() (send func()) {
 		r.inDispatchsDatabase("release the publisher's hold of the other holder", `with released as (
 				delete from duty_holds where name = 'dispatch-outbox' returning name)
 			select pg_notify('dispatch_duty_holds', name) from released`)
+	}
+}
+
+// heldOutbox names the issues whose outbox rows the daemon leaves unwritten, so a check sees what a
+// handover door did before the person's todo reaches Dispatch.
+type heldOutbox struct {
+	mu   sync.Mutex
+	keys map[string]bool
+}
+
+func (h *heldOutbox) hold(key string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.keys[key] = true
+}
+
+func (h *heldOutbox) release(key string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.keys, key)
+}
+
+func (h *heldOutbox) holds(row record.OutboxRow) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.keys[row.Issue]
+}
+
+// holdOutboxOf makes the daemon's outbox leave the rows of the issues the answer holds unwritten
+// until it releases them. Call it before boot.
+func (r *personHandoverRig) holdOutboxOf() *heldOutbox {
+	held := &heldOutbox{keys: map[string]bool{}}
+	tune := r.tune
+	r.tune = func(o *overrides) {
+		if tune != nil {
+			tune(o)
+		}
+		before := o.holdOutbox
+		o.holdOutbox = func(row record.OutboxRow) bool { return held.holds(row) || before != nil && before(row) }
+	}
+	return held
+}
+
+// doorQueuedOnly fails unless the door queued the person's handover of key and nothing more: the
+// row waits in the held outbox, and the daemon holds no record of key, no slot and no waiting
+// place for it. Admission comes only from the todo the outbox writes once the row is released.
+func (r *personHandoverRig) doorQueuedOnly(key, door string) {
+	t := r.t
+	t.Helper()
+	if rows := r.personHandoverRows(key); len(rows) != 1 {
+		t.Fatalf("the %s door of %s left %d person's handover rows in the held outbox; want one: %+v", door, key, len(rows), rows)
+	}
+	state, body := settled(t, r.d, "answer its own state after the "+door+" door of "+key, func(api.State) bool { return true })
+	_, recorded := state.Issues[key]
+	if recorded || slices.Contains(state.Admission.Active, key) || slices.Contains(state.Admission.Waiting, key) {
+		t.Fatalf("the %s door of %s admitted it before Dispatch showed it todo: recorded %t, active %v, waiting %v; the door must queue the person's handover alone\nstate %s",
+			door, key, recorded, state.Admission.Active, state.Admission.Waiting, body)
+	}
+	if shown := r.issue(key).Status; shown != "triage" {
+		t.Fatalf("Dispatch shows %s %s while its handover row is held; want triage", key, shown)
 	}
 }
 
