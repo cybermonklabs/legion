@@ -3,3 +3,4 @@ def consume_move(moved, source, destination):
     if previous is None:
         moved[source] = destination
     return previous
+# A changed checker, for the control of INFRA-6469.
