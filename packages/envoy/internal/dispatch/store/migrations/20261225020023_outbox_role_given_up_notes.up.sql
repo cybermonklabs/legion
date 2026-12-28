@@ -55,3 +55,8 @@ create table outbox_role_given_up_notes (
 );
 
 create index outbox_role_given_up_notes_unposted on outbox_role_given_up_notes (role, noted_at) where posted_at is null;
+
+-- The read role reads each column: none holds a credential, a key, a token or its hash.
+grant select (attempt_count, forward_unconfirmed, from_at, from_sequence, holder, id, keep_for,
+  message_id, next_attempt_at, noted_at, posted_at, reason, replaced_stream, role, stream_id,
+  through_at, through_sequence) on public.outbox_role_given_up_notes to dispatch_reader;
