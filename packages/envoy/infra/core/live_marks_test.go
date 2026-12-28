@@ -143,8 +143,13 @@ func TestDispatchAndTheListenersReadTheSessionMarksThroughCLIENTS(t *testing.T) 
 			require.Equal(t, ends, streamInfoName(t, requireAPIAnswer(t, endsSide.Conn, "$JS.API.STREAM.INFO."+ends, nil).Data), "the store side's info of %s", ends)
 			requireAPIAnswer(t, side.Conn, create, []byte(config))
 			require.True(t, consumerExists(t, stream, reader), "the store side's consumer create made no %s", reader)
-			require.True(t, succeeded(t, requireAPIAnswer(t, side.Conn, remove, []byte(bySeq))), "the store side's delete of the mark")
-			require.Equal(t, held-1, streamMsgs(t, stream), "the store side's delete left %s's message count", marks)
+			// A KV stream denies message deletes, so the store side's delete draws the stream's own
+			// refusal, 10057, where CLIENTS' drew no responders: the call reaches the stream.
+			_, err := jsRequest(t, side.Conn, remove, []byte(bySeq))
+			var refusal *jetstream.APIError
+			require.ErrorAs(t, err, &refusal, "the store side's delete of the mark reached no stream")
+			require.EqualValues(t, 10057, refusal.ErrorCode, "the store side's delete of the mark: %v", refusal)
+			require.Equal(t, held, streamMsgs(t, stream), "the store side's refused delete changed %s", marks)
 		})
 	}
 }

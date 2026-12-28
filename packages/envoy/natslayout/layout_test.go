@@ -1525,7 +1525,8 @@ func TestCLIENTSReadsTheSessionMarksAtContainment(t *testing.T) {
 		{"purge", []string{"$JS.API.STREAM.PURGE.KV_envoy_session_marks"}},
 		{"consumer-call", []string{
 			"$JS.API.CONSUMER.*.KV_envoy_session_marks", "$JS.API.CONSUMER.*.KV_envoy_session_marks.>",
-			"$JS.API.CONSUMER.*.*.KV_envoy_session_marks.>",
+			"$JS.API.CONSUMER.DURABLE.CREATE.KV_envoy_session_marks.>", "$JS.API.CONSUMER.MSG.NEXT.KV_envoy_session_marks.>",
+			"$JS.API.CONSUMER.LEADER.STEPDOWN.KV_envoy_session_marks.>",
 			"$JS.ACK.KV_envoy_session_marks.>", "$JS.ACK._.*.KV_envoy_session_marks.>",
 			"$JS.FC.KV_envoy_session_marks.>", "$JS.FC._.*.KV_envoy_session_marks.>",
 		}},
