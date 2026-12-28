@@ -744,6 +744,7 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	for index, control := range controls {
 		reads = append(reads, presentMeaningPlanRead{fmt.Sprintf("present_meaning_reads_control_%d", index), control.text, control.arguments})
 	}
+	scratchPresentMeaning(t, fixture.database, reads) // SCRATCH
 	plans := readPresentMeaningPlans(t, ctx, fixture.database, reads)
 	plans.want(len(statements), len(reads))
 
