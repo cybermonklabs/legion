@@ -245,6 +245,21 @@ func TestEveryCommentIDRouteActsOnADirectPostByItsRule(t *testing.T) {
 					}
 				})
 			}
+			t.Run("the blocks beside the post", func(t *testing.T) {
+				text := directText("A post read with its blocks")
+				post := kind.post(t, text)
+				for _, read := range []string{"/api/v2/comments/", "/api/v2/messages/"} {
+					for index, caller := range directCallers {
+						response := rig.callAs(t, caller, http.MethodGet, read+post+"?include=blocks", directPostRoute{rule: ruleSessionRead}, text)
+						if want := kind.answers[ruleSessionRead][index]; !want.holds(response) {
+							t.Errorf("%s of %s: status=%d body=%s, want %d %s", read, caller.name, response.Code, response.Body.String(), want.status, want.code)
+						}
+						if response.Code == http.StatusOK && !strings.Contains(response.Body.String(), `"blocks":`) {
+							t.Errorf("%s of %s: the read answers 200 without the blocks it asked for: %s", read, caller.name, response.Body.String())
+						}
+					}
+				}
+			})
 			t.Run("an id prefix", func(t *testing.T) {
 				text := directText("A post read by a prefix")
 				post := kind.post(t, text)
@@ -287,7 +302,11 @@ func (rig *directPostRig) callAs(t *testing.T, caller directCaller, method, path
 		request = newDispatchRequest(t, method, path, body, "alice")
 	} else {
 		if caller.session != "" {
-			path += "?session=" + caller.session
+			separator := "?"
+			if strings.Contains(path, "?") {
+				separator = "&"
+			}
+			path += separator + "session=" + caller.session
 			if body != nil {
 				body["actor"] = sessionActorOf(caller.session)
 			}
