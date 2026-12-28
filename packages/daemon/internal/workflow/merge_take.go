@@ -62,8 +62,7 @@ func (e *Engine) TakeMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 		}
 	}
 	if final {
-		_, _, err := e.arrive(ctx, tx, &s, TriggerPullRequestMerged, phase.Verifying, place, record.PhaseRow{}, pr, "")
-		return err
+		return e.arriveMergedVerifying(ctx, tx, &s, place, pr)
 	}
 	merger, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleMerger)
 	if err != nil {
@@ -99,7 +98,26 @@ func (e *Engine) EnterMergedVerification(ctx context.Context, tx pgx.Tx, issue r
 	if err != nil {
 		return err
 	}
-	_, _, err = e.arrive(ctx, tx, &s, TriggerPullRequestMerged, phase.Verifying, s.walk.Place, record.PhaseRow{}, nil, "")
+	return e.arriveMergedVerifying(ctx, tx, &s, s.walk.Place, nil)
+}
+
+// arriveMergedVerifying moves a merged issue to verifying. The merge frees the issue's admission
+// slot, and it marks the merger's completion owed when the merger's entry run holds a task and the
+// merger has not completed: the defect call and the merger's unread completion read that mark.
+func (e *Engine) arriveMergedVerifying(ctx context.Context, tx pgx.Tx, s *TaskScope, place record.TaskPlace, pr *record.PullRequest) error {
+	if err := e.endSlotBinding(ctx, tx, &s.issue); err != nil {
+		return err
+	}
+	merger, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleMerger)
+	if err != nil {
+		return err
+	}
+	entry, err := e.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleMerger)
+	if err != nil {
+		return err
+	}
+	s.issue.MergerCompletionOwed = s.issue.MergerCompletionOwed || entry.Entry.Task != "" && !merger.Completed()
+	_, _, err = e.arrive(ctx, tx, s, TriggerPullRequestMerged, phase.Verifying, place, record.PhaseRow{}, pr, "")
 	return err
 }
 

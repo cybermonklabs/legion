@@ -68,8 +68,32 @@ func setIssueColumns(t *testing.T, h *harness, key, set string, args ...any) {
 func mergedWithItsMergerAtWork(t *testing.T, h *harness, handlers []intake.Handler, merger claim.Token) {
 	t.Helper()
 	standAtTheMerge(t, h, merger)
+	bindTheAdmissionSlot(t, h, statusRoot)
 	mergeThePullRequest(t, h, handlers)
-	setIssueColumns(t, h, statusRoot, "merger_completion_owed = true")
+	stored := readIssue(t, h, statusRoot)
+	if stored == nil || !stored.MergerCompletionOwed {
+		t.Fatalf("the record of %s after its final merge = %+v, want it to owe the merger's completion: the merger's entry run holds a task it has not completed", statusRoot, stored)
+	}
+	if stored.SlotBinding != nil {
+		t.Fatalf("the record of %s after its final merge holds the admission slot binding %+v, want it ended: the merge frees the slot", statusRoot, stored.SlotBinding)
+	}
+}
+
+func bindTheAdmissionSlot(t *testing.T, h *harness, key string) {
+	t.Helper()
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := record.NewStore().Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v", key, err)
+		}
+		return record.NewStore().BindSlot(ctx, tx, key, record.SlotBinding{Tree: issue.Tree, Generation: issue.Generation, Task: "default",
+			PullRequest: 42, ReviewEntry: 1, Head: defectHead, ApprovedAt: time.Date(2026, 11, 27, 5, 0, 0, 0, time.UTC)})
+	}); err != nil {
+		t.Fatalf("bind the admission slot of %s: %v", key, err)
+	}
+	if stored := readIssue(t, h, key); stored == nil || stored.LiveSlotBinding() == nil {
+		t.Fatalf("the record of %s after the binding = %+v, want it to hold a live admission slot binding: this case proves nothing", key, stored)
+	}
 }
 
 func standAtTheMerge(t *testing.T, h *harness, merger claim.Token) {
@@ -98,13 +122,20 @@ func mergeThePullRequest(t *testing.T, h *harness, handlers []intake.Handler) {
 	if engine == nil {
 		t.Fatal("no workflow engine among the handlers")
 	}
-	takeTheMerge(t, h, engine, statusRoot, "default", 42, time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC))
+	takeTheMergeSettled(t, h, engine, statusRoot, "default", 42, time.Date(2026, 11, 27, 6, 0, 0, 0, time.UTC), true)
 	if at := issuePhaseOf(t, h, statusRoot); at != phase.Verifying {
 		t.Fatalf("%s after its merge stands in %s, want verifying", statusRoot, at)
 	}
 }
 
 func takeTheMerge(t *testing.T, h *harness, engine *workflow.Engine, key, task string, number int, mergedAt time.Time) {
+	t.Helper()
+	takeTheMergeSettled(t, h, engine, key, task, number, mergedAt, false)
+}
+
+// takeTheMergeSettled takes the final merge as the core's carry does. With settle, it also settles
+// the fact as the daemon does at each fact's end, which ends the runs of the steps the issue left.
+func takeTheMergeSettled(t *testing.T, h *harness, engine *workflow.Engine, key, task string, number int, mergedAt time.Time, settle bool) {
 	t.Helper()
 	if _, err := h.store.Pool().Exec(context.Background(), `update pull_requests set state = 'merged', merge_sha = $3, merged_at = $4
 		where repo = 'acme/widgets' and number = $1 and issue = $2`, number, key, strings.Repeat("c", 40), mergedAt); err != nil {
@@ -115,7 +146,13 @@ func takeTheMerge(t *testing.T, h *harness, engine *workflow.Engine, key, task s
 		if err != nil || issue == nil {
 			return fmt.Errorf("read %s: %v", key, err)
 		}
-		return engine.TakeMerge(ctx, tx, *issue, task, "acme/widgets", number, true)
+		if err := engine.TakeMerge(ctx, tx, *issue, task, "acme/widgets", number, true); err != nil {
+			return err
+		}
+		if !settle {
+			return nil
+		}
+		return engine.SettleFact(ctx, tx)
 	}); err != nil {
 		t.Fatalf("take the merge of #%d for %s: %v", number, key, err)
 	}
