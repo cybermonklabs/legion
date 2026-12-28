@@ -713,8 +713,7 @@ is refused: Dispatch logs one WARN per refused try, naming the refused subject, 
 client's error handler logs one ERROR line naming the denied subject too. Dispatch then creates
 `delivery-events` with generation 2's config (one filter, `notifications.github.>`) at the start
 it read, so it misses no event, and tries generation 3's config again every 15 minutes and at
-each start. Until then the durable also takes the CI copies, which Dispatch acknowledges unread. A
-Dispatch rollback below that release keeps the generation-3 durable, so keep the grant.
+each start. Until then the durable also takes the CI copies, which Dispatch acknowledges unread.
 
 ## Dispatch's identity at the Envoy listener
 
