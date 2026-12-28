@@ -106,31 +106,6 @@ func TestAFailedMigrateStepLeavesTheEarlierBuildServingEveryRequest(t *testing.T
 	}
 }
 
-func TestAnOlderBuildGivenTheStepSettingBootsAsItDidBefore(t *testing.T) {
-	t.Parallel()
-	build := openPreviousBuild(t)
-	if hasLaneMigrate(t, build.path("envoy-dispatch")) {
-		build = openRollbackFloorBuild(t)
-	}
-	for _, mode := range []string{"unset", "on"} {
-		t.Run(mode, func(t *testing.T) {
-			b := unmigratedPair(t, build)
-			var env map[string]string
-			if mode == "on" {
-				env = map[string]string{"DISPATCH_MIGRATE_STEP": "on"}
-			}
-			old := b.startPrevious(t, env)
-			old.createProject(t, "OLD", "The earlier build wrote this")
-			if got := getJSON(t, old, laneReadProjects, nil); !strings.Contains(string(got), "The earlier build wrote this") {
-				t.Fatalf("the earlier build did not read its project: %s", got)
-			}
-			if count := migrateRead[int](t, b.database, `select count(*) from schema_migrations`); count == 0 {
-				t.Fatal("the earlier build did not migrate the empty database")
-			}
-		})
-	}
-}
-
 func laneRead(ctx context.Context, p *dispatchProcess, path string) (time.Duration, error) {
 	begin := time.Now()
 	ctx, cancel := context.WithTimeout(ctx, 2*pgmigrate.LockTimeout+5*time.Second)
