@@ -4,6 +4,7 @@ package catchup_test
 
 import (
 	"cmp"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -28,9 +29,10 @@ import (
 )
 
 const (
-	renewLimit = 10 * time.Second
-	renewAgain = 5 * time.Second
-	overlap    = time.Second
+	renewLimit     = 10 * time.Second
+	renewAgain     = 5 * time.Second
+	answeredWithin = 2 * storeTimeout
+	overlap        = time.Second
 )
 
 func tokenThatEnds(at time.Time) string {
@@ -52,24 +54,31 @@ func (r *replica) untilRenewal() time.Duration { return r.service.RenewsAt().Sub
 
 func (r *replica) awaitOverlap(t *testing.T) {
 	t.Helper()
-	r.clock.AwaitArmedAt(t, "the old logins to wait before they leave", r.clock.Now().Add(overlap))
+	end := r.clock.Now().Add(overlap)
+	require.False(t, r.service.AttendsSince().Add(attendsAfter).Equal(end), "the wait for the service's own record is as long and ends at the same time, so the two cannot be told apart")
+	testwait.Until(t, "the old logins to wait before they leave", func() (int, bool) {
+		waits := r.waits.count(func(begun *wait, due time.Time) bool { return begun.lasts == overlap && due.Equal(end) })
+		return waits, waits > 0
+	})
 }
 
 func (r *replica) endOverlap(t *testing.T, h *hub) {
 	t.Helper()
-	h.awaitTakersKnown(t)
+	h.awaitTakersKnown(t, r.service.Queues())
 	r.advance(t, overlap)
 }
 
-func (h *hub) awaitTakersKnown(t *testing.T) {
+func (h *hub) awaitTakersKnown(t *testing.T, queues []string) {
 	t.Helper()
-	testwait.Until(t, "each server to know where the answering logins are", func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("each server to know the answering logins in the queues %q", queues), func() (string, bool) {
 		logins := connectionsOf(t, h.store.Servers, natsgrant.KindCatchupAnswer)
 		for _, server := range h.store.Servers {
-			known := takersKnownTo(t, server)
-			for _, login := range logins {
-				if !slices.Contains(known, login.server) {
-					return fmt.Sprintf("%s knows of no login on %s", server.Name(), login.server), false
+			for _, queue := range queues {
+				known := takersKnownTo(t, server, queue)
+				for _, login := range logins {
+					if !slices.Contains(known, login.server) {
+						return fmt.Sprintf("%s knows of no login on %s in the queue %q", server.Name(), login.server, queue), false
+					}
 				}
 			}
 		}
@@ -77,22 +86,26 @@ func (h *hub) awaitTakersKnown(t *testing.T) {
 	})
 }
 
-func takersKnownTo(t *testing.T, server *testnats.Server) (servers []string) {
+func takersKnownTo(t *testing.T, server *testnats.Server, queue string) (servers []string) {
 	t.Helper()
-	response, err := http.Get(server.MonitorURL() + "/routez?subs=1")
+	response, err := http.Get(server.MonitorURL() + "/routez?subs=detail")
 	require.NoError(t, err)
 	defer response.Body.Close()
+	type taken struct {
+		Subject string `json:"subject"`
+		Queue   string `json:"qgroup"`
+	}
 	var routez struct {
 		ID     string `json:"server_id"`
 		Routes []struct {
-			Remote        string   `json:"remote_id"`
-			Subscriptions []string `json:"subscriptions_list"`
+			Remote        string  `json:"remote_id"`
+			Subscriptions []taken `json:"subscriptions_list_detail"`
 		} `json:"routes"`
 	}
 	require.NoError(t, json.NewDecoder(response.Body).Decode(&routez))
 	servers = append(servers, routez.ID)
 	for _, route := range routez.Routes {
-		if slices.Contains(route.Subscriptions, natsgrant.CatchupHeartbeats) {
+		if slices.Contains(route.Subscriptions, taken{natsgrant.CatchupHeartbeats, queue}) {
 			servers = append(servers, route.Remote)
 		}
 	}
@@ -101,8 +114,12 @@ func takersKnownTo(t *testing.T, server *testnats.Server) (servers []string) {
 
 func (c *client) stream(t *testing.T, senders int) (end func() (sent int64)) {
 	t.Helper()
-	ctx := testnats.Context(t)
+	ctx, cancel := context.WithCancel(testnats.Context(t))
 	var sending sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		sending.Wait()
+	})
 	var sent atomic.Int64
 	ended := make(chan struct{})
 	for i := range senders {
@@ -124,6 +141,7 @@ func (c *client) stream(t *testing.T, senders int) (end func() (sent int64)) {
 	}
 	return func() int64 {
 		close(ended)
+		defer time.AfterFunc(answeredWithin, cancel).Stop()
 		sending.Wait()
 		return sent.Load()
 	}
@@ -135,8 +153,8 @@ func TestEachHeartbeatIsAnsweredOnceAcrossRenewalsOfTheLogins(t *testing.T) {
 	r := runReplicaWith(t, h.url, clocktest.New(time.Now()), tokenThatEnds(time.Now().Add(time.Hour)))
 	signedIn := r.clock.Now()
 	r.awaitReady(t, http.StatusOK)
-	tryAgain(t, attendsAfter, r)
-	first := h.awaitRecord(t, "the first record", after(presence.ServiceRecord{}))
+	r.attendAndShare(t)
+	first := h.record(t)
 	session := h.signIn(t, sessionA)
 	attends := r.service.AttendsSince()
 	r.waits.limitBy(clocktest.TimeoutsAtGiveUp(t, r.clock))
@@ -180,6 +198,7 @@ func TestAnOldLoginThatIsCutAfterItsRenewalIsNoBreak(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
 	r := startReplica(t, h.url)
+	r.share(t)
 	r.step(t, r.untilRenewal())
 	r.awaitOverlap(t)
 	attends := r.service.AttendsSince()
@@ -204,6 +223,7 @@ func TestARenewalEndsWhatTheOldLoginsTookBeforeItClosesThem(t *testing.T) {
 			r := runReplicaOn(t, s.url, clocktest.New(time.Now()))
 			r.awaitReady(t, http.StatusOK)
 			r.awaitAtRest(t)
+			r.share(t)
 			session := signIn(t, s.url, sessionA)
 			r.step(t, r.untilRenewal())
 			r.awaitOverlap(t)
@@ -246,12 +266,13 @@ func TestARenewalEndsWhatTheOldLoginsTookBeforeItClosesThem(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it reads every goroutine of the process (awaitInWave), and a heartbeat of another test would count as one of its own.
 func TestAnOldLoginThatLeavesSendsTheWritesThatWaitForTheirWave(t *testing.T) {
-	t.Parallel()
 	s := startHeldStore(t)
 	r := runReplicaOn(t, s.url, clocktest.New(time.Now()))
 	r.awaitReady(t, http.StatusOK)
 	r.awaitAtRest(t)
+	r.share(t)
 	session := signIn(t, s.url, sessionA)
 	r.step(t, r.untilRenewal())
 	r.awaitOverlap(t)
@@ -263,6 +284,7 @@ func TestAnOldLoginThatLeavesSendsTheWritesThatWaitForTheirWave(t *testing.T) {
 		answered = append(answered, session.begin(t, fmt.Sprint(i)))
 	}
 	r.awaitUnderWay(t, heartbeats)
+	awaitInWave(t, heartbeats)
 	leave := testwait.Receive(t, "the wave to be set", waves)
 	require.Empty(t, s.writes, "a write left before its wave")
 
