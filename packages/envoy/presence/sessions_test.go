@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -115,7 +116,7 @@ func TestAListedKeyWithNoReadableRecordIsAbsentOnlyWhereItLeft(t *testing.T) {
 			session, err := read(testnats.Context(t), s)
 			var outage *presence.Outage
 			require.ErrorAs(t, err, &outage, "the read answered %+v", session)
-			require.ErrorIs(t, err, natsgo.ErrMsgNotFound)
+			require.ErrorIs(t, err, bus.ErrUnreadableSubject)
 			require.ErrorContains(t, err, first.Key)
 		})
 		t.Run(name+" of a key whose second listing fails", func(t *testing.T) {

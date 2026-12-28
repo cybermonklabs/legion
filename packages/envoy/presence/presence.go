@@ -110,7 +110,8 @@ func (e PresenceEntry) Age(now time.Time) time.Duration {
 //
 // Only an answer with Present false and no error says that the session has no record. An error says
 // nothing about the session: it is a *Refused where the same read would fail again, for an id of
-// another form, a missing bucket or a missing right, and an *Outage for every other failure.
+// another form, a missing bucket or a missing right, and an *Outage for every other failure. Where the
+// leader lists a record that it does not return, the *Outage holds bus.ErrUnreadableSubject.
 //
 // ctx alone does not bound the read. While nats.go reconnects it holds its connection's lock for a
 // whole handshake, up to 5 s, and a call on the connection waits for that lock whatever ctx says. So
