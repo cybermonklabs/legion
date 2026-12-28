@@ -124,7 +124,7 @@ Preserve the replayed files' index-build order because PostgreSQL breaks equal-c
 `baseline prove` does not compare the order of an upgraded database's indexes, because an upgraded database builds a late migration of a lower version after those of higher versions; so a plan test on a fresh database does not settle which of two equal-cost indexes an upgraded one picks.
 Keep the baseline's recomputing `UPDATE`s after index creation and before triggers: a HOT-updated row can give a later index `indcheckxmin`, excluding it from plans while an older transaction ID exists anywhere on the server, and the triggers must not fire on the recomputation.
 If a run commits its baseline but fails or stops before finishing the subsequent vacuums, rerunning migration does not repeat them because the versions are already recorded.
-With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each rewritten table whose vacuum did not finish, for this baseline of `embeddings_rate_limit`, `graph_nodes`, `graph_tuples` and `search_items_fill`: the run stops at its first failure and names only that table; pruning alone cannot free dead items, and a plain `VACUUM` can skip index cleanup while they sit on fewer than 2% of the table's pages.
+With `statement_timeout` at 0, run `VACUUM (INDEX_CLEANUP ON) <table>` for each rewritten table whose vacuum did not finish, for this baseline of `embeddings_rate_limit`, `graph_nodes` and `graph_tuples`: the run stops at its first failure and names only that table; pruning alone cannot free dead items, and a plain `VACUUM` can skip index cleanup while they sit on fewer than 2% of the table's pages.
 PostgreSQL sets no page all-visible while it holds a dead item, so until that vacuum the table's index-only scans also read the heap.
 
 The files the baseline names stay in the set, unchanged, and the edit rule holds them and the baseline as any landed file.
@@ -473,9 +473,6 @@ It replays each covering index build before the corresponding narrow index drop,
 
 A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
 The down files of `20261221100612` and `20261221120305`, which drop the covering indexes, serve only a rollback below the rollback floor.
-
-Startup does not rebuild a covering index that somebody dropped by hand, because its migration is already recorded.
-Run that migration's `.up.sql` again outside a transaction, and first drop an invalid index of that name with `DROP INDEX CONCURRENTLY`: `IF NOT EXISTS` skips it.
 
 ## Repacking search_items after a bm25 index build
 

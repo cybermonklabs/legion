@@ -5113,7 +5113,8 @@ mode, which the script's header describes in full:
   `ISSUE_LIST_CAPTURE_DIR` records its `changed_after` pages for the client's `testdata/changedafter` fixtures.
 
 - Reproduce the v1 byte comparison on the build route, from the repository root, with `base` and `head` at the source SHAs
-  and `DISPATCH_TEST_DATABASE_URL` at an isolated test database:
+  and `DISPATCH_TEST_DATABASE_URL` at an isolated test database.
+  `base` must be `legion-envoy-v51.5.9` or later, because an earlier release reads tables that `head`'s migrations drop:
 
   ```sh
   b=$(mktemp -d) && h=$(mktemp -d) && e=$(mktemp -d)
