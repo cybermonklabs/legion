@@ -234,6 +234,19 @@ export async function sqlAt(
   return stdout.trim();
 }
 
+/** The migrated database in a stack's Postgres that no server opens: Postgres copies no database in use. */
+export const migratedDatabaseName = "dispatch_e2e_migrated";
+
+/** Makes a database for a server of a test's own, already migrated where the stack's Postgres can copy one. */
+export async function createServerDatabase(server: string, name: string): Promise<void> {
+  const migrated = await sqlAt(server, [
+    `select datname from pg_database where datname = '${migratedDatabaseName}'`,
+  ]);
+  await sqlAt(server, [
+    `create database ${name}${migrated === "" ? "" : ` template ${migratedDatabaseName}`}`,
+  ]);
+}
+
 export async function dropDatabase(server: string, name: string): Promise<void> {
   if (!/^[a-z_][a-z0-9_]*$/.test(name)) {
     throw new Error(

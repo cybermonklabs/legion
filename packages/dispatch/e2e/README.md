@@ -401,6 +401,9 @@ build, or an IAP pair, migrates at each server's boot as before. Where `DISPATCH
 names the archive of a prebuilt, migrated cluster (`:layout_postgres_template`), each stack unpacks that
 archive into its own directory, so a run neither creates a cluster nor migrates one.
 In Bazel, every target whose `data` holds `:layout_postgres_template` starts so.
+A migrated cluster also holds `dispatch_e2e_migrated`, a copy no server opens. A test that starts a server on
+a database of its own makes that database with `createServerDatabase` (`e2e/psql.ts`), which copies it, so
+the server has no migration to run; where a stack has no such copy, the database is empty.
 Either way the server runs with
 crash safety off (`fsync`, `full_page_writes`, `synchronous_commit`), so no
 commit waits for the disk: a database you name in `DATABASE_URL` keeps its

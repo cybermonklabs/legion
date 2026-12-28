@@ -17,7 +17,7 @@ import {
   watchOutput,
 } from "./local-instance-support";
 import { withDatabase } from "./pg-url";
-import { dropDatabase, openPsql, type PsqlConnection, sqlAt } from "./psql";
+import { createServerDatabase, dropDatabase, openPsql, type PsqlConnection } from "./psql";
 
 const here = fileURLToPath(new URL("..", import.meta.url));
 const fake = fileURLToPath(new URL("./fake-push.ts", import.meta.url));
@@ -122,7 +122,7 @@ export const pushTest = test.extend<{ rig: PushRig; requireSessionCookie: boolea
       let standby: Harness | undefined;
       let cookieGate: CookieGate | undefined;
       let queries: PsqlConnection | undefined;
-      await sqlAt(stack, [`create database ${name}`]);
+      await createServerDatabase(stack, name);
       try {
         if (requireSessionCookie) cookieGate = await startCookieGate();
         await mkdir(info.outputDir, { recursive: true });

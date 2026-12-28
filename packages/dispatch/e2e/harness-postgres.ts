@@ -33,7 +33,7 @@ import {
   Supervisor,
   watchOutput,
 } from "./local-instance-support";
-import { sqlAt } from "./psql";
+import { migratedDatabaseName, sqlAt } from "./psql";
 
 const execFileAsync = promisify(execFile);
 
@@ -587,7 +587,14 @@ function binariesProvider(
       await ready(admin, "the stacks' Postgres template", postmasterGone(data), signal);
       const url = socketUrl("postgres", databaseName, templateDir);
       await seed(admin, url, signal);
-      await prepare?.(url);
+      if (prepare !== undefined) {
+        await prepare(url);
+        await sqlAt(
+          admin,
+          [`create database ${migratedDatabaseName} template ${databaseName}`],
+          signal
+        );
+      }
     } catch (error) {
       await stop().catch(() => {});
       throw error;
