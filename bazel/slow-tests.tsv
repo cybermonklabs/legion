@@ -1,5 +1,6 @@
 # Test cases that may run longer than 60 s, each up to the seconds its row gives: the limit today's
-# case ledger gave it when this file began. bazel/slow_tests.py refuses a Go or Bun case over 60 s
+# case ledger gave it when this file began, or, for a case no ledger timed (Playwright's), its
+# target's Bazel limit. bazel/slow_tests.py refuses a case over 60 s (Go, Bun, or another runner's)
 # that no row names, and a listed case over its row's seconds. bazel/test-inventory.sh refuses any
 # row a change adds and any raise of a row's seconds. The one row a change may add is a move, once
 # per removed row, with no more seconds than that row: a renamed case, whose note reads
@@ -18,6 +19,9 @@
 //packages/daemon/internal/launcher:launcher_test	TestPGDiskTheResetLineNamesTheTwentyLargestDatabasesAndCountsTheRest	300	no repair named yet
 //packages/daemon/internal/launcher:launcher_test	TestPGDiskUnderTheFloorResetsAServerThatAnswersAndNamesWhatItHeld	300	no repair named yet
 //packages/daemon/internal/launcher:launcher_test	TestTheControllerPodsDrainLeavesARunningHeldChildToFinish	300	no repair named yet
+//packages/dispatch:e2e_full	ask-card-define-ends.e2e.ts > [chromium] Define ends (e): the insert sleeps for 200 seconds or until Dispatch ends it	300	never timed before #15149; cut at cause (plan line 90)
+//packages/dispatch:e2e_full	ask-card-define-ends.e2e.ts > [chromium] Define ends (h): a second press after 35 seconds joins the held Define	300	never timed before #15149; cut at cause (plan line 90)
+//packages/dispatch:e2e_full	inbox-dismissed-scale.e2e.ts > [chromium] the Dismissed view draws a window of its rows over thousands dismissed	300	never timed before #15149; cut at cause (plan line 90)
 //packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test	TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound	120	no repair named yet
 //packages/envoy/cmd/dispatch:dispatch_memory_test	TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound	300	no repair named yet
 //packages/envoy/cmd/listener:listener_serverchange_test	TestServerChange	150	no repair named yet
