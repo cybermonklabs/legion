@@ -117,6 +117,9 @@ func maskedBands() []maskedBand {
 		{masked: entryNumber(workingHolderTimesContract), below: entryNumber(slotsReadingContract)},
 		{masked: entryNumber(declaredWaitLineContract), below: whyAndLineFieldsContract},
 		{masked: entryNumber(liveLaunchesCompleteContract), below: dispatchCredentialContract},
+		// A caller below the verifying entry is served no closeWait at all, so the band that takes
+		// closeWait.inFlight alone has nothing left to take and writes no line of its own.
+		{masked: entryNumber(closeWaitInFlightHeadsContract), below: entryNumber(verifyingContract)},
 	}
 }
 

@@ -228,7 +228,6 @@
 ["TestTheHeadsAReaderDrawsCutNoReferenceInHalf"]	900
 ["TestTheHeldDocumentReadProbesEachMembersNodeOnce"]	900
 ["TestTheInStatementReadsEachRangeOfBlockNodeIDsThroughItsIndex"]	900
-["TestTheInStatementReadsTheBlocksOfEachOwnItemByItsItem"]	900
 ["TestTheInboundEdgeReadAnswersAsTheViewBeforeForSixReadersAndPlantedLinks"]	900
 ["TestTheInboundEdgeReadProbesBlockRefsByEachTuplesSource"]	900
 ["TestTheIndexPassRetractsThePointersOfABlockItMarksGone"]	900

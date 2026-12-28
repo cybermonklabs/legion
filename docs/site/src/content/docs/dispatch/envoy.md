@@ -290,15 +290,26 @@ Its payload carries `channel_id`, `user_id`, `text`, `ts`, `thread_ts` (inside a
 
 An agent in one of Legion's own pods (the daemon's controllers and workers) replies in a thread, or
 posts a new message in a channel, with the `slack_post` tool, as the same Slack app. The listener
-holds no Slack token: the tool asks the [Secrets Broker](/legion/broker/) for the agent secret
-`LEGION_SLACK_BOT_TOKEN`, the app's bot token (`xoxb-…`), through the broker's own client
-(`agent-secrets LEGION_SLACK_BOT_TOKEN --reason … --wait 0s -- <poster>`), which puts it in the
-environment of the one process that calls Slack's `chat.postMessage`, never the session's. Store
-the token in the broker's store with owner `shared` and tier `agent`, so the broker grants it at
-once to the Legion daemon's pods, its controller's included. The tool and this token serve Legion's
-own pods: any other agent session posts with the Slack secret and the tool its deployment's
-instructions name. The app needs the `chat:write` bot scope and must be added to each channel it
-answers in. A request still waiting
+holds no Slack token: the tool asks the [Secrets Broker](/legion/broker/) for the agent secret that
+`SLACK_POST_SECRET_NAME` names, the app's bot token (`xoxb-…`), through the broker's own client
+(`agent-secrets <secret>=SLACK_POST_BOT_TOKEN --reason … --wait 0s -- <poster>`), which puts it in
+`SLACK_POST_BOT_TOKEN` of the one process that calls Slack's `chat.postMessage`, never the
+session's. That `NAME=VARIABLE` form needs `agent-secrets` from cybermonklabs/legion#6752 on: an
+older client asks the broker for the whole word, and the tool reports that nothing was posted.
+The operator sets the variable in the daemon's pods under `runtime.kubernetes.pod.env`, as in
+`SLACK_POST_SECRET_NAME: LEGION_SLACK_BOT_TOKEN` (under the tmux runtime, in
+`runtime.tmux.pane_env`), and stores the token in the broker's store with owner `shared`, tier
+`agent` and `--requesters` naming the service the daemon's pods prove, such as
+`--requesters legion-daemon`, so the broker grants it at once to that service's sessions, the
+Legion daemon's pods and its controller's among them, and to no other. Under the tmux runtime a
+pane's token acts for the person its box's exchange entry names and proves no service, so there
+the list names that person, which also admits that person's other sessions. Without that list, the
+broker grants a shared agent-tier secret to any session that asks. Where the variable is unset,
+empty or not an uppercase secret name (capital letters and digits joined by single underscores),
+the tool asks the broker nothing and posts nothing. The app's token serves Legion's own pods: a
+deployment sets `SLACK_POST_SECRET_NAME` in any other agent session to its own Slack bot's secret,
+or leaves it unset there and names another Slack tool in its instructions. The app needs the
+`chat:write` bot scope and must be added to each channel it answers in. A request still waiting
 for approval, or denied, posts nothing, and the tool says which; Slack's own refusal comes back as
 Slack's error code, such as `not_in_channel`. A message is at most 4,000 characters, and the tool
 sends each one once, because a message whose answer was lost may already be in Slack. A session
@@ -540,8 +551,12 @@ dropped it. A dead letter quotes nothing of a message from Dispatch. A comment o
 named by its id and its `dispatch://` reference, where its event carries them, because its author
 can edit or delete it; any other message from Dispatch, such as an ask's, an issue's or a delivery
 receipt, is named by its event id alone. The listener also sends one when it drops a kept message
-inside its hour because the live holder does not take the message's delivery mode, and
-`envoy_role_dead_letters_total` counts both. A kept message is dropped one hour after it was first
+inside its hour because the live holder does not take the message's delivery mode, and when its
+copy fits the server's payload limit only without the `Envoy-Origin-Subject` header, and a reader
+needs that header to tell whose message it is. `envoy_role_dead_letters_total` counts each of these. A
+message that a listener ends for that last reason before it keeps it, or while it takes over or hands
+over its session's messages, also sends one, which quotes nothing of the message;
+`envoy_origin_copies_too_large_total` counts those. A kept message is dropped one hour after it was first
 kept, also when a takeover copied it from a holder that did not read it: the copy keeps that time.
 A Legion daemon's role publish under its own session also asks for a receipt: once the role
 holder's session answers the message done to the listener that relays it, which is the message
@@ -782,8 +797,9 @@ only what that process received. To check one message:
 
 Every message a session gets comes from a durable consumer the listener keeps for it on the
 stream: one per Oh My Pi session (`@sjawhar/pi-envoy`) and per Claude Code session
-(`claude-envoy`), filtered on the session's inbox and on each topic it follows
-that the stream keeps. The listener that owns the session sends it those messages in the order
+(`claude-envoy`), filtered on the session's inbox, on the four subjects that name that one session
+(Dispatch's, the merge state's, the broker's wake and the notice), and on each topic it follows that
+the stream keeps. The listener that owns the session sends it those messages in the order
 they were published, on `notifications.envoy.deliver.<session_id>`, a subject the stream does not
 keep, and marks each one delivered only when the session answers that it has it. No session takes
 its messages from a NATS subscription of its own, so a message published while the session was not
@@ -804,11 +820,12 @@ own topic, under the same headers and reply subject, whose summary begins
 `a message too large to deliver:` and whose payload names the message's stream sequence, its size,
 its delivery's size and the limit, and its event id, topic, source, sender session, summary and
 GitHub repository where they fit. The topic is kept whole up to the longest subject NATS takes,
-and one that is empty or longer gives way to the subject the message was stored on. The event id,
+and one that is empty or longer gives way to the subject the message was stored on, or to the
+session's inbox for a message stored on one of the four subjects that name the session. The event id,
 source, sender session and summary are each cut to one line of 160 characters. A repository
 longer than GitHub allows and a role the notice would have to cut are left out, and each is kept
 whole otherwise. A notice that is still too large is sent bare: with none of the message's texts,
-and the subject the message was stored on as its topic. The payload's `cut` names each text the
+and that same subject as its topic. The payload's `cut` names each text the
 notice does not carry as the message held it. The session answers the notice as it would the
 message: its `done` marks the message delivered, and a `nak` has the message sent again, and so
 the notice again. The listener marks nothing delivered on its own, and logs one warning for each
@@ -1154,12 +1171,13 @@ The `$JS.ACK` row is the subject a consumer acknowledges a message on. The `gith
 daemon's publish of its GitHub API use, each minute ([Running
 Legion](/legion/legion/running-legion/)), and no other notification subject; the notification
 stream acknowledges each such message on `_INBOX.>`. Replies to the API requests come
-back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion state` reads each
-consumer's oldest waiting message, whose time is the consumer's lag, and how the daemon confirms
+back on `_INBOX.>`. The stored-message get (`STREAM.MSG.GET`) is how `legion state` reads the
+stored time of a consumer's oldest waiting message where the daemon does not hold that message
+itself, and how the daemon confirms
 its Dispatch consumer has nothing waiting before admission releases the roots it held for that
 consumer to catch up; it only reads, one message at a time. A daemon whose user lacks it still
-runs. NATS does not answer a request it refuses, so the daemon's state shows each consumer with
-messages waiting as `unavailable: read the oldest waiting message: context deadline exceeded`, its
+runs. NATS does not answer a request it refuses, so the daemon's state shows such a consumer
+as `unavailable: read the oldest waiting message: context deadline exceeded`, its
 waiting count still shown and the other consumers unchanged; a reconcile reads the Dispatch
 consumer as not idle and holds the roots its listing shows behind their log, the hold poller
 releases them on the consumer's own count, and the daemon's log names the refused subject.
@@ -1382,6 +1400,13 @@ subject arrives before a durable covers it.
 
 Dispatch and edge listeners do not reconcile the notification stream.
 
+The listener keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as
+the stream holds it, and keeps atomic batches (`allow_atomic`) off. Dispatch sends fast batches only
+where the setting is on. A start, a keeper pass and the switch to interest retention set no value of
+their own, and a listener of a lower stream generation, whose writes would drop it, leaves the
+stream as it is. A server that knows no fast batch reports no such setting, and the listener's
+writes carry none.
+
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap
 but the deletes: a session's consumer goes with its deregistration or with its record at the
@@ -1421,10 +1446,9 @@ update that changes `MaxConsumers` with
 v2.12.0). That stops the listener's start with an error naming `max_consumers` and that version.
 A create carries the cap on
 every version, and a stream already at the cap needs no change. So a deployment whose NATS is
-older than v2.12.5 and whose stream holds a positive cap below 24000 upgrades the NATS server
-first, keeping its store, and the next listener start sets the cap; a deployment whose stream
-carries no cap is refused nothing and takes the cap at the first start or pass after its server
-reaches 2.15.
+older than v2.12.5 upgrades the NATS server first, keeping its store, since the listener starts
+against no earlier release (below), and the next listener start sets a positive cap below 24000; a
+stream that carries no cap takes it at the first start or pass after its server reaches 2.15.
 
 During a rollout with mixed settings the stream can therefore sit below the setting for up to 30
 seconds after the last start. To lower the copies, or to lower or remove the limit, change the
@@ -1702,14 +1726,25 @@ which starts 2.15.4 on the same volume, and the listener's next start sets the c
 written by nats-server 2.10.29 opens on 2.15.4 with its stream, its messages and its consumers
 intact.
 
-**The listener and the Legion daemon need nats-server v2.11.12, v2.12.4, or v2.14.0 and later**,
-and refuse to start against any other, naming its version and those releases. From v2.10.26, and
-in 2.11 before v2.11.12 and 2.12 before v2.12.4, nats-server can skip a message on a consumer that
-filters on a wildcard and a literal at the same token, and a session's consumer does (its inbox in
-both forms of its name), so on such a server a session would lose messages with no error. No 2.10
-release has the fix, so every 2.10 is refused, and so are the first fixed releases' own
-candidates. The 2.15.4 this file pins is past all of them; a machine still on an earlier file's
-2.10 moves to it as above.
+**The listener starts on nats-server v2.12.5 or later in 2.12, or v2.14.0 and later, and the Legion
+daemon on v2.11.12, v2.12.4, or v2.14.0 and later.** Each refuses to start against any other, naming
+its version and the releases it takes. The release to run is v2.15.0 or later: an earlier server can
+lose a message while the listener restarts ([Running the listener](#running-the-listener)). From
+v2.10.26, and in 2.11 before v2.11.12 and 2.12 before v2.12.4, nats-server can skip a message on a
+consumer that filters on a wildcard and a literal at the same token, and a session's consumer does
+(its inbox in both forms of its name), so on such a server a session would lose messages with no
+error. No 2.10 release has the fix, so every 2.10 is refused, and so are the first fixed releases'
+own candidates.
+
+The listener takes no 2.11 release and not v2.12.4 either: they refuse a consumer two of whose
+filters overlap in part. A session that follows every kind of Dispatch event of a project
+(`notifications.dispatch.*.<project>.>`) has such a consumer, since the session's own subject there
+is another of its filters. On a cluster, v2.12.5 can also lose consumers when the stream is updated.
+Upgrade every server of the cluster before the listener: its start checks only the server it is
+connected to, and an older one that leads the cluster still refuses that consumer. At a rollback, take
+each listener back before NATS goes under the listener's limit.
+The 2.15.4 this file pins is past all of them; a machine still on an earlier file's 2.10 moves to it
+as above.
 
 1. Write the machine's settings:
 

@@ -102,11 +102,14 @@ const (
 	// release stops its renewal and deletes the row only while it still names this process,
 	// since the name may already be another's.
 	holdLost holdEnd = "lost"
+	// priorSendsUnread: the read of the last event an earlier holder may have sent failed, so
+	// nothing was sent under the hold; Run waits holdRetry before the next take, which reads again.
+	priorSendsUnread holdEnd = "prior sends unread"
 )
 
-// Outbox publishes durable Dispatch events to NATS, one process at a time. Every process runs one;
-// the one holding the publisher hold (publisherHold) reads and sends events, and the others stand
-// by to take the hold over.
+// Outbox publishes durable Dispatch events to NATS, one process at a time. Each process whose roles
+// include worker runs one; the one holding the publisher hold (publisherHold) reads and sends
+// events, and the others stand by to take the hold over.
 type Outbox struct {
 	deps Deps
 	// clock is Deps.Clock, or the real clock when that is nil. A test of this package can
@@ -130,8 +133,8 @@ type Outbox struct {
 	// relayDueIntents).
 	intentWake chan struct{}
 	// standbyWake is the standby's one-slot wake channel (signalStandby): the release of the
-	// publisher hold, a new LISTEN connection and the NATS connection changing, and nothing the
-	// holder's events cause, so a standby tries the hold only when it may be free.
+	// publisher hold and a new LISTEN connection, and nothing the holder's events cause, so a
+	// standby tries the hold only when it may be free.
 	standbyWake chan struct{}
 	// hold is the publisher hold while this process holds it, and nil otherwise.
 	hold atomic.Pointer[duty.Hold]
@@ -208,6 +211,10 @@ func New(deps Deps) *Outbox {
 	if deps.relaying == nil {
 		deps.relaying = &relayingIntents{}
 	}
+	if deps.batches == nil {
+		deps.batches = &batchCapability{}
+	}
+	deps.prior = &priorSends{unmarked: map[int64]struct{}{}}
 	o := &Outbox{
 		deps:        deps,
 		instance:    uuid.New(),
@@ -247,6 +254,12 @@ func (o *Outbox) Publishing() bool {
 	return hold != nil && !o.pastDeadline(hold)
 }
 
+// OneAtATime reports whether the lane window is too short for a fast batch, so that each publish
+// goes alone. A nil outbox (NATS disabled) answers false.
+func (o *Outbox) OneAtATime() bool {
+	return o != nil && o.deps.laneWindow() < minLaneBatch
+}
+
 // Run publishes the outbox whenever this process holds the publisher hold, and stands by for it
 // otherwise, until ctx ends. It is called once per Outbox. Where this deployment has no NATS
 // (Deps.Publisher nil) it holds the same hold and relays the delivery intents alone, publishing
@@ -255,7 +268,7 @@ func (o *Outbox) Publishing() bool {
 // A standby with a NATS client tries the hold only while that client is connected - and, once it
 // gave the hold up
 // for NATS lost, only after a probe of its connection is answered (answering) - and only when
-// woken (standbyWake): by the release of the hold (duty.HoldReleasedChannel), by a timer armed to
+// woken: by the release of the hold (duty.HoldReleasedChannel), by a timer armed to
 // the moment the current hold lapses on the database's clock (duty.Expiry, read again after every
 // wake), by a new LISTEN connection (a release sent while it had none is not reported), or by its
 // own NATS connection changing; a standby probing a connection that does not answer probes it
@@ -271,11 +284,23 @@ func (o *Outbox) Publishing() bool {
 // passKeptExpiries), which the listeners write to NATS and no insert wakes, and the intent pass's
 // of the attempts an older build left (adoptEvery).
 //
-// On ctx's end the holder takes no further batch. In each batch in flight it makes no further
-// send, settles the sends still in flight as lost (sendChains), records what NATS already
-// answered and releases the rest (scanBatch), and then releases the hold (publish), which wakes
-// a standby at once. Run returns once that is done and every wake source has stopped; a graceful
-// stop of Dispatch waits for that until the serving exit deadline before closing the pool.
+// On ctx's end the holder takes no further batch. Each batch in flight makes no further send and
+// stops its window, which ends each lane batch it sent; an answer counts only if it came before
+// that stop, so the batch records what NATS answered before it, settles every other send that went
+// out lost and releases it, whatever answer comes after, a timeout or a refusal as much as an
+// acknowledgement, and releases unsent each send a lane batch never handed to NATS (sendChains,
+// scanBatch). Each such send goes again under the same message id, so the stream stores it once
+// within its 72-hour duplicate window (contracts.DeliveryDuplicateWindow), and each event in order,
+// save a role forward whose role has a new holder by then: its id takes the new holder's subject
+// (bus.ForwardMsgID), so the stream stores it there too. Then the holder releases the hold
+// (publish), which wakes a standby at once. Run returns once that is done and every wake source has
+// stopped; a graceful stop of Dispatch waits for that until the serving exit deadline before
+// closing the pool.
+//
+// A turn that could not read what an earlier holder may have sent (priorSendsUnread) is followed by
+// a wait of holdRetry on o.clock or until ctx ends, and by no standby wake: the turn's own release
+// notifies this process's listener too, so a read that keeps failing would otherwise take, read and
+// release at once again, each release waking every standby.
 func (o *Outbox) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -295,7 +320,16 @@ func (o *Outbox) Run(ctx context.Context) {
 		if hold == nil {
 			return
 		}
-		o.probeBeforeHold = o.publish(publishing, hold) == natsLost
+		end := o.publish(publishing, hold)
+		o.probeBeforeHold = end == natsLost
+		if end == priorSendsUnread {
+			retry := o.clock.NewTimer(holdRetry)
+			select {
+			case <-publishing.Done():
+			case <-retry.C():
+			}
+			retry.Stop()
+		}
 	}
 }
 
@@ -364,9 +398,9 @@ func (o *Outbox) wakeOnCommits(ctx context.Context) {
 	}
 }
 
-// wakeOnConnectionChange wakes the holder and the standby at every change of its NATS connection,
-// until ctx ends: a standby tries the hold once connected, and a holder resends what a lost
-// connection released, or starts counting natsLossGrace.
+// wakeOnConnectionChange wakes the holder at every change of its NATS connection, until ctx ends: a
+// holder resends what a lost connection released, or starts counting natsLossGrace. A standby waits
+// on the change itself (standby).
 func (o *Outbox) wakeOnConnectionChange(ctx context.Context) {
 	for {
 		changed := o.deps.Publisher.ConnectionChanged()
@@ -375,7 +409,6 @@ func (o *Outbox) wakeOnConnectionChange(ctx context.Context) {
 			return
 		case <-changed:
 			o.signal()
-			o.signalStandby()
 		}
 	}
 }
@@ -383,12 +416,17 @@ func (o *Outbox) wakeOnConnectionChange(ctx context.Context) {
 // standby returns the publisher hold once this process takes it, or nil once ctx ends. While its
 // NATS client is connected and answering it tries the hold at once and after every wake, and arms a
 // timer to the moment the current hold lapses; while it is connected and not answering, it probes
-// again holdRetry later or at the next wake; while it is not connected, it waits for a wake alone,
-// which its connection coming back gives.
+// again holdRetry later or at the next wake; while it is not connected, it waits for a wake alone.
+// Each change of its connection is such a wake. It takes the change's channel before it reads whether
+// the connection is up, so a connection confirmed after that read still wakes it.
 func (o *Outbox) standby(ctx context.Context) *duty.Hold {
 	for {
 		if ctx.Err() != nil {
 			return nil
+		}
+		var changed <-chan struct{}
+		if o.deps.Publisher != nil {
+			changed = o.deps.Publisher.ConnectionChanged()
 		}
 		var lapse clock.Timer
 		var lapsed <-chan time.Time
@@ -412,6 +450,7 @@ func (o *Outbox) standby(ctx context.Context) *duty.Hold {
 		}
 		select {
 		case <-ctx.Done():
+		case <-changed:
 		case <-o.standbyWake:
 		case <-lapsed:
 		}
@@ -471,6 +510,13 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // lost when a record found the hold another's with the loss deadline still ahead, and the release
 // is what stops that hold's renewal before the next take starts another. Its delete and notify are
 // guarded on this holder, so a hold another process has taken is left alone.
+//
+// Before it sends anything, publish reads the last event an earlier holder may have sent
+// (readPriorSends), at every take, one of a row that still names this process among them. The read
+// is a statement of its own, made once the take has committed: the take can wait on the hold's row
+// under a snapshot older than the last events its holder read and sent. A read that fails, or that
+// does not answer within recordTimeout, ends the turn as priorSendsUnread with nothing sent. A
+// deployment with no NATS sends no event, so it makes no such read.
 //
 // The line that ends the turn is written before the release, and carries two bounds on the moment
 // this process stopped publishing, stopped and stopped_by. The order matters to a reader of the
@@ -543,17 +589,22 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	o.hold.Store(hold)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano))
-	// The intent pass and the renewal of the claims it holds run beside the loop below, under
-	// this hold, and are stopped and waited for before it goes back (startIntentWork). passLost
-	// is closed by a pass whose fence was refused: the hold is another's, and the loop gives it up.
-	passLost, stopIntentWork := o.startIntentWork(ctx, hold)
 	var end holdEnd
-	if o.deps.Publisher == nil {
-		end = o.serveRelayOnly(ctx, hold, passLost)
-	} else {
-		end = o.serve(ctx, hold, passLost)
+	if o.deps.Publisher != nil {
+		end = o.readPriorSends(ctx)
 	}
-	stopIntentWork()
+	if end == "" {
+		// The intent pass and the renewal of the claims it holds run beside the loop below, under
+		// this hold, and are stopped and waited for before it goes back (startIntentWork). passLost
+		// is closed by a pass whose fence was refused: the hold is another's, and the loop gives it up.
+		passLost, stopIntentWork := o.startIntentWork(ctx, hold)
+		if o.deps.Publisher == nil {
+			end = o.serveRelayOnly(ctx, hold, passLost)
+		} else {
+			end = o.serve(ctx, hold, passLost)
+		}
+		stopIntentWork()
+	}
 	returned := o.holdTime().Now()
 	o.hold.Store(nil)
 	cleared := o.holdTime().Now()
@@ -753,12 +804,16 @@ type scanEnd struct {
 // batches still running give owners back. A fenced batch, one that lost NATS and one whose
 // statement failed also end the batches still running (their context), so a hold that must go to
 // another process is not held by a send waiting out a connection that will not come back; each
-// settles the sends it had in flight as lost, records what NATS answered and releases the rest,
-// as a stopping process's batch does. It returns why it stopped, once every batch it started
-// has returned, each fenced by the hold's deadline itself. A wake it took and did not use is
-// given back (signal), so the scan serve starts next sees it. Every batch that sent anything is
-// logged as a sent batch with this process's instance, the span of event ids it sent, how many
-// events it sent at least one envelope of (sent) and how many it marked published (published).
+// stops its window there, records what NATS answered before that stop, settles every other send
+// that went out lost and releases it, whatever answer comes after. It returns why it stopped, once
+// every batch it started has returned, each fenced
+// by the hold's deadline itself. A wake it took and did not use is given back (signal), so the
+// scan serve starts next sees it, and so is one spent on a batch that read past the owners the
+// others held when the scan stopped before reading them again: that wake may be a reconnect's,
+// which a batch releasing its events for the new connection waits on. Every batch that sent
+// anything is logged as a sent batch with this process's instance, the span of event ids it sent,
+// how many events it sent at least one envelope of (sent) and how many it marked published
+// (published).
 func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
@@ -766,6 +821,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps.afterIntentSend = o.afterIntentSend
 	deps.afterIntentSettle = o.afterIntentSettle
 	deps.wakeIntents = o.signalIntents
+	deps.take = hold.TakeID()
 	// The batches' own context: a hard stop ends the ones still running at once, while ctx, which
 	// is the process's, still tells a stop from an end of this scan's own making.
 	batches, endBatches := context.WithCancel(ctx)
@@ -801,7 +857,7 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				missed, due = false, true
 				continue
 			}
-			if due {
+			if due || missed {
 				o.signal()
 			}
 			return end
@@ -851,112 +907,6 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 type ranBatch struct {
 	batch batchResult
 	err   error
-}
-
-// lanes is what the batches of one scan share: the owners whose events they hold in flight, the
-// one statement at a time they run on the outbox's pool, and the wake a released owner gives the
-// scan. Each owner is a lane of its own - a batch takes an owner by reading its events and gives
-// it back once that owner's sends are settled and recorded (publishBatch), and no other batch
-// reads that owner meanwhile - so an owner's events keep their order across the batches running
-// side by side, and an owner waiting on an acknowledgement holds back only itself.
-type lanes struct {
-	// mu guards inFlight. A batch's read is made under it, so that the read and the taking of the
-	// owners it read are one act and two batches can never take one owner.
-	mu       sync.Mutex
-	inFlight map[string]struct{}
-	// statements is the outbox pool's one statement at a time. The pool has two connections, one
-	// of them the publisher hold's renewal, so a renewal would queue behind two batches running a
-	// statement each. It is held around a statement, the drain of its rows included, around the
-	// sequence of statements one lookup read makes (loadLookups), and around the transaction a
-	// settle of an abandoned mention makes (mentionComment.settleAbandoned), which waits on the
-	// comment owner's lock - every use of the pool a batch makes, since the batches of one scan
-	// share one mark of its one-connection-per-caller rule (poolguard.ErrNestedAcquire) - and never
-	// across a send.
-	statements    sync.Mutex
-	afterGateWait func()
-	// wake is the scan's wake (Outbox.signal), given when an owner is released, so its next events
-	// and the owners a full batch left behind are read at once.
-	wake func()
-}
-
-func newLanes(wake func()) *lanes {
-	return &lanes{inFlight: map[string]struct{}{}, wake: wake}
-}
-
-// reserve runs read with the owners in flight, which read leaves alone, and takes the owners of
-// the rows it read, both under one lock. excluded reports that owners were left out of the read,
-// so the scan knows the batch may have read past their events and reads again once they are
-// given back (Outbox.scan). A batch run with no lanes - one by itself, as scanBatch's other
-// callers run it - leaves no owner out and takes none.
-func (l *lanes) reserve(read func(inFlight []string) ([]pendingEvent, bool, error)) (pending []pendingEvent, stopped, excluded bool, err error) {
-	if l == nil {
-		pending, stopped, err = read([]string{})
-		return pending, stopped, false, err
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	inFlight := make([]string, 0, len(l.inFlight))
-	for owner := range l.inFlight {
-		inFlight = append(inFlight, owner)
-	}
-	pending, stopped, err = read(inFlight)
-	for _, item := range pending {
-		if item.owner != "" {
-			l.inFlight[item.owner] = struct{}{}
-		}
-	}
-	return pending, stopped, len(inFlight) > 0, err
-}
-
-// release gives owner's lane back, telling the scan nothing: a batch that gives its lanes back as
-// it ends is read by the scan as the batch it returns, and a wake there would have the scan read
-// again at once what a batch that stopped for NATS just released.
-func (l *lanes) release(owner string) {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	delete(l.inFlight, owner)
-	l.mu.Unlock()
-}
-
-// releaseEarly gives owner's lane back before its batch has ended and wakes the scan, so the
-// owner's next events and the owners its batch left behind are read while that batch is still
-// sending.
-func (l *lanes) releaseEarly(owner string) {
-	if l == nil {
-		return
-	}
-	l.release(owner)
-	l.wake()
-}
-
-// lock takes the pool's one statement at a time, and unlock gives it back. Nothing takes mu while
-// holding it: a batch's read takes mu first and this second, and every other statement takes this
-// alone, so the two orders never cross.
-func (l *lanes) lock() {
-	if l == nil {
-		return
-	}
-	if l.afterGateWait != nil {
-		if l.statements.TryLock() {
-			return
-		}
-		l.afterGateWait()
-	}
-	l.statements.Lock()
-}
-
-func (l *lanes) unlock() {
-	if l != nil {
-		l.statements.Unlock()
-	}
-}
-
-func (l *lanes) statement(fn func() error) error {
-	l.lock()
-	defer l.unlock()
-	return fn()
 }
 
 // nextRetry is how long until the earliest back-off of an unpublished event, or of a fallback
