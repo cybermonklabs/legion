@@ -6,7 +6,6 @@ from pathlib import Path
 from unittest import TestCase, main
 
 from bazel_patterns import RuleGraph
-
 from casecap.bun_timeouts import (
     apply_bootstrap_bounds,
     command_timeout,
@@ -14,6 +13,7 @@ from casecap.bun_timeouts import (
     config_values,
     graph_commands,
     inherited_default,
+    literal_rows,
     parse_sources,
     preload_paths,
     registration_scope,
@@ -74,6 +74,11 @@ class BunTimeoutTest(TestCase):
         self.assertEqual(self.compare(base, "\n\n" + base), [])
         for operand in ("", ", 2000", ", delay()", ", {retry: 1}"):
             self.assertTrue(self.compare(base, imports + f"row('legacy', () => {{}}{operand});"))
+
+    def test_literal_on_a_direct_dynamic_import(self):
+        source = 'const { test: row } = await import("bun:test"); row("legacy", () => {}, 5000);'
+        self.assertEqual(self.compare(source, source), [])
+        self.assertIn("timeout rose from 5000 to 6000", self.compare(source, source.replace("5000", "6000"))[0])
 
     def test_default_and_namespace_hook(self):
         imports = 'import * as runner from "bun:test";'
@@ -173,8 +178,32 @@ class BunTimeoutTest(TestCase):
         before = parsed["base"]["staticRows"]
         self.assertEqual(stale_source_rows(before, parsed["head"]["staticRows"], [case]), [case])
         self.assertEqual(stale_source_rows(before, before, [case]), [])
-        self.assertIsNone(parsed["table"]["staticRows"])
-        self.assertEqual(stale_source_rows(before, parsed["table"]["staticRows"], [case]), [])
+        self.assertTrue(parsed["table"]["computedNames"])
+        self.assertEqual(parsed["table"]["staticRows"], [])
+        self.assertIsNone(literal_rows(parsed["table"]))
+        self.assertEqual(stale_source_rows(before, literal_rows(parsed["table"]), [case]), [])
+        self.assertFalse(parsed["base"]["computedNames"])
+
+    def test_a_computed_name_leaves_the_literal_names_of_its_file(self):
+        """A file that registers one name the code computes still names the others literally, so
+        the census keeps them and says that the file holds a computed name too."""
+        path = "web/mixed.test.ts"
+        imports = 'import {describe, test} from "bun:test";'
+        sources = {
+            "mixed": [path, imports + "test('plain', () => {});"
+                      + "test(`${label} computed`, () => {});"
+                      + "describe('scope', () => { test('nested', () => {}); });"
+                      + "describe(`${name}`, () => { test('under a computed describe', () => {}); });"],
+        }
+        compiler = (
+            Path(os.environ["TEST_SRCDIR"], os.environ["BUN_TIMEOUT_TYPESCRIPT_RUNFILE"])
+            if "BUN_TIMEOUT_TYPESCRIPT_RUNFILE" in os.environ
+            else Path(os.environ["BUN_TIMEOUT_TYPESCRIPT"])
+        )
+        answer = parse_sources(sources, compiler)["mixed"]
+        self.assertTrue(answer["computedNames"])
+        self.assertEqual(answer["staticRows"], [[path, "plain"], [path, "scope", "nested"]])
+        self.assertIsNone(literal_rows(answer))
 
     def test_registration_scan_scope(self):
         changed = {"web/list.test.ts", "docs/notes.md"}

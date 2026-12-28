@@ -15,8 +15,8 @@ import {
 } from "react";
 
 import { dangerText } from "../theme/shell-classes";
-import { WINDOW_OVERSCAN } from "./DataTable";
 import { focusLost, focusOwnStop } from "./focus-place";
+import { WINDOW_OVERSCAN } from "./list/ListFrame";
 import {
   type PagingEvent,
   type PagingShown,
@@ -209,7 +209,13 @@ export function useRowWindow({
   const liveKey = after?.live.key;
   useEffect(() => {
     if (liveKey === undefined) return;
-    return latest.current?.live.subscribe(() => queueMicrotask(observe));
+    return latest.current?.live.subscribe((landedPages) => {
+      // A refresh can trim a page inside the very notification that appends it.
+      if (landedPages !== undefined && landedPages > loadedPages.current) {
+        loadedPages.current = landedPages;
+      }
+      queueMicrotask(observe);
+    });
   }, [liveKey, observe]);
   useEffect(() => {
     if (after === undefined) return;

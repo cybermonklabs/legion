@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testservicetiming"
@@ -235,6 +236,7 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
 		return fmt.Errorf("open the template build: %w", err)
 	}
 	defer st.Close()
+	st.SetLockingDeadlineForTest(pgmigrate.DeadlineForTest(testwait.MainGiveUpAt()))
 	if err := st.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the template build: %w", err)
 	}
