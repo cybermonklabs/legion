@@ -158,13 +158,17 @@ The listener's answer becomes the send's answer:
 Two messages under one id that name no source session count as one, whoever sent them, where their text, payload, `in_reply_to`, `supersedes`, `urgency` and `expects_reply` are the same, because nothing in the stored message tells the senders apart.
 So the second is answered as a repeat of the first, and not with `key_taken`.
 `expires_at` does not count, because a sender may compute it anew for each try.
+The role does not count either: the same message under one id to two roles that one session holds reaches that session once.
 A Legion daemon's key is an exception: a session that sends the daemon's words under it gets `key_taken`.
 
 The service waits `native.RolePassWait` for that answer, so a caller waits longer.
 No answer in that time is `unavailable`, `maybe_stored`: the caller repeats the send under the same id.
 With no listener, or with 32 sends already running, the answer is `unavailable` at once and nothing was handed over.
 
-A message of Dispatch does not overtake an older one that is kept for the role without a keep time of its own.
+A message of Dispatch does not overtake an older one that is kept for the role without a keep time of its own, except where the role's agent is stopped.
+There a Legion daemon takes a comment or a message at once and wakes the agent with it, so the agent can have it before an older event that is kept for the role.
+If it waited, nothing would wake the agent.
+No daemon takes an event of an issue, so events keep their order among themselves.
 Where one still waits when the role's holder is back, the listener hands that one over first.
 If that takes longer than the 4 seconds that a send has, the answer is `unavailable` and nothing of the new message is stored.
 If the holder goes silent again meanwhile, the new message is kept behind the older one, and the answer is `stored`.
@@ -177,6 +181,8 @@ A message also does not wait where NATS lists a kept message of the role, or the
 The same holds for another role's kept message that lies before this role's next one, because the listener finds that one by reading the kept messages of all roles in turn.
 It is forwarded, or kept and answered `stored` where the role has no live holder.
 A kept message that had not reached the holder yet can arrive after newer ones once NATS reads the lane again.
+A damaged message with a keep time of its own does hold others up: the listener tries it again for up to 10 minutes while it hands the role's messages over.
+In that time a message can wait behind an older one that NATS can read, and one for a role with no live holder is answered `maybe_stored`.
 The listener logs `listener role send does not wait for its role's kept messages: NATS lists a kept message, of this role or another, and cannot read it`: check the storage of the stream's leader.
 
 ## HTTP routes
