@@ -498,7 +498,7 @@ func (r *recordWatchRig) list(suite string) {
 func TestTheRecordWatchMarksAWriteThatAddsASuitesFactsOrARun(t *testing.T) {
 	t.Parallel()
 	r := newRecordWatchRig(t, testnats.URL(t))
-	r.openBucket()
+	r.openBucket(cistore.WithVerdictApp(contracts.GithubActionsAppID))
 	client := r.startKeyedIntake()
 	r.awaitAttaches(1)
 	r.record(watchedPull, watchH1, "job-a", 901, "completed", "success")
