@@ -1,0 +1,41 @@
+name: several ClickHouse servers start together
+on:
+  push:
+    branches: [scratch/infra-9932-silent*]
+permissions:
+  contents: read
+env:
+  BASE: "eb588d03fc74fe1e120cb0560ba6dcef00075776"
+jobs:
+  control:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Free disk space
+        run: sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          sparse-checkout: |
+            silent.sh
+            silent.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - run: mv tools "$RUNNER_TEMP/tools"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.BASE }}
+          filter: blob:none
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+      - run: bash "$RUNNER_TEMP/tools/silent.sh"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: silent-${{ github.run_id }}
+          path: ${{ runner.temp }}/silent/
+          retention-days: 30

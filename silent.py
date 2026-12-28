@@ -1,0 +1,169 @@
+"""Scratch only: several ClickHouse test servers started together, and what they wait for up to Keeper's first line.
+
+Every server keeps its own files in memory, as in ci, so the program file is the one thing that they read from
+the disk. A round differs in two things: whether that file is in memory when the first server starts, and what
+load is on the disk. In the rounds named d the server skips the checksum check of its own program.
+"""
+import collections, datetime, glob, http.client, json, os, re, shutil, subprocess, sys, tempfile, threading, time
+
+repo, out, binary, disk = sys.argv[1], sys.argv[2], os.path.realpath(sys.argv[3]), sys.argv[4]
+OFFSETS = [0, 0.2, 3, 6]
+LINES = {"metrics": "StatusFile: Writing pid", "checksum": "Integrity check of the executable", "keeper": "KeeperDispatcher: Initializing storage dispatcher"}
+bigs = sorted(glob.glob(f"{disk}/big.*"))
+device = subprocess.run(["df", "--output=source", disk], capture_output=True, text=True).stdout.split()[-1]
+device = os.path.basename(os.path.realpath(device))
+
+
+def stamp(line):
+    return datetime.datetime.strptime(line[:26], "%Y.%m.%d %H:%M:%S.%f").replace(tzinfo=datetime.timezone.utc).timestamp()
+
+
+def diskstats():
+    for line in open("/proc/diskstats"):
+        f = line.split()
+        if f[2] == device:
+            return {"reads": int(f[3]), "read_mib": int(f[5]) / 2048, "read_ms": int(f[6]), "writes": int(f[7]), "write_mib": int(f[9]) / 2048, "write_ms": int(f[10]), "busy_ms": int(f[12])}
+
+
+def proc(pid):
+    try:
+        values = dict(line.split(": ") for line in open(f"/proc/{pid}/io").read().splitlines())
+        stat = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()
+        return {"read_mib": int(values["read_bytes"]) / 1048576, "majflt": int(stat[9])}
+    except (OSError, ValueError, IndexError, KeyError):
+        return None
+
+
+def waits(pid):
+    found = []
+    for task in glob.glob(f"/proc/{pid}/task/*"):
+        try:
+            if open(f"{task}/stat").read().rsplit(")", 1)[1].split()[0] != "D":
+                continue
+            stack = subprocess.run(["sudo", "-n", "cat", f"{task}/stack"], capture_output=True, text=True).stdout
+            found.append("<".join(re.findall(r"\] (?:<0>)?([a-z_0-9]+)", stack)[:7]))
+        except OSError:
+            pass
+    return found
+
+
+def answers(port):
+    try:
+        c = http.client.HTTPConnection("127.0.0.1", port, timeout=0.2)
+        c.request("GET", "/ping")
+        return c.getresponse().read().startswith(b"Ok.")
+    except OSError:
+        return False
+
+
+def load(kind):
+    running = []
+    if kind.startswith("readers"):
+        for i in range(int(kind[7:])):
+            running.append(subprocess.Popen(["bash", "-c", f'while :; do dd if={bigs[i % len(bigs)]} of=/dev/null bs=1M iflag=direct skip=$((RANDOM % 1500)) count=400 status=none; done'], start_new_session=True))
+    if kind.startswith("writers"):
+        for i in range(int(kind[7:])):
+            running.append(subprocess.Popen(["bash", "-c", f'while :; do dd if=/dev/zero of={disk}/load.{i} bs=1M count=64 conv=notrunc status=none; done'], start_new_session=True))
+    if running:
+        time.sleep(15)
+    return running
+
+
+def server(i, begin, base, result, skip):
+    time.sleep(max(0, begin + OFFSETS[i] - time.time()))
+    port = 18100 + 10 * i
+    test = f"{base}/{i}"
+    os.makedirs(f"{test}/clickhouse-{port}/config.d")
+    with open(f"{test}/clickhouse-{port}/config.d/zzz-variant.xml", "w") as f:
+        f.write("<clickhouse><logger><level>trace</level></logger>" + ("<skip_binary_checksum_checks>1</skip_binary_checksum_checks>" if skip else "") + "</clickhouse>\n")
+    env = dict(os.environ, TEST_TMPDIR=test, CLICKHOUSE_HTTP_PORT=str(port), CLICKHOUSE_NATIVE_PORT=str(port + 1), CLICKHOUSE_KEEPER_PORT=str(port + 2), CLICKHOUSE_RAFT_PORT=str(port + 3), CLICKHOUSE_INTERSERVER_PORT=str(port + 4))
+    path = f"{test}/log"
+    started = time.time()
+    child = subprocess.Popen(["bash", "bazel/clickhouse/run-clickhouse.sh"], cwd=repo, env=env, stdout=open(path, "wb"), stderr=subprocess.STDOUT)
+    reader, tail, seen, at, kernel, sampled = open(path, errors="replace"), "", {}, {}, collections.Counter(), 0
+    while child.poll() is None and time.time() - started < 240 and "answers" not in seen:
+        tail += reader.read()
+        *whole, tail = tail.split("\n")
+        for line in whole:
+            for key, text in LINES.items():
+                if key not in seen and text in line:
+                    seen[key], at[key] = stamp(line), proc(child.pid)
+        if "keeper" in seen and answers(port):
+            seen["answers"], at["answers"] = time.time(), proc(child.pid)
+        if "keeper" not in seen and time.time() - sampled > 0.5:
+            sampled = time.time()
+            kernel.update(waits(child.pid))
+        time.sleep(0.005)
+    result[i] = {"started": started - begin, **{k: seen[k] - begin for k in seen}, "at": at, "kernel": dict(kernel.most_common(4)), "exit": child.poll(), "said": "Binary checksum checks disabled" in open(path, errors="replace").read()}
+    child.kill()
+    child.wait()
+
+
+def round_(name, cold, kind, skip=False):
+    base = tempfile.mkdtemp(prefix="silent.", dir="/dev/shm")
+    running = load(kind)
+    if cold:
+        subprocess.run(["sudo", "-n", "sh", "-c", "sync -f /; echo 3 > /proc/sys/vm/drop_caches"], check=True)
+    else:
+        subprocess.run(["cat", binary], stdout=subprocess.DEVNULL, check=True)
+    samples, stop = [], threading.Event()
+
+    def sample():
+        while not stop.wait(0.25):
+            samples.append({"t": time.time() - begin, **diskstats()})
+
+    probes = []
+
+    def probe():
+        fd = os.open(f"{disk}/probe", os.O_CREAT | os.O_WRONLY)
+        while not stop.wait(1):
+            at = time.time()
+            os.pwrite(fd, os.urandom(4096), 0)
+            os.fsync(fd)
+            probes.append({"t": at - begin, "ms": (time.time() - at) * 1000})
+        os.close(fd)
+
+    begin, result = time.time(), {}
+    watcher, prober = threading.Thread(target=sample), threading.Thread(target=probe)
+    watcher.start()
+    prober.start()
+    before = diskstats()
+    threads = [threading.Thread(target=server, args=(i, begin, base, result, skip)) for i in range(len(OFFSETS))]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    after = diskstats()
+    stop.set()
+    watcher.join()
+    prober.join()
+    for p in running:
+        os.killpg(p.pid, 9)
+        p.wait()
+    shutil.rmtree(base, ignore_errors=True)
+    took = samples[-1]["t"] if samples else 1
+    n = after["reads"] - before["reads"]
+    slow = sorted(p["ms"] for p in probes) or [0]
+    seconds, last = [], None
+    for s in samples:
+        if last is None or s["t"] - last["t"] >= 1:
+            if last:
+                seconds.append(((s["read_mib"] - last["read_mib"]) + (s["write_mib"] - last["write_mib"])) / (s["t"] - last["t"]))
+            last = s
+    print(f"SILENT {name} program {'on the disk' if cold else 'in memory'}, load {kind}, {'check skipped' if skip else 'check on'}: disk {(after['read_mib'] - before['read_mib']) / took:.0f} MiB/s read, {(after['write_mib'] - before['write_mib']) / took:.0f} written, {(after['read_ms'] - before['read_ms']) / max(n, 1):.0f} ms for a read, busy {(after['busy_ms'] - before['busy_ms']) / took / 10:.0f} %, slowest second {min(seconds or [0]):.0f} MiB; a synced 4 KiB write took {slow[len(slow) // 2]:.0f} ms, at most {slow[-1]:.0f}", flush=True)
+    for i in sorted(result):
+        r = result[i]
+        g = lambda k: f"{r[k]:.3f}" if k in r else "never"
+        silent = f"{r['keeper'] - r['metrics']:.2f}" if "keeper" in r and "metrics" in r else "?"
+        reads = {k: f"{v['read_mib']:.0f} MiB/{v['majflt']}" for k, v in r["at"].items() if v}
+        print(f"SILENT   server {i} started {r['started']:.2f}: metrics {g('metrics')}, checked {g('checksum')}, Keeper {g('keeper')}, answers {g('answers')}; silent for {silent} s; its own reads/major faults {reads}; waits {r['kernel']}" + ("" if r["said"] == skip else " WRONG CHECK SETTING"), flush=True)
+    return {"name": name, "cold": cold, "load": kind, "skip": skip, "servers": result, "samples": samples, "probes": probes}
+
+
+print(f"SILENT program {os.path.getsize(binary) / 1048576:.0f} MiB on {device}, scheduler {open(f'/sys/class/block/{device}/../queue/scheduler').read().strip() if os.path.exists(f'/sys/class/block/{device}/../queue/scheduler') else '?'}", flush=True)
+rounds = [round_("0", False, "none")]
+for k in (1, 2):
+    rounds.append(round_(f"{k}a", True, "none"))
+    for kind in ("readers8", "writers64"):
+        rounds.append(round_(f"{k}b", True, kind))
+        rounds.append(round_(f"{k}c", False, kind))
+        rounds.append(round_(f"{k}d", True, kind, True))
+json.dump(rounds, open(f"{out}/silent.json", "w"), indent=1)
