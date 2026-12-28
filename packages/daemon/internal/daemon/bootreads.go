@@ -133,8 +133,8 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 			r.variantInstructions = append(r.variantInstructions, variantInstructions{experiment: experiment.Name, variant: variant, contents: contents})
 		}
 	}
-	if cfg.DispatchURL != "" && !cfg.DispatchTokenBroker {
-		return bootReads{}, errors.New(sharedBearerRefusal)
+	if err := refuseSharedDispatchBearer(cfg); err != nil {
+		return bootReads{}, err
 	}
 	credential := sandbox.DispatchCredential{Broker: cfg.DispatchTokenBroker}
 	switch {
@@ -168,6 +168,13 @@ func readBoot(cfg config.Config, environ []string, getenv func(string) string, h
 		r.warnings = append(r.warnings, warning)
 	}
 	return r, nil
+}
+
+func refuseSharedDispatchBearer(cfg config.Config) error {
+	if cfg.DispatchURL != "" && !cfg.DispatchTokenBroker {
+		return errors.New(sharedBearerRefusal)
+	}
+	return nil
 }
 
 type natsConnection struct {
