@@ -257,7 +257,9 @@ func startSettlingProcess(t *testing.T, rig *checkStatesRig, caller string) http
 	if err != nil {
 		t.Fatalf("reserve a lease connection for %s: %v", caller, err)
 	}
-	runCheckStatesLoop(t, func(ctx context.Context, wake <-chan struct{}) { served.runCheckStates(ctx, leases, wake) }, nil)
+	runCheckStatesLoop(t, func(ctx context.Context, wake <-chan struct{}) {
+		served.runCheckStates(store.WithSystemWork(ctx), leases, wake)
+	}, nil)
 	return handler
 }
 

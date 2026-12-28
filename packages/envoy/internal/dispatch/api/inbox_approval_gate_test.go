@@ -380,37 +380,37 @@ func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
 			issue < 0 || len(page.Rows[issue].ApprovalGate) == 0 {
 			t.Fatalf("want the titled Agent row %q and an issue row with its gate: %+v", name, page.Rows)
 		}
-		if len(batched) != 4 || !slices.Equal(batched[:3], []string{inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateVersions}) ||
-			!strings.Contains(batched[3], titleQuery) {
-			t.Fatalf("want one batch with the three gate statements followed by the title statement; got %q", batched)
+		statements := withoutViewerResolve(t, callersStatements(nil, batched))
+		if len(statements) != 4 || !slices.Equal(statements[:3], []string{inboxsql.GateReviews, inboxsql.GateOpenAsks, inboxsql.GateVersions}) ||
+			!strings.Contains(statements[3], titleQuery) {
+			t.Fatalf("want one batch with the three gate statements followed by the title statement; got %q", statements)
 		}
-		batches := 0
+		var batches []string
 		for _, trip := range trips {
 			if strings.Contains(trip, titleQuery) {
 				t.Fatalf("the title lookup ran on its own: %q", trips)
 			}
 			if strings.HasPrefix(trip, "batch of ") {
-				batches++
-				if trip != "batch of 4 statements" {
-					t.Fatalf("want one batch of four statements: %q", trips)
-				}
+				batches = append(batches, trip)
 			}
 		}
-		if batches != 1 {
-			t.Fatalf("want one enrichment round trip, got %d: %q", batches, trips)
+		if want := []string{"batch of 3 statements", "batch of 1 statements", "batch of 4 statements"}; !slices.Equal(batches, want) {
+			t.Fatalf("want the snapshot's viewer resolved and installed in two round trips and one enrichment round trip of four statements, %q; got %q: %q",
+				want, batches, trips)
 		}
-		return slices.DeleteFunc(trips, func(sql string) bool { return strings.HasPrefix(sql, "batch of ") })
+		return slices.DeleteFunc(trips, func(trip string) bool { return trip == "batch of 4 statements" })
 	}
 	mixed("s1")
 	const title = "The canary checker"
 	seedExec(t, database, "the Agent session's stored title",
 		`insert into session_titles (session_id, title, titled_at) values ('s1', $1, now())`, title)
-	withoutBatch := mixed(title)
+	withoutEnrichment := mixed(title)
 
 	empty, trips, batched := read(target + "&offset=10")
-	if len(empty.Rows) != 0 || empty.Total == 0 || len(batched) != 0 || !slices.Equal(trips, withoutBatch) {
-		t.Fatalf("the empty cut of a mixed list must skip all four enrichment statements: rows=%d total=%d trips=%q batched=%q; want trips=%q",
-			len(empty.Rows), empty.Total, trips, batched, withoutBatch)
+	enrichment := withoutViewerResolve(t, callersStatements(nil, batched))
+	if len(empty.Rows) != 0 || empty.Total == 0 || len(enrichment) != 0 || !slices.Equal(trips, withoutEnrichment) {
+		t.Fatalf("the empty cut of a mixed list must skip all four enrichment statements: rows=%d total=%d trips=%q enrichment=%q; want trips=%q",
+			len(empty.Rows), empty.Total, trips, enrichment, withoutEnrichment)
 	}
 }
 

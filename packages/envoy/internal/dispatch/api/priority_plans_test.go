@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -29,7 +30,7 @@ const planBuffersRatio = 2
 //nolint:paralleltest // it holds shared-buffer counts of its own statements to a ratio, and the shared buffers and their caching are the whole Postgres server's, which the package's parallel tests use at the same time; it runs alone, as it did on main.
 func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	corpus := seedSpeedCorpus(t)
-	database := corpus.server.deps.Store
+	database := corpus.server.deps.System
 
 	baselinePlans := &explainedStatements{}
 	baselineStore, baselineBackend := explainingConnection(t, database, baselinePlans,
@@ -130,7 +131,7 @@ func (r priorityPlanRun) inOrderOf(baseline priorityPlanRun) (priorityPlanRun, [
 func readPriorityPlans(t *testing.T, served *server, plans *explainedStatements, backend uint32, summary bool) priorityPlanRun {
 	t.Helper()
 	plans.take(t)
-	body, _, err := served.readPriorities(context.Background(), []string{}, summary)
+	body, _, err := served.readPriorities(asServer(context.Background()), []string{}, summary)
 	if err != nil {
 		t.Fatalf("read the priorities (summary %t): %v", summary, err)
 	}
@@ -199,23 +200,33 @@ func explainingConnection(t *testing.T, database *store.Store, plans *explainedS
 	explaining := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.OnNotice = plans.notice
+		previous := config.AfterConnect
+		config.AfterConnect = func(ctx context.Context, connection *pgx.Conn) error {
+			if previous != nil {
+				if err := previous(ctx, connection); err != nil {
+					return err
+				}
+			}
+			for _, statement := range append([]string{
+				"set role none",
+				"load 'auto_explain'",
+				"set auto_explain.log_min_duration = 0",
+				"set auto_explain.log_analyze = on",
+				"set auto_explain.log_buffers = on",
+				"set auto_explain.log_format = json",
+				"set auto_explain.log_level = notice",
+			}, settings...) {
+				if _, err := connection.Exec(ctx, statement); err != nil {
+					return fmt.Errorf("%s on the connection the plans are read on: %w", statement, err)
+				}
+			}
+			return nil
+		}
 	})
 	connection, err := explaining.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("take the connection the plans are read on: %v", err)
 	}
 	defer connection.Release()
-	for _, statement := range append([]string{
-		"load 'auto_explain'",
-		"set auto_explain.log_min_duration = 0",
-		"set auto_explain.log_analyze = on",
-		"set auto_explain.log_buffers = on",
-		"set auto_explain.log_format = json",
-		"set auto_explain.log_level = notice",
-	}, settings...) {
-		if _, err := connection.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s on the connection the plans are read on: %v", statement, err)
-		}
-	}
 	return explaining, connection.Conn().PgConn().PID()
 }

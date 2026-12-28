@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -231,7 +232,7 @@ func requireSweepSendsNothing(t *testing.T, rig *intentRig, when string, deliver
 		}
 	}
 	done := make(chan error, 1)
-	go func() { done <- rig.served.settleOwedDeliveries(context.Background()) }()
+	go func() { done <- rig.served.settleOwedDeliveries(store.WithSystemWork(context.Background())) }()
 	testwait.Until(t, "this build's delivery sweep to end "+when, func() (string, bool) {
 		requireSentOnce()
 		select {

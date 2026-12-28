@@ -645,8 +645,9 @@ var backlinkArms = map[string][]backlinkArm{
 		// issues_parent_key, partial on parent_key is not null.
 		{kind: "child_of", from: `issues i`, where: `i.parent_key is not null`, toID: `i.parent_key`,
 			fromKind: "issue", fromID: `i.key`},
-		// issue_links_target (target_key, kind).
-		{kind: "blocked_by", from: `issue_links l`, where: `l.kind = 'blocked_by'`, toID: `l.target_key`,
+		// issue_links_target (target_key, kind), joined to issues, whose policy hides an issue that waits
+		// from a reader who may not see it.
+		{kind: "blocked_by", from: `issue_links l join issues i on i.key = l.issue_key`, where: `l.kind = 'blocked_by'`, toID: `l.target_key`,
 			fromKind: "issue", fromID: `l.issue_key`},
 		// artifacts_issue_key, partial on issue_key is not null.
 		{kind: "attached_to", from: `artifacts a`, where: `a.issue_key is not null`, toID: `a.issue_key`,

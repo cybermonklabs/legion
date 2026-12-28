@@ -61,11 +61,11 @@ var errRequestKeyTakenOver = errorf(apicode.KeyInFlight,
 type keyedReplay func(w http.ResponseWriter, r *http.Request, held heldRequestKey, stored []byte)
 
 type keyedRoute struct {
-	replay                 keyedReplay
-	resumes                bool
-	refuse                 func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
-	reread                 keyedReread
-	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) bool
+	replay                keyedReplay
+	resumes               bool
+	refuse                func(*server, http.ResponseWriter, *http.Request, error, json.RawMessage)
+	reread                keyedReread
+	authorizeStoredAnswer func(http.ResponseWriter, *http.Request, int, []byte) bool
 }
 
 func agentMessageReplay(s *server) keyedReplay { return replayRecovered(s, s.replayAgentMessage) }
@@ -80,7 +80,7 @@ func uploadReplayV1(s *server) keyedReplay {
 func (row routeRow) keyed() keyedRoute {
 	return keyedRoute{
 		replay: row.Replay, resumes: row.Resumes, reread: row.Reread, refuse: row.RefuseKey,
-		authorizeStoredSuccess: row.AuthorizeStoredSuccess,
+		authorizeStoredAnswer: row.AuthorizeStoredAnswer,
 	}
 }
 
@@ -362,7 +362,7 @@ func (s *server) renewRequestKeyLease(run context.Context, claim requestKeyClaim
 }
 
 func (s *server) renewRequestKey(claim requestKeyClaim) bool {
-	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(context.Background()), keyedBookkeeping)
+	ctx, cancel := context.WithTimeout(poolguard.WithTransactionTracking(store.WithSystemWork(context.Background())), keyedBookkeeping)
 	defer cancel()
 	tag, err := s.deps.Store.Pool.Exec(ctx, `
 		update request_keys set leased_at = now()
@@ -1015,9 +1015,13 @@ func (s *server) answerHeldKey(
 	}
 	switch state {
 	case keyReused:
+		earlier := fmt.Sprintf("%s %s with different content", held.method, held.path)
+		if held.path != r.URL.Path && viewerHidesRows(r.Context()) {
+			earlier = "another request"
+		}
 		s.refuseKeyed(w, r, route, errorf(apicode.KeyReused,
-			"%s %q was already used for %s %s with different content; this request was not run: a changed request needs a new key",
-			contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
+			"%s %q was already used for %s; this request was not run: a changed request needs a new key",
+			contracts.IdempotencyKeyHeader, key, earlier), nil)
 	case keyRecovered:
 		stored := held.storedSuccess()
 		if stored != nil && !route.resumes {
@@ -1159,8 +1163,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 
 func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, route keyedRoute, held heldRequestKey, ended bool) {
 	if held.kept && !ended {
-		if route.authorizeStoredSuccess != nil && *held.status >= 200 && *held.status < 300 &&
-			!route.authorizeStoredSuccess(w, r, held.response) {
+		if route.authorizeStoredAnswer != nil && !route.authorizeStoredAnswer(w, r, *held.status, held.response) {
 			return
 		}
 		body, projected, err := projectKeptIssueKeys(r.Context(), s.deps.Store.Pool, *held.status, held.response)

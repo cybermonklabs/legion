@@ -206,7 +206,7 @@ func TestACommentListReadsItsStoredTreesInOneStatement(t *testing.T) {
 	counter.take()
 
 	response := countedTreesRead(t, handler, "/api/v1/issues/"+issue.Key+"/comments")
-	counted := counter.take()
+	counted := callersStatements(counter.takeBatched())
 	var reads, writes int
 	for _, statement := range counted {
 		switch {

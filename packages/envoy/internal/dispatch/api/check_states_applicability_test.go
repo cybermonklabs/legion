@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -248,7 +249,7 @@ func TestASettleThatCannotReadTheIssuesRepositoryPublishesNothing(t *testing.T) 
 	settler := rig.settlerOf(t, served.deps, "the settler whose repository read fails", checkStatesHooks{})
 	rig.owe(t, rig.issue)
 	after := lastEventID(t, rig.database)
-	ran, failed, _ := settler.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+	ran, failed, _ := settler.settle(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.issue)
 	if refused.refused.Load() == 0 {
 		t.Fatal("the settle sent no read of the issue's repository")
 	}
@@ -284,12 +285,12 @@ func TestASettleWaitsForTheRetryOfAFailedRead(t *testing.T) {
 	}
 	reads, due := 0, retryAt()
 	other := rig.settlerOf(t, rig.served.deps, "another process", checkStatesHooks{afterMarks: func(string) { reads++ }})
-	ran, failed, owed := other.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue)
+	ran, failed, owed := other.settle(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.issue)
 	if !ran || failed || owed || reads != 0 || !retryAt().Equal(due) {
 		t.Fatalf("a settle inside the retry wait: ran=%t failed=%t owed=%t, %d reads, due at %s; want a turn that reads nothing and leaves %s", ran, failed, owed, reads, retryAt(), due)
 	}
 	rig.exec(t, `update check_states_owed set due_at = now() where issue_key = $1`, rig.issue)
-	if ran, failed, _ := other.settle(poolguard.WithTransactionTracking(t.Context()), rig.issue); !ran || failed || reads == 0 {
+	if ran, failed, _ := other.settle(poolguard.WithTransactionTracking(store.WithSystemWork(t.Context())), rig.issue); !ran || failed || reads == 0 {
 		t.Fatalf("the settle at the retry time: ran=%t failed=%t, %d reads; want one that reads", ran, failed, reads)
 	}
 }

@@ -381,7 +381,7 @@ const searchRecordInsert = `
 		$17, $18, $19, $20::jsonb, $21, $22, $23, $24, $25, $26)`
 
 func (s *server) storeSearchRecord(ctx context.Context, trace *searchTrace) {
-	if !trace.origin.Valid() {
+	if !trace.origin.Valid() || answeredByALaterAttempt(ctx) {
 		return
 	}
 	storing := poolguard.ForConcurrentWorker(detachedFrom(asof.WithoutCut(ctx)))
@@ -441,6 +441,9 @@ func (rec *searchRouteRecord) finish() {
 	status := rec.writer.status
 	if status == 0 {
 		status = http.StatusOK
+	}
+	if startsAgain(rec.request.Context()) {
+		status = http.StatusInternalServerError
 	}
 	if accesslog.MarkedClosedByClient(rec.request.Context()) {
 		status = accesslog.StatusClientClosed

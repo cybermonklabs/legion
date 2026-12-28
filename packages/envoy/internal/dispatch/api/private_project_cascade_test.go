@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -170,10 +171,24 @@ func TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne(t *testing.T) 
 		t.Fatalf("%s has no closed_at after moving to done", closed)
 	}
 	staleSeq := rig.cascadeIssue(t, fenced).LastSeq + 100
+	viewers := make(map[string]context.Context, 2)
+	for _, token := range []string{scopedToken, namingToken} {
+		request := rig.caller.presenting(t, http.MethodPost, "/api/v1/issues/"+open+"/status-change", token, nil)
+		caller, _, err := rig.served.optionalActor(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx := withRequestViewer(rig.served.requestContext(t.Context()), caller)
+		if _, err := rig.served.requestViewer(ctx); err != nil {
+			t.Fatal(err)
+		}
+		viewers[token] = ctx
+	}
 	rig.makePrivate(t)
 
 	sendDirect := func(token, key string, body map[string]any) *httptest.ResponseRecorder {
 		request := rig.caller.presenting(t, http.MethodPost, "/api/v1/issues/"+key+"/status-change", token, body)
+		request = request.WithContext(viewers[token])
 		request.SetPathValue("key", key)
 		recorder := httptest.NewRecorder()
 		rig.served.changeIssueStatus(recorder, withAdmittedCaller(t, rig.served, request))
