@@ -310,6 +310,13 @@ func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps
 // UpsertPlanned and this confirmation), the fence's next pass falls through to the full
 // registeredTarget, which reads the bucket to learn what the other writer left.
 //
+// When the plan-based Ensure created the consumer from scratch (Created), something deleted it
+// between the registration and the confirmation. The plan-based pass cannot read the session
+// entry, so it falls through to the full path whose registeredTarget reads it. If that read finds
+// the entry gone, the consumer the plan-based pass created is an orphan: no session owns it, no
+// heartbeat will register it again, and no delete is pending. This method deletes it, so the
+// consumer does not outlive its session entry.
+//
 // A lost connection is handled as confirmRegistered does (relockAfterReconnect), and after a
 // reconnect the full registeredTarget path is used: the reconnect invalidates the known data.
 func (m *sessionDelivery) confirmRegisteredFromPlan(
@@ -321,19 +328,34 @@ func (m *sessionDelivery) confirmRegisteredFromPlan(
 		return repairResult{}
 	}
 	firstPass := true
+	planCreated := false
 	for {
 		var repair repairResult
 		if firstPass {
 			repair = m.repairRegisteredFromPlan(ctx, d, sessionID, ackFloor, planTopics, rowRevision, consumerStart)
 			firstPass = false
+			planCreated = repair.created
 			// The plan-based closure cannot retry with stale data. When the fence found the
 			// row moved (errFilterOlderRow), fall through to the full path whose closure
 			// reads the bucket on every pass.
 			if errors.Is(repair.err, errFilterOlderRow) {
 				continue
 			}
+			// The plan-based Ensure created the consumer from scratch. Something deleted it
+			// between the registration and the confirmation. Verify the session entry still
+			// stands: fall through to the full path, which reads the bucket.
+			if planCreated {
+				continue
+			}
 		} else {
 			repair = m.repairRegistered(ctx, d, sessionID, ackFloor, repairAfterRegistration)
+			// The full path found the session entry gone. If the plan-based pass created
+			// a consumer for it, that consumer is now orphaned. Delete it so no consumer
+			// outlives its session entry.
+			if repair.gone && planCreated {
+				m.consumers.DeleteAnswered(ctx, sessionID, nil)
+				planCreated = false
+			}
 		}
 		if !m.relockAfterReconnect(ctx, sessionID, unlock, repair.lost) {
 			return repair

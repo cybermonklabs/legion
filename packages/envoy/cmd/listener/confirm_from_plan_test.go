@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -130,14 +132,20 @@ func TestConfirmFromPlanHandlesSessionDeletionWithRemainingInterestRow(t *testin
 
 	// After the registration, the session entry was re-written by registerPass (before the
 	// confirmation) but deleted again inside the confirmation's hook. The interest row is still
-	// present. Check whether the confirmation left an orphan consumer.
-	_, err := rig.consumers.Info(testwait.Context(t), sessionID)
-	entryGone := false
-	if _, getErr := rig.harness.sessions.Get(sessionID); getErr != nil {
-		entryGone = true
+	// present. Read the authoritative store (Refresh, not the cache-only Get) to verify the
+	// session entry is gone, then read the consumer to verify no orphan was left.
+	_, refreshErr := rig.harness.sessions.Refresh(ctx, sessionID)
+	if refreshErr != nil && !errors.Is(refreshErr, natsgo.ErrKeyNotFound) {
+		t.Fatalf("authoritative read of %s's session entry: %v; want nats.ErrKeyNotFound or the entry", sessionID, refreshErr)
 	}
-	if err == nil && entryGone {
-		t.Fatalf("the confirmation left an orphan consumer for %s: the session entry is gone but the consumer exists; want no consumer when the entry is gone", sessionID)
+	_, infoErr := rig.consumers.Info(ctx, sessionID)
+	if infoErr != nil && !errors.Is(infoErr, bus.ErrSessionConsumerNotFound) {
+		t.Fatalf("read the consumer of %s: %v; want bus.ErrSessionConsumerNotFound or the consumer", sessionID, infoErr)
+	}
+	entryGone := errors.Is(refreshErr, natsgo.ErrKeyNotFound)
+	consumerExists := infoErr == nil
+	if consumerExists && entryGone {
+		t.Fatalf("the confirmation left an orphan consumer for %s: the authoritative session read returned nats.ErrKeyNotFound but the consumer exists; want no consumer when the entry is gone", sessionID)
 	}
 }
 
