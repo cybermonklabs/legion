@@ -234,7 +234,7 @@ func TestClusteredNatsHubSizingDefaults(t *testing.T) {
 const infra546StreamMaxBytes = 44023414784
 
 // tableStoreGiB is the file store the topology table needs, in whole GiB, where ENVOY_NOTIFICATIONS
-// counts at its declared limit: ⌈2,291.59 GiB⌉ (TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit).
+// counts at its declared limit: ⌈2,291.28 GiB⌉ (TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit).
 const tableStoreGiB = 2292
 
 // sizedCPU is the natsCpu at which Autopilot runs the memory a hub with streamMaxBytes needs, at
@@ -298,7 +298,7 @@ func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 	t.Parallel()
 	const (
 		notifications = 109_947_387_904
-		declared      = 1_992_387_705_344
+		declared      = 1_992_079_424_000
 		fanout        = 157_049_421_824
 		mailboxes     = 1_048_576
 		control       = 618_659_840
@@ -364,7 +364,7 @@ func TestClusteredNatsHubStoreHoldsTheSumOfEveryDeclaredLimit(t *testing.T) {
 			var input *core.InputError
 			require.ErrorAs(t, err, &input, "maxFileStoreGb %d, a GiB below the need", store)
 			require.Equal(t, "maxFileStoreGb", input.Input)
-			require.ErrorContains(t, err, fmt.Sprintf("maxFileStoreGb %d is below the 2291.6 GiB the topology table needs", store))
+			require.ErrorContains(t, err, fmt.Sprintf("maxFileStoreGb %d is below the 2291.3 GiB the topology table needs", store))
 			continue
 		}
 		require.NoError(t, err, "maxFileStoreGb %d, at the need", store)

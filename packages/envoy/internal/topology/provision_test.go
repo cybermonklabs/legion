@@ -21,13 +21,13 @@ import (
 
 var streamID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-func fanoutBucketRow(bucket string, ttl time.Duration, partitions int) topology.Store {
+func presenceRow(partitions int) topology.Store {
 	return topology.Store{
 		Bucket: &nats.KeyValueConfig{
-			Bucket: bucket, History: 1, TTL: ttl, MaxBytes: 64 << 20,
+			Bucket: topology.PresenceBucket, History: 1, MaxBytes: 64 << 20,
 			Storage: nats.FileStorage, Replicas: topology.Replicas,
 		},
-		Consumers: topology.FanoutReaders(bucket, partitions),
+		Consumers: topology.FanoutReaders(topology.PresenceBucket, partitions),
 		Owner:     "INFRA-8633",
 	}
 }
@@ -59,7 +59,7 @@ func TestApplyProvisionsEachStoreOnAHubOfThree(t *testing.T) {
 }
 
 func applyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders(t *testing.T, h *hub) {
-	row := fanoutBucketRow(topology.PresenceBucket, 0, 2)
+	row := presenceRow(2)
 	made := row.Config()
 	made.Metadata = nil
 	h.cluster.CreateStream(t, made)
@@ -117,22 +117,22 @@ func applyAdoptsAPresenceBucketThatHoldsNoStreamIDAndThenMakesItsReaders(t *test
 }
 
 func applyMakesEachIdentifiedStoreWithAFreshStreamID(t *testing.T, h *hub) {
-	presence := fanoutBucketRow(topology.PresenceBucket, 0, 1)
-	positions := fanoutBucketRow(topology.PositionsBucket, 72*time.Hour, 1)
+	presence := presenceRow(1)
+	notifications := rowNamed(t, topology.Stream)
 	measure := rowNamed(t, topology.MeasureStream)
-	stores := []topology.Store{presence, positions, measure}
+	stores := []topology.Store{presence, notifications, measure}
 	h.applied(t, stores)
 	ids := map[string]string{}
 	for _, store := range stores {
 		ids[store.Name()] = h.streamInfo(t, store.Name()).Config.Metadata[topology.StreamIDMetadataKey]
 	}
-	for _, store := range []topology.Store{presence, positions} {
+	for _, store := range []topology.Store{presence, notifications} {
 		if !streamID.MatchString(ids[store.Name()]) {
 			t.Errorf("%s was made with %s %q, want a fresh 32-hex identity", store.Name(), topology.StreamIDMetadataKey, ids[store.Name()])
 		}
 	}
-	if ids[presence.Name()] == ids[positions.Name()] {
-		t.Errorf("both buckets were made with the identity %s, want one of their own each", ids[presence.Name()])
+	if ids[presence.Name()] == ids[notifications.Name()] {
+		t.Errorf("both stores were made with the identity %s, want one of their own each", ids[presence.Name()])
 	}
 	if id := ids[measure.Name()]; id != "" {
 		t.Errorf("%s, which carries no identity, was made with %s %q", measure.Name(), topology.StreamIDMetadataKey, id)

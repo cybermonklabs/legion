@@ -111,7 +111,7 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		{"maxFileStoreGb a GiB below the topology table's need", func(a *A) {
 			a.DiskSizeGb, a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB+1), pulumi.IntRef(tableStoreGiB-1)
 		},
-			"maxFileStoreGb", []string{"maxFileStoreGb 2291 is below the 2291.6 GiB the topology table needs", "set it to at least 2292"}},
+			"maxFileStoreGb", []string{"maxFileStoreGb 2291 is below the 2291.3 GiB the topology table needs", "set it to at least 2292"}},
 		{"maxFileStoreGb at the need above the default disk", func(a *A) { a.MaxFileStoreGb = pulumi.IntRef(tableStoreGiB) }, "maxFileStoreGb",
 			[]string{"maxFileStoreGb 2292 must be below diskSizeGb 10"}},
 		{"maxFileStoreGb above diskSizeGb", func(a *A) {
@@ -126,7 +126,7 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		}, "maxFileStoreGb",
 			[]string{"maxFileStoreGb 2292 must be below diskSizeGb 2292"}},
 		{"maxFileStoreGb below the need with streamMaxBytes", func(a *A) { limit(a).MaxFileStoreGb = pulumi.IntRef(tableStoreGiB - 1) }, "maxFileStoreGb",
-			[]string{"maxFileStoreGb 2291 is below the 2291.6 GiB the topology table needs", "leave it unset for 2292"}},
+			[]string{"maxFileStoreGb 2291 is below the 2291.3 GiB the topology table needs", "leave it unset for 2292"}},
 		{"diskSizeGb at the store streamMaxBytes needs", func(a *A) { limit(a).DiskSizeGb = pulumi.IntRef(tableStoreGiB) }, "diskSizeGb",
 			[]string{"diskSizeGb 2292 must be above maxFileStoreGb 2292, its default for streamMaxBytes 44023414784"}},
 		{"natsMemory 64Gi below F", func(a *A) { limit(a).NatsCpu, a.NatsMemory = str(sizedCPU), str("64Gi") }, "natsMemory",

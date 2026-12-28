@@ -1117,6 +1117,7 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 		measure = topology.MeasureStream
 		events  = topology.CIEventsStream
 		durable = topology.ClickHouseCIDurable
+		private = "KV_" + topology.PrivateProjectsBucket
 	)
 	var cases []hubRow
 	for _, row := range []struct {
@@ -1155,6 +1156,17 @@ func TestApplyUpdatesTowardTheDeclaredValues(t *testing.T) {
 			h.cluster.CreateStream(t, made)
 			return 0
 		}, []changeKey{{measure, "", "subjects"}}},
+		{"a standing bucket that allows roll-ups, with its keys", func(t *testing.T) topology.Store { return rowNamed(t, private) }, false, func(t *testing.T, h *hub) uint64 {
+			made := rowNamed(t, private).Config()
+			made.AllowRollup = true
+			h.cluster.CreateStream(t, made)
+			for _, key := range []string{"ONE", "TWO", "synced"} {
+				if _, err := h.admin.Publish("$KV."+topology.PrivateProjectsBucket+"."+key, []byte("private")); err != nil {
+					t.Fatalf("put %s: %v", key, err)
+				}
+			}
+			return 3
+		}, []changeKey{{private, "", "allow_rollup_hdrs"}}},
 		{"an existing durable's ack wait", eventsRow, true, func(t *testing.T, h *hub) uint64 {
 			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = 2 * time.Minute })
 			return 0

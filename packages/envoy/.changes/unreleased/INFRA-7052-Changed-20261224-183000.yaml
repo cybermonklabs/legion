@@ -12,7 +12,7 @@ body: |-
   same rule: its need plus 2,271 MiB, over 0.7. Without `streamMaxBytes` it stays at 80%. At
   today's table and INFRA-546's `streamMaxBytes` the floor is 84.71 GiB, above the 32 GiB servers,
   so `natsMemory` 5Gi is refused and the default is 85Gi, which Autopilot runs only with `natsCpu`
-  of at least `13006m`; the store need is 2,291.59 GiB.
+  of at least `13006m`; the store need is 2,291.28 GiB.
 time: 2026-12-24T18:30:00Z
 custom:
   Issue: INFRA-7052

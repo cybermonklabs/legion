@@ -249,7 +249,7 @@ func TestEveryBucketRowNamesItsOwnerWriterRuleTTLsAndLimit(t *testing.T) {
 		"legion_tasks":                   {"INFRA-7052", 0, 64 * mib, false},
 		topology.InterestBucket:          {"INFRA-7053", 0, 90 * mib, true},
 		topology.SessionBucket:           {"INFRA-7053", bus.SessionBucketMaxAge, 45 * mib, true},
-		topology.KnownSessionBucket:      {"INFRA-7053", bus.KnownSessionBucketMaxAge, 584 * mib, true},
+		topology.KnownSessionBucket:      {"INFRA-7053", bus.KnownSessionBucketMaxAge, 290 * mib, true},
 		topology.RoleClaimBucket:         {"INFRA-7051", 0, 118 * mib, true},
 		topology.CIStateBucket:           {"INFRA-7056", bus.CIStateBucketMaxAge, 22_723 * mib, true},
 		topology.CIEvidenceBucket:        {"INFRA-8376", 192 * time.Hour, 198_676 * mib, true},
@@ -317,7 +317,6 @@ func TestTheTableNamesTheStoresItsProgramsOpen(t *testing.T) {
 		{topology.LastSeenBucket, bus.LastSeenBucket},
 		{topology.SessionConsumersBucket, consumernames.SessionBucket},
 		{topology.PresenceBucket, native.PresenceBucket},
-		{topology.PositionsBucket, native.PositionsBucket},
 		{topology.StreamIDMetadataKey, bus.StreamIDMetadataKey},
 	} {
 		if pair.table != pair.program {
@@ -862,23 +861,18 @@ func TestFanoutReadersArePullDurablesOfEveryPartition(t *testing.T) {
 			t.Errorf("reader %s names no owner or source", c.Durable)
 		}
 	}
-	if got := topology.FanoutReaders(topology.PositionsBucket, 1); len(got) != 1 || got[0].Config.FilterSubject != "$KV.envoy_session_positions.>" {
-		t.Fatalf("the positions' readers are %+v", got)
-	}
 }
 
-func TestOnlyTheReadersBucketsAndTheNotificationStreamCarryAStreamID(t *testing.T) {
+func TestOnlyThePresenceBucketAndTheNotificationStreamCarryAStreamID(t *testing.T) {
 	t.Parallel()
 	var carrying []string
-	stores := append(topology.Declared(),
-		topology.Store{Bucket: &nats.KeyValueConfig{Bucket: topology.PresenceBucket}},
-		topology.Store{Bucket: &nats.KeyValueConfig{Bucket: topology.PositionsBucket}})
+	stores := append(topology.Declared(), topology.Store{Bucket: &nats.KeyValueConfig{Bucket: topology.PresenceBucket}})
 	for _, store := range stores {
 		if store.CarriesStreamID() {
 			carrying = append(carrying, store.Name())
 		}
 	}
-	if want := []string{topology.Stream, "KV_" + topology.PresenceBucket, "KV_" + topology.PositionsBucket}; !slices.Equal(carrying, want) {
+	if want := []string{topology.Stream, "KV_" + topology.PresenceBucket}; !slices.Equal(carrying, want) {
 		t.Fatalf("the stores that carry a stream id are %v, want %v", carrying, want)
 	}
 }

@@ -97,8 +97,6 @@ const (
 	SessionConsumersBucket = "envoy_session_consumers"
 	// PresenceBucket holds each session's presence (listenerwire/native.PresenceBucket).
 	PresenceBucket = "envoy_presence"
-	// PositionsBucket holds each session's positions (listenerwire/native.PositionsBucket).
-	PositionsBucket = "envoy_session_positions"
 	// FanoutStateBucket holds fan-out's partition state.
 	FanoutStateBucket = "envoy_fanout"
 )
@@ -436,10 +434,10 @@ func (s Store) OwedBy() []string {
 }
 
 // CarriesStreamID reports whether the row's store carries its identity in StreamIDMetadataKey,
-// which a reader records positions against: Stream, PresenceBucket's and PositionsBucket's.
+// which a reader records positions against: Stream and PresenceBucket's.
 func (s Store) CarriesStreamID() bool {
 	switch s.Name() {
-	case Stream, "KV_" + PresenceBucket, "KV_" + PositionsBucket:
+	case Stream, "KV_" + PresenceBucket:
 		return true
 	}
 	return false

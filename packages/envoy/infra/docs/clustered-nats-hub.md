@@ -705,7 +705,7 @@ hold counts at the limit those terms give (`topology.Store.StatedLimit`: their b
 `ENVOY_MAILBOXES` at 1,048,576 B; and P_src_max and a raising hold's W count at 15,931,738,800 B,
 8 × 21,690 heads × 91,815 B (4,608 B of each the `Nats-Stream-Source` header), while the table
 holds no `KV_envoy_context_records` row. N is then a lower bound, and a hub that holds it has not
-shown that it fits. At today's table N is 2,291.59 GiB.
+shown that it fits. At today's table N is 2,291.28 GiB.
 
 - An explicit `maxFileStoreGb` below N is refused, with or without `streamMaxBytes`; nothing above
   N is refused.

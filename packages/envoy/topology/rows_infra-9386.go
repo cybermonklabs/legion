@@ -60,6 +60,7 @@ func rowsINFRA9386() []Store {
 				Storage:  nats.FileStorage,
 				Replicas: Replicas,
 			},
+			NoRollup:  true,
 			Owner:     "INFRA-9386",
 			Writer:    "Dispatch's private-projects writer (" + privateProjectsWriter + ")",
 			WriteRule: "one key per private project, its value \"private\", deleted once the project is not private with its delete marker kept, and the key synced, the time of the writer's last pass that changed the bucket",
