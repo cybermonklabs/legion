@@ -601,7 +601,7 @@ git init -q -b main "$pp/a"
 git -C "$pp/a" config user.name "pin fixture"
 git -C "$pp/a" config user.email "pin-fixture@example.com"
 git -C "$pp/a" commit -q --allow-empty -m "before the release"
-old_pin=4e54d8a5079f3d14d0cf0dcbce176686c1516e2f
+old_pin=$(git -C "$pp/a" rev-parse HEAD)
 rollout_pin=edb69e0d7588ec037847182e74a04a343a0664c9
 explicit_pin=8d2eb38266121b187acf5710b430b5fb2e18a838
 floor_pin=0fde2dcff6e4eb08a172d6fe7309151dabe011b1
@@ -614,6 +614,26 @@ write_pin_lock() {
   body=$(printf 'commit %s\n' "$@"; printf 'file %064d example.com/module/@v/v1.0.0.mod\n' 0)
   digest=$(printf '%s\n' "$body" | sha256sum)
   printf 'digest %s\n%s\n' "${digest%% *}" "$body" > "$path"
+}
+# Keep the digest and release set valid so only the file records decide each case.
+invalid_files=(no-files short-hash bad-path traversal duplicate unknown-record)
+write_bad_files() {
+  local prefix=$1 defect row digest
+  shift
+  for defect in "${invalid_files[@]}"; do
+    printf 'commit %s\n' "$@" > "$pp/body"
+    printf -v row 'file %064d example.com/module/@v/v1.0.0.mod' 0
+    case $defect in
+      no-files) ;;
+      short-hash) echo 'file abcd example.com/module/@v/v1.0.0.mod' ;;
+      bad-path) echo "${row/@v/missing}" ;;
+      traversal) echo "${row/module/..}" ;;
+      duplicate) printf '%s\n' "$row" "$row" ;;
+      unknown-record) printf '%s\n' "$row" 'unknown' ;;
+    esac >> "$pp/body"
+    digest=$(sha256sum "$pp/body")
+    { printf 'digest %s\n' "${digest%% *}"; cat "$pp/body"; } > "$prefix$defect.lock"
+  done
 }
 sorted_pin_set() { printf '%s\n' "$1" "$explicit_pin" "$rollout_pin" | LC_ALL=C sort; }
 printf '# the pins\nPREVIOUS_RELEASE_COMMIT=%s\nFIRST_ROLLOUT_COMMIT=%s\nFIRST_ROLLOUT_TAG=legion-envoy-v1.0.0\nFLOOR_COMMIT=%s\n\n' \
@@ -691,6 +711,12 @@ case $1 in
         fi
       fi
     done
+    ;;
+  merge-base)
+    if [ "${PIN_ANCESTRY_FAIL:-}" = 1 ] && [ "${2:-}" = --is-ancestor ]; then
+      echo ancestry-error-marker >&2
+      exit 128
+    fi
     ;;
   cat-file)
     if [ "${3:-}" = "${PIN_SOURCE_READ:-}:packages/envoy/scripts/dispatch-build-pins.txt" ]; then
@@ -830,9 +856,18 @@ done
 write_pin_lock "$pp/wrong-set.lock" "$release" "$rollout_pin"
 write_pin_lock "$pp/wrong-order.lock" "${release_commits[2]}" "${release_commits[1]}" "${release_commits[0]}"
 sed 's|example.com/module/|example.com/other/|' "$pin_lock" > "$pp/broken-digest.lock"
-for bad_lock in wrong-set wrong-order broken-digest; do
-  rule='commit lines'
-  [ "$bad_lock" != broken-digest ] || rule='digest line'
+write_bad_files "$pp/" "${release_commits[@]}"
+for bad_lock in "${invalid_files[@]}"; do
+  pin_commit legion-envoy-v9.9.9 "$pp/$bad_lock.lock"
+  check "pin-commit: refuses $bad_lock even with a valid digest" \
+    "$(is "$rc|$(contains "$out" 'file lines')|$left" '1|true|0')"
+done
+for bad_lock in wrong-set wrong-order broken-digest "${invalid_files[@]}"; do
+  case $bad_lock in
+    wrong-*) rule='commit lines' ;;
+    broken-digest) rule='digest line' ;;
+    *) rule='file lines' ;;
+  esac
   deploy_run "$pp/a" GITHUB_SHA="$release" -- push-pin legion-envoy-v9.9.9 "$pp/$bad_lock.lock"
   check "push-pin: $bad_lock is refused over its $rule before any push" \
     "$(is "$rc|$(contains "$out" "^::error::release-push.sh push-pin: .*$rule")|$seen|$left|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)" "1|true||0|$pin_head")"
@@ -936,7 +971,7 @@ for later_tag in legion-envoy-v9.9.10 legion-envoy-v9.9.25; do
   check "$later_tag: the guard still runs, and a rerun that pushes nothing writes no key" \
     "$([ -n "$guard_calls" ] && is "$git_keys" '' || echo false)"
 done
-for failure in lookup empty peeled-only fetch source malformed head; do
+for failure in lookup empty peeled-only fetch source malformed head ancestry; do
   case $failure in
     lookup) proof_failure=(PIN_LOOKUP_MODE=fail) ;;
     empty) proof_failure=(PIN_LOOKUP_MODE=empty) ;;
@@ -947,6 +982,7 @@ for failure in lookup empty peeled-only fetch source malformed head; do
     source) proof_failure=(PIN_SOURCE_READ="$after" PIN_SOURCE_MODE=fail) ;;
     malformed) proof_failure=(PIN_SOURCE_READ="$after" PIN_SOURCE_MODE=malformed) ;;
     head) proof_failure=(PIN_SOURCE_READ="$after_pin" PIN_SOURCE_MODE=fail) ;;
+    ancestry) proof_failure=(PIN_ANCESTRY_FAIL=1) ;;
   esac
   pin_clone=$tagless push_pin legion-envoy-v9.9.9 "${proof_failure[@]}"
   check "unreadable proof of a later pin ($failure): an older rerun refuses, pushes nothing and leaves the branch" \
@@ -968,7 +1004,8 @@ check "a forged head pinning a later commit: replaced by the release's pin-commi
   "$(is "$rc|$(contains "$out" '::notice::')|$(git -C "$pp/origin.git" rev-parse refs/heads/release-pin)|$(contains "$seen" '^600 key$')" "0|false|$pin_head|true")"
 write_pin_lock "$pp/later-wrong-set.lock" "$after" "$rollout_pin"
 sed 's|example.com/module/|example.com/other/|' "$pp/later.lock" > "$pp/later-broken-digest.lock"
-for bad_lock in wrong-set broken-digest; do
+write_bad_files "$pp/later-" "${later_commits[@]}"
+for bad_lock in wrong-set broken-digest "${invalid_files[@]}"; do
   bad_blob=$(git -C "$pp/origin.git" hash-object -w -- "$pp/later-$bad_lock.lock")
   GIT_INDEX_FILE="$pp/forged-index" git -C "$pp/origin.git" read-tree "$after_pin"
   GIT_INDEX_FILE="$pp/forged-index" git -C "$pp/origin.git" update-index --cacheinfo "100755,$bad_blob,$lock_path"
@@ -991,6 +1028,10 @@ git -C "$pp/origin.git" update-ref -d refs/heads/release-pin
 push_pin legion-envoy-v9.9.9
 check "main pins a later release and the branch is gone: exits 0 with a ::notice::, recreating no branch" \
   "$(is "$rc|$(contains "$out" "^::notice::main already pins $after, ")|$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin || echo none)" "0|true|none")"
+push_pin legion-envoy-v9.9.9 PIN_ANCESTRY_FAIL=1
+check "an error checking main's ancestry refuses without writing a key or recreating the pin" \
+  "$([ "$rc" != 0 ] && [[ $out != *ancestry-error-marker* ]] && is "$seen|$left|$git_keys|$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin || echo none)" '|0||none' || echo false)"
+git -C "$pp/origin.git" update-ref -d refs/heads/release-pin
 push_pin legion-envoy-v9.9.9 PIN_SOURCE_READ="$after_pin" PIN_SOURCE_MODE=fail
 check "main's pins file cannot be read and the branch is gone: refuses, recreating no branch" \
   "$([ "$rc" != 0 ] && is "$seen|$left|$(git -C "$pp/origin.git" rev-parse -q --verify refs/heads/release-pin || echo none)" "|0|none" || echo false)"

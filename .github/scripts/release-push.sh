@@ -512,11 +512,42 @@ pin_lock_commits() {
   printf '%s\n' "${commits[@]}" | LC_ALL=C sort -u
 }
 
+# A failed history read must leave the branch alone. Only status 1 proves non-ancestry.
+pin_includes_release() {
+  local status=0
+  git merge-base --is-ancestor "$GITHUB_SHA" "$1" 2> /dev/null || status=$?
+  [ "$status" -le 1 ] || fail_error "checking ancestry of $1 failed, so $pin_branch stays as it is"
+  return "$status"
+}
+
+# A held pin supplies its own lock. Check the file records even if the digest matches.
+# Report bad data on stdout so a failed Git or awk process still stops the push.
+pin_lock_problem() {
+  LC_ALL=C awk -v digest="$1" -v expected="$2" '
+    BEGIN { count = split(expected, commits, "\n") }
+    NR == 1 { header = $0; next }
+    $1 == "commit" {
+      if (files || $0 != commits[++seen]) bad_commits = 1
+      next
+    }
+    {
+      if ($0 !~ /^file [0-9a-f]+ ([a-z0-9.!_~-]+\/)+@v\/v[0-9][a-z0-9.!_~+-]*\.(mod|zip)$/ ||
+          length($2) != 64 || $3 ~ /(^|\/)\.\.?\/|\/\// || $3 <= previous) bad_files = 1
+      previous = $3
+      files++
+    }
+    END {
+      if (header != "digest " digest) print "the digest line does not match the rest of the lock"
+      else if (!count || bad_commits || seen != count) print "the commit lines do not match the ordered release set"
+      else if (!files || bad_files) print "the file lines must give a SHA-256 and a unique module path in sorted order"
+    }'
+}
+
 # pin_commit_for <tag> <lock blob> [<run commit> [<checking held pin>]]: write the commit that moves
 # PREVIOUS_RELEASE_COMMIT of $pins_file to the release commit <tag> names and puts <lock blob> at
 # $pin_lock_file, on that commit, with git's plumbing alone (no checkout, index or work tree of the
 # clone is written), and set pin_commit to it. The lock is refused unless its digest line holds
-# and its commit lines are pin_lock_commits of the release commit. Its author is
+# and its ordered commit and file records describe a module proxy for this release. Its author is
 # github-actions[bot], both its dates are the release commit's, it is never signed, and its
 # message names the release, so one release and lock have one pin commit wherever it is written:
 # push-pin pushes it and pin-commit prints it. With <run commit>, a tag on another commit is
@@ -524,7 +555,7 @@ pin_lock_commits() {
 # release's file pins) and pin_message. For a held pin only, return 2 for a bad lock so the caller
 # can distinguish a forged pin from a read failure, which must leave the branch alone.
 pin_commit_for() {
-  local tag=$1 lock_blob=$2 run_commit=${3:-} checking_held_pin=${4:-false} listed pins_mode lock_mode digest expected blob scratch tree date header actual
+  local tag=$1 lock_blob=$2 run_commit=${3:-} checking_held_pin=${4:-false} listed pins_mode lock_mode digest expected blob scratch tree date problem
   release_commit=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") ||
     fail_error "this clone has no tag $(quote_all "$tag")"
   [ -z "$run_commit" ] || [ "$release_commit" = "$run_commit" ] ||
@@ -543,17 +574,12 @@ pin_commit_for() {
   lock_mode=${listed%% *}
   digest=$(git cat-file blob "$lock_blob" | tail -n +2 | sha256sum) ||
     fail_error "reading the module lock blob failed"
-  header=$(git cat-file blob "$lock_blob" | sed -n '1p') || fail_error "reading the module lock header failed"
   expected=$(pin_lock_commits "$release_commit" | sed 's/^/commit /') || fail_error "reading the release commit set failed"
-  actual=$(git cat-file blob "$lock_blob" | sed -nE '/^[[:space:]]*commit([[:space:]]|$)/p') ||
-    fail_error "reading the module lock commit lines failed"
-  if [ "$header" != "digest ${digest%% *}" ]; then
+  problem=$(git cat-file blob "$lock_blob" | pin_lock_problem "${digest%% *}" "$expected") ||
+    fail_error "reading the module lock records failed"
+  if [ -n "$problem" ]; then
     [ "$checking_held_pin" = true ] && return 2
-    fail_error "$pin_lock_file: the digest line does not match the rest of the lock"
-  fi
-  if [ -z "$expected" ] || [ "$actual" != "$expected" ]; then
-    [ "$checking_held_pin" = true ] && return 2
-    fail_error "$pin_lock_file: the commit lines do not match the ordered release set at $release_commit"
+    fail_error "$pin_lock_file: $problem"
   fi
   pin_message="ci(dispatch): the two-build tests' previous release is $tag"
   blob=$(git cat-file blob "$release_commit:$pins_file" | sed "s/^PREVIOUS_RELEASE_COMMIT=.*/PREVIOUS_RELEASE_COMMIT=$release_commit/" |
@@ -937,7 +963,7 @@ case "$command" in
         fail_error "fetching main's head $main_head failed"
       main_pin=$(git cat-file blob "$main_head:$pins_file" 2> /dev/null | sed -n 's/^PREVIOUS_RELEASE_COMMIT=//p') ||
         fail_error "reading $pins_file at main's head $main_head failed"
-      if is_commit_sha "$main_pin" && git merge-base --is-ancestor "$GITHUB_SHA" "$main_pin" 2> /dev/null; then
+      if is_commit_sha "$main_pin" && pin_includes_release "$main_pin"; then
         echo "::notice::main already pins $main_pin, which holds this release's $GITHUB_SHA, so $pin_branch is left as it is"
         exit 0
       fi
@@ -955,7 +981,7 @@ case "$command" in
           fail_error "reading $pins_file at $pin_branch's head $branch_head failed"
       fi
       if is_commit_sha "$held" && [ "$held" != "$GITHUB_SHA" ] &&
-        git merge-base --is-ancestor "$GITHUB_SHA" "$held" 2> /dev/null && genuine_pin "$branch_head" "$held"; then
+        pin_includes_release "$held" && genuine_pin "$branch_head" "$held"; then
         echo "::notice::$pin_branch already pins $held, a later release than this release's $GITHUB_SHA, so it stays at $branch_head"
         exit 0
       fi

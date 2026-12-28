@@ -26,7 +26,8 @@ commit_file() {
   git -C "$source" rev-parse HEAD
 }
 printf 'moving 0\n' > "$source/moving/file"
-printf 'PREVIOUS_RELEASE_COMMIT=%040d\n' 1 > "$source/$pins"
+git -C "$source" commit -q --allow-empty -m 'previously pinned release'
+printf 'PREVIOUS_RELEASE_COMMIT=%s\n' "$(git -C "$source" rev-parse HEAD)" > "$source/$pins"
 cat > "$source/MODULE.bazel" <<'MODULE'
 dispatch_release_sources.release(
     name = "previous",
@@ -47,10 +48,11 @@ git -C "$origin" config uploadpack.allowAnySHA1InWant true
 git -C "$origin" config pack.window 0
 
 pin_of() {
-  local target digest
+  local target digest body
   target=$(git -C "$source" rev-parse "$1^{commit}")
-  digest=$(printf 'commit %s\n' "$target" | sha256sum)
-  printf 'digest %s\ncommit %s\n' "${digest%% *}" "$target" > "$work/$target.lock"
+  body=$(printf 'commit %s\nfile %064d example.com/module/@v/v1.0.0.mod\n' "$target" 0)
+  digest=$(printf '%s\n' "$body" | sha256sum)
+  printf 'digest %s\n%s\n' "${digest%% *}" "$body" > "$work/$target.lock"
   (cd "$source" && env -u DEPLOY_KEY -u GITHUB_SHA "$script_dir/release-push.sh" pin-commit "$1" "$work/$target.lock")
 }
 older_pin=$(pin_of legion-envoy-v9.9.1)

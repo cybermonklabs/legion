@@ -217,7 +217,7 @@ def _check_lock(mctx, regenerate):
     if result.return_code != 0:
         fail("%s%s%s" % (result.stdout, result.stderr, regenerate))
 
-def release_sources(releases, pins, checked_in, locked):
+def release_sources(releases, pins, checked_in, locked, building_archives):
     """Each release's repository attributes, and the release commits the lock must cover.
 
     The lock covers the checked-in commits, so a TWO_BUILDS_PREVIOUS override needs no new lock:
@@ -228,6 +228,7 @@ def release_sources(releases, pins, checked_in, locked):
       pins: the pins the build uses, with TWO_BUILDS_PREVIOUS in place of the previous release.
       checked_in: the pins as dispatch-build-pins.txt holds them.
       locked: the commits the lock covers.
+      building_archives: the archive publisher packs each source repository's own goproxy/.
 
     Returns:
       A list of structs of name, commit, include_pi_shared and locked, and the sorted commits
@@ -242,21 +243,22 @@ def release_sources(releases, pins, checked_in, locked):
             name = release.name,
             commit = commit,
             include_pi_shared = release.include_pi_shared,
-            locked = commit in locked,
+            locked = not building_archives and commit in locked,
         ))
     return sources, sorted(covered.keys())
 
 def _release_inputs(ctx):
     pins = read_dispatch_pins(ctx, Label("//packages/envoy/scripts:dispatch-build-pins.txt"))
     platform = None
-    if pins["FLOOR_COMMIT"] == DISPATCH_CI_ARCHIVE_FLOOR and ctx.os.name == "linux" and ctx.getenv("LEGION_BUILD_DISPATCH_CI_INPUTS", "") != "1":
+    building_archives = ctx.getenv("LEGION_BUILD_DISPATCH_CI_INPUTS", "") == "1"
+    if not building_archives and pins["FLOOR_COMMIT"] == DISPATCH_CI_ARCHIVE_FLOOR and ctx.os.name == "linux":
         platform = {
             "aarch64": "linux-arm64",
             "amd64": "linux-amd64",
             "arm64": "linux-arm64",
             "x86_64": "linux-amd64",
         }.get(ctx.os.arch)
-    return pins, platform
+    return pins, platform, building_archives
 
 def _release_commit(release, pins):
     if bool(release.pin) == bool(release.commit):
@@ -271,7 +273,7 @@ def _matching_archive(release, commit, platform):
     return None
 
 def _release_recipes_impl(rctx):
-    pins, platform = _release_inputs(rctx)
+    pins, platform, _ = _release_inputs(rctx)
     uses_source = {}
     for entry in rctx.attr.releases:
         release = struct(**json.decode(entry))
@@ -286,12 +288,12 @@ _release_recipes = repository_rule(
 )
 
 def _dispatch_release_sources_impl(mctx):
-    pins, platform = _release_inputs(mctx)
+    pins, platform, building_archives = _release_inputs(mctx)
     pins_file = Label("//packages/envoy/scripts:dispatch-build-pins.txt")
     checked_in = parse_pins(mctx.read(pins_file), str(pins_file))
     locked, files = _read_lock(mctx)
     releases = [release for module in mctx.modules if module.is_root for release in module.tags.release]
-    sources, covered = release_sources(releases, pins, checked_in, locked)
+    sources, covered = release_sources(releases, pins, checked_in, locked, building_archives)
     regenerate = "Run bash %s %s and commit the lock." % (_LOCK_SCRIPT, " ".join(covered))
     _check_lock(mctx, regenerate)
     if covered != sorted(locked.keys()):
