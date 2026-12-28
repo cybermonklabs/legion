@@ -38,6 +38,9 @@
 //   - It returns from Give and from Tell at once. While it does not, the role gets nothing more, and hears
 //     no word either.
 //   - It answers a gap that it has shown before with Handled.
+//   - It keeps the last word of each role itself. A Claim for a role that the session holds already brings
+//     no new one.
+//   - It gives End a deadline where its program has to be gone sooner than the session's own bound.
 //   - Once it hears WordLost or WordNotAllowed it shows no more of the role's mail, and answers NotNow for
 //     what it has not shown.
 //   - It names the native path for a role's agent only in a build whose library carries role mail and

@@ -51,6 +51,7 @@ type holder struct {
 	lossBy   time.Time // when the host hears of a loss, whoever holds the role
 	checkOwn bool      // a claim under wider rights may have won
 	checkNow bool      // a heartbeat's read is due
+	saidAt   time.Time // the last answer on who holds the role
 
 	claimDue  bool
 	claimAt   time.Time
@@ -197,7 +198,7 @@ func (h *holder) step() (next time.Time) {
 		for _, c := range h.calls() {
 			sooner(h.due(c))
 		}
-		if h.asking == nil && h.claimDue && h.wanted {
+		if h.asking == nil && h.claimDue && h.wanted && !h.ending {
 			sooner(h.claimAt)
 		}
 		if h.asking == nil && h.releasing != 0 {
@@ -527,7 +528,10 @@ func (h *holder) tell(w Word) {
 // The host asks for the role.
 func (h *holder) claimed(byForce bool) {
 	now := h.now()
-	h.wanted, h.told, h.pends = true, "", 0
+	h.wanted, h.pends = true, 0
+	if h.told != WordHeld {
+		h.told = ""
+	}
 	if h.releasing != 0 && (h.asking == nil || h.asking.verb != native.RoleCallVerbRelease) {
 		h.releasing = 0
 		if h.held && !h.leaseless {
@@ -576,6 +580,8 @@ func (h *holder) beat() {
 	case !h.online:
 	case h.asking != nil && h.asking.verb != native.RoleCallVerbRelease:
 		// Its answer says the same.
+	case !h.saidAt.IsZero() && now.Sub(h.saidAt) < h.s.times.Repeat:
+		// A call that went again was answered just now.
 	case h.held && !h.leaseless && h.wanted && !h.rightsAt.IsZero() && now.Before(h.rightsAt.Add(h.s.times.ClaimLate)):
 		h.claimSoon(now, atHeartbeat)
 	case h.held || !h.claimSent.IsZero() && now.Before(h.claimSent.Add(h.s.times.ClaimLate)):
@@ -629,6 +635,10 @@ func (h *holder) connected(l *link, changed bool) {
 // finish is the session's orderly end: what the host has is waited for, and nothing is released.
 func (h *holder) finish() {
 	h.ending = true
+	if c := h.asking; c != nil && !h.held && c.verb != native.RoleCallVerbRelease {
+		c.stop()
+		h.asking = nil
+	}
 	h.row.stop()
 	h.stopReading()
 }

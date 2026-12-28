@@ -149,6 +149,99 @@ func TestCase_E1(t *testing.T) {
 	}
 }
 
+// E1 where something is in the way of the goodbye: a call of the host never ends in each run.
+func TestCase_E1_TheGoodbyeKeepsItsShare(t *testing.T) {
+	t.Parallel()
+	for _, run := range []struct {
+		name   string
+		bound  time.Duration // of the host, or 0
+		before func(*rig)
+		// treat is what the service does with a request once the end was asked for.
+		treat  func(r *rig, q request, ends int) *treatment
+		within time.Duration
+	}{
+		{name: "the host gives one second and the first end is lost", bound: time.Second, within: time.Second,
+			treat: func(_ *rig, q request, ends int) *treatment {
+				if ends == 1 {
+					return &treatment{loseRequest: true}
+				}
+				return nil
+			}},
+		{name: "the connection breaks under the first end", within: endBound + endFarewell,
+			treat: func(r *rig, _ request, ends int) *treatment {
+				if ends == 1 {
+					go r.svc.lose(nil)
+					return &treatment{loseRequest: true}
+				}
+				return nil
+			}},
+		{name: "a claim is due while the call is waited for", within: endBound + 2*lag,
+			before: func(r *rig) { r.svc.with(func() { r.svc.grant(reviewer, mySession, "process-0") }) }},
+		{name: "a claim waits out the pause that the service named", within: endBound + 2*lag,
+			before: func(r *rig) {
+				r.svc.treat = func(q request, _ int) *treatment {
+					if q.Verb == native.RoleCallVerbClaim && q.Role == reviewer {
+						return &treatment{answer: unavailable(q.Verb, 4*time.Second)}
+					}
+					return nil
+				}
+			}},
+	} {
+		t.Run(run.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, reviewer, tester)
+				r.host.answers = nil
+				if run.before != nil {
+					run.before(r)
+				}
+				r.svc.store(tester, "one")
+				r.start(t)
+				after(2 * time.Second)
+				if n := len(r.host.open(tester)); n != 1 {
+					t.Fatalf("%d calls of the host are open, want one", n)
+				}
+				ends, before := 0, r.svc.treat
+				r.svc.with(func() {
+					r.svc.treat = func(q request, n int) *treatment {
+						if q.Verb == native.HeartbeatVerb && q.beat.End != "" {
+							ends++
+							if run.treat != nil {
+								return run.treat(r, q, ends)
+							}
+						}
+						if before != nil {
+							return before(q, n)
+						}
+						return nil
+					}
+				})
+
+				ctx := context.Background()
+				if run.bound > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, run.bound)
+					defer cancel()
+				}
+				asked := time.Now()
+				r.End(ctx)
+				pushWithin(t, "the end", time.Since(asked), 0, run.within)
+				after(time.Minute)
+
+				r.svc.with(func() {
+					if r.svc.presence[myProcess] {
+						t.Error("the process still has a presence")
+					}
+				})
+				for _, q := range r.svc.sent(native.RoleCallVerbClaim, reviewer) {
+					if !q.At.Before(asked) {
+						t.Errorf("a claim went %s after the end was asked for", q.At.Sub(asked))
+					}
+				}
+			})
+		})
+	}
+}
+
 func TestCase_E2(t *testing.T) {
 	t.Parallel()
 	for _, how := range []struct {

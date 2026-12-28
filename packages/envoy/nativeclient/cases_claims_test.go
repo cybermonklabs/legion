@@ -820,3 +820,37 @@ func TestCase_K13(t *testing.T) {
 		})
 	}
 }
+
+// A call on who holds the role that was answered just before a heartbeat says all that the heartbeat's
+// own read would.
+func TestAHeartbeatDoesNotAskWhatWasJustAnswered(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		begun := time.Now()
+		r.start(t)
+		beat := begun.Add(nativeclient.DefaultTimes().Heartbeat)
+		after(time.Until(beat.Add(-time.Second)))
+		if err := r.Claim(reviewer, true); err != nil {
+			t.Fatal(err)
+		}
+		after(time.Until(beat.Add(-lag)))
+		before := len(r.svc.sent(native.RoleCallVerbRead, reviewer))
+		if before != 1 {
+			t.Fatalf("%d reads went out for the host's word, want one", before)
+		}
+		after(time.Second)
+		if n := len(r.svc.sent(native.RoleCallVerbRead, reviewer)); n != before {
+			t.Errorf("the heartbeat asked %d times more who holds the role", n-before)
+		}
+		after(nativeclient.DefaultTimes().Heartbeat)
+		if n := len(r.svc.sent(native.RoleCallVerbRead, reviewer)); n != before+1 {
+			t.Errorf("the next heartbeat asked %d times who holds the role, want once", n-before)
+		}
+		if err := r.Claim(reviewer, false); err != nil {
+			t.Fatal(err)
+		}
+		after(time.Second)
+		tenureHeard(t, r, reviewer, nativeclient.WordHeld)
+	})
+}

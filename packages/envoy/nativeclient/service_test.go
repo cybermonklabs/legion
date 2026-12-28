@@ -131,6 +131,8 @@ type pending struct {
 	answer chan []byte
 }
 
+var errClosed = errors.New("the connection is closed")
+
 func (p *pending) Answer(ctx context.Context) ([]byte, error) {
 	select {
 	case raw := <-p.answer:
@@ -138,11 +140,16 @@ func (p *pending) Answer(ctx context.Context) ([]byte, error) {
 	case <-ctx.Done():
 		return nil, nativeclient.ErrNoAnswer
 	case <-p.c.over:
-		return nil, errors.New("the connection is closed")
+		return nil, errClosed
 	}
 }
 
 func (c *connection) Send(subject string, header nats.Header, body []byte) (nativeclient.Pending, error) {
+	select {
+	case <-c.over:
+		return nil, errClosed
+	default:
+	}
 	s := c.s
 	p := &pending{c: c, answer: make(chan []byte, 1)}
 	parts := strings.Split(subject, ".")

@@ -42,6 +42,9 @@ func (l *link) heartbeat(end bool) (Pending, string, error) {
 	}
 	l.s.saidEnd = end
 	pending, err := l.conn.Send(subject, nil, body)
+	if err == nil {
+		l.s.shown = true
+	}
 	return pending, request.RequestID, err
 }
 
@@ -137,29 +140,36 @@ func (s *Session) tick(ctx context.Context) {
 	}
 }
 
-// farewell says that this process ends, again until the service has heard it, for Times.Farewell at the
-// longest. No heartbeat with a presence goes after it.
-func (s *Session) farewell(ctx context.Context) {
-	s.mu.Lock()
-	l := s.link
-	s.mu.Unlock()
-	if l == nil {
-		return
-	}
-	bound, cancel := s.clock.WithTimeout(s.ctx, s.times.Farewell)
+// farewell says that this process ends, again until the service has heard it, for d at the longest. No
+// heartbeat with a presence goes after it. A session that never showed one has nothing to say.
+func (s *Session) farewell(ctx context.Context, d time.Duration) {
+	bound, cancel := s.clock.WithTimeout(ctx, d)
 	defer cancel()
-	for bound.Err() == nil && ctx.Err() == nil {
-		pending, id, err := l.heartbeat(true)
-		if err != nil {
+	defer context.AfterFunc(s.ctx, cancel)()
+	for {
+		s.mu.Lock()
+		l, shown := s.link, s.shown
+		s.mu.Unlock()
+		if !shown {
 			return
 		}
-		try, stop := s.clock.WithTimeout(bound, time.Second)
-		answer, again := beaten(try, pending, id)
-		if !again && (answer.Refusal != nil || answer.Presence == native.HeartbeatPresenceEnded) {
-			stop()
-			return
+		try, stop := s.clock.WithTimeout(bound, min(time.Second, d/4))
+		heard := l != nil && l.farewell(try)
+		if !heard {
+			<-try.Done()
 		}
-		<-try.Done()
 		stop()
+		if heard || bound.Err() != nil {
+			return
+		}
 	}
+}
+
+func (l *link) farewell(ctx context.Context) (heard bool) {
+	pending, id, err := l.heartbeat(true)
+	if err != nil {
+		return false
+	}
+	answer, again := beaten(ctx, pending, id)
+	return !again && (answer.Refusal != nil || answer.Presence == native.HeartbeatPresenceEnded)
 }

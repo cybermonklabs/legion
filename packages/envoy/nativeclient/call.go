@@ -187,7 +187,7 @@ func resultOf(raw []byte) string {
 
 // decided reacts to the answer of a call that asks or changes who holds the role.
 func (h *holder) decided(c *call, v verdict) {
-	h.asking = nil
+	h.asking, h.saidAt = nil, h.now()
 	// The host has asked for the role from anybody since, so the holder is read again for that claim.
 	if h.force && c.why != beforeForce && v.do != hold && v.do != forbid {
 		return
@@ -244,7 +244,7 @@ func (h *holder) newAsk(why purpose) *call {
 			return v, err
 		}
 		c.react = func(v verdict) {
-			h.asking = nil
+			h.asking, h.saidAt = nil, h.now()
 			if v.do == nothing {
 				h.seen, h.seenRead = seen, true
 				return

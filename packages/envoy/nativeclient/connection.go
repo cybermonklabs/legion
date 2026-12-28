@@ -3,8 +3,11 @@ package nativeclient
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // ErrNoAnswer is the error of a request that nobody answered in time, or that nobody listened for.
@@ -39,8 +42,8 @@ type Events struct {
 // has taken the subscriptions, when it returns.
 type Dial func(ctx context.Context, rights Rights, events Events) (Connection, error)
 
-// Rights are what one sign-in gave the session, as the contracts write them. The zero Rights are those
-// of a session that no sign-in has given any.
+// Rights are what one sign-in gave the session, as the contracts write them (NewRights). The zero Rights
+// are those of a session that no sign-in has given any.
 type Rights struct {
 	// Context is the session's context under these rights, the last part of each subject.
 	Context string
@@ -48,4 +51,18 @@ type Rights struct {
 	Authority string
 	// NATS are the options that sign a connection in under them.
 	NATS []nats.Option
+}
+
+// NewRights are the rights that a sign-in's answer states for session, whose connection signs in with
+// options.
+func NewRights(session string, answer native.TokenAnswer, options ...nats.Option) (Rights, error) {
+	id, err := answer.ContextID(session)
+	if err != nil {
+		return Rights{}, fmt.Errorf("nativeclient: the session's context: %w", err)
+	}
+	authority, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Scope: &answer})
+	if err != nil {
+		return Rights{}, fmt.Errorf("nativeclient: the session's rights: %w", err)
+	}
+	return Rights{Context: id, Authority: string(authority), NATS: options}, nil
 }

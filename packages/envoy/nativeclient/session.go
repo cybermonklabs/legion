@@ -113,7 +113,8 @@ type Session struct {
 	finished map[*holder]bool
 	allDone  chan struct{}
 	noRights bool // the host was told so
-	saidEnd  bool // the last heartbeat with a presence has gone
+	shown    bool // a heartbeat with a presence has gone
+	saidEnd  bool // the last one has
 	// beatRefused is why the read service refused the last heartbeat, or empty.
 	beatRefused native.HeartbeatRefusalCode
 }
@@ -407,8 +408,16 @@ func (s *Session) roleEnded(h *holder) {
 
 // End ends the session in order. It starts no item any more, waits for the host's answers to those that
 // it has and for their receipts, says goodbye, and releases no role: a later session of the agent takes
-// them over at once. It ends within Times.End and Times.Farewell together, and at once when ctx ends.
+// them over at once. It ends within Times.End and Times.Farewell together, or by the deadline of ctx where
+// that is sooner. The goodbye keeps a share of that time, since without it the agent's next session waits
+// until this one no longer counts as live.
 func (s *Session) End(ctx context.Context) {
+	wait, farewell := s.times.End, s.times.Farewell
+	if by, ok := ctx.Deadline(); ok {
+		left := by.Sub(s.clock.Now())
+		farewell = min(farewell, left/2)
+		wait = min(wait, left-farewell)
+	}
 	s.mu.Lock()
 	first := !s.ending
 	s.ending = true
@@ -419,9 +428,9 @@ func (s *Session) End(ctx context.Context) {
 			h.post(h.finish)
 		}
 		if !none {
-			s.within(ctx, s.times.End, s.allDone)
+			s.within(ctx, wait, s.allDone)
 		}
-		s.farewell(ctx)
+		s.farewell(ctx, farewell)
 	}
 	s.Close()
 }
