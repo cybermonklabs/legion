@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -168,5 +169,173 @@ func TestAnUnansweredAskOfARestoredTurnEndsWithItsProcess(t *testing.T) {
 	h.wantState(StateWorking)
 	if asks := counted.asks.Load(); asks != asked {
 		t.Fatalf("the relaunched process's agent was asked %d times whether its turn runs, want never", asks-asked)
+	}
+}
+
+// refusedUnnumbered is restoredUnnumbered on a store that can refuse the machine's writes.
+func refusedUnnumbered(t *testing.T) (*harness, *refusingStore, *stateAsks) {
+	t.Helper()
+	h, s := refusingHarness(t, queuedClaim())
+	h.workingOnATask("implement the plan")
+	restartWithNoShim(h)
+	h.wantState(StateWorking)
+	counted := &stateAsks{Conn: h.conn}
+	h.conns.Register(h.token, counted)
+	return h, s, counted
+}
+
+// oweARead refuses the write of a turn's end and fails the read after it, so the machine decides
+// nothing until it reads its row again.
+func oweARead(h *harness, s *refusingStore) {
+	h.t.Helper()
+	h.store.fail("ReadClaim", brokenConnection())
+	s.refuseCalls("PutClaim")
+	_ = h.handleQuiet(StreamTurnEnd{Claim: h.token})
+	h.m.mu.Lock()
+	owed := h.m.rereadOwed
+	h.m.mu.Unlock()
+	if owed == "" {
+		h.t.Fatal("fixture: the refused turn's end owes no read of the row")
+	}
+}
+
+// readAgain lets the store answer, reads the row again, and has the agent in no turn.
+func readAgain(h *harness, s *refusingStore) {
+	h.t.Helper()
+	s.refuseWhere(nil)
+	h.store.fail("ReadClaim", nil)
+	h.advance(testProbe)
+	wantReread(h)
+	h.wantState(StateWorking)
+	h.conn.FailGetState(nil)
+	h.conn.SetStreaming(false)
+}
+
+// A hello that comes while the machine owes a read of its row decides nothing, but what it says
+// of the shim stays: after the read, the turn of the working row is asked about.
+func TestAHelloWhileAReadIsOwedStillSaysTheShimNumbersNoTurnEnd(t *testing.T) {
+	t.Parallel()
+	h, s, counted := refusedUnnumbered(t)
+	oweARead(h, s)
+	_ = h.handle(StreamHello{Claim: h.token, Generation: h.generation()})
+	readAgain(h, s)
+	if asks := counted.asks.Load(); asks != 0 {
+		t.Fatalf("fixture: the agent was asked %d times while the read was owed, want never", asks)
+	}
+
+	h.advance(testProbe)
+	h.observe(runtime.Alive)
+
+	if asks := counted.asks.Load(); asks != 1 {
+		t.Fatalf("the agent was asked %d times whether the turn of the working row runs, want once", asks)
+	}
+	h.wantState(StateIdle)
+}
+
+// A rebuild after a refused write reads the working row again and keeps what the connected
+// shim's hello said, so the turn is asked about again.
+func TestARebuildAfterARefusedWriteKeepsTheAskOfARestoredTurn(t *testing.T) {
+	t.Parallel()
+	h, s, counted := refusedUnnumbered(t)
+	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
+	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+	if asks := counted.asks.Load(); asks != 1 {
+		t.Fatalf("fixture: the agent was asked %d times at the hello, want once", asks)
+	}
+	oweARead(h, s)
+	readAgain(h, s)
+
+	h.advance(testProbe)
+	h.observe(runtime.Alive)
+
+	if asks := counted.asks.Load(); asks != 2 {
+		t.Fatalf("the agent was asked %d times whether its turn runs, want twice: at the hello and after the rebuild", asks)
+	}
+	h.wantState(StateIdle)
+}
+
+// A turn that starts on a working row whose last turn ended (the claim worked for a compaction
+// the restart lost) is a turn this daemon saw start, and its end comes on its stream: the ask ends.
+func TestATurnThatStartsWithNoOpenTurnEndsTheAskOfARestoredTurn(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.workingOnATask("implement the plan")
+	row := h.store.load(h.token)
+	row.LastTurnEnd = row.LastTurnStart.Add(time.Second)
+	if _, err := h.store.PutClaim(h.ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	restartWithNoShim(h)
+	h.wantState(StateWorking)
+	counted := &stateAsks{Conn: h.conn}
+	h.conns.Register(h.token, counted)
+	h.conn.FailGetState(errors.New("the shim did not answer get_state in time"))
+	h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+	if asks := counted.asks.Load(); asks != 1 {
+		t.Fatalf("fixture: the agent was asked %d times at the hello, want once", asks)
+	}
+
+	h.must(StreamTurnStart{Claim: h.token})
+	h.conn.FailGetState(nil)
+	h.conn.SetStreaming(false)
+	for range 2 {
+		h.advance(testProbe)
+		h.observe(runtime.Alive)
+	}
+
+	h.wantState(StateWorking)
+	if asks := counted.asks.Load(); asks != 1 {
+		t.Fatalf("the agent was asked %d times after the turn started, want never", asks-1)
+	}
+}
+
+func TestARebuildForgetsWhatAHelloSaidWhereTheRowRecordsAnotherProcess(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		other, wanted bool
+	}{
+		{name: "the row records the machine's process", wanted: true},
+		{name: "the row records another process", other: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(StateWorking)
+			h.must(StreamHello{Claim: h.token, Generation: h.generation()})
+			h.m.mu.Lock()
+			defer h.m.mu.Unlock()
+			row := copyClaim(h.m.claim)
+			if tc.other {
+				other := *row.Locator
+				other.Incarnation += "-another"
+				row.Locator = &other
+			}
+			h.m.keepRowsProcess(row)
+			if h.m.unnumberedShim != tc.wanted {
+				t.Fatalf("after the rebuild the shim numbers no turn end = %t, want %t", h.m.unnumberedShim, tc.wanted)
+			}
+		})
+	}
+}
+
+func TestAHelloBeforeReadySaysWhetherTheShimNumbersItsTurnEnds(t *testing.T) {
+	t.Parallel()
+	for _, state := range []ClaimState{StateShimConnected, StateRegistered} {
+		t.Run(string(state), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t)
+			h.reach(state)
+			for _, turnEnds := range []bool{false, true} {
+				h.must(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: turnEnds})
+				h.wantState(state)
+				h.m.mu.Lock()
+				unnumbered := h.m.unnumberedShim
+				h.m.mu.Unlock()
+				if unnumbered == turnEnds {
+					t.Fatalf("after a hello with turnEnds %t the shim numbers no turn end = %t, want %t", turnEnds, unnumbered, !turnEnds)
+				}
+			}
+		})
 	}
 }
