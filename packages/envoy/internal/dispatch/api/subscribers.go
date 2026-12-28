@@ -495,10 +495,11 @@ func (s *server) unsubscribeSession(
 	var matched []string
 	for _, base := range bases {
 		interest, err := s.deps.Envoy.Interest(r.Context(), sessionID, base+subscriberSubjectSuffix)
-		if errors.Is(err, envoy.ErrNotFound) {
-			continue
-		}
 		if err != nil {
+			if errors.Is(err, envoy.ErrNotFound) {
+				s.finishPendingRemoval(w, r, own, sessionID, actor)
+				return
+			}
 			s.writeEnvoyError(w, r, err)
 			return
 		}
