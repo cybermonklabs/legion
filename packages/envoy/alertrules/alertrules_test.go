@@ -3,6 +3,7 @@ package alertrules_test
 import (
 	"bytes"
 	"flag"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -174,6 +175,50 @@ func TestAParameterNoPlaceholderUsesIsRefused(t *testing.T) {
 	t.Parallel()
 	_, err := alertrules.Parse([]byte(strings.Replace(twoRules, "max(second_seconds) > ${count}", "max(second_seconds) > 2.5", 1)))
 	requireRefused(t, err, "count", "second")
+}
+
+// A rule's optional owner renders as its `owner` annotation beside `summary`; a rule with none
+// renders `summary` alone, and an owner that is present but blank is refused, naming its rule.
+func TestTheRenderWritesTheOwnerAnnotation(t *testing.T) {
+	t.Parallel()
+	for _, owner := range []string{"marks", "infra-ops-7", "Marks", "a b"} {
+		t.Run(owner, func(t *testing.T) {
+			owned := strings.Replace(twoRules, "    for: 5m\n", "    for: 5m\n    owner: "+owner+"\n", 1)
+			f, err := alertrules.Parse([]byte(owned))
+			if err != nil {
+				t.Fatalf("parse a file whose first rule names an owner: %v", err)
+			}
+			group, err := f.Render(nil)
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			want := []map[string]string{
+				{"summary": "The first rule's series passed its bounds.", "owner": owner},
+				{"summary": "The second rule's series passed its bound."},
+			}
+			if len(group.Rules) != len(want) {
+				t.Fatalf("the render holds %d rules, and wants %d", len(group.Rules), len(want))
+			}
+			for i, rule := range group.Rules {
+				if !maps.Equal(rule.Annotations, want[i]) {
+					t.Errorf("rule %q renders the annotations %v, and wants %v", rule.Alert, rule.Annotations, want[i])
+				}
+			}
+			written, err := group.Marshal()
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			first, second := bytes.Index(written, []byte("alert: first\n")), bytes.Index(written, []byte("alert: second\n"))
+			at := bytes.Index(written, []byte("owner: "+owner+"\n"))
+			if first < 0 || second < 0 || at < first || at > second || bytes.Count(written, []byte("owner:")) != 1 {
+				t.Errorf("the rules file does not write the owner annotation %q in the first rule alone:\n%s", owner, written)
+			}
+		})
+	}
+	for _, blank := range []string{`""`, `"  "`} {
+		_, err := alertrules.Parse([]byte(strings.Replace(twoRules, "    for: 0s\n", "    for: 0s\n    owner: "+blank+"\n", 1)))
+		requireRefused(t, err, "second", "owner")
+	}
 }
 
 // A file outside the schema is refused, naming what is wrong: a key the schema does not have, a

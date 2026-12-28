@@ -333,6 +333,6 @@ func TestAWriteThatBindPassesIsRefusedAtTheCutByTheDatabase(t *testing.T) {
 }
 
 func refusedAtCut(err error, method string) bool {
-	var refused *store.RefusedAtCutError
+	var refused *asof.RefusedAtCutError
 	return errors.As(err, &refused) && refused.Method == method
 }
