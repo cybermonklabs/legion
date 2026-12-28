@@ -231,6 +231,11 @@ func TestTheServerRefusesAnOperationItCannotServe(t *testing.T) {
 // moving is the module list with row, a row of package api by its method and pattern, served as
 // operation by module scratch in its place.
 func moving(row string, operation routing.Operation[paintInput, paintOutput]) []app.Module {
+	return movingTo(row, routing.Bind(operation, paints, routing.Hooks{}))
+}
+
+// movingTo is moving with the operation bound to a handler and to hooks of the test's own.
+func movingTo(row string, binding routing.Binding) []app.Module {
 	modules := app.Modules()
 	whole := modules[0].Build
 	modules[0].Build = func(deps api.Deps) app.Built {
@@ -238,7 +243,7 @@ func moving(row string, operation routing.Operation[paintInput, paintOutput]) []
 		built.Rows = slices.DeleteFunc(built.Rows, func(route api.Route) bool { return route.Method()+" "+route.Pattern() == row })
 		return built
 	}
-	return append(modules, serving("scratch", routing.Bind(operation, paints, routing.Hooks{})))
+	return append(modules, serving("scratch", binding))
 }
 
 const (
@@ -488,6 +493,60 @@ func served(t *testing.T, deps api.Deps, bindings ...routing.Binding) http.Handl
 	mux := http.NewServeMux()
 	testcleanup.Add(t, app.Build(append(app.Modules(), serving("scratch", bindings...)), deps).Mount(mux, t.Context()).Wait)
 	return mux
+}
+
+// TestAGoingRunReachesTheOperationsOfAModule: a write and a read that a going run may call answer
+// the run from the operation that serves them, behind that operation's layers: the run's person
+// reaches the handler for a project it sees, and is refused somebody else's private one.
+func TestAGoingRunReachesTheOperationsOfAModule(t *testing.T) {
+	t.Parallel()
+	rig := api.NewOperationRig(t)
+	for _, called := range []struct {
+		method, path, body    string
+		policy                routing.Policy
+		seen, hidden, refusal string
+	}{
+		{
+			method: http.MethodPatch, path: "/issues/{key}", body: `{"colour":"red"}`,
+			policy: routing.Policy{Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue},
+			seen:   "/api/v2/issues/SEEN-1", hidden: "/api/v2/issues/HIDDEN-1", refusal: "ISSUE_NOT_FOUND",
+		},
+		{
+			method: http.MethodGet, path: "/projects/{key}/architecture",
+			policy: routing.Policy{
+				Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory}, ProjectOf: routing.ProjectPathProject,
+			},
+			seen: "/api/v2/projects/SEEN/architecture", hidden: "/api/v2/projects/HIDDEN/architecture", refusal: "PROJECT_NOT_FOUND",
+		},
+	} {
+		t.Run(called.method+" "+called.path, func(t *testing.T) {
+			operation := paintOperation(func(operation *routing.Operation[paintInput, paintOutput]) {
+				operation.Huma.Method, operation.Huma.Path = called.method, called.path
+				operation.Policy = called.policy
+				operation.Policy.Caller = routing.Caller{Kind: routing.CallerSignedIn}
+				operation.Policy.Sight, operation.Policy.Versions = routing.SightPath, routing.OnlyV2
+				if called.body == "" {
+					operation.Body = routing.RequestBody{}
+				}
+			})
+			ran := 0
+			background := app.Build(movingTo(called.method+" /api/v2"+called.path, routing.Bind(operation, func(context.Context, *paintInput) (*paintOutput, error) {
+				ran++
+				return &paintOutput{Status: http.StatusOK, Body: paint{Colour: "red"}}, nil
+			}, routing.Hooks{
+				Project: func(context.Context, *http.Request) (string, bool, error) { return "SEEN", false, nil },
+			})), rig.Deps()).Mount(http.NewServeMux(), t.Context())
+			testcleanup.Add(t, background.Wait)
+			run := api.NewGoingRun(t, background)
+			if answer := run.Call(t.Context(), called.method, called.seen, called.body); answer.Status != http.StatusOK || ran != 1 || !strings.Contains(string(answer.Body), `"colour":"red"`) {
+				t.Errorf("the run's call of %s answered %d %s and ran the handler %d times, want 200, the handler's answer and one run", called.seen, answer.Status, answer.Body, ran)
+			}
+			ran = 0
+			if answer := run.Call(t.Context(), called.method, called.hidden, called.body); answer.Status != http.StatusNotFound || ran != 0 || !strings.Contains(string(answer.Body), `"`+called.refusal+`"`) {
+				t.Errorf("the run's call of %s answered %d %s and ran the handler %d times, want 404 %s and no run", called.hidden, answer.Status, answer.Body, ran, called.refusal)
+			}
+		})
+	}
 }
 
 // TestAnOperationsChainRefusesAPrivateProjectItsHookNames: a session whose credential names BRK

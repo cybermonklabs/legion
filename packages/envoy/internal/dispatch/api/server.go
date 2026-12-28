@@ -1181,6 +1181,7 @@ func (s *server) background() Background {
 		TimeAuth:                  s.timeAuth,
 		RunGitHubSnippetEvictions: s.runGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.openAPI.load,
+		Mux:                       s.mux,
 		Chain:                     s.operationChain,
 		Request: func(r *http.Request, _ routing.OperationFacts) *routing.Request {
 			return s.requestValue(r)
@@ -1253,6 +1254,9 @@ type Background struct {
 	// PrepareOpenAPI renders and caches the mounted /api/v2 document before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
+	// Mux is the mux that the operations of modules register on, in a process with the api role:
+	// a going run reaches an operation registered there as it reaches a row of the table.
+	Mux RouteMux
 	// Chain is the layers of a composed operation, as each row of the table has them, around the
 	// handler that Huma's policy layer gives (routing.Layer.Chain). facts is the operation at the
 	// version served, and the composition the server registered with holds it.
@@ -1599,22 +1603,37 @@ func (s *server) mountRouteTable(mux RouteMux, routes []apiRoute) {
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
 	// (reference_reads.go); a read it names that the table does not hold refuses the table.
 	s.referenceReads = referenceReadsMux(s, table)
-	agentReads := http.NewServeMux()
-	s.agentReads = agentReads
-	// Only command-write routes are mounted here, never the document socket or
-	// any other HTTP handler that would resolve the caller again.
-	goingWrites := http.NewServeMux()
-	s.goingWrites = goingWrites
+	served := servedMux{RouteMux: mux, agentReads: http.NewServeMux(), goingWrites: http.NewServeMux()}
+	s.mux, s.agentReads, s.goingWrites = served, served.agentReads, served.goingWrites
 	for _, route := range rows {
-		handler := s.routeHandler(route)
-		mux.HandleFunc(route.Method+" "+route.Pattern, handler)
-		if route.Method == http.MethodGet && goingAgentReadRoute(route.Pattern) {
-			agentReads.HandleFunc(route.Method+" "+route.Pattern, handler)
-		}
-		if goingWriteRoute(route.Method, route.Pattern) {
-			goingWrites.HandleFunc(route.Method+" "+route.Pattern, handler)
-		}
+		served.HandleFunc(route.Method+" "+route.Pattern, s.routeHandler(route))
 	}
+}
+
+// servedMux is the mux the server registers its routes on, the operations of its modules among
+// them. One registration puts a route that a going run calls on the inner router that takes the
+// run's calls too, since the going catalogue offers the run that route either way.
+//
+// The inner routers hold no other handler: a run's call carries the caller its grant decided, and
+// the document socket, for one, would resolve the caller again.
+type servedMux struct {
+	RouteMux
+	agentReads, goingWrites *http.ServeMux
+}
+
+func (mux servedMux) Handle(pattern string, handler http.Handler) {
+	mux.RouteMux.Handle(pattern, handler)
+	method, path, _ := strings.Cut(pattern, " ")
+	if method == http.MethodGet && goingAgentReadRoute(path) {
+		mux.agentReads.Handle(pattern, handler)
+	}
+	if goingWriteRoute(method, path) {
+		mux.goingWrites.Handle(pattern, handler)
+	}
+}
+
+func (mux servedMux) HandleFunc(pattern string, handler func(http.ResponseWriter, *http.Request)) {
+	mux.Handle(pattern, http.HandlerFunc(handler))
 }
 
 func (s *server) mountDocumentSocket(mux RouteMux) {
