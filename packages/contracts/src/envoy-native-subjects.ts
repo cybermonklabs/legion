@@ -41,9 +41,13 @@ export const ENVOY_SESSION_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}session.` as const
 export const ENVOY_DAEMON_INBOX_PREFIX = `${ENVOY_INBOX_ROOT}daemon.` as const;
 export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
 export const ENVOY_CATCHUP_VISIBILITY_SUBJECT = "notifications.envoy.catchup.visibility" as const;
+/** The secrets broker's wake of one session; only the broker publishes it. */
 export const ENVOY_BROKER_WAKE_PREFIX = "notifications.envoy.brokerwake." as const;
+/** The listener's notice to a session: the dead letter of a role copy the legacy listener keeps. */
 export const ENVOY_NOTICE_PREFIX = "notifications.envoy.notice." as const;
+/** Dispatch's copy for one session. */
 export const DISPATCH_AGENT_PREFIX = "notifications.dispatch.agent." as const;
+/** Its owner and name tokens are each `_`, so no follow of a repository's events holds the copy. */
 export const GITHUB_MERGE_STATE_PREFIX = `${GITHUB_TOPIC_PREFIX}_._.merge_state.` as const;
 export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
 export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
@@ -374,6 +378,7 @@ export function dispatchAgentSubject(project: string, sid: string): string {
 
 const PULL_REQUEST_NUMBER_PATTERN = /^[1-9][0-9]*$/;
 
+/** The owner and name are written as `githubSubject` writes them. */
 export function mergeStateSubject(
   owner: string,
   repo: string,
@@ -390,6 +395,7 @@ export function mergeStateSubject(
   );
 }
 
+/** A merge-state copy's subject read back, the owner and name as the subject writes them. */
 export interface MergeStateCopy {
   readonly owner: string;
   readonly repo: string;

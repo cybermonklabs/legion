@@ -32,6 +32,8 @@ func recordedKey(subject string) string {
 	return subject
 }
 
+// recordedSet is a set of subjects held by their recordedKey, so a subject on Dispatch's form of a
+// session's copy and that session's own topic are one member.
 type recordedSet map[string]struct{}
 
 func recordedSetOf(subjects []string) recordedSet {
