@@ -63,12 +63,21 @@ func (s *Server) DisconnectClient(t testing.TB, name string) int {
 		if connection.Kind != clientKind || connection.Name != name {
 			continue
 		}
-		if err := srv.DisconnectClientByID(connection.Cid); err != nil {
-			t.Fatalf("testnats: disconnect %s's connection %d: %v", name, connection.Cid, err)
-		}
+		s.CloseConnection(t, connection.Cid)
 		closed++
 	}
 	return closed
+}
+
+func (s *Server) CloseConnection(t testing.TB, cid uint64) {
+	t.Helper()
+	srv := s.natsServer()
+	if srv == nil {
+		t.Fatalf("testnats: the server at %s is stopped, and holds no connection", s.url)
+	}
+	if err := srv.DisconnectClientByID(cid); err != nil {
+		t.Fatalf("testnats: close connection %d at the server at %s: %v", cid, s.url, err)
+	}
 }
 
 func takenConnections(t *testing.T, srv *natsserver.Server) uint64 {

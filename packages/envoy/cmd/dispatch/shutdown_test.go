@@ -806,9 +806,16 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	t.Cleanup(githubServer.Close)
 	app := testGitHubApp(t, githubServer.URL)
 
-	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), app, events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
+	stopIntakes, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		},
+		Pool:       database.Pool,
+		Leases:     intakeLeasesOf(t, database.Pool),
+		GitHub:     app,
+		Broker:     events.NewBroker(),
+		Attributor: delivery.NewAttributor(),
+	})
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -917,9 +924,16 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Cleanup(githubServer.Close)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	stopIntakes, err := delivery.StartIntakes(ctx, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), testGitHubApp(t, githubServer.URL), events.NewBroker(), nil, nil, delivery.NewAttributor(), nil, nil, nil)
+	stopIntakes, err := delivery.StartIntakes(ctx, delivery.IntakeDeps{
+		Connect: func(name string) (*bus.Client, error) {
+			return bus.Connect([]string{natsURL}, bus.WithName(name))
+		},
+		Pool:       database.Pool,
+		Leases:     intakeLeasesOf(t, database.Pool),
+		GitHub:     testGitHubApp(t, githubServer.URL),
+		Broker:     events.NewBroker(),
+		Attributor: delivery.NewAttributor(),
+	})
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -1678,6 +1692,13 @@ const exitCauseLines = 5
 
 const dispatchOutputHeading = "Dispatch's output:"
 
+func untilTheBinaryGivesUp() (context.Context, context.CancelFunc) {
+	if end, bounded := testwait.MainGiveUpAt(); bounded {
+		return context.WithDeadline(context.Background(), end)
+	}
+	return context.Background(), func() {}
+}
+
 func (p *dispatchProcess) healthyOrGiveUp() error {
 	listening := p.listeningLine()
 	exited := func() bool {
@@ -1688,7 +1709,7 @@ func (p *dispatchProcess) healthyOrGiveUp() error {
 			return false
 		}
 	}
-	ctx, cancel := testwait.MainContext()
+	ctx, cancel := untilTheBinaryGivesUp()
 	defer cancel()
 	var failed error
 	listened := false
@@ -1856,7 +1877,7 @@ func (p *dispatchProcess) send(t *testing.T, method, path, body string, header h
 var dispatchTestClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
 
 func (p *dispatchProcess) trySend(method, path, body string, header http.Header) (httpAnswer, error) {
-	ctx, cancel := testwait.MainContext()
+	ctx, cancel := untilTheBinaryGivesUp()
 	defer cancel()
 	return p.trySendWithin(ctx, method, path, body, header)
 }
