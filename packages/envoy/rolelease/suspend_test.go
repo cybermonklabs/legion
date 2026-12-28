@@ -71,6 +71,39 @@ func TestKeysOfSuspendedRolesFollowTheLeases(t *testing.T) {
 	}
 }
 
+func TestWhichKeyKeepsARole(t *testing.T) {
+	key := func(change func(k *rolelease.SuspendedRole)) func(*rolelease.Facts) {
+		return func(f *rolelease.Facts) {
+			f.Key = &rolelease.SuspendedRole{
+				Role: f.Lease.Role, Session: f.Lease.Holder.Session, Process: f.Lease.Holder.Process, Principal: f.Lease.Holder.Principal,
+				Owner: f.Lease.Holder.Owner, Sees: f.Lease.Holder.Sees, Epoch: f.Lease.Epoch, Mark: "mark-4",
+			}
+			change(f.Key)
+		}
+	}
+	for what, row := range map[string]struct {
+		f    rolelease.Facts
+		kept bool
+	}{
+		"nobody holds it":               {facts(released(ago(minute), time.Time{}), suspended), false},
+		"no key":                        {facts(heldBy(), markUnknown), false},
+		"no key yet, under a mark":      {facts(heldBy(), suspended), true},
+		"the key alone":                 {facts(leaseless(), keyOfS1, markUnknown), true},
+		"the key says what it says":     {facts(heldBy(), key(func(*rolelease.SuspendedRole) {}), markUnknown), true},
+		"another session":               {facts(heldBy(), key(func(k *rolelease.SuspendedRole) { k.Session = "s2" }), markUnknown), false},
+		"another process":               {facts(heldBy(), key(func(k *rolelease.SuspendedRole) { k.Process = "p2" }), markUnknown), false},
+		"another principal":             {facts(heldBy(), key(func(k *rolelease.SuspendedRole) { k.Principal = "bob" }), markUnknown), false},
+		"another owner":                 {facts(heldBy(), key(func(k *rolelease.SuspendedRole) { k.Owner = "watch-2" }), markUnknown), false},
+		"other projects":                {facts(heldBy(), key(func(k *rolelease.SuspendedRole) { k.Sees = seeing("CORE") }), markUnknown), false},
+		"an older epoch":                {facts(heldBy(), key(func(k *rolelease.SuspendedRole) { k.Epoch-- }), markUnknown), false},
+		"the end of its mark was noted": {facts(heldBy(), key(func(k *rolelease.SuspendedRole) { k.EndedAt = ago(minute) }), markUnknown), false},
+	} {
+		if got := row.f.Kept(); got != row.kept {
+			t.Errorf("%s: kept %t, want %t", what, got, row.kept)
+		}
+	}
+}
+
 func TestAKeyWithoutALeaseFollowsTheNextMark(t *testing.T) {
 	f := facts(leaseless(), noted(minute), suspended)
 	f.Mark.ID = "mark-6"

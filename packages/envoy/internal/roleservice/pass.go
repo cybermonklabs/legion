@@ -55,8 +55,8 @@ func (e *Engine) Pass(ctx context.Context) error {
 	err := errors.Join(mailErr, marksErr, overErr, heldErr, keysErr, rolesErr, e.passGaps(ctx, held))
 	if marks.Marks != nil {
 		e.signals.heldBack(marks, held)
-		err = errors.Join(err, e.passAnswers(ctx, marks.Marks, over, held, roles, heldErr == nil && keysErr == nil))
 	}
+	err = errors.Join(err, e.passAnswers(ctx, marks.Marks, over, held, roles, heldErr == nil && keysErr == nil))
 	if ctx.Err() == nil && e.signals.tidyIsDue(e.now()) {
 		err = errors.Join(err, e.tidy(ctx, held))
 	}

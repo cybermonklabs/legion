@@ -87,7 +87,7 @@ func (e *Engine) tidyKey(ctx context.Context, group Group, role rolelease.Role) 
 		if !landed {
 			continue
 		}
-		tidied := markedRole{role: role, read: true, kept: f.Kept()}
+		tidied := markedRole{role: role, read: true, standing: f.Mark.Stands == rolelease.Yes, kept: f.Kept()}
 		if holder := f.Named(); holder != nil {
 			tidied.holder = *holder
 		}

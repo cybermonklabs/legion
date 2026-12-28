@@ -2,6 +2,7 @@ package roleservice_test
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"sync/atomic"
@@ -131,6 +132,44 @@ func TestALateDeleteLeavesTheKeyOfTheNextMark(t *testing.T) {
 	}
 	if key := keyOf(s); key.Mark != randomID("mark-2") {
 		t.Errorf("the key is %+v, want that of the second mark", key)
+	}
+}
+
+// A pass is about to delete the key of a mark that ended. A new mark is set, and another pass reads it wrongly once, so
+// that it leaves the old key as it is.
+func TestAPassCountsNoKeyOfAnOlderMark(t *testing.T) {
+	s := newPassScene(t)
+	suspendedAgent(s)
+	s.pass()
+	s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.No, EndedAt: s.world.Now()})
+	s.world.Pass(300 * time.Second)
+	failed := false
+	beside := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Marks.Read" && !failed {
+			failed = true
+			return rolemailbox.ErrTryAgain
+		}
+		return do()
+	}))
+	met := false
+	late := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Links.Delete" && call.Key == suspendedKey && !met {
+			met = true
+			s.world.Mark(markOfA, rolelease.Mark{Stands: rolelease.Yes, ID: randomID("mark-2"), SetAt: s.world.Now()})
+			if err := beside.Pass(t.Context()); err != nil {
+				t.Errorf("the pass beside it: %v", err)
+			}
+		}
+		return do()
+	}))
+	if err := late.Pass(t.Context()); err != nil || !met || !failed {
+		t.Fatalf("the late pass = %v, met %t, with a failed read %t", err, met, failed)
+	}
+	if record(t, &s.world.Links, suspendedKey).Found {
+		t.Fatal("the late pass left the key")
+	}
+	if got := answerAt(t, s.world, answerOfA); got.ID == randomID("mark-2") && got.State == native.AnswerStateNone {
+		t.Errorf("the role has no key, and the owner reads %+v", got)
 	}
 }
 
@@ -266,17 +305,20 @@ func TestAClaimWithoutItsKeyIsNotHeld(t *testing.T) {
 		if got := s.claimsOn(s.world.Engine(), more, "reviewer", native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld || !slices.Equal(keyOf(s).Sees.Projects, more.Projects) {
 			t.Errorf("the claim repeated with an answer hears %+v, and the key is %+v", got, keyOf(s))
 		}
-		if got := s.claimsOn(outage(s), more, "reviewer", native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld {
+		if got := s.claimsOn(s.on(storetest.Around(s.world.Stores(), refuses("Marks.Read"))), more, "reviewer", native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld {
 			t.Errorf("beside a key that says what the lease says the claim hears %+v", got)
 		}
 	})
-	t.Run("the owner has heard nothing", func(t *testing.T) {
-		s := newPassScene(t)
-		suspendedAgent(s)
-		if got := s.claimsOn(outage(s), agent("ses_a"), second, native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld {
-			t.Errorf("the claim hears %+v, want held", got)
-		}
-	})
+	for _, silent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the owner has heard nothing, and the mailbox gives no answer: %t", silent), func(t *testing.T) {
+			s := newPassScene(t)
+			suspendedAgent(s)
+			s.world.Mail.StopLeader(silent, rolemailbox.Name(acme(second).Mailbox()))
+			if got := s.claimsOn(outage(s), agent("ses_a"), second, native.RoleClaimModeSoft); got.Result != native.RoleClaimResultHeld {
+				t.Errorf("the claim hears %+v, want held", got)
+			}
+		})
+	}
 }
 
 // The copy of the leases can be behind. It still names ses_a, and the lease names ses_b.

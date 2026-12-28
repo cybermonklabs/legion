@@ -414,6 +414,23 @@ func TestADoubtBesideAPassStopsItsAnswer(t *testing.T) {
 	}
 }
 
+// The store of marks is away from the claim on, so no pass learns the session's marks.
+func TestARoleOfAnotherOwnerEndsTheAnswerWithoutTheMarks(t *testing.T) {
+	s := newPassScene(t)
+	s.quiet()
+	s.claimsUnder("owner-2", "tester")
+	away := s.on(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if strings.HasPrefix(call.Name, "Marks.") {
+			return rolemailbox.ErrTryAgain
+		}
+		return do()
+	}))
+	if err := away.Pass(t.Context()); err == nil {
+		t.Error("a pass without the marks is whole")
+	}
+	s.hears("a pass without the marks", native.AnswerStateWaits)
+}
+
 func during(name string, once func()) storetest.Hook {
 	once = sync.OnceFunc(once)
 	return func(_ context.Context, call storetest.Call, do func() error) error {
