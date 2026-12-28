@@ -1,0 +1,7 @@
+kind: Fixed
+custom:
+  Issue: INFRA-7332
+body: |-
+  Canonical record interests now retain private routing coverage across project visibility changes,
+  stored-interest rebuilds and session restarts. The listener validates private record ownership
+  and applies the session's project permissions before relaying, without replacing its durable.

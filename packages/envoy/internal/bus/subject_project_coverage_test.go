@@ -2,6 +2,7 @@ package bus
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -25,6 +26,7 @@ var subjectProjectCensus = map[string][]string{
 	"notifications.team.>":                                 {"notifications.team.>"},
 	"notifications.envoy.exceptions.notifications.agent.>": {"notifications.envoy.exceptions.notifications.agent.>"},
 	"notifications.envoy.exceptions.notifications.team.>":  {"notifications.envoy.exceptions.notifications.team.>"},
+	privateRecordFilter:                                    {privateRecordFilter},
 	KeptTopicPrefix + ">": {
 		KeptRoleSubjectPrefix + ">",
 		KeptTopicPrefix + "cursor.>",
@@ -41,8 +43,9 @@ var subjectProjectCensus = map[string][]string{
 
 // TestEveryFamilyTheBusCarriesHasASubjectProjectRow holds the census of the families the bus
 // carries: each subject the stream or the role lanes carry is named with the families its publishers
-// put under it, and each family has a row of contracts.SubjectProject. A family with no row would
-// read as no project, which a reader of a private project's message must never be left to.
+// put under it, and each family has a row of contracts.SubjectProject, a private one the row of the
+// public family that it wraps. A family with no row would read as no project, which a reader of a
+// private project's message must never be left to.
 func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 	t.Parallel()
 	carried := slices.Concat(StreamCarriedSubjects(), roleLaneSubjects)
@@ -65,7 +68,8 @@ func TestEveryFamilyTheBusCarriesHasASubjectProjectRow(t *testing.T) {
 			if !SubjectContains(subject, family) {
 				t.Errorf("the census puts family %q under %q, which does not contain it", family, subject)
 			}
-			if !slices.ContainsFunc(rows, func(row string) bool { return SubjectContains(row, family) }) {
+			public := strings.TrimPrefix(family, contracts.PrivatePrefix+"*.")
+			if !slices.ContainsFunc(rows, func(row string) bool { return SubjectContains(row, public) }) {
 				t.Errorf("family %q has no contracts.SubjectProject row, so every name of it reads as no project", family)
 			}
 		}

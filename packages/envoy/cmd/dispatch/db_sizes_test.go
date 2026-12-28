@@ -79,8 +79,9 @@ func TestTheServerServesTheSizeOfEachTableAndIndex(t *testing.T) {
 	}
 	exclusive := lockHolder(t, ctx, database)
 	granted := askForAccessExclusive(ctx, exclusive, "sizes_probe")
+	reading := testwait.ReadingContext(t)
 	testwait.Until(t, "a size statement waiting on the lock asked for on sizes_probe", func() (string, bool) {
-		waiting, err := sizeStatementsWaiting(ctx, database)
+		waiting, err := sizeStatementsWaiting(reading, database)
 		return fmt.Sprintf("%d size statements waiting on a lock (%v)", waiting, err), err == nil && waiting > 0
 	})
 	process.call(t, http.MethodGet, "/api/v1/projects", "", http.StatusOK)
@@ -127,13 +128,7 @@ func TestAStartSizeReadALockQueueHoldsIsReadAgain(t *testing.T) {
 	}
 	exclusive := lockHolder(t, ctx, database)
 	granted := askForAccessExclusive(ctx, exclusive, "sizes_held")
-	testwait.Eventually(t, "the ACCESS EXCLUSIVE asked for on sizes_held to wait", func() bool {
-		var waiting int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from pg_locks where relation = 'sizes_held'::regclass and mode = 'AccessExclusiveLock' and not granted`).Scan(&waiting); err != nil {
-			t.Fatalf("read the ACCESS EXCLUSIVE lock queue: %v", err)
-		}
-		return waiting > 0
-	})
+	awaitAccessExclusiveAsked(t, database, "sizes_held")
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		Env: map[string]string{"DISPATCH_TEST_DB_SIZE_RETRY": "1s"},
 	})
@@ -155,8 +150,9 @@ func TestAStartSizeReadALockQueueHoldsIsReadAgain(t *testing.T) {
 	if err := exclusive.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
+	reading := testwait.ReadingContext(t)
 	testwait.Eventually(t, "the same server's incomplete retry to serve sizes_held on /metrics", func() bool {
-		served = scrapeSizes(t, ctx, process)
+		served = scrapeSizes(t, reading, process)
 		_, ok := served.tables["sizes_held"]
 		return ok && served.readAt > 0
 	})
@@ -175,14 +171,7 @@ func TestSizeReadsRetryIncompleteAfterAMinuteAndCompleteAfterADay(t *testing.T) 
 	}
 	exclusive := lockHolder(t, ctx, database)
 	granted := askForAccessExclusive(ctx, exclusive, "sizes_held")
-	testwait.Eventually(t, "the ACCESS EXCLUSIVE asked for on sizes_held to wait", func() bool {
-		var waiting int
-		err := database.Pool.QueryRow(ctx, `select count(*) from pg_locks where relation = 'sizes_held'::regclass and mode = 'AccessExclusiveLock' and not granted`).Scan(&waiting)
-		if err != nil {
-			t.Fatalf("read the ACCESS EXCLUSIVE lock queue: %v", err)
-		}
-		return waiting > 0
-	})
+	awaitAccessExclusiveAsked(t, database, "sizes_held")
 	fake := clocktest.New(time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC))
 	start := fake.Now()
 	registry := metrics.New()
@@ -414,6 +403,18 @@ func sizeStatementsWaiting(ctx context.Context, database *store.Store) (int, err
 		where datname = current_database() and `+lockwaittest.Waiting+`
 			and query like 'select pg_total_relation_size(%' and pid <> pg_backend_pid()`).Scan(&waiting)
 	return waiting, err
+}
+
+func awaitAccessExclusiveAsked(t *testing.T, database *store.Store, table string) {
+	t.Helper()
+	reading := testwait.ReadingContext(t)
+	testwait.Until(t, "the ACCESS EXCLUSIVE asked for on "+table+" to wait", func() (string, bool) {
+		var waiting int
+		err := database.Pool.QueryRow(reading, `
+			select count(*) from pg_locks
+			where relation = to_regclass($1) and mode = 'AccessExclusiveLock' and not granted`, table).Scan(&waiting)
+		return fmt.Sprintf("%d requests waiting (%v)", waiting, err), err == nil && waiting > 0
+	})
 }
 
 func askForAccessExclusive(ctx context.Context, tx pgx.Tx, table string) <-chan error {

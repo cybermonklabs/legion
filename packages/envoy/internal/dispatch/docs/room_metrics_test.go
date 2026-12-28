@@ -13,8 +13,10 @@ import (
 	"time"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/encoding"
+	"github.com/reearth/ygo/persistence"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/clock"
@@ -353,6 +355,68 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 			if got := announced(rose); !maps.Equal(got, pair) {
 				t.Errorf("the block-id backfill's stamp raised %v at its commit, want %v", got, pair)
 			}
+
+			ctx := testwait.Context(t)
+			persist := taskA.persistence.pgVersioned()
+			stored := func(number int) (room string, below persistence.Version) {
+				room = createIssueDocument(t, database, number, "# Replaced")
+				writer := newProofHistory(t, 960)
+				appendUpdates(t, NewPgVersioned(database), room, writer.write("One.\n"), writer.write("One.\n\nTwo.\n"))
+				return room, persistence.Version(storedHead(t, database, room) - 1)
+			}
+			pruned, below := stored(4)
+			rose = rise(t, registryA, func() {
+				if err := persist.PruneAfter(ctx, pruned, below, nil); err != nil {
+					t.Fatalf("prune a document's history: %v", err)
+				}
+			})
+			if want := map[string]int64{documentHeadChannel: 2, documentChangedChannel: 2}; !maps.Equal(rose, want) {
+				t.Errorf("a prune raised %v, want %v: it announces in each of its two transactions", rose, want)
+			}
+			halfway, below := stored(5)
+			failPrunesHalfway(t, database, halfway)
+			rose = rise(t, registryA, func() {
+				if err := persist.PruneAfter(ctx, halfway, below, nil); err == nil {
+					t.Fatal("a prune whose second transaction fails answered no error")
+				}
+			})
+			if !maps.Equal(rose, pair) {
+				t.Errorf("a prune that stopped after its first commit raised %v, want %v", rose, pair)
+			}
+			rebuilt, _ := stored(6)
+			for _, refusal := range []error{errors.New("the rebuild rolls back"), nil} {
+				rose = rise(t, registryA, func() {
+					if err := joinedWrite(taskA, func(ctx context.Context) error {
+						tx := ledgerFrom(ctx).tx
+						read, err := readHistoryHead(ctx, tx, rebuilt)
+						if err != nil {
+							return err
+						}
+						if _, err := persist.RebuildTx(ctx, tx, rebuilt, persistence.Version(read.head), read.generation, rebuiltSeed(t, "Rebuilt.\n")); err != nil {
+							return err
+						}
+						return refusal
+					}); !errors.Is(err, refusal) {
+						t.Fatalf("the rebuild answered %v, want %v", err, refusal)
+					}
+				})
+				want := pair
+				if refusal != nil {
+					want = map[string]int64{}
+				}
+				if !maps.Equal(rose, want) {
+					t.Errorf("a rebuild (rolled back %t) raised %v, want %v", refusal != nil, rose, want)
+				}
+			}
+			deleted, _ := stored(7)
+			rose = rise(t, registryA, func() {
+				if err := persist.Delete(ctx, deleted); err != nil {
+					t.Fatalf("delete a document's history: %v", err)
+				}
+			})
+			if !maps.Equal(rose, pair) {
+				t.Errorf("a delete raised %v, want %v", rose, pair)
+			}
 		},
 		documentRemovedChannel: func(t *testing.T) {
 			removed := createIssueDocument(t, database, 2, "# Removed")
@@ -372,40 +436,59 @@ func TestRoomSyncSendsCountEachChannel(t *testing.T) {
 				t.Errorf("a joined removal raised %v at its commit, want %v", rose, removal)
 			}
 			ctx := context.Background()
-			for _, commits := range []bool{true, false} {
-				tx, err := database.Pool.Begin(ctx)
-				if err != nil {
-					t.Fatalf("begin a removal no ledger knows: %v", err)
-				}
-				testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-				var sent RoomSyncSends
-				rose := rise(t, registryA, func() {
-					if sent, err = AnnounceDocumentRemoved(ctx, tx, removed); err != nil {
-						t.Fatalf("a removal no ledger knows: %v", err)
+			retired := createIssueDocument(t, database, 8, "# Retired")
+			for _, sender := range []struct {
+				what     string
+				announce func(tx pgx.Tx) (RoomSyncSends, error)
+			}{
+				{"removal", func(tx pgx.Tx) (RoomSyncSends, error) { return AnnounceDocumentRemoved(ctx, tx, removed) }},
+				{"retirement", func(tx pgx.Tx) (RoomSyncSends, error) {
+					retirement, err := RetireDocument(ctx, tx, retired, model.Actor{Kind: "user", ID: "alice"}, "The test retires it.")
+					return retirement.Sends, err
+				}},
+			} {
+				for _, commits := range []bool{false, true} {
+					tx, err := database.Pool.Begin(ctx)
+					if err != nil {
+						t.Fatalf("begin a %s no ledger knows: %v", sender.what, err)
 					}
-				})
-				if len(rose) != 0 {
-					t.Errorf("the announcement of a removal no ledger knows raised %v before its transaction ended, want nothing", rose)
-				}
-				rose = rise(t, registryA, func() {
-					if !commits {
-						if err := tx.Rollback(ctx); err != nil {
-							t.Fatalf("roll the removal back: %v", err)
+					testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
+					var sent RoomSyncSends
+					rose := rise(t, registryA, func() {
+						if sent, err = sender.announce(tx); err != nil {
+							t.Fatalf("a %s no ledger knows: %v", sender.what, err)
 						}
-						return
+					})
+					if len(rose) != 0 {
+						t.Errorf("the announcement of a %s no ledger knows raised %v before its transaction ended, want nothing", sender.what, rose)
 					}
-					if err := tx.Commit(ctx); err != nil {
-						t.Fatalf("commit the removal: %v", err)
+					rose = rise(t, registryA, func() {
+						if !commits {
+							if err := tx.Rollback(ctx); err != nil {
+								t.Fatalf("roll the %s back: %v", sender.what, err)
+							}
+							return
+						}
+						if err := tx.Commit(ctx); err != nil {
+							t.Fatalf("commit the %s: %v", sender.what, err)
+						}
+						taskA.CountRoomSyncSends(sent)
+					})
+					want := map[string]int64{}
+					if commits {
+						want = removal
 					}
-					taskA.CountRoomSyncSends(sent)
-				})
-				want := map[string]int64{}
-				if commits {
-					want = removal
+					if !maps.Equal(rose, want) {
+						t.Errorf("a %s no ledger knows (committed %t) raised %v once its transaction ended, want %v", sender.what, commits, rose, want)
+					}
 				}
-				if !maps.Equal(rose, want) {
-					t.Errorf("a removal no ledger knows (committed %t) raised %v once its transaction ended, want %v", commits, rose, want)
-				}
+			}
+			var marked []string
+			if err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(artifact_id::text), '{}') from doc_room_state where removed`).Scan(&marked); err != nil {
+				t.Fatalf("read the documents marked removed: %v", err)
+			}
+			if !slices.Equal(marked, []string{removed}) {
+				t.Errorf("the documents marked removed are %q, want the removed one %q alone and not the retired one %q", marked, removed, retired)
 			}
 		},
 		documentAwarenessChannel: func(t *testing.T) {
