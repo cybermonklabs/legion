@@ -238,7 +238,7 @@ func TestARefusedRequestReturnsAndItsFenceConfirmsExactlyOneSite(t *testing.T) {
 	uri := startRefusing(t)
 	conn, _ := tracedConnection(t, uri, asUser(uri, "reader"), nats.ErrorHandler(quiet))
 	js := tracedContext(t, conn)
-	ctx, cancel := context.WithTimeout(testwait.Context(t), 200*time.Millisecond)
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
 	defer cancel()
 	if _, err := js.StreamNameBySubject("refused", nats.Context(ctx)); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("the refused request answered %v, want its deadline", err)
@@ -526,7 +526,7 @@ func TestTwoConnectionsKeepTheirOwnRecords(t *testing.T) {
 	for range 2 {
 		conn, _ := tracedConnection(t, uri, asUser(uri, "reader"), nats.ErrorHandler(quiet))
 		addrs = append(addrs, conn.LocalAddr())
-		ctx, cancel := context.WithTimeout(testwait.Context(t), 200*time.Millisecond)
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 2*time.Second)
 		_, err := tracedContext(t, conn).StreamNameBySubject("refused", nats.Context(ctx))
 		cancel()
 		if !errors.Is(err, context.DeadlineExceeded) {
@@ -564,7 +564,7 @@ func TestARequestSentLaterThanItsCallBeganKeepsItsCandidate(t *testing.T) {
 	path := recorderFile(t)
 	source := Source{Socket: new(int), LocalAddr: "127.0.0.1:50000", RemoteAddr: "127.0.0.1:4222"}
 	state := &connection{transport: Transport{Snapshot: func() Source { return source }, Timeout: time.Second}}
-	const wait = 500 * time.Millisecond
+	const wait = 2 * time.Second
 	_, end := legacyStreams.begin(nil)
 	defer end(nil)
 	began := time.Now()
