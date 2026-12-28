@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bodybudget"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -585,6 +586,15 @@ func (sink *readinessWebhookSink) PublishStoredEachWithin(_ context.Context, e c
 		published(e.Topic, false, false, len(e.Payload))
 	}
 	return sink.sequence, nil
+}
+
+func (sink *readinessWebhookSink) PublishStoredOnceWithin(ctx context.Context, e contracts.Envelope, stream string) (uint64, error) {
+	return sink.PublishStoredEachWithin(ctx, e, stream, "", nil)
+}
+
+// CIStreamInfo answers epoch 1, the copy stream identity WithCICopies gives the handler below.
+func (readinessWebhookSink) CIStreamInfo(context.Context, string) (bus.NotificationStreamState, error) {
+	return bus.NotificationStreamState{Epoch: 1}, nil
 }
 
 func (readinessWebhookSink) MaxPayload(context.Context) (int64, bool)                   { return 1 << 20, true }

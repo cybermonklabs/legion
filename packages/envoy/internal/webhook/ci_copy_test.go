@@ -756,8 +756,8 @@ func TestSignedCheckRunReadinessUsesTheSameGateWithAndWithoutAPullRequest(t *tes
 				copies         bool
 				topics         []string
 			}{
-				{"authorized", ciCopyStatusApp, true, []string{readiness, copy, receipt}},
-				{"other_webhook", "5341240", true, []string{copy, receipt}},
+				{"authorized", ciCopyStatusApp, true, []string{readiness, receipt, copy}},
+				{"other_webhook", "5341240", true, []string{receipt, copy}},
 				{"copies_off", ciCopyStatusApp, false, nil},
 			} {
 				t.Run(setting.name, func(t *testing.T) {
