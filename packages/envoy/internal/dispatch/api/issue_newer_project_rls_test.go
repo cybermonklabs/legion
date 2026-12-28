@@ -55,72 +55,77 @@ func TestAProjectMadeAfterTheGrantsKeepsWhatItsIssuesPassDown(t *testing.T) {
 			if state == "cancelled" && call.method == http.MethodGet {
 				continue
 			}
-			t.Run(call.name+"/"+state, func(t *testing.T) {
-				t.Parallel()
-				database := storetest.Open(t)
-				seedIssueWriteProjects(t, database)
-				seedIssueWriteRow(t, database, "PUB-1", "", "triage", "A", nil)
-				if state != "unprepared" {
-					seedExec(t, database, "begin to make PRIV private", `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('PRIV', 1, 'preparing', 'alice', now())`)
+			for _, visibility := range []string{"public", "private"} {
+				if visibility == "private" && state != "preparing" && !call.snapshot {
+					continue
 				}
-				if state == "cancelled" {
-					seedExec(t, database, "cancel the change", `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('PRIV', 2, 'cancelled', 'alice', now())`)
-				}
-				hook := &afterGrants{run: func() error { return fileNewerParent(t.Context(), database) }}
-				mounted := newRLSServer(t, database, true, testServerOptions{tracer: hook})
-				hook.armed.Store(true)
-				response := issueWriteRequest(t, mounted, "bob", call.method, call.path, call.body)
-				if !hook.ran.Load() || hook.err != nil {
-					t.Fatalf("the newer project was not made between the grants and the read: ran=%t error=%v", hook.ran.Load(), hook.err)
-				}
-				requireTaken(t, call.name, response, http.StatusOK)
-				var parent, from *string
-				var priority *int
-				switch call.name {
-				case "v1 list":
-					rows := decodeBody[[]displaymodel.IssueSummary](t, response)
-					if len(rows) != 1 {
-						t.Fatalf("listed %d issues, want PUB-1 alone: %s", len(rows), response.Body)
+				t.Run(call.name+"/"+state+"/a newer "+visibility+" project", func(t *testing.T) {
+					t.Parallel()
+					database := storetest.Open(t)
+					seedIssueWriteProjects(t, database)
+					seedIssueWriteRow(t, database, "PUB-1", "", "triage", "A", nil)
+					if state != "unprepared" {
+						seedExec(t, database, "begin to make PRIV private", `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('PRIV', 1, 'preparing', 'alice', now())`)
 					}
-					parent, from, priority = rows[0].Parent, rows[0].PriorityFrom, rows[0].ResolvedPriority
-				case "v1 rank list":
-					rows := decodeBody[displaymodel.IssueSummaryPage](t, response).Issues
-					if len(rows) != 1 {
-						t.Fatalf("listed %d issues, want PUB-1 alone: %s", len(rows), response.Body)
+					if state == "cancelled" {
+						seedExec(t, database, "cancel the change", `insert into project_privacy_preparations (project_key, revision, state, asked_by, asked_at) values ('PRIV', 2, 'cancelled', 'alice', now())`)
 					}
-					parent, from, priority = rows[0].Parent, rows[0].PriorityFrom, rows[0].ResolvedPriority
-				case "v2 list":
-					rows := decodeBody[page[displaymodel.IssueSummary]](t, response).Items
-					if len(rows) != 1 {
-						t.Fatalf("listed %d issues, want PUB-1 alone: %s", len(rows), response.Body)
+					hook := &afterGrants{run: func() error { return fileNewerParent(t.Context(), database, visibility) }}
+					mounted := newRLSServer(t, database, true, testServerOptions{tracer: hook})
+					hook.armed.Store(true)
+					response := issueWriteRequest(t, mounted, "bob", call.method, call.path, call.body)
+					if !hook.ran.Load() || hook.err != nil {
+						t.Fatalf("the newer project was not made between the grants and the read: ran=%t error=%v", hook.ran.Load(), hook.err)
 					}
-					parent, from, priority = rows[0].Parent, rows[0].PriorityFrom, rows[0].ResolvedPriority
-				default:
-					issue := decodeBody[model.Issue](t, response)
-					parent, from, priority = issue.Parent, issue.PriorityFrom, issue.ResolvedPriority
-				}
-				if state == "preparing" && !call.snapshot {
-					if parent != nil || from != nil || priority == nil || *priority != 0 || strings.Contains(response.Body.String(), "NEWER") {
-						t.Errorf("an answer that names no issue of NEWER holds parent %v, priority source %v and priority %v, want the priority 0 alone: %s", parent, from, priority, response.Body)
+					requireTaken(t, call.name, response, http.StatusOK)
+					var parent, from *string
+					var priority *int
+					switch call.name {
+					case "v1 list":
+						rows := decodeBody[[]displaymodel.IssueSummary](t, response)
+						if len(rows) != 1 {
+							t.Fatalf("listed %d issues, want PUB-1 alone: %s", len(rows), response.Body)
+						}
+						parent, from, priority = rows[0].Parent, rows[0].PriorityFrom, rows[0].ResolvedPriority
+					case "v1 rank list":
+						rows := decodeBody[displaymodel.IssueSummaryPage](t, response).Issues
+						if len(rows) != 1 {
+							t.Fatalf("listed %d issues, want PUB-1 alone: %s", len(rows), response.Body)
+						}
+						parent, from, priority = rows[0].Parent, rows[0].PriorityFrom, rows[0].ResolvedPriority
+					case "v2 list":
+						rows := decodeBody[page[displaymodel.IssueSummary]](t, response).Items
+						if len(rows) != 1 {
+							t.Fatalf("listed %d issues, want PUB-1 alone: %s", len(rows), response.Body)
+						}
+						parent, from, priority = rows[0].Parent, rows[0].PriorityFrom, rows[0].ResolvedPriority
+					default:
+						issue := decodeBody[model.Issue](t, response)
+						parent, from, priority = issue.Parent, issue.PriorityFrom, issue.ResolvedPriority
 					}
-				} else {
-					requireNewerParent(t, "the answer", parent, from, priority)
-				}
-				if call.method == http.MethodPatch {
-					requireNewerParentStored(t, database)
-				}
-			})
+					if visibility == "private" || state == "preparing" && !call.snapshot {
+						if parent != nil || from != nil || priority == nil || *priority != 0 || strings.Contains(response.Body.String(), "NEWER") {
+							t.Errorf("an answer that names no issue of NEWER holds parent %v, priority source %v and priority %v, want the priority 0 alone: %s", parent, from, priority, response.Body)
+						}
+					} else {
+						requireNewerParent(t, "the answer", parent, from, priority)
+					}
+					if call.method == http.MethodPatch {
+						requireNewerParentStored(t, database)
+					}
+				})
+			}
 		}
 	}
 }
 
-func fileNewerParent(ctx context.Context, database *store.Store) error {
+func fileNewerParent(ctx context.Context, database *store.Store, visibility string) error {
 	_, err := database.Pool.Exec(ctx, `
-		with project as (insert into projects (key, name, default_assignee, visibility) values ('NEWER', 'Newer', 'alice', 'public') returning key),
+		with project as (insert into projects (key, name, default_assignee, visibility) values ('NEWER', 'Newer', 'alice', $1) returning key),
 		issue as (
 			insert into issues (key, project_key, number, title, status, priority, rank, created_by)
 			select 'NEWER-1', key, 1, 'A newer parent', 'triage', 0, 'A', '{"kind":"user","id":"alice"}' from project returning key)
-		update issues set parent_key = issue.key from issue where issues.key = 'PUB-1'`)
+		update issues set parent_key = issue.key from issue where issues.key = 'PUB-1'`, visibility)
 	return err
 }
 

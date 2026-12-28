@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -623,4 +625,63 @@ func TestListedAskCreateChecksItsAdmittedProject(t *testing.T) {
 			requireTaken(t, "ask admission does not widen ordinary reads", rig.send(t, token, http.MethodGet, "/api/v1/issues/"+key, nil), http.StatusNotFound)
 		})
 	}
+}
+
+func TestListedWritesFindTheirAdmittedIssue(t *testing.T) {
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	seedMember(t, rig.database, rig.deps, unlistedPerson, "full", "")
+	key := rig.issue(t, privateTestProject, "A listed issue to write under", nil)
+	rig.makePrivate(t)
+	listed := rig.namingTokenOf(unlistedPerson)
+	unlisted := "the unlisted person's own token"
+	answer := liveNamedToken(rig.caller.jkt)
+	answer.Person, answer.ProjectScope, answer.Projects = unlistedPerson, ciphertoken.ProjectScopePerson, nil
+	rig.broker.Says(unlisted, answer)
+	actor := model.Actor{Kind: "session", ID: brokerTestSession}
+	text := func(fields map[string]any) map[string]any {
+		body := map[string]any{"actor": actor, "body": "A note for the harbor crew."}
+		maps.Copy(body, fields)
+		return body
+	}
+	for _, write := range []struct {
+		method, version, path string
+		body                  map[string]any
+		status                int
+	}{
+		{http.MethodPost, "v1", "/comments", text(nil), http.StatusForbidden},
+		{http.MethodPost, "v2", "/comments", text(nil), http.StatusForbidden},
+		{http.MethodPost, "v1", "/messages", text(nil), http.StatusCreated},
+		{http.MethodPost, "v2", "/messages", text(nil), http.StatusCreated},
+		{http.MethodPost, "v1", "/asks", text(map[string]any{"question": "Which harbor light fails first?"}), http.StatusCreated},
+		{http.MethodPost, "v1", "/handoffs/test", text(map[string]any{"body": `{"tested":"H1"}`}), http.StatusCreated},
+		{http.MethodPost, "v2", "/handoffs", text(map[string]any{"phase": "test", "body": `{"tested":"H2"}`}), http.StatusCreated},
+		{http.MethodPost, "v1", "/constraints", map[string]any{"actor": actor, "standard": "RFC 9110", "reference": "section 9.2.2"}, http.StatusCreated},
+		{http.MethodPost, "v1", "/artifacts", nil, http.StatusNotFound},
+		{http.MethodPost, "v2", "/artifacts", nil, http.StatusNotFound},
+		{http.MethodDelete, "v1", "/subscribers/" + brokerTestSession, nil, http.StatusNotFound},
+		{http.MethodDelete, "v2", "/subscribers/" + brokerTestSession, nil, http.StatusNotFound},
+	} {
+		t.Run(write.version+write.path, func(t *testing.T) {
+			send := func(token, issue string) *httptest.ResponseRecorder {
+				path := "/api/" + write.version + "/issues/" + issue + write.path
+				if write.path == "/artifacts" {
+					return rig.serve(rig.caller.presentingUpload(t, path, token, write.version+".png", "image/png", pngBytes(write.version)))
+				}
+				return rig.send(t, token, write.method, path, write.body)
+			}
+			missing := privateTestProject + "-999999"
+			before := rig.written(t, key)
+			hidden, absent := send(unlisted, key), send(unlisted, missing)
+			if hidden.Code != http.StatusNotFound || hidden.Code != absent.Code ||
+				strings.ReplaceAll(hidden.Body.String(), key, "KEY") != strings.ReplaceAll(absent.Body.String(), missing, "KEY") {
+				t.Errorf("under an issue the caller cannot see: %d %s, and under a missing one %d %s; want one 404 for both",
+					hidden.Code, hidden.Body.String(), absent.Code, absent.Body.String())
+			}
+			if after := rig.written(t, key); after != before {
+				t.Errorf("the refused write changed %s to %s", before, after)
+			}
+			requireTaken(t, "under the issue of the project the token lists, as main answers it", send(listed, key), write.status)
+		})
+	}
+	requireTaken(t, "the admitted writes do not widen an ordinary read", rig.send(t, listed, http.MethodGet, "/api/v1/issues/"+key, nil), http.StatusNotFound)
 }

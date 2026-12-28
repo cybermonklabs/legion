@@ -78,7 +78,6 @@ func (f Function) String() string { return f.File + "#" + f.Name }
 // it, its verb and the expression its table is named by, and what the rule says of it: the
 // projected tables that table can be, none for a site that never writes one, and, for an update of
 // them, what it sets in each, as the rule names the set list it reads after the table.
-// Separate entries at one function and table expression match distinct Sets.
 type RuntimeTableSite struct {
 	Function
 	Verb, Table string
@@ -107,14 +106,11 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.TombstoneItem"}, Verb: "update", Table: "tables.blocks"},
 	{Function: Function{"internal/dispatch/refs/item_blocks.go", "refs.TombstoneItem"}, Verb: "update", Table: "tables.texts"},
 	{Function: Function{"internal/dispatch/api/post_history.go", "api.queueDeletedPostSettlement"}, Verb: "update", Table: "read.table"},
-	{Function: Function{"internal/dispatch/api/artifact_removal.go", "api.*server.removeArtifact"}, Verb: "delete from", Table: "owed"},
 	{Function: Function{"internal/dispatch/api/relay_intent.go", "api.intentClaimMirrorSQL"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/dispatch/outbox/intents_adoption.go", "outbox.*Outbox.adoptAttempt"}, Verb: "update", Table: "claimed"},
 	{Function: Function{"internal/dispatch/refs/refs.go", "refs.queueStamp"}, Verb: "update", Table: "tables.refs"},
 	{Function: Function{"internal/dispatch/refs/rebuild.go", "refs.OwedQueue.settleOwedStatement"}, Verb: "delete from", Table: "queue.table"},
 	{Function: Function{"internal/dispatch/store/meaning_vectors_partitions.go", "store.attachMeaningVectorPartitionInTx"}, Verb: "insert into", Table: "child"},
-	// It sets the keys that row security copies, which no tuple projects.
-	{Function: Function{"internal/dispatch/store/row_security_copy_refresh.go", "store.refreshRowSecurityWithOwners"}, Verb: "update", Table: "name"},
 	{Function: Function{"internal/pgmigrate/baseline.go", "pgmigrate.RecordBaseline"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.writeFixes"}, Verb: "update", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/pgmigrate/identity.go", "pgmigrate.Record"}, Verb: "insert into", Table: "pgx.Identifier{…}.Sanitize()"},
@@ -122,8 +118,6 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.RunIdentityChecks"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.CheckVersionsOfAnEarlierRunner"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/pgmigrate/pgmigratetest/identity.go", "pgmigratetest.CheckVersionsOfAnEarlierRunner"}, Verb: "insert into", Table: "table"},
-	{Function: Function{"internal/dispatch/store/storetest/request_rows.go", "storetest.seedRows"}, Verb: "insert into", Table: "publicTable(table.name)"},
-	{Function: Function{"internal/dispatch/store/storetest/release_states.go", "storetest.TakeKeysAway"}, Verb: "update", Table: "pgx.Identifier{…}.Sanitize()"},
 	{Function: Function{"internal/dispatch/store/cmd/baseline/cut.go", "main.freezeVarying"}, Verb: "update", Table: "table.sql"},
 	{Function: Function{"internal/dispatch/store/cmd/baseline/cut.go", "main.recomputeVarying"}, Verb: "update", Table: "table.sql"},
 	{Function: Function{"consumernames/pgstore/pgstore.go", "pgstore.*Store.put"}, Verb: "insert into", Table: "table"},
@@ -285,29 +279,9 @@ func run(pass *analysis.Pass, census Census) error {
 			}
 			for _, runtime := range member.Function.RuntimeWrites {
 				site := RuntimeTableSite{Function: Function{u.file, u.name}, Verb: runtime.Verb, Table: runtime.Table}
-				index := -1
-				for candidate, entry := range census.RuntimeTableSites {
-					if entry.Function != site.Function || entry.Verb != site.Verb || entry.Table != site.Table {
-						continue
-					}
-					if index < 0 {
-						index = candidate
-					}
-					exact := true
-					if runtime.Verb == "update" {
-						for _, table := range entry.Tables {
-							named, _ := updateSets(table, runtime.Rest)
-							if !slices.Equal(named, entry.Sets) {
-								exact = false
-								break
-							}
-						}
-					}
-					if exact {
-						index = candidate
-						break
-					}
-				}
+				index := slices.IndexFunc(census.RuntimeTableSites, func(entry RuntimeTableSite) bool {
+					return entry.Function == site.Function && entry.Verb == site.Verb && entry.Table == site.Table
+				})
 				if index < 0 {
 					program.Report(pass, pkg.Site(runtime.At), "%s %s inside %s: the statement's table is built at run time, so the rule cannot read which table it writes: projectionwrites.RuntimeTableSites names each such site, here %q, with the projected tables it reaches and the columns it sets",
 						runtime.Verb, runtime.Table, u.name, site)

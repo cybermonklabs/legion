@@ -68,6 +68,7 @@ grant execute on function public.dispatch_comment_anchor_keys(uuid[]) to dispatc
 create function public.dispatch_embedding_window_keys(window_kind text, owner_keys text[]) returns table (id text)
 language sql stable parallel safe security definer
 set search_path = pg_catalog, public, pg_temp
+set plan_cache_mode = force_generic_plan
 as $$
   select t.id
     from public.embeddings t

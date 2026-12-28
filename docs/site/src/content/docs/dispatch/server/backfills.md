@@ -13,7 +13,7 @@ It starts each table with batches of 64 blocks.
 A batch first plans its statement, which locks no row and can take longer than the rows themselves for a table with many sources.
 From then on it has half the connection's current PostgreSQL `deadlock_timeout` to take its progress-row lock, fill its rows and commit.
 The server's `transaction_timeout` bounds that whole span, including time between statements and the commit, rather than giving each statement a new budget.
-Before a statement that fills rows, the batch sets `statement_timeout` to nine tenths of the time that its transaction has left, so an overrun cancels the statement and keeps the connection.
+Before it prepares a statement that fills rows, and again before it runs the statement, the batch sets `statement_timeout` to nine tenths of the time that its transaction has left, so an overrun cancels the statement and keeps the connection.
 The fill retries from its committed progress at half the batch size, after a one-second pause.
 The first run of a fill statement on a connection takes longer than the later ones, because the server reads its catalog, plans the statement and compiles the triggers.
 The kept connection holds all that for the next try, so the fill also ends on a server where the first run alone takes longer than the limit.

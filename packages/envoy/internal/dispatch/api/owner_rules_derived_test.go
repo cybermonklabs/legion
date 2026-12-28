@@ -25,15 +25,15 @@ func TestTextDerivesReferencesAndExcerptsAcrossProjectPolicies(t *testing.T) {
 				}
 				holdToProjects(t, database, map[string]string{
 					"issues":                      "project_key",
-					"refs":                        `case when to_kind = 'issue' then ` + projectOfKey("to_id") + ` end`,
-					"block_refs":                  `case when to_kind = 'issue' then ` + projectOfKey("to_id") + ` end`,
-					"comment_block_refs":          `case when to_kind = 'issue' then ` + projectOfKey("to_id") + ` end`,
-					"ask_block_refs":              `case when to_kind = 'issue' then ` + projectOfKey("to_id") + ` end`,
+					"refs":                        `case when to_kind = 'issue' then ` + projectOfKeySQL("to_id") + ` end`,
+					"block_refs":                  `case when to_kind = 'issue' then ` + projectOfKeySQL("to_id") + ` end`,
+					"comment_block_refs":          `case when to_kind = 'issue' then ` + projectOfKeySQL("to_id") + ` end`,
+					"ask_block_refs":              `case when to_kind = 'issue' then ` + projectOfKeySQL("to_id") + ` end`,
 					"graph_nodes":                 "project_key",
-					"graph_tuples":                `case when to_kind = 'issue' then ` + projectOfKey("to_id") + ` end`,
-					"reference_excerpt_freshness": `(select coalesce(a.project_key, ` + projectOfKey("a.issue_key") + `) from artifacts a where a.id = artifact_id)`,
-					"reference_excerpt_owed":      `(select coalesce(a.project_key, ` + projectOfKey("a.issue_key") + `) from artifacts a where a.id = artifact_id)`,
-					"reference_excerpt_backoff":   `(select coalesce(a.project_key, ` + projectOfKey("a.issue_key") + `) from artifacts a where a.id = artifact_id)`,
+					"graph_tuples":                `case when to_kind = 'issue' then ` + projectOfKeySQL("to_id") + ` end`,
+					"reference_excerpt_freshness": `(select coalesce(a.project_key, ` + projectOfKeySQL("a.issue_key") + `) from artifacts a where a.id = artifact_id)`,
+					"reference_excerpt_owed":      `(select coalesce(a.project_key, ` + projectOfKeySQL("a.issue_key") + `) from artifacts a where a.id = artifact_id)`,
+					"reference_excerpt_backoff":   `(select coalesce(a.project_key, ` + projectOfKeySQL("a.issue_key") + `) from artifacts a where a.id = artifact_id)`,
 				})
 				cited := hidden
 				if spelling == "dispatch" {
@@ -132,8 +132,8 @@ func TestDocumentRemovalCountsHiddenDependents(t *testing.T) {
 			}
 			f.makePrivate(t, "PRIV")
 			holdToProjects(t, database, map[string]string{
-				"asks": projectOfKey("issue_key"),
-				"refs": `(select coalesce(a.project_key, ` + projectOfKey("a.issue_key") + `) from artifacts a where a.id::text = from_id)`,
+				"asks": projectOfKeySQL("issue_key"),
+				"refs": `(select coalesce(a.project_key, ` + projectOfKeySQL("a.issue_key") + `) from artifacts a where a.id::text = from_id)`,
 			})
 			response := f.send(t, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, accessFull)
 			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "ARTIFACT_NOT_UNTOUCHED") {
