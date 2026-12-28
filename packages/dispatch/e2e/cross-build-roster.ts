@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { type Listing, rowsOfListing } from "./configurations";
 
 type Selection = readonly [label: string, titles: readonly string[]];
@@ -36,7 +39,7 @@ const spec = "e2e/cross-build.multiprocess.e2e.ts";
 async function list(
   label: string,
   filters: readonly string[],
-  selection: "release" | "dashboard"
+  listingBinaryB = ""
 ): Promise<readonly string[]> {
   const subprocess = Bun.spawn(
     [
@@ -56,7 +59,7 @@ async function list(
       env: {
         ...process.env,
         DISPATCH_E2E_PROCESSES: "2",
-        DISPATCH_E2E_BINARY_B: selection === "release" ? "/listing-only/envoy-dispatch" : "",
+        DISPATCH_E2E_BINARY_B: listingBinaryB,
         DISPATCH_E2E_WEB_DIST_B: "",
       },
       stderr: "pipe",
@@ -78,25 +81,33 @@ if (import.meta.main) {
     | readonly Phase[]
     | null;
   const dashboardPattern = process.env.DISPATCH_E2E_DASHBOARD_ONLY;
-  if (!phases || !dashboardPattern) throw new Error("Bazel must supply the cross-build selectors");
+  const dashboardLabel = process.env.DISPATCH_E2E_DASHBOARD_TARGET;
+  if (!phases || !dashboardPattern || !dashboardLabel)
+    throw new Error("Bazel must supply the cross-build selectors and the dashboard target");
 
-  const declared = await list("unfiltered cross-build spec", [], "release");
-  const dashboardLabel = "same-build dashboard";
-  const dashboard = await list(dashboardLabel, ["--grep", dashboardPattern], "dashboard");
-  if (dashboard.length !== 1) throw new Error("the dashboard must select the newer-content case");
+  const fixture = await mkdtemp(join(tmpdir(), "dispatch-cross-build-roster-"));
+  try {
+    await mkdir(join(fixture, "web", "assets"), { recursive: true });
+    const listingBinaryB = join(fixture, "envoy-dispatch");
+    const declared = await list("unfiltered cross-build spec", [], listingBinaryB);
+    const dashboard = await list(dashboardLabel, ["--grep", dashboardPattern]);
+    if (dashboard.length !== 1) throw new Error("the dashboard must select the newer-content case");
 
-  const release = await Promise.all(
-    phases.map(
-      async ([label, flag, pattern]): Promise<Selection> => [
-        label,
-        await list(label, [flag, pattern], "release"),
-      ]
-    )
-  );
-  const selections: Selection[] = [...release, [dashboardLabel, dashboard]];
-  assertCasePartition(declared, selections);
-  for (const [label, titles] of selections) console.log(`${label}: ${titles.length}`);
-  console.log(
-    `${declared.length} cases each selected once across ${release.length} release labels and the dashboard`
-  );
+    const release = await Promise.all(
+      phases.map(
+        async ([label, flag, pattern]): Promise<Selection> => [
+          label,
+          await list(label, [flag, pattern], listingBinaryB),
+        ]
+      )
+    );
+    const selections: Selection[] = [...release, [dashboardLabel, dashboard]];
+    assertCasePartition(declared, selections);
+    for (const [label, titles] of selections) console.log(`${label}: ${titles.length}`);
+    console.log(
+      `${declared.length} cases each selected once across ${release.length} release labels and the dashboard`
+    );
+  } finally {
+    await rm(fixture, { recursive: true, force: true });
+  }
 }
