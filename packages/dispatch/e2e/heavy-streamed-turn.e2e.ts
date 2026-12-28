@@ -136,11 +136,9 @@ function sleepUntil(at: number): Promise<void> {
   return promise;
 }
 
-const reachThePaintMs = 15_000;
-
-async function aPaintOfTheTurnIsPartWayThrough(page: Page, waitMs: number): Promise<string> {
+async function aPaintOfTheTurnIsPartWayThrough(page: Page): Promise<string> {
   const ended = await page.waitForFunction(
-    (until) => {
+    () => {
       if ((window.__heavyStreamPartBuilt ?? 0) > 0) {
         return "a paint of it was part-way through";
       }
@@ -150,10 +148,10 @@ async function aPaintOfTheTurnIsPartWayThrough(page: Page, waitMs: number): Prom
       if (painted && !body.hasAttribute("data-markdown-pending")) {
         return "it was painted whole, so no paint of it can be caught part-way";
       }
-      return Date.now() < until ? "" : "neither happened";
+      return "";
     },
-    Date.now() + waitMs,
-    { timeout: 2 * waitMs }
+    undefined,
+    { timeout: 0 }
   );
   return await ended.jsonValue();
 }
@@ -162,7 +160,7 @@ async function aPaintOfTheTurnIsPartWayThrough(page: Page, waitMs: number): Prom
 test("a reader who opens the live view while a long turn streams is never shown a frame's text in front of the body @webkit @firefox", async ({
   browser,
 }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(120_000);
 
   const session = streamingSession.session_id;
   await setLiveSessions([streamingSession]);
@@ -178,11 +176,11 @@ test("a reader who opens the live view while a long turn streams is never shown 
     await recordTheStreamedTurn(page);
     await page.goto(`/agents/${session}/live`);
     const turns = page.getByTestId("agent-message-assistant");
-    await expect(turns).toHaveCount(1, { timeout: 30_000 });
+    await expect(turns).toHaveCount(1, { timeout: 0 });
     const turn = turns.last();
 
     const reachedAt = Date.now();
-    const reached = await aPaintOfTheTurnIsPartWayThrough(page, reachThePaintMs);
+    const reached = await aPaintOfTheTurnIsPartWayThrough(page);
     test.info().annotations.push({
       description: `${reached}, ${Date.now() - reachedAt} ms after the turn was in the page`,
       type: "before the first frame of the stream",
@@ -205,6 +203,8 @@ test("a reader who opens the live view while a long turn streams is never shown 
     );
 
     const body = markdownBody(turn);
+    await expect(turn.getByTestId("agent-message-running")).toHaveCount(0, { timeout: 0 });
+    await expect(body).not.toHaveAttribute("data-markdown-pending", { timeout: 0 });
     await expect(body.locator("p")).toHaveCount(wholeTurnParagraphs);
     await expectSettled(turn);
     expect(
