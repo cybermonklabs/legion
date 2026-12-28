@@ -60,7 +60,7 @@ var systemUses = map[string]systemUse{
 	"server.documentRoomReads":            {2, "answers only whether the admission credential still reads the protected document row before outgoing socket bytes"},
 	"listenerSessionAccess":               {1, "records authenticated listener credential use before acknowledgement and checks stored item visibility for the receiving registration"},
 	"server.postRecipientAccess":          {1, "checks a stored post against its receiving registration without exposing that post to the sender"},
-	"server.sendSystemFrame":              {2, "checks a stored definition against the writer session's receiving registration before the listener sends that session the side question"},
+	"server.receivingSessionReads":        {2, "checks a stored ask or definition against the writer session's receiving registration before that session is sent the side question"},
 	"server.resumeSideQuestion":           {1, "owes a side question again where the check of its recipient failed, by its id and its claim's time alone, reading no content"},
 	"server.recoverDefinitionRecord":      {1, "resolves what the person who asked sees now, under which the stopped Define's subject is then read"},
 	"server.backgroundModelRecord":        {2, "reads whether anything is restricted and the project of the subject's issue or document; the record itself is read under that project without a person or session exception"},
