@@ -121,34 +121,40 @@ func TestClaudePluginLayoutOnAnOlderWorkerLive(t *testing.T) {
 	kept := testwait.Until(t, "A's restored claim is idle on its first generation after that hello", func() (api.OperatorClaim, bool) {
 		held := r.d.claim(a)
 		r.requireNotFailed(held)
+		if held.Generation != first.Generation || held.Session != first.Session {
+			t.Fatalf("restart changed A before the operator's stop: generation %d and session %q, want %d and %q",
+				held.Generation, held.Session, first.Generation, first.Session)
+		}
 		return held, claimHeldIn(held, supervise.StateIdle, r.storedState(a)) && !held.ProcessGone
 	})
-	if kept.Generation != first.Generation || kept.Session != first.Session {
-		t.Fatalf("restart changed A before the operator's retry: generation %d, session %s", kept.Generation, kept.Session)
-	}
 	r.requirePod(kept, layoutOlderImage, first.Pod.UID)
 	r.stop(a)
-	stopped := testwait.Until(t, "A's stop stored with what it ended", func() (supervise.Claim, bool) {
+	before := filepath.Join(r.dir, "A-resumed-older-before-pod.log")
+	if err := r.keepPodLog(r.ctx, before, first.Pod.Name); err != nil {
+		t.Fatal(err)
+	}
+	stopped := testwait.Until(t, "A's stop stored with no process", func() (supervise.Claim, bool) {
 		held, found, err := r.st.ClaimOfProject(r.ctx, r.ptoken, a)
 		if err != nil || !found {
 			t.Fatalf("read A's stored claim after the operator's stop: found %t, %v", found, err)
 		}
 		return held, held.State == supervise.StateQueued && held.Locator == nil
 	})
-	if stopped.Generation != first.Generation || stopped.Pending != nil {
-		t.Fatalf("A's stop stored generation %d holding %+v; want generation %d holding nothing, so the retried launch's resting state follows from its ended work alone",
-			stopped.Generation, stopped.Pending, first.Generation)
+	if stopped.Generation != first.Generation || stopped.Session != first.Session || stopped.Over {
+		t.Fatalf("A's stop stored generation %d, session %q, over %t; want generation %d, session %q, still in the workflow",
+			stopped.Generation, stopped.Session, stopped.Over, first.Generation, first.Session)
+	}
+	if p := stopped.Pending; p != nil {
+		t.Fatalf("A's stop stored the pending delivery %q (relaunch %t, phase %q, generation %d); want none, since a held delivery could carry the relaunch record itself",
+			p.ID, p.Relaunch(), p.Phase, p.Generation)
 	}
 	resumed := supervise.StateReady
 	if stopped.EndedWork.Tells() {
 		resumed = supervise.StateIdle
 	}
-	fmt.Printf("CAPTURE stop A: stored ended work cause %q, generation %d, reported %t, background %t, told %t; A-resumed-older rests %s before the marker\n",
+	fmt.Printf("CAPTURE stop A: stored ended work cause %q, generation %d, reported %t, background %t, told %t; expect A-resumed-older to rest %s before the marker\n",
 		stopped.EndedWork.Cause, stopped.EndedWork.Generation, stopped.EndedWork.Reported, stopped.EndedWork.Background, stopped.EndedWork.Told, resumed)
-	before := filepath.Join(r.dir, "A-resumed-older-before-pod.log")
-	if err := r.keepPodLog(r.ctx, before, first.Pod.Name); err != nil {
-		t.Fatal(err)
-	}
+	r.requireAccepted(a, "retry", nil)
 	second := r.capture("A-resumed-older", a, layoutOlderImage, resumed, first)
 	beforeFile, err := os.Open(before)
 	if err != nil {
@@ -385,15 +391,22 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		r.t.Fatal(err)
 	}
 	var retried time.Time
-	held := testwait.Until(r.t, name+": registration 200, ready 204 and a claim "+string(settled), func() (api.OperatorClaim, bool) {
+	held := testwait.Until(r.t, name+": registration 200 and ready 204", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)
-		if claimHeldIn(c, supervise.StateQueued, nil) && time.Since(retried) > 10*time.Second {
+		if previous != nil {
+			want := previous.Generation + 1
+			if c.Generation == previous.Generation {
+				return c, false
+			}
+			if c.Generation != want {
+				r.t.Fatalf("%s reached generation %d after the retry of generation %d, want %d", name, c.Generation, previous.Generation, want)
+			}
+		} else if claimHeldIn(c, supervise.StateQueued, nil) && time.Since(retried) > 10*time.Second {
 			retried = time.Now()
 			r.operatorAction(token, "retry", nil)
 		}
-		newGeneration := previous == nil || c.Generation > previous.Generation
-		return c, newGeneration && claimHeldIn(c, settled, r.storedState(token)) && r.answers.ready(token, c.Generation)
+		return c, c.Locator != nil && c.Session != "" && r.answers.ready(token, c.Generation)
 	}, layoutCaptureSpan)
 	capture.Role = held.Role
 	capture.Generation, capture.Session = held.Generation, held.Session
@@ -478,7 +491,7 @@ func (r *layoutCaptureRun) awaitStartupDrained(name string, ready api.OperatorCl
 	r.t.Helper()
 	records := record.NewStore()
 	eventID := terminalEventID(supervise.Claim{Token: ready.Token, Generation: ready.Generation}, supervise.StateReady)
-	testwait.Until(r.t, name+": committed Ready and no queued or pending startup work", func() (api.OperatorClaim, bool) {
+	testwait.Until(r.t, name+": committed Ready, stored "+string(settled)+" and no queued or pending startup work", func() (api.OperatorClaim, bool) {
 		var committed bool
 		var run record.RoleRun
 		err := store.TransactWith(r.ctx, r.st.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

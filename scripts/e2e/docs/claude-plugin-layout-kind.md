@@ -67,7 +67,7 @@ The driver passes each boot's setting to `burstableLiveRuntimeAt`, and the other
 When the head boot starts a role again in A's kept pod, it tells the role the digest that pod's own pin was served.
 
 The driver checks Agent Sandbox installation and each launch's pod UID, requested image, actual imageID, gVisor runtime and zero container restarts explicitly.
-On each captured pod of the older image (A's first launch, its adoption and its retry) it also requires that older layout.
+The driver also checks the older layout on A's first launch, after the first-generation hello on the restarted daemon, and after the retry.
 The pod's roles container must run the written image, command and arguments, so the same `--role` list, and mount exactly what the first boot wrote for its Sandbox, with no mount added and every field of each mount equal once an unset propagation and recursive read-only mode take their documented meanings, none and disabled; the template turns off the service account token mount, so Kubernetes adds none.
 Each Secret, `emptyDir`, projected and ConfigMap volume it mounts must equal the written one once the API server's defaults for file modes and token lifetimes are applied, so the GitHub owners, `role-homes` source, broker key and broker token audiences are the ones the head daemon asked for.
 A disk claim volume must be a claim of the same kind, since the Sandbox controller binds its claims.
@@ -80,16 +80,16 @@ The launches are:
 1. `A-new-older`: issue A's implementer starts on Claude Code in a new pod of the pinned older image, in that image's own credential layout.
 
 2. `A-resumed-older`: the daemon stops and boots on the same store and held API and stream sockets, now configured with the head image.
-   The driver waits for the head daemon to accept a worker-stream hello from A's first generation.
+   The driver waits for A's first-generation worker to send its worker-stream hello to the head daemon.
    It then checks that A's restored claim is idle and still has the same generation, session and pod.
-   The driver does not ask the worker anything after that hello. The operator API then stops and retries A.
-   The retried launch must have a newer generation, the same session, pod UID and actual imageID, and still run the older image in its own layout.
+   The operator API stops A, then the driver saves the pre-retry pod log and checks the stored claim before requesting one retry.
+   The driver requires the next generation to keep the same session, pod UID and actual imageID, and still run the older image in its own layout.
 
-3. `C-new-head`: issue C's implementer starts in a different pod of the head image during the second daemon boot.
+3. `C-new-head`: issue C's implementer starts in a different pod of the head image under the head daemon, from its boot or from the operator's retry.
 
 A and C each start from a seed of a queued implementer that holds no session.
 The driver seeds while no daemon runs, because a daemon builds its claim machines at boot; no controller or architect takes a turn.
-A boot may start a seeded claim itself, so the driver sends the operator's retry only while that claim is stopped, and records every response status.
+A boot may start a seeded claim itself, so for A's and C's first launches the driver sends the operator's retry only while the claim is stopped, and records every response status.
 A's issue is seeded at `testing`, so A's implementer has no open step and is owed no phase task.
 A phase worker's task carries the plugin floor `api.TaskPluginFloor()`, and the daemon holds it from a session whose plugin is older, as the older image's contract 330 is; the operator's delivery would then be refused behind that held task.
 The operator's retry of A relaunches the claim without restarting a phase, and the boot over A's kept pod owes its implementer no phase task.
@@ -111,8 +111,9 @@ The driver reads the current issue and constructs `record.RunKey`, then uses `re
 The positive Ready mark prevents an empty queue read from preceding Ready's phase-work decision and outbox commit.
 The rows-first order prevents a deleted queued start from being paired with the older claim state from before that start ran.
 A's first launch rests in `ready` before the marker.
-The retried launch also rests in `ready` when the stopped claim has no relaunch record left to tell. The driver first requires the stopped claim to keep A's first generation and hold no pending task, since a held delivery could carry that record instead.
-If the record still needs to be told, the daemon sends an unfloored relaunch notice and the driver waits for its turn to end in `idle`.
+Before A's retry, the driver requires the stored claim to keep A's first generation and session, to be queued and still in the workflow, and to have no process locator or pending delivery, the daemon's own relaunch delivery included, since a held delivery could carry the relaunch record itself.
+If the record still needs to be told, the driver expects the next generation to rest in `idle`, since the supervisor can queue an unfloored relaunch notice on Ready.
+Otherwise it expects `ready`.
 C rests in `idle`, which it reaches only after a turn ends.
 Only a snapshot with no queued rows and a pending-free claim stored in that resting state can pass.
 After the store snapshot, the driver requires the live operator response to show the same generation as `running`, with no turn in progress and no pending task.
