@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -88,7 +89,7 @@ func superviseOmpProof() error {
 	worker.Stdout, worker.Stderr = os.Stdout, os.Stderr
 	pid, err := guard.Start(worker)
 	if err != nil {
-		return err
+		return errors.Join(err, os.Remove(home))
 	}
 	proofErr := worker.Wait()
 	guard.Done(pid)
@@ -103,17 +104,15 @@ func superviseOmpProof() error {
 	return proofErr
 }
 
-//nolint:paralleltest // t.Setenv gives the reentered proof its writer's lock path.
+//nolint:paralleltest // t.Setenv gives the reentered proof its writer's lock path and its supervisor's TMPDIR.
 func TestTheProofsOmpHomeWaitsForABrowserChildWithoutHome(t *testing.T) {
-	checkTheProofsOmpHomeEndsADetachedWriter(t)
-}
-
-func checkTheProofsOmpHomeEndsADetachedWriter(t *testing.T) {
-	t.Helper()
 	lock := ompProofLock
+	var homes string
 	if ompProofHome == "" {
 		lock = filepath.Join(t.TempDir(), "writer.lock")
 		t.Setenv(ompProofControlLock, lock)
+		homes = t.TempDir()
+		t.Setenv("TMPDIR", homes)
 	}
 	runOwnedOmpProof(t, func(root string) {
 		ready, childOut, err := os.Pipe()
@@ -144,6 +143,13 @@ func checkTheProofsOmpHomeEndsADetachedWriter(t *testing.T) {
 	})
 	if ompProofHome == "" {
 		checkOmpProofWriterLock(t, lock, nil)
+		left, err := filepath.Glob(filepath.Join(homes, "legion-omp-*"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(left) != 0 {
+			t.Errorf("the supervisor left %v after the proof", left)
+		}
 	}
 }
 
@@ -156,6 +162,31 @@ func checkOmpProofWriterLock(t *testing.T, lock string, want error) {
 	defer file.Close()
 	if err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB); !errors.Is(err, want) {
 		t.Fatalf("lock the detached profile writer's file: got %v, want %v", err, want)
+	}
+}
+
+func TestTheProofsOmpHomeIsRemovedWhenTheProofCannotStart(t *testing.T) {
+	t.Parallel()
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := t.TempDir()
+	missing := filepath.Join(parent, "missing-test-binary")
+	supervisor := exec.Command(self)
+	supervisor.Args[0] = missing
+	supervisor.Env = append(os.Environ(), ompProofSupervisorEnv+"=1", "TMPDIR="+parent)
+	out, err := supervisor.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), missing) {
+		t.Fatalf("the supervisor's start of %s returns %v, want exit status 1 and an error that names it; output:\n%s", missing, err, out)
+	}
+	left, err := filepath.Glob(filepath.Join(parent, "legion-omp-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
+		t.Errorf("the supervisor left %v after it could not start the proof", left)
 	}
 }
 
