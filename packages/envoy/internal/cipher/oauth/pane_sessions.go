@@ -195,7 +195,7 @@ func (p *Provider) holdingPerson(held oauthstore.LiveSessionHolding) string {
 		if held.Person != "" {
 			return held.Person
 		}
-		return p.entryPerson(held.Registrar)
+		return p.panePersonMut(held.Registrar)
 	}
 	if acting, _ := p.exchange.Registry.Policy().Listed(held.Holder); acting.Person != "" {
 		return acting.Person
@@ -348,4 +348,12 @@ func (h *paneSessionHandler) HandleTokenEndpointRequest(_ context.Context, reque
 	}
 	session.SetSubjectToken(map[string]any{"sub": form.Get("subject_token")})
 	return nil
+}
+
+func (p *Provider) panePersonMut(machine string) string {
+	listing, listed := p.exchange.Registry.Policy().Listed(machine)
+	if p.isActorPilot(machine) || !paneEntry(listing, listed) {
+		return ""
+	}
+	return listing.Person
 }
