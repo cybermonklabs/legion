@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
-load("//bazel/images:tags.bzl", "IMAGE_TAGS")
+load("//bazel/images:oci_files.bzl", "oci_file")
 
 # gazelle:build_tags natslive
 
@@ -144,17 +144,11 @@ go_test(
     tags = ["resources:memory:1800"],  # keep
     deps = [
         "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/testbridge",
         "//packages/envoy/internal/testnats",
-        "//packages/envoy/internal/testwait",
         "//packages/envoy/natslevel",
-        "@com_github_docker_docker//api/types/container",
         "@com_github_nats_io_jwt_v2//:jwt",
         "@com_github_nats_io_nkeys//:nkeys",
         "@com_github_stretchr_testify//require",
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
-        "@com_github_testcontainers_testcontainers_go//wait",
-        "@com_github_testcontainers_testcontainers_go_modules_nats//:nats",
     ] + select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/clock",
@@ -185,6 +179,7 @@ go_test(
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
@@ -230,6 +225,7 @@ go_test(
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
@@ -275,6 +271,7 @@ go_test(
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
@@ -320,6 +317,7 @@ go_test(
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
@@ -365,6 +363,7 @@ go_test(
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
@@ -410,6 +409,7 @@ go_test(
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
@@ -455,6 +455,7 @@ go_test(
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
@@ -500,6 +501,7 @@ go_test(
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
@@ -545,6 +547,7 @@ go_test(
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
@@ -590,6 +593,7 @@ go_test(
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
@@ -635,6 +639,7 @@ go_test(
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
+            "//packages/envoy/internal/testwait",
             "//packages/envoy/natscred",
             "//packages/envoy/natsgrant",
             "//packages/envoy/natslayout",
@@ -715,15 +720,20 @@ go_srcs(
 )
 
 # keep
+oci_file(
+    name = "hub_image_nats_server",
+    image = "@ci_nats_2_15_4_alpine",
+    path = "/usr/local/bin/nats-server",
+)
+
+# keep
 go_tagged_test(
     name = "natscallout_natslive_test",
     of = "natscallout_test",
+    data = [":hub_image_nats_server"],
     deadline = 60,
-    env = {
-        "LEGION_TEST_NATS_IMAGE_2_15_4": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
-    },
-    images = ["//bazel/images:ci_nats_2_15_4_alpine"],
+    env = {"TESTNATS_HUB_IMAGE_SERVER": "$(rlocationpath :hub_image_nats_server)"},
     services = [],
     tag = "natslive",
-    tags = ["requires-docker"],
+    target_compatible_with = ["@platforms//os:linux"],
 )

@@ -605,7 +605,7 @@ func TestLoginLevelFollowNamesEachKind(t *testing.T) {
 		users[string(kind)] = nats.UserInfo(config.NATSService{Kind: kind}.User(), string(kind)+"-token")
 	}
 	for kind, user := range users {
-		client, err := nats.Connect(url, user, nats.Name(kind), nats.NoReconnect(), nats.Timeout(10*time.Second))
+		client, err := nats.Connect(url, user, nats.Name(kind), nats.NoReconnect(), nats.Timeout(testwait.UntilGiveUp(t)))
 		require.NoError(t, err, kind)
 		t.Cleanup(client.Close)
 	}

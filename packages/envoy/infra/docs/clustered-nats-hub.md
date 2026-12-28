@@ -240,8 +240,8 @@ input:
   listener's durable longer than 255 bytes, or repeats an earlier entry, naming
   `accountLayoutEdgeMachines[<i>]`; and a step whose declaration, for these
   edge machines, the layout's verifier refuses with the grants of the hub's static users, or whose
-  rendered text the render's own check of its imports refuses, each naming `accountLayout`
-  and every rule and subject it refuses;
+  rendered text the render's own check refuses, for its imports or for a name that nats-server
+  would read as a wildcard, each naming `accountLayout` and every rule and subject it refuses;
 - a `loginLevel` that this release has no record of, one without `authCallout`, and one beside a user
   other than `authCallout.serviceUser` whose subscribe rules admit `$SYS.REQ.USER.AUTH`, each naming
   `loginLevel`; and, naming the user's entry of `users`, an `authCallout.serviceUser` that with

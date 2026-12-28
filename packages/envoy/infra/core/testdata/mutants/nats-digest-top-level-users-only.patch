@@ -4,7 +4,7 @@
 # must fail: TestTheDenyDigestChangesExactlyWithADeny/step-render-clients-deny
 --- a/packages/envoy/infra/core/deny_render.go
 +++ b/packages/envoy/infra/core/deny_render.go
-@@ -69,6 +69,9 @@
+@@ -68,6 +68,9 @@
  		return nil, err
  	}
  	users, err := confUserList(confValue(parsed, "authorization"), "", "authorization", lines)
