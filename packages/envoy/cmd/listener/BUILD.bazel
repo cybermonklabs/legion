@@ -1147,6 +1147,8 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
+        "//packages/envoy/eventline",
+        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubbody",
         "//packages/envoy/internal/alonetest",
         "//packages/envoy/internal/bodybudget",

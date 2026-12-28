@@ -1934,6 +1934,7 @@ func (st *State) keepRun(key string, run Check) (bool, Decision) {
 		runs[i] = kept
 		named := held
 		named.AppID, named.SuiteID, named.StartedAt, named.CompletedAt, named.RunAttempt = kept.AppID, kept.SuiteID, kept.StartedAt, kept.CompletedAt, kept.RunAttempt
+		named.BeforeCIOKEnd = kept.BeforeCIOKEnd
 		if named == kept {
 			return true, DecisionRepeat
 		}

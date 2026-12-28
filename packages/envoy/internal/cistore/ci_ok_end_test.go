@@ -53,6 +53,20 @@ func TestTheRecordKeepsTheCIOKRunFromBeforeTheEndBesideALaterOne(t *testing.T) {
 		}
 	})
 
+	t.Run("a replay of a run a later one replaced is a repeat", func(t *testing.T) {
+		t.Parallel()
+		st := &State{}
+		s.applyCheckRun(st, run(1, "completed", "success", before, before))
+		s.applyCheckRun(st, run(2, "completed", "success", after, after))
+		s.applyCheckRun(st, run(3, "completed", "success", after, after))
+		if _, decided := s.applyCheckRun(st, run(2, "completed", "success", after, after)); decided != DecisionRepeat {
+			t.Fatalf("run 2 delivered again unchanged is a %q, want a repeat", decided)
+		}
+		if _, decided := s.applyCheckRun(st, run(2, "completed", "failure", after, after)); decided != DecisionTransition {
+			t.Fatalf("run 2 delivered again with another conclusion is a %q, want a transition", decided)
+		}
+	})
+
 	t.Run("a run that began before the end and completed after it", func(t *testing.T) {
 		t.Parallel()
 		st := &State{}
