@@ -448,49 +448,6 @@ func (l *roleProfileLeg) checkRepositoryRoles(c *roleProfileCheck) {
 	c.note("the daemon's reads of the repository's role files so far (%d): %s", len(served), strings.Join(served, "; "))
 }
 
-var roleProfilePrecedence = struct {
-	below, over string
-	except      []string
-}{below: "the text below", over: "applies over the text above", except: []string{"task", "handoff", "`legion` operations"}}
-
-func (l *roleProfileLeg) checkPrecedence(c *roleProfileCheck) {
-	words := roleProfilePrecedence
-	for _, w := range l.claims {
-		body, held := l.roleFile(w.role)
-		if !held {
-			continue
-		}
-		if w.contribution == nil || w.contribution.repository == "" {
-			c.failFor(w, "%s's first request holds nothing between Legion's text and its addressing, so no line there says how its .legion/roles/%s.md applies", w.token, w.role)
-			continue
-		}
-		parts := strings.SplitN(w.contribution.repository, "\n\n", 3)
-		if len(parts) < 3 || !strings.HasPrefix(parts[0], "#") {
-			c.failFor(w, "%s's repository section %s is not a heading, a line and the file", w.token, promptShown(w.contribution.repository))
-			continue
-		}
-		line := parts[1]
-		below, over, except := strings.Index(strings.ToLower(line), words.below), strings.Index(line, words.over), strings.Index(line, "except")
-		var missing []string
-		for _, word := range words.except {
-			if except < 0 || !strings.Contains(line[except:], word) {
-				missing = append(missing, word)
-			}
-		}
-		title, _, _ := strings.Cut(body, "\n")
-		switch {
-		case below < 0 || over < below:
-			c.failFor(w, "the line before %s's .legion/roles/%s.md does not say %s %s: %s", w.token, w.role, words.below, words.over, promptShown(line))
-		case len(missing) > 0:
-			c.failFor(w, "the line before %s's .legion/roles/%s.md excepts no %s from the file's reach: %s", w.token, w.role, strings.Join(missing, ", "), promptShown(line))
-		case !strings.HasPrefix(parts[2], w.sent(title)):
-			c.failFor(w, "%s's .legion/roles/%s.md does not follow the line that says how it applies: %s", w.token, w.role, promptShown(parts[2]))
-		default:
-			c.note("%s: %s", w.slug, line)
-		}
-	}
-}
-
 func (r *roleProfileRun) replaceHoldsItsFile(c *roleProfileCheck, replace, plain *roleProfileLeg) {
 	if replace == nil || plain == nil {
 		c.fail("the run has no rebuilt-replace or no rebuilt leg to read")

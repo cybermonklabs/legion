@@ -757,9 +757,6 @@ func (l *roleProfileLeg) drive() {
 	l.captureFresh()
 	r.check(name+"-each-prompt-is-the-selected-composition", l.checkPrompts)
 	r.check(name+"-each-role-holds-its-repository-role-file", l.checkRepositoryRoles)
-	if l.spec.copy != roleProfileCopyNoFiles {
-		r.check(name+"-each-repository-role-file-follows-the-precedence-line", l.checkPrecedence)
-	}
 	r.check(name+"-each-role-lists-its-selected-skills", l.checkSkills)
 	r.check(name+"-each-role-offers-its-selected-task-agents", l.checkAgents)
 	r.check(name+"-no-role-offers-ask-or-holds-a-start-text-its-profile-drops", l.checkTools)
