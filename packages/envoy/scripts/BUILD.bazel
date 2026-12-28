@@ -872,6 +872,7 @@ sh_binary(
         "//packages/envoy/infra/census/integration:__pkg__",
         "//packages/envoy/internal/cipher:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/api/outside:__pkg__",
         "//packages/envoy/internal/dispatch/githubapi:__pkg__",
         "//packages/envoy/internal/dispatch/inbox:__pkg__",
         "//packages/envoy/internal/dispatch/mergebot/mergebotgithub:__pkg__",

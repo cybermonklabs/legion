@@ -9,21 +9,17 @@ The vet then no longer reports what only the compiler finds in a test file, such
 test target that builds the file does. Use it where some test target builds each test file.
 """
 
+# A file without the package's own clause on a line by itself is refused too, so that no way to write an
+# external clause gets past.
 _CHECK = """set -eu
-out=$1 label=$2
-shift 2
-awk -v label="$label" '
-  FNR == 1 { found = 0 }
-  found || !/^package / { next }
-  {
-    found = 1
-    if ($2 ~ /_test$/) {
-      print FILENAME ": an external test file (package " $2 "), which " label " does not vet. Move it to a package of its own."
-      bad = 1
-    }
-  }
-  END { exit bad }
-' "$@" >&2
+out=$1 label=$2 package=$3
+shift 3
+external=$(grep -lE '^(.*[*]/)?[[:space:]]*package[[:space:]]+[A-Za-z0-9_]+_test([^A-Za-z0-9_]|$)' -- "$@" || true)
+other=$(grep -LxF "package $package" -- "$@" || true)
+for file in $external $other; do
+  echo "$file: $label does not vet a test file of another package than $package. Move an external test to a package of its own." >&2
+done
+[ -z "$external$other" ]
 : > "$out"
 """
 
@@ -37,7 +33,12 @@ def _vet_findings_impl(ctx):
     ctx.actions.run_shell(
         inputs = ctx.files.srcs,
         outputs = [checked],
-        arguments = [checked.path, "//%s:%s" % (ctx.label.package, ctx.label.name), ctx.actions.args().add_all(ctx.files.srcs)],
+        arguments = [
+            checked.path,
+            "//%s:%s" % (ctx.label.package, ctx.label.name),
+            ctx.label.package.rpartition("/")[2],
+            ctx.actions.args().add_all(ctx.files.srcs),
+        ],
         command = _CHECK,
         mnemonic = "VetExternalTests",
         use_default_shell_env = True,

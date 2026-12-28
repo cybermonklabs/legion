@@ -5,6 +5,7 @@
 package outside
 
 import (
+	"fmt"
 	"os"
 	"testing"
 
@@ -20,5 +21,9 @@ func TestMain(m *testing.M) {
 	api.PanicOnMisnamedAbsentForTest()
 	storetest.SetDefaultParallel()
 	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnRefusalAtCut)
+	if err := apitest.SendDefaultLoggerToFile(); err != nil {
+		fmt.Fprintf(os.Stderr, "dispatch api outside tests: %v\n", err)
+		os.Exit(1)
+	}
 	os.Exit(storetest.Main(m))
 }

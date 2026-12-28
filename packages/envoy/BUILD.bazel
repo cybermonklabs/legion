@@ -9,7 +9,7 @@ load("//bazel/go:defs.bzl", "all_files", "go_test")  # keep
 load("//bazel/go:module_seed.bzl", "go_module_seed")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
-load("//bazel/go:vet.bzl", "go_vet", "vet_subpackages", "vet_tag_sources")  # keep
+load("//bazel/go:vet.bzl", "go_vet", "vet_module", "vet_subpackages", "vet_tag_sources")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:defs.bzl", "built_image_loader")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
@@ -264,8 +264,8 @@ _API = "packages/envoy/internal/dispatch/api"
 # What :vet_inputs_tree holds, but for the package whose tests no vet compiles.
 _VETTED = [
     "//%s:vet_inputs" % package
-    for package, module in PACKAGES
-    if module == "packages/envoy" and package != _API
+    for package, _ in PACKAGES
+    if vet_module(package) == "packages/envoy" and package != _API
 ] + ["//%s:vet_findings" % _API]
 
 # keep
