@@ -1,8 +1,7 @@
-import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { lazy, type ReactNode, type RefObject, Suspense, useRef, useState } from "react";
 
 import { armHeldControl, pressOfWrite, type WritePress } from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
-import { PeoplePicker } from "../../components/PeoplePicker";
 import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import type { AskCardActions } from "../inbox/ask-card-keys";
@@ -15,6 +14,10 @@ import { ASK_FORM_WORDS, ASK_HAND_ON_WORDS, ASK_MENU_WORDS } from "./ask-body-wo
 import type { AskPalette, TextMarks } from "./ask-text";
 import { DeclineControl } from "./DeclineControl";
 import type { AskRewrite } from "./useAskRewrite";
+
+const PeoplePicker = lazy(async () => ({
+  default: (await import("../../components/PeoplePicker")).PeoplePicker,
+}));
 
 const NOT_THE_ASKS = "[data-ask-anchor], [data-reply], [data-ask-unsent-reply]";
 
@@ -287,16 +290,18 @@ export function useAskCardMenu({
         />
       ) : null}
       {handOnOpen ? (
-        <PeoplePicker
-          anchorRef={actionsRef}
-          assignee={assignee}
-          label={ASK_HAND_ON_WORDS.hand_to}
-          onClose={() => setHandOnOpen(false)}
-          onPick={(login) => {
-            if (!handOnHeld) handOn.submit(login);
-          }}
-          waitingOn={askWaitingOnPerson(displayedAsk) ?? ""}
-        />
+        <Suspense fallback={<span role="status">Loading people…</span>}>
+          <PeoplePicker
+            anchorRef={actionsRef}
+            assignee={assignee}
+            label={ASK_HAND_ON_WORDS.hand_to}
+            onClose={() => setHandOnOpen(false)}
+            onPick={(login) => {
+              if (!handOnHeld) handOn.submit(login);
+            }}
+            waitingOn={askWaitingOnPerson(displayedAsk) ?? ""}
+          />
+        </Suspense>
       ) : null}
       {definition === null ? null : (
         <DefinePopover

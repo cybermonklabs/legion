@@ -5,7 +5,7 @@ import { type MouseEvent, type ReactNode, useContext, useEffect, useState } from
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, MyAnswerRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill, Pill } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";

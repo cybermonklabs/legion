@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { QueryError } from "../../components/QueryError";
 import { decisionUnsureAccent } from "../../theme/classes";
 import {

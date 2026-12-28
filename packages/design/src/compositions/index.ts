@@ -1,3 +1,4 @@
+export type { MenuActionValue } from "../ui/Menu";
 export {
   CARD_HEADER_PLACES,
   CardHeader,
@@ -20,11 +21,11 @@ export type {
   ActionValue,
   ButtonActionValue,
   CopyActionValue,
-  MenuActionValue,
   NoticeValue,
   StatusMessageValue,
   StatusTone,
 } from "./places";
+export { PlaceActions, PlaceStatusMessage } from "./places";
 export {
   type CompactRowProps,
   type GeneralRowProps,

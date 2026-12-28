@@ -12,7 +12,6 @@ import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { textBoxes } from "../../__tests__/list-picks";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import {
   answerAskAnswers,
@@ -1252,8 +1251,8 @@ test("the hand-on action is on an open question and on no closed one", async () 
     await user.click(await card.findByRole("button", { name: "More actions" }));
     const page = within(document.body);
     await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
-    expect(await page.findByRole("textbox", { name: "Hand this question to" })).toBeTruthy();
-    expect(await page.findByRole("button", { name: /^alice/ })).toBeInTheDocument();
+    expect(await page.findByRole("combobox", { name: "Hand this question to" })).toBeTruthy();
+    expect(await page.findByRole("option", { name: /^alice/ })).toBeInTheDocument();
   } finally {
     view.unmount();
     listUsers.mockRestore();
@@ -1321,7 +1320,7 @@ test("a hand-on reads the ask's thread again, so a card reading that thread foll
     await user.click(await card.findByRole("button", { name: "More actions" }));
     const page = within(document.body);
     await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
-    const bob = await page.findByRole("button", { name: "bob" });
+    const bob = await page.findByRole("option", { name: "bob" });
     const before = threadReads;
     await user.click(bob);
     await waitFor(() => expect(handAskTo).toHaveBeenCalled());
@@ -1359,30 +1358,30 @@ test("the hand-on list holds a text box that narrows its people, and a pick hand
   const page = within(document.body);
   try {
     const more = await within(view.container).findByRole("button", { name: "More actions" });
-    const before = new Set(textBoxes());
     await user.click(more);
     await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
     const picker = await page.findByRole("dialog", { name: "Hand this question to" });
-    await within(picker).findByRole("button", { name: /^bob/ });
-    const own = textBoxes().filter((box) => !before.has(box));
-    expect(own, "the hand-on list holds no text box of its own").toHaveLength(1);
+    await within(picker).findByRole("option", { name: /^bob/ });
+    const search = within(picker).getByRole("combobox", { name: "Hand this question to" });
+    expect(search).toHaveFocus();
+    expect(within(picker).queryByRole("textbox")).toBeNull();
     expect(
-      within(within(picker).getByRole("button", { name: /^alice/ })).getByRole("img", {
+      within(within(picker).getByRole("option", { name: /^alice/ })).getByRole("img", {
         name: "Asked of now",
       })
     ).toBeTruthy();
-    await user.type(own[0] as HTMLElement, "car");
+    await user.type(search, "car");
     await waitFor(() =>
       expect(
-        within(picker).queryAllByRole("button", { name: /^bob/ }),
+        within(picker).queryAllByRole("option", { name: /^bob/ }),
         `"car" leaves bob in the hand-on list`
       ).toHaveLength(0)
     );
     expect(
-      within(picker).queryAllByRole("button", { name: /^alice/ }),
+      within(picker).queryAllByRole("option", { name: /^alice/ }),
       `"car" leaves alice in the hand-on list`
     ).toHaveLength(0);
-    await user.click(within(picker).getByRole("button", { name: /^carol/ }));
+    await user.click(within(picker).getByRole("option", { name: /^carol/ }));
     await waitFor(() =>
       expect(handAskTo).toHaveBeenCalledWith("ask-1", { asked_of: "carol" }, keyedAttempt)
     );
@@ -1413,7 +1412,7 @@ test("the hand-on list says the people could not be loaded when their read fails
     await user.click(await page.findByRole("menuitem", { name: /^Hand this question to/ }));
     const picker = await page.findByRole("dialog", { name: "Hand this question to" });
     expect(await within(picker).findByText("Could not load the people list.")).toBeTruthy();
-    expect(within(picker).queryAllByRole("button")).toHaveLength(0);
+    expect(within(picker).queryAllByRole("option")).toHaveLength(0);
   } finally {
     view.unmount();
     getAsk.mockRestore();

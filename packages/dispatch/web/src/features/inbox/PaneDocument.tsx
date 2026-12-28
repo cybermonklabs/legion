@@ -6,7 +6,7 @@ import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
 import { ARM_ON_PRESS } from "../../components/focus-place";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { quoteAccentBorder } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";

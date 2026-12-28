@@ -5,7 +5,7 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts/check-results-words";
-import { Button } from "@legion/design/ui";
+import { Button } from "@legion/design/ui/compact";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 

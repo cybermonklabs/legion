@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button } from "@legion/design/ui/compact";
 import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,

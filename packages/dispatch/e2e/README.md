@@ -617,8 +617,16 @@ normal preflight against that target's stack. The launcher stops the stack on ex
 Bazel start from an empty database instead.
 
 The `e2e_multiprocess_two_builds_*` targets use only the declared previous release's web app for B,
-served by this tree's server. The walk opens the search bar's answer card, which needs the stand-in
-answer model that `DISPATCH_E2E_MODELS=fake` turns on. To supply B's web app outside Bazel:
+served by this tree's server. Both the direct walk and the tab kept open across a rollout check the
+search bar's answer with the stand-in model that `DISPATCH_E2E_MODELS=fake` turns on.
+When the page build defers the account menu, the walk opens it with Enter on Dispatch,
+checks that Sign out appears, and closes it with Escape without ending the session.
+The check covers both the account actions and the menu code shared with typed row actions.
+When the page defers the people picker, the walk opens it from the waiting Inbox question,
+checks a real person is listed and closes it without changing who should answer.
+When the page build emits separate chunks for the inherited priority tooltip or the Delivery list,
+the walk hovers the Inbox priority tag or opens the list to load them.
+To supply B's web app outside Bazel:
 
 ```bash
 DISPATCH_E2E_MODELS=fake DISPATCH_E2E_WEB_DIST_B=<dir>/web \

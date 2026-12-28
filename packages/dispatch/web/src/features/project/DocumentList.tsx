@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import type { Artifact } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { Timestamp } from "../../components/list/age";
 import { TruncatedText } from "../../components/TruncatedText";
 import { textMutedOnCanvas } from "../../theme/classes";

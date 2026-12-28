@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { EmptyState } from "../../components/EmptyState";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { textMutedOnCanvas } from "../../theme/classes";

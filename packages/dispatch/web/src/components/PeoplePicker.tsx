@@ -1,41 +1,27 @@
+import {
+  Combobox,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  ComboboxPopup,
+  ComboboxStatus,
+} from "@legion/design/ui/combobox";
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { type RefObject, useRef, useState } from "react";
 
 import { usersQuery } from "../api/queries";
 import {
   focusBorder,
-  menuItemActiveBg,
   pageFailedText,
   pageHairBorder,
   pagePaperBg,
   pageRowHoverBg,
 } from "../theme/classes";
-import {
-  borderDefault,
-  card,
-  dangerText,
-  inputClasses,
-  linkText,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../theme/shell-classes";
-import { AnchoredPanel } from "./AnchoredPanel";
+import { pageInkText, pageMutedText, pageQuietText } from "../theme/shell-classes";
 import { CONTROL } from "./control-names";
 import { armHeldControl, pressIsArmedOwn } from "./focus-place";
 import { useTooltips } from "./tooltips";
-
-const ON_PAGE = {
-  failure: pageFailedText,
-  field: `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`,
-  frame: `${pageHairBorder} ${pagePaperBg}`,
-  loading: pageQuietText,
-  person: `${pageInkText} ${pageRowHoverBg} focus-visible:bg-page-mark`,
-  qualifier: pageMutedText,
-  tick: pageInkText,
-} as const;
 
 export function PeoplePicker({
   anchorRef,
@@ -51,100 +37,93 @@ export function PeoplePicker({
   onClose: () => void;
   onPick: (login: string) => void;
   waitingOn: string;
-}): ReactNode {
+}) {
   const tooltips = useTooltips();
   const people = useQuery(usersQuery());
   const [filter, setFilter] = useState("");
-  const logins = (people.data ?? []).map((user) => user.login);
-  const ordered = [
-    ...(assignee === null ? [] : [assignee]),
-    ...logins.filter((login) => login !== assignee),
-  ];
-  const needle = filter.trim().toLowerCase();
-  const shown = needle === "" ? ordered : ordered.filter((login) => login.includes(needle));
-  const opener = useRef(
+  const search = useRef<HTMLInputElement>(null);
+  const [opener] = useState(() =>
     document.activeElement instanceof HTMLElement ? document.activeElement : null
   );
-  const pick = (login: string, from: Element) => {
-    const back = opener.current;
-    const panel = from.closest<HTMLElement>('[role="dialog"]');
-    back?.focus();
-    if (back !== null && panel !== null && document.activeElement === back) {
-      armHeldControl(back, panel);
-      if (!pressIsArmedOwn(back)) armHeldControl(back);
+  const logins = (people.data ?? []).map((user) => user.login);
+  const ordered = assignee === null ? logins : [assignee, ...logins.filter((login) => login !== assignee)];
+  const needle = filter.trim().toLowerCase();
+  const shown = people.isSuccess ? ordered.filter((login) => login.toLowerCase().includes(needle)) : [];
+
+  function pick(login: string | null) {
+    if (login === null) return;
+    const panel = search.current?.closest<HTMLElement>('[role="dialog"]');
+    opener?.focus();
+    if (opener && panel && document.activeElement === opener) {
+      armHeldControl(opener, panel);
+      if (!pressIsArmedOwn(opener)) armHeldControl(opener);
     }
     onClose();
     if (login !== waitingOn) onPick(login);
-  };
+  }
+
   return (
-    <AnchoredPanel
-      anchorRef={anchorRef}
-      className={`z-50 w-64 rounded-lg border p-1 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
-      label={label}
-      onDismiss={onClose}
-      returnFocusRef={opener}
-      role="dialog"
+    <Combobox<string>
+      autoHighlight
+      filter={null}
+      inputValue={filter}
+      items={shown}
+      onInputValueChange={setFilter}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+      onValueChange={pick}
+      open
+      restoreFocusTo={() => opener}
+      value={null}
     >
-      <input
+      <ComboboxPopup
+        align="end"
+        anchor={anchorRef}
         aria-label={label}
-        data-control={CONTROL.peoplePicker}
-        className={`mb-1 block min-h-9 w-full rounded-md border px-2.5 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.field}`}
-        onChange={(event) => setFilter(event.target.value)}
-        onKeyDown={(event) => {
-          const first = shown[0];
-          if (event.key !== "Enter" || first === undefined) return;
-          event.preventDefault();
-          pick(first, event.currentTarget);
-        }}
-        placeholder={`${label}…`}
-        value={filter}
-      />
-      {people.isPending ? (
-        <p className={`px-2.5 py-2 text-sm ${tooltips ? textMutedOnSurface : ON_PAGE.loading}`}>
-          Loading…
-        </p>
-      ) : people.isError ? (
-        <p
-          className={`px-2.5 py-2 text-sm ${tooltips ? dangerText : ON_PAGE.failure}`}
-          role="alert"
-        >
-          Could not load the people list.
-        </p>
-      ) : (
-        <ul className="max-h-64 overflow-auto">
-          {shown.map((login) => (
-            <li key={login}>
-              <button
-                className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg}` : ON_PAGE.person}`}
-                data-ask-hand-on-person={login}
-                onClick={(event) => pick(login, event.currentTarget)}
-                type="button"
-              >
-                <span
-                  className={tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"}
-                >
-                  {login}
-                  {login === assignee ? (
-                    <span className={tooltips ? textMutedOnSurface : ON_PAGE.qualifier}>
-                      {" "}
-                      · assignee
-                    </span>
-                  ) : null}
-                </span>
-                {login === waitingOn ? (
-                  <span
-                    aria-label="Asked of now"
-                    className={`font-semibold ${tooltips ? linkText : ON_PAGE.tick}`}
-                    role="img"
-                  >
-                    ✓
-                  </span>
+        className={`w-64 gap-2 ${tooltips ? "" : `${pageHairBorder} ${pagePaperBg}`}`}
+        initialFocus={search}
+        role="dialog"
+      >
+        <ComboboxInput
+          aria-label={label}
+          className={tooltips ? undefined : `${pageHairBorder} ${pagePaperBg} ${pageInkText} placeholder:text-page-quiet ${focusBorder}`}
+          data-control={CONTROL.peoplePicker}
+          placeholder={`${label}…`}
+          ref={search}
+        />
+        {people.isPending ? (
+          <ComboboxStatus className={tooltips ? undefined : pageQuietText}>Loading…</ComboboxStatus>
+        ) : people.isError ? (
+          <p className={tooltips ? "text-danger" : pageFailedText} role="alert">
+            Could not load the people list.
+          </p>
+        ) : (
+          <ComboboxEmpty>No matching people</ComboboxEmpty>
+        )}
+        <ComboboxList aria-label={`${label} options`} className="max-h-64">
+          {(login: string) => (
+            <ComboboxItem
+              className={tooltips ? undefined : `${pageInkText} ${pageRowHoverBg} data-[highlighted]:bg-page-mark`}
+              data-ask-hand-on-person={login}
+              key={login}
+              value={login}
+            >
+              <span className={tooltips ? "min-w-0 flex-1 truncate" : "min-w-0 flex-1 wrap-anywhere"}>
+                {login}
+                {login === assignee ? (
+                  <span className={tooltips ? "text-text-muted" : pageMutedText}> · assignee</span>
                 ) : null}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </AnchoredPanel>
+              </span>
+              {login === waitingOn ? (
+                <span aria-label="Asked of now" className={tooltips ? "text-accent" : pageInkText} role="img">
+                  ✓
+                </span>
+              ) : null}
+            </ComboboxItem>
+          )}
+        </ComboboxList>
+      </ComboboxPopup>
+    </Combobox>
   );
 }

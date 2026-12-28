@@ -5,7 +5,7 @@ import { Link, useParams } from "react-router-dom";
 import { prioritiesQuery } from "../../api/queries";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { QueryError } from "../../components/QueryError";
 import { issueProject } from "../../lib/issue-key";
 import { addressPath, copyAddress } from "../../lib/page-address";
@@ -190,7 +190,7 @@ const PriorityShown = memo(function PriorityShown({
               />
             ) : (
               <span className={FIELD_CHIP}>
-                {owner.trim() === "" ? null : <span className="font-normal">Owner</span>}
+                {owner.trim() === "" ? null : <span className="shrink-0 font-normal">Owner</span>}
                 <span>{ownerOf(item)}</span>
               </span>
             )}

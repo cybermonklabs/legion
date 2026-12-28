@@ -112,6 +112,11 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
     await expect(hand.frame).toContainText("High");
   } else if (ISSUE_PAGE_SURFACES.includes(surface)) {
     await expect(card.getByText("High", { exact: true })).toHaveCount(1);
+  } else if (surface === "margin") {
+    const high = card.getByText("High", { exact: true });
+    await expect(high).toHaveCount(1);
+    await expect(high).toBeVisible();
+    await expect(card).toHaveAttribute("aria-label", "Urgency: High");
   } else {
     await expect(card.getByText("High", { exact: true })).toHaveCount(0);
     await expect(card).toHaveAttribute("aria-label", "Urgency: High");
@@ -487,6 +492,44 @@ test("an approval request's chevron opens Hand this question to and Define, and 
     await expect(page.locator("[data-define-popover]")).toContainText(
       "Say whether the plan may go ahead."
     );
+  } finally {
+    await alice.close();
+  }
+});
+
+test("the hand-on picker reads people on demand and returns focus without handing on", async ({
+  browser,
+}) => {
+  await seedProject();
+  const seeded = await seedSurface("reading pane");
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const reads: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "GET" && new URL(request.url()).pathname === "/api/v1/users") {
+        reads.push(request.url());
+      }
+    });
+    const hand = await openSurface(page, "reading pane", seeded);
+    const more = hand.card.getByRole("button", { name: "More actions" });
+    await more.click();
+    const open = page.getByRole("menuitem", { name: /^Hand this question to/ });
+    await expect(open).toBeVisible();
+    expect(reads).toHaveLength(0);
+    await open.click();
+    const picker = page.getByRole("dialog", { name: "Hand this question to" });
+    const search = picker.getByRole("combobox", { name: "Hand this question to" });
+    await expect(search).toBeFocused();
+    await expect(picker.locator('[data-ask-hand-on-person="bob"]')).toBeVisible();
+    expect(reads).toHaveLength(1);
+    await search.fill("BO");
+    await expect(picker.getByRole("option")).toHaveCount(1);
+    await expect(picker.getByRole("option", { name: /^bob/ })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(picker).toBeHidden();
+    await expect(more).toBeFocused();
+    expect((await askNow(seeded.askId)).asked_of_by).toBeFalsy();
   } finally {
     await alice.close();
   }

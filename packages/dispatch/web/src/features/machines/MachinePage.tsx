@@ -4,7 +4,7 @@ import { Link, useLocation } from "react-router-dom";
 
 import { userAgentStateQuery } from "../../api/queries";
 import type { Agent, UserAgentStates } from "../../api/types";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam } from "../../lib/page-address";

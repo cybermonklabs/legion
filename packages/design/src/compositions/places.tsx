@@ -1,9 +1,10 @@
+import { lazy, Suspense } from "react";
 import { Button } from "../ui/Button";
 import { Collapsible } from "../ui/Collapsible";
 import { CopyButton } from "../ui/CopyButton";
 import { IconButton } from "../ui/IconButton";
 import type { IconName } from "../ui/icons";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/Menu";
+import type { MenuActionValue } from "../ui/Menu";
 
 export interface ButtonActionValue {
   readonly kind: "button";
@@ -20,16 +21,6 @@ export interface CopyActionValue {
   readonly kind: "copy";
   readonly label: string;
   readonly text: string;
-}
-
-export interface MenuActionValue {
-  readonly kind: "menu";
-  readonly label: string;
-  readonly items: readonly {
-    readonly label: string;
-    readonly onPress: () => void;
-    readonly disabled?: boolean;
-  }[];
 }
 
 export type ActionValue = ButtonActionValue | CopyActionValue | MenuActionValue;
@@ -72,29 +63,7 @@ function ButtonAction({ action }: { readonly action: ButtonActionValue }) {
   );
 }
 
-function MenuAction({ action }: { readonly action: MenuActionValue }) {
-  const occurrences = new Map<string, number>();
-  return (
-    <Menu>
-      <MenuTrigger render={<IconButton icon="more" label={action.label} />} />
-      <MenuPopup align="end" aria-label={action.label}>
-        {action.items.map((item) => {
-          const occurrence = occurrences.get(item.label) ?? 0;
-          occurrences.set(item.label, occurrence + 1);
-          return (
-            <MenuItem
-              disabled={item.disabled ?? false}
-              key={`${occurrence}:${item.label}`}
-              onClick={item.onPress}
-            >
-              {item.label}
-            </MenuItem>
-          );
-        })}
-      </MenuPopup>
-    </Menu>
-  );
-}
+const MenuAction = lazy(async () => ({ default: (await import("../ui/Menu")).MenuAction }));
 
 export function PlaceActions({ actions }: { readonly actions: readonly ActionValue[] }) {
   const occurrences = new Map<string, number>();
@@ -108,7 +77,12 @@ export function PlaceActions({ actions }: { readonly actions: readonly ActionVal
         return action.kind === "copy" ? (
           <CopyButton key={key} label={action.label} text={action.text} />
         ) : action.kind === "menu" ? (
-          <MenuAction key={key} action={action} />
+          <Suspense
+            key={key}
+            fallback={<IconButton icon="more" label={action.label} pending />}
+          >
+            <MenuAction action={action} />
+          </Suspense>
         ) : (
           <ButtonAction key={key} action={action} />
         );

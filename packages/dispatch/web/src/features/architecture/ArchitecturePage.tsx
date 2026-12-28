@@ -12,7 +12,7 @@ import type {
 } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { heldPress } from "../../components/held-press";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";

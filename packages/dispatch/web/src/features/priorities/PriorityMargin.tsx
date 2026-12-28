@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { priorityHistoryQuery } from "../../api/queries";
 import type { PriorityAct } from "../../api/types";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { Timestamp } from "../../components/list/age";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText, textSecondaryOnCanvas } from "../../theme/shell-classes";

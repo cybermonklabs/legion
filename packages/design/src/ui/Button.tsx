@@ -2,6 +2,7 @@ import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
 import { CONTROL_FACE, CONTROL_SQUARE, CONTROL_TARGET } from "./control-size";
 import { Icon } from "./Icon";
 import type { IconName } from "./icons";
+import { Kbd } from "./Kbd";
 
 type StandardButtonVariant = "primary" | "secondary" | "ghost";
 export type ButtonVariant = StandardButtonVariant | "secondary-compact";
@@ -79,16 +80,20 @@ export function PressButton({
   );
 }
 
-export type ButtonProps = Omit<PressProps, "variant"> & { readonly children: string } & (
+export type ButtonProps = Omit<PressProps, "variant"> & {
+  readonly children: string;
+  readonly shortcut?: string;
+} & (
     | { readonly variant?: StandardButtonVariant; readonly icon?: IconName }
     | { readonly variant: "secondary-compact"; readonly icon?: never }
   );
 
-export function Button({ children, icon, ...props }: ButtonProps) {
+export function Button({ children, icon, shortcut, ...props }: ButtonProps) {
   return (
     <PressButton {...props} square={false}>
       {icon === undefined ? null : <Icon name={icon} />}
       {children}
+      {shortcut ? <Kbd>{shortcut}</Kbd> : null}
     </PressButton>
   );
 }

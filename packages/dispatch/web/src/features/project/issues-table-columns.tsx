@@ -77,6 +77,7 @@ const renderings = (
         aria-label="Select every row on this page"
         checked={table.getIsAllPageRowsSelected()}
         className={checkboxAccent}
+        data-design-focus=""
         onChange={table.getToggleAllPageRowsSelectedHandler()}
         type="checkbox"
       />
@@ -86,6 +87,7 @@ const renderings = (
         aria-label={`Select ${row.original.issue.key}`}
         checked={row.getIsSelected()}
         className={checkboxAccent}
+        data-design-focus=""
         onChange={(event) => {
           if (event.target.checked) onMark(row.id);
           row.toggleSelected(event.target.checked);
@@ -128,6 +130,7 @@ const renderings = (
           <Link
             aria-label={key}
             className={`[overflow-wrap:anywhere] ${linkText} ${linkHoverText}`}
+            data-design-focus=""
             to={buildIssuePath({ key, kind: "issue" })}
             {...referenceTriggerProps({ key, kind: "issue" })}
           >
@@ -153,6 +156,7 @@ const renderings = (
       <div className="min-w-0 space-y-1">
         <Link
           aria-label={`${row.original.issue.key} ${row.original.issue.title}`}
+          data-design-focus=""
           data-issue-link
           className={`flex w-full min-w-0 ${linkText} ${linkHoverText}`}
           to={buildIssuePath({ key: row.original.issue.key, kind: "issue" })}
@@ -174,6 +178,7 @@ const renderings = (
           {row.original.issue.parent ? (
             <Link
               className={`text-xs ${linkText} ${linkHoverText}`}
+              data-design-focus=""
               to={buildIssuePath({ key: row.original.issue.parent, kind: "issue" })}
               {...referenceTriggerProps({ key: row.original.issue.parent, kind: "issue" })}
             >
@@ -191,10 +196,11 @@ const renderings = (
       issueStatuses.indexOf(a.original.issue.status as IssueStatus) -
       issueStatuses.indexOf(b.original.issue.status as IssueStatus),
     cell: ({ getValue }) => {
-      const label = statusLabel(getValue<IssueStatus>());
+      const status = getValue<IssueStatus>();
+      const label = statusLabel(status);
       return (
         <span className="flex min-w-0 [&>span]:min-w-0 [&>span]:max-w-full">
-          <StatusPill>
+          <StatusPill status={status}>
             <TruncatedText className="min-w-0" title={label}>
               {label}
             </TruncatedText>

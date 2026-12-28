@@ -1,6 +1,7 @@
 import { Menu as BaseMenu } from "@base-ui/react/menu";
 import { createContext, useContext, useState } from "react";
 import { buttonLook } from "./Button";
+import { IconButton } from "./IconButton";
 import {
   isInputMethodKey,
   PANEL_MARKER,
@@ -229,5 +230,39 @@ export function MenuSubTrigger({ className, ...props }: MenuSubTriggerProps) {
       data-design-focus=""
       className={`${LIST_ROW} cursor-pointer ${className ?? ""}`}
     />
+  );
+}
+
+export interface MenuActionValue {
+  readonly kind: "menu";
+  readonly label: string;
+  readonly items: readonly {
+    readonly label: string;
+    readonly onPress: () => void;
+    readonly disabled?: boolean;
+  }[];
+}
+
+export function MenuAction({ action }: { readonly action: MenuActionValue }) {
+  const occurrences = new Map<string, number>();
+  return (
+    <Menu>
+      <MenuTrigger render={<IconButton icon="more" label={action.label} />} />
+      <MenuPopup align="end" aria-label={action.label}>
+        {action.items.map((item) => {
+          const occurrence = occurrences.get(item.label) ?? 0;
+          occurrences.set(item.label, occurrence + 1);
+          return (
+            <MenuItem
+              disabled={item.disabled ?? false}
+              key={`${occurrence}:${item.label}`}
+              onClick={item.onPress}
+            >
+              {item.label}
+            </MenuItem>
+          );
+        })}
+      </MenuPopup>
+    </Menu>
   );
 }

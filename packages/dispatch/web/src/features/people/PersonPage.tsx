@@ -4,7 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { nextOffsetPage } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { Timestamp } from "../../components/list/age";
 import { LabelPill } from "../../components/Pill";
 import { ShowMore } from "../../components/ShowMore";

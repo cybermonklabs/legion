@@ -38,7 +38,7 @@ import {
   type WritePress,
 } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { MultiSelect } from "../../components/MultiSelect";

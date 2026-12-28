@@ -17,7 +17,7 @@ import type {
   OpenAskOwner,
 } from "../../api/types";
 import { afterComponents } from "../../components/after-components";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
 import { useNearCards } from "../../lib/near-cards";

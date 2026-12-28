@@ -468,7 +468,7 @@ test("Hand this question to hands the focus on once its write lands", async () =
     await user.click(picker);
     await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
     const people = await screen.findByRole("dialog", { name: ASK_HAND_ON_WORDS.hand_to });
-    await user.click(await within(people).findByRole("button", { name: /^bob\b/ }));
+    await user.click(await within(people).findByRole("option", { name: /^bob\b/ }));
     await waitFor(() => expect(handOn).toHaveBeenCalledTimes(1));
     const reread = spyOn(api, "listIssueAsks").mockReturnValue(read.promise);
     await afterFrameAndTasks();

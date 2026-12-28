@@ -38,7 +38,7 @@ import {
   pressMadeIn,
 } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { ControlRow } from "../../components/list/ControlRow";
 import {
   compactInboxRowAge,

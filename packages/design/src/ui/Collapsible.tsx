@@ -8,14 +8,24 @@ export type CollapsibleProps = Omit<
   "children" | "className" | "render" | "style"
 > & {
   readonly label: string;
+  readonly triggerLabel?: string;
+  readonly controls?: string;
   readonly children: ReactNode;
 };
 
-export function Collapsible({ label, children, ...props }: CollapsibleProps) {
+export function Collapsible({
+  label,
+  triggerLabel,
+  controls,
+  children,
+  ...props
+}: CollapsibleProps) {
   return (
-    <BaseCollapsible.Root {...props} className="flex flex-col gap-2">
+    <BaseCollapsible.Root {...props} className="flex flex-col gap-2 md:any-pointer-coarse:gap-4">
       <BaseCollapsible.Trigger
-        className={`group self-start ${buttonLook("ghost", false)}`}
+        aria-label={triggerLabel}
+        aria-controls={controls}
+        className={`group self-start border-0! ${buttonLook("ghost", false)}`}
         data-design-focus=""
       >
         <span className="inline-flex -rotate-90 group-data-[panel-open]:rotate-0">
@@ -23,7 +33,7 @@ export function Collapsible({ label, children, ...props }: CollapsibleProps) {
         </span>
         {label}
       </BaseCollapsible.Trigger>
-      <BaseCollapsible.Panel className="pl-indent">{children}</BaseCollapsible.Panel>
+      <BaseCollapsible.Panel className="pl-6">{children}</BaseCollapsible.Panel>
     </BaseCollapsible.Root>
   );
 }

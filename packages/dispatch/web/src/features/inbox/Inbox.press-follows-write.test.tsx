@@ -232,8 +232,9 @@ const MAY_TAKES: Record<MayTakeKind, () => MayTake> = {
       press: async (user, pane) => {
         await menuItemFromKeys(user, pane, "Hand this question to…");
         const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
-        const bob = await within(picker).findByRole("button", { name: /^bob\b/ });
-        act(() => bob.focus());
+        const search = await within(picker).findByRole("combobox", { name: "Hand this question to" });
+        await user.type(search, "bob");
+        await within(picker).findByRole("option", { name: /^bob\b/ });
         await user.keyboard("{Enter}");
         await waitFor(() => expect(handAskTo).toHaveBeenCalledTimes(1));
       },

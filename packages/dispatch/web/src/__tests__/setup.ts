@@ -1,6 +1,4 @@
 import { afterAll, afterEach, beforeEach, expect, jest } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
 import { resetUnsavedInput } from "@legion/proof-editor/editing-session";
 import { timeLeft } from "@legion/test-fixtures/wait";
@@ -25,6 +23,7 @@ import { resetWriteStorage } from "../features/writes/write-storage";
 import { type Writes, watchWriteStores } from "../features/writes/write-store";
 import { resetFirstLoads } from "../lib/first-load";
 import { resetReadObservation } from "../lib/read-observation";
+import { readAppStyles } from "../theme/read-app-styles";
 import {
   failOnActMessages,
   installActMessageRecorder,
@@ -82,7 +81,7 @@ class WebSocketStub {
 globalThis.WebSocket = WebSocketStub as unknown as typeof WebSocket;
 
 const STATIC_COLOR_TOKENS: readonly (readonly [property: string, value: string])[] =
-  themeTokenDeclarations(readFileSync(join(import.meta.dir, "..", "styles.css"), "utf8"))
+  themeTokenDeclarations(readAppStyles())
     .filter(({ block }) => block === "@theme static")
     .map(({ property, value }) => [property, value] as const);
 function setStaticColorTokens(): void {

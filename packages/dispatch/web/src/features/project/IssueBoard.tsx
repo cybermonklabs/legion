@@ -24,7 +24,7 @@ import { Chip } from "../../components/Chip";
 import { EmptyState } from "../../components/EmptyState";
 import { useFocusLossOwner } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { LoadingSkeleton } from "@legion/design/ui/compact";
 import { ControlRow } from "../../components/list/ControlRow";
 import { IssueCard } from "../../components/list/IssueCard";
 import { OpenedLabelsContext } from "../../components/list/labels";
@@ -141,7 +141,7 @@ const BoardColumnView = memo(function BoardColumnView({
           // biome-ignore lint/plugin: a text size outside the type scale; the shared design's migration replaces it
           className={`flex items-center justify-between gap-2 text-base font-semibold ${textPrimaryOnSurface}`}
         >
-          <StatusPill>{statusLabel(column.status)}</StatusPill>
+          <StatusPill status={column.status}>{statusLabel(column.status)}</StatusPill>
           <Pill>{column.total ?? "–"}</Pill>
         </div>
       </header>

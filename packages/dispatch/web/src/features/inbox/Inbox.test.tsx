@@ -3698,7 +3698,7 @@ test("Hand to hands the focus on once its write lands", async () => {
     await user.click(more);
     await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
     const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
-    await user.click(await within(picker).findByRole("button", { name: /^bob\b/ }));
+    await user.click(await within(picker).findByRole("option", { name: /^bob\b/ }));
     expect(handAskTo).toHaveBeenCalledTimes(1);
     expect(more).toHaveFocus();
     await afterFrameAndTasks();
