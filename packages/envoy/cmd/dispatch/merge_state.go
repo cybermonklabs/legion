@@ -53,10 +53,14 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 	}}, nil
 }
 
-// A refusal (403, or NOT_FOUND for the repository) looks the installation up, and a lookup that finds
-// it live quiets the lookups of the repository for recheckQuiet. Inside that window recheckAfter more
-// refusals read again on the ladder, and the next looks the installation up anyway, so one suspended
-// or removed after the lookup found it live waits for its installation event within a few retries.
+// A refusal (403, or NOT_FOUND for the repository) makes the repository's next try look its
+// installation up, and a lookup that finds it live quiets the lookups of the repository for
+// recheckQuiet. Inside that window recheckAfter more refusals read again on the ladder, and the next
+// makes the try after it look the installation up anyway, so one suspended or removed after the
+// lookup found it live waits for its installation event within a few retries. A 401 to a query, or
+// a NOT_FOUND for the repository its installation's lookup finds live, makes the next try mint a new
+// token. The lookup or the mint is that try's one request, in place of its query, so a refusal costs
+// no request beyond the one each try sends (pendingRepair), as on the release before this one.
 const (
 	recheckQuiet = 10 * time.Minute
 	recheckAfter = 4
@@ -67,11 +71,20 @@ type appMergeStates struct {
 	mu       sync.Mutex
 	checked  map[string]time.Time
 	refusals map[string]int
-	stale    map[string]bool
+	repairs  map[string]pendingRepair
+}
+
+// pendingRepair is the call a repository's next try sends in place of its query, after the refusal
+// it answers: an installation lookup, or a new token (remint). A repair older than recheckQuiet
+// answers no try: the repository's reads stopped, and its next read starts with a query.
+type pendingRepair struct {
+	remint, notFound bool
+	refusal          error
+	at               time.Time
 }
 
 func newAppMergeStates(client *githubapp.Client) *appMergeStates {
-	return &appMergeStates{client: client, checked: map[string]time.Time{}, refusals: map[string]int{}, stale: map[string]bool{}}
+	return &appMergeStates{client: client, checked: map[string]time.Time{}, refusals: map[string]int{}, repairs: map[string]pendingRepair{}}
 }
 
 func (g *appMergeStates) MergeStates(ctx context.Context, owner, repo string, numbers []string) (map[string]mergestate.Answer, error) {
@@ -80,8 +93,13 @@ func (g *appMergeStates) MergeStates(ctx context.Context, owner, repo string, nu
 	}
 	name := owner + "/" + repo
 	g.mu.Lock()
-	fresh := mergestate.FreshToken(ctx) || g.stale[name]
+	repair, repairing := g.repairs[name]
+	delete(g.repairs, name)
 	g.mu.Unlock()
+	if repairing && time.Since(repair.at) < recheckQuiet {
+		return nil, g.repair(ctx, owner, repo, repair)
+	}
+	fresh := mergestate.FreshToken(ctx)
 	var token string
 	var err error
 	if fresh {
@@ -93,14 +111,11 @@ func (g *appMergeStates) MergeStates(ctx context.Context, owner, repo string, nu
 	case lastingAuthority(err):
 		return nil, fmt.Errorf("%w: %w", mergestate.ErrNoInstalledRepository, err)
 	case refused(err):
-		return nil, g.recheck(ctx, owner, repo, err, false)
+		return nil, g.recheck(owner, repo, err, false)
 	case err != nil:
 		return nil, err
 	}
 	if fresh {
-		g.mu.Lock()
-		delete(g.stale, name)
-		g.mu.Unlock()
 		mergestate.FreshTokenMinted(ctx)
 	}
 	body, status, _, err := g.client.GraphQL(ctx, token, mergestate.Query(numbers), map[string]any{"owner": owner, "name": repo})
@@ -109,14 +124,19 @@ func (g *appMergeStates) MergeStates(ctx context.Context, owner, repo string, nu
 	}
 	if status != http.StatusOK {
 		err := errors.New("the merge-state query for " + owner + "/" + repo + " answered " + githubapp.StatusText(status, body))
-		if status == http.StatusForbidden || status == http.StatusNotFound {
-			return nil, g.recheck(ctx, owner, repo, err, status == http.StatusNotFound)
+		switch status {
+		case http.StatusForbidden, http.StatusNotFound:
+			return nil, g.recheck(owner, repo, err, status == http.StatusNotFound)
+		case http.StatusUnauthorized:
+			g.mu.Lock()
+			g.repairs[name] = pendingRepair{remint: true, refusal: err, at: time.Now()}
+			g.mu.Unlock()
 		}
 		return nil, err
 	}
 	answers, err := mergestate.ParseAnswer(owner, repo, numbers, body)
 	if errors.Is(err, mergestate.ErrNoRepository) {
-		return nil, g.recheck(ctx, owner, repo, err, true)
+		return nil, g.recheck(owner, repo, err, true)
 	}
 	if err == nil {
 		g.mu.Lock()
@@ -126,9 +146,13 @@ func (g *appMergeStates) MergeStates(ctx context.Context, owner, repo string, nu
 	return answers, err
 }
 
-func (g *appMergeStates) recheck(ctx context.Context, owner, repo string, err error, notFound bool) error {
+// recheck counts a refusal and decides whether the repository's next try looks its installation up
+// in place of its query: outside the quiet window of the last live lookup, and inside it after
+// recheckAfter more refusals.
+func (g *appMergeStates) recheck(owner, repo string, err error, notFound bool) error {
 	name := owner + "/" + repo
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	quiet := time.Since(g.checked[name]) < recheckQuiet
 	if quiet {
 		g.refusals[name]++
@@ -136,25 +160,46 @@ func (g *appMergeStates) recheck(ctx context.Context, owner, repo string, err er
 	}
 	if !quiet {
 		delete(g.refusals, name)
+		g.repairs[name] = pendingRepair{notFound: notFound, refusal: err, at: time.Now()}
 	}
-	g.mu.Unlock()
-	if quiet {
-		return err
+	return err
+}
+
+// repair sends the call a refusal left for this try, and answers the try with that refusal unless
+// the call finds no installation of the App on the repository.
+func (g *appMergeStates) repair(ctx context.Context, owner, repo string, repair pendingRepair) error {
+	name := owner + "/" + repo
+	if repair.remint {
+		_, err := g.client.RepositoryToken(ctx, owner, repo, githubapp.FreshToken)
+		switch {
+		case lastingAuthority(err):
+			return fmt.Errorf("%w: %w", mergestate.ErrNoInstalledRepository, err)
+		case refused(err):
+			return g.recheck(owner, repo, err, false)
+		case err != nil:
+			return err
+		}
+		if mergestate.FreshToken(ctx) {
+			mergestate.FreshTokenMinted(ctx)
+		}
+		return fmt.Errorf("minted a new token for the next try: %w", repair.refusal)
 	}
 	installed, lookupErr := g.client.Installed(ctx, owner, repo)
 	switch {
 	case lookupErr == nil && !installed:
-		return fmt.Errorf("%w: GitHub has no installation of the App on %s/%s: %w", mergestate.ErrNoInstalledRepository, owner, repo, err)
+		return fmt.Errorf("%w: GitHub has no installation of the App on %s/%s: %w", mergestate.ErrNoInstalledRepository, owner, repo, repair.refusal)
 	case lastingAuthority(lookupErr):
-		return fmt.Errorf("%w: %w: %w", mergestate.ErrNoInstalledRepository, lookupErr, err)
+		return fmt.Errorf("%w: %w: %w", mergestate.ErrNoInstalledRepository, lookupErr, repair.refusal)
 	}
 	g.mu.Lock()
 	g.checked[name] = time.Now()
-	if notFound && lookupErr == nil {
-		g.stale[name] = true
+	if repair.notFound && lookupErr == nil {
+		// The installation sees the repository, so a cached token minted before the repository was
+		// added to it may be why the query found none: the next try mints a new one.
+		g.repairs[name] = pendingRepair{remint: true, refusal: repair.refusal, at: time.Now()}
 	}
 	g.mu.Unlock()
-	return err
+	return fmt.Errorf("looked the installation up for the next try: %w", repair.refusal)
 }
 
 func lastingAuthority(err error) bool {

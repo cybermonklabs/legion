@@ -95,15 +95,26 @@ type installedTrigger struct {
 }
 
 func (t installedTrigger) covers(r Record) bool {
-	if strings.EqualFold(contracts.SanitizeSubjectSegment(r.Owner), contracts.SanitizeSubjectSegment(t.owner)) {
-		repo := contracts.SanitizeSubjectSegment(r.Repo)
-		if len(t.repos) == 0 || slices.ContainsFunc(t.repos, func(name string) bool {
-			return strings.EqualFold(contracts.SanitizeSubjectSegment(name), repo)
-		}) {
-			return true
-		}
+	return t.direct(r) || slices.ContainsFunc(t.also, func(former installedTrigger) bool { return former.covers(r) })
+}
+
+func (t installedTrigger) direct(r Record) bool {
+	if !strings.EqualFold(contracts.SanitizeSubjectSegment(r.Owner), contracts.SanitizeSubjectSegment(t.owner)) {
+		return false
 	}
-	return slices.ContainsFunc(t.also, func(former installedTrigger) bool { return former.covers(r) })
+	repo := contracts.SanitizeSubjectSegment(r.Repo)
+	return len(t.repos) == 0 || slices.ContainsFunc(t.repos, func(name string) bool {
+		return strings.EqualFold(contracts.SanitizeSubjectSegment(name), repo)
+	})
+}
+
+// movedTopic is the current owner, name and number of a topic that a rename or transfer event
+// covers under its former owner or name only: the topic resolves under them, not the former ones.
+func (t installedTrigger) movedTopic(r Record) (PullRequest, bool) {
+	if !r.TopicOnly || len(t.repos) != 1 || t.direct(r) || !t.covers(r) {
+		return PullRequest{}, false
+	}
+	return PullRequest{Owner: t.owner, Repo: t.repos[0], Number: r.Number}, true
 }
 
 func parseInstalled(event string, body map[string]any) (installedTrigger, bool) {
@@ -169,9 +180,14 @@ func (l *Listener) installed(ctx context.Context, trigger installedTrigger) erro
 		if !trigger.covers(r) {
 			continue
 		}
+		moved, movedOK := trigger.movedTopic(r)
 		_, _, err := update(l.Bucket, r.PullRequest, false, func(current *Record) error {
-			if current.Closed || current.MovedTo != nil || !current.readPending() {
+			moving := movedOK && (current.ResolveAs == nil || !strings.EqualFold(Key(*current.ResolveAs), Key(moved)))
+			if current.Closed || current.MovedTo != nil || (!current.readPending() && !moving) {
 				return ErrUnchanged
+			}
+			if moving {
+				current.ResolveAs, current.Resolved = &moved, false
 			}
 			waited, cause := current.waits(now), current.AwaitsEvent
 			current.Owe("")
@@ -301,9 +317,13 @@ func (l *Listener) Scan() error {
 	// former name's alias target and the canonical record GitHub's listing names can each spell them
 	// differently (resolver.go matches with strings.EqualFold), so the join folds case.
 	byTopic := map[string][]PullRequest{}
+	resolvedAs := map[string]PullRequest{}
 	for _, r := range recs {
 		if !r.TopicOnly && r.MovedTo == nil {
 			byTopic[foldedTopic(r.PullRequest)] = append(byTopic[foldedTopic(r.PullRequest)], r.PullRequest)
+		}
+		if r.TopicOnly && r.ResolveAs != nil {
+			resolvedAs[Key(r.PullRequest)] = *r.ResolveAs
 		}
 	}
 	for p := range l.retired {
@@ -323,6 +343,13 @@ func (l *Listener) Scan() error {
 		}
 		for _, p := range targets {
 			errs = append(errs, l.scanOne(p), l.copyOne(p, s.Sessions))
+		}
+		// A topic a rename or transfer moved resolves under the repository's current name, which no
+		// subscription names: the topic's sessions keep the records it resolved to read.
+		if as, moved := resolvedAs[Key(s.PullRequest)]; moved && s.TopicOnly {
+			for _, p := range byTopic[foldedTopic(as)] {
+				errs = append(errs, l.scanOne(p, s.Sessions...), l.copyOne(p, s.Sessions))
+			}
 		}
 	}
 	errs = append(errs, l.pruneRecords(recs))
@@ -406,11 +433,18 @@ func (l *Listener) copyOne(p PullRequest, sessions []string) error {
 	return l.publishQueued(r)
 }
 
-func (l *Listener) scanOne(p PullRequest) error {
+// scanOne renews the interest of the record of p for its sessions: those Sessions finds for p, and
+// subscribed, the sessions of a topic the record was resolved for under another name.
+func (l *Listener) scanOne(p PullRequest, subscribed ...string) error {
 	if l.retired[p] {
 		return nil
 	}
-	sessions := l.Subscribers.Sessions(p)
+	sessions := slices.Clone(l.Subscribers.Sessions(p))
+	for _, session := range subscribed {
+		if !slices.Contains(sessions, session) {
+			sessions = append(sessions, session)
+		}
+	}
 	if len(sessions) == 0 {
 		return nil
 	}

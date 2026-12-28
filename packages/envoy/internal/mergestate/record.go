@@ -87,6 +87,10 @@ type Delivery struct {
 // it has answered App server-to-server tokens with false 404s during replication lag
 // (https://www.githubstatus.com/incidents/dnslv7xdl4fj), so the read after one can still find no
 // installation or no pull request.
+//
+// ResolveAs is, for a topic, the current owner and name of its repository that a rename or
+// transfer event named while the topic still named the former ones: the topic resolves under it,
+// and the listener's scan keeps the records it resolved to read for the topic's sessions.
 type Record struct {
 	PullRequest
 	Base                string              `json:"base,omitempty"`
@@ -109,6 +113,7 @@ type Record struct {
 	Observed            []string            `json:"observed,omitempty"`
 	Queued              []Delivery          `json:"queued,omitempty"`
 	MovedTo             *PullRequest        `json:"moved_to,omitempty"`
+	ResolveAs           *PullRequest        `json:"resolve_as,omitempty"`
 	MoveCommitted       bool                `json:"move_committed,omitempty"`
 	InterestUntil       int64               `json:"interest_until,omitempty"`
 	Claim               *Claim              `json:"claim,omitempty"`
@@ -203,11 +208,15 @@ func (r Record) needsFreshToken() bool { return r.TokenSeq < r.InstallSeq }
 
 func (r *Record) heldFreshToken(c Claim) { r.TokenSeq = max(r.TokenSeq, c.InstallSeq) }
 
+// readPending is whether the record still owes a read an installation event can make readable: an
+// owed read, a read in flight, or the confirmation of a first CONFLICTING read (First), which Due
+// reads a minute after it with no owed read, and which an installation's refusal can park. A topic
+// owes its resolution until it is resolved.
 func (r Record) readPending() bool {
 	if r.TopicOnly {
 		return !r.Resolved
 	}
-	return r.Owed || r.Claim != nil
+	return r.Owed || r.Claim != nil || r.First != nil
 }
 
 // The events a record's read can wait for (Record.AwaitsEvent).

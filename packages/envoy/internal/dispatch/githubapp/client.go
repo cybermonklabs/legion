@@ -1295,9 +1295,6 @@ func (c *Client) graphQLAs(ctx context.Context, as Credential, query string, var
 	if err != nil {
 		return body, status, header, times, err
 	}
-	if status == http.StatusUnauthorized && installationID != 0 {
-		c.dropToken(installationID, as.token)
-	}
 	if c.limits == nil {
 		if limited := rateLimitAt(status, header, body, c.limitNow()); limited != nil {
 			noteFailure(ctx, limitNoted(http.MethodPost, target, limited))
@@ -1491,14 +1488,6 @@ func (c *Client) forgetToken(installationID int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.tokens, installationID)
-}
-
-func (c *Client) dropToken(installationID int64, token string) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if cached, ok := c.tokens[installationID]; ok && cached.token == token {
-		delete(c.tokens, installationID)
-	}
 }
 
 func (c *Client) rememberTokenLocked(token string, installationID int64, expires time.Time) {

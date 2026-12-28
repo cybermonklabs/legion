@@ -83,6 +83,9 @@ type passScope struct {
 	tokens *processTokens
 	pass   uint64
 	seen   map[string]uint64
+	// resolved is the InstallSeq this pass's own topic resolutions wrote to each record, which a
+	// later topic of the pass that resolves to the same record does not take for a newer event.
+	resolved map[string]uint64
 }
 
 type claimed struct {
@@ -100,7 +103,7 @@ func (t *processTokens) begin(recs []Record) *passScope {
 		t.minted = map[string]uint64{}
 	}
 	seen := make(map[string]seenInstall, len(recs))
-	scope := &passScope{tokens: t, pass: t.pass, seen: make(map[string]uint64, len(recs))}
+	scope := &passScope{tokens: t, pass: t.pass, seen: make(map[string]uint64, len(recs)), resolved: map[string]uint64{}}
 	for _, rec := range recs {
 		key := Key(rec.PullRequest)
 		scope.seen[key] = rec.InstallSeq
@@ -221,7 +224,12 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 	claim := *rec.Claim
 	need := rec.needsFreshToken()
 	call, done := scope.call(ctx, rec.Owner, claimed{key: Key(rec.PullRequest), claim: claim, need: need, topic: true})
-	canonicals, err := resolve(call, rec.PullRequest)
+	name := rec.PullRequest
+	if rec.ResolveAs != nil {
+		name = *rec.ResolveAs
+		name.TopicOnly = true
+	}
+	canonicals, err := resolve(call, name)
 	held := done()
 	if err == nil && len(canonicals) == 0 {
 		err = fmt.Errorf("%w: merge-state topic resolves to no canonical repositories", ErrNoInstalledRepository)
@@ -232,9 +240,16 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 			canonical = Canonical(canonical, nil)
 			listed := scope.seen[Key(canonical)]
 			var written Record
-			var served bool
-			written, _, err = update(b, canonical, true, func(current *Record) error {
+			var served, changed bool
+			written, changed, err = update(b, canonical, true, func(current *Record) error {
 				served = false
+				// An installation event or a wake that reached the record after this pass listed
+				// it may be newer than this listing: the event owes the topic again and the wake
+				// owes the record its read, so this listing leaves the record's newer state, such
+				// as a wait another worker stored, as it is.
+				if current.InstallSeq != listed && current.InstallSeq != scope.resolved[Key(canonical)] {
+					return ErrUnchanged
+				}
 				if !current.Merged {
 					if current.Standing == nil {
 						current.Owe("")
@@ -266,6 +281,9 @@ func (r *Reader) resolveTopic(ctx context.Context, b Bucket, scope *passScope, r
 			})
 			if err != nil {
 				break
+			}
+			if changed {
+				scope.resolved[Key(canonical)] = written.InstallSeq
 			}
 			if served && !written.Merged {
 				scope.served(Key(written.PullRequest), Key(rec.PullRequest), claim.InstallSeq, written.InstallSeq)
