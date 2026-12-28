@@ -114,7 +114,7 @@ export function PersonPage(): ReactNode {
         </ul>
       )}
       <ShowMore
-        fetching={nodes.isFetchingNextPage}
+        fetching={nodes.isFetchingNextPage || nodes.isPaused}
         hasMore={nodes.hasNextPage}
         onFetch={() => void nodes.fetchNextPage()}
       />

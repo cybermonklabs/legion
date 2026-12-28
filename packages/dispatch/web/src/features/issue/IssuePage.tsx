@@ -480,7 +480,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
           void issue.refetch();
           void state.refetch();
         }}
-        retrying={issue.isFetching || state.isFetching}
+        retrying={issue.fetchStatus !== "idle" || state.fetchStatus !== "idle"}
       />
     );
   }

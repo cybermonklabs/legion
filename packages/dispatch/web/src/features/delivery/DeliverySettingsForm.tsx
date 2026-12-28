@@ -6,7 +6,7 @@ import { api, apiErrorMessage } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
 import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
 import { heldField, heldOrDisabled } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -144,7 +144,7 @@ export function DeliverySettingsForm(): ReactNode {
         <QueryError
           message={DELIVERY_SETTINGS_NOT_LOADED}
           onRetry={() => void settings.refetch()}
-          retrying={settings.isFetching}
+          {...retryOver([settings])}
         />
       </div>
     );

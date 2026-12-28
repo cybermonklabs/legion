@@ -148,10 +148,10 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
         <div className="flex items-center justify-center">
           <button
             className={`min-h-11 rounded-lg px-3 text-sm font-medium refused:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-            {...heldPress(log.isFetchingNextPage, () => void log.fetchNextPage())}
+            {...heldPress(log.isFetchingNextPage || log.isPaused, () => void log.fetchNextPage())}
             type="button"
           >
-            {log.isFetchingNextPage ? "Loading…" : "Load older"}
+            {log.isFetchingNextPage || log.isPaused ? "Loading…" : "Load older"}
           </button>
         </div>
       ) : null}

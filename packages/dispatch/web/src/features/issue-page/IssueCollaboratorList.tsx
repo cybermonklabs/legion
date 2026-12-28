@@ -86,7 +86,7 @@ export function IssueCollaboratorList({
       message={ANSWER_LINES.collaborators_unreadable}
       onRetry={retryRead(query)}
       {...retry}
-      retrying={query.isFetching}
+      retrying={query.fetchStatus !== "idle"}
     />
   ) : null;
   if (query.data === undefined) {

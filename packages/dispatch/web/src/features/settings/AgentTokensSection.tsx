@@ -9,7 +9,7 @@ import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../ap
 import { heldPress } from "../../components/held-press";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { PageError } from "../../components/PageError";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { ScrollingText } from "../../components/ScrollingText";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
@@ -504,7 +504,7 @@ export function AgentTokensSection(): ReactNode {
               <QueryError
                 message="Could not check the token's projects."
                 onRetry={() => void projects.refetch()}
-                retrying={projects.isFetching}
+                {...retryOver([projects])}
               />
             ) : (
               <p role="status">Checking the token's projects…</p>
@@ -572,7 +572,7 @@ export function AgentTokensSection(): ReactNode {
               <QueryError
                 message="Could not check which projects the new token needs."
                 onRetry={() => void me.refetch()}
-                retrying={me.isFetching}
+                {...retryOver([me])}
               />
             ) : (
               mintRefusal

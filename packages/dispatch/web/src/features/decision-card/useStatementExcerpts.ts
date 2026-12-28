@@ -46,7 +46,11 @@ export function useStatementExcerpts(
   }, [targets]);
   return {
     failure: read.isError
-      ? { error: read.error, onRetry: () => void read.refetch(), retrying: read.isFetching }
+      ? {
+          error: read.error,
+          onRetry: () => void read.refetch(),
+          retrying: read.fetchStatus !== "idle",
+        }
       : undefined,
     statementOf,
   };

@@ -25,7 +25,7 @@ import { barActionOrMoreIn } from "../../components/control-names";
 import { Timestamp } from "../../components/list/age";
 import { ControlRow } from "../../components/list/ControlRow";
 import { PageError } from "../../components/PageError";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam, usePageAddress } from "../../lib/page-address";
@@ -423,12 +423,12 @@ function PagedReferenceDisclosure({
               onRetry={() =>
                 void (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())
               }
-              retrying={page.isFetching}
+              {...retryOver([page])}
             />
           ) : page.hasNextPage ? (
             <Button
               onClick={() => void page.fetchNextPage()}
-              pending={page.isFetching}
+              pending={page.fetchStatus !== "idle"}
               type="button"
               variant="ghost"
             >
@@ -637,7 +637,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
           error={references.error}
           message={`References unavailable: ${apiErrorMessage(references.error, "the read failed")}`}
           onRetry={() => void references.refetch()}
-          retrying={references.isFetching}
+          {...retryOver([references])}
         />
       ) : references.data === undefined ? null : (
         <References issueKey={issueKey} references={references.data} />

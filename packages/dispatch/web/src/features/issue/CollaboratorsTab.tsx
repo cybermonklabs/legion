@@ -12,7 +12,7 @@ import type {
 } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { Timestamp } from "../../components/list/age";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -101,7 +101,7 @@ export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode 
       <QueryError
         message="Couldn't load who worked this issue."
         onRetry={() => void query.refetch()}
-        retrying={query.isFetching}
+        {...retryOver([query])}
       />
     );
   }

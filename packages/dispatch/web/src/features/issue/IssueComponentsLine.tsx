@@ -5,7 +5,7 @@ import { api } from "../../api/client";
 import { projectArchitectureSourcesQuery } from "../../api/queries";
 import type { IssueComponents, IssueDetails } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import {
   type PageWords,
   usePageWords,
@@ -210,7 +210,7 @@ export function IssueComponentsLine({
           error={sources.error}
           message="Components unavailable: this project's architecture sources could not be read."
           onRetry={() => void sources.refetch()}
-          retrying={sources.isFetching}
+          {...retryOver([sources])}
         />
       ) : sources.data.length === 0 ? (
         <span className={`${part} text-xs ${quiet}`}>

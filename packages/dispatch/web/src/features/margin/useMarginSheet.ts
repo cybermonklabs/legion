@@ -678,7 +678,7 @@ export function useMarginSheet(
       marginRef,
       isClosed,
       issueError: issue.isError,
-      issueFetching: issue.isFetching,
+      issueFetching: issue.fetchStatus !== "idle",
       owner,
       issuePending: issue.isPending,
       needsYou,

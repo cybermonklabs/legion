@@ -21,7 +21,7 @@ import { HolderName } from "../../components/list/holder";
 import { PriorityWord } from "../../components/list/priority";
 import { StatusWord } from "../../components/list/status";
 import { MOVING_STATUSES } from "../../components/list/status-glyph";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import {
   textMutedOnCanvas,
   textPrimaryOnSurface,
@@ -477,7 +477,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
         error={map.error}
         message="Could not refresh the map. Showing the last loaded map."
         onRetry={() => void map.refetch()}
-        retrying={map.isFetching}
+        {...retryOver([map])}
       />
     );
   if (isMapTooLarge(refusal) && refusal.limit !== undefined) {
@@ -495,7 +495,7 @@ export function IssueMap({ issueKey }: { issueKey: string }): ReactNode {
           error={refusal}
           message="Could not load the map."
           onRetry={() => void map.refetch()}
-          retrying={map.isFetching}
+          {...retryOver([map])}
         />
       </MapRegion>
     );

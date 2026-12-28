@@ -1,9 +1,9 @@
-import type { QueryKey } from "@tanstack/react-query";
+import type { FetchStatus, QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import type { Artifact } from "../../api/types";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { dangerText, linkHoverText, linkText } from "../../theme/shell-classes";
 import type { DocumentToolbar } from "../doc/ProofDocument";
@@ -33,7 +33,7 @@ export function ArtifactRoutePanel({
 }: {
   active: boolean;
   artifact: Artifact | undefined;
-  artifactFailure: { error: unknown; isFetching: boolean; refetch: () => unknown } | undefined;
+  artifactFailure: { error: unknown; fetchStatus: FetchStatus; refetch: () => unknown } | undefined;
   artifactPending: boolean;
   artifactReadKey: QueryKey;
   artifactRoute: Extract<DispatchRoute, { kind: "artifact" }> | undefined;
@@ -69,7 +69,7 @@ export function ArtifactRoutePanel({
                 error={artifactFailure.error}
                 message="Could not load this artifact."
                 onRetry={() => void artifactFailure.refetch()}
-                retrying={artifactFailure.isFetching}
+                {...retryOver([artifactFailure])}
               />
             </div>
           ) : artifact === undefined ? (

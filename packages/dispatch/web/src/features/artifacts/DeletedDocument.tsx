@@ -5,7 +5,7 @@ import { api } from "../../api/client";
 import { artifactAtAddress } from "../../api/issue-cache";
 import type { Artifact } from "../../api/types";
 import { exactTimeLabel } from "../../components/list/age";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import { card, textSecondaryOnSurface } from "../../theme/shell-classes";
 import { UnsavedInput } from "../doc/UnsavedInput";
@@ -79,7 +79,7 @@ export function DeletedDocumentRoute({
         error={documents.error}
         message="Could not load this document."
         onRetry={() => void documents.refetch()}
-        retrying={documents.isFetching}
+        {...retryOver([documents])}
       />
     );
   }

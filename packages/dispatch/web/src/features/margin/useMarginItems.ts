@@ -715,7 +715,7 @@ export function useMarginItems(
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
     commentsError: comments.isError || commentsRead.replaced,
-    commentsFetching: comments.isFetching,
+    commentsFetching: comments.fetchStatus !== "idle",
     commentsPending: readsComments && comments.isPending,
     commentRecords: commentRows ?? [],
     decisions,

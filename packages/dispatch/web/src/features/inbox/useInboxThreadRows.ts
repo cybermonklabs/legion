@@ -256,6 +256,6 @@ export function useInboxThreadRows({
           : (pages?.at(-1)?.next_cursor ?? undefined)
         : undefined,
     showMore: done && behind !== undefined ? () => void more.fetchNextPage() : undefined,
-    showingMore: done && more.isFetchingNextPage,
+    showingMore: done && (more.isFetchingNextPage || more.isPaused),
   };
 }

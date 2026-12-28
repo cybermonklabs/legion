@@ -116,7 +116,7 @@ function routeRead<P extends ThreadPage>(
   return {
     error: query.error,
     failure: query.errorUpdateCount,
-    fetching: query.isFetching,
+    fetching: query.fetchStatus !== "idle",
     hasNext: query.hasNextPage,
     id,
     next: () => void query.fetchNextPage({ cancelRefetch: false }),
@@ -224,7 +224,7 @@ function useWaitingChoice({
         failure: read.errorUpdateCount,
         id: `thread-${row.thread_id}`,
         retry: () => void read.refetch(),
-        retrying: read.isFetching,
+        retrying: read.fetchStatus !== "idle",
       });
     }
   }
@@ -359,7 +359,7 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
             failure: query.errorUpdateCount,
             id,
             retry: () => void query.refetch(),
-            retrying: query.isFetching,
+            retrying: query.fetchStatus !== "idle",
           },
         ]
       : []

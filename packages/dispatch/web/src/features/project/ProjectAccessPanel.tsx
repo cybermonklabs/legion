@@ -13,7 +13,7 @@ import {
 } from "../../components/focus-place";
 import { heldField, heldOrDisabled, heldPress } from "../../components/held-press";
 import { PageError } from "../../components/PageError";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { RefreshFailed } from "../../components/RefreshFailed";
 import { switchOffBg, switchOnBg, switchThumbBg } from "../../theme/classes";
 import {
@@ -228,7 +228,7 @@ export function ProjectAccessPanel({
         <QueryError
           message="Could not check project access permissions."
           onRetry={() => void me.refetch()}
-          retrying={me.isFetching}
+          {...retryOver([me])}
         />
       ) : null}
       {refusal === null ? null : (

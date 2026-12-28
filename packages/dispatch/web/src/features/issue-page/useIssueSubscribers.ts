@@ -45,7 +45,7 @@ export function useIssueSubscribers(issueKey: string): IssueSubscribers {
     error: standsFailed(subscribers),
     errorUpdateCount: subscribers.errorUpdateCount,
     failure: subscribers.error ?? lastFailure.current,
-    fetching: subscribers.isFetching,
+    fetching: subscribers.fetchStatus !== "idle",
     refetch: retryRead(subscribers),
     rows,
     unsubscribe,

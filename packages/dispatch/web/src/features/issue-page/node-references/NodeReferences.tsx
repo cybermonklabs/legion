@@ -139,7 +139,7 @@ export function NodeReferences({
                 message={ANSWER_LINES.references_unreadable}
                 onRetry={retryRead(query)}
                 {...retry}
-                retrying={query.isFetching}
+                retrying={query.fetchStatus !== "idle"}
               />
             </div>
           ) : null}

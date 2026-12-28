@@ -12,7 +12,7 @@ import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { textMutedOnSurface } from "../../theme/shell-classes";
@@ -366,7 +366,7 @@ export function AskRecipients({
             error={subscribersQuery.error}
             message="Subscribers unavailable — Envoy listener unreachable."
             onRetry={() => subscribersQuery.refetch()}
-            retrying={subscribersQuery.isFetching}
+            {...retryOver([subscribersQuery])}
           />
         </div>
       ) : null}

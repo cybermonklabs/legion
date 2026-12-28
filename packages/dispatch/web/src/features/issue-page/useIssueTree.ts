@@ -270,7 +270,9 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       { errorUpdateCount: more.errorUpdateCount, failing: !moreAnswered, hash: moreHash },
     ],
   ]);
-  const retrying = (!targetsAnswered && targets.isFetching) || (!moreAnswered && more.isFetching);
+  const retrying =
+    (!targetsAnswered && targets.fetchStatus !== "idle") ||
+    (!moreAnswered && more.fetchStatus !== "idle");
   const { refetch: refetchTargets } = targets;
   const { refetch: refetchMore } = more;
   const namesFailure = useMemo(

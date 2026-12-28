@@ -58,7 +58,7 @@ export function ViewPlanSlot({
               failure: query.errorUpdateCount,
               read,
               retry: query.refetch,
-              retrying: query.isFetching,
+              retrying: query.fetchStatus !== "idle",
             },
           ]
         : []
@@ -69,7 +69,7 @@ export function ViewPlanSlot({
             failure: stepsRead.errorUpdateCount,
             read: "steps",
             retry: stepsRead.refetch,
-            retrying: stepsRead.isFetching,
+            retrying: stepsRead.fetchStatus !== "idle",
           } satisfies PlanFailedRead,
         ]
       : []),

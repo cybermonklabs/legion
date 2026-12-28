@@ -428,11 +428,11 @@ export function ReferencedBy({
           {}
           <button
             className={`font-medium underline ${tokens.link}`}
-            {...heldPress(query.isFetching, retry)}
+            {...heldPress(query.fetchStatus !== "idle", retry)}
             ref={retryRef}
             type="button"
           >
-            {query.isFetching ? "Retrying…" : "Retry"}
+            {query.fetchStatus !== "idle" ? "Retrying…" : "Retry"}
           </button>
         </p>
       ) : null}

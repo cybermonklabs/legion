@@ -9,7 +9,7 @@ import { projectsQuery } from "../../api/queries";
 import type { CreateIssueInput, Issue } from "../../api/types";
 import { heldField, useHeldThroughAnswer } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -173,7 +173,7 @@ export function CreateIssueDialog({
             <QueryError
               message="Could not load projects."
               onRetry={() => void projects.refetch()}
-              retrying={projects.isFetching}
+              {...retryOver([projects])}
             />
           ) : null}
           <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>

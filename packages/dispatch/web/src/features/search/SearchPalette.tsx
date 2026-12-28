@@ -27,7 +27,7 @@ import type { Project, SearchResult } from "../../api/types";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
 import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -963,7 +963,7 @@ function PaletteDialog({
                 onRetry={() => {
                   void search.refetch();
                 }}
-                retrying={search.isFetching}
+                {...retryOver([search])}
               />
             </div>
           ) : results.length === 0 ? (
@@ -983,7 +983,7 @@ function PaletteDialog({
                 onRetry={() => {
                   void projects.refetch();
                 }}
-                retrying={projects.isFetching}
+                {...retryOver([projects])}
               />
             </div>
           ) : null}

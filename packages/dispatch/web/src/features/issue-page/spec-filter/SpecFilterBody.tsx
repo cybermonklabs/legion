@@ -463,9 +463,9 @@ export function SpecFilterBody({
           key={line}
           message={message}
           onRetry={() => {
-            for (const read of failed) if (!read.isFetching) void read.refetch();
+            for (const read of failed) if (read.fetchStatus === "idle") void read.refetch();
           }}
-          retrying={failed.every((read) => read.isFetching)}
+          retrying={failed.every((read) => read.fetchStatus !== "idle")}
           speaks={speaks}
         />
       ))}

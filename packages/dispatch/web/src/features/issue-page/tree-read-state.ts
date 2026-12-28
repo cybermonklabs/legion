@@ -68,7 +68,7 @@ export function failedLines(
         failure: answer.errorUpdateCount,
         placesRows: true,
         retry: answer.refetch,
-        retrying: answer.isFetching,
+        retrying: answer.fetchStatus !== "idle",
         speaks: true,
       },
     ];

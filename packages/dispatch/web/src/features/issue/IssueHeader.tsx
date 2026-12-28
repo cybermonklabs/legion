@@ -35,7 +35,7 @@ import { PriorityEditor } from "../../components/list/priority";
 import { StatusSelectPill } from "../../components/list/status";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { PinButton } from "../../components/PinButton";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
@@ -779,7 +779,7 @@ export function IssueHeader({
           error={subscribers.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."
           onRetry={() => subscribers.refetch()}
-          retrying={subscribers.isFetching}
+          {...retryOver([subscribers])}
         />
       ) : null}
       {updateState.isError ? (

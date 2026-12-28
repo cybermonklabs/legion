@@ -4,7 +4,7 @@ import { ApiError, api, apiErrorMessage, isNotOfferedYet } from "../../api/clien
 import { membersQuery, meQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Member } from "../../api/types";
-import { QueryError } from "../../components/QueryError";
+import { QueryError, retryOver } from "../../components/QueryError";
 import { StepButton } from "../../components/StepButton";
 import {
   TableBody,
@@ -69,7 +69,7 @@ export function MembersSection(): ReactNode {
         <QueryError
           message={apiErrorMessage(members.error, "Could not load members.")}
           onRetry={() => void members.refetch()}
-          retrying={members.isFetching}
+          {...retryOver([members])}
         />
       ) : null}
       {page === undefined ? null : (

@@ -206,7 +206,7 @@ function AskThreadFacts({
             message={ANSWER_LINES.ask_thread_unreadable}
             onRetry={retryRead(own)}
             {...retry}
-            retrying={own.isFetching}
+            retrying={own.fetchStatus !== "idle"}
           />
         </div>
       ) : null}

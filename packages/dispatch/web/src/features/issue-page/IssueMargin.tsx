@@ -455,7 +455,7 @@ export function IssueMarginPanel({
               failure={blockerTitles.errorUpdateCount}
               message={TITLES_READ_FAILED}
               {...titlesRetry}
-              retrying={blockerTitles.isFetching}
+              retrying={blockerTitles.fetchStatus !== "idle"}
             />
           ) : null}
         </Row>
@@ -468,7 +468,7 @@ export function IssueMarginPanel({
               message="Could not read what this issue blocks."
               onRetry={retryRead(blocking)}
               {...blockingRetry}
-              retrying={blocking.isFetching}
+              retrying={blocking.fetchStatus !== "idle"}
             />
           ) : blocking.isPending ? null : blocks.length === 0 ? (
             <span
@@ -488,7 +488,7 @@ export function IssueMarginPanel({
                   failure={waitingTitles.errorUpdateCount}
                   message={TITLES_READ_FAILED}
                   {...waitingRetry}
-                  retrying={waitingTitles.isFetching}
+                  retrying={waitingTitles.fetchStatus !== "idle"}
                 />
               ) : null}
             </>
