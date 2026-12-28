@@ -54,10 +54,10 @@
 - **CI reads.** Read runs, attempts, jobs and conclusions from the event store, and read them from GitHub only where the GitHub App budget above allows.
   `tq sql "SELECT job_id, name, status, conclusion FROM events.ci_jobs_public WHERE run_id = <run id> AND run_attempt = <attempt> ORDER BY action_rank DESC LIMIT 1 BY job_id"` lists an attempt's jobs, and `events.ci_runs_public` holds the attempt's own status and conclusion.
   Read each completed job's log and each artifact from GitHub at most once per pod, into `${TMPDIR:-/tmp}/gh/<owner>/<repo>/` as `job-<job id>.log` or `artifact-<artifact id>.zip`; read that copy if it exists.
-  Otherwise claim it in a shell: `mkdir -p` its directory, then `mkdir <copy>.claim`.
+  Otherwise claim it in a shell with `mkdir -p <its directory> && mkdir <copy>.claim`.
   If you made the claim, download the file to a temporary name in that directory and rename it to the copy; if any step fails, write the reason to `<copy>.claim/error`.
   If the claim was there, wait in the shell, up to 5 minutes, until the copy or that error exists, checking only those local files (not a CI read); read the copy if it exists.
-  Without the copy (a `mkdir` failed for another reason than an existing claim, a step failed, or the wait ended), report the file UNKNOWN with that error or the error file's reason, and do not download it.
+  Without the copy (a `mkdir` failed for another reason than an existing claim, a step failed, or the wait ended), report the file UNKNOWN with the reason (that error, the error file's text, or the timeout), and do not download it.
   Leave the copy, the claim and its error in place.
   Before a batch of more than 200 GitHub calls, counting its pages and its subagents' calls together, write its count and reason in the task's Dispatch thread, and run at most 3 of its calls in parallel; a subagent reports them to its caller before it starts.
   Tell GitHub-reading subagents these rules and the GitHub App budget.

@@ -8,7 +8,7 @@ body: |-
   A reader left without the copy, also after a `mkdir` error other than an existing claim, reports the file UNKNOWN with the reason and does not download it.
   The copy, the claim and its error stay in place.
   Before a batch of more than 200 GitHub calls, pages and subagents' calls counted together, it writes the count and reason in the task's Dispatch thread and runs at most 3 of the calls in parallel.
-  The CI block every subagent brief carries says the same of loops and of log and artifact reads, the claim included.
+  The CI block every subagent brief carries repeats no CI read in a loop or after a `sleep` and carries the same log and artifact lines.
 time: 2026-12-27T18:41:27Z
 custom:
     Issue: INFRA-3663
